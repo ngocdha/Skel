@@ -74,6 +74,7 @@ after the first two live traces and the first clean build of the reduced workspa
 | --- | ---: | --- |
 | [0. Freeze the control](#phase-0-freeze-the-control) | 1–2 | Reproducible baseline, fixture traces and dependency inventory |
 | [1. Replace the front end](#phase-1-replace-the-front-end) | 3–5 | A verified Responses edit, approval, interrupt and resume |
+| [1.5. Clean up repository metadata](#phase-15-clean-up-repository-metadata) | Parallel | Skel project guidance and issue routing, stock CLI preserved |
 | [2. Separate protocol from location](#phase-2-separate-protocol-from-location) | 2–3 | Explicit routing, unchanged Responses fixtures, incompatible settings rejected |
 | [3. Implement Chat Completions](#phase-3-implement-chat-completions) | 4–7 | Complete streamed tool round trip and correct replay in deterministic tests |
 | [4. Qualify both protocols](#phase-4-qualify-both-protocols) | 3–5 | Four route combinations tested, no duplicate writes or device egress |
@@ -132,7 +133,22 @@ after the first two live traces and the first clean build of the reduced workspa
 **Exit check.** On a clean machine the host runs with the TUI and app-server
 implementations absent from its dependency tree. A denied edit changes no bytes,
 a delayed shell child exits on cancellation and a completed write survives one
-restart exactly once. Keep the stock binary until these checks pass.
+restart exactly once. Keep the stock CLI intact through Phase 4.
+
+### Phase 1.5. Clean up repository metadata
+
+This work can run alongside protocol development.
+
+1. Point active issue templates, contributor instructions, security reporting
+   and release notes at Skel. Archive upstream ownership rules and issue forms.
+2. Check links and references before retiring stale documentation or assets.
+   Preserve upstream attribution, licenses, notices and baseline evidence.
+3. Leave stock CLI sources, build targets, dependencies, helpers, installation
+   scripts, tests and frozen binaries intact. Defer application removal to Phase 5.
+
+**Exit check.** Verify Skel guidance and links, review the diff for changes
+outside documentation and GitHub metadata, and check both frozen CLI versions.
+Passing this check does not authorize removal of stock Codex.
 
 ### Phase 2. Separate protocol from location
 
@@ -232,6 +248,7 @@ Block removal of a component until its replacement passes its fixtures.
 
 ### Phase 5. Remove unused applications
 
+Start only after the full Phase 4 exit check passes.
 Land each numbered step as a separate reversible commit. Keep a green build at
 each boundary. If a test, helper or install check fails, restore the last affected
 group and locate the missing dependency before continuing.

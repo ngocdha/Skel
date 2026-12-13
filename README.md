@@ -21,9 +21,13 @@ server. The [live comparison](docs/local-agent/baseline/nanbeige.md) records
 the successful checks, timeout and retry on Apple Silicon. See the
 [implementation plan](local-coding-agent-plan.md) for remaining work.
 
+See the [changelog](CHANGELOG.md), [contributor guide](docs/contributing.md)
+and [security policy](SECURITY.md).
+
 ## Origins
 
 Skel is an independent project derived from [OpenAI Codex](https://github.com/openai/codex)
 at revision `e783d554bf`. The [upstream README](CODEX-README.md), [Apache 2.0
 license](LICENSE) and [notices](NOTICE) are preserved. Upstream GitHub Actions
 are archived under `.github/upstream-workflows` pending review for Skel.
+Upstream issue forms and ownership rules are archived in [.github/upstream](.github/upstream).
