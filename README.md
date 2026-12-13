@@ -11,12 +11,13 @@ Claude support is unproven.
 
 ## Try Skel
 
-Build the CLI with Rust 1.99.1. For the example below, follow the
+Install rustup. The [workspace toolchain](codex-rs/rust-toolchain.toml) pins
+Rust 1.100.1. For the example below, follow the
 [Studio setup guide](docs/skel/README.md) to start a local model server,
 configure authentication and create the `studio` profile.
 
 ```sh
-cargo build --locked --manifest-path codex-rs/Cargo.toml -p skel
+(cd codex-rs && cargo build --locked -p skel)
 agent=codex-rs/target/debug/skel
 
 "$agent" --profile studio

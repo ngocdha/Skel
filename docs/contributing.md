@@ -7,10 +7,11 @@ Check the [implementation plan](../skel-plan.md) before changing
 the agent. Keep the stock Codex CLI buildable and available for comparison
 until Phase 4 passes. Preserve the [baseline](skel/baseline/README.md).
 
-For thin CLI changes, build from the repository root and run the scripted checks.
+For thin CLI changes, run these checks from the repository root. Rustup
+selects Rust 1.100.1 inside `codex-rs`.
 
 ```sh
-cargo build --locked --manifest-path codex-rs/Cargo.toml -p skel
+(cd codex-rs && cargo build --locked -p skel)
 python3 scripts/verify_skel.py --cli skel --binary codex-rs/target/debug/skel
 ```
 

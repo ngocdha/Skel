@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Updated the Skel Cargo toolchain to Rust 1.100.1.
+
 - Renamed the preview CLI and Cargo package to `skel`. The default home is
   `~/.skel`. See the [guide](docs/skel/README.md) to reuse an earlier home.
 

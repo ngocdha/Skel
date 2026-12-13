@@ -7,11 +7,12 @@ records the same repair and restart checks on Unsloth Studio.
 
 ## Run the host
 
-From the repository root with Rust 1.99.1, run
+From the repository root, run the following commands. The subshell enters
+`codex-rs` so rustup selects the pinned Rust 1.100.1 toolchain.
 
 ```sh
-cargo build --locked --manifest-path codex-rs/Cargo.toml -p skel
-cargo test --locked --manifest-path codex-rs/Cargo.toml -p skel
+(cd codex-rs && cargo build --locked -p skel)
+(cd codex-rs && cargo test --locked -p skel)
 agent=codex-rs/target/debug/skel
 ```
 
