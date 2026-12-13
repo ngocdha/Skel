@@ -81,7 +81,8 @@ Allow **4–7 engineering days** to the first thin Responses host, **13.5–23**
 Phase 4 and **21.5–38** through packaging, including the Phase 2.6 prototype.
 If Phase 3.5 proceeds, add **2–4 days** to both totals and re-estimate
 the additional qualification work from the prototype results.
-Budget the optional Phase 6.5 pilot separately after profiling. Estimates exclude
+Budget the Phase 4.5 review and replication separately once Phase 4 establishes
+the baseline. The packaging estimate also excludes the optional Phase 6.5 pilot. Estimates exclude
 model provisioning, unattended trials and optional optimization work. Re-estimate
 after the first two live traces and the first clean build of the reduced workspace.
 
@@ -96,6 +97,7 @@ after the first two live traces and the first clean build of the reduced workspa
 | [3. Implement Chat Completions](#phase-3-implement-chat-completions) | 4–7 | Complete streamed tool round trip and correct replay in deterministic tests |
 | [3.5. Integrate the Claude CLI adapter](#phase-35-integrate-the-claude-cli-adapter) | 2–4 | Conditional on Phase 2.6 passing and Phase 3 completion |
 | [4. Qualify both protocols](#phase-4-qualify-both-protocols) | 3–5 | Qualify four routes, ChatGPT subscription login and any enabled Claude adapter. Pass the native Linux build and smoke suite before pruning. |
+| [4.5. Cross-harness architecture review and adoption decisions](#phase-45-cross-harness-architecture-review-and-adoption-decisions) | Scope after Phase 4 | Record a decision before pruning. Adopt at most one proven, low-effort change. |
 | [5. Remove unused applications](#phase-5-remove-unused-applications) | 3–6 | Clean release build and retained tests without the old front ends |
 | [6. Simplify the remaining repository](#phase-6-simplify-the-remaining-repository) | 2–4 | Product-only build, install and CI. Further core cuts require evidence. |
 | [6.5. Experiment with model-managed context](#phase-65-experiment-with-model-managed-context) | Optional | Compare a frontier-only opt-in with runtime management and record a keep or defer decision |
@@ -396,9 +398,60 @@ Require passing ChatGPT subscription checks and, if enabled, Claude checks
 on both platforms. Require a passing native Linux build and smoke record
 before removing any stock Codex component. Block removal until its replacement passes its fixtures.
 
+### Phase 4.5. Cross-harness architecture review and adoption decisions
+
+After Phase 4 passes, compare the [design precedents](#design-precedents)
+from Freehand, DeepSeek Harness, Pi, OpenCode and Aider with the frozen Skel
+runtime. **Keep the current architecture unless one change clearly wins.**
+Safety and protocol requirements from earlier phases remain mandatory.
+
+1. **Identify a measured problem.** Map each candidate to an existing Codex
+   capability and a failure or bottleneck observed in Phase 4. Record what
+   would change, maintenance cost, platform impact and how to roll it back.
+   Drop redundant proposals and those without a demonstrated need.
+2. **Check the research.** Cite primary studies, exact revisions, workloads,
+   effect sizes and uncertainty. Require a controlled comparison that isolates
+   the proposed change on relevant coding tasks. Whole-harness scores, bundled
+   ablations, token counts and claims in project documentation cannot establish
+   the value of one feature. Defer candidates with unresolved contrary evidence.
+3. **Screen for ease of adoption before prototyping.** Set a proposed cap of
+   **two engineering days** for one engineer to prototype, integrate, test,
+   document and verify rollback of a candidate. Include hands-on work for
+   Linux and macOS qualification. Require a small, independently reversible
+   change using existing interfaces. Defer designs requiring a broad refactor,
+   a data migration or a new runtime dependency. If the upper estimate exceeds
+   the cap, effort is uncertain or trials would delay Phase 5, defer the work
+   even when the research is compelling. Recheck the estimate after the pilot
+   and stop if the remaining work no longer fits. Never shorten validation
+   to meet the cap.
+4. **Replicate on Skel.** Before scoring, fix one primary metric, the minimum
+   worthwhile gain and the sample size. Test each surviving change separately
+   against the unchanged Phase 4 build using matched frontier model revisions,
+   tasks, budgets and policies. Randomize paired runs, count failures and
+   timeouts, and confirm on independent tasks reserved for this review. Keep
+   the Phase 7 holdout sealed. Publish reproducible commands and sanitized results.
+5. **Require a decisive result.** Apply the [quality, latency and safety gates](#measurements-and-release-rule).
+   For adoption, require the lower 95% confidence bound on the primary gain
+   to reach **15% higher verified throughput** or **20% lower measured spend
+   per verified pass**, as preselected. Use throughput when billing is opaque.
+   Repeat Linux and macOS qualification and preserve local-model compatibility.
+   If several candidates qualify, require a clear head-to-head winner on the
+   same metric, accounting for multiple comparisons. Defer ties and inconclusive
+   results. Limit any adoption to the configurations supported by the evidence.
+
+**Exit check.** Record evidence, effort estimates and decisions for each
+candidate. For deferred designs, document the blocker and what would make
+adoption cheaper. Revisit them after Phase 7 or when the blocker is removed,
+without holding up pruning. Identify components to retain, replace or remove. Selecting none is a
+valid outcome. If one qualifies, land it separately from pruning, rerun Phase 4
+checks and freeze a second control so deletion effects remain measurable.
+Keep the original Phase 4 control intact. Later experiments, including Phase 6.5,
+must meet the same evidence standard before adoption.
+
 ### Phase 5. Remove unused applications
 
-Start only after the full Phase 4 exit check passes.
+Start only after the full Phase 4 exit check and Phase 4.5 review pass.
+Use the last qualified pre-pruning build as the deletion control.
 Repeat the Phase 4 Linux build and smoke suite after each pruning step.
 Land each numbered step as a separate reversible commit. Keep a green build at
 each boundary. If a test, helper or install check fails, restore the last affected
@@ -451,7 +504,7 @@ group and locate the missing dependency before continuing.
 **Exit check.** The ordinary product build reaches none of `codex-tui`,
 `codex-app-server`, `codex-app-server-client`, `codex-exec` or `codex-cli`.
 The release binary, both protocol suites, helper execution and retained tests pass
-on Apple Silicon and the Linux smoke worker. Compare behavior to phase 4 with the
+on Apple Silicon and the Linux smoke worker. Compare behavior to the deletion control with the
 same fixtures. Explain every remaining app-server-related package by its path.
 
 ### Phase 6. Simplify the remaining repository
@@ -520,7 +573,7 @@ not block release.
 ### Phase 7. Benchmark and release
 
 1. Run the [evaluation](#how-to-choose-a-default). Compare frozen stock with
-   the thin host on Responses, then compare the phase 4 host before and after
+   the thin host on Responses, then compare the qualified pre-pruning host before and after
    pruning on each API. Use runtime management for these comparisons. Evaluate
    any Phase 6.5 candidate separately against its matched runtime control.
    Compare protocols only where the same model, server,
@@ -873,6 +926,9 @@ benefit, stay with targeted command output. [Pi's shell implementation](https://
 is a useful precedent for distinguishing full output from a failed save.
 
 ## Design precedents
+
+These are candidates for Phase 4.5 review. Listing a project here does not
+authorize adopting its architecture.
 
 | Design choice | Implementation and trade-off |
 | --- | --- |

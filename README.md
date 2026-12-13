@@ -41,7 +41,7 @@ patch verification, sandbox, approvals and session history across providers.
   locally. Phase 4 will test end-to-end isolation through outages and resume.
 - **Frontier models.** The goal is more verified repairs per hour or lower
   cost per verified repair while preserving correctness. Runtime-managed
-  context is the default. An opt-in experiment will let frontier models
+  context is the default. An optional experiment would let frontier models
   request compaction, prune complete exchanges and keep working notes.
 - **Local models.** Compatibility means completing a verified edit, handling
   interruption and resuming safely within the device’s memory budget. The
@@ -56,13 +56,26 @@ patch verification, sandbox, approvals and session history across providers.
 | 2.6 | Next | Test whether the official Claude CLI can supply one decision at a time using only a personal Team seat’s included usage. Keep tools and history under Skel’s control. |
 | 3 | Planned | Implement streamed Chat Completions, tool calls and history replay regardless of the prototype outcome. |
 | 3.5 | Conditional | Integrate the Claude CLI only if the prototype verifies tool isolation, reliable replay and subscription-only use without paid fallback. |
-| 4 | Planned | Qualify hosted and device routes on both APIs, plus any enabled Claude adapter. Check recovery, duplicate writes and device network isolation. |
-| 5–6 | Planned | Remove unused applications and simplify the workspace, build and CI. |
+| 4 | Planned | Qualify both APIs on hosted and device routes. Verify ChatGPT subscription login and refresh, and Claude if enabled. Require subscription-only use without paid fallback, plus native Linux builds and smoke tests. |
+| 4.5 | Planned | Review designs from Freehand, DeepSeek Harness, Pi, OpenCode and Aider. Adopt at most one change that clears both the evidence and effort requirements. |
+| 5–6 | Planned | Remove unused applications in reversible steps. Repeat Linux smoke tests after each step and require them in CI. |
 | 6.5 | Optional | Compare model-managed context with runtime management on frontier models. Keep runtime management as the default for smaller models. |
-| 7 | Planned | Benchmark against frozen controls, publish compatibility results, package releases and test rollback. |
+| 7 | Planned | Benchmark against frozen controls, publish compatibility results, test installed builds and verify rollback on macOS and Linux. |
 
-**Stock Codex stays intact until Phase 4 passes.** The [implementation plan](skel-plan.md)
-defines the exit criteria, failure tests and benchmark controls for each stage.
+**Stock Codex stays intact until Phase 4 passes.** Pruning starts only after
+the [Phase 4.5 review](skel-plan.md#phase-45-cross-harness-architecture-review-and-adoption-decisions).
+Keeping the current design is a valid outcome.
+
+A candidate needs controlled research and independent Skel benchmarks showing
+at least 15% higher verified throughput or 20% lower measured spend per verified
+pass at the lower 95% confidence bound. It must also pass the quality, latency
+and safety checks. The proposed effort cap is **two engineering days** including
+testing and rollback verification. Defer larger or uncertain changes so they
+don’t delay pruning.
+
+The [implementation plan](skel-plan.md) details recovery, duplicate-write
+prevention, device isolation and the Linux compatibility requirements for all
+remaining phases.
 
 See the [changelog](CHANGELOG.md), [contributor guide](docs/contributing.md)
 and [security policy](SECURITY.md).
