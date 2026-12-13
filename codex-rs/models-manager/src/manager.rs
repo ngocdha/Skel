@@ -526,6 +526,15 @@ impl OpenAiModelsManager {
 }
 
 impl StaticModelsManager {
+    /// Use only bundled metadata, without a cache, discovery or credentials.
+    pub fn bundled() -> Self {
+        Self {
+            remote_models: BUNDLED_MODELS.to_vec(),
+            auth_manager: None,
+            origin: ModelOrigin::Bundled,
+        }
+    }
+
     /// Construct a static model manager with the source of its supplied catalog.
     pub fn new(
         auth_manager: Option<Arc<AuthManager>>,

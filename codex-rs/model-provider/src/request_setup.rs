@@ -13,12 +13,15 @@ use codex_api::ReqwestTransport;
 use codex_api::SharedAuthProvider;
 use codex_features::RuntimeAuthMode;
 use codex_http_client::ClientRouteClass;
+use codex_http_client::HttpClientBuilder;
 use codex_http_client::HttpClientFactory;
+use codex_http_client::RouteAwareClientPool;
 use codex_login::AuthManager;
 use codex_login::AuthOwner;
 use codex_login::CodexAuth;
 use codex_login::default_client::ClientRedirectPolicy;
 use codex_login::default_client::create_client_for_route;
+use codex_login::default_client::default_headers;
 use codex_model_provider_info::GatewayOAuthConfig;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_protocol::error::Result;
@@ -99,6 +102,7 @@ pub fn request_auth_owner(provider: &dyn ModelProvider) -> Option<AuthOwner> {
 }
 
 pub struct ResolvedProviderRequest {
+    pub device: bool,
     pub auth: Option<CodexAuth>,
     pub auth_owner: Option<AuthOwner>,
     pub auth_revision: Option<u64>,
@@ -112,6 +116,19 @@ pub struct ResolvedProviderRequest {
 
 impl ResolvedProviderRequest {
     pub fn http_transport(&self, endpoint: &str) -> Result<ReqwestTransport> {
+        if self.device {
+            // Keep the normal headers and application policy, but never send
+            // device transcripts through a proxy or follow a redirect.
+            let pool = RouteAwareClientPool::with_builder(
+                self.http_client_factory.clone(),
+                ClientRouteClass::Api,
+                HttpClientBuilder::new()
+                    .default_headers(default_headers())
+                    .without_redirects(),
+            )
+            .with_direct_proxy();
+            return Ok(ReqwestTransport::from_route_aware_client_pool(pool));
+        }
         let redirect_policy = if self
             .api_provider
             .headers
@@ -178,6 +195,7 @@ pub async fn resolve_request(
                 .as_ref()
                 .map(|selected| selected.runtime().id().to_owned());
             Ok(ResolvedProviderRequest {
+                device: provider.info().is_device(),
                 auth,
                 auth_owner: resolved_auth
                     .runtime

@@ -44,12 +44,9 @@ use terminal::Terminal;
 use tokio::time::timeout;
 
 #[derive(Parser)]
-#[command(
-    version,
-    about = "Run a local coding session using a named Responses profile"
-)]
+#[command(version, about = "Run a local coding session using a named profile")]
 struct Args {
-    /// Load NAME.config.toml from LOCAL_AGENT_HOME (default ~/.local-agent).
+    /// Load NAME.config.toml from SKEL_HOME (default ~/.skel).
     #[arg(long, global = true, value_name = "NAME")]
     profile: Option<ProfileV2Name>,
     /// Write versioned JSON lines. Disables interactive approvals.
@@ -84,7 +81,7 @@ fn main() -> ExitCode {
         }
         Err(err) if err.is::<Outcome>() => ExitCode::from(130),
         Err(err) => {
-            eprintln!("local-agent: {err:#}");
+            eprintln!("skel: {err:#}");
             ExitCode::FAILURE
         }
     }
@@ -93,7 +90,7 @@ fn main() -> ExitCode {
 async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     let args = Args::parse();
     let profile = args.profile.context("--profile NAME is required")?;
-    let _ = set_default_originator("local_agent".to_string());
+    let _ = set_default_originator("skel".to_string());
     let batch = args.json
         || matches!(args.command, Some(Command::Exec { .. }))
         || !std::io::stdin().is_terminal();
@@ -131,7 +128,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
 }
 
 async fn start(
-    config: Config,
+    mut config: Config,
     resume: Option<ThreadId>,
 ) -> anyhow::Result<(ThreadManager, NewThread)> {
     ensure!(
@@ -208,6 +205,21 @@ async fn start(
         ),
         "{model} requires Code Mode; select a direct-tool model"
     );
+    if config.model_provider.is_device() {
+        ensure!(
+            !info.use_responses_lite,
+            "device routes do not support Responses Lite"
+        );
+        ensure!(
+            config.model_context_window.is_none()
+                || config.model_context_window == info.context_window,
+            "model_context_window exceeds the model limit"
+        );
+        config.model_context_window = info.context_window;
+        // Only Studio can have an env_key here. Check it after validating
+        // the model and before starting the session or any integrations.
+        config.model_provider.api_key()?;
+    }
     let manager = ThreadManager::new(
         &config,
         startup,

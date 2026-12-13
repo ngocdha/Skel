@@ -38,7 +38,7 @@ export CARGO_PROFILE_RELEASE_OPT_LEVEL=0 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=64
 cargo build --release --manifest-path "$rs/Cargo.toml" -p codex-cli --bin codex
 cp "$rs/Cargo.lock" "$control/stock.lock"
 cp "$rs/target/release/codex" "$control/codex"
-cp -R codex-rs/local "$rs/"
+git archive 8b0e55590d codex-rs/local | tar -xf - -C "$control"
 sed -i '' '/^    "lmstudio",/a\
     "local",
 ' "$rs/Cargo.toml"

@@ -16,7 +16,7 @@ other services inside core. Removing the outer applications is straightforward.
 Untangling the engine is a different project.
 
 With no upstream merges, the decision turns on which behavior we must implement
-and verify ourselves. The [earlier agent plan](local-coding-agent-plan.md) still
+and verify ourselves. The [earlier agent plan](skel-plan.md) still
 supplies the profiles, workload and evaluation criteria. Use stock Codex as the
 control for this fork.
 
@@ -191,7 +191,7 @@ a separate test package. Verify those tests on Linux before claiming portability
    launch to first request, time to first useful edit, peak process-tree memory
    separately from model memory, input and tool bytes, and verified tasks per
    hour. Measure clean and incremental builds separately. The
-   [prior loopback timings](local-coding-agent-plan.md#client-timing) only tested
+   [prior loopback timings](skel-plan.md#client-timing) only tested
    prompt and configuration changes. They cannot establish a speedup from a fork.
 5. **Prune once the host passes.** First restrict build and CI targets. Then
    keep the tested 133-package layout as the starting point for repository

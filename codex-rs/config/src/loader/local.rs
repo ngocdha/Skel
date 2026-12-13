@@ -184,6 +184,7 @@ pub(super) async fn load_local_config_layers_with_overrides(
         &trust_context,
         codex_home.as_path(),
         /*strict_config*/ false,
+        overrides.pinned_model_provider.as_deref(),
     )
     .await?;
 

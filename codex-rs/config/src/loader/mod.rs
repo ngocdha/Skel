@@ -456,6 +456,7 @@ pub async fn load_config_layers_state(
             &project_trust_context,
             codex_home,
             strict_config,
+            overrides.pinned_model_provider.as_deref(),
         )
         .await?;
         is_projectless = !project_trust_context.has_project_root_marker
@@ -1893,6 +1894,7 @@ async fn load_project_layers(
     trust_context: &ProjectTrustContext,
     codex_home: &Path,
     strict_config: bool,
+    pinned_model_provider: Option<&str>,
 ) -> io::Result<LoadedProjectLayers> {
     let discovered = discover_project_layers(
         fs,
@@ -1901,6 +1903,7 @@ async fn load_project_layers(
         trust_context,
         codex_home,
         strict_config,
+        pinned_model_provider,
     )
     .await?;
     let mut layers = Vec::with_capacity(discovered.layers.len());
@@ -1939,6 +1942,7 @@ async fn discover_project_layers(
     trust_context: &ProjectTrustContext,
     codex_home: &Path,
     strict_config: bool,
+    pinned_model_provider: Option<&str>,
 ) -> io::Result<DiscoveredProjectLayers> {
     let codex_home_abs = AbsolutePathBuf::from_absolute_path(codex_home)?;
     let codex_home_normalized =
@@ -2017,6 +2021,26 @@ async fn discover_project_layers(
                         &config,
                         dot_codex_abs.as_path(),
                     )?;
+                }
+                if disabled_reason.is_none()
+                    && let Some(id) = pinned_model_provider
+                    && (config
+                        .get("model_providers")
+                        .and_then(|providers| providers.get(id))
+                        .is_some()
+                        || config
+                            .get("model_provider")
+                            .is_some_and(|value| value.as_str() != Some(id))
+                        || config.get("openai_base_url").is_some()
+                        || config.get("chatgpt_base_url").is_some())
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "project configuration redirects the selected provider in {}",
+                            config_file.display()
+                        ),
+                    ));
                 }
                 let ignored_project_config_keys = sanitize_project_config(
                     &mut config,

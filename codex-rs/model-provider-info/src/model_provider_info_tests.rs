@@ -199,7 +199,7 @@ supports_standalone_web_search = true
 }
 
 #[test]
-fn test_deserialize_chat_wire_api_shows_helpful_error() {
+fn wire_api_is_explicit_and_defaults_to_responses() {
     let provider_toml = r#"
 name = "OpenAI using Chat Completions"
 base_url = "https://api.openai.com/v1"
@@ -207,8 +207,37 @@ env_key = "OPENAI_API_KEY"
 wire_api = "chat"
         "#;
 
-    let err = toml::from_str::<ModelProviderInfo>(provider_toml).unwrap_err();
-    assert!(err.to_string().contains(CHAT_WIRE_API_REMOVED_ERROR));
+    let provider: ModelProviderInfo = toml::from_str(provider_toml).unwrap();
+    assert_eq!(provider.wire_api, WireApi::Chat);
+    assert_eq!(provider.wire_api.to_string(), "chat");
+    assert!(provider.validate().is_ok());
+    assert!(
+        toml::to_string(&provider)
+            .unwrap()
+            .contains("wire_api = \"chat\"")
+    );
+    let default: ModelProviderInfo = toml::from_str("").unwrap();
+    assert_eq!(default.wire_api, WireApi::Responses);
+    assert_eq!(default.wire_api.to_string(), "responses");
+    assert!(toml::from_str::<ModelProviderInfo>("wire_api = 'chats'").is_err());
+}
+
+#[test]
+fn chat_rejects_responses_only_settings() {
+    for setting in [
+        "supports_websockets = true",
+        "websocket_connect_timeout_ms = 1",
+        "supports_standalone_web_search = true",
+        "capabilities.remote_compaction = 'v2'",
+        "capabilities.external_web_access = true",
+        "capabilities.cyber_access_programs = true",
+    ] {
+        let provider: ModelProviderInfo = toml::from_str(&format!(
+            "wire_api = 'chat'\nbase_url = 'http://127.0.0.1:11434/v1'\n{setting}"
+        ))
+        .unwrap();
+        assert!(provider.validate().is_err(), "{setting}");
+    }
 }
 
 #[test]

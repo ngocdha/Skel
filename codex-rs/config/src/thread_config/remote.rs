@@ -215,7 +215,7 @@ fn model_provider_from_proto(
 fn model_provider_to_proto(
     id: impl Into<String>,
     provider: ModelProviderInfo,
-) -> proto::ModelProvider {
+) -> Result<proto::ModelProvider, ThreadConfigLoadError> {
     let ModelProviderInfo {
         name,
         base_url,
@@ -245,7 +245,7 @@ fn model_provider_to_proto(
         capabilities,
     } = provider;
 
-    proto::ModelProvider {
+    Ok(proto::ModelProvider {
         id: id.into(),
         name,
         base_url,
@@ -259,7 +259,7 @@ fn model_provider_to_proto(
         capabilities: capabilities.map(|capabilities| proto::ModelProviderCapabilities {
             cyber_access_programs: capabilities.cyber_access_programs,
         }),
-        wire_api: proto_wire_api(wire_api).into(),
+        wire_api: proto_wire_api(wire_api)?.into(),
         query_params: query_params.map(proto_string_map),
         http_headers: http_headers.map(proto_string_map),
         env_http_headers: env_http_headers.map(|values| proto::StringMap { values }),
@@ -272,7 +272,7 @@ fn model_provider_to_proto(
         supports_standalone_web_search,
         project_id,
         location,
-    }
+    })
 }
 
 fn model_provider_auth_from_proto(
@@ -333,9 +333,12 @@ fn proto_string_map(values: HashMap<String, RedactedString>) -> proto::StringMap
 }
 
 #[cfg(test)]
-fn proto_wire_api(wire_api: WireApi) -> proto::WireApi {
+fn proto_wire_api(wire_api: WireApi) -> Result<proto::WireApi, ThreadConfigLoadError> {
     match wire_api {
-        WireApi::Responses => proto::WireApi::Responses,
+        WireApi::Responses => Ok(proto::WireApi::Responses),
+        WireApi::Chat => Err(parse_error(
+            "Chat is unavailable in remote thread configuration",
+        )),
     }
 }
 
@@ -466,6 +469,18 @@ mod tests {
     }
 
     #[test]
+    fn remote_wire_api_rejects_chat_missing_and_unknown_values() {
+        let mut provider = expected_provider();
+        provider.wire_api = WireApi::Chat;
+        assert!(model_provider_to_proto("local", provider).is_err());
+        for wire_api in [0, 2, i32::MAX] {
+            let mut proto = model_provider_to_proto("local", expected_provider()).unwrap();
+            proto.wire_api = wire_api;
+            assert!(model_provider_from_proto(proto).is_err());
+        }
+    }
+
+    #[test]
     fn model_provider_proto_roundtrips_through_domain_type() {
         let mut expected = expected_provider();
         expected.project_id = Some("vertex-project".to_string());
@@ -486,7 +501,7 @@ mod tests {
             }),
         ] {
             expected.capabilities = capabilities;
-            let proto = model_provider_to_proto("local", expected.clone());
+            let proto = model_provider_to_proto("local", expected.clone()).unwrap();
             assert!(proto.supports_standalone_web_search);
             let (id, actual) = model_provider_from_proto(proto).expect("model provider from proto");
             assert_eq!(id, "local");
@@ -501,7 +516,7 @@ mod tests {
             usage_url: None,
             ..expected_provider()
         };
-        let proto = model_provider_to_proto("local", expected.clone());
+        let proto = model_provider_to_proto("local", expected.clone()).unwrap();
         assert!(!proto.supports_standalone_web_search);
         let (id, actual) = model_provider_from_proto(proto).expect("model provider from proto");
 

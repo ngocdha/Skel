@@ -28,7 +28,7 @@ were outside the experiment.
 ## Checks
 
 Each client ran in a fresh temporary home with its own copy of the
-[verification repository](../../../scripts/verify_local_agent.py). The two
+[verification repository](../../../scripts/verify_skel.py). The two
 clients received matching profiles and prompts. The [Studio profile](../studio.config.toml)
 used unattended approvals (`never`), disabled analytics and web search,
 excluded the Studio token from shell environments and applied the same

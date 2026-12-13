@@ -490,6 +490,7 @@ pub(crate) fn create_model_provider_with_runtime(
 #[derive(Clone, Debug)]
 struct ConfiguredModelProvider {
     info: ModelProviderInfo,
+    capabilities: ProviderCapabilities,
     auth_manager: Option<Arc<AuthManager>>,
     // Construct eagerly; report setup failures when auth is requested because the factory is infallible.
     gateway_auth_manager: Option<Result<Arc<GatewayAuthManager>, String>>,
@@ -503,6 +504,13 @@ impl ConfiguredModelProvider {
         auth_manager: Option<Arc<AuthManager>>,
         runtime_auth: Option<(Arc<RuntimeAuthManager>, RuntimeAuthMode)>,
     ) -> Self {
+        // A stateless profile may use its own env_key, never a cached
+        // first-party account or a runtime identity from another route.
+        let (auth_manager, runtime_auth) = if info.is_stateless() {
+            (None, None)
+        } else {
+            (auth_manager, runtime_auth)
+        };
         let gateway_auth_manager = info.gateway_oauth.as_ref().map(|config| {
             info.validate()?;
             let manager = auth_manager
@@ -545,6 +553,7 @@ impl ConfiguredModelProvider {
                 .or(info.base_url.as_deref()),
         );
         Self {
+            capabilities: ProviderCapabilities::from_config(&info),
             info,
             auth_manager,
             gateway_auth_manager,
@@ -605,7 +614,7 @@ impl ModelProvider for ConfiguredModelProvider {
     }
 
     fn capabilities(&self) -> ProviderCapabilities {
-        ProviderCapabilities::from_config(&self.info)
+        self.capabilities
     }
 
     fn approval_review_preferred_model(&self) -> &'static str {
@@ -773,6 +782,10 @@ impl ModelProvider for ConfiguredModelProvider {
                 model_catalog,
                 codex_models_manager::ModelOrigin::ExplicitConfig,
             ));
+        }
+        if self.info.is_stateless() {
+            // No discovery, refresh or shared hosted catalog cache.
+            return Arc::new(StaticModelsManager::bundled());
         }
         let endpoint = Arc::new(
             OpenAiModelsEndpoint::new(

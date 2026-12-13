@@ -75,14 +75,12 @@ class Cli:
 
 
 def add_cli_options(parser):
-    parser.add_argument("--cli", choices=["stock", "local"], default="stock")
+    parser.add_argument("--cli", choices=["stock", "skel"], default="stock")
     parser.add_argument("--binary", help="Executable path or command on PATH")
 
 
 def select_cli(parser, args):
-    binary = shutil.which(
-        args.binary or ("codex" if args.cli == "stock" else "local-agent")
-    )
+    binary = shutil.which(args.binary or ("codex" if args.cli == "stock" else "skel"))
     if not binary:
         parser.error("executable not found, specify --binary")
     return Cli(str(Path(binary).resolve()), args.cli)
@@ -194,7 +192,7 @@ def fixture_env(root):
     return {
         "HOME": str(root),
         "CODEX_HOME": str(home),
-        "LOCAL_AGENT_HOME": str(home),
+        "SKEL_HOME": str(home),
         "TMPDIR": str(root / "tmp"),
         "PATH": os.environ["PATH"],
         "LANG": "en_US.UTF-8",
@@ -262,7 +260,7 @@ def probe(cli, server, root, model, arm):
         ):
             return {"legacy_rejected_before_request": True}
         raise RuntimeError("The legacy-profile behavior changed")
-    if cli.kind == "local" and model != "fixture-model":
+    if cli.kind == "skel" and model != "fixture-model":
         if (
             proc.returncode
             and not server.requests

@@ -1006,6 +1006,7 @@ impl ModelClient {
         {
             // Call creation and its sideband share the captured credentials and account policy.
             return Ok(CurrentClientSetup {
+                device: call_setup.device,
                 auth: call_setup.auth.clone(),
                 auth_owner: call_setup.auth_owner.clone(),
                 auth_revision: call_setup.auth_revision,
@@ -1515,7 +1516,9 @@ impl ModelClient {
     }
 
     fn active_websocket_generation(&self) -> Option<u64> {
-        if !self.state.provider.info().supports_websockets {
+        if self.state.provider.info().is_stateless()
+            || !self.state.provider.info().supports_websockets
+        {
             return None;
         }
         let state = self.websocket_state();
@@ -3024,6 +3027,9 @@ impl ModelClientSession {
     ) -> Result<OpenedModelResponse> {
         let wire_api = self.client.state.provider.info().wire_api;
         match wire_api {
+            WireApi::Chat => Err(CodexErr::InvalidRequest(
+                "Chat Completions dispatch is not yet implemented".into(),
+            )),
             WireApi::Responses => {
                 if let Some(generation) = self.client.active_websocket_generation() {
                     if self.websocket_generation != generation {
@@ -3072,7 +3078,9 @@ impl ModelClientSession {
         session_telemetry: &SessionTelemetry,
         err: &CodexErr,
     ) -> bool {
-        if !self.client.state.provider.info().supports_websockets {
+        if self.client.state.provider.info().is_stateless()
+            || !self.client.state.provider.info().supports_websockets
+        {
             return false;
         }
         let activated = {

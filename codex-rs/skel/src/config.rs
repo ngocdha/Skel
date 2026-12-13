@@ -1,0 +1,689 @@
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use anyhow::Context;
+use anyhow::ensure;
+use codex_cloud_config::managed_config_bundle_loader_for_storage;
+use codex_config::ApplicationRequirementsToml;
+use codex_config::LoaderOverrides;
+use codex_config::NetworkDomainPermissionToml;
+use codex_config::ProfileV2Name;
+use codex_config::config_toml::ConfigToml;
+use codex_config::config_toml::ResponseProcessMode;
+use codex_core::config::ConfigBuilder;
+use codex_core::config::ConfigOverrides;
+use codex_core::config::resolve_profile_v2_config_path;
+use codex_core_api::AbsolutePathBuf;
+use codex_core_api::ApprovalsReviewer;
+use codex_core_api::Arg0DispatchPaths;
+use codex_core_api::Config;
+use codex_core_api::ConfigLoadOptions;
+use codex_core_api::Feature;
+use codex_core_api::OPENAI_PROVIDER_ID;
+use codex_core_api::ThreadStoreConfig;
+use codex_core_api::WebSearchMode;
+use codex_core_api::bootstrap_auth_config;
+use codex_core_api::load_config_toml_with_layer_stack;
+
+use codex_http_client::DestinationPolicy;
+use codex_http_client::NetworkPolicy;
+use codex_http_client::NetworkPolicyController;
+use codex_login::AuthRouteConfig;
+use codex_model_provider_info::LEGACY_OLLAMA_CHAT_PROVIDER_ID;
+use codex_model_provider_info::ModelProviderInfo;
+use codex_model_provider_info::OLLAMA_CHAT_PROVIDER_REMOVED_ERROR;
+use codex_model_provider_info::RemoteCompactionSupport;
+use codex_model_provider_info::WireApi;
+use codex_model_provider_info::uses_builtin_auth;
+use codex_protocol::config_types::EnvironmentVariablePattern;
+
+// Match the provider and credential name emitted by Unsloth Studio for Codex.
+const STUDIO_PROVIDER: &str = "unsloth_api";
+const STUDIO_TOKEN: &str = "UNSLOTH_STUDIO_AUTH_TOKEN";
+const HOSTED_CHAT_TOKEN: &str = "HOSTED_CHAT_API_KEY";
+
+const STATELESS_DISABLED: &[Feature] = &[
+    Feature::IncrementalTools,
+    Feature::IncrementalToolsLegacy,
+    Feature::IncrementalToolsLegacyGcp,
+    Feature::ApiKeyModelDiscovery,
+    Feature::RuntimeAgentInstances,
+    Feature::ImageGeneration,
+];
+const DEVICE_DISABLED: &[Feature] = &[Feature::SystemProxyFallback, Feature::RespectSystemProxy];
+
+// Same application-level host allowlist as stock exec, independent of the
+// tool sandbox. These sessions have a single account and no policy reload UI.
+fn network_policy(
+    application: Option<&ApplicationRequirementsToml>,
+) -> anyhow::Result<NetworkPolicy> {
+    let controller = NetworkPolicyController::default();
+    let policy = controller.policy();
+    let destinations = match application.and_then(|a| a.network.as_ref()) {
+        Some(network) if network.enabled => DestinationPolicy::Restricted {
+            allowed_hosts: network
+                .domains
+                .iter()
+                .filter(|(_, access)| **access == NetworkDomainPermissionToml::Allow)
+                .map(|(host, _)| host.clone())
+                .collect(),
+        },
+        _ => DestinationPolicy::Unrestricted,
+    };
+    ensure!(
+        controller.publish(policy.revision(), destinations),
+        "network policy revoked"
+    );
+    Ok(policy)
+}
+
+/// Select the host home before arg0 creates aliases or loads dotenv.
+pub fn isolate_home() -> anyhow::Result<()> {
+    // The filesystem helper runs with a scrubbed environment and may not
+    // access any home. arg0 handles it before any config or auth lookup.
+    if std::env::args_os().nth(1).as_deref()
+        == Some(codex_exec_server::CODEX_FS_HELPER_ARG1.as_ref())
+    {
+        return Ok(());
+    }
+    let user = dirs::home_dir().context("cannot resolve home directory")?;
+    let home = std::env::var_os("SKEL_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| user.join(".skel"));
+    ensure!(home.is_absolute(), "SKEL_HOME must be absolute");
+    std::fs::create_dir_all(&home)?;
+    let home = home.canonicalize()?;
+    let stock = user.join(".codex");
+    ensure!(
+        !home.starts_with(stock.canonicalize().unwrap_or(stock)),
+        "choose a home outside ~/.codex"
+    );
+    ensure!(home.to_str().is_some(), "SKEL_HOME must be UTF-8");
+    // SAFETY: main is still single-threaded. Child helpers inherit both paths.
+    unsafe {
+        std::env::set_var("CODEX_HOME", &home);
+        std::env::set_var("CODEX_SQLITE_HOME", &home);
+    }
+    Ok(())
+}
+
+fn loopback(url: &str) -> bool {
+    url.strip_suffix('/')
+        .unwrap_or(url)
+        .strip_prefix("http://")
+        .and_then(|s| s.strip_suffix("/v1"))
+        .and_then(|s| s.parse::<SocketAddr>().ok())
+        .is_some_and(|addr| addr.ip().is_loopback() && addr.port() != 0)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    OpenAi,
+    HostedChat,
+    Device(WireApi),
+}
+
+impl Route {
+    fn select(id: &str, base: &ConfigToml) -> anyhow::Result<Self> {
+        ensure!(
+            id != LEGACY_OLLAMA_CHAT_PROVIDER_ID,
+            "{OLLAMA_CHAT_PROVIDER_REMOVED_ERROR}"
+        );
+        if id == OPENAI_PROVIDER_ID {
+            ensure!(
+                !base.model_providers.contains_key(id),
+                "built-in OpenAI overrides are unsupported"
+            );
+            return Ok(Self::OpenAi);
+        }
+        let p = base
+            .model_providers
+            .get(id)
+            .context("define the selected provider in the Skel home")?;
+        let url = p.base_url.as_deref().context("pin the provider base_url")?;
+        ensure!(
+            !uses_builtin_auth(&p.name)
+                && !p.requires_openai_auth
+                && p.experimental_bearer_token.is_none()
+                && p.auth.is_none()
+                && p.gateway_oauth.is_none()
+                && p.aws.is_none()
+                && p.credential_file.is_none()
+                && p.http_headers.is_none()
+                && p.env_http_headers.is_none()
+                && p.query_params.is_none()
+                && p.model_catalog_url.is_none()
+                && p.usage_url.is_none(),
+            "custom routes cannot use built-in auth, inline credentials, headers or auxiliary endpoints"
+        );
+        ensure!(
+            !p.supports_websockets && p.websocket_connect_timeout_ms.is_none(),
+            "stateless routes do not support WebSockets"
+        );
+        let caps = p.capabilities.unwrap_or_default();
+        ensure!(
+            caps.remote_compaction != Some(RemoteCompactionSupport::V2),
+            "stateless routes require local compaction, remove remote_compaction = \"v2\""
+        );
+        ensure!(
+            !p.supports_standalone_web_search
+                && caps.external_web_access != Some(true)
+                && caps.cyber_access_programs != Some(true),
+            "stateless routes do not support hosted search or access programs"
+        );
+        if id == "hosted_chat" {
+            let endpoint =
+                codex_http_client::validate_https_endpoint_url(url, "hosted_chat.base_url")
+                    .map_err(anyhow::Error::msg)?;
+            ensure!(
+                p.wire_api == WireApi::Chat
+                    && endpoint
+                        .domain()
+                        .is_some_and(|host| host.contains('.') && !host.ends_with(".localhost"))
+                    && endpoint.path().trim_end_matches('/') == "/v1"
+                    && endpoint.query().is_none()
+                    && endpoint.as_str() == url
+                    && p.env_key.as_deref() == Some(HOSTED_CHAT_TOKEN),
+                "hosted_chat requires wire_api = \"chat\", a pinned HTTPS /v1 base and env_key = \"{HOSTED_CHAT_TOKEN}\""
+            );
+            return Ok(Self::HostedChat);
+        }
+        ensure!(
+            loopback(url),
+            "device providers require a numeric loopback HTTP /v1 URL with an explicit port"
+        );
+        let model = base
+            .model
+            .as_deref()
+            .context("model required")?
+            .trim()
+            .to_ascii_lowercase();
+        ensure!(
+            !model.ends_with(":cloud")
+                && !model.ends_with("-cloud")
+                && !model.starts_with("cloud/"),
+            "cloud model aliases are forbidden on device routes"
+        );
+        if id == STUDIO_PROVIDER {
+            ensure!(
+                p.wire_api == WireApi::Responses && p.env_key.as_deref() == Some(STUDIO_TOKEN),
+                "Studio requires Responses and env_key = \"{STUDIO_TOKEN}\""
+            );
+        } else {
+            ensure!(
+                p.env_key.is_none(),
+                "only unsloth_api supports device authentication"
+            );
+        }
+        Ok(Self::Device(p.wire_api))
+    }
+
+    fn disabled_features(self) -> impl Iterator<Item = Feature> {
+        let device = if matches!(self, Self::Device(_)) {
+            DEVICE_DISABLED
+        } else {
+            &[]
+        };
+        STATELESS_DISABLED.iter().chain(device).copied()
+    }
+
+    fn validate_settings(self, cfg: &ConfigToml) -> anyhow::Result<()> {
+        let window = cfg.model_context_window;
+        ensure!(
+            window.is_none_or(|n| n > 0),
+            "model_context_window must be positive"
+        );
+        ensure!(
+            cfg.model_auto_compact_token_limit
+                .is_none_or(|n| n > 0 && window.is_none_or(|w| n <= w)),
+            "model_auto_compact_token_limit must be positive and fit model_context_window"
+        );
+        let features = cfg
+            .features
+            .as_ref()
+            .map(|f| f.entries())
+            .unwrap_or_default();
+        for feature in [
+            Feature::CodeMode,
+            Feature::CodeModeOnly,
+            Feature::CodeModePrewarm,
+        ] {
+            ensure!(
+                features.get(feature.key()) != Some(&true),
+                "skel requires direct tools, disable features.{}",
+                feature.key()
+            );
+        }
+        if self != Self::OpenAi {
+            for feature in self.disabled_features() {
+                ensure!(
+                    features.get(feature.key()) != Some(&true),
+                    "stateless routes cannot enable features.{}",
+                    feature.key()
+                );
+            }
+            ensure!(
+                cfg.web_search
+                    .is_none_or(|mode| mode == WebSearchMode::Disabled),
+                "stateless routes require web_search = \"disabled\""
+            );
+        }
+        if self == Self::Device(WireApi::Responses) {
+            ensure!(
+                cfg.responses.as_ref().and_then(|r| r.process_mode)
+                    != Some(ResponseProcessMode::Streaming),
+                "device Responses requires responses.process_mode = \"after_complete_response\""
+            );
+        }
+        if matches!(self, Self::HostedChat | Self::Device(WireApi::Chat)) {
+            ensure!(
+                cfg.responses.is_none()
+                    && cfg.responses_api_metadata.is_none()
+                    && cfg.model_reasoning_summary.is_none(),
+                "Chat Completions cannot use Responses settings or reasoning summaries"
+            );
+        }
+        Ok(())
+    }
+}
+
+pub async fn load(
+    home: AbsolutePathBuf,
+    profile: ProfileV2Name,
+    paths: Arg0DispatchPaths,
+    ephemeral: bool,
+) -> anyhow::Result<Config> {
+    let cwd = AbsolutePathBuf::current_dir()?;
+    let path = resolve_profile_v2_config_path(&home, &profile);
+    ensure!(path.is_file(), "missing profile {}", path.display());
+    let loader = LoaderOverrides {
+        user_config_path: Some(path),
+        user_config_profile: Some(profile),
+        ..Default::default()
+    };
+    // Establish the user's destination independently of any project layer.
+    let bootstrap = load_config_toml_with_layer_stack(
+        &home,
+        Some(&cwd),
+        vec![],
+        ConfigLoadOptions {
+            loader_overrides: LoaderOverrides {
+                ignore_project_config: true,
+                ..loader.clone()
+            },
+            strict_config: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    let mut auth = bootstrap_auth_config(&home, &bootstrap)?;
+    let base = &bootstrap.config_toml;
+    let user = bootstrap
+        .config_layer_stack
+        .effective_user_config()
+        .context("missing user configuration")?;
+    let id = base
+        .model_provider
+        .as_deref()
+        .context("select model_provider explicitly")?;
+    ensure!(
+        user.get("model_provider").and_then(|v| v.as_str()) == Some(id)
+            && user.get("model").and_then(|v| v.as_str()) == base.model.as_deref()
+            && base.model.as_ref().is_some_and(|m| !m.trim().is_empty()),
+        "set model and model_provider in the Skel home"
+    );
+    ensure!(
+        auth.chatgpt_base_url.is_none() && base.openai_base_url.is_none(),
+        "hosted endpoint overrides are unsupported"
+    );
+    let route = Route::select(id, base)?;
+    let loader = LoaderOverrides {
+        pinned_model_provider: Some(id.to_owned()),
+        ..loader
+    };
+    if let Some(provider) = base.model_providers.get(id) {
+        let pinned: ModelProviderInfo = user
+            .get("model_providers")
+            .and_then(|providers| providers.get(id))
+            .context("pin the provider in the Skel home")?
+            .clone()
+            .try_into()?;
+        ensure!(provider == &pinned, "provider differs from the Skel home");
+    }
+    let validate = |resolved: &ConfigToml| -> std::io::Result<()> {
+        if resolved.model != base.model
+            || resolved.model_provider != base.model_provider
+            || resolved.model_providers.get(id) != base.model_providers.get(id)
+            || resolved.model_context_window != base.model_context_window
+            || resolved.model_catalog_json != base.model_catalog_json
+            || resolved.model_auto_compact_token_limit != base.model_auto_compact_token_limit
+            || resolved.model_auto_compact_token_limit_scope
+                != base.model_auto_compact_token_limit_scope
+            || resolved.openai_base_url != base.openai_base_url
+            || resolved.chatgpt_base_url != base.chatgpt_base_url
+        {
+            return Err(std::io::Error::other(
+                "configuration redirects the selected profile",
+            ));
+        }
+        route
+            .validate_settings(resolved)
+            .map_err(std::io::Error::other)
+    };
+    let hosted = route == Route::OpenAi;
+    let store = auth.auth_credentials_store_mode;
+    let requirements = bootstrap.config_layer_stack.requirements_toml();
+    let local_policy = network_policy(requirements.application.as_ref())?;
+    let cloud = if hosted {
+        // Reject project redirection before consulting the hosted credential
+        // store or fetching managed policy. Recheck after applying that policy.
+        let layered = load_config_toml_with_layer_stack(
+            &home,
+            Some(&cwd),
+            vec![],
+            ConfigLoadOptions {
+                loader_overrides: loader.clone(),
+                strict_config: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+        validate(&layered.config_toml)?;
+        let factory = auth
+            .auth_route_config
+            .http_client_factory()
+            .clone()
+            .with_network_policy(local_policy);
+        auth.auth_route_config = AuthRouteConfig::from_http_client_factory(factory.clone())
+            .with_local_bootstrap_factory(factory);
+        managed_config_bundle_loader_for_storage(auth, requirements, false, None).await?
+    } else {
+        ensure!(
+            !requirements.requires_remote_config(),
+            "local sessions cannot fetch required remote policy"
+        );
+        Default::default()
+    };
+    let mut config = ConfigBuilder::default()
+        .codex_home(home.to_path_buf())
+        .loader_overrides(loader)
+        .harness_overrides(ConfigOverrides {
+            codex_self_exe: paths.codex_self_exe,
+            codex_linux_sandbox_exe: paths.codex_linux_sandbox_exe,
+            ephemeral: Some(ephemeral),
+            ..Default::default()
+        })
+        .strict_config(true)
+        .cloud_config_bundle(cloud)
+        .build_with_validation(|resolved, _, _| validate(resolved))
+        .await?;
+    let stack = &config.config_layer_stack;
+    stack.ensure_config_server_applied()?;
+    let policy = network_policy(stack.requirements_toml().application.as_ref())?;
+    config.application_network_policy = if hosted {
+        policy
+    } else {
+        let base_url = config
+            .model_provider
+            .base_url
+            .as_deref()
+            .context("missing local endpoint")?;
+        let path = match config.model_provider.wire_api {
+            WireApi::Responses => "responses",
+            WireApi::Chat => "chat/completions",
+        };
+        let endpoint = format!("{}/{path}", base_url.trim_end_matches('/')).parse()?;
+        policy.acquire(&endpoint)?;
+        policy.restrict_to_endpoints([endpoint].into())
+    };
+    ensure!(
+        stack.requirements().local_allowed(),
+        "managed policy forbids local execution"
+    );
+    ensure!(
+        config.model_provider_id == id
+            && config.model == base.model
+            && !config.chatgpt_base_url_is_explicit
+            && if hosted {
+                config.model_provider.base_url.is_none()
+            } else {
+                base.model_providers.get(id) == Some(&config.model_provider)
+            },
+        "resolved model or destination differs from selected profile"
+    );
+    ensure!(
+        config.sqlite.home() == home.as_path()
+            && matches!(config.experimental_thread_store, ThreadStoreConfig::Local),
+        "skel requires local storage under SKEL_HOME"
+    );
+    // ConfigBuilder defaults development builds to file storage. As in the
+    // sample, use bootstrap semantics, with final managed requirements first.
+    config.cli_auth_credentials_store_mode = stack
+        .requirements()
+        .cli_auth_credentials_store
+        .as_ref()
+        .map_or(store, |r| r.value);
+    ensure!(
+        config.approvals_reviewer == ApprovalsReviewer::User
+            && !stack
+                .requirements()
+                .auto_review_required_for_model(config.model.as_deref().context("model required")?),
+        "automatic approval review is unsupported"
+    );
+    ensure!(
+        stack.requirements().managed_hooks.is_none(),
+        "mandatory hooks are unsupported"
+    );
+    ensure!(
+        !config
+            .mcp_servers
+            .get()
+            .values()
+            .any(|s| s.enabled && s.required),
+        "required MCP servers are unsupported"
+    );
+    // Stop before credential resolution, model discovery or session startup.
+    ensure!(
+        config.model_provider.wire_api != WireApi::Chat,
+        "Chat Completions dispatch is not yet implemented"
+    );
+    if matches!(route, Route::Device(_)) {
+        config
+            .model_provider
+            .capabilities
+            .get_or_insert_default()
+            .device = true;
+        config
+            .model_providers
+            .insert(id.to_owned(), config.model_provider.clone());
+        config.response_process_mode = ResponseProcessMode::AfterCompleteResponse;
+        for feature in route.disabled_features() {
+            config.features.set_enabled(feature, false)?;
+            ensure!(
+                !config.features.enabled(feature),
+                "managed features.{} conflicts with device inference",
+                feature.key()
+            );
+        }
+        config.respect_system_proxy = false;
+    }
+    // A user might export either token and then select another profile.
+    let shell = &mut config.permissions.shell_environment_policy;
+    let mut tokens = vec![STUDIO_TOKEN, HOSTED_CHAT_TOKEN];
+    if config.model_provider.is_device() {
+        tokens.extend(["OPENAI_API_KEY", "CODEX_API_KEY"]);
+    }
+    for token in tokens {
+        shell
+            .exclude
+            .push(EnvironmentVariablePattern::new_case_insensitive(token));
+        shell
+            .r#set
+            .retain(|key, _| !key.eq_ignore_ascii_case(token));
+    }
+    config.mcp_servers.set(Default::default())?;
+    config.web_search_mode.set(WebSearchMode::Disabled)?;
+    config.web_search_mode_was_explicit = true;
+    config.agents_enabled = false;
+    config.experimental_request_user_input_enabled = false;
+    config.update_plan_enabled = false;
+    config.analytics_enabled = Some(false);
+    config.notify = None;
+    for feature in [
+        Feature::Apps,
+        Feature::Plugins,
+        Feature::CodexHooks,
+        Feature::PluginHooks,
+        Feature::MultiAgentV2,
+        Feature::ToolSuggest,
+        Feature::Goals,
+        Feature::ViewImage,
+        Feature::ImageGeneration,
+        Feature::BrowserUse,
+        Feature::ComputerUse,
+        Feature::CodeMode,
+        Feature::CodeModeOnly,
+        Feature::CodeModePrewarm,
+    ] {
+        config.features.set_enabled(feature, false)?;
+    }
+    Ok(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Route;
+    use super::load;
+    use super::loopback;
+    use super::network_policy;
+    use codex_config::ApplicationNetworkRequirementsToml;
+    use codex_config::ApplicationRequirementsToml;
+    use codex_config::NetworkDomainPermissionToml;
+    use codex_config::config_toml::ConfigToml;
+    use codex_core_api::AbsolutePathBuf;
+    use codex_core_api::Arg0DispatchPaths;
+    use codex_core_api::AuthCredentialsStoreMode;
+    use codex_model_provider_info::ModelProviderInfo;
+    use codex_model_provider_info::WireApi;
+
+    #[test]
+    fn route_selection_keeps_location_and_wire_independent() -> anyhow::Result<()> {
+        let mut base = ConfigToml {
+            model: Some("fixture".into()),
+            ..Default::default()
+        };
+        assert_eq!(Route::select("openai", &base)?, Route::OpenAi);
+        for wire_api in [WireApi::Chat, WireApi::Responses] {
+            base.model_providers.insert(
+                "local".into(),
+                ModelProviderInfo {
+                    name: "local".into(),
+                    base_url: Some("http://127.0.0.1:11434/v1".into()),
+                    wire_api,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(Route::select("local", &base)?, Route::Device(wire_api));
+        }
+        base.model_providers.insert(
+            "hosted_chat".into(),
+            ModelProviderInfo {
+                name: "hosted".into(),
+                base_url: Some("https://api.openai.com/v1".into()),
+                env_key: Some("HOSTED_CHAT_API_KEY".into()),
+                wire_api: WireApi::Chat,
+                ..Default::default()
+            },
+        );
+        assert_eq!(Route::select("hosted_chat", &base)?, Route::HostedChat);
+        Ok(())
+    }
+
+    #[test]
+    fn managed_hosts_remain_restricted() -> anyhow::Result<()> {
+        let application = ApplicationRequirementsToml {
+            network: Some(ApplicationNetworkRequirementsToml {
+                enabled: true,
+                domains: [(
+                    "allowed.invalid".to_string(),
+                    NetworkDomainPermissionToml::Allow,
+                )]
+                .into(),
+            }),
+            ..Default::default()
+        };
+        let policy = network_policy(Some(&application))?;
+        assert!(policy.acquire(&"https://allowed.invalid/".parse()?).is_ok());
+        assert!(policy.acquire(&"https://other.invalid/".parse()?).is_err());
+        assert!(
+            policy
+                .acquire(&"http://127.0.0.1:9999/v1/responses".parse()?)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn profile_keeps_keyring_even_in_development_builds() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        std::fs::write(
+            home.join("config.toml"),
+            r#"
+cli_auth_credentials_store = "keyring"
+[model_providers.fixture]
+name = "fixture"
+base_url = "http://127.0.0.1:9999/v1"
+"#,
+        )?;
+        std::fs::write(
+            home.join("test.config.toml"),
+            "model = 'fixture'\nmodel_provider = 'fixture'\n",
+        )?;
+        let config = Box::pin(load(
+            home,
+            "test".parse()?,
+            Arg0DispatchPaths::default(),
+            true,
+        ))
+        .await?;
+        assert!(config.model_provider.is_device());
+        assert_eq!(config.model_provider.wire_api, WireApi::Responses);
+        let policy = &config.application_network_policy;
+        assert!(
+            policy
+                .acquire(&"http://127.0.0.1:9999/v1/responses".parse()?)
+                .is_ok()
+        );
+        assert!(
+            policy
+                .acquire(&"http://127.0.0.1:9998/v1/responses".parse()?)
+                .is_err()
+        );
+        assert!(
+            policy
+                .acquire(&"https://api.openai.com/v1/responses".parse()?)
+                .is_err()
+        );
+        assert_eq!(
+            config.cli_auth_credentials_store_mode,
+            AuthCredentialsStoreMode::Keyring
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn loopback_has_no_credentials_or_ambiguous_authority() {
+        assert!(loopback("http://127.0.0.1:11434/v1"));
+        assert!(loopback("http://[::1]:8080/v1/"));
+        for url in [
+            "http://127.0.0.1:80@host/v1",
+            "http://host:8000/v1",
+            "http://127.0.0.1:0/v1",
+            "http://127.0.0.1:8080/other",
+            "http://127.0.0.1:8080/v1?q=1",
+        ] {
+            assert!(!loopback(url));
+        }
+    }
+}

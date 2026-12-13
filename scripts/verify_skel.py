@@ -1,4 +1,4 @@
-"""Offline Responses acceptance tests for stock exec and local-agent (POSIX)."""
+"""Offline Responses acceptance tests for stock exec and skel (POSIX)."""
 
 import argparse
 import json
@@ -40,9 +40,7 @@ PATCH"""
 CHECK = "python3 -B test_counter.py && printf test_passed"
 STUDIO_KEY = "UNSLOTH_STUDIO_AUTH_TOKEN"
 STUDIO_TOKEN = "fixture-studio-token"
-STUDIO_PROFILE = (
-    Path(__file__).resolve().parents[1] / "docs/local-agent/studio.config.toml"
-)
+STUDIO_PROFILE = Path(__file__).resolve().parents[1] / "docs/skel/studio.config.toml"
 STUDIO_FAILURES = ("studio-missing", "studio-wrong-key", "studio-redirect")
 
 
@@ -279,7 +277,7 @@ def launch(cli, server, cwd, env, case, resume=None):
         ),
         flush=True,
     )
-    if cli.kind == "local":
+    if cli.kind == "skel":
         require(
             all(e["version"] == 1 for e in events), "protocol", "unversioned output"
         )
@@ -316,7 +314,7 @@ def launch(cli, server, cwd, env, case, resume=None):
         require(status != 0, "command", "expected interruption")
         return
     first = requests[0]
-    if cli.kind == "local":
+    if cli.kind == "skel":
         require(
             trace(first)["tools"] == ["exec_command", "write_stdin"],
             "protocol",
@@ -455,11 +453,11 @@ def run_case(cli, server, case):
         cwd = checkout(root, env)
         before = snapshot(cwd.parent)
         verify(cwd, before, False)
-        if cli.kind == "local":
+        if cli.kind == "skel":
             env["CODEX_HOME"] = str(root / "unused-stock-home")
         profile = HEADLESS
         if case.startswith("studio"):
-            require(cli.kind == "local", "protocol", "Studio tests require --cli local")
+            require(cli.kind == "skel", "protocol", "Studio tests require --cli skel")
             config = ""
             profile = STUDIO_PROFILE.read_text().replace(
                 "127.0.0.1:8888", f"127.0.0.1:{server.server_port}"
@@ -481,9 +479,9 @@ def run_case(cli, server, case):
             config += f'[mcp_servers.unwanted]\ncommand = "/usr/bin/touch"\nargs = [{json.dumps(str(root / "unwanted"))}]\n'
         if case in ("redirect", "studio-redirect"):
             require(
-                cli.kind == "local",
+                cli.kind == "skel",
                 "protocol",
-                "profile validation requires --cli local",
+                "profile validation requires --cli skel",
             )
             project = cwd.parent / ".codex"
             project.mkdir()
@@ -500,7 +498,7 @@ def run_case(cli, server, case):
         (home / "freehand.config.toml").write_text(profile)
         if case == "interactive":
             require(
-                cli.kind == "local", "protocol", "interactive test requires --cli local"
+                cli.kind == "skel", "protocol", "interactive test requires --cli skel"
             )
             (home / "freehand.config.toml").write_text(
                 HEADLESS
@@ -520,7 +518,7 @@ def run_case(cli, server, case):
             launch(cli, server, cwd, env, "resume", thread)
         if case != "interrupt":
             verify(cwd, before, case == "repair")
-        if cli.kind == "local":
+        if cli.kind == "skel":
             require(
                 not (root / "unwanted").exists(), "protocol", "inherited MCP started"
             )
@@ -566,7 +564,7 @@ def main():
         "disconnect",
         "interrupt",
     ]
-    if not args.case and cli.kind == "local":
+    if not args.case and cli.kind == "skel":
         cases.extend(
             [
                 "redirect",

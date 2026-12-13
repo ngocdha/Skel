@@ -264,7 +264,11 @@ impl Session {
         self: &Arc<Self>,
         input: PrewarmInput,
     ) -> PrewarmEligibility {
-        let websocket_connect_timeout = self.provider().await.websocket_connect_timeout();
+        let provider = self.provider().await;
+        if provider.is_stateless() {
+            return PrewarmEligibility::Ineligible;
+        }
+        let websocket_connect_timeout = provider.websocket_connect_timeout();
         let mut state = self.state.lock().await;
         if state.shutting_down {
             return PrewarmEligibility::Ineligible;

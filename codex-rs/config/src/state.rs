@@ -61,6 +61,9 @@ pub struct LoaderOverrides {
     pub ignore_user_config: bool,
     /// Skip project-root discovery and all project configuration layers.
     pub ignore_project_config: bool,
+    /// Fail on project attempts to replace this provider, even when ordinary
+    /// project sanitization would discard the override with a warning.
+    pub pinned_model_provider: Option<String>,
     pub ignore_user_and_project_exec_policy_rules: bool,
     //TODO(gt): Add a macos_ prefix to this field and remove the target_os check.
     #[cfg(target_os = "macos")]
@@ -86,6 +89,7 @@ impl LoaderOverrides {
             ignore_login_requirements: false,
             ignore_user_config: false,
             ignore_project_config: false,
+            pinned_model_provider: None,
             ignore_user_and_project_exec_policy_rules: false,
             #[cfg(target_os = "macos")]
             managed_preferences_base64: Some(String::new()),

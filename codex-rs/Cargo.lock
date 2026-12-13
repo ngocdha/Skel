@@ -4221,28 +4221,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "codex-local"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "clap",
- "codex-cloud-config",
- "codex-config",
- "codex-core",
- "codex-core-api",
- "codex-exec-server",
- "codex-history",
- "codex-http-client",
- "codex-login",
- "codex-protocol",
- "codex-thread-store",
- "dirs",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
 name = "codex-login"
 version = "0.0.0"
 dependencies = [
@@ -15294,6 +15272,29 @@ name = "siphasher"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ee5873ec9cce0195efcb7a4e9507a04cd49aec9c83d0389df45b1ef7ba2e649"
+
+[[package]]
+name = "skel"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "codex-cloud-config",
+ "codex-config",
+ "codex-core",
+ "codex-core-api",
+ "codex-exec-server",
+ "codex-history",
+ "codex-http-client",
+ "codex-login",
+ "codex-model-provider-info",
+ "codex-protocol",
+ "codex-thread-store",
+ "dirs",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
 
 [[package]]
 name = "slab"

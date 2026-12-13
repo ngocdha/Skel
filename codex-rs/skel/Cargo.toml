@@ -1,11 +1,11 @@
 [package]
-name = "codex-local"
+name = "skel"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "local-agent"
+name = "skel"
 path = "src/main.rs"
 
 [lints]
@@ -22,6 +22,7 @@ codex-exec-server = { workspace = true }
 codex-history = { workspace = true }
 codex-http-client = { workspace = true }
 codex-login = { workspace = true }
+codex-model-provider-info = { workspace = true }
 codex-protocol = { workspace = true }
 codex-thread-store = { workspace = true }
 dirs = { workspace = true }

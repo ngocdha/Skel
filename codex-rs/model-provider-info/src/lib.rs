@@ -112,39 +112,27 @@ pub const AMAZON_BEDROCK_DEFAULT_BASE_URL: &str =
     "https://bedrock-mantle.us-east-1.api.aws/openai/v1";
 const AMAZON_BEDROCK_MANTLE_CLIENT_AGENT_HEADER: &str = "x-amzn-mantle-client-agent";
 const AMAZON_BEDROCK_MANTLE_CLIENT_AGENT_VALUE: &str = "codex";
-const CHAT_WIRE_API_REMOVED_ERROR: &str = "`wire_api = \"chat\"` is no longer supported.\nHow to fix: set `wire_api = \"responses\"` in your provider config.\nMore info: https://github.com/openai/codex/discussions/7782";
 pub const LEGACY_OLLAMA_CHAT_PROVIDER_ID: &str = "ollama-chat";
 pub const OLLAMA_CHAT_PROVIDER_REMOVED_ERROR: &str = "`ollama-chat` is no longer supported.\nHow to fix: replace `ollama-chat` with `ollama` in `model_provider`, `oss_provider`, or `--local-provider`.\nMore info: https://github.com/openai/codex/discussions/7782";
 
 /// Wire protocol that the provider speaks.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum WireApi {
     /// The Responses API exposed by OpenAI at `/v1/responses`.
     #[default]
     Responses,
+    /// Chat Completions over HTTP at /v1/chat/completions. Dispatch is not yet enabled.
+    Chat,
 }
 
 impl fmt::Display for WireApi {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let value = match self {
             Self::Responses => "responses",
+            Self::Chat => "chat",
         };
         f.write_str(value)
-    }
-}
-
-impl<'de> Deserialize<'de> for WireApi {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let value = String::deserialize(deserializer)?;
-        match value.as_str() {
-            "responses" => Ok(Self::Responses),
-            "chat" => Err(serde::de::Error::custom(CHAT_WIRE_API_REMOVED_ERROR)),
-            _ => Err(serde::de::Error::unknown_variant(&value, &["responses"])),
-        }
     }
 }
 
@@ -202,7 +190,7 @@ pub struct ModelProviderInfo {
     /// Which wire protocol this provider expects.
     #[serde(default)]
     pub wire_api: WireApi,
-    /// Optional API capability overrides for a custom Responses-compatible provider.
+    /// Optional API capability overrides for a custom provider.
     /// Unspecified capabilities retain their existing provider defaults.
     pub capabilities: Option<ModelProviderCapabilities>,
     /// Optional query parameters to append to the base URL.
@@ -332,6 +320,15 @@ fn default_aws_auth_refresh_timeout_ms() -> NonZeroU64 {
 }
 
 impl ModelProviderInfo {
+    pub fn is_device(&self) -> bool {
+        self.capabilities.is_some_and(|caps| caps.device)
+    }
+
+    /// Stateless routes replay full history and cannot prewarm a Responses session.
+    pub fn is_stateless(&self) -> bool {
+        self.wire_api == WireApi::Chat || self.is_device()
+    }
+
     /// Checks that a configured Bedrock entry only customizes supported fields.
     /// Call this on the override before merging it with the built-in provider.
     pub fn validate_bedrock_override(&self) -> Result<(), String> {
@@ -363,6 +360,31 @@ other non-default provider fields are not supported"
     }
 
     pub fn validate(&self) -> std::result::Result<(), String> {
+        if self.wire_api == WireApi::Chat {
+            if uses_builtin_auth(&self.name) || self.requires_openai_auth {
+                return Err(
+                    "wire_api = \"chat\" requires a custom provider without built-in auth".into(),
+                );
+            }
+            if self
+                .base_url
+                .as_deref()
+                .is_none_or(|url| url.trim().is_empty())
+            {
+                return Err("wire_api = \"chat\" requires an explicit base_url".into());
+            }
+            if self.supports_websockets || self.websocket_connect_timeout_ms.is_some() {
+                return Err("wire_api = \"chat\" does not support WebSockets".into());
+            }
+            let capabilities = self.capabilities.unwrap_or_default();
+            if self.supports_standalone_web_search
+                || capabilities.external_web_access == Some(true)
+                || capabilities.cyber_access_programs == Some(true)
+                || capabilities.remote_compaction == Some(RemoteCompactionSupport::V2)
+            {
+                return Err("wire_api = \"chat\" cannot enable hosted search, access programs or remote_compaction".into());
+            }
+        }
         if self.is_gcp() {
             self.validate_gcp_credential_file()?;
         }

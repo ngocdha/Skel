@@ -62,7 +62,7 @@ fn decision(allow: bool) -> ReviewDecision {
     if allow {
         ReviewDecision::Approved
     } else {
-        ReviewDecision::denied("local-agent: denied")
+        ReviewDecision::denied("skel: denied")
     }
 }
 

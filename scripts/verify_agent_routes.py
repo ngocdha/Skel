@@ -1,0 +1,295 @@
+"""Exercise skel protocol selection against isolated loopback listeners."""
+
+import argparse
+import json
+import subprocess
+import tempfile
+import threading
+from contextlib import contextmanager
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+from probe_agent_profile import Cli, Fixture, fixture_config, fixture_env, reply
+from verify_skel import checkout, require, trace
+
+
+class Recorder(Fixture):
+    # Count every attempt, including discovery, WebSocket upgrades, proxy
+    # requests and paths the Responses fixture would otherwise discard.
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        self.server.attempts.append((self.command, self.path))
+        return True
+
+    def do_POST(self):
+        if self.server.redirect:
+            self.send_response(307)
+            self.send_header("Location", self.server.redirect)
+            self.end_headers()
+            return
+        super().do_POST()
+
+    def respond(self, request, index):
+        self.server.headers_seen.append(
+            (
+                self.headers.get_content_type(),
+                self.headers.get("Accept"),
+                "Authorization" in self.headers,
+            )
+        )
+        if index == 1:
+            command = (
+                'test -z "${HOSTED_CHAT_API_KEY+x}${OPENAI_API_KEY+x}${CODEX_API_KEY+x}" '
+                "&& printf profile_smoke"
+            )
+            return 200, reply(True, index, arguments={"cmd": command, "login": False})
+        return 200, reply(False, index)
+
+
+@contextmanager
+def listener():
+    with ThreadingHTTPServer(("127.0.0.1", 0), Recorder) as server:
+        server.requests, server.arrivals, server.attempts = [], [], []
+        server.redirect, server.headers_seen = None, []
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+
+
+def check_identity(cli):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        env = fixture_env(root)
+        env.pop("SKEL_HOME")
+        stock = root / ".codex"
+        stock.mkdir()
+        env["CODEX_HOME"] = env["CODEX_SQLITE_HOME"] = str(stock)
+        env["LOCAL_AGENT_HOME"] = str(root / ".local-agent")
+
+        def help_with(**overrides):
+            return subprocess.run(
+                [cli.binary, "--help"],
+                check=False,
+                cwd=root,
+                env={**env, **overrides},
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+
+        result = help_with()
+        require(
+            result.returncode == 0
+            and "Usage: skel" in result.stdout
+            and "SKEL_HOME" in result.stdout
+            and (root / ".skel").is_dir()
+            and not (root / ".local-agent").exists(),
+            "startup",
+            result.stderr or result.stdout,
+        )
+        custom = root / "custom"
+        require(
+            help_with(SKEL_HOME=str(custom)).returncode == 0 and custom.is_dir(),
+            "startup",
+            "absolute SKEL_HOME ignored",
+        )
+        for invalid in ["relative", str(stock)]:
+            result = help_with(SKEL_HOME=invalid)
+            require(
+                result.returncode != 0 and "skel:" in result.stderr,
+                "startup",
+                f"unexpected result for SKEL_HOME={invalid}: {result.stderr}",
+            )
+        require(not any(stock.iterdir()), "startup", "stock home modified")
+
+
+def check_routes(cli, server, proxy):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        env = fixture_env(root)
+        cwd = checkout(root, env)
+        home = root / "home"
+        env.pop("NO_PROXY")
+        env["HTTP_PROXY"] = env["HTTPS_PROXY"] = f"http://127.0.0.1:{proxy.server_port}"
+        for key in ["OPENAI_API_KEY", "CODEX_API_KEY"]:
+            env[key] = "fixture-only"
+        env["CODEX_OSS_BASE_URL"] = env["HTTP_PROXY"] + "/v1"
+        base = fixture_config(server, "fixture-model")
+        base += f'[projects.{json.dumps(str(cwd.parent))}]\ntrust_level = "trusted"\n'
+        project = cwd.parent / ".codex"
+        project.mkdir()
+        endpoint = f"http://127.0.0.1:{server.server_port}/v1"
+        chat = base.replace('wire_api = "responses"', 'wire_api = "chat"')
+        hosted = (
+            chat.replace('"fixture"', '"hosted_chat"')
+            .replace("model_providers.fixture", "model_providers.hosted_chat")
+            .replace(endpoint, "https://api.openai.com/v1")
+        )
+        hosted = hosted.replace(
+            'wire_api = "chat"', 'wire_api = "chat"\nenv_key = "HOSTED_CHAT_API_KEY"'
+        )
+
+        def run(config, profile="", override=""):
+            server.requests.clear()
+            server.attempts.clear()
+            server.headers_seen.clear()
+            (home / "config.toml").write_text(config)
+            (home / "freehand.config.toml").write_text(profile)
+            (project / "config.toml").write_text(override)
+            result = subprocess.run(
+                cli.args("Run the probe", ephemeral=True),
+                check=False,
+                cwd=cwd,
+                env=env,
+                text=True,
+                capture_output=True,
+                timeout=20,
+                stdin=subprocess.DEVNULL,
+            )
+            require(
+                not proxy.attempts, "protocol", "used inherited proxy or OSS override"
+            )
+            return result
+
+        provider = (
+            f'[model_providers.fixture]\nname = "fixture"\nbase_url = "{endpoint}"\n'
+        )
+        unavailable = "Chat Completions dispatch is not yet implemented"
+        for config, profile, override, error in [
+            (chat, "", "", unavailable),
+            (hosted, "", "", unavailable),
+            (
+                hosted.replace("HOSTED_CHAT_API_KEY", "OPENAI_API_KEY"),
+                "",
+                "",
+                "HOSTED_CHAT_API_KEY",
+            ),
+            (chat, "[responses]\nprocess_mode = 'streaming'", "", "Responses settings"),
+            (base.replace('"responses"', '"typo"'), "", "", "typo"),
+            (base.replace(endpoint, "https://api.openai.com/v1"), "", "", "loopback"),
+            (base.replace("fixture-model", "fixture:cloud"), "", "", "cloud"),
+            (base, "[features]\nincremental_tools = true", "", "incremental_tools"),
+            (base, "[features]\ncode_mode = true", "", "code_mode"),
+            (base, "model_context_window = 0", "", "model_context_window"),
+            (
+                base,
+                "[responses]\nprocess_mode = 'streaming'",
+                "",
+                "after_complete_response",
+            ),
+            (
+                base,
+                "[features]\nrespect_system_proxy = true",
+                "",
+                "respect_system_proxy",
+            ),
+            (
+                base,
+                "model_provider = 'openai'",
+                "model_provider = 'fixture'",
+                "redirects",
+            ),
+            (
+                base,
+                "",
+                "openai_base_url = 'https://unapproved.invalid/v1'",
+                "redirects",
+            ),
+            (base, "", "model_context_window = 2048", "redirects"),
+            (base, "", provider + "wire_api = 'chat'", "redirects"),
+            (
+                base,
+                "",
+                provider.replace(endpoint, env["CODEX_OSS_BASE_URL"]),
+                "redirects",
+            ),
+            (
+                base,
+                "",
+                provider + "env_key = 'OPENAI_API_KEY'",
+                "redirects",
+            ),
+            (base, "model_provider = 'ollama-chat'", "", "ollama-chat"),
+            (
+                base,
+                provider + "supports_websockets = true",
+                "",
+                "WebSockets",
+            ),
+            (
+                base,
+                provider + "capabilities.remote_compaction = 'v2'",
+                "",
+                "remote_compaction",
+            ),
+        ]:
+            result = run(config, profile, override)
+            require(
+                result.returncode == 1
+                and not server.attempts
+                and not result.stdout
+                and error in result.stderr,
+                "protocol",
+                f"expected {error!r} before startup: {result.stderr[-400:]} {server.attempts}",
+            )
+
+        # A redirect back to the exact approved URL must also be rejected.
+        server.redirect = endpoint + "/responses"
+        result = run(base)
+        expected = [("POST", "/v1/responses")]
+        require(
+            result.returncode == 1 and server.attempts == expected,
+            "protocol",
+            "followed redirect",
+        )
+        server.redirect = None
+        env["HOSTED_CHAT_API_KEY"] = "fixture-only"
+        for config in [base, base.replace('wire_api = "responses"', "")]:
+            result = run(config)
+            require(result.returncode == 0, "protocol", result.stderr[-500:])
+            require(server.attempts == expected * 2, "protocol", str(server.attempts))
+            require(
+                server.headers_seen
+                == [("application/json", "text/event-stream", False)] * 2,
+                "protocol",
+                f"unexpected headers: {server.headers_seen}",
+            )
+            first, second = server.requests
+            require(
+                all(
+                    r["stream"]
+                    and not r.get("store")
+                    and "previous_response_id" not in r
+                    for r in server.requests
+                )
+                and trace(first)["tools"] == ["exec_command", "write_stdin"]
+                and first["tools"] == second["tools"]
+                and first.get("instructions") == second.get("instructions")
+                and first["input"] == second["input"][:-2]
+                and trace(second)["input"][-2:]
+                == [
+                    {
+                        "type": "function_call",
+                        "name": "exec_command",
+                        "call_id": "call_probe",
+                    },
+                    {"type": "function_call_output", "call_id": "call_probe"},
+                ]
+                and "profile_smoke" in str(second["input"][-1]["output"]),
+                "protocol",
+                "invalid full-history Responses tool round trip",
+            )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", required=True, type=Path)
+    args = parser.parse_args()
+    cli = Cli(str(args.binary.resolve()), "skel")
+    check_identity(cli)
+    with listener() as server, listener() as proxy:
+        check_routes(cli, server, proxy)
+    print("Route checks passed")

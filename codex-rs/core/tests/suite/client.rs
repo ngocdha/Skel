@@ -114,6 +114,37 @@ const INSTALLATION_ID_FILENAME: &str = "installation_id";
 const TEST_WINDOW_ID: &str = "test-thread:0";
 const TEST_INSTALLATION_ID: &str = "11111111-1111-4111-8111-111111111111";
 
+#[tokio::test]
+async fn chat_never_prewarms_or_falls_back_to_responses() -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = MockServer::start().await;
+    let test = test_codex()
+        .with_model("fixture-model")
+        .with_config(|config| {
+            config.model_provider_id = "device_chat".into();
+            config.model_provider = ModelProviderInfo {
+                name: "Local Chat".into(),
+                base_url: config.model_provider.base_url.clone(),
+                wire_api: WireApi::Chat,
+                ..Default::default()
+            };
+        })
+        .build(&server)
+        .await?;
+    test.start_text_turn("hello").await?;
+    let error = wait_for_event_match(&test.codex, |msg| match msg {
+        EventMsg::Error(error) => Some(error.message.clone()),
+        _ => None,
+    })
+    .await;
+    assert!(
+        error.contains("Chat Completions dispatch is not yet implemented"),
+        "{error}"
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+    Ok(())
+}
+
 #[test_case::test_case(false, false)]
 #[test_case::test_case(false, true)]
 #[test_case::test_case(true, false)]

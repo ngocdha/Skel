@@ -1,25 +1,67 @@
 # Skel
 
-Skel is a local coding agent built on the Codex Rust engine. Its thin CLI
-can inspect a checkout, run commands, apply patches and resume a session.
-It uses a separate configuration directory and keeps stock Codex available
-for comparison.
+Skel is a terminal coding agent built on the Codex Rust engine. It can inspect
+a checkout, run commands, apply patches and resume a session. Use it interactively
+or run a single task with JSONL output for automation.
 
-## Development preview
+**Development preview · Phase 2.5 complete.** Responses works today. Chat
+Completions profiles pass through configuration validation, but inference is
+disabled. The next step is an isolated Claude subscription experiment.
+Claude support is unproven.
 
-The current executable is called `local-agent`. It supports the Responses API
-with direct tool calls. The [Studio setup guide](docs/local-agent/README.md)
-covers model selection, authentication and a read-only smoke test.
+## Try Skel
+
+Build the CLI with Rust 1.99.1. For the example below, follow the
+[Studio setup guide](docs/skel/README.md) to start a local model server,
+configure authentication and create the `studio` profile.
 
 ```sh
-cargo build --locked --manifest-path codex-rs/Cargo.toml -p codex-local
-codex-rs/target/debug/local-agent --profile studio
+cargo build --locked --manifest-path codex-rs/Cargo.toml -p skel
+agent=codex-rs/target/debug/skel
+
+"$agent" --profile studio
+"$agent" exec --profile studio --json "Explain the failing test"
+"$agent" resume --profile studio THREAD_ID
 ```
 
-Configure the profile before starting. Local inference requires a running
-server. The [live comparison](docs/local-agent/baseline/nanbeige.md) records
-the successful checks, timeout and retry on Apple Silicon. See the
-[implementation plan](local-coding-agent-plan.md) for remaining work.
+Replace `THREAD_ID` with the ID from the `thread.started` event. Skel stores
+profiles and sessions in `~/.skel` unless you set `SKEL_HOME` to an absolute
+path. It leaves stock Codex and its sessions in place.
+
+## Design
+
+Skel keeps the terminal interface small and runs Codex Core through
+`ThreadManager`. The same engine handles the turn loop, shell commands,
+patch verification, sandbox, approvals and session history across providers.
+
+- **Routing.** A profile selects the model, protocol and destination. Skel
+  validates the endpoint and credential source before inference. Device
+  Responses sends full history directly to a loopback server and compacts
+  locally. Phase 4 will test end-to-end isolation through outages and resume.
+- **Frontier models.** The goal is more verified repairs per hour or lower
+  cost per verified repair while preserving correctness. Runtime-managed
+  context is the default. An opt-in experiment will let frontier models
+  request compaction, prune complete exchanges and keep working notes.
+- **Local models.** Compatibility means completing a verified edit, handling
+  interruption and resuming safely within the device’s memory budget. The
+  [Apple Silicon comparison](docs/skel/baseline/nanbeige.md) demonstrates
+  a repair and restart on one setup. It establishes no speed advantage.
+
+## Roadmap
+
+| Phase | Status | Milestone |
+| --- | --- | --- |
+| 0–2.5 | Complete | Freeze stock Codex, build the Skel CLI, separate protocol from location and isolate Skel’s home. |
+| 2.6 | Next | Test whether the official Claude CLI can supply one decision at a time using only a personal Team seat’s included usage. Keep tools and history under Skel’s control. |
+| 3 | Planned | Implement streamed Chat Completions, tool calls and history replay regardless of the prototype outcome. |
+| 3.5 | Conditional | Integrate the Claude CLI only if the prototype verifies tool isolation, reliable replay and subscription-only use without paid fallback. |
+| 4 | Planned | Qualify hosted and device routes on both APIs, plus any enabled Claude adapter. Check recovery, duplicate writes and device network isolation. |
+| 5–6 | Planned | Remove unused applications and simplify the workspace, build and CI. |
+| 6.5 | Optional | Compare model-managed context with runtime management on frontier models. Keep runtime management as the default for smaller models. |
+| 7 | Planned | Benchmark against frozen controls, publish compatibility results, package releases and test rollback. |
+
+**Stock Codex stays intact until Phase 4 passes.** The [implementation plan](skel-plan.md)
+defines the exit criteria, failure tests and benchmark controls for each stage.
 
 See the [changelog](CHANGELOG.md), [contributor guide](docs/contributing.md)
 and [security policy](SECURITY.md).

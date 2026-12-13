@@ -167,6 +167,15 @@ pub(crate) fn build_tool_router(
     tool_suggest_candidates: Option<&crate::tools::router::ToolSuggestCandidates>,
     dynamic_tools: &[DynamicToolSpec],
 ) -> CodexResult<ToolRouter> {
+    if turn_context.provider.info().is_stateless()
+        && (model_info.use_responses_lite
+            || crate::tools::requested_tool_mode(turn_context, model_info) != ToolMode::Direct)
+    {
+        return Err(CodexErrorDetails::InvalidRequest(
+            "stateless providers require direct tools without Responses Lite".into(),
+        )
+        .into());
+    }
     let default_agent_type_description =
         crate::agent::role::spawn_tool_spec::build(&std::collections::BTreeMap::new());
     let wait_for_environment_tool_config = session

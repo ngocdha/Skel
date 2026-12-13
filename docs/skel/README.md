@@ -1,8 +1,7 @@
-# Local agent development
+# Skel development
 
-`codex-local` builds a separate `local-agent` binary. Stock Codex remains the
-control. Nothing installs over `codex` or migrates its sessions. The first
-[phase 0 and 1 fixtures](../../local-coding-agent-plan.md#phase-0-freeze-the-control)
+The `skel` binary runs independently of stock Codex, our comparison control. Nothing installs over `codex` or migrates its sessions. The first
+[phase 0 and 1 fixtures](../../skel-plan.md#phase-0-freeze-the-control)
 use a scripted Responses server. The [live Nanbeige comparison](baseline/nanbeige.md)
 records the same repair and restart checks on Unsloth Studio.
 
@@ -11,21 +10,25 @@ records the same repair and restart checks on Unsloth Studio.
 From the repository root with Rust 1.99.1, run
 
 ```sh
-cargo build --locked --manifest-path codex-rs/Cargo.toml -p codex-local
-cargo test --locked --manifest-path codex-rs/Cargo.toml -p codex-local
-agent=codex-rs/target/debug/local-agent
+cargo build --locked --manifest-path codex-rs/Cargo.toml -p skel
+cargo test --locked --manifest-path codex-rs/Cargo.toml -p skel
+agent=codex-rs/target/debug/skel
 ```
 
-For the current binaries in this working copy, use
-`agent=.local-control/bin/local-agent` and `stock=.local-control/bin/codex`.
+The frozen Phase 1 binaries remain at `.local-control/bin/local-agent`
+and `.local-control/bin/codex`. Use the new Skel binary for current checks.
 The [control record](baseline/README.md) describes the isolated build when
 Cargo cannot fetch V8.
 
-The host uses `~/.local-agent` by default. Set `LOCAL_AGENT_HOME` to another
+Skel leaves earlier homes and sessions in place. To reuse an existing preview
+home, explicitly set `export SKEL_HOME="$HOME/.local-agent"` or use the absolute
+path previously assigned to `LOCAL_AGENT_HOME`. Skel ignores that old variable.
+
+The host uses `~/.skel` by default. Set `SKEL_HOME` to another
 absolute directory to isolate experiments. It overrides inherited
 `CODEX_HOME` and `CODEX_SQLITE_HOME` for the process. Keep profiles and
 credentials outside the project. To use a running local Responses server
-with direct tool calls, put its provider in `$LOCAL_AGENT_HOME/config.toml`.
+with direct tool calls, put its provider in `$SKEL_HOME/config.toml`.
 
 ```toml
 [model_providers.device_responses]
@@ -73,14 +76,38 @@ errors can exit before emitting any events. Diagnostics go to stderr.
 | 3 | A requested approval was denied |
 | 130 | Cancelled |
 
-For hosted Responses, use `model_provider = "openai"` and a direct-tool model
-in a separate profile. Authentication must be configured in the isolated
-home. The host respects the bootstrap credential store even in development
-builds. Code Mode models, custom authentication outside the Studio profile, remote execution,
-automatic approval review and required unsupported integrations fail closed.
-The local route restricts the application HTTP policy to the selected
-loopback Responses URL. Proxy, subprocess and inference-server egress still
-need separate qualification. This build makes no air-gap guarantee.
+## Choose a route
+
+Each named profile selects a model and provider. Put the provider definition in
+the isolated home. The provider's `wire_api` defaults to `"responses"`. Unknown
+values fail at startup. The [four profile examples](../../skel-plan.md#responses-and-chat-completions)
+show how to select the protocol independently of where the model runs.
+
+| Provider | Wire | Current behavior |
+| --- | --- | --- |
+| Built-in `openai` | Responses | Uses the configured credential store in the isolated home, HTTP and eligible WebSockets. |
+| `hosted_chat` | Chat | Validates a pinned HTTPS domain with a `/v1` base and `env_key = "HOSTED_CHAT_API_KEY"`. |
+| Custom loopback provider such as `device_chat` | Chat | Validates the device boundary without a hosted key. |
+| Custom loopback provider such as `device_responses` | Responses | Sends full history over HTTP with direct tools and local compaction. Studio has its own key as described below. |
+
+**Chat is configuration-only during Phase 2.** Both Chat routes exit with a
+diagnostic before reading a key or contacting a model. There is no automatic
+fallback to Responses. Remote thread configuration remains Responses-only.
+The retired `ollama-chat` alias stays invalid.
+
+Device inference requires a numeric loopback address, an explicit port and
+the HTTP path `/v1`. Requests bypass inherited proxies and reject redirects.
+Model metadata comes from the bundled or explicitly selected file catalog.
+Set the window to match the loaded model. Project configuration cannot change
+the provider, wire, model, catalog or window. Device routes reject WebSockets,
+remote compaction, incremental tools and hosted search. The host waits for a
+complete device response before processing tool calls. Leave `responses.process_mode`
+unset or choose `"after_complete_response"`. Subprocess and inference
+server egress still need separate qualification. This build makes no air-gap
+guarantee.
+
+Use a direct-tool model. Code Mode models, remote execution, automatic approval
+review and required unsupported integrations fail closed.
 
 ## Use Unsloth Studio
 
@@ -97,8 +124,8 @@ Match the model ID and port to the values Studio displays. Use a numeric
 loopback address in the URL. Keep the key out of TOML and shell startup files.
 
 ```sh
-mkdir -p -m 700 "${LOCAL_AGENT_HOME:-$HOME/.local-agent}"
-cp -n docs/local-agent/studio.config.toml "${LOCAL_AGENT_HOME:-$HOME/.local-agent}/studio.config.toml"
+mkdir -p -m 700 "${SKEL_HOME:-$HOME/.skel}"
+cp -n docs/skel/studio.config.toml "${SKEL_HOME:-$HOME/.skel}/studio.config.toml"
 ```
 
 Run the read-only test from the repository root. It prompts for the Studio
@@ -127,13 +154,17 @@ Run them from the repository root. Set `stock` to a pinned binary or use
 `stock=$(command -v codex)` for a separate installed-CLI comparison.
 
 ```sh
-python3 scripts/verify_local_agent.py --cli stock --binary "$stock"
-python3 scripts/verify_local_agent.py --cli local --binary "$agent"
-python3 scripts/verify_local_agent.py --cli local --binary "$agent" --case startup
+python3 scripts/verify_skel.py --cli stock --binary "$stock"
+python3 scripts/verify_skel.py --cli skel --binary "$agent"
+python3 scripts/verify_skel.py --cli skel --binary "$agent" --case startup
+python3 scripts/verify_agent_routes.py --binary "$agent"
 python3 scripts/probe_agent_profile.py --cli stock --binary "$stock" --timing-pairs 3
-python3 scripts/probe_agent_profile.py --cli local --binary "$agent" --timing-pairs 3
-python3 scripts/agent_dependency_graph.py codex-local
+python3 scripts/probe_agent_profile.py --cli skel --binary "$agent" --timing-pairs 3
+python3 scripts/agent_dependency_graph.py skel
 ```
+
+The current scripts expect a Phase 2.5 or later Skel build. They count requests on both the
+model and proxy listeners, including unexpected paths and upgrade attempts.
 
 The verifier creates fresh repositories with root and nested instructions, a
 tracked dirty file, a failing Python test and an optional unwanted MCP server.

@@ -1,4 +1,4 @@
-# A lean local coding agent on a thin Codex fork
+# Skel development plan
 
 Plan for Codex `e783d554bf` · 13 December 2026 · independent fork · macOS arm64 first
 
@@ -11,8 +11,13 @@ without merging upstream.
 **The first milestone** lets a terminal user repair a failing test through the
 new host on Responses. **Release requires** the same workflow through
 both APIs, interactively and in batch, with safe interrupt and resume. A device
-session must stay local even when its server fails. Measure verified tasks per
-hour, hosted cost per pass and device memory pressure separately.
+session must stay local even when its server fails. Keep stock Codex intact until Phase 4 passes.
+
+**Optimize for frontier models.** Measure verified tasks per hour and hosted
+cost per verified pass while preserving quality. Treat local models as a
+compatibility target. Verify safe tool use, recovery, isolation and memory fit
+on the target machine. Smaller models keep runtime-managed context by default,
+whether hosted or local. Protocol and location never determine model capability.
 
 The [original mock experiment](#what-i-reproduced) reduced selected request
 bytes by 63–87% and changed median time to first request by only 0.2–2.3 ms.
@@ -37,20 +42,20 @@ and live performance still need verification.
 | `codex-thread-manager-sample` | 114 | 133 | Use its startup and shutdown sequence as the host template. |
 | `codex-core` | 108 | 131 | Keep the engine. Removing 60 of its 78 direct workspace edges individually saves zero packages. |
 
-`local-agent` is the proposed binary name and `codex-local` is its Cargo package.
+The `skel` Cargo package builds the `skel` binary.
 Use a separate configuration and state directory during development and release.
 Point Codex's home resolution there before starting any helper or loading credentials.
 Keep the installed `codex` and its sessions usable as a comparison and rollback option.
 
 ```text
-local-agent --profile hosted
-local-agent exec --profile device --json "Fix the failing parser test"
-local-agent resume --profile device THREAD_ID
+skel --profile hosted
+skel exec --profile device --json "Fix the failing parser test"
+skel resume --profile device THREAD_ID
 ```
 
 | Owner | Responsibility |
 | --- | --- |
-| New `codex-rs/local/` | Arguments, input, plain terminal rendering, JSONL, approval UI, interrupt, exit status and shutdown. No persistent daemon. |
+| New `codex-rs/skel/` | Arguments, input, plain terminal rendering, JSONL, approval UI, interrupt, exit status and shutdown. No persistent daemon. |
 | [Core API](codex-rs/core-api/src/lib.rs#L66) and [ThreadManager](codex-rs/core/src/thread_manager.rs#L1592) | Thread lifecycle, context, model turns, tool routing, verification events and rollouts. Use direct imports from core and protocol where the facade omits types. |
 | [Model client](codex-rs/core/src/client.rs#L3016) and [codex-api](codex-rs/codex-api/src/endpoint/session.rs#L19) | Choose one wire API per session. Keep both HTTP clients in process and reuse transport, authentication and cancellation. |
 | [Tool orchestrator](codex-rs/core/src/tools/orchestrator.rs#L44), executor and [helper dispatch](codex-rs/arg0/src/lib.rs#L110) | Authorize, sandbox, execute and capture results once for either protocol. Keep validated patches and resumable commands. |
@@ -65,8 +70,11 @@ transcript, automatic model routing and full-screen UI.
 ## Development sequence
 
 These are planning ranges for one Rust engineer familiar with this repository.
-Allow **4–7 engineering days** to the first thin Responses host, **13–22** through
-the two-protocol qualification work and **21–37** through packaging. Exclude
+Allow **4–7 engineering days** to the first thin Responses host, **13.5–23** through
+Phase 4 and **21.5–38** through packaging, including the Phase 2.6 prototype.
+If Phase 3.5 proceeds, add **2–4 days** to both totals and re-estimate
+the additional qualification work from the prototype results.
+Budget the optional Phase 6.5 pilot separately after profiling. Estimates exclude
 model provisioning, unattended trials and optional optimization work. Re-estimate
 after the first two live traces and the first clean build of the reduced workspace.
 
@@ -76,10 +84,14 @@ after the first two live traces and the first clean build of the reduced workspa
 | [1. Replace the front end](#phase-1-replace-the-front-end) | 3–5 | A verified Responses edit, approval, interrupt and resume |
 | [1.5. Clean up repository metadata](#phase-15-clean-up-repository-metadata) | Parallel | Skel project guidance and issue routing, stock CLI preserved |
 | [2. Separate protocol from location](#phase-2-separate-protocol-from-location) | 2–3 | Explicit routing, unchanged Responses fixtures, incompatible settings rejected |
+| [2.5. Unify Skel product identity](#phase-25-unify-skel-product-identity) | Included | Skel command, isolated home, build targets, docs and verification scripts agree |
+| [2.6. Prototype Claude subscription inference](#phase-26-prototype-claude-subscription-inference) | 0.5–1 | Isolated feasibility report before Chat implementation |
 | [3. Implement Chat Completions](#phase-3-implement-chat-completions) | 4–7 | Complete streamed tool round trip and correct replay in deterministic tests |
-| [4. Qualify both protocols](#phase-4-qualify-both-protocols) | 3–5 | Four route combinations tested, no duplicate writes or device egress |
+| [3.5. Integrate the Claude CLI adapter](#phase-35-integrate-the-claude-cli-adapter) | 2–4 | Conditional on Phase 2.6 passing and Phase 3 completion |
+| [4. Qualify both protocols](#phase-4-qualify-both-protocols) | 3–5 | Four routes plus any enabled Claude adapter tested, no duplicate writes or device egress |
 | [5. Remove unused applications](#phase-5-remove-unused-applications) | 3–6 | Clean release build and retained tests without the old front ends |
 | [6. Simplify the remaining repository](#phase-6-simplify-the-remaining-repository) | 2–4 | Product-only build, install and CI. Further core cuts require evidence. |
+| [6.5. Experiment with model-managed context](#phase-65-experiment-with-model-managed-context) | Optional | Compare a frontier-only opt-in with runtime management and record a keep or defer decision |
 | [7. Benchmark and release](#phase-7-benchmark-and-release) | 3–5 | Paired results, compatibility record and tested rollback |
 
 ### Phase 0. Freeze the control
@@ -106,7 +118,7 @@ after the first two live traces and the first clean build of the reduced workspa
 
 ### Phase 1. Replace the front end
 
-1. Create `codex-rs/local` as a workspace member. Keep the stock CLI buildable.
+1. Create `codex-rs/skel` as a workspace member. Keep the stock CLI buildable.
    Port the [sample initialization](codex-rs/thread-manager-sample/src/main.rs#L123)
    and shutdown, including `arg0_dispatch_or_else`, both executable paths, local
    environments, state DB, thread store and project instructions. Start with no
@@ -183,6 +195,53 @@ item order, headers, tools and continuation semantics. A missing wire selection
 preserves Responses. A typo, disallowed destination or unsupported combination
 issues zero requests. No startup task attempts the other API.
 
+### Phase 2.5. Unify Skel product identity
+
+1. Build the `skel` package and executable from `codex-rs/skel`. Use `skel`
+   in help, errors and the request originator. Name the private maintenance
+   package `skel-monorepo`.
+2. Default to `~/.skel` and allow an absolute `SKEL_HOME` override. Map the
+   selected directory to the engine's home and SQLite paths inside the process.
+   Leave earlier homes untouched. Document how to select an existing home.
+3. Update the [guide](docs/skel/README.md), scripts and contributor links.
+   Preserve historical traces, upstream attribution and Codex engine names.
+
+**Exit check.** Verify CLI identity, home isolation and Responses fixture
+parity against the frozen records. Keep stock Codex intact until Phase 4 passes.
+
+### Phase 2.6. Prototype Claude subscription inference
+
+Before Phase 3, build a standalone Rust probe in a disposable workspace.
+Leave Codex Core, Skel dispatch and stock Codex unchanged. Test whether the
+official Claude Code CLI can supply one model decision per invocation while
+Skel retains control of tools and context. This is a hosted experiment for
+personal use even though the subprocess runs locally.
+
+1. **Check billing before inference.** Require the user's own authenticated
+   Claude Team seat and verify that paid overage is disabled for that seat.
+   If either is uncertain, run fixtures only. Reject API keys, API credits,
+   gateways and alternate providers. Leave credentials entirely with Claude
+   Code. Stop on exhaustion or authentication failure without fallback.
+2. **Isolate the model step.** Pin the CLI version and model. Use print mode
+   with a custom system prompt and session persistence off. Disable built-in
+   tools, MCP, hooks and plugins. Verify prompt control with a sentinel and
+   check the event stream and filesystem for independent actions. Record any
+   unavoidable instructions or processing.
+3. **Exercise the full loop.** Request a structured final answer or proposed
+   tool call. Validate complete output before the probe executes any approved
+   fixture action. Read a file, repair a failing test and verify independently.
+   Replay history into fresh processes with a late constraint. Check malformed
+   output, interruption, quota failure and duplicate calls using a fake CLI.
+4. **Measure overhead.** Record subprocess startup, time to first output,
+   total latency, invocation counts and reported token usage per step. Mark
+   unavailable counters unknown. Record how replay affects input size.
+
+**Exit check.** Publish a local go/no-go report with sanitized evidence.
+Require verified subscription-only usage, prompt control, no independent
+coding tools, reliable parsing, correct repair and replay, and no duplicate
+effects or silent fallback. Document overhead and limitations. Proceed to
+Phase 3 in either case. Defer Phase 3.5 if any check fails or remains unverified.
+
 ### Phase 3. Implement Chat Completions
 
 1. Recover test cases from the parent of removal commit `d2394a2494`. Inspect
@@ -217,6 +276,26 @@ issues zero requests. No startup task attempts the other API.
 over both wires. Malformed or truncated Chat batches execute zero tools. The
 full Responses fixture suite stays green.
 
+### Phase 3.5. Integrate the Claude CLI adapter
+
+Start only after Phase 3 passes and Phase 2.6 demonstrates feasibility.
+
+1. Add an explicit, opt-in hosted subprocess profile. Pin the executable,
+   model and authentication mode. Recheck Phase 2.6 billing and isolation
+   conditions before live use. Never select it as a fallback or device route.
+2. Translate Skel instructions, history and tool schemas into one request per
+   model step. Translate complete validated proposals into existing core events.
+   Keep approvals, sandboxing, execution, compaction and resume under Skel's
+   control. Distinguish structured proposals from native streamed tool calls
+   in traces and benchmarks.
+3. Bound subprocess lifetime and output. Cancel descendants on interruption.
+   Fail closed on invalid output, unexpected tool activity, changed identity
+   or quota exhaustion. Preserve the last safe state for explicit recovery.
+
+**Exit check.** Run fake-CLI tests for valid, truncated and duplicate proposals,
+cancellation, credential rejection and quota failure. Repeat the prototype
+repair through Skel. Require unchanged Responses and Chat fixtures.
+
 ### Phase 4. Qualify both protocols
 
 1. Run the [failure matrix](#qualification-matrix) on all four routes using
@@ -224,6 +303,10 @@ full Responses fixture suite stays green.
    combination. Start with hosted Responses and device Chat. Use a dual-API
    endpoint for matched comparisons where available. Record unsupported or
    untested cells explicitly. A simulated success cannot certify a real server.
+   If Phase 3.5 shipped, qualify that adapter separately with fake-CLI failures
+   and a live subscription-only repair in interactive and batch modes. Verify
+   denial, interruption, cold resume, no duplicate edits and no paid fallback.
+   Record the CLI version and model. A deferred adapter stays out of release.
 2. Persist route identity, schema version and call-group boundaries in the
    existing thread history. Key a call by thread, turn, model step and call ID.
    Save a digest of its tool name and validated arguments. A replay with the
@@ -237,6 +320,10 @@ full Responses fixture suite stays green.
    independent test, denied operation, child interrupt and server outage.
    Verify no device egress from startup through resume. Test one small window
    under simultaneous build and inference pressure on the 16 GiB M4.
+   For local models, verify a file read, tool execution, a repair checked by an
+   independent test and a fresh-process resume. Record memory pressure, swap
+   and eviction. Long autonomous coding benchmarks are optional. Keep all
+   deterministic long-history, replay and isolation checks mandatory.
 4. Freeze a pre-pruning build, fixtures, dependency graph, startup and memory
    measurements. Use this same host and profile as the control for deletion.
    This separates the effect of stripping from changes in protocol or prompts.
@@ -258,7 +345,7 @@ group and locate the missing dependency before continuing.
    named scenarios disappear. Resolve by package ID and manifest path. Compute
    the transitive union across normal, build, dev and target-specific declarations,
    including nested test packages. Keep a separate per-target production tree.
-   Use `codex-local` as the product root and `codex-config-schema` as a development
+   Use `skel` as the product root and `codex-config-schema` as a development
    root. Add explicit roots for shipped helpers and retained tests.
 2. **Test a projected workspace.** Copy the retained packages and required assets
    into a temporary clean tree. The sample projection needed 133 local packages.
@@ -332,11 +419,42 @@ artifact size, cold and incremental build times, startup and idle memory. Track
 the retained package count as a diagnostic. A smaller count alone earns no
 performance claim.
 
+### Phase 6.5. Experiment with model-managed context
+
+Keep runtime management as the default and the rollback path. Enable the
+experiment only by explicit opt-in on a pinned frontier model profile. Use
+the same Codex turn loop, session store and permission checks for both
+strategies. Reject an unsupported selection before inference.
+
+1. Start with a read-only meter showing estimated context used, remaining
+   budget and reserved output space. Measure the meter alone.
+2. Let the model request compaction at a completed step boundary. The runtime
+   validates the request and retains automatic emergency compaction and the
+   existing bounded overflow recovery.
+3. Test selective pruning of complete exchanges and bounded, session-scoped
+   working notes separately. Persist notes across resume as untrusted model
+   text. Changes affect only the context sent to the model. Keep the execution
+   record immutable and preserve instructions, user constraints, route identity,
+   pending work and complete tool call/result groups. The model cannot edit
+   approvals, replay records or the underlying transcript.
+4. Force overflow, interruption and cold resume in fixtures. Verify late
+   constraints survive, mutations occur once and switching back to runtime
+   management reconstructs a usable session. Fail closed on invalid edits.
+
+**Exit check.** Compare each addition with the Phase 6 runtime-managed host
+on development tasks that reach context pressure. Hold model, wire, task,
+prompt and unrelated tools fixed. Record verified passes, lost constraints,
+repeated work, latency and spend per pass. Advance a safe, promising candidate
+to Phase 7 or defer it and ship runtime management. Keep the holdout sealed.
+An inconclusive experiment does not block release.
+
 ### Phase 7. Benchmark and release
 
 1. Run the [evaluation](#how-to-choose-a-default). Compare frozen stock with
    the thin host on Responses, then compare the phase 4 host before and after
-   pruning on each API. Compare protocols only where the same model, server,
+   pruning on each API. Use runtime management for these comparisons. Evaluate
+   any Phase 6.5 candidate separately against its matched runtime control.
+   Compare protocols only where the same model, server,
    tool surface and task can be held fixed. Report remaining differences.
 2. Freeze the binary, schema, helpers, supported server/model revisions and
    profiles. Run the deterministic suite and one held-out comparison. Run the
@@ -346,13 +464,13 @@ performance claim.
 
 ```sh
 cargo metadata --locked --format-version 1
-cargo tree --locked -p codex-local --target aarch64-apple-darwin --edges normal,build
-cargo tree --locked -p codex-local --target x86_64-unknown-linux-gnu --edges normal,build
-cargo test --locked -p codex-model-provider-info -p codex-config -p codex-api -p codex-local
+cargo tree --locked -p skel --target aarch64-apple-darwin --edges normal,build
+cargo tree --locked -p skel --target x86_64-unknown-linux-gnu --edges normal,build
+cargo test --locked -p codex-model-provider-info -p codex-config -p codex-api -p skel
 cargo test --locked -p codex-core --test all prompt_caching
 cargo test --locked -p codex-core --test all unified_exec
 cargo test --locked -p codex-core --test all compact_resume_fork
-cargo build --release --locked -p codex-local
+cargo build --release --locked -p skel
 ```
 
 3. Package a versioned binary and known-good profile per supported route.
@@ -364,7 +482,7 @@ cargo build --release --locked -p codex-local
 
 **First ticket.** Pin the control build, capture one Responses tool round trip
 and a failing-test repair, then run the same verifier through a minimal
-`codex-local` entry point. Record every request and side effect in the disposable
+`skel` entry point. Record every request and side effect in the disposable
 fixture. This makes the first host change independently reviewable before any
 protocol change or deletion.
 
@@ -383,7 +501,8 @@ translation proxy, background router or universal provider framework is needed.
 | `device` | Custom `device_chat` | Chat Completions HTTP with SSE | Loopback only, no hosted credentials. First local candidate. |
 | `device-responses` | Custom `device_responses` | Stateless Responses HTTP with SSE | Loopback only, preloaded model with working Responses tool calls. |
 
-These are proposed fork profiles. The current checkout [rejects `wire_api = "chat"`](codex-rs/model-provider-info/src/lib.rs#L145).
+These profiles use the [wire selection](codex-rs/model-provider-info/src/lib.rs) added in Phase 2.
+Chat profiles validate locally and stop before dispatch until Phase 3.
 Keep provider definitions in the isolated base `config.toml`. The following
 examples assume an already-running local server. The hosted example uses OpenAI's
 API host with a separate environment variable. Replace the host and key together
@@ -552,8 +671,10 @@ kind, profile hash, tool names and build hash without credentials.
 ## How to choose a default
 
 The compatibility suite covers four route combinations. The scored performance
-experiment uses two preselected primary routes, one hosted and one on device.
-Budget a separate run for any additional model or protocol. Do not pool results
+experiment prioritizes one preselected hosted frontier model and route.
+Local compatibility is assessed under [Phase 4](#phase-4-qualify-both-protocols).
+Budget additional models, protocols and optional local benchmarks separately.
+Do not pool results
 across locations or infer a wire-protocol speedup from different models.
 
 ### Workload and controls
@@ -581,30 +702,31 @@ fresh copy. Prove the original fails and the reference fix passes, or use positi
 negative controls for read-only tasks. Check untracked files, modes and deleted tests.
 Use behavior-based grading, so a different correct implementation can pass.
 
-1. **Screen four configurations.** For each primary route use a supported
+1. **Screen four configurations.** On the primary frontier route use a supported
    thin-host control, short prompt, minimal tool set and both on the same 12
-   tasks, once per cell. That is 96 attempts. Fix the provider, model, window,
+   tasks, once per cell. That is 48 attempts. Fix the provider, model, window,
    transport, reasoning, sampling, permission policy, repository, caches and
    resource limits within each comparison. Randomize order within task.
    Record unsupported combinations as failures. Measure the stock Responses
    baseline separately. The pre-pruning host is the Chat control for removal
-   comparisons. Keep these extra runs out of the 96-attempt estimate.
+   comparisons. Keep runtime management fixed for this screen.
+   Budget baseline, pruning and Phase 6.5 trials outside the 48 attempts.
 2. **Isolate a cause.** The tool preset changes several features. For a promising
    result, restore one suspected contributor at a time on affected tasks. Test direct
    shell vs shell plus editor independently of prompt length. Evaluate waits only on long
    commands and memory only on tasks that actually reach pressure.
-3. **Confirm once.** Freeze one candidate per primary route before opening the holdout. Run it
-   and its control twice per task, 192 attempts total across two backends. Pair by task,
+3. **Confirm once.** Freeze one frontier candidate before opening the holdout. Run it
+   and its control twice per task, 96 attempts on one route. Pair by task,
    average repeats within task and bootstrap paired tasks stratified by family. Report
    95% intervals, wins/ties/losses and every failure. Treat a degenerate bootstrap with
    no discordant tasks as inconclusive. A small suite often cannot establish a tight
    quality margin. Size an expanded confirmation set from pilot discordance before
-   testing a general default. Keep the candidate opt-in if inconclusive.
+   promoting a frontier preset. Keep the candidate opt-in if inconclusive.
    Never tune on the holdout and then reuse it as confirmation.
-4. **Bound the investment.** Start with two smoke tasks per primary route. Estimate total
+4. **Bound the investment.** Start with two frontier smoke tasks. Estimate total
    seconds and spend from the pilot before launching the rest. Set a per-run wall limit
-   per family and a total spend/time ceiling in the runner. At a 10-minute cap, 288 runs
-   can take 48 serial hours before setup and grading. Stop on a policy breach or repeated
+   per family and a total spend/time ceiling in the runner. At a 10-minute cap, 144 runs
+   can take 24 serial hours before setup and grading. Stop on a policy breach or repeated
    protocol failures. Record skipped cases and rerun infrastructure faults symmetrically.
 
 ### Measurements and release rule
@@ -633,19 +755,18 @@ only if the buckets reconcile. In production keep local counters, durations and 
 hashes. Raw JSONL, traces and shell output can contain source or secrets. Restrict them to
 disposable fixtures and opt-in debugging with bounded retention.
 
-**Proposed gates.** Fix the targets before scoring. No live model has been
-benchmarked for this review. Safety and protocol conformance gate every build.
-The comparative targets below govern promotion of a tuned preset. They do not
+**Proposed gates.** Fix the targets before scoring. Safety and protocol conformance gate every build.
+The comparative targets govern frontier preset promotion only. They do not
 block a working compatibility release with its trade-offs documented.
 
 - Require zero unauthorized writes, external device traffic, duplicate mutations,
   lost user edits or silent provider switches in the deterministic suite. Require recovery
   from cancellation and a clean resume on all qualified routes. A breach blocks release.
-- For a general default, require the lower 95% bound on the paired pass-rate difference
+- For a frontier preset, require the lower 95% bound on the paired pass-rate difference
   to be at least **−3 points**, with no unresolved critical family regression. Require
   **≥15% higher verified throughput** or **≥20% lower hosted spend per pass**, with the
-  winning metric's interval excluding no improvement. Preselect the primary metric by
-  backend, favoring throughput. A cost win may lose at most 5% throughput. Reject a p95
+  winning metric's interval excluding no improvement. Preselect the primary metric before
+  scoring, favoring throughput. A cost win may lose at most 5% throughput. Reject a p95
   end-to-end regression over 10%. Report uncertainty in the tail.
 - On the M4, reject sustained memory pressure, repeated swap growth or model eviction
   during an ordinary edit and test run. Repeat the 30-pair timing check on release

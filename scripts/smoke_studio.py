@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 TOKEN = "UNSLOTH_STUDIO_AUTH_TOKEN"
-AGENT = Path(__file__).resolve().parents[1] / ".local-control/bin/local-agent"
+AGENT = Path(__file__).resolve().parents[1] / "codex-rs/target/debug/skel"
 
 
 def main():
@@ -19,7 +19,7 @@ def main():
     parser.add_argument("--binary", type=Path, default=AGENT)
     args = parser.parse_args()
     if not args.binary.is_file():
-        parser.error("Build local-agent and supply its path with --binary")
+        parser.error("Build skel and supply its path with --binary")
     key = os.environ.get(TOKEN)
     if not key and sys.stdin.isatty():
         key = getpass.getpass("Unsloth Studio API key: ")

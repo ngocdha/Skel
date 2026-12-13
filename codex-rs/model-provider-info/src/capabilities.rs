@@ -1,4 +1,4 @@
-//! Serializable capability overrides for custom Responses-compatible providers.
+//! Serializable capability overrides for custom providers.
 //!
 //! Unspecified capabilities inherit the provider's existing defaults. Model and
 //! turn settings may further restrict the capabilities declared here.
@@ -11,6 +11,10 @@ use serde::Serialize;
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct ModelProviderCapabilities {
+    /// Set by the host only after validating and pinning a loopback endpoint.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub device: bool,
     /// Whether the provider accepts explicit `access_programs.cyber` selections.
     /// Defaults to enabled for the built-in OpenAI provider and disabled otherwise.
     /// This does not grant program access or change authentication.
