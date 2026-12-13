@@ -69,6 +69,13 @@ transcript, automatic model routing and full-screen UI.
 
 ## Development sequence
 
+**Linux compatibility is required for every remaining phase.** Preserve
+`x86_64-unknown-linux-gnu` alongside Apple Silicon. Keep platform-specific
+dependencies conditional and test new subprocess and transport code on Linux.
+Phase 4 establishes the native Linux baseline. From then on, a failed or
+skipped Linux build or smoke suite blocks phase completion and release.
+
+
 These are planning ranges for one Rust engineer familiar with this repository.
 Allow **4–7 engineering days** to the first thin Responses host, **13.5–23** through
 Phase 4 and **21.5–38** through packaging, including the Phase 2.6 prototype.
@@ -88,7 +95,7 @@ after the first two live traces and the first clean build of the reduced workspa
 | [2.6. Prototype Claude subscription inference](#phase-26-prototype-claude-subscription-inference) | 0.5–1 | Isolated feasibility report before Chat implementation |
 | [3. Implement Chat Completions](#phase-3-implement-chat-completions) | 4–7 | Complete streamed tool round trip and correct replay in deterministic tests |
 | [3.5. Integrate the Claude CLI adapter](#phase-35-integrate-the-claude-cli-adapter) | 2–4 | Conditional on Phase 2.6 passing and Phase 3 completion |
-| [4. Qualify both protocols](#phase-4-qualify-both-protocols) | 3–5 | Four routes plus any enabled Claude adapter tested, no duplicate writes or device egress |
+| [4. Qualify both protocols](#phase-4-qualify-both-protocols) | 3–5 | Qualify four routes, ChatGPT subscription login and any enabled Claude adapter. Pass the native Linux build and smoke suite before pruning. |
 | [5. Remove unused applications](#phase-5-remove-unused-applications) | 3–6 | Clean release build and retained tests without the old front ends |
 | [6. Simplify the remaining repository](#phase-6-simplify-the-remaining-repository) | 2–4 | Product-only build, install and CI. Further core cuts require evidence. |
 | [6.5. Experiment with model-managed context](#phase-65-experiment-with-model-managed-context) | Optional | Compare a frontier-only opt-in with runtime management and record a keep or defer decision |
@@ -303,10 +310,7 @@ repair through Skel. Require unchanged Responses and Chat fixtures.
    combination. Start with hosted Responses and device Chat. Use a dual-API
    endpoint for matched comparisons where available. Record unsupported or
    untested cells explicitly. A simulated success cannot certify a real server.
-   If Phase 3.5 shipped, qualify that adapter separately with fake-CLI failures
-   and a live subscription-only repair in interactive and batch modes. Verify
-   denial, interruption, cold resume, no duplicate edits and no paid fallback.
-   Record the CLI version and model. A deferred adapter stays out of release.
+   Qualify the subscription profiles below separately from API-key runs.
 2. Persist route identity, schema version and call-group boundaries in the
    existing thread history. Key a call by thread, turn, model step and call ID.
    Save a digest of its tool name and validated arguments. A replay with the
@@ -324,18 +328,78 @@ repair through Skel. Require unchanged Responses and Chat fixtures.
    independent test and a fresh-process resume. Record memory pressure, swap
    and eviction. Long autonomous coding benchmarks are optional. Keep all
    deterministic long-history, replay and isolation checks mandatory.
-4. Freeze a pre-pruning build, fixtures, dependency graph, startup and memory
+4. On a clean native x86-64 GNU/Linux worker, build Skel with the pinned
+   toolchain and locked dependencies. Run as an unprivileged user with the
+   Linux sandbox enabled. From the repository root run
+
+   ```sh
+   (cd codex-rs && cargo build --release --locked -p skel)
+   (cd codex-rs && cargo test --release --locked -p skel)
+   agent=codex-rs/target/release/skel
+   python3 scripts/verify_skel.py --cli skel --binary "$agent"
+   python3 scripts/verify_agent_routes.py --binary "$agent"
+   ```
+
+   Run the Linux sandbox integration tests and both protocol fixtures on
+   this worker. Verify helper dispatch, allowed shell execution, a denied
+   out-of-scope write, a verified patch, interrupt with child cleanup and
+   fresh-process resume. Cover interactive and JSONL modes with isolated
+   homes. Record the commit, distribution, kernel, toolchain, sandbox
+   prerequisites, binary checksum and results. Cross-compilation alone
+   cannot verify runtime behavior.
+5. Freeze a pre-pruning build, fixtures, dependency graph, startup and memory
    measurements. Use this same host and profile as the control for deletion.
    This separates the effect of stripping from changes in protocol or prompts.
+
+#### Subscription-only qualification
+
+**ChatGPT is required.** Implement an explicit `chatgpt` profile on the
+built-in OpenAI Responses route. Use the inherited Codex authentication
+flow with Skel-owned credential storage. Document first login, status,
+sign-out and reauthentication. From a fresh Skel home, verify interactive
+login, unattended reuse after restart and refresh of an expired access
+token. Test revoked credentials and failed refresh. Stop with an actionable
+sign-in error in batch mode. Confirm that signing in or out leaves stock
+Codex credentials and sessions unchanged.
+
+**Claude is conditional.** If Phase 3.5 passed, qualify the `claude` profile
+using the official CLI and the user's Team seat. Leave login and refresh
+with Claude Code. Test signed-out and expired sessions using a fake CLI
+and verify live subscription use with a pinned CLI version and model.
+A deferred adapter stays out of release.
+
+Apply these checks independently to each enabled subscription profile on
+macOS Apple Silicon and native x86-64 GNU/Linux.
+
+- Require an authenticated, eligible subscription without an API key. Pin
+  the provider, account or workspace identity and billing mode across resume.
+  Reject conflicting credentials and never switch to an API key, another
+  provider, paid overage or credits, including bundled API credits.
+- Verify that spending beyond the included allowance is disabled before
+  inference. If the billing path cannot be established, stop before sending
+  the prompt and record the profile as unqualified. At quota exhaustion,
+  stop without retry or fallback and preserve a resumable session.
+- Use synthetic credentials to verify that neither provider receives the
+  other's secrets. Keep credentials out of tool environments, logs, traces
+  and session history. Test missing login, stale auth, quota exhaustion and
+  conflicting keys with fixtures before any live run.
+- Complete an independently verified repair in interactive and batch modes.
+  Verify denial, interruption and cold resume without duplicate writes.
+  Record the OS, model, authentication method and redacted evidence of
+  included usage and zero additional spend. A successful response alone
+  cannot establish billing mode.
 
 **Exit check.** Both APIs complete a real verified repair. Each promised route
 has its own test record. Require zero unauthorized writes, unaccounted duplicate
 tool executions, silent backend changes or external traffic from device runs.
-Block removal of a component until its replacement passes its fixtures.
+Require passing ChatGPT subscription checks and, if enabled, Claude checks
+on both platforms. Require a passing native Linux build and smoke record
+before removing any stock Codex component. Block removal until its replacement passes its fixtures.
 
 ### Phase 5. Remove unused applications
 
 Start only after the full Phase 4 exit check passes.
+Repeat the Phase 4 Linux build and smoke suite after each pruning step.
 Land each numbered step as a separate reversible commit. Keep a green build at
 each boundary. If a test, helper or install check fails, restore the last affected
 group and locate the missing dependency before continuing.
@@ -392,6 +456,8 @@ same fixtures. Explain every remaining app-server-related package by its path.
 
 ### Phase 6. Simplify the remaining repository
 
+- Make the Phase 4 native Linux build and smoke suite a required CI check on
+  every pull request and release candidate. Treat missing tests as failures.
 - Make Cargo the release path. Provide build, schema, test, package and install
   commands before retiring unrelated Bazel, JS, SDK, release and CI jobs. Keep
   tooling needed to generate a retained asset until a replacement produces the
@@ -446,7 +512,10 @@ on development tasks that reach context pressure. Hold model, wire, task,
 prompt and unrelated tools fixed. Record verified passes, lost constraints,
 repeated work, latency and spend per pass. Advance a safe, promising candidate
 to Phase 7 or defer it and ship runtime management. Keep the holdout sealed.
-An inconclusive experiment does not block release.
+Run the Linux smoke suite with runtime management and exercise the opt-in
+path with deterministic fixtures on Linux before retaining it. Defer any
+candidate that breaks Linux compatibility. An inconclusive experiment does
+not block release.
 
 ### Phase 7. Benchmark and release
 
@@ -460,7 +529,10 @@ An inconclusive experiment does not block release.
    profiles. Run the deterministic suite and one held-out comparison. Run the
    following checks from `codex-rs` once the proposed package exists. Also run
    the full retained suite on each supported OS and an installed-binary smoke
-   test with a fresh home. Fail CI on a test filter selecting zero tests.
+   test with a fresh home. On Linux repeat the Phase 4 smoke suite against
+   the installed release binary and verify rollback to the previous compatible
+   build. Publish the Linux results with the release compatibility record.
+   Fail CI on a test filter selecting zero tests.
 
 ```sh
 cargo metadata --locked --format-version 1
@@ -497,6 +569,7 @@ translation proxy, background router or universal provider framework is needed.
 | Proposed profile | Provider | Wire and transport | Credential and intended qualification |
 | --- | --- | --- | --- |
 | `hosted` | Built-in `openai` | Responses HTTP or eligible WebSocket | Existing configured auth. Preserve native behavior on the selected model. |
+| `chatgpt` | Built-in `openai` | Same Responses route as `hosted` | [Subscription only](#subscription-only-qualification). Separate Skel login and no paid fallback. |
 | `hosted-chat` | Custom `hosted_chat` | Chat Completions HTTP with SSE | Provider-specific API key. Test a model with function calling. |
 | `device` | Custom `device_chat` | Chat Completions HTTP with SSE | Loopback only, no hosted credentials. First local candidate. |
 | `device-responses` | Custom `device_responses` | Stateless Responses HTTP with SSE | Loopback only, preloaded model with working Responses tool calls. |
