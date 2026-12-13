@@ -4221,6 +4221,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "codex-local"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "codex-cloud-config",
+ "codex-config",
+ "codex-core",
+ "codex-core-api",
+ "codex-exec-server",
+ "codex-history",
+ "codex-http-client",
+ "codex-login",
+ "codex-protocol",
+ "codex-thread-store",
+ "dirs",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "codex-login"
 version = "0.0.0"
 dependencies = [

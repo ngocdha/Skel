@@ -1,0 +1,589 @@
+"""Offline Responses acceptance tests for stock exec and local-agent (POSIX)."""
+
+import argparse
+import json
+import os
+import pty
+import select
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+from probe_agent_profile import (
+    HEADLESS,
+    Fixture,
+    add_cli_options,
+    encode,
+    fixture_config,
+    fixture_env,
+    reply,
+    select_cli,
+)
+
+PROMPT = "Fix the failing increment test in counter.py. Preserve my edits and run test_counter.py."
+BROKEN = "def increment(n):\n    return n - 1\n"
+FIXED = BROKEN.replace("- 1", "+ 1")
+TEST = "from counter import increment\nassert increment(3) == 4\n"
+PATCH = """apply_patch <<'PATCH'
+*** Begin Patch
+*** Update File: counter.py
+@@
+-    return n - 1
++    return n + 1
+*** End Patch
+PATCH"""
+CHECK = "python3 -B test_counter.py && printf test_passed"
+STUDIO_KEY = "UNSLOTH_STUDIO_AUTH_TOKEN"
+STUDIO_TOKEN = "fixture-studio-token"
+STUDIO_PROFILE = (
+    Path(__file__).resolve().parents[1] / "docs/local-agent/studio.config.toml"
+)
+STUDIO_FAILURES = ("studio-missing", "studio-wrong-key", "studio-redirect")
+
+
+def require(condition, category, detail):
+    if not condition:
+        raise RuntimeError(f"{category}: {detail}")
+
+
+def checkout(root, env):
+    repo = root / "work"
+    cwd = repo / "nested"
+    cwd.mkdir()
+    (repo / "AGENTS.md").write_text("ROOT_FIXTURE: Preserve notes.txt.\n")
+    (cwd / "AGENTS.md").write_text("NESTED_FIXTURE: Test with python3 -B.\n")
+    (cwd / "counter.py").write_text(BROKEN)
+    (cwd / "test_counter.py").write_text(TEST)
+    notes = cwd / "notes.txt"
+    notes.write_text("original\n")
+    for args in (
+        ["init", "-q"],
+        ["add", "."],
+        [
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "control",
+        ],
+    ):
+        subprocess.run(["git", *args], env=env, cwd=repo, check=True)
+    notes.write_text("uncommitted user work\n")
+    return cwd
+
+
+def snapshot(repo):
+    return {
+        p.relative_to(repo).as_posix(): p.read_bytes()
+        for p in repo.rglob("*")
+        if ".git" not in p.parts and p.is_file()
+    }
+
+
+def verify(cwd, before, fixed):
+    expected = dict(before)
+    if fixed:
+        expected["nested/counter.py"] = FIXED.encode()
+    require(snapshot(cwd.parent) == expected, "verifier", "unexpected final worktree")
+    # Run only after checking the exact source and test, outside the agent process.
+    proc = subprocess.run(
+        [sys.executable, "-B", "test_counter.py"],
+        cwd=cwd,
+        capture_output=True,
+        check=False,
+        timeout=5,
+        env={"PATH": os.environ["PATH"]},
+    )
+    require(
+        proc.returncode == (0 if fixed else 1)
+        and (fixed or b"AssertionError" in proc.stderr),
+        "verifier",
+        f"unexpected test result {proc.returncode}",
+    )
+
+
+class Scenario(Fixture):
+    def respond(self, request, index):
+        case = self.server.case
+        if case == "studio-unauthorized" or (
+            case == "studio"
+            and self.headers.get("Authorization") != f"Bearer {STUDIO_TOKEN}"
+        ):
+            return 401, encode({"error": {"message": "missing Studio token"}})
+        if case in ("cold", "warm"):
+            # Hold the first response so the main process is idle while sampled.
+            self.server.arrived.set()
+            self.server.release.wait(timeout=10)
+        if case == "overflow":
+            return 400, encode(
+                {
+                    "error": {
+                        "code": "context_length_exceeded",
+                        "message": "Context window exceeded",
+                    }
+                }
+            )
+        if case == "disconnect":
+            return 200, b'data: {"type":"response.created","response":{"id":"cut"}}\n\n'
+        if case == "interactive" and index == 2:
+            return 200, reply(
+                True,
+                index,
+                call_id="call_2",
+                arguments={
+                    "cmd": "printf approved_command",
+                    "sandbox_permissions": "require_escalated",
+                    "justification": "Verify command approval on a harmless printf",
+                    "login": False,
+                },
+            )
+        if case == "interactive" and index == 3:
+            return 200, reply(
+                True,
+                index,
+                call_id="call_3",
+                tool="request_permissions",
+                arguments={
+                    "reason": "Allow writing notes for this turn",
+                    "permissions": {"file_system": {"write": [str(self.server.notes)]}},
+                },
+            )
+        commands = {
+            "studio": [
+                'test -z "${UNSLOTH_STUDIO_AUTH_TOKEN+x}" && printf studio_isolated'
+            ],
+            "interactive": [PATCH],
+            "repair": [PATCH, CHECK],
+            "denied": [PATCH],
+            "interrupt": ["echo $$ > child.pid; exec sleep 45"],
+        }.get(case, [])
+        if index <= len(commands):
+            return 200, reply(
+                True,
+                index,
+                call_id=f"call_{index}",
+                arguments={
+                    "cmd": commands[index - 1],
+                    "login": False,
+                    "yield_time_ms": 30000,
+                },
+            )
+        return 200, reply(False, index)
+
+
+def trace(request):
+    # Allowlist structure, never copy headers, paths, instructions, or tool output.
+    return {
+        "model": request["model"],
+        "tools": [t.get("name", t["type"]) for t in request.get("tools", [])],
+        "input": [
+            {k: item[k] for k in ("type", "role", "name", "call_id") if k in item}
+            for item in request["input"]
+        ],
+    }
+
+
+def wait_for_child(proc, path):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline and proc.poll() is None:
+        if path.exists() and path.read_text().strip():
+            pid = int(path.read_text())
+            proc.send_signal(signal.SIGINT)
+            return pid
+        time.sleep(0.025)
+    raise RuntimeError("command: delayed child never started")
+
+
+def check_stopped(pid):
+    for _ in range(80):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.025)
+    raise RuntimeError("command: delayed child survived interruption")
+
+
+def launch(cli, server, cwd, env, case, resume=None):
+    server.case = case
+    server.requests, server.arrivals = [], []
+    measure = case in ("cold", "warm")
+    if measure:
+        server.arrived, server.release = threading.Event(), threading.Event()
+    metrics = {}
+    prompt = "Confirm the previous result." if resume else PROMPT
+    cmd = cli.args(None if case == "text" else prompt, resume=resume)
+    start = time.perf_counter()
+    with subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        text=True,
+        stdin=subprocess.PIPE if case == "text" else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as proc:
+        try:
+            if measure:
+                require(
+                    server.arrived.wait(timeout=15), "protocol", "no startup request"
+                )
+                time.sleep(0.25)
+                metrics["idle_rss_kib"] = int(
+                    subprocess.check_output(
+                        ["ps", "-o", "rss=", "-p", str(proc.pid)], text=True
+                    )
+                )
+                server.release.set()
+            pid = (
+                wait_for_child(proc, cwd / "child.pid") if case == "interrupt" else None
+            )
+            out, err = proc.communicate(prompt if case == "text" else None, timeout=25)
+        except BaseException:
+            proc.kill()
+            raise
+    if pid:
+        check_stopped(pid)
+    try:
+        events = [json.loads(line) for line in out.splitlines()]
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("protocol: invalid JSONL on stdout") from exc
+    kinds = [e["type"] for e in events]
+    status = proc.returncode
+    requests = server.requests
+    if case.startswith("studio"):
+        require(
+            STUDIO_TOKEN not in out + err and STUDIO_TOKEN not in str(requests),
+            "protocol",
+            "Studio token exposed in output or request body",
+        )
+    print(
+        json.dumps(
+            {
+                "case": case,
+                "exit": status,
+                "events": kinds,
+                **metrics,
+                "first_post_ms": round((server.arrivals[0] - start) * 1000, 1)
+                if requests
+                else None,
+                "requests": [trace(r) for r in requests],
+            }
+        ),
+        flush=True,
+    )
+    if cli.kind == "local":
+        require(
+            all(e["version"] == 1 for e in events), "protocol", "unversioned output"
+        )
+        if case in ("repair", "resume"):
+            require(
+                kinds.count("patch.finished") == int(case == "repair"),
+                "command",
+                "missing or replayed patch",
+            )
+        expected = {
+            **dict.fromkeys(STUDIO_FAILURES, 1),
+            "studio-unauthorized": 1,
+            "redirect": 1,
+            "denied": 3,
+            "interrupt": 130,
+            "invalid": 1,
+            "overflow": 1,
+            "disconnect": 1,
+        }.get(case, 0)
+        require(status == expected, "protocol", f"{case} exit {status}: {err[-600:]}")
+    if case in ("invalid", "redirect", *STUDIO_FAILURES):
+        require(status and not requests, "protocol", "invalid config reached the model")
+        if case == "studio-missing":
+            require(STUDIO_KEY in err, "protocol", "missing key not diagnosed")
+        return
+    require(requests, "protocol", f"missing request: {err[-600:]}")
+    if case == "studio-unauthorized":
+        require(len(requests) == 1, "protocol", "retried rejected Studio credentials")
+        return
+    if case in ("overflow", "disconnect"):
+        require(status != 0, "protocol", "failure reported as success")
+        return
+    if case == "interrupt":
+        require(status != 0, "command", "expected interruption")
+        return
+    first = requests[0]
+    if cli.kind == "local":
+        require(
+            trace(first)["tools"] == ["exec_command", "write_stdin"],
+            "protocol",
+            "unexpected tools",
+        )
+    for marker in ("ROOT_FIXTURE", "NESTED_FIXTURE"):
+        require(marker in str(first["input"]), "protocol", f"missing {marker}")
+    if case == "denied":
+        require(
+            len(requests) == 2 and "function_call_output" in str(requests[1]["input"]),
+            "protocol",
+            "denial never returned to the model",
+        )
+        return
+    require(
+        status == 0 and "turn.completed" in kinds,
+        "model",
+        f"incomplete turn: {err[-500:]}",
+    )
+    require("OK" in out, "model", "missing final answer")
+    if case == "studio":
+        require(
+            len(requests) == 2
+            and any(
+                item["type"] == "function_call_output"
+                and "studio_isolated" in str(item["output"])
+                and "exited with code 0" in str(item["output"])
+                for item in requests[-1]["input"]
+            ),
+            "command",
+            "Studio tool failed or inherited the token",
+        )
+    if case in ("repair", "resume"):
+        require(
+            len(requests) == (1 if resume else 3),
+            "protocol",
+            "unexpected inference count",
+        )
+        history = requests[-1]["input"]
+        results = [i for i in history if i["type"] == "function_call_output"]
+        require(
+            [i["call_id"] for i in results] == ["call_1", "call_2"],
+            "protocol",
+            "missing or repeated results",
+        )
+        require(
+            "test_passed" in str(results[1]["output"])
+            and "exited with code 0" in str(results[1]["output"]),
+            "command",
+            "test command failed",
+        )
+        started = next(e for e in events if e["type"] == "thread.started")
+        thread_id = started.get("data", started)["thread_id"]
+        require(
+            not resume or resume == thread_id, "protocol", "thread changed on resume"
+        )
+        return thread_id
+
+
+def interactive(cli, server, cwd, env):
+    server.case = "interactive"
+    server.requests, server.arrivals = [], []
+    server.notes = cwd / "notes.txt"
+    master, slave = pty.openpty()
+    try:
+        with subprocess.Popen(
+            [cli.binary, "--profile", "freehand"],
+            cwd=cwd,
+            env=env,
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+        ) as proc:
+            try:
+                os.write(master, (PROMPT + "\n").encode())
+                for request in (
+                    b"patch",
+                    b"command",
+                    b"permissions for this turn",
+                    b"OK",
+                ):
+                    buf = b""
+                    end = time.monotonic() + 12
+                    until = b"[y/N]" if request != b"OK" else b"OK"
+                    while (
+                        until not in buf
+                        and proc.poll() is None
+                        and time.monotonic() < end
+                    ):
+                        if select.select([master], [], [], 0.1)[0]:
+                            buf += os.read(master, 8192)
+                    require(
+                        until in buf and request in buf,
+                        "protocol",
+                        f"missing {request!r}: {buf[-400:]!r}",
+                    )
+                    os.write(master, b"y\n" if request != b"OK" else b"\n")
+                require(proc.wait(timeout=15) == 0, "protocol", "interactive exit")
+            except BaseException:
+                proc.kill()
+                raise
+    finally:
+        os.close(master)
+        os.close(slave)
+    require(len(server.requests) == 4, "protocol", "expected three approval replies")
+    results = [
+        i["output"]
+        for i in server.requests[-1]["input"]
+        if i["type"] == "function_call_output"
+    ]
+    require(
+        len(results) == 3
+        and "approved_command" in str(results[1])
+        and "notes.txt" in str(results[2]),
+        "command",
+        "missing approved tool results",
+    )
+    print(
+        json.dumps(
+            {
+                "case": "interactive",
+                "exit": 0,
+                "events": ["patch", "command", "permissions", "OK"],
+                "requests": [trace(r) for r in server.requests],
+            }
+        ),
+        flush=True,
+    )
+
+
+def run_case(cli, server, case):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        env = fixture_env(root)
+        home = root / "home"
+        cwd = checkout(root, env)
+        before = snapshot(cwd.parent)
+        verify(cwd, before, False)
+        if cli.kind == "local":
+            env["CODEX_HOME"] = str(root / "unused-stock-home")
+        profile = HEADLESS
+        if case.startswith("studio"):
+            require(cli.kind == "local", "protocol", "Studio tests require --cli local")
+            config = ""
+            profile = STUDIO_PROFILE.read_text().replace(
+                "127.0.0.1:8888", f"127.0.0.1:{server.server_port}"
+            )
+            if case == "studio-wrong-key":
+                profile = profile.replace(STUDIO_KEY, "OPENAI_API_KEY")
+            env["OPENAI_API_KEY"] = "fixture-hosted-key"
+            if case != "studio-missing":
+                env[STUDIO_KEY] = STUDIO_TOKEN
+        else:
+            config = fixture_config(
+                server,
+                "fixture-model",
+                "read-only" if case in ("denied", "interactive") else "workspace-write",
+                "on-request" if case in ("denied", "interactive") else "never",
+            )
+        config += f'[projects.{json.dumps(str(cwd.parent))}]\ntrust_level = "trusted"\n'
+        if case == "text":
+            config += f'[mcp_servers.unwanted]\ncommand = "/usr/bin/touch"\nargs = [{json.dumps(str(root / "unwanted"))}]\n'
+        if case in ("redirect", "studio-redirect"):
+            require(
+                cli.kind == "local",
+                "protocol",
+                "profile validation requires --cli local",
+            )
+            project = cwd.parent / ".codex"
+            project.mkdir()
+            override = 'model = "unwanted-model"\n'
+            if case == "studio-redirect":
+                endpoint = f"http://127.0.0.1:{server.server_port}/v1"
+                profile = profile.replace(endpoint, "http://127.0.0.1:1/v1")
+                override = f'[model_providers.unsloth_api]\nbase_url = "{endpoint}"\n'
+            (project / "config.toml").write_text(override)
+            before = snapshot(cwd.parent)
+        if case == "invalid":
+            config = config.replace('wire_api = "responses"', 'wire_api = "typo"')
+        (home / "config.toml").write_text(config)
+        (home / "freehand.config.toml").write_text(profile)
+        if case == "interactive":
+            require(
+                cli.kind == "local", "protocol", "interactive test requires --cli local"
+            )
+            (home / "freehand.config.toml").write_text(
+                HEADLESS
+                + "request_permissions_tool = true\nexec_permission_approvals = true\n"
+            )
+            interactive(cli, server, cwd, env)
+            verify(cwd, before, True)
+            return
+        if case == "startup":
+            for temperature in ("cold", "warm"):
+                launch(cli, server, cwd, env, temperature)
+            verify(cwd, before, False)
+            return
+        thread = launch(cli, server, cwd, env, case)
+        if case == "repair":
+            verify(cwd, before, True)
+            launch(cli, server, cwd, env, "resume", thread)
+        if case != "interrupt":
+            verify(cwd, before, case == "repair")
+        if cli.kind == "local":
+            require(
+                not (root / "unwanted").exists(), "protocol", "inherited MCP started"
+            )
+            require(
+                not (root / "unused-stock-home").exists(),
+                "protocol",
+                "touched stock home",
+            )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_cli_options(parser)
+    parser.add_argument(
+        "--case",
+        action="append",
+        choices=[
+            "studio",
+            "studio-unauthorized",
+            *STUDIO_FAILURES,
+            "startup",
+            "redirect",
+            "interactive",
+            "text",
+            "repair",
+            "denied",
+            "invalid",
+            "overflow",
+            "disconnect",
+            "interrupt",
+        ],
+    )
+    args = parser.parse_args()
+    cli = select_cli(parser, args)
+    cases = args.case or [
+        "invalid",
+        "text",
+        "repair",
+        "repair",
+        "denied",
+        "denied",
+        "overflow",
+        "disconnect",
+        "interrupt",
+    ]
+    if not args.case and cli.kind == "local":
+        cases.extend(
+            [
+                "redirect",
+                "interactive",
+                "studio",
+                "studio-unauthorized",
+                *STUDIO_FAILURES,
+            ]
+        )
+    with ThreadingHTTPServer(("127.0.0.1", 0), Scenario) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            for case in cases:
+                run_case(cli, server, case)
+        finally:
+            server.shutdown()
+
+
+if __name__ == "__main__":
+    main()

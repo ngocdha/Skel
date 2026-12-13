@@ -1,0 +1,241 @@
+mod config;
+mod terminal;
+
+use std::io::IsTerminal;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context;
+use anyhow::ensure;
+use clap::Parser;
+use clap::Subcommand;
+use codex_config::ProfileV2Name;
+use codex_core_api::Arg0DispatchPaths;
+use codex_core_api::AuthManager;
+use codex_core_api::CodexAppsToolsCache;
+use codex_core_api::CodexHomeUserInstructionsProvider;
+use codex_core_api::Config;
+use codex_core_api::EnvironmentManager;
+use codex_core_api::ExecServerRuntimeOptions;
+use codex_core_api::ExtensionRegistryBuilder;
+use codex_core_api::InitialHistory;
+use codex_core_api::ModelCatalogSettings;
+use codex_core_api::NewThread;
+use codex_core_api::SessionSource;
+use codex_core_api::StartThreadOptions;
+use codex_core_api::ThreadId;
+use codex_core_api::ThreadManager;
+use codex_core_api::ThreadStoreBuilder;
+use codex_core_api::arg0_dispatch_or_else;
+use codex_core_api::build_startup_models;
+use codex_core_api::find_codex_home;
+use codex_core_api::init_state_db;
+use codex_core_api::local_agent_graph_store_from_state_db;
+use codex_core_api::passthrough_image_store;
+use codex_core_api::resolve_installation_id;
+use codex_core_api::set_default_originator;
+use codex_history::ResumedHistory;
+use codex_protocol::openai_models::ToolMode;
+use codex_thread_store::LoadThreadHistoryParams;
+use codex_thread_store::ReadThreadParams;
+use terminal::Outcome;
+use terminal::Terminal;
+use tokio::time::timeout;
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "Run a local coding session using a named Responses profile"
+)]
+struct Args {
+    /// Load NAME.config.toml from LOCAL_AGENT_HOME (default ~/.local-agent).
+    #[arg(long, global = true, value_name = "NAME")]
+    profile: Option<ProfileV2Name>,
+    /// Write versioned JSON lines. Disables interactive approvals.
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run one unattended turn and emit JSONL. Reads stdin if PROMPT is omitted.
+    Exec {
+        #[arg(long)]
+        ephemeral: bool,
+        prompt: Option<String>,
+    },
+    /// Continue an existing thread in its original working directory.
+    Resume {
+        #[arg(value_parser = ThreadId::from_string)]
+        thread_id: ThreadId,
+        prompt: Option<String>,
+    },
+}
+
+fn main() -> ExitCode {
+    // Let the runtime and the arg0 alias guard drop before returning the status.
+    match config::isolate_home().and_then(|()| arg0_dispatch_or_else(run)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) if matches!(err.downcast_ref::<Outcome>(), Some(Outcome::Denied)) => {
+            ExitCode::from(3)
+        }
+        Err(err) if err.is::<Outcome>() => ExitCode::from(130),
+        Err(err) => {
+            eprintln!("local-agent: {err:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
+    let args = Args::parse();
+    let profile = args.profile.context("--profile NAME is required")?;
+    let _ = set_default_originator("local_agent".to_string());
+    let batch = args.json
+        || matches!(args.command, Some(Command::Exec { .. }))
+        || !std::io::stdin().is_terminal();
+    let (resume, prompt, ephemeral) = match args.command {
+        Some(Command::Exec { prompt, ephemeral }) => (None, prompt, ephemeral),
+        Some(Command::Resume { thread_id, prompt }) => (Some(thread_id), prompt, false),
+        None => (None, None, false),
+    };
+    let ui = Terminal { batch };
+    let prompt = match prompt {
+        Some(text) => text,
+        None => ui.read_prompt().await?.context("no prompt on stdin")?,
+    };
+    ensure!(!prompt.trim().is_empty(), "empty prompt");
+    let config = config::load(find_codex_home()?, profile, paths, ephemeral).await?;
+    for warning in &config.startup_warnings {
+        eprintln!("warning: {warning}");
+    }
+    let (
+        manager,
+        NewThread {
+            thread_id, thread, ..
+        },
+    ) = start(config, resume).await?;
+    let result = ui.session(&thread, thread_id, prompt).await;
+    let shutdown = timeout(Duration::from_secs(10), async {
+        let result = thread.shutdown_and_wait().await;
+        manager.remove_thread(&thread_id).await;
+        result
+    })
+    .await
+    .context("thread shutdown timed out")?;
+    shutdown.context("shut down thread")?;
+    result
+}
+
+async fn start(
+    config: Config,
+    resume: Option<ThreadId>,
+) -> anyhow::Result<(ThreadManager, NewThread)> {
+    ensure!(
+        !config.codex_home.join("environments.toml").exists(),
+        "configured remote environments are unsupported"
+    );
+    let prepared = EnvironmentManager::prepare_from_env().await?;
+    ensure!(
+        !prepared.default_environment_is_remote(),
+        "local execution is required"
+    );
+    let paths = ExecServerRuntimeOptions::from_optional_paths(
+        config.codex_self_exe.clone(),
+        config.codex_linux_sandbox_exe.clone(),
+    )?;
+    let environments = Arc::new(prepared.build(Some(paths), config.http_client_factory())?);
+    let db = init_state_db(&config).await;
+    let store = ThreadStoreBuilder::from_config(&config, db.clone()).build();
+    let history = if let Some(thread_id) = resume {
+        let saved = store
+            .read_thread(ReadThreadParams {
+                thread_id,
+                include_archived: false,
+                include_history: false,
+            })
+            .await?;
+        ensure!(
+            saved.cwd == config.cwd.as_path(),
+            "resume from the original project directory"
+        );
+        ensure!(
+            saved.model_provider == config.model_provider_id
+                && saved
+                    .model
+                    .as_ref()
+                    .is_none_or(|m| Some(m) == config.model.as_ref()),
+            "resume requires the original provider and model"
+        );
+        let history = store
+            .load_latest_model_context(LoadThreadHistoryParams {
+                thread_id,
+                include_archived: false,
+            })
+            .await?;
+        Some(InitialHistory::Resumed(ResumedHistory {
+            conversation_id: thread_id,
+            history: Arc::new(history.items),
+            history_revision: history.revision,
+            rollout_path: saved.rollout_path,
+        }))
+    } else {
+        None
+    };
+    let auth = if config.model_provider_id == codex_core_api::OPENAI_PROVIDER_ID {
+        AuthManager::shared_from_config(&config, false).await?
+    } else {
+        AuthManager::shared_from_config_with_auth_modes(&config, false, Vec::new()).await?
+    };
+    let startup = build_startup_models(
+        &config,
+        Arc::clone(&auth),
+        resolve_installation_id(&config.codex_home).await?,
+        Arc::new(ModelCatalogSettings::disk(config.codex_home.to_path_buf())),
+    );
+    let model = config.model.as_deref().context("missing model")?;
+    let info = startup
+        .models_manager()
+        .get_model_info(model, &config.to_models_manager_config())
+        .await;
+    ensure!(
+        !matches!(
+            info.tool_mode,
+            Some(ToolMode::CodeModeOnly | ToolMode::CodeMode)
+        ),
+        "{model} requires Code Mode; select a direct-tool model"
+    );
+    let manager = ThreadManager::new(
+        &config,
+        startup,
+        CodexAppsToolsCache::default(),
+        SessionSource::Exec,
+        environments,
+        Arc::new(ExtensionRegistryBuilder::<Config>::new().build()),
+        Arc::new(CodexHomeUserInstructionsProvider::new(
+            config.codex_home.clone(),
+        )),
+        None,
+        passthrough_image_store(),
+        store,
+        local_agent_graph_store_from_state_db(db.as_ref()),
+        None,
+        None,
+    );
+    let thread = match history {
+        Some(history) => {
+            manager
+                .resume_thread_with_history(config, history, auth, None, Default::default())
+                .await?
+        }
+        None => {
+            manager
+                .start_thread(StartThreadOptions::new(config))
+                .await?
+        }
+    };
+    Ok((manager, thread))
+}

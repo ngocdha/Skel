@@ -1,0 +1,13 @@
+{"model": "fixture-model", "arm": "legacy", "legacy_rejected_before_request": true}
+{"model": "fixture-model", "arm": "base", "input_bytes": 18755, "tools_bytes": 2316, "tools": ["exec_command", "write_stdin"], "additional_tools_bytes": 0, "additional_tools": [], "mentions_in_input": ["apply_patch"], "requests": 2, "stable_tools": true, "stable_prefix": true, "first_post_ms": 87.02358300797641}
+{"model": "fixture-model", "arm": "prompt", "input_bytes": 1888, "tools_bytes": 2316, "tools": ["exec_command", "write_stdin"], "additional_tools_bytes": 0, "additional_tools": [], "mentions_in_input": [], "requests": 2, "stable_tools": true, "stable_prefix": true, "first_post_ms": 77.93045899597928}
+{"model": "fixture-model", "arm": "tools", "input_bytes": 18755, "tools_bytes": 2316, "tools": ["exec_command", "write_stdin"], "additional_tools_bytes": 0, "additional_tools": [], "mentions_in_input": ["apply_patch"], "requests": 2, "stable_tools": true, "stable_prefix": true, "first_post_ms": 78.90150003368035}
+{"model": "fixture-model", "arm": "both", "input_bytes": 1888, "tools_bytes": 2316, "tools": ["exec_command", "write_stdin"], "additional_tools_bytes": 0, "additional_tools": [], "mentions_in_input": [], "requests": 2, "stable_tools": true, "stable_prefix": true, "first_post_ms": 78.20329099195078}
+{"model": "fixture-model", "arm": "migrated", "input_bytes": 1414, "tools_bytes": 2316, "tools": ["exec_command", "write_stdin"], "additional_tools_bytes": 0, "additional_tools": [], "mentions_in_input": [], "requests": 2, "stable_tools": true, "stable_prefix": true, "first_post_ms": 76.08462497591972}
+{"model": "fixture-model", "arm": "base", "launches": 3, "first_post_ms": {"p50": 78.4, "p95": 79.2}}
+{"model": "fixture-model", "arm": "both", "launches": 3, "first_post_ms": {"p50": 78.3, "p95": 78.8}}
+{"model": "gpt-6.3-astra", "arm": "base", "code_mode_rejected_before_request": true}
+{"model": "gpt-6.3-astra", "arm": "prompt", "code_mode_rejected_before_request": true}
+{"model": "gpt-6.3-astra", "arm": "tools", "code_mode_rejected_before_request": true}
+{"model": "gpt-6.3-astra", "arm": "both", "code_mode_rejected_before_request": true}
+{"model": "gpt-6.3-astra", "arm": "migrated", "code_mode_rejected_before_request": true}

@@ -1,0 +1,23 @@
+# Match the loaded model ID, context size and API port in Unsloth Studio.
+model = "Nanbeige/Nanbeige4.3-3B-GGUF"
+model_provider = "unsloth_api"
+model_context_window = 16384
+model_auto_compact_token_limit = 12288
+tool_output_token_limit = 2048
+sandbox_mode = "read-only"
+approval_policy = "on-request"
+check_for_update_on_startup = false
+
+[model_providers.unsloth_api]
+name = "Unsloth Studio"
+base_url = "http://127.0.0.1:8888/v1"
+env_key = "UNSLOTH_STUDIO_AUTH_TOKEN"
+wire_api = "responses"
+requires_openai_auth = false
+stream_idle_timeout_ms = 1200000
+request_max_retries = 0
+stream_max_retries = 0
+
+[features]
+respect_system_proxy = false
+system_proxy_fallback = false

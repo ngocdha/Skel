@@ -87,6 +87,7 @@ members = [
     "file-watcher",
     "linux-sandbox",
     "lmstudio",
+    "local",
     "login",
     "codex-mcp",
     "memories/read",

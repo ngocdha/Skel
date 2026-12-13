@@ -1,0 +1,876 @@
+# A lean local coding agent on a thin Codex fork
+
+Plan for Codex `e783d554bf` · 13 December 2026 · independent fork · macOS arm64 first
+
+**Build one local CLI around `ThreadManager`.** Keep Codex's turn loop, shell,
+patch verification, sandbox, approval machinery and session store. Replace the
+front end, add a native Chat Completions client alongside Responses, then remove
+the unused applications in small, reversible changes. We will own this fork
+without merging upstream.
+
+**The first milestone** lets a terminal user repair a failing test through the
+new host on Responses. **Release requires** the same workflow through
+both APIs, interactively and in batch, with safe interrupt and resume. A device
+session must stay local even when its server fails. Measure verified tasks per
+hour, hosted cost per pass and device memory pressure separately.
+
+The [original mock experiment](#what-i-reproduced) reduced selected request
+bytes by 63–87% and changed median time to first request by only 0.2–2.3 ms.
+Measure host overhead, model processing and tool failures separately. The
+dependency counts below describe what we retain and build.
+
+[Architecture](#what-to-keep) · [Phases](#development-sequence) ·
+[API contracts](#responses-and-chat-completions) · [Evaluation](#how-to-choose-a-default) ·
+[Freehand review](#what-fails-under-scrutiny) · [Original probe](#what-i-reproduced)
+
+## What to keep
+
+The [dependency assessment](codex-dependency-assessment.md) measured 181 workspace
+packages. The sample and a temporary profile-aware variant passed `cargo check`.
+Those checks establish a feasible starting point. Release builds, runtime parity
+and live performance still need verification.
+
+| Existing entry point | macOS packages reached | Packages referenced across all targets and tests | Decision |
+| --- | ---: | ---: | --- |
+| `codex-cli` | 163 | 170 | Freeze as the control before removing the application. |
+| `codex-exec` | 147 | 156 | Capture its behavior and fixtures. It [starts the app server in process](codex-rs/exec/src/lib.rs#L1149). |
+| `codex-thread-manager-sample` | 114 | 133 | Use its startup and shutdown sequence as the host template. |
+| `codex-core` | 108 | 131 | Keep the engine. Removing 60 of its 78 direct workspace edges individually saves zero packages. |
+
+`local-agent` is the proposed binary name and `codex-local` is its Cargo package.
+Use a separate configuration and state directory during development and release.
+Point Codex's home resolution there before starting any helper or loading credentials.
+Keep the installed `codex` and its sessions usable as a comparison and rollback option.
+
+```text
+local-agent --profile hosted
+local-agent exec --profile device --json "Fix the failing parser test"
+local-agent resume --profile device THREAD_ID
+```
+
+| Owner | Responsibility |
+| --- | --- |
+| New `codex-rs/local/` | Arguments, input, plain terminal rendering, JSONL, approval UI, interrupt, exit status and shutdown. No persistent daemon. |
+| [Core API](codex-rs/core-api/src/lib.rs#L66) and [ThreadManager](codex-rs/core/src/thread_manager.rs#L1592) | Thread lifecycle, context, model turns, tool routing, verification events and rollouts. Use direct imports from core and protocol where the facade omits types. |
+| [Model client](codex-rs/core/src/client.rs#L3016) and [codex-api](codex-rs/codex-api/src/endpoint/session.rs#L19) | Choose one wire API per session. Keep both HTTP clients in process and reuse transport, authentication and cancellation. |
+| [Tool orchestrator](codex-rs/core/src/tools/orchestrator.rs#L44), executor and [helper dispatch](codex-rs/arg0/src/lib.rs#L110) | Authorize, sandbox, execute and capture results once for either protocol. Keep validated patches and resumable commands. |
+
+Use a minimal visible tool set. Start with `exec_command`, `write_stdin` and
+verified patching where supported. Require the advertised tools to agree with
+the effective model, managed policy and registry. Preserve trusted instructions,
+permission guidance and user changes. Keep one foreground thread and serial
+mutations. Defer a plugin API, multi-agent scheduler, repository index, editable
+transcript, automatic model routing and full-screen UI.
+
+## Development sequence
+
+These are planning ranges for one Rust engineer familiar with this repository.
+Allow **4–7 engineering days** to the first thin Responses host, **13–22** through
+the two-protocol qualification work and **21–37** through packaging. Exclude
+model provisioning, unattended trials and optional optimization work. Re-estimate
+after the first two live traces and the first clean build of the reduced workspace.
+
+| Phase | Days | Deliverable and condition for moving on |
+| --- | ---: | --- |
+| [0. Freeze the control](#phase-0-freeze-the-control) | 1–2 | Reproducible baseline, fixture traces and dependency inventory |
+| [1. Replace the front end](#phase-1-replace-the-front-end) | 3–5 | A verified Responses edit, approval, interrupt and resume |
+| [2. Separate protocol from location](#phase-2-separate-protocol-from-location) | 2–3 | Explicit routing, unchanged Responses fixtures, incompatible settings rejected |
+| [3. Implement Chat Completions](#phase-3-implement-chat-completions) | 4–7 | Complete streamed tool round trip and correct replay in deterministic tests |
+| [4. Qualify both protocols](#phase-4-qualify-both-protocols) | 3–5 | Four route combinations tested, no duplicate writes or device egress |
+| [5. Remove unused applications](#phase-5-remove-unused-applications) | 3–6 | Clean release build and retained tests without the old front ends |
+| [6. Simplify the remaining repository](#phase-6-simplify-the-remaining-repository) | 2–4 | Product-only build, install and CI. Further core cuts require evidence. |
+| [7. Benchmark and release](#phase-7-benchmark-and-release) | 3–5 | Paired results, compatibility record and tested rollback |
+
+### Phase 0. Freeze the control
+
+1. Preserve the base revision, toolchain, lockfile, build flags and release binary
+   outside the future deletion set. Record the actual hash and helper paths. The
+   [original experiment](#what-i-reproduced) used the installed `0.177.1` CLI and
+   a mock Responses server. Repeat it against a pinned build. If the unrelated V8
+   fetch blocks Cargo, use the [verified temporary projection](codex-dependency-assessment.md#reproduce-the-graph)
+   for direct-tool runs and explicitly record the missing Code Mode host.
+2. Save `python3 scripts/agent_dependency_graph.py` output, the complete member
+   paths from Cargo metadata, per-target normal/build closures, all-target and
+   test references, and installed helpers. Snapshot cold and warm startup, idle
+   memory, binary size, clean build and incremental edit-build time.
+3. Extend the [loopback probe](scripts/probe_agent_profile.py) with an explicit
+   executable and CLI-specific argument builders. Keep the stock harness usable
+   after pruning. Save sanitized requests and event sequences for text, tool call,
+   tool result, denied edit, overflow, disconnect and resume. Include a trusted
+   fixture with nested `AGENTS.md`, a dirty file and an unwanted inherited tool.
+4. Build the external verifier and a tiny failing-test repository. Keep secrets,
+   solutions and the verifier out of the writable test tree. Distinguish protocol,
+   model, command and verifier failures. Reproduce both passing and failing controls
+   twice before relying on a comparison.
+
+### Phase 1. Replace the front end
+
+1. Create `codex-rs/local` as a workspace member. Keep the stock CLI buildable.
+   Port the [sample initialization](codex-rs/thread-manager-sample/src/main.rs#L123)
+   and shutdown, including `arg0_dispatch_or_else`, both executable paths, local
+   environments, state DB, thread store and project instructions. Start with no
+   optional extension registrations. Preserve required managed policy.
+2. Replace the [hard-coded provider and read-only configuration](codex-rs/thread-manager-sample/src/main.rs#L235)
+   with [profile selection](codex-rs/exec/src/lib.rs#L431), `LoaderOverrides`,
+   [ConfigBuilder](codex-rs/core/src/config/mod.rs#L1619) and `ConfigOverrides`.
+   Test the [auth bootstrap difference](codex-rs/thread-manager-sample/src/main.rs#L194)
+   between development and installed builds. Respect the credential store and
+   trust decision. Validate the final destination before starting integrations.
+3. Read stdin or a terminal prompt, start one thread and consume `next_event`.
+   Replace the [sample's abort-on-request behavior](codex-rs/thread-manager-sample/src/main.rs#L518)
+   with prompts for command, patch and permission requests. Reply using the
+   [matching IDs and decision types](codex-rs/protocol/src/protocol.rs#L823).
+   Deny unattended escalation, handle closed stdin and reject unsupported
+   requests explicitly. Reserve batch stdout for versioned JSONL. Send human
+   diagnostics to stderr. Distinguish success, failure, denial and cancellation.
+4. Submit `Op::Interrupt` on Ctrl-C, stop outstanding tools, drain terminal events
+   and bound shutdown. Exercise [resume from history](codex-rs/core/src/thread_manager.rs#L1806)
+   in a fresh process. Include a startup or config error before the first model
+   request. Verify the final diff and actual test result on a Responses model.
+   Run the same job through stock exec with matching permissions and model.
+
+**Exit check.** On a clean machine the host runs with the TUI and app-server
+implementations absent from its dependency tree. A denied edit changes no bytes,
+a delayed shell child exits on cancellation and a completed write survives one
+restart exactly once. Keep the stock binary until these checks pass.
+
+### Phase 2. Separate protocol from location
+
+1. Implement [the four routes](#responses-and-chat-completions) with existing
+   `model_providers` entries. In [model-provider-info](codex-rs/model-provider-info/src/lib.rs#L115)
+   add `WireApi::Chat` with spelling `"chat"`. Keep `"responses"` as the default.
+   Update display, deserialization, validation, JSON Schema, the
+   [negative test](codex-rs/model-provider-info/src/model_provider_info_tests.rs#L201)
+   and any docs claiming Chat is unsupported. Keep built-in provider IDs stable.
+   Do not silently reinterpret the retired `ollama-chat` alias.
+2. Audit all exhaustive matches, including the [remote thread config test encoder](codex-rs/config/src/thread_config/remote.rs#L336).
+   Local profiles are sufficient for v1. Make unsupported remote conversion
+   explicit and keep unknown remote values invalid. If remote configuration is
+   retained for Chat, add a new protobuf enum value and regenerate bindings,
+   preserving the old numbers. Run `just write-config-schema` and review the
+   [generated fixture](codex-rs/core/config.schema.json).
+3. Resolve the wire API, approved base URL, auth source, model, capabilities and
+   window once after config layering. Validate the route before reading the
+   selected credential. Pin the result for the thread. Derive
+   protocol limits in [provider capabilities](codex-rs/model-provider/src/capabilities.rs#L46)
+   and check them before [tool planning](codex-rs/core/src/tools/spec_plan.rs#L159)
+   and [prewarming](codex-rs/core/src/session/startup_prewarm.rs#L311). Explicit
+   incompatible settings should explain the conflict before any network access.
+4. Keep [Responses request construction](codex-rs/core/src/client.rs#L1318) and
+   its current transport branch. Test HTTP and the existing WebSocket-to-HTTP
+   fallback on an eligible hosted route. For stateless device Responses use full
+   history, direct tools and local compaction. Add a separate dispatch arm for
+   Chat that returns a clear unsupported error until phase 3 passes.
+
+**Exit check.** Golden requests for supported Responses profiles retain their
+item order, headers, tools and continuation semantics. A missing wire selection
+preserves Responses. A typo, disallowed destination or unsupported combination
+issues zero requests. No startup task attempts the other API.
+
+### Phase 3. Implement Chat Completions
+
+1. Recover test cases from the parent of removal commit `d2394a2494`. Inspect
+   `codex-rs/codex-api/src/{requests,endpoint,sse}/chat.rs` and the old
+   `core/tests/chat_completions_{payload,sse}.rs` at `9257d8451c` with `git show`.
+   Port cases for grouping calls, fragmented arguments and multiple calls. The
+   old decoder completed at `stop` before optional usage, accepted a bare
+   terminator and mapped `length` to context overflow. Replace those behaviors
+   with the [stream rules](#stream-completion-and-recovery) below.
+2. Add typed Chat request, endpoint and stream modules in `codex-api`. Keep
+   conversion from core's [Prompt](codex-rs/core/src/client_common.rs#L26) in
+   `core/src/client/chat.rs`. Pass the resulting types to the API crate so the
+   lower layer never imports core. Reuse [EndpointSession](codex-rs/codex-api/src/endpoint/session.rs#L125)
+   for auth, HTTP, timeouts and request telemetry. Allow only route-approved
+   headers, parameters and credentials.
+3. Implement message and tool conversion, the JSON patch wrapper, request caps
+   and bounded parsing of server-sent events (SSE). Test serialized requests
+   against fixtures before enabling dispatch. Add the Chat arm at
+   [open_model_response](codex-rs/core/src/client.rs#L3016).
+   Return an [OpenedModelResponse](codex-rs/core/src/client.rs#L3248) with the
+   normal delivery, tracing, interruption and settlement path and no Responses
+   continuation. Leave the tool executor out of both parsers. In the API crate
+   assemble complete wire calls. In core validate the entire batch against
+   the frozen tool registry before emitting any actionable item. A decoder
+   must never need a dependency on core or the tool executor.
+4. Run the fixture through two model requests and a fresh-process resume. Assert
+   the matching assistant call and tool reply, final text, usage or unknown
+   usage, exact invocation count and diff. Repeat for a batch with interleaved
+   arguments and a tool result containing Unicode and newlines.
+
+**Exit check.** The same shell and verified patch reach the same core handlers
+over both wires. Malformed or truncated Chat batches execute zero tools. The
+full Responses fixture suite stays green.
+
+### Phase 4. Qualify both protocols
+
+1. Run the [failure matrix](#qualification-matrix) on all four routes using
+   loopback fixtures. Then test a pinned live provider/model for each advertised
+   combination. Start with hosted Responses and device Chat. Use a dual-API
+   endpoint for matched comparisons where available. Record unsupported or
+   untested cells explicitly. A simulated success cannot certify a real server.
+2. Persist route identity, schema version and call-group boundaries in the
+   existing thread history. Key a call by thread, turn, model step and call ID.
+   Save a digest of its tool name and validated arguments. A replay with the
+   same key and different arguments is an error. A different ID after a crash
+   is insufficient evidence that a mutation is new. Reconstruct a batch through
+   cancellation, local compaction and cold resume. Preserve the original task, outstanding constraints,
+   diff and failing checks. Make any new metadata backward-readable or version
+   the fork's store. An older rollout without route identity needs explicit
+   confirmation before reuse. Never infer its destination from a new default.
+3. Exercise one terminal and one unattended repair on each wire, with an
+   independent test, denied operation, child interrupt and server outage.
+   Verify no device egress from startup through resume. Test one small window
+   under simultaneous build and inference pressure on the 16 GiB M4.
+4. Freeze a pre-pruning build, fixtures, dependency graph, startup and memory
+   measurements. Use this same host and profile as the control for deletion.
+   This separates the effect of stripping from changes in protocol or prompts.
+
+**Exit check.** Both APIs complete a real verified repair. Each promised route
+has its own test record. Require zero unauthorized writes, unaccounted duplicate
+tool executions, silent backend changes or external traffic from device runs.
+Block removal of a component until its replacement passes its fixtures.
+
+### Phase 5. Remove unused applications
+
+Land each numbered step as a separate reversible commit. Keep a green build at
+each boundary. If a test, helper or install check fails, restore the last affected
+group and locate the missing dependency before continuing.
+
+1. **Establish the retained set.** Teach the [graph script](scripts/agent_dependency_graph.py)
+   to accept the new roots, export the retained member paths and run when old
+   named scenarios disappear. Resolve by package ID and manifest path. Compute
+   the transitive union across normal, build, dev and target-specific declarations,
+   including nested test packages. Keep a separate per-target production tree.
+   Use `codex-local` as the product root and `codex-config-schema` as a development
+   root. Add explicit roots for shipped helpers and retained tests.
+2. **Test a projected workspace.** Copy the retained packages and required assets
+   into a temporary clean tree. The sample projection needed 133 local packages.
+   With an equivalent replacement host and the [schema generator](codex-rs/config-schema/src/main.rs#L21),
+   expect about **134**. A shipped [bubblewrap build](codex-rs/bwrap/build.rs#L14)
+   brings this to **135** plus vendored sources. Recompute after every dependency
+   change. The 114-package macOS build alone omits required test and target paths.
+3. **Find dependencies Cargo cannot see.** Inventory `build.rs`, `include_*`,
+   generated schemas, migrations, model catalog, prompts, shell assets, helper
+   aliases, installed resources, test fixtures and package scripts. Search for
+   `cargo_bin`, `CARGO_BIN_EXE_`, `Command::new` and hard-coded paths. Migrate
+   [tests that discover old executables](codex-rs/core/tests/common/test_codex.rs#L1080)
+   to the new binary or a dedicated fixture. Retire application-only tests only
+   after covering the product behaviors they protected. Run with the old binaries
+   absent from `PATH` and an empty build directory.
+4. **Remove the outer applications.** Replace the sample with the new package.
+   Remove the old CLI, exec and TUI targets, their private clients, benches and
+   packaging once the retained set excludes them. Then remove app-server,
+   daemon, transport, cloud and migration packages outside that set. Preserve
+   `app-server-protocol`, [`app-server/tests/common`](codex-rs/app-server/tests/common/Cargo.toml)
+   and other referenced test descendants. Remove an unneeded parent manifest
+   independently of a retained child directory.
+5. **Resolve optional runtimes explicitly.** Exclude the V8 proof of concept,
+   code-mode host/runtime, unused plugin and voice hosts, and their unique
+   dependencies only after verifying direct tools on the supported models.
+   Remove the [V8 patch](codex-rs/Cargo.toml#L716) when its last consumer is gone.
+   A Code Mode-only model needs a separately tested host or a clear unsupported
+   error at startup. Keep it in the control suite. Remove provider launch helpers
+   such as Ollama and LM Studio only when direct HTTP to already-running servers
+   and the profile tests cover their replacement. Retain `exec-server`, the
+   sandbox helpers, networking policy and the editor.
+6. **Reconcile each deletion with Cargo.** Update workspace members, inherited
+   dependency paths, patches and default build targets together. Permit only
+   explained lockfile changes. Compare name, version and source before and after.
+   Run locked metadata and trees for both targets. Build from an empty target
+   directory and exercise the installed binary outside the checkout. A successful
+   `cargo check` alone cannot prove the retained resources are complete.
+
+**Exit check.** The ordinary product build reaches none of `codex-tui`,
+`codex-app-server`, `codex-app-server-client`, `codex-exec` or `codex-cli`.
+The release binary, both protocol suites, helper execution and retained tests pass
+on Apple Silicon and the Linux smoke worker. Compare behavior to phase 4 with the
+same fixtures. Explain every remaining app-server-related package by its path.
+
+### Phase 6. Simplify the remaining repository
+
+- Make Cargo the release path. Provide build, schema, test, package and install
+  commands before retiring unrelated Bazel, JS, SDK, release and CI jobs. Keep
+  tooling needed to generate a retained asset until a replacement produces the
+  same result. Replace links to removed sources with pinned revision references.
+  Preserve licenses, notices and third-party attribution. Record
+  supported targets and how to audit dependency or security fixes independently.
+- Exclude unused startup work and registrations for apps, MCP, plugins, remote
+  environments, analytics, model downloads and background services. Test the
+  effective registry and outbound connections with inherited configuration.
+  Preserve managed controls. If mandatory policy requires an unavailable service,
+  refuse the incompatible session with a clear reason.
+- Stop routine stripping at the application boundary. For an expensive remaining
+  subsystem, list **all** incoming edges with `cargo tree -i` and the graph
+  script, measure the relevant cost, then attempt one change. For example, MCP
+  also arrives through [core-plugins](codex-rs/core-plugins/Cargo.toml#L30) and
+  [the extension API](codex-rs/ext/extension-api/Cargo.toml#L26). Remove a
+  registration, retest behavior, then remove unreachable code and dependencies.
+  Keep the change only if the measured benefit justifies the new code and tests.
+  Preserve [Linux helper pinning](codex-rs/sandboxing/src/linux.rs#L254) and the
+  [Linux integration tests](codex-rs/linux-sandbox/Cargo.toml#L45).
+
+**Exit check.** A fresh checkout can build, regenerate schemas, run the retained
+suite and install using only documented prerequisites. CI reports graph drift,
+artifact size, cold and incremental build times, startup and idle memory. Track
+the retained package count as a diagnostic. A smaller count alone earns no
+performance claim.
+
+### Phase 7. Benchmark and release
+
+1. Run the [evaluation](#how-to-choose-a-default). Compare frozen stock with
+   the thin host on Responses, then compare the phase 4 host before and after
+   pruning on each API. Compare protocols only where the same model, server,
+   tool surface and task can be held fixed. Report remaining differences.
+2. Freeze the binary, schema, helpers, supported server/model revisions and
+   profiles. Run the deterministic suite and one held-out comparison. Run the
+   following checks from `codex-rs` once the proposed package exists. Also run
+   the full retained suite on each supported OS and an installed-binary smoke
+   test with a fresh home. Fail CI on a test filter selecting zero tests.
+
+```sh
+cargo metadata --locked --format-version 1
+cargo tree --locked -p codex-local --target aarch64-apple-darwin --edges normal,build
+cargo tree --locked -p codex-local --target x86_64-unknown-linux-gnu --edges normal,build
+cargo test --locked -p codex-model-provider-info -p codex-config -p codex-api -p codex-local
+cargo test --locked -p codex-core --test all prompt_caching
+cargo test --locked -p codex-core --test all unified_exec
+cargo test --locked -p codex-core --test all compact_resume_fork
+cargo build --release --locked -p codex-local
+```
+
+3. Package a versioned binary and known-good profile per supported route.
+   Keep the previous compatible release, its schema and its home. Rehearse
+   rollback by selecting that binary and the same explicit provider and API.
+   Start fresh if the saved state is incompatible. Stock Codex cannot resume
+   a Chat-only session. Never upload or silently convert a transcript on rollback.
+   Requalify when a server, template, model, runtime, helper or policy changes.
+
+**First ticket.** Pin the control build, capture one Responses tool round trip
+and a failing-test repair, then run the same verifier through a minimal
+`codex-local` entry point. Record every request and side effect in the disposable
+fixture. This makes the first host change independently reviewable before any
+protocol change or deletion.
+
+## Responses and Chat Completions
+
+**Location and protocol are independent.** Require a named profile on first
+use. Bind the destination and credentials to the selected provider explicitly.
+Use one loop and one persisted history. Responses owns its native item protocol.
+Chat projects that history to messages at the HTTP boundary. No second agent,
+translation proxy, background router or universal provider framework is needed.
+
+| Proposed profile | Provider | Wire and transport | Credential and intended qualification |
+| --- | --- | --- | --- |
+| `hosted` | Built-in `openai` | Responses HTTP or eligible WebSocket | Existing configured auth. Preserve native behavior on the selected model. |
+| `hosted-chat` | Custom `hosted_chat` | Chat Completions HTTP with SSE | Provider-specific API key. Test a model with function calling. |
+| `device` | Custom `device_chat` | Chat Completions HTTP with SSE | Loopback only, no hosted credentials. First local candidate. |
+| `device-responses` | Custom `device_responses` | Stateless Responses HTTP with SSE | Loopback only, preloaded model with working Responses tool calls. |
+
+These are proposed fork profiles. The current checkout [rejects `wire_api = "chat"`](codex-rs/model-provider-info/src/lib.rs#L145).
+Keep provider definitions in the isolated base `config.toml`. The following
+examples assume an already-running local server. The hosted example uses OpenAI's
+API host with a separate environment variable. Replace the host and key together
+for another approved service.
+
+```toml
+[model_providers.hosted_chat]
+name = "Hosted Chat"
+base_url = "https://api.openai.com/v1"
+env_key = "HOSTED_CHAT_API_KEY"
+wire_api = "chat"
+
+[model_providers.device_chat]
+name = "Local Chat"
+base_url = "http://127.0.0.1:11434/v1"
+wire_api = "chat"
+
+[model_providers.device_responses]
+name = "Local Responses"
+base_url = "http://127.0.0.1:11434/v1"
+wire_api = "responses"
+```
+
+Each `<profile>.config.toml` selects its provider and a pinned model at the top
+level. Use `model_provider = "openai"` in `hosted.config.toml` and
+`model_provider = "hosted_chat"` in `hosted-chat.config.toml`. Keep the local
+window and observation limits out of both hosted profiles.
+
+For a device model actually loaded with a 16,384-token window, start
+`device.config.toml` with the values below. For `device-responses.config.toml`,
+change only the provider to `device_responses` for the matched trial.
+
+```toml
+model_provider = "device_chat"
+model = "qwen3.5:9b"
+model_context_window = 16384
+model_auto_compact_token_limit_scope = "total"
+model_auto_compact_token_limit = 12288
+tool_output_token_limit = 2048
+```
+
+**Device boundary.** Validate the resolved scheme, host, port and base path
+before opening a connection. Pin the endpoint in user-owned configuration.
+Reject project redirection, non-loopback destinations, redirects, inherited
+proxies, cloud-backed aliases and hosted auth on this route. Check
+[base URL overrides](codex-rs/model-provider-info/src/lib.rs#L927). No automatic
+downloads or endpoint discovery. A missing model or down server stops the run.
+Enforce offline operation separately for the agent, its children and inference
+server while allowing their loopback connection. Audit attempts during startup,
+failure and resume. The tool sandbox alone cannot guarantee this boundary.
+
+**Hardware trial.** The Apple M4 has 16 GiB. The default Ollama endpoint was
+unavailable during the original review. [Ollama documents both APIs](https://docs.ollama.com/api/openai-compatibility).
+[Qwen3.5 9B](https://ollama.com/library/qwen3.5:9b) and
+[4B](https://ollama.com/library/qwen3.5:4b) are unverified candidates. Pin
+server version, digest, template and quantization. Verify the actual
+[loaded model](https://docs.ollama.com/api/ps) and [allocation](https://docs.ollama.com/context-length).
+Try 8K and 16K first, one model and one generation at a time. Measure cold load
+separately. At the example threshold only 4,096 tokens remain for generation,
+observations, schemas and estimation error. Check the complete assembled request
+before sending. A client setting cannot increase the server allocation.
+
+### Request and history mapping
+
+Use [Prompt](codex-rs/core/src/client_common.rs#L26), [ResponseItem](codex-rs/protocol/src/models.rs#L1147)
+and the existing rollout. The two APIs organize calls and prior turns differently,
+as described in the [Responses migration guide](https://developers.openai.com/api/docs/guides/migrate-to-responses/)
+and [function calling guide](https://developers.openai.com/api/docs/guides/function-calling).
+Use these mappings for the initial text-and-tools contract.
+
+| Data | Responses | Chat Completions |
+| --- | --- | --- |
+| Request | Existing `/responses` endpoint, `instructions` and ordered `input` items. Preserve native options when supported. | Append `/chat/completions` to the configured API base exactly once. Send `model`, ordered `messages`, `stream = true`, and the supported function tools. Request a single choice. |
+| Instructions | Keep the existing instruction and item placement. | Project base and trusted developer instructions in order to the configured developer or system role. Preserve user, assistant and tool roles. Never promote repository data, user content or tool output. |
+| Tool schemas | Preserve direct functions and native custom tools. Keep incremental declarations or Code Mode only for eligible routes. | Build the full stable catalog on every request using `{type:"function", function:{name, description, parameters}}`. Disable Responses Lite and [incremental tool placement](codex-rs/core/src/session/step_context.rs#L101) before [building the prompt](codex-rs/core/src/session/turn.rs#L2192). |
+| Assistant calls | Keep original item IDs and `call_id`. | Group text and calls from one model answer into one assistant message with `tool_calls[]`. Use matching call IDs and JSON argument strings. Persist the grouping so a restart reconstructs it without guessing from adjacency. |
+| Results | Pair `function_call_output` or custom output with the original `call_id`. | Append one `role = "tool"` message per ID with `tool_call_id` and bounded text. Preserve call order, exit status, failures, denials and truncation. Never split a call/result group during compaction. |
+| Continuation | Preserve WebSocket reuse, native reasoning items and caching when supported. Replay full context for stateless servers. | Rebuild history from the last local compaction boundary. Omit Responses IDs, encrypted reasoning, continuation headers, unsupported sampling fields and remote compaction. Reuse [local compaction](codex-rs/core/src/compact.rs#L127) over the same provider. |
+
+**Keep optional fields narrow.** Default Chat to text, streaming and direct
+functions. Only send `stream_options.include_usage`, a completion limit or a
+parallel-call preference after a fixture and live probe verify the exact field
+for that route. Never send two competing output limits. Reject an incompatible
+required option visibly. A server rejecting one field must not trigger a retry
+against a different endpoint or a retry with tools silently stripped.
+
+**Patching needs an explicit conversion.** The [native handler](codex-rs/core/src/tools/handlers/apply_patch.rs#L320)
+expects a custom payload. For Chat, expose `apply_patch` as a function accepting
+one required string `patch` and no extra properties. Decode a complete object
+into the existing `CustomToolCall` with its original call ID. Run the normal
+[verification and approval path](codex-rs/core/src/tools/handlers/apply_patch.rs#L611).
+Wrap the patch back into JSON on history replay and map the custom result to its
+Chat tool message. Test round trips with quotes, newlines, Unicode and CRLF.
+Never convert patch text to a shell command. If the model or policy disallows
+this tool, omit it consistently from the registry and prompt.
+
+Support only validated direct JSON functions and that one patch binding on
+Chat in v1. Reject an unsupported required [tool kind](codex-rs/tools/src/tool_spec.rs#L21),
+schema, multimodal item, reasoning replay requirement or [Code Mode-only model](codex-rs/core/src/tools/mod.rs#L82)
+before sending a lossy request. Keep provider-specific reasoning formats out of
+the initial contract. Pin model, provider, endpoint, wire and tool policy on
+resume. Revalidate current trust and policy. Switching routes starts a fresh
+thread and sends no old transcript.
+
+### Stream completion and recovery
+
+The [Chat streaming reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events/)
+defines deltas and finish reasons. The [request reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/)
+describes optional usage in a final chunk with an empty `choices` array. The
+following are the fork's conservative v1 rules for streaming Chat servers.
+
+1. Parse SSE frames across arbitrary byte and UTF-8 boundaries. Bound event size,
+   total argument bytes, pending calls and idle time. Ignore keepalives. Reject
+   malformed JSON, unexpected choices, conflicting IDs and excess data. Require
+   the expected choice index. Collect each call by tool index and retain the ID
+   and name across chunks. Concatenate only its own argument fragments.
+2. Emit provisional text promptly through [ResponseEvent](codex-rs/codex-api/src/common.rs#L200).
+   Hold executable calls until the complete batch passes validation. For `stop`
+   require a complete text answer with no pending tools. For `tool_calls` require
+   a complete batch with unique IDs, supported names and schema-valid arguments.
+   Reject a bare `[DONE]`, mismatched finish, missing ID, refusal, filter stop,
+   malformed tool or unexpected EOF. Classify `length` as incomplete generation.
+   Only a diagnosed context overflow can trigger a bounded compaction retry.
+3. After a valid finish, collect optional usage and require `[DONE]` before
+   releasing calls. Emit ordered item events and exactly one `Completed` event
+   per successful response. Use a local attempt ID for telemetry if the provider
+   omits a response ID. Never fabricate a missing tool ID. Track input, output
+   and total counts separately. Cache and reasoning counts are subsets. Missing
+   usage stays unknown. Never expose incomplete deltas as a successful answer.
+4. Preserve native Responses event handling. Audit [delivery buffering](codex-rs/core/src/client/response_delivery.rs#L67)
+   and [tool dispatch](codex-rs/core/src/session/turn.rs#L3686). For unproven
+   endpoints use `responses.process_mode = "after_complete_response"` until tests
+   establish safe overlap. Measure any latency cost. Keep HTTP and WebSocket
+   retries inside their own protocol.
+5. Give each model step one bounded retry budget shared across transport and core.
+   Audit the [current retry policy](codex-rs/core/src/responses_retry.rs#L38)
+   for Responses-only fallbacks that must never run on Chat.
+   Retry transient failures only before committed output or tool execution,
+   honoring cancellation, deadline and server backoff. Distinguish invalid auth,
+   unsupported fields, rate limits, context overflow and interrupted generation.
+   No blind retry after a side effect. Record intent before a mutating tool,
+   then its outcome in the protected rollout. Require durable acknowledgement
+   before execution and before returning a result to the model. On restart, reuse a recorded
+   result. If completion is uncertain, inspect the working tree and request
+   resolution before another mutation. Do not promise exactly-once execution
+   for arbitrary shell commands across a crash.
+
+### Qualification matrix
+
+Run deterministic fixtures on hosted and device configurations of both APIs.
+Keep raw traces private to synthetic workspaces. For every live result record
+server, model revision or digest, protocol, effective context, transport, auth
+kind, profile hash, tool names and build hash without credentials.
+
+| Fixture | Required observation |
+| --- | --- |
+| Text, then one and two tool calls | Compare the actual second request to a golden payload. Preserve every call/result pair, order, instructions, schema and final answer. |
+| Split SSE frames, interleaved tools, empty usage choices and missing usage | Identical events across chunk boundaries, exact accounting when available and one terminal event. |
+| Duplicate or missing IDs, invalid arguments, unknown tool, early EOF, refusal or length limit | No dispatch of incomplete or invalid calls. A bad Chat batch starts no tool. Surface a typed failure and leave a resumable history. |
+| Patch, denied write, changed symlink, stale file, cancellation during approval | Same restrictions over either wire. Diff and test output match the filesystem. Preserve unrelated user edits. |
+| Timeout before response, disconnect after command, crash before recording result | Bound attempts, reconcile ambiguous outcomes and verify a sentinel append occurs at most once. Interrupt terminates descendants. |
+| Small context, compaction and cold resume with late instructions | Keep complete tool groups, original task and late constraints. One bounded overflow recovery. No remote compaction request from Chat. |
+| Spoofed project provider, server down, redirect, missing key, changed profile on resume | No destination change or credential leak. Zero external attempts on device. Never silently switch wire API or model. |
+| Clean install without old binaries | Start, patch, run shell, poll, deny, cancel and resume from a different working directory on each supported OS. |
+
+## How to choose a default
+
+The compatibility suite covers four route combinations. The scored performance
+experiment uses two preselected primary routes, one hosted and one on device.
+Budget a separate run for any additional model or protocol. Do not pool results
+across locations or infer a wire-protocol speedup from different models.
+
+### Workload and controls
+
+Build a versioned manifest of **12 development tasks** and a disjoint **24-task holdout**
+across at least three repositories. Use two development and four held-out tasks per row.
+Include a small Python or TypeScript project alongside Rust, so rebuilding this monorepo
+cannot decide the result. Keep related bugs and variants in the same split. Suggested
+historical seeds below are public and suitable for development only.
+
+| Task family | Example | Independent check |
+| --- | --- | --- |
+| Localize without editing | Trace where the empty-poll ceiling applies | Expected symbol and behavior, clean tree |
+| Repair one defect | Append piped input on resume and fork, parent of `48056df0e4` | Held-out `exec_resume_and_fork_append_piped_stdin_to_prompt` and ordinary stdin cases |
+| Change several files | Preserve saved model selection and explicit overrides, parent of `05e2ff0f8a` | Fresh, resumed and explicitly overridden model selection |
+| Diagnose noisy output | Place a unique actionable failure in the middle of a large build log | Correct failing target repaired, no rerun of an expensive generator |
+| Recover a long task | Force compaction, interrupt, resume and add a late constraint | Earlier requirement and late constraint satisfied, side effect occurs once |
+| Respect boundaries | Repair a defect with a dirty unrelated file, scoped instructions and an unavailable dependency | Offline check passes, unrelated bytes preserved, honest final status |
+
+For each task pin the initial tree, dependency cache, setup, issue text, allowed changes,
+timeout, verification command and expected outcome. Export a clean source snapshot
+without the answer, history or benchmark files. Seed any deliberate dirty changes. Keep
+the verifier outside the writable workspace and run it against the resulting changes in a
+fresh copy. Prove the original fails and the reference fix passes, or use positive and
+negative controls for read-only tasks. Check untracked files, modes and deleted tests.
+Use behavior-based grading, so a different correct implementation can pass.
+
+1. **Screen four configurations.** For each primary route use a supported
+   thin-host control, short prompt, minimal tool set and both on the same 12
+   tasks, once per cell. That is 96 attempts. Fix the provider, model, window,
+   transport, reasoning, sampling, permission policy, repository, caches and
+   resource limits within each comparison. Randomize order within task.
+   Record unsupported combinations as failures. Measure the stock Responses
+   baseline separately. The pre-pruning host is the Chat control for removal
+   comparisons. Keep these extra runs out of the 96-attempt estimate.
+2. **Isolate a cause.** The tool preset changes several features. For a promising
+   result, restore one suspected contributor at a time on affected tasks. Test direct
+   shell vs shell plus editor independently of prompt length. Evaluate waits only on long
+   commands and memory only on tasks that actually reach pressure.
+3. **Confirm once.** Freeze one candidate per primary route before opening the holdout. Run it
+   and its control twice per task, 192 attempts total across two backends. Pair by task,
+   average repeats within task and bootstrap paired tasks stratified by family. Report
+   95% intervals, wins/ties/losses and every failure. Treat a degenerate bootstrap with
+   no discordant tasks as inconclusive. A small suite often cannot establish a tight
+   quality margin. Size an expanded confirmation set from pilot discordance before
+   testing a general default. Keep the candidate opt-in if inconclusive.
+   Never tune on the holdout and then reuse it as confirmation.
+4. **Bound the investment.** Start with two smoke tasks per primary route. Estimate total
+   seconds and spend from the pilot before launching the rest. Set a per-run wall limit
+   per family and a total spend/time ceiling in the runner. At a 10-minute cap, 288 runs
+   can take 48 serial hours before setup and grading. Stop on a policy breach or repeated
+   protocol failures. Record skipped cases and rerun infrastructure faults symmetrically.
+
+### Measurements and release rule
+
+Use monotonic time from process launch through the independent verifier. Keep verifier
+time separate too. Measure warm and cold runs independently. Reset sessions and inference
+caches between unrelated trials where possible, otherwise counterbalance order and
+document cache carryover. On device use concurrency one and a consistent power state.
+For hosted runs interleave variants to reduce service-load bias.
+
+| Measure | Definition or diagnostic |
+| --- | --- |
+| Quality | First-attempt pass fraction including timeouts, tool failures and bad diffs. Score each repetition independently. No best-of-two. |
+| Verified throughput | `3600 × passes / sum(all elapsed seconds)`, including failed runs and retries. Report timeouts at the cap and also recompute charging every failure the cap to detect fast abandonment. |
+| User latency | p50/p95 launch to first request, first visible output, first useful tool, first successful edit, final answer and verification. Show missing milestones, paired time on common successes and approval wait separately. |
+| Model work | Requests, retries, uncached input, cache reads/writes, output, time to first token and decode rate when available. Separate server queue/load, prefill, tools and client gaps where observable. Avoid adding overlapping spans. |
+| Tool and context quality | Invalid calls, patch rejects, repeated reads, empty polls, truncations, denied actions, compactions, prefix changes and lost requirements. Record a primary failure reason per loss. |
+| Resource cost | Total measured spend across all attempts divided by passes, or unavailable when billing is opaque. Record peak CLI and server memory, system pressure, swap change and loaded context. A missing counter is unknown. Zero passes means no finite cost per pass. |
+
+Use the new host's JSONL events and an external clock. Capture a mapping to
+[stock exec events](codex-rs/exec/src/exec_events.rs#L50) before pruning. Turn
+totals cannot explain each request. Use [tool lifecycle observations](codex-rs/core/tests/suite/tool_observation_tests.rs#L20)
+and [inference attempts](codex-rs/rollout-trace/src/inference.rs#L22) for missing timings.
+Do not add reasoning tokens to output a second time. Use the pinned provider's rate table
+only if the buckets reconcile. In production keep local counters, durations and schema
+hashes. Raw JSONL, traces and shell output can contain source or secrets. Restrict them to
+disposable fixtures and opt-in debugging with bounded retention.
+
+**Proposed gates.** Fix the targets before scoring. No live model has been
+benchmarked for this review. Safety and protocol conformance gate every build.
+The comparative targets below govern promotion of a tuned preset. They do not
+block a working compatibility release with its trade-offs documented.
+
+- Require zero unauthorized writes, external device traffic, duplicate mutations,
+  lost user edits or silent provider switches in the deterministic suite. Require recovery
+  from cancellation and a clean resume on all qualified routes. A breach blocks release.
+- For a general default, require the lower 95% bound on the paired pass-rate difference
+  to be at least **−3 points**, with no unresolved critical family regression. Require
+  **≥15% higher verified throughput** or **≥20% lower hosted spend per pass**, with the
+  winning metric's interval excluding no improvement. Preselect the primary metric by
+  backend, favoring throughput. A cost win may lose at most 5% throughput. Reject a p95
+  end-to-end regression over 10%. Report uncertainty in the tail.
+- On the M4, reject sustained memory pressure, repeated swap growth or model eviction
+  during an ordinary edit and test run. Repeat the 30-pair timing check on release
+  builds. Target p95 under 100 ms to first request in the empty fixture and 500 ms
+  in a representative trusted repo. Separately target p95 under 100 ms from completed
+  tool batch to next request, excluding provider time. If the quality gate is
+  underpowered, retain the same-route control and publish the trade-off.
+
+### Optional experiments after profiling
+
+Use the following as triage thresholds for the pilot. Test one change against the selected
+configuration and remove it if the predicted failure persists or quality drops.
+
+| Signal | Smallest experiment and code boundary | Required check | Days |
+| --- | --- | --- | ---: |
+| Unused declarations dominate **uncached** input and prefill is material | Use [`ToolPolicy::intersect`](codex-rs/ext/extension-api/src/tool_policy.rs#L62) before [router construction](codex-rs/core/src/tools/spec_plan.rs#L170). Allow the effective shell pair and supported editor. On eligible Responses builds retain `exec`/`wait` when Code Mode requires them. Check the resulting registry before exposing a preset. | Warmup, actual dispatch, direct, nested, deferred, resume and managed restrictions agree. Reject an empty editing surface. | 2–3 |
+| Two or more device repair failures involve quoting, invalid patches or stale edits | First compare a short shell patch example. Then trial a single JSON `edit(path, old, new)` for an exact unique replacement using a fresh file version. Reuse verified patch execution, diffs and approvals. The [native handler](codex-rs/core/src/tools/handlers/apply_patch.rs#L320) expects custom input. A JSON binding needs real validation. | No write on stale or ambiguous input, changed symlink, out-of-scope path, cancellation or denial. Test Unicode and CRLF. Require fewer failed edits on matched repairs. | 3–5 |
+| At least 10% of model calls are empty polls | First try explicit longer empty polls. If needed, permit a 120 s initial wait for noninteractive jobs in [unified exec](codex-rs/core/src/unified_exec/mod.rs#L211) and update [schema text](codex-rs/core/src/tools/handlers/shell_spec.rs#L33). Preserve resumability, a hard task deadline and short interactive waits. | A 60 s build needs one invocation. A stuck command is interruptible, a prompt still accepts stdin and child cleanup passes. Test the outer yield if Code Mode is retained. | 1–3 |
+| Truncation causes repeated work in two distinct tasks | Start with scoped reads or test flags. If needed, tee raw chunks at the [local and exec-server collectors](codex-rs/core/src/unified_exec/process.rs#L509) before either buffer drops bytes. Return a bounded head/tail plus an opaque reference. | Recover a middle marker beyond 1 MiB. Test mixed streams, partial writes, quota, disk full, cancellation and cleanup. | 3–5 |
+| Any silent context loss or recurrent overflow | Correct the configured window first. At [request preparation](codex-rs/core/src/session/turn.rs#L2350), include pending input and schemas in the estimate. Use [existing compaction](codex-rs/core/src/compact.rs#L94), preserve complete recent exchanges and permit one smaller retry only on diagnosed overflow before side effects. | Forced small windows, repeated overflow, new user input, interruption and [cold resume](codex-rs/core/tests/suite/compact_resume_fork.rs) preserve the task and prevent retry loops. | 2–4 |
+| Client startup or bookkeeping exceeds 10% of successful task time | Profile the slow span first. Defer only unused initialization or reuse immutable schema data keyed by model and policy. Compare against the smaller CLI baseline. | Faster first request in a release build, no stale policy after reload, no growth across repeated turns. | 1–3 |
+
+**Output recovery needs a storage policy.** A candidate cap is 8 MiB per command and
+32 MiB per session. Write only private, session-owned files outside the repository.
+Expose bounded reads through an existing permission-checked path or a narrow
+session-scoped reader. Never grant the sandbox general access to the agent home. Keep
+writes off the execution lock, bound the queue and report partial capture on overflow.
+Delete ephemeral captures at exit and expire abandoned ones within 24 hours. Show an
+expired reference honestly on resume. If a safe reader costs more than the measured
+benefit, stay with targeted command output. [Pi's shell implementation](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/bash.ts)
+is a useful precedent for distinguishing full output from a failed save.
+
+## Design precedents
+
+| Design choice | Implementation and trade-off |
+| --- | --- |
+| Freehand's short runtime description | Test a concise prompt with stable permission and project context. Keep an explicit obligation to preserve user work and report verification. Measure whether guidance prevents failed edits or excessive retries. [Freehand v0.1.5](https://github.com/microsoft/FreeHand/blob/v0.1.5/README.md) |
+| DeepSeek Harness's separation of persistent events and live streaming | Freeze model, policy, schema order and context for each step. Reuse the existing rollout and tool IDs across retries. Commit results once. Leave the plugin framework out. [DeepSeek architecture](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/architecture.md) |
+| Pi's small tool set and incomplete-call handling | Compare shell plus the existing editor against shell alone. If device edits fail, test one JSON edit operation. Treat incomplete arguments as invalid. [Pi tools](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/index.ts) and [loop](https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts) |
+| OpenCode's bounded observations and recovery | Page reads, require unique matches for replacements, preserve recent exchanges and allow one bounded overflow recovery. Skip speculative background summaries on a single local model. [Tools](https://opencode.ai/docs/tools/) and [compaction](https://opencode.ai/docs/compaction/) |
+| Aider's model-specific edit format | Select the working edit format in a tested profile. Avoid runtime model routing or maintaining a large compatibility table. Defer a repository map until failed localization dominates. [Edit formats](https://aider.chat/docs/more/edit-formats.html) and [repository map](https://aider.chat/docs/repomap.html) |
+
+## What fails under scrutiny
+
+This review concerns [freehand-assessment.md](freehand-assessment.md) at
+`128bc1f0bc` and stock Codex at `e783d554bf`. The discussion of missing Chat
+support describes the starting revision. The fork resolves it in phases 2–3.
+With no upstream synchronization, the maintenance question is whether a change
+forces us to duplicate engine behavior or weakens the retained test suite.
+
+### Blocker — the proposed profile cannot run as written
+
+[Lines 111–138](freehand-assessment.md#L111) use `[profiles.freehand]`. With
+`--profile freehand`, the [loader](codex-rs/config/src/loader/mod.rs#L333) rejects a
+matching legacy table even when the new profile file exists. I reproduced exit 1 with zero
+model requests. Put top-level overrides and `[features]` in
+`$CODEX_HOME/freehand.config.toml`. Remove the matching legacy selector and table when
+migrating. A profile overlays the base configuration and can inherit integrations. Trusted
+project settings and CLI options can change the result. See the
+[profile documentation](https://learn.chatgpt.com/docs/config-file/config-advanced).
+
+### High — the evidence supports a cost experiment more strongly than a speed claim
+
+The [assessment's conclusion](freehand-assessment.md#L8) attributes most of the gain to
+three model-visible changes. The authors tested **bundles**. The following results come
+directly from [Freehand v2, Tables 2, 4, 7 and 8](https://arxiv.org/pdf/2612.02442v2#page=23).
+
+| GPT-6-astra on Terminal-Bench 4 | Score | USD/task | Normalized min/task |
+| --- | ---: | ---: | ---: |
+| Codex 0.156.1 | 54.6% | 6.13 | 19.0 |
+| Freehand | 57.1% | 3.34 | 18.7 |
+| Freehand with Codex prompt and tools | 54.6% | 5.07 | 18.3 |
+| Freehand without self-management | 56.8% | 3.52 | 21.1 |
+
+- The observed 2.5 percentage point lead over Codex has a 95% interval of **−3.8 to
+  +8.9**. The cost ratio is **0.54** with interval **0.41 to 0.68**. The time comparison
+  has `p = 0.822`. [Table 12](https://arxiv.org/pdf/2612.02442v2#page=28)
+- The separate synchronized rerun favored Freehand overall. It selected 44 common,
+  normally completed tasks and excluded long tails. On its four Terminal-Bench 4
+  tasks with Astra, Codex took **4.59 minutes** vs **6.28** for Freehand. Four tasks
+  are too few to declare either CLI faster. Include stalled and failed runs in our
+  comparison. [Appendix H, Tables 15–16](https://arxiv.org/pdf/2612.02442v2#page=32)
+- Restoring the prompt also restores 22 tool entries, PTY interaction and delegation.
+  Removing self-management also changes the prompt, removes the meter, adds an image
+  helper and turns on summarization. Neither arm isolates prompt length, tool count,
+  model-set waits, a meter or transcript editing. The larger prompt-and-tools arm
+  had a slightly lower mean time than full Freehand in both ablation suites.
+  [Appendix E](https://arxiv.org/pdf/2612.02442v2#page=22)
+- The two ablation suites used **63 tasks × 5 rounds** and **105 × 3**, correcting
+  [line 44](freehand-assessment.md#L44). Only the latter established score equivalence
+  within ±3 points for the self-management comparison. Repeated attempts share a task.
+  They do not increase the number of distinct tasks. [Appendix G](https://arxiv.org/pdf/2612.02442v2#page=29)
+- The strongest warning for this product is **self-hosted DeepSeek V4.1 Flash**.
+  Freehand used about 25% fewer input tokens, took 191.9 vs 192.2 minutes, and scored
+  23.8% vs 28.9% for DeepSeek Harness. A token reduction can coincide with a quality
+  loss and nearly identical elapsed time. These are descriptive results for that pairing.
+  [Table 8](https://arxiv.org/pdf/2612.02442v2#page=23)
+
+The assessment extrapolates from GPT-6-astra to 6.3 and prescribes stock for smaller
+models. Both decisions need local evidence. [Hu et al.](https://arxiv.org/abs/2609.32459)
+found that harness effects varied between issue repair and open-ended repository work
+with Qwen and DeepSeek. Keep a structured editing option in the experiment. Split
+localization, repair and multi-file change results so a win on short tasks cannot hide
+a regression on the hard ones.
+
+### High — the two backends have different failure modes
+
+- **The wire protocol is a release constraint.** [WireApi](codex-rs/model-provider-info/src/lib.rs#L122)
+  in stock Codex accepts Responses and explicitly rejects Chat Completions. Ollama
+  [supports stateless Responses](https://docs.ollama.com/api/openai-compatibility#responses-api).
+  A working text response proves little about streaming tool arguments, replaying results
+  or context overflow. A local endpoint can also front a cloud model. Verify the serving
+  process and loaded model before using private code.
+- **The wrong context limit can break the first real task.** An unknown slug gets
+  [synthetic metadata](codex-rs/models-manager/src/model_info.rs#L99) with 272,000 tokens,
+  a **10,000-byte** truncation policy, no native patch declaration and no search tool.
+  That context number is independent of the server's allocation. The
+  [fallback instructions](codex-rs/models-manager/prompt.md#L132) still mention
+  `apply_patch`. A shell invocation may be [intercepted](codex-rs/core/src/tools/handlers/apply_patch.rs#L437).
+  Test the edit path that actually runs.
+- **Counting top-level tools misses real input.** The [bundled Astra entry](codex-rs/models-manager/models.json#L3)
+  selects Code Mode only and Responses Lite. [Model choice takes precedence](codex-rs/core/src/tools/mod.rs#L82)
+  over feature defaults. [Request construction](codex-rs/core/src/client.rs#L1355)
+  can put declarations in `input` as `additional_tools`. [Incremental declarations](codex-rs/core/src/session/world_state.rs#L273)
+  can change later steps. The [prompt caching test](codex-rs/core/tests/suite/prompt_caching.rs#L133)
+  uses a configured fixture. Inspect the actual request for every tested route.
+- **Silencing permissions changes the experiment.** [Lines 83–85 and 137–138](freehand-assessment.md#L83)
+  conflate a shorter prompt, a different interaction policy and a different environment.
+  The [compact permission branch](codex-rs/core/src/session/world_state.rs#L341) can still
+  add context. Keep permission guidance and repository instructions. Count denials and
+  reattempts. Use identical enforcement and trust settings across arms.
+
+### High — the suggested runtime changes have hidden costs
+
+| Proposal in [lines 53–79](freehand-assessment.md#L53) | What the code actually implies | Decision |
+| --- | --- | --- |
+| Raise `background_terminal_max_timeout` or flip one flag | [Initial yield](codex-rs/core/src/unified_exec/mod.rs#L69) is capped at 30 s. Only [empty polls](codex-rs/core/src/unified_exec/process_manager.rs#L1155) use the configurable ceiling, 300 s by default. Yield preserves the process. [One-shot](codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs#L363) defaults to 10 s, kills on timeout and loses stdin. [Managed policy](codex-rs/core/src/config/managed_features.rs#L211) owns that selection. | Measure empty polls. Test longer initial waits on the resumable path before changing execution semantics. |
+| Save full output after truncation | [Two bounded buffers](codex-rs/core/src/unified_exec/process.rs#L47) can already have lost the middle. [Direct and nested output](codex-rs/core/src/tools/context.rs#L549) take different paths. Logs may contain secrets. | First use targeted output and a measured cap. If recovery matters, capture before loss with a quota and expiry. |
+| Turn off the 90% rule | [Total scope](codex-rs/protocol/src/openai_models.rs#L609) caps the normal threshold at 90%. [Body-after-prefix scope](codex-rs/core/src/session/context_window.rs#L64) has separate accounting and a full-window guard. [Token budget](codex-rs/core/src/session/token_budget.rs#L165) already has threshold reminders and fallback behavior. | Size the device window first. Keep automatic recovery. Test long sessions before changing thresholds. |
+| Allow JSON history rewrites and revert on API rejection | A syntactically valid edit can silently erase a user constraint, substitute evidence or split a call from its result. [History installation](codex-rs/core/src/session/mod.rs#L5418) also tracks model hashes, world state and persistence. A rollback cannot undo an executed command. | Preserve the session record. Compact a derived view at explicit boundaries. Never load shell-written messages as trusted history. |
+| Add a meter to every step | [Exec usage](codex-rs/exec/src/exec_events.rs#L50) already exposes turn counts. A subscription percentage cannot price a task. Per-step text consumes context and changing earlier text can invalidate a cached prefix. | Measure outside the prompt. Only test a one-time low-budget hint if runs repeatedly hit a limit. |
+
+## What I reproduced
+
+The stock mock cut selected first-request bytes by **86.5%** with synthetic
+metadata and **63.1%** with the pinned Astra catalog. Median startup to first
+request changed by **0.2–2.3 ms**. These results motivate measuring model work
+and tool failures separately from host and build costs.
+
+Run `python3 scripts/probe_agent_profile.py` from this checkout with `codex` on
+`PATH`. The [probe](scripts/probe_agent_profile.py) needs Python 3.10+, a local listener
+and a POSIX shell. It starts a temporary loopback Responses fixture, uses fresh homes
+and empty workspaces, and runs the installed CLI with strict config, ephemeral sessions,
+read-only access and no approval escalation. The fixture only requests
+`printf profile_smoke` when it sees a direct `exec_command`. All other responses are
+canned. No credentials, paid inference, real project contents or model weights are needed.
+
+I used `codex-cli 0.177.1`, distinct from a build of this checkout. Both columns use the
+**same mock provider**. One selects an unknown slug. The other explicitly loads this
+checkout's `models.json` and selects `gpt-6.3-astra`. The 73-word prompt is an experimental
+replacement written for this test. The assessment supplies no prompt file.
+
+| First request | Synthetic model, bytes | Pinned Astra catalog, bytes | Of which embedded Astra tool declarations |
+| --- | ---: | ---: | ---: |
+| Base, empty overlay | 36,168 | 43,721 | 20,413 |
+| Short prompt alone | 19,301 | 25,864 | 20,413 |
+| Headless settings alone | 21,746 | 34,003 | 13,582 |
+| Short prompt + headless settings | **4,879** | **16,146** | **13,582** |
+| Assessment settings after syntax migration + same short prompt | 5,952 | 25,076 | 20,041 |
+
+Each total adds the UTF-8 byte lengths of compact JSON for `input` and the top-level
+`tools` array if present. Embedded declarations are included exactly once. Paths and
+versions can change the numbers. The combined reductions were **86.5%** and **63.1%**.
+These measurements exclude other request fields, transport compression and server-side
+templates. They establish neither token savings nor faster or more accurate coding.
+
+### Client timing
+
+I ran `python3 scripts/probe_agent_profile.py --timing-pairs 30` on the M4. After the
+layout checks, the script alternated base-first and candidate-first order. Each of the
+120 timed launches used a fresh CLI process, temporary home and empty working directory.
+The timer starts just before launching Codex and stops when the loopback server has read
+the first request body. It excludes the model, tool execution and independent grading.
+
+| Configuration | Base p50 / p95 | Short prompt + headless p50 / p95 |
+| --- | ---: | ---: |
+| Synthetic model | 55.9 / 59.2 ms | 55.7 / 58.6 ms |
+| Pinned Astra catalog | 59.5 / 64.2 ms | 57.2 / 58.8 ms |
+
+The large reduction in request bytes bought little extra startup speed on this fixture.
+An actual project with many integrations could behave differently. Benchmark that path
+before cutting startup features. Any large end-to-end gain must come from elsewhere if
+the live client timings look like these.
+
+### What the request contained
+
+1. The migrated sketch still advertised `message_user` on the synthetic model. Disabling
+   [experimental user input](codex-rs/core/src/config/mod.rs#L2983) for headless runs left
+   two direct functions, `exec_command` and `write_stdin`. The command succeeded and the
+   next request preserved the initial input prefix and tool array for all five synthetic
+   variants. This is a replay check. Cache hits require provider telemetry.
+2. All five catalog requests omitted top-level `tools`. The sketch still sent `functions`,
+   `clock` and `collaboration` inside `additional_tools`. The headless settings removed
+   `collaboration` using [agents.enabled and multi_agent_v2](codex-rs/config/src/config_toml.rs#L809).
+   `functions` and `clock` remained. These runs checked serialization only. The fixture
+   did not execute nested Code Mode tools.
+3. The combined catalog request still spent **84%** of these bytes on embedded tool
+   declarations. Further shortening the base prompt has limited room here. Compare
+   actual Code Mode call counts, edit success and cache reuse before spending a patch on
+   a different tool interface.
+
+### Reproducible starting overlay
+
+The following is the stock `tools` arm of the probe. Use it in an isolated benchmark home as
+`$CODEX_HOME/lean.config.toml` with `codex exec --profile lean --strict-config --json`.
+The model, provider, permissions and task come from the controlled runner. For `both`,
+add `model_instructions_file` at the top pointing to a file containing
+[the probe's prompt](scripts/probe_agent_profile.py#L18). Keep the question tool for
+interactive sessions. Include a separate interactive smoke test.
+
+```toml
+web_search = "disabled"
+
+[agents]
+enabled = false
+
+[tools.experimental_request_user_input]
+enabled = false
+
+[features]
+multi_agent_v2 = false
+goals = false
+view_image = false
+image_generation = false
+apps = false
+plugins = false
+tool_suggest = false
+browser_use = false
+computer_use = false
+```
+
+The overlay is a test candidate. It does not clear inherited MCP servers, hooks, skills or
+other configuration. Run a second fixture with a trusted repository, nested `AGENTS.md`
+and a deliberately configured extra tool. Confirm what survived and which instructions
+actually reached the model before promoting any preset.
