@@ -453,7 +453,7 @@ libc = "0.2.182"
 # https://www.sqlite.org/wal.html#the_wal_reset_bug
 # SQLite 3.54 also fixes RUSTSEC-2026-0459 when opening a database with a WAL.
 libsqlite3-sys = { version = "0.39.1", default-features = false }
-linkify = "0.11"
+linkify = "0.12"
 log = "0.4"
 lru = "0.18.2"
 maplit = "1.0.2"
