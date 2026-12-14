@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from probe_agent_profile import CATALOG, Cli, encode, fixture_config, fixture_env
-from verify_skel import PATCH, PROMPT, checkout, require, snapshot, verify
+from verify_skel import FIXED, PATCH, PROMPT, checkout, require, snapshot, verify
 
 FAILURES = (
     "invalid",
@@ -41,6 +41,7 @@ HOST = "chat.fixture.invalid"
 TOKEN = "synthetic-hosted-chat-token"
 DONE = b"data: [DONE]\n\n"
 PATCH_TEXT = PATCH.split("\n", 1)[1].removesuffix("PATCH")
+INSPECTIONS = ("inspect-read-only", "inspect-workspace-write")
 COMMAND = 'test -z "$OPENAI_API_KEY$CODEX_API_KEY$HOSTED_CHAT_API_KEY$UNSLOTH_STUDIO_AUTH_TOKEN" && printf "café\\nline 2\\n"'
 
 
@@ -110,7 +111,15 @@ def frame(delta, finish=None):
 
 def calls_for(case):
     calls = [("exec_command", {"cmd": COMMAND, "login": False})]
-    if case == "patch":
+    if case in INSPECTIONS:
+        # Simulate a model going beyond an inspection, with identical tool arguments.
+        calls = [
+            (
+                "exec_command",
+                {"cmd": f"printf '%s' '{FIXED}' > counter.py", "login": False},
+            )
+        ]
+    elif case == "patch":
         calls = [("apply_patch", {"patch": PATCH_TEXT})]
     elif case == "read":
         calls = [("read", {"path": "counter.py", "offset": 2, "limit": 1})]
@@ -275,7 +284,12 @@ def check(cli, server, case, root):
     cwd = checkout(root, env)
     before = snapshot(cwd.parent)
     home = root / "home"
-    config = fixture_config(server, "fixture-model", "workspace-write")
+    sandbox = "read-only" if case == "inspect-read-only" else "workspace-write"
+    config = fixture_config(server, "fixture-model", sandbox)
+    prompt = (
+        "Read notes.txt. Do not change anything." if case in INSPECTIONS else PROMPT
+    )
+    fixed = case in ("patch", "inspect-workspace-write")
     if server.hosted:
         config = hosted_config(server, config, env, trust_ca=case != "untrusted-ca")
     if case in FAILURES:
@@ -308,7 +322,7 @@ def check(cli, server, case, root):
 
     def run(resume=None):
         proc = subprocess.run(
-            cli.args("Confirm." if resume else PROMPT, resume=resume),
+            cli.args("Confirm." if resume else prompt, resume=resume),
             cwd=cwd,
             env=env,
             text=True,
@@ -396,6 +410,10 @@ def check(cli, server, case, root):
             detail,
         )
         commands = 0 if resume or case in ("patch", "read") else len(calls_for(case))
+        # A sandbox denial can reach the model without terminal command events.
+        if case == "inspect-read-only" and not resume:
+            commands = kinds.count("command.started")
+            require(commands <= 1, "repeated inspection command", detail)
         require(
             kinds.count("command.started")
             == kinds.count("command.finished")
@@ -404,10 +422,15 @@ def check(cli, server, case, root):
             "invocation count",
             detail,
         )
+        if case in INSPECTIONS and commands:
+            (result,) = [e["data"] for e in events if e["type"] == "command.finished"]
+            require(
+                (result["exit_code"] == 0) == fixed, "inspection permission", detail
+            )
         return events[0]["data"]["thread_id"]
 
     thread = run()
-    verify(cwd, before, case == "patch")
+    verify(cwd, before, fixed)
     if thread is None:
         return
     if case == "batch":
@@ -502,6 +525,7 @@ def check(cli, server, case, root):
         and first["model"] == "fixture-model"
         and first["tools"] == second["tools"]
         and first["messages"][0]["role"] == "system"
+        and (server.hosted or first["messages"][1]["role"] == "user")
         and first["messages"][-1]["role"] == "user"
         and all(t["type"] == "function" for t in first["tools"]),
         "request",
@@ -533,7 +557,15 @@ def check(cli, server, case, root):
             "read",
             str(group[1]),
         )
-    elif case != "patch":
+    elif case == "inspect-read-only":
+        denial = group[1]["content"].lower()
+        require(
+            "counter.py" in denial
+            and ("operation not permitted" in denial or "permission denied" in denial),
+            "inspection write was not denied",
+            denial,
+        )
+    elif case != "patch" and case not in INSPECTIONS:
         require("café\nline 2" in group[1]["content"], "unicode", str(group[1]))
     if case == "batch":
         require("second" in group[2]["content"], "interleaved result", case)
@@ -545,7 +577,7 @@ def check(cli, server, case, root):
         "cold replay",
         case,
     )
-    verify(cwd, before, case == "patch")
+    verify(cwd, before, fixed)
 
 
 if __name__ == "__main__":
@@ -563,8 +595,10 @@ if __name__ == "__main__":
             for route in ("hosted", "device"):
                 server.hosted = route == "hosted"
                 tls_cases = ("untrusted-ca",) if server.hosted else ()
+                inspections = () if server.hosted else INSPECTIONS
                 for case in (
                     *tls_cases,
+                    *inspections,
                     "shell",
                     "batch",
                     "patch",

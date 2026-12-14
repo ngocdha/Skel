@@ -32,7 +32,7 @@ fn item(value: Value) -> ResponseItem {
 #[test]
 fn golden_request_and_grouped_history_survive_serialization() {
     let mut prompt = sample();
-    let (_, catalog) = project(&prompt, "fixture").unwrap();
+    let (_, catalog) = project(&prompt, "fixture", false).unwrap();
     let patch = "*** Begin Patch\r\n*** Add File: a.txt\r\n+\"Café\"\r\n*** End Patch\r\n";
     let calls = vec![
         ChatCall::new("a".into(), "read".into(), r#"{"path":"a.txt"}"#.into()),
@@ -63,7 +63,7 @@ fn golden_request_and_grouped_history_survive_serialization() {
         json!({"type":"function_call_output","call_id":"a","output":"ü\nok"}),
     ));
     prompt.input = serde_json::from_value(serde_json::to_value(&prompt.input).unwrap()).unwrap();
-    let (wire, _) = project(&prompt, "fixture").unwrap();
+    let (wire, _) = project(&prompt, "fixture", false).unwrap();
     let wire = serde_json::to_value(wire).unwrap();
     assert_eq!(
         wire,
@@ -89,12 +89,12 @@ fn golden_request_and_grouped_history_survive_serialization() {
         })
     );
     prompt.input.pop();
-    assert!(project(&prompt, "fixture").is_err());
+    assert!(project(&prompt, "fixture", false).is_err());
 }
 
 #[test]
 fn reject_whole_batch_if_last_call_is_invalid() {
-    let (_, catalog) = project(&sample(), "fixture").unwrap();
+    let (_, catalog) = project(&sample(), "fixture", false).unwrap();
     for (name, args) in [
         ("missing", "{}"),
         ("read", "[]"),
@@ -110,4 +110,32 @@ fn reject_whole_batch_if_last_call_is_invalid() {
         ];
         assert!(validate_batch(&catalog, calls, "answer").is_err());
     }
+}
+
+#[test]
+fn device_merges_only_the_initial_developer_prefix() {
+    let mut prompt = sample();
+    let message = |role: &str, text: &str| {
+        item(json!({
+            "type":"message","role":role,"content":[{"type":"input_text","text":text}]
+        }))
+    };
+    prompt.input = vec![
+        message("developer", "permissions"),
+        message("developer", "tools"),
+        message("user", "untrusted instructions"),
+        message("developer", "late constraint"),
+    ];
+    let (request, _) = project(&prompt, "fixture", true).unwrap();
+    assert_eq!(
+        serde_json::to_value(request.messages).unwrap(),
+        json!([
+            {"role":"system","content":"base\n\npermissions\n\ntools"},
+            {"role":"user","content":"untrusted instructions"},
+            {"role":"system","content":"late constraint"}
+        ])
+    );
+    let (hosted, _) = project(&prompt, "fixture", false).unwrap();
+    assert_eq!(hosted.messages.len(), 5);
+    assert_eq!(prompt.input.len(), 4);
 }

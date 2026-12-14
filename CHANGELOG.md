@@ -19,6 +19,9 @@
   with a pinned Haiku model, seat-bound resume and no automatic fallback.
 - Bounded Skel Responses retries and stopped resending rejected credentials
   after provider recovery. Added hosted Responses tests with loopback TLS.
+- Combined leading device instructions for single-system-message templates.
+  Verified [local repairs on both wires](docs/skel/device-nanbeige.md) with
+  Nanbeige and recorded a failed write-enabled inspection under pressure.
 - Updated contributor guidance and issue reporting for Skel.
 
 ## [v0.1.0-alpha.1](https://github.com/ngocdha/Skel/tree/v0.1.0-alpha.1)

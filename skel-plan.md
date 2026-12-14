@@ -326,6 +326,12 @@ repair through Skel. Require unchanged Responses and Chat fixtures.
 
 ### Phase 4. Qualify both protocols
 
+**In progress, 14 December 2026.** The [four local routes](docs/skel/README.md#phase-4-qualification)
+have fixture coverage. [Nanbeige on llama.cpp](docs/skel/device-nanbeige.md)
+completed a scoped live read, repair and cold resume on both device APIs.
+A write-enabled inspection changed the fixture during the build pressure
+trial. Keep the pressure, egress and release checks open.
+
 1. Run the [failure matrix](#qualification-matrix) on all four routes using
    loopback fixtures. Then test a pinned live provider/model for each advertised
    combination. Start with hosted Responses and device Chat. Use a dual-API

@@ -191,14 +191,25 @@ the HTTP path `/v1`. Requests bypass inherited proxies and reject redirects.
 Model metadata comes from the bundled or explicitly selected file catalog.
 Set the window to match the loaded model. Project configuration cannot change
 the provider, wire, model, catalog or window. Device routes reject WebSockets,
-remote compaction, incremental tools and hosted search. The host waits for a
-complete device response before processing tool calls. Leave `responses.process_mode`
+remote compaction, incremental tools and hosted search. On both device APIs Skel joins only leading
+plain developer messages to the base instructions for templates that accept
+one opening system message. Later instructions stay in order. The host waits
+for a complete device response before processing tool calls. Leave `responses.process_mode`
 unset for Chat. Device Responses also accepts `"after_complete_response"`.
 Subprocess and inference server egress still need separate qualification.
 This build makes no air-gap guarantee.
 
 Use a direct-tool model. Code Mode models, remote execution, automatic approval
 review and required unsupported integrations fail closed.
+
+The [device qualification record](device-nanbeige.md) covers local
+Nanbeige on both protocols, including the earlier failed write-enabled
+inspection. Use a read-only profile for inspection. The macOS network
+fixture runs without a model.
+
+```sh
+python3 scripts/verify_skel_device_network.py --binary "$agent"
+```
 
 ## Use Claude Code
 
@@ -340,7 +351,7 @@ the harness against binaries you trust.
 
 ## Phase 4 qualification
 
-The 14 December 2026 offline checks used isolated homes, synthetic credentials
+The initial 14 December 2026 offline checks used isolated homes, synthetic credentials
 and the [offline direct-tool build](baseline/README.md#reproduce-the-build)
 on macOS 27.2.1 arm64 with Rust 1.100.1. The debug build used the working
 tree based on `420c4962bb`. Its SHA-256 was
@@ -348,12 +359,18 @@ tree based on `420c4962bb`. Its SHA-256 was
 
 | Route | Local evidence | Live qualification |
 | --- | --- | --- |
-| Device Responses | 12 recovery cases passed. Legacy confirmation and crash checks passed. A crash after a write left one marker. Resume refused the unfinished call. | Pending |
-| Device Chat | 13 recovery cases passed, including the local size estimate. Partial groups and a switch to Responses stopped before dispatch. | Pending |
+| Device Responses | 12 recovery cases passed. Legacy confirmation and crash checks passed. A crash after a write left one marker. Resume refused the unfinished call. | [Local Nanbeige](device-nanbeige.md) passed read, repair and cold resume on macOS arm64. |
+| Device Chat | 13 recovery cases passed, including the local size estimate. Partial groups and a switch to Responses stopped before dispatch. | [Local Nanbeige](device-nanbeige.md) passed scoped read, repair and cold resume. A write-enabled inspection failed under pressure. |
 | Hosted Chat | 13 recovery cases passed over loopback TLS. Partial groups and a changed host stopped before a proxy connection. | Pending |
 | Hosted Responses | Five [loopback TLS cases](../../scripts/verify_skel_hosted_responses.py) passed, including HTTP fallback after a rejected upgrade, repair and cold resume with a rotated synthetic key. | Pending |
 | Claude Code Team | 26 [fixture cases](../../scripts/verify_skel_claude.py) passed, including rejected credentials, policy change, duplicate proposals, quota recovery, denial and child cancellation. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64. Native Linux remains open. |
 | ChatGPT subscription | Reserved profile refused before inference with synthetic keys present. Login, refresh, quota and billing checks remain open. | Blocked pending billing verification |
+
+The subsequent device build based on `f8a7083f72` also passed the route
+checks, 19 Responses cases, 51 Chat cases including two inspection controls, 38 recovery cases and two
+macOS [network checks](../../scripts/verify_skel_device_network.py).
+The [live trial report](device-nanbeige.md) records the build hash, tested
+settings, memory counters and limits of the network evidence.
 
 The hosted Responses listener never forwards traffic. It verified a shell
 test with synthetic Claude credentials excluded, one POST each after HTTP
@@ -389,6 +406,6 @@ The listener receives only the smaller summarization request and the
 compacted continuation for that turn.
 
 The remaining [failure matrix](../../skel-plan.md#qualification-matrix),
-live repairs, device egress and memory tests, subscription checks and
+live hosted API repairs, full device egress and memory tests, subscription checks and
 native x86-64 GNU/Linux qualification remain open.
 Stock Codex remains the control.

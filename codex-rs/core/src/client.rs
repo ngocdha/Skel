@@ -1328,7 +1328,9 @@ impl ModelClient {
         responses_metadata: &CodexResponsesMetadata,
         include_internal: bool,
     ) -> Result<ResponsesApiRequest> {
+        let (base, consumed) = prompt.request_instructions(self.state.provider.info().is_device());
         let mut input = prompt.get_formatted_input_for_request(model_info);
+        input.drain(..consumed);
         if !self.reasoning_effort_override_enabled(model_info) {
             // Unsupported models and disabled overrides must also accept saved history.
             // Filter only the request copy; persisted history remains unchanged.
@@ -1377,13 +1379,10 @@ impl ModelClient {
         } else {
             Some(create_tools_raw_json_for_responses_api(&prompt.tools)?.into())
         };
-        if !prompt.base_instructions.text.is_empty() {
-            let mut instructions = ContextualUserFragment::into(BaseInstructionsFragment(
-                prompt.base_instructions.text.clone(),
-            ));
-            instructions.set_id(Some(
-                request_ids.id_by_content("msg", prompt.base_instructions.text.as_bytes()),
-            ));
+        if !base.is_empty() {
+            let id = request_ids.id_by_content("msg", base.as_bytes());
+            let mut instructions = ContextualUserFragment::into(BaseInstructionsFragment(base));
+            instructions.set_id(Some(id));
             prefix.push(instructions);
         }
         input.splice(0..0, prefix);

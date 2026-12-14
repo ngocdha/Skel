@@ -212,14 +212,13 @@ fn tool_text(output: &FunctionCallOutputPayload) -> Result<String> {
         .ok_or_else(|| invalid("missing tool output"))
 }
 
-fn history(prompt: &Prompt) -> Result<Vec<ChatMessage>> {
+fn history(prompt: &Prompt, device: bool) -> Result<Vec<ChatMessage>> {
     let mut messages = Vec::new();
-    if !prompt.base_instructions.text.is_empty() {
-        messages.push(ChatMessage::System {
-            content: prompt.base_instructions.text.clone(),
-        });
+    let (base, consumed) = prompt.request_instructions(device);
+    if !base.is_empty() {
+        messages.push(ChatMessage::System { content: base });
     }
-    let mut items = prompt.input.iter();
+    let mut items = prompt.input[consumed..].iter();
     let mut previous_message = None;
     while let Some(item) = items.next() {
         let previous = previous_message.take();
@@ -368,7 +367,7 @@ fn group_start(item: &ResponseItem) -> Result<(&str, usize)> {
     Ok((group, count))
 }
 
-fn project(prompt: &Prompt, model: &str) -> Result<(ChatRequest, Catalog)> {
+fn project(prompt: &Prompt, model: &str, device: bool) -> Result<(ChatRequest, Catalog)> {
     if prompt.output_schema.is_some() || prompt.cyber_access_program.is_some() {
         return Err(invalid(
             "structured output and access programs are unsupported",
@@ -376,7 +375,7 @@ fn project(prompt: &Prompt, model: &str) -> Result<(ChatRequest, Catalog)> {
     }
     let (tools, catalog) = tools(&prompt.tools)?;
     Ok((
-        ChatRequest::streaming(model.to_owned(), history(prompt)?, tools),
+        ChatRequest::streaming(model.to_owned(), history(prompt, device)?, tools),
         catalog,
     ))
 }
@@ -399,7 +398,11 @@ impl ModelClientSession {
             .and_then(|caps| caps.validated_route)
             .filter(|route| *route != codex_model_provider_info::ValidatedRoute::HostedResponses)
             .ok_or_else(|| invalid("dispatch requires a validated Chat route"))?;
-        let (request, catalog) = project(prompt, &model.slug)?;
+        let (request, catalog) = project(
+            prompt,
+            &model.slug,
+            client.state.provider.info().is_device(),
+        )?;
         let budget = model
             .usable_context_window()
             .and_then(|n| usize::try_from(n).ok())

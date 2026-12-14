@@ -605,6 +605,8 @@ def check_routes(cli, server, proxy):
                 and trace(first)["tools"] == ["exec_command", "write_stdin", "read"]
                 and first["tools"] == second["tools"]
                 and first.get("instructions") == second.get("instructions")
+                and first["input"][0].get("role") == "developer"
+                and first["input"][1].get("role") == "user"
                 and first["input"] == second["input"][:-2]
                 and trace(second)["input"][-2:]
                 == [

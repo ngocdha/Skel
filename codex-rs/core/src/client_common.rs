@@ -63,6 +63,46 @@ impl Default for Prompt {
 }
 
 impl Prompt {
+    /// Some device templates accept only one initial instruction message.
+    /// Fold only contiguous, plain developer text into the base on the wire.
+    /// Never move a later instruction across a user, tool or assistant item.
+    pub(crate) fn request_instructions(&self, device: bool) -> (String, usize) {
+        let mut base = self.base_instructions.text.clone();
+        if !device {
+            return (base, 0);
+        }
+        let mut consumed = 0;
+        for item in &self.input {
+            let ResponseItem::Message {
+                role,
+                content,
+                encrypted_content: None,
+                ..
+            } = item
+            else {
+                break;
+            };
+            if role != "developer"
+                || content.is_empty()
+                || !content
+                    .iter()
+                    .all(|part| matches!(part, ContentItem::InputText { .. }))
+            {
+                break;
+            }
+            for part in content {
+                if let ContentItem::InputText { text } = part {
+                    if !base.is_empty() {
+                        base.push_str("\n\n");
+                    }
+                    base.push_str(text);
+                }
+            }
+            consumed += 1;
+        }
+        (base, consumed)
+    }
+
     pub(crate) fn get_formatted_input_for_request(
         &self,
         model_info: &ModelInfo,
