@@ -4,7 +4,9 @@ Skel is a terminal coding agent built on the Codex Rust engine. It can inspect
 a checkout, run commands, apply patches and resume a session. Use it interactively
 or run a single task with JSONL output for automation.
 
-**Development preview · Phase 3 complete.** Device and hosted Chat Completions
+**Development preview · Phase 4 in progress.** Skel checks the saved
+[route and tool policy](docs/skel/README.md#resume-safely) before replaying
+a thread. Device and hosted Chat Completions
 passed [local fixtures](scripts/verify_skel_chat.py) for streamed tool calls,
 verified edits and session replay. Live Chat compatibility remains unverified.
 The [Claude Team probe](docs/skel/claude-probe.md) passed local tests for
@@ -59,7 +61,7 @@ patch verification, sandbox, approvals and session history across providers.
 | 2.6 | Fixtures passed | The [isolated probe](docs/skel/claude-probe.md) checks the managed security plugin before each step. Repeatable live repair and replay remain unverified under the revised rules. |
 | 3 | Complete | Both Chat routes pass deterministic tool, patch, failure and replay checks. The Responses fixtures still pass. |
 | 3.5 | Deferred | Integrate the Claude CLI only if the prototype verifies tool isolation, reliable replay and subscription-only use without paid fallback. |
-| 4 | Planned | Qualify both APIs on hosted and device routes. Verify ChatGPT subscription login and refresh, and Claude if enabled. Require subscription-only use without paid fallback, plus native Linux builds and smoke tests. |
+| 4 | In progress | [Resume checks](docs/skel/README.md#phase-4-qualification) have started. Live repairs, crash recovery, device isolation, ChatGPT subscription-only billing and native Linux qualification remain open. |
 | 5 | Planned | Pair the Freehand-inspired minimal prompt with the Pi-inspired [four-tool set](docs/skel/minimal-tools-research.md) and qualify both against Phase 4. The tools are `exec_command`, `write_stdin`, `apply_patch` where supported, and `read`. |
 | 6 | Planned | Remove unused applications in reversible steps. Repeat Linux smoke tests after each step. |
 | 7 | Planned | Simplify the remaining repository and require Linux builds and smoke tests in CI. |

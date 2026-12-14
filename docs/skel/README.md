@@ -60,8 +60,6 @@ or EOF closes the session. Only a terminal can grant an approval. Approvals
 cover one command or patch, or the requested permissions for one turn.
 Ctrl-C interrupts the current turn, closes background terminals and allows
 up to three seconds to drain events before the ten-second shutdown timeout.
-Resume uses the original directory, provider ID and recorded model. Keep the
-provider definition unchanged between runs.
 
 `exec`, `--json` and piped stdin select one unattended turn. Batch stdout
 carries JSONL objects with `version` equal to 1, a `type` and a `data` object.
@@ -77,6 +75,27 @@ errors can exit before emitting any events. Diagnostics go to stderr.
 | 3 | A requested approval was denied |
 | 130 | Cancelled |
 
+## Resume safely
+
+Run `skel resume --profile NAME THREAD_ID` from the original working directory.
+New Skel threads record a versioned route in the rollout's first `session_meta`
+record. Skel compares the selected profile, provider, model, wire API, base
+URL and credential source before replay. It also compares a SHA-256 digest
+of execution settings including project trust, approvals, sandbox permissions,
+shell policy, model tool support, context window and available account identifiers.
+The route record contains no tokens or API keys.
+
+If the comparison fails, restore the original settings or start a fresh
+thread. Changing a provider's URL in place can otherwise send an existing
+transcript to another server. The digest detects configuration changes.
+It cannot authenticate a replacement server listening at the same address.
+
+For an older thread without a route record, Skel stops and displays the
+proposed destination. Check that it may receive the entire transcript before
+using `skel resume --profile NAME --confirm-legacy-route THREAD_ID`.
+Confirmation applies to that invocation only. It leaves the older metadata
+unchanged and cannot override a recorded mismatch or an unknown version.
+
 ## Choose a route
 
 Each named profile selects a model and provider. Put the provider definition in
@@ -90,6 +109,10 @@ show how to select the protocol independently of where the model runs.
 | `hosted_chat` | Chat | Streams over HTTPS to a pinned domain with a `/v1` base and `env_key = "HOSTED_CHAT_API_KEY"`. |
 | Custom loopback provider such as `device_chat` | Chat | Streams text and direct function calls over HTTP without a hosted key. |
 | Custom loopback provider such as `device_responses` | Responses | Sends full history over HTTP with direct tools and local compaction. Studio has its own key as described below. |
+
+The profile name `chatgpt` is reserved. Skel refuses it before loading
+credentials until it can verify subscription-only billing. Other hosted
+profiles can incur charges. The loopback tests below need no account.
 
 Skel exposes `exec_command`, `write_stdin`, `apply_patch` where supported,
 and [`read`](../../codex-rs/skel/src/read.rs). Both protocols use the same
@@ -120,8 +143,8 @@ Neither Chat route falls back to Responses. The smaller of
 opens. The idle timeout also bounds the wait for response headers. Skel waits
 for completion before releasing a tool batch. Remote thread configuration remains
 Responses-only. The retired `ollama-chat` alias stays invalid. Use a fresh
-thread for each route. Endpoint and policy changes on resume, crash recovery
-and live provider compatibility still need Phase 4 qualification.
+thread for each route. Crash recovery and live provider compatibility
+still need Phase 4 qualification.
 
 Device inference requires a numeric loopback address, an explicit port and
 the HTTP path `/v1`. Requests bypass inherited proxies and reject redirects.
@@ -193,7 +216,7 @@ python3 scripts/probe_agent_profile.py --cli skel --binary "$agent" --timing-pai
 python3 scripts/agent_dependency_graph.py skel
 ```
 
-Use a Phase 3 build for the route and Chat checks. The route verifier counts
+Use the current Phase 4 build for the route and Chat checks. The route verifier counts
 requests on both the model and proxy listeners, including unexpected paths
 and upgrade attempts. The Chat verifier runs the same cases over device HTTP
 and hosted HTTPS. A loopback CONNECT listener terminates TLS for
@@ -213,3 +236,23 @@ It checks the exit status, tool results, restored history and child PID.
 It never puts the verifier or reference solution in the test checkout.
 The PTY case answers three scripted, fixture-specific approvals. Only run
 the harness against binaries you trust.
+
+## Phase 4 qualification
+
+The first Apple Silicon checks used isolated homes, synthetic credentials
+and the [offline direct-tool build](baseline/README.md#reproduce-the-build).
+The results below cover the resume checks in the current fixture suite.
+
+| Route | Local evidence | Live qualification |
+| --- | --- | --- |
+| Device Responses | Repair and restart passed. Changes to the profile, endpoint, wire, model, permissions or version stopped before a model request. Legacy confirmation passed. | Pending |
+| Device Chat | Tool groups replayed on restart. Switching to Responses stopped before dispatch. | Pending |
+| Hosted Chat | Loopback TLS repair and restart passed. A changed host stopped before a proxy connection. | Pending |
+| Hosted Responses | An offline test distinguished synthetic API-key and ChatGPT routes and checked key rotation. A hosted transport fixture is still needed. | Pending |
+| ChatGPT subscription | Reserved profile refused before inference with synthetic keys present. Login, refresh, quota and billing checks remain open. | Blocked pending billing verification |
+
+The thread-store test checks that the route survives a compaction checkpoint.
+The full [failure matrix](../../skel-plan.md#qualification-matrix), durable
+call tracking and crash recovery, device egress and memory tests, and native
+x86-64 GNU/Linux qualification remain open. Claude integration stays deferred.
+Stock Codex remains the control.

@@ -215,6 +215,7 @@ async fn state_db_init_backfills_before_returning() -> anyhow::Result<()> {
 
     let session_meta_line = SessionMetaLine {
         meta: SessionMeta {
+            route: None,
             account_scoped: false,
             attached_thread: false,
             creator_user_id: None,
@@ -772,6 +773,10 @@ async fn recorder_materializes_on_flush_with_pending_items() -> std::io::Result<
         vec![Some(0), Some(1), Some(2)]
     );
     let first_line = text.lines().next().expect("session metadata line");
+    let mut header: serde_json::Value = serde_json::from_str(first_line)?;
+    assert!(header["payload"].get("route").is_none());
+    header["payload"]["route"] = serde_json::Value::Null;
+    assert!(crate::parse_rollout_line(&header.to_string()).is_err());
     let session_meta = crate::parse_rollout_line(first_line)?;
     let RolloutItem::SessionMeta(session_meta) = session_meta.item else {
         panic!("expected session metadata in rollout");

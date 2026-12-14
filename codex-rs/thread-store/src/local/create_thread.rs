@@ -45,6 +45,7 @@ pub(super) async fn create_thread(
             params.creator_account_id,
             /*account_scoped*/ true,
         )
+        .with_session_route(store.route.clone())
         .with_git_info(git_info)
         .with_session_id(params.session_id)
         .with_attached_thread(params.attached_thread)

@@ -106,6 +106,107 @@ def check_identity(cli):
         require(not any(stock.iterdir()), "startup", "stock home modified")
 
 
+def check_resume(cli, server, other):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        env = fixture_env(root)
+        cwd = checkout(root, env)
+        home = root / "home"
+        env["OPENAI_API_KEY"] = env["CODEX_API_KEY"] = "synthetic-only"
+        env["HTTPS_PROXY"] = f"http://127.0.0.1:{other.server_port}"
+        base = fixture_config(server, "fixture-model")
+        for name in ("freehand", "alias", "chatgpt"):
+            (home / f"{name}.config.toml").write_text("")
+        server.requests.clear()
+
+        def run(config, thread=None, profile="freehand", confirm=False, error=None):
+            (home / "config.toml").write_text(config)
+            server.attempts.clear()
+            other.attempts.clear()
+            args = cli.args("Confirm." if thread else "Resume marker", resume=thread)
+            args[args.index("freehand")] = profile
+            if confirm:
+                args.insert(2, "--confirm-legacy-route")
+            proc = subprocess.run(
+                args,
+                cwd=cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=20,
+                check=False,
+            )
+            require(not other.attempts, "unexpected destination", str(other.attempts))
+            if error:
+                require(
+                    proc.returncode == 1
+                    and error in proc.stderr
+                    and not server.attempts
+                    and not proc.stdout,
+                    "unsafe resume",
+                    f"{error}: {proc.stderr[-500:]} {server.attempts}",
+                )
+                return None
+            require(
+                proc.returncode == 0
+                and server.attempts
+                == [("POST", "/v1/responses")] * (1 if thread else 2),
+                "resume",
+                proc.stderr[-500:],
+            )
+            return json.loads(proc.stdout.splitlines()[0])["data"]["thread_id"]
+
+        run(base, profile="chatgpt", error="subscription-only billing")
+        thread = run(base)
+        (path,) = (home / "sessions").rglob("*.jsonl")
+        original = path.read_text()
+        first, suffix = original.split("\n", 1)
+        header = json.loads(first)
+        route = header["payload"]["route"]
+        require(
+            route["version"] == 1
+            and route["provider"] == "fixture"
+            and route["profile"] == "freehand"
+            and route["model"] == "fixture-model"
+            and route["wire_api"] == "responses"
+            and route["base_url"] == f"http://127.0.0.1:{server.server_port}/v1"
+            and route["credential_source"] == "none"
+            and len(route["policy_sha256"]) == 64
+            and "synthetic-only" not in original,
+            "route metadata",
+            "missing or unsafe route",
+        )
+        mismatch = "original profile, route and tool policy"
+        for changed in (
+            base.replace(f":{server.server_port}/", f":{other.server_port}/"),
+            base.replace('"responses"', '"chat"'),
+            base.replace('"read-only"', '"workspace-write"'),
+            base.replace('"never"', '"on-request"'),
+            "model_context_window = 8192\n" + base,
+            "allow_login_shell = false\n" + base,
+        ):
+            run(changed, thread, confirm=True, error=mismatch)
+        run(base, thread, profile="alias", error=mismatch)
+        run(base.replace("fixture-model", "different"), thread, error="original")
+        require(
+            path.read_text() == original, "resume", "rejected resume changed history"
+        )
+        route["version"] += 1
+        path.write_text(json.dumps(header) + "\n" + suffix)
+        run(base, thread, confirm=True, error=mismatch)
+        del header["payload"]["route"]
+        path.write_text(json.dumps(header) + "\n" + suffix)
+        run(base, thread, error="no recorded route")
+        require(
+            run(base, thread, confirm=True) == thread
+            and "Resume marker" in str(server.requests[-1]["input"]),
+            "legacy resume",
+            "failed to restore explicitly confirmed history",
+        )
+        run(base, thread, error="no recorded route")
+
+
 def check_routes(cli, server, proxy):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
@@ -327,4 +428,5 @@ if __name__ == "__main__":
     check_identity(cli)
     with listener() as server, listener() as proxy:
         check_routes(cli, server, proxy)
+        check_resume(cli, server, proxy)
     print("Route checks passed")

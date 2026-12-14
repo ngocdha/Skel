@@ -3616,6 +3616,20 @@ pub struct HistoryPosition {
     pub end_byte_offset: u64,
 }
 
+/// Optional host binding for a local thread. Never store credential values here.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionRoute {
+    pub version: u32,
+    pub profile: String,
+    pub provider: String,
+    pub model: String,
+    pub wire_api: String,
+    pub base_url: String,
+    pub credential_source: String,
+    pub policy_sha256: String,
+}
+
 /// SessionMeta contains session-level data that doesn't correspond to a specific turn.
 ///
 /// NOTE: There used to be an `instructions` field here, which stored user_instructions, but we
@@ -3623,6 +3637,9 @@ pub struct HistoryPosition {
 /// and should be used when there is no config override.
 #[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct SessionMeta {
+    /// Hosts that opt into route binding set this once, when creating the rollout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<Box<SessionRoute>>,
     /// Scope discovery to the creator. Absent on threads created before account filtering.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub account_scoped: bool,
@@ -3708,6 +3725,7 @@ impl Default for SessionMeta {
     fn default() -> Self {
         let id = ThreadId::default();
         SessionMeta {
+            route: None,
             account_scoped: false,
             creator_user_id: None,
             creator_account_id: None,
@@ -3765,6 +3783,10 @@ impl<'de> Deserialize<'de> for SessionMetaLine {
         let fields = value
             .as_object_mut()
             .ok_or_else(|| D::Error::custom("session metadata must be an object"))?;
+        // Only an absent route denotes an older, unbound rollout.
+        if fields.get("route").is_some_and(Value::is_null) {
+            return Err(D::Error::custom("session route must be an object"));
+        }
         if !fields.contains_key("session_id") {
             let thread_id = fields
                 .get("id")

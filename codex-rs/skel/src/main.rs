@@ -1,5 +1,6 @@
 mod config;
 mod read;
+mod route;
 mod terminal;
 
 use std::io::IsTerminal;
@@ -67,6 +68,9 @@ enum Command {
     },
     /// Continue an existing thread in its original working directory.
     Resume {
+        /// Allow this profile to receive a legacy transcript with no recorded route.
+        #[arg(long)]
+        confirm_legacy_route: bool,
         #[arg(value_parser = ThreadId::from_string)]
         thread_id: ThreadId,
         prompt: Option<String>,
@@ -91,14 +95,23 @@ fn main() -> ExitCode {
 async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     let args = Args::parse();
     let profile = args.profile.context("--profile NAME is required")?;
+    // Reserve this name before any credential lookup or remote configuration.
+    ensure!(
+        !profile.eq_ignore_ascii_case("chatgpt"),
+        "chatgpt is unavailable until subscription-only billing can be verified. No prompt was sent"
+    );
     let _ = set_default_originator("skel".to_string());
     let batch = args.json
         || matches!(args.command, Some(Command::Exec { .. }))
         || !std::io::stdin().is_terminal();
-    let (resume, prompt, ephemeral) = match args.command {
-        Some(Command::Exec { prompt, ephemeral }) => (None, prompt, ephemeral),
-        Some(Command::Resume { thread_id, prompt }) => (Some(thread_id), prompt, false),
-        None => (None, None, false),
+    let (resume, prompt, ephemeral, confirm_legacy_route) = match args.command {
+        Some(Command::Exec { prompt, ephemeral }) => (None, prompt, ephemeral, false),
+        Some(Command::Resume {
+            thread_id,
+            prompt,
+            confirm_legacy_route,
+        }) => (Some(thread_id), prompt, false, confirm_legacy_route),
+        None => (None, None, false, false),
     };
     let ui = Terminal { batch };
     let prompt = match prompt {
@@ -106,7 +119,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         None => ui.read_prompt().await?.context("no prompt on stdin")?,
     };
     ensure!(!prompt.trim().is_empty(), "empty prompt");
-    let config = config::load(find_codex_home()?, profile, paths, ephemeral).await?;
+    let config = config::load(find_codex_home()?, profile.clone(), paths, ephemeral).await?;
     for warning in &config.startup_warnings {
         eprintln!("warning: {warning}");
     }
@@ -115,7 +128,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         NewThread {
             thread_id, thread, ..
         },
-    ) = start(config, resume).await?;
+    ) = start(config, &profile, resume, confirm_legacy_route).await?;
     let result = ui.session(&thread, thread_id, prompt).await;
     let shutdown = timeout(Duration::from_secs(10), async {
         let result = thread.shutdown_and_wait().await;
@@ -130,7 +143,9 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
 
 async fn start(
     mut config: Config,
+    profile: &ProfileV2Name,
     resume: Option<ThreadId>,
+    confirm_legacy_route: bool,
 ) -> anyhow::Result<(ThreadManager, NewThread)> {
     ensure!(
         !config.codex_home.join("environments.toml").exists(),
@@ -146,43 +161,6 @@ async fn start(
         config.codex_linux_sandbox_exe.clone(),
     )?;
     let environments = Arc::new(prepared.build(Some(paths), config.http_client_factory())?);
-    let db = init_state_db(&config).await;
-    let store = ThreadStoreBuilder::from_config(&config, db.clone()).build();
-    let history = if let Some(thread_id) = resume {
-        let saved = store
-            .read_thread(ReadThreadParams {
-                thread_id,
-                include_archived: false,
-                include_history: false,
-            })
-            .await?;
-        ensure!(
-            saved.cwd == config.cwd.as_path(),
-            "resume from the original project directory"
-        );
-        ensure!(
-            saved.model_provider == config.model_provider_id
-                && saved
-                    .model
-                    .as_ref()
-                    .is_none_or(|m| Some(m) == config.model.as_ref()),
-            "resume requires the original provider and model"
-        );
-        let history = store
-            .load_latest_model_context(LoadThreadHistoryParams {
-                thread_id,
-                include_archived: false,
-            })
-            .await?;
-        Some(InitialHistory::Resumed(ResumedHistory {
-            conversation_id: thread_id,
-            history: Arc::new(history.items),
-            history_revision: history.revision,
-            rollout_path: saved.rollout_path,
-        }))
-    } else {
-        None
-    };
     let auth = if config.model_provider_id == codex_core_api::OPENAI_PROVIDER_ID {
         AuthManager::shared_from_config(&config, false).await?
     } else {
@@ -221,6 +199,46 @@ async fn start(
         // the model and before starting the session or any integrations.
         config.model_provider.api_key()?;
     }
+    let route = route::identity(&config, profile, &info, &auth)?;
+    let db = init_state_db(&config).await;
+    let store = ThreadStoreBuilder::from_config(&config, db.clone())
+        .with_session_route(route, confirm_legacy_route)
+        .build();
+    let history = if let Some(thread_id) = resume {
+        let saved = store
+            .read_thread(ReadThreadParams {
+                thread_id,
+                include_archived: false,
+                include_history: false,
+            })
+            .await?;
+        ensure!(
+            saved.cwd == config.cwd.as_path(),
+            "resume from the original project directory"
+        );
+        ensure!(
+            saved.model_provider == config.model_provider_id
+                && saved
+                    .model
+                    .as_ref()
+                    .is_none_or(|m| Some(m) == config.model.as_ref()),
+            "resume requires the original provider and model"
+        );
+        let history = store
+            .load_latest_model_context(LoadThreadHistoryParams {
+                thread_id,
+                include_archived: false,
+            })
+            .await?;
+        Some(InitialHistory::Resumed(ResumedHistory {
+            conversation_id: thread_id,
+            history: Arc::new(history.items),
+            history_revision: history.revision,
+            rollout_path: saved.rollout_path,
+        }))
+    } else {
+        None
+    };
     let mut extensions = ExtensionRegistryBuilder::<Config>::new();
     extensions.tool_contributor(Arc::new(read::ReadTool));
     let manager = ThreadManager::new(

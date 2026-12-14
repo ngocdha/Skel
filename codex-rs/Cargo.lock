@@ -15288,6 +15288,7 @@ dependencies = [
  "codex-history",
  "codex-http-client",
  "codex-login",
+ "codex-model-provider",
  "codex-model-provider-info",
  "codex-protocol",
  "codex-thread-store",
@@ -15296,6 +15297,7 @@ dependencies = [
  "futures",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
 ]

@@ -188,6 +188,7 @@ async fn create_replacement_recorder(
         source_meta.creator_account_id,
         source_meta.account_scoped,
     )
+    .with_session_route(source_meta.route)
     .with_session_id(source_meta.session_id)
     .with_attached_thread(source_meta.attached_thread)
     .with_rollout_id(rollout_id)

@@ -148,6 +148,20 @@ pub(super) async fn resume_thread(
                 .items,
         ),
     };
+    // A caller may supply history directly. Check it under the writer lock too.
+    if store.route.is_some() {
+        let Some(RolloutItem::SessionMeta(meta)) = history.first() else {
+            return Err(ThreadStoreError::InvalidRequest {
+                message: "missing session metadata for route validation".into(),
+            });
+        };
+        if meta.meta.id != params.thread_id {
+            return Err(ThreadStoreError::InvalidRequest {
+                message: "session metadata belongs to another thread".into(),
+            });
+        }
+        store.check_session_route(&meta.meta)?;
+    }
     let history_mode = canonical_history_mode_from_rollout_items(&history);
     let cwd = params
         .metadata

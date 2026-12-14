@@ -7,9 +7,10 @@
 - Renamed the preview CLI and Cargo package to `skel`. The default home is
   `~/.skel`. See the [guide](docs/skel/README.md) to reuse an earlier home.
 
-- Added explicit [route validation](docs/skel/README.md#choose-a-route)
-  for device and hosted profiles. Responses remains the default. Chat
-  Completions profiles stop before dispatch pending Phase 3.
+- Added native Chat Completions for hosted and device profiles. Responses
+  remains the default.
+- Added [resume checks](docs/skel/README.md#resume-safely) for the saved
+  destination and tool policy. Older threads require explicit confirmation.
 - Updated contributor guidance and issue reporting for Skel.
 
 ## [v0.1.0-alpha.1](https://github.com/ngocdha/Skel/tree/v0.1.0-alpha.1)

@@ -3141,6 +3141,7 @@ mod tests {
         );
         let items = vec![RolloutItem::SessionMeta(Box::new(SessionMetaLine {
             meta: SessionMeta {
+                route: None,
                 account_scoped: false,
                 attached_thread: false,
                 creator_user_id: None,
@@ -3219,6 +3220,7 @@ mod tests {
         );
         let items = vec![RolloutItem::SessionMeta(Box::new(SessionMetaLine {
             meta: SessionMeta {
+                route: None,
                 account_scoped: false,
                 attached_thread: false,
                 creator_user_id: None,

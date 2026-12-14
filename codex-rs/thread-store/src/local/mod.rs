@@ -51,6 +51,7 @@ mod timestamp_metadata_tests;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::GitInfo;
 use codex_protocol::protocol::SessionMeta;
+use codex_protocol::protocol::SessionRoute;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::realtime::RealtimeItem;
 use codex_rollout::ResponseItemEnvelope;
@@ -160,6 +161,8 @@ pub use rollout_migration::RolloutMigrationStatus;
 /// behavior needed for SQLite-less reads, repair, and old local rollout files.
 #[derive(Clone)]
 pub struct LocalThreadStore {
+    route: Option<Box<SessionRoute>>,
+    allow_legacy_route: bool,
     pub(super) config: LocalThreadStoreConfig,
     live_recorders: Arc<Mutex<HashMap<ThreadId, LiveRecorderEntry>>>,
     pending_thread_metadata: pending_thread_metadata::PendingThreadMetadataRegistry,
@@ -304,6 +307,8 @@ impl LocalThreadStore {
         let writer_lock_coordinator = Arc::new(WriterLockCoordinator::new(&config.codex_home));
         Self {
             config,
+            route: None,
+            allow_legacy_route: false,
             live_recorders: Arc::new(Mutex::new(HashMap::new())),
             pending_thread_metadata:
                 pending_thread_metadata::PendingThreadMetadataRegistry::default(),
@@ -317,6 +322,32 @@ impl LocalThreadStore {
             realtime_frames_local_enabled: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
             startup_migration_retry_gate: None,
+        }
+    }
+
+    /// Bind new rollouts and check the binding before loading model context.
+    pub fn with_session_route(mut self, route: SessionRoute, allow_legacy: bool) -> Self {
+        self.route = Some(Box::new(route));
+        self.allow_legacy_route = allow_legacy;
+        self
+    }
+
+    fn check_session_route(&self, meta: &SessionMeta) -> ThreadStoreResult<()> {
+        let Some(expected) = &self.route else {
+            return Ok(());
+        };
+        match &meta.route {
+            Some(saved) if saved == expected => Ok(()),
+            Some(_) => Err(ThreadStoreError::InvalidRequest {
+                message: "resume requires the original profile, route and tool policy. Restore them or start a new thread".into(),
+            }),
+            None if self.allow_legacy_route => Ok(()),
+            None => Err(ThreadStoreError::InvalidRequest {
+                message: format!(
+                    "legacy thread has no recorded route. Confirm that profile {} may send its history to {} over {} before resuming",
+                    expected.profile, expected.base_url, expected.wire_api
+                ),
+            }),
         }
     }
 

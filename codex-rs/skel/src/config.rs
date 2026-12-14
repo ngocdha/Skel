@@ -530,13 +530,14 @@ pub async fn load(
             config.respect_system_proxy = false;
         }
     }
-    // A user might export either token and then select another profile.
+    // Inference credentials must stay out of shell tools on every route.
     let shell = &mut config.permissions.shell_environment_policy;
-    let mut tokens = vec![STUDIO_TOKEN, HOSTED_CHAT_TOKEN];
-    if config.model_provider.is_stateless() {
-        tokens.extend(["OPENAI_API_KEY", "CODEX_API_KEY"]);
-    }
-    for token in tokens {
+    for token in [
+        STUDIO_TOKEN,
+        HOSTED_CHAT_TOKEN,
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+    ] {
         shell
             .exclude
             .push(EnvironmentVariablePattern::new_case_insensitive(token));

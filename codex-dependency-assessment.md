@@ -79,7 +79,9 @@ A second wire format alone no longer justifies a second engine.
 ## Current pruning inventory
 
 The [refreshed graph](docs/skel/dependency-graph.txt) has **182 workspace
-packages and 1,151 macOS workspace edges**. The [Skel manifest list](docs/skel/skel-members.tsv)
+packages and 1,152 macOS workspace edges**. Phase 4 route checks use
+`codex-model-provider` and `sha2` directly. Both packages were already
+in the Skel build. The [Skel manifest list](docs/skel/skel-members.tsv)
 names each reachable package and its manifest relative to `codex-rs`.
 A 1 marks normal/build reachability for the target. Rows with two zeros
 still matter when copying member manifests unchanged.

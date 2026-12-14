@@ -293,7 +293,8 @@ def check(cli, server, case, root):
         catalog = home / "models.json"
         catalog.write_text(json.dumps({"models": [model]}))
         config = f"model_catalog_json = {json.dumps(str(catalog))}\n" + config
-    (home / "config.toml").write_text(config.replace('"responses"', '"chat"'))
+    config = config.replace('"responses"', '"chat"')
+    (home / "config.toml").write_text(config)
     (home / "freehand.config.toml").write_text("")
     server.case, server.requests, server.attempts, server.arrivals = case, [], [], []
     server.rejected_tls = False
@@ -402,6 +403,45 @@ def check(cli, server, case, root):
     verify(cwd, before, case == "patch")
     if thread is None:
         return
+    if case == "batch":
+        (path,) = (home / "sessions").rglob("*.jsonl")
+        text = path.read_text()
+        route = json.loads(text.splitlines()[0])["payload"]["route"]
+        require(
+            route["wire_api"] == "chat"
+            and route["credential_source"]
+            == ("env:HOSTED_CHAT_API_KEY" if server.hosted else "none")
+            and TOKEN not in text,
+            "Chat route metadata",
+            case,
+        )
+        changed = (
+            config.replace(HOST, "other.fixture.invalid")
+            if server.hosted
+            else config.replace('"chat"', '"responses"')
+        )
+        (home / "config.toml").write_text(changed)
+        attempts = len(server.attempts)
+        result = subprocess.run(
+            cli.args("Confirm.", resume=thread),
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=20,
+            check=False,
+        )
+        require(
+            result.returncode == 1
+            and "original profile, route and tool policy" in result.stderr
+            and not result.stdout
+            and len(server.attempts) == attempts
+            and path.read_text() == text,
+            "changed Chat destination",
+            case,
+        )
+        (home / "config.toml").write_text(config)
     usage = []
     for path in (home / "sessions").rglob("*.jsonl"):
         for line in path.read_text().splitlines():

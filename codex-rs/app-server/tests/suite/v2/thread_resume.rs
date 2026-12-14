@@ -5347,6 +5347,7 @@ async fn thread_resume_prefers_persisted_git_metadata_for_local_threads() -> Res
     let rollout_dir = rollout_path.parent().expect("rollout parent directory");
     std::fs::create_dir_all(rollout_dir)?;
     let session_meta = SessionMeta {
+        route: None,
         account_scoped: false,
         attached_thread: false,
         creator_user_id: None,

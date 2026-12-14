@@ -5,6 +5,7 @@ use crate::config::Config;
 use crate::config::ThreadStoreConfig;
 use codex_features::Feature;
 use codex_protocol::ThreadId;
+use codex_protocol::protocol::SessionRoute;
 use codex_rollout::state_db::StateDbHandle;
 use codex_thread_store::InMemoryThreadStore;
 use codex_thread_store::LocalThreadStore;
@@ -22,6 +23,7 @@ pub struct ThreadStoreBuilder<'config> {
     config: &'config Config,
     state_db: Option<StateDbHandle>,
     additional_cleanup: Option<Arc<AdditionalCleanup>>,
+    session_route: Option<(SessionRoute, bool)>,
 }
 
 impl<'config> ThreadStoreBuilder<'config> {
@@ -30,7 +32,14 @@ impl<'config> ThreadStoreBuilder<'config> {
             config,
             state_db,
             additional_cleanup: None,
+            session_route: None,
         }
+    }
+
+    /// Opt into persisted route checks for a local store.
+    pub fn with_session_route(mut self, route: SessionRoute, allow_legacy: bool) -> Self {
+        self.session_route = Some((route, allow_legacy));
+        self
     }
 
     /// Sets host-owned cleanup for permanent deletion in local stores.
@@ -56,6 +65,7 @@ impl<'config> ThreadStoreBuilder<'config> {
             config,
             state_db,
             additional_cleanup,
+            session_route,
         } = self;
         match &config.experimental_thread_store {
             ThreadStoreConfig::Local => {
@@ -66,18 +76,20 @@ impl<'config> ThreadStoreBuilder<'config> {
                     .features
                     .enabled(Feature::BackgroundPaginatedRolloutMigration);
                 let has_state_db = state_db.is_some();
-                let store = Arc::new(
-                    LocalThreadStore::new(LocalThreadStoreConfig::from_config(config), state_db)
-                        .with_thread_data_cleanup(move |thread_ids| {
-                            let additional_cleanup = additional_cleanup.clone();
-                            Box::pin(async move {
-                                if let Some(cleanup) = additional_cleanup {
-                                    cleanup(thread_ids).await?;
-                                }
-                                Ok(())
-                            })
-                        }),
-                );
+                let mut store =
+                    LocalThreadStore::new(LocalThreadStoreConfig::from_config(config), state_db);
+                if let Some((route, allow_legacy)) = session_route {
+                    store = store.with_session_route(route, allow_legacy);
+                }
+                let store = Arc::new(store.with_thread_data_cleanup(move |thread_ids| {
+                    let additional_cleanup = additional_cleanup.clone();
+                    Box::pin(async move {
+                        if let Some(cleanup) = additional_cleanup {
+                            cleanup(thread_ids).await?;
+                        }
+                        Ok(())
+                    })
+                }));
                 store.set_realtime_frames_local_enabled(
                     config.features.enabled(Feature::RealtimeFramesLocal),
                 );

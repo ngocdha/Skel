@@ -67,6 +67,7 @@ use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SessionContextWindow;
 use codex_protocol::protocol::SessionMeta;
 use codex_protocol::protocol::SessionMetaLine;
+use codex_protocol::protocol::SessionRoute;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadSource;
@@ -99,6 +100,7 @@ pub enum RolloutGitInfo {
 #[allow(clippy::large_enum_variant)]
 pub enum RolloutRecorderParams {
     Create {
+        route: Option<Box<SessionRoute>>,
         session_id: SessionId,
         conversation_id: ThreadId,
         /// Overrides the rollout ID encoded in the filename.
@@ -222,6 +224,7 @@ impl RolloutRecorderParams {
         dynamic_tools: Vec<DynamicToolSpec>,
     ) -> Self {
         Self::Create {
+            route: None,
             session_id: conversation_id.into(),
             conversation_id,
             rollout_id_override: None,
@@ -246,6 +249,13 @@ impl RolloutRecorderParams {
             initial_window_id: None,
             git_info: RolloutGitInfo::CollectOnWrite,
         }
+    }
+
+    pub fn with_session_route(mut self, route: Option<Box<SessionRoute>>) -> Self {
+        if let Self::Create { route: value, .. } = &mut self {
+            *value = route;
+        }
+        self
     }
 
     pub fn with_git_info(mut self, git_info: RolloutGitInfo) -> Self {
@@ -924,6 +934,7 @@ impl RolloutRecorder {
     ) -> std::io::Result<Self> {
         let mut state = match params {
             RolloutRecorderParams::Create {
+                route,
                 session_id,
                 conversation_id,
                 rollout_id_override,
@@ -960,6 +971,7 @@ impl RolloutRecorder {
                     .map_err(|e| IoError::other(format!("failed to format timestamp: {e}")))?;
 
                 let session_meta = SessionMeta {
+                    route,
                     session_id,
                     id: conversation_id,
                     forked_from_id,

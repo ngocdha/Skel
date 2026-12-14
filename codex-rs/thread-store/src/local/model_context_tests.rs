@@ -14,6 +14,7 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::HistoryPosition;
 use codex_protocol::protocol::ItemCompletedEvent;
 use codex_protocol::protocol::MultiAgentVersion;
+use codex_protocol::protocol::SessionRoute;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::TurnCompleteEvent;
 use codex_protocol::protocol::TurnContextItem;
@@ -31,6 +32,69 @@ use super::*;
 use crate::ThreadStore;
 use crate::local::test_support::test_config;
 use crate::local::test_support::write_session_file_with_history_mode;
+
+#[tokio::test]
+async fn route_binding_survives_compaction_and_rejects_changed_destination() {
+    let home = TempDir::new().expect("temp dir");
+    let uuid = Uuid::from_u128(1020);
+    let path = write_paginated_rollout(
+        home.path(),
+        "2025-01-03T13-00-09",
+        uuid,
+        [
+            user_message("older history"),
+            compacted("summary", Some(Vec::new())),
+            user_message("late constraint"),
+        ],
+    );
+    let params = LoadThreadHistoryParams {
+        thread_id: ThreadId::from_u128(uuid.as_u128()),
+        include_archived: false,
+    };
+    let route = SessionRoute {
+        version: 1,
+        profile: "device".into(),
+        provider: "fixture".into(),
+        model: "fixture-model".into(),
+        wire_api: "chat".into(),
+        base_url: "http://127.0.0.1:9000/v1".into(),
+        credential_source: "none".into(),
+        policy_sha256: "a".repeat(64),
+    };
+    let store = LocalThreadStore::new(test_config(home.path()), None);
+    let bound = store.clone().with_session_route(route.clone(), false);
+    assert!(matches!(
+        bound.load_latest_model_context(params.clone()).await,
+        Err(ThreadStoreError::InvalidRequest { .. })
+    ));
+    let text = std::fs::read_to_string(&path).expect("read rollout");
+    let (first, suffix) = text.split_once('\n').expect("session and history");
+    let mut header = codex_rollout::parse_rollout_line(first).expect("session header");
+    let RolloutItem::SessionMeta(meta) = &mut header.item else {
+        panic!("missing session metadata");
+    };
+    meta.meta.route = Some(Box::new(route.clone()));
+    let first = serde_json::to_string(&header).expect("encode session metadata");
+    std::fs::write(&path, format!("{first}\n{suffix}")).expect("write bound rollout");
+    let context = bound
+        .load_latest_model_context(params.clone())
+        .await
+        .expect("matching route");
+    assert!(matches!(context.items.as_slice(), [
+        RolloutItem::SessionMeta(meta), RolloutItem::Compacted(_), RolloutItem::ResponseItem(_)
+    ] if meta.meta.route.as_deref() == Some(&route)));
+    let changed = SessionRoute {
+        base_url: "http://127.0.0.1:9001/v1".into(),
+        ..route
+    };
+    assert!(matches!(
+        store
+            .with_session_route(changed, true)
+            .load_latest_model_context(params)
+            .await,
+        Err(ThreadStoreError::InvalidRequest { .. })
+    ));
+}
 
 #[tokio::test]
 async fn model_context_revision_invalidates_after_append_or_removal() {

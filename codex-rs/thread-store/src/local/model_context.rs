@@ -73,6 +73,7 @@ pub(super) async fn load_from_rollout_path(
         });
     }
 
+    store.check_session_route(&session_meta.meta)?;
     let items = if matches!(session_meta.meta.history_mode, ThreadHistoryMode::Paginated) {
         let lineage = store
             .resolve_rollout_lineage(thread_id, Some(path.to_path_buf()))
