@@ -42,6 +42,17 @@ TOKEN = "synthetic-hosted-chat-token"
 DONE = b"data: [DONE]\n\n"
 PATCH_TEXT = PATCH.split("\n", 1)[1].removesuffix("PATCH")
 INSPECTIONS = ("inspect-read-only", "inspect-workspace-write")
+# Writes a workspace-write policy must refuse: above the working directory and
+# into repository metadata. Each maps to its command and a marker in the denial.
+DENIED = {
+    "inspect-read-only": (f"printf '%s' '{FIXED}' > counter.py", "counter.py"),
+    "inspect-outside": ("printf x > ../outside.txt", "outside.txt"),
+    "inspect-git": ("git add -A", "index.lock"),
+}
+INSPECTIONS += tuple(case for case in DENIED if case not in INSPECTIONS)
+# A model whose tokenizer is denser than four bytes per token, on a small window.
+WINDOW, LIMIT, LOOPS, STEP = 8192, 6144, 30, 500
+NOISE = "printf '%0600d' 0"
 COMMAND = 'test -z "$OPENAI_API_KEY$CODEX_API_KEY$HOSTED_CHAT_API_KEY$UNSLOTH_STUDIO_AUTH_TOKEN" && printf "café\\nline 2\\n"'
 
 
@@ -113,12 +124,8 @@ def calls_for(case):
     calls = [("exec_command", {"cmd": COMMAND, "login": False})]
     if case in INSPECTIONS:
         # Simulate a model going beyond an inspection, with identical tool arguments.
-        calls = [
-            (
-                "exec_command",
-                {"cmd": f"printf '%s' '{FIXED}' > counter.py", "login": False},
-            )
-        ]
+        command = DENIED.get(case, DENIED["inspect-read-only"])[0]
+        calls = [("exec_command", {"cmd": command, "login": False})]
     elif case == "patch":
         calls = [("apply_patch", {"patch": PATCH_TEXT})]
     elif case == "read":
@@ -236,7 +243,36 @@ class ChatFixture(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(encode({"error": {"message": server.case}}))
             return
-        if len(server.requests) == 1:
+        if server.case == "compact":
+            # Count two bytes per token and, like llama.cpp, report it only on request.
+            prompt = len(encode(request)) // 2
+            server.reported.append((prompt, bool(request.get("tools"))))
+            looping = sum(tools for _, tools in server.reported) <= LOOPS
+            if not request.get("tools"):
+                payload = frame({"content": "Summary: counter test pending."}, "stop")
+            elif looping:
+                call = {
+                    "type": "function",
+                    "index": 0,
+                    "id": f"call_{len(server.requests)}",
+                    "function": {
+                        "name": "exec_command",
+                        "arguments": encode({"cmd": NOISE, "login": False}).decode(),
+                    },
+                }
+                payload = frame({"role": "assistant", "content": "Checking."})
+                payload += frame({"tool_calls": [call]}, "tool_calls")
+            else:
+                payload = frame({"content": "OK"}, "stop")
+            if request.get("stream_options") == {"include_usage": True}:
+                usage = {
+                    "prompt_tokens": prompt,
+                    "completion_tokens": 20,
+                    "total_tokens": prompt + 20,
+                }
+                payload += b"data: " + encode({"choices": [], "usage": usage}) + b"\n\n"
+            payload += DONE
+        elif len(server.requests) == 1:
             payload = reply(server.case)
         else:
             payload = frame({"content": "OK"}, "stop")
@@ -273,6 +309,87 @@ def hosted_config(server, config, env, *, trust_ca=True):
     return config + 'env_key = "HOSTED_CHAT_API_KEY"\n'
 
 
+def check_compaction(cli, server, root):
+    """A looping turn must compact on reported usage before the window fills."""
+    env = fixture_env(root)
+    cwd = checkout(root, env)
+    before = snapshot(cwd.parent)
+    home = root / "home"
+    (home / "instructions.md").write_text("You are a coding agent. Use the tools.")
+    config = fixture_config(server, "fixture-model", "workspace-write")
+    config = (
+        f"model_instructions_file = {json.dumps(str(home / 'instructions.md'))}\n"
+        f"model_context_window = {WINDOW}\nmodel_auto_compact_token_limit = {LIMIT}\n"
+        + config.replace('"responses"', '"chat"')
+    )
+    (home / "config.toml").write_text(config)
+    (home / "freehand.config.toml").write_text("")
+    server.case, server.requests, server.attempts, server.arrivals = (
+        "compact",
+        [],
+        [],
+        [],
+    )
+    server.reported = []
+    proc = subprocess.run(
+        cli.args(PROMPT),
+        cwd=cwd,
+        env=env,
+        text=True,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        timeout=120,
+        check=False,
+    )
+    events = [json.loads(line) for line in proc.stdout.splitlines()]
+    kinds = [event["type"] for event in events]
+    reported = server.reported
+    peak = max((prompt for prompt, _ in reported), default=0)
+    detail = f"peak {peak} of {WINDOW}, {len(reported)} requests: {proc.stderr[-300:]}"
+    require(
+        all(
+            r.get("stream_options") == {"include_usage": True} for r in server.requests
+        ),
+        "usage was not requested",
+        detail,
+    )
+    summaries = [i for i, (_, tools) in enumerate(reported) if not tools]
+    require(summaries, "no compaction", detail)
+    require(peak + 20 < WINDOW, "window filled before compaction", detail)
+    for i in summaries:
+        # The step before the summary reached the limit, counting its new tool
+        # result. The step after is smaller.
+        require(
+            0 < i < len(reported) - 1
+            and reported[i - 1][0] + STEP >= LIMIT
+            and reported[i + 1][0] < reported[i - 1][0]
+            and len(server.requests[i + 1]["messages"])
+            < len(server.requests[i - 1]["messages"]),
+            "compaction boundary",
+            detail,
+        )
+    require(
+        proc.returncode == 0
+        and kinds[-1] == "turn.completed"
+        and kinds.count("command.started") == kinds.count("command.finished") == LOOPS
+        and any(e["type"] == "message" and e["data"]["text"] == "OK" for e in events),
+        "completion",
+        detail,
+    )
+    records = [
+        json.loads(line)
+        for path in (home / "sessions").rglob("*.jsonl")
+        for line in path.read_text().splitlines()
+    ]
+    require(
+        sum(r["type"] == "compacted" for r in records) == len(summaries),
+        "compaction record",
+        detail,
+    )
+    verify(cwd, before, False)
+    return len(summaries), peak
+
+
 def check(cli, server, case, root):
     env = fixture_env(root)
     env.update(
@@ -285,6 +402,7 @@ def check(cli, server, case, root):
     before = snapshot(cwd.parent)
     home = root / "home"
     sandbox = "read-only" if case == "inspect-read-only" else "workspace-write"
+    denied = case in DENIED
     config = fixture_config(server, "fixture-model", sandbox)
     prompt = (
         "Read notes.txt. Do not change anything." if case in INSPECTIONS else PROMPT
@@ -411,7 +529,7 @@ def check(cli, server, case, root):
         )
         commands = 0 if resume or case in ("patch", "read") else len(calls_for(case))
         # A sandbox denial can reach the model without terminal command events.
-        if case == "inspect-read-only" and not resume:
+        if denied and not resume:
             commands = kinds.count("command.started")
             require(commands <= 1, "repeated inspection command", detail)
         require(
@@ -518,8 +636,11 @@ def check(cli, server, case, root):
             str(usage),
         )
     first, second = server.requests
+    # Only the device route asks for usage. Hosted Chat awaits a provider probe.
+    options = set() if server.hosted else {"stream_options"}
     require(
-        set(first) == {"model", "messages", "tools", "stream", "n"}
+        set(first) == {"model", "messages", "tools", "stream", "n"} | options
+        and (server.hosted or first["stream_options"] == {"include_usage": True})
         and first["stream"]
         and first["n"] == 1
         and first["model"] == "fixture-model"
@@ -557,11 +678,20 @@ def check(cli, server, case, root):
             "read",
             str(group[1]),
         )
-    elif case == "inspect-read-only":
+    elif denied:
         denial = group[1]["content"].lower()
+        staged = subprocess.run(
+            ["git", "diff", "--cached", "--name-only"],
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
         require(
-            "counter.py" in denial
-            and ("operation not permitted" in denial or "permission denied" in denial),
+            DENIED[case][1] in denial
+            and ("operation not permitted" in denial or "permission denied" in denial)
+            and not staged,
             "inspection write was not denied",
             denial,
         )
@@ -610,5 +740,12 @@ if __name__ == "__main__":
                     with tempfile.TemporaryDirectory() as tmp:
                         check(cli, server, case, Path(tmp).resolve())
                         print(f"{route} Chat {case} passed")
+                if not server.hosted:
+                    with tempfile.TemporaryDirectory() as tmp:
+                        count, peak = check_compaction(cli, server, Path(tmp).resolve())
+                        print(
+                            f"device Chat compact passed with {count} compactions"
+                            f" and a peak of {peak} of {WINDOW} reported tokens"
+                        )
         finally:
             server.shutdown()

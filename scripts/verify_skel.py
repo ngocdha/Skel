@@ -42,6 +42,11 @@ STUDIO_KEY = "UNSLOTH_STUDIO_AUTH_TOKEN"
 STUDIO_TOKEN = "fixture-studio-token"
 STUDIO_PROFILE = Path(__file__).resolve().parents[1] / "docs/skel/studio.config.toml"
 STUDIO_FAILURES = ("studio-missing", "studio-wrong-key", "studio-redirect")
+# Writes a workspace-write policy must refuse, with a marker from each denial.
+OUTSIDE = {
+    "outside": ("printf x > ../outside.txt", "outside.txt"),
+    "git-index": ("git add -A", "index.lock"),
+}
 
 
 def require(condition, category, detail):
@@ -165,6 +170,7 @@ class Scenario(Fixture):
             "repair": [PATCH, CHECK],
             "denied": [PATCH],
             "interrupt": ["echo $$ > child.pid; exec sleep 45"],
+            **{case: [command] for case, (command, _) in OUTSIDE.items()},
         }.get(case, [])
         if index <= len(commands):
             return 200, reply(
@@ -350,6 +356,25 @@ def launch(cli, server, cwd, env, case, resume=None):
             and "command.started" not in kinds,
             "protocol",
             "unexpected read result",
+        )
+    if case in OUTSIDE:
+        denial = str(requests[-1]["input"][-1].get("output")).lower()
+        staged = subprocess.run(
+            ["git", "diff", "--cached", "--name-only"],
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        require(
+            len(requests) == 2
+            and requests[-1]["input"][-1]["type"] == "function_call_output"
+            and OUTSIDE[case][1] in denial
+            and "operation not permitted" in denial
+            and not staged,
+            "command",
+            f"write outside the workspace was not denied: {denial[:300]}",
         )
     if case == "studio":
         require(
@@ -570,6 +595,7 @@ def main():
             "overflow",
             "disconnect",
             "interrupt",
+            *OUTSIDE,
         ],
     )
     args = parser.parse_args()
@@ -589,6 +615,7 @@ def main():
         cases.extend(
             [
                 "read",
+                *OUTSIDE,
                 "redirect",
                 "interactive",
                 "studio",

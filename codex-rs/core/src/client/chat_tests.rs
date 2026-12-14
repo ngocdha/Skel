@@ -139,3 +139,13 @@ fn device_merges_only_the_initial_developer_prefix() {
     assert_eq!(hosted.messages.len(), 5);
     assert_eq!(prompt.input.len(), 4);
 }
+
+#[test]
+fn only_device_requests_ask_for_usage() {
+    let wire = |device| {
+        let (request, _) = project(&sample(), "fixture", device).unwrap();
+        serde_json::to_value(request).unwrap()
+    };
+    assert_eq!(wire(true)["stream_options"], json!({"include_usage": true}));
+    assert_eq!(wire(false).get("stream_options"), None);
+}

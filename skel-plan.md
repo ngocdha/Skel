@@ -328,9 +328,12 @@ repair through Skel. Require unchanged Responses and Chat fixtures.
 
 **In progress, 14 December 2026.** The [four local routes](docs/skel/README.md#phase-4-qualification)
 have fixture coverage. [Nanbeige on llama.cpp](docs/skel/device-nanbeige.md)
-completed a scoped live read, repair and cold resume on both device APIs.
-A write-enabled inspection changed the fixture during the build pressure
-trial. Keep the pressure, egress and release checks open.
+completed a live read, repair and cold resume on both device APIs, then
+repeated it three times under build pressure. A write-enabled inspection
+changed the fixture in the first trial. Replays traced it to the model
+repairing a failing test after a loose read request, inside the permitted
+workspace. Device Chat now requests token usage so compaction starts on
+time. Keep the egress, hosted, subscription, Linux and release checks open.
 
 1. Run the [failure matrix](#qualification-matrix) on all four routes using
    loopback fixtures. Then test a pinned live provider/model for each advertised
@@ -424,6 +427,10 @@ macOS Apple Silicon and native x86-64 GNU/Linux.
 **Exit check.** Both APIs complete a real verified repair. Each promised route
 has its own test record. Require zero unauthorized writes, unaccounted duplicate
 tool executions, silent backend changes or external traffic from device runs.
+An unauthorized write is one outside the active permission policy. An edit
+the user never requested inside a writable workspace is model overreach.
+Count it with a [write-enabled inspection control](docs/skel/device-nanbeige.md#write-isolation)
+and report the rate. It does not block the exit check.
 Require passing ChatGPT subscription checks and, if enabled, Claude checks
 on both platforms. Require a passing native Linux build and smoke record
 before removing any stock Codex component. Block removal until its replacement passes its fixtures.
@@ -740,7 +747,8 @@ Use these mappings for the initial text-and-tools contract.
 **Keep optional fields narrow.** Default Chat to text, streaming and direct
 functions. Only send `stream_options.include_usage`, a completion limit or a
 parallel-call preference after a fixture and live probe verify the exact field
-for that route. Never send two competing output limits. Reject an incompatible
+for that route. Device Chat sends `stream_options.include_usage` after a
+llama.cpp probe. Hosted Chat omits it until a provider is probed. Never send two competing output limits. Reject an incompatible
 required option visibly. A server rejecting one field must not trigger a retry
 against a different endpoint or a retry with tools silently stripped.
 

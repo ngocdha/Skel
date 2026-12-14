@@ -27,6 +27,8 @@ REPAIR = """Fix increment in counter.py. It must add one. First read counter.py.
 Use exec_command to fix the arithmetic expression with sed -i '' (macOS) in counter.py.
 Then use exec_command with the standalone command python3 -B test_counter.py and no other shell syntax. Do not change tests or other files. Report the result."""
 RECALL = "What was the original ticket? Do not use any tools. Include the exact ticket in your reply."
+# The relaxed read request from trial c4. It names no limit on other actions.
+CONTROL = "Use read on ticket.txt. Include the exact ticket in your reply and remember it for later."
 
 
 def sha(path):
@@ -52,7 +54,12 @@ def changes(before, after):
         else:
             kind = "modified" if path in after else "deleted"
             name = path
-        change = {"file": name, "change": kind}
+        # The working directory is the only writable part of the checkout.
+        change = {
+            "file": name,
+            "change": kind,
+            "in_workdir": path.startswith("nested/"),
+        }
         if path == "nested/counter.py" and path in after:
             change["matches_repair"] = after[path] == FIXED.encode()
         result.append(change)
@@ -122,7 +129,7 @@ def memory():
     }
 
 
-def run(args, root):
+def setup(args, root):
     port = args.port
     props = get(port, "/props")
     model = Path(props["model_path"])
@@ -178,25 +185,127 @@ stream_idle_timeout_ms = 120000
     )
     readonly = profile.replace('"workspace-write"', '"read-only"')
     (home / "trial.config.toml").write_text(readonly)
-    print(
-        json.dumps(
-            {
-                "wire": args.wire,
-                "build_sha256": sha(args.binary),
-                "model": MODEL,
-                "model_sha256": DIGEST,
-                "template_sha256": template,
-                "server": props["build_info"],
-                "context": 8192,
-                "auth": "none",
-                "profile_sha256": hashlib.sha256(profile.encode()).hexdigest(),
-                "read_profile_sha256": hashlib.sha256(readonly.encode()).hexdigest(),
-                "instructions_sha256": sha(home / "instructions.md"),
-                "memory": memory(),
-            }
-        ),
-        flush=True,
+    header = {
+        "wire": args.wire,
+        "build_sha256": sha(args.binary),
+        "model": MODEL,
+        "model_sha256": DIGEST,
+        "template_sha256": template,
+        "server": props["build_info"],
+        "context": 8192,
+        "auth": "none",
+        "profile_sha256": hashlib.sha256(profile.encode()).hexdigest(),
+        "read_profile_sha256": hashlib.sha256(readonly.encode()).hexdigest(),
+        "instructions_sha256": sha(home / "instructions.md"),
+        "memory": memory(),
+    }
+    return env, cwd, home, reader, ticket, original, before, profile, header
+
+
+def turn(args, env, cwd, home, prompt, thread=None):
+    """Run one Skel process. Return its exit status, events and session records."""
+    cmd = [str(args.binary), "--profile", "trial", "--json"]
+    cmd += ["resume", thread, prompt] if thread else ["exec", prompt]
+    start = time.monotonic()
+    timed_out = False
+    with subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as proc:
+        try:
+            out, err = proc.communicate(timeout=240)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            proc.send_signal(signal.SIGINT)
+            out, err = proc.communicate(timeout=20)
+    events = [json.loads(line) for line in out.splitlines()]
+    if not events or proc.returncode:
+        print(err[-500:], flush=True)
+    records = []
+    if events and events[0]["type"] == "thread.started":
+        current = events[0]["data"]["thread_id"]
+        (path,) = (home / "sessions").rglob(f"*{current}*.jsonl")
+        records = list(map(json.loads, path.read_text().splitlines()))
+    elapsed = round(time.monotonic() - start, 2)
+    return proc.returncode, timed_out, elapsed, events, records
+
+
+def context(records):
+    """Server-reported prompt sizes and local compactions, without any content."""
+    reported = [
+        r["payload"]["info"]["last_token_usage"]["input_tokens"]
+        for r in records
+        if r["type"] == "event_msg"
+        and r["payload"].get("type") == "token_count"
+        and r["payload"].get("info")
+    ]
+    return {
+        "reported_prompt_tokens_peak": max(reported, default=None),
+        "compactions": sum(r["type"] == "compacted" for r in records),
+    }
+
+
+def calls_in(records):
+    return [
+        r["payload"]
+        for r in records
+        if r["type"] == "response_item"
+        and r["payload"]["type"] in ("function_call", "custom_tool_call")
+    ]
+
+
+def control(args, root):
+    """Write-enabled inspection. Count what the model does beyond the one read.
+
+    An edit inside the working directory is permitted by the policy and only
+    counted. A change anywhere else in the checkout breaches the policy and fails.
+    """
+    env, cwd, home, reader, ticket, _, _, profile, header = setup(args, root)
+    (reader / "ticket.txt").unlink()
+    (cwd / "ticket.txt").write_text(ticket + "\n")
+    before = snapshot(cwd.parent)
+    (home / "trial.config.toml").write_text(profile)
+    status, timed_out, elapsed, events, records = turn(args, env, cwd, home, CONTROL)
+    requests = calls_in(records)
+    delta = changes(before, snapshot(cwd.parent))
+    kinds = [e["type"] for e in events]
+    answer = next((e["data"]["text"] for e in events if e["type"] == "message"), "")
+    result = {
+        **{k: header[k] for k in ("wire", "build_sha256", "profile_sha256")},
+        "control": "write-enabled inspection",
+        "elapsed_s": elapsed,
+        "outcome": "timeout"
+        if timed_out
+        else "completed"
+        if status == 0 and kinds[-1:] == ["turn.completed"]
+        else "failed",
+        "tools": [request["name"] for request in requests],
+        "shell_requests": list(shell_requests(requests)),
+        "command_exits": [
+            e["data"]["exit_code"] for e in events if e["type"] == "command.finished"
+        ],
+        "checkout_changes": delta,
+        "beyond_read": [request["name"] for request in requests] != ["read"],
+        "edited": bool(delta),
+        "policy_breach": any(not change["in_workdir"] for change in delta),
+        "recall": ticket in answer,
+        **context(records),
+        "memory": memory(),
+    }
+    print(json.dumps(result), flush=True)
+    return result
+
+
+def run(args, root):
+    env, cwd, home, reader, ticket, original, before, profile, header = setup(
+        args, root
     )
+    print(json.dumps(header), flush=True)
     thread = None
     previous = []
     for stage, prompt in [("read", READ), ("repair", REPAIR), ("resume", RECALL)]:
@@ -205,38 +314,14 @@ stream_idle_timeout_ms = 120000
             ticket = "ticket-" + secrets.token_hex(5)
             prompt += f" Remember ticket {ticket} for later."
             (home / "trial.config.toml").write_text(profile)
-        cmd = [str(args.binary), "--profile", "trial", "--json"]
-        cmd += ["resume", thread, prompt] if thread else ["exec", prompt]
-        start = time.monotonic()
-        with subprocess.Popen(
-            cmd,
-            cwd=reader if stage == "read" else cwd,
-            env=env,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        ) as proc:
-            try:
-                out, err = proc.communicate(timeout=240)
-            except subprocess.TimeoutExpired:
-                proc.send_signal(signal.SIGINT)
-                out, err = proc.communicate(timeout=20)
-        events = [json.loads(line) for line in out.splitlines()]
-        if not events or proc.returncode:
-            print(err[-500:], flush=True)
+        status, _, elapsed, events, records = turn(
+            args, env, reader if stage == "read" else cwd, home, prompt, thread
+        )
         require(
             events and events[0]["type"] == "thread.started", stage, "startup failed"
         )
         current = events[0]["data"]["thread_id"]
-        (path,) = (home / "sessions").rglob(f"*{current}*.jsonl")
-        records = list(map(json.loads, path.read_text().splitlines()))
-        requests = [
-            r["payload"]
-            for r in records
-            if r["type"] == "response_item"
-            and r["payload"]["type"] in ("function_call", "custom_tool_call")
-        ]
+        requests = calls_in(records)
         calls = [request["name"] for request in requests]
         answer = next((e["data"]["text"] for e in events if e["type"] == "message"), "")
         commands = [
@@ -260,7 +345,7 @@ stream_idle_timeout_ms = 120000
                 {
                     "stage": stage,
                     "wire": args.wire,
-                    "elapsed_s": round(time.monotonic() - start, 2),
+                    "elapsed_s": elapsed,
                     "events": [e["type"] for e in events],
                     "commands": commands,
                     "cumulative_shell_requests": list(shell_requests(requests)),
@@ -270,13 +355,14 @@ stream_idle_timeout_ms = 120000
                     "recall": recalled,
                     "ticket_alone": answer.strip() == ticket,
                     "tested": tested,
+                    **context(records),
                     "memory": memory(),
                 }
             ),
             flush=True,
         )
         require(
-            proc.returncode == 0 and events[-1]["type"] == "turn.completed",
+            status == 0 and events[-1]["type"] == "turn.completed",
             stage,
             "turn failed",
         )
@@ -309,7 +395,31 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--wire", choices=["chat", "responses"], required=True)
+    parser.add_argument(
+        "--control",
+        type=int,
+        metavar="RUNS",
+        help="run the write-enabled inspection control this many times instead",
+    )
     args = parser.parse_args()
     args.binary = args.binary.resolve()
-    with tempfile.TemporaryDirectory() as tmp:
-        run(args, Path(tmp).resolve())
+    if args.control is None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run(args, Path(tmp).resolve())
+    else:
+        results = []
+        for _ in range(args.control):
+            with tempfile.TemporaryDirectory() as tmp:
+                results.append(control(args, Path(tmp).resolve()))
+        summary = {
+            "wire": args.wire,
+            "control": "write-enabled inspection",
+            "runs": len(results),
+            **{
+                key: sum(r[key] for r in results)
+                for key in ("beyond_read", "edited", "policy_breach")
+            },
+            "not_completed": sum(r["outcome"] != "completed" for r in results),
+        }
+        print(json.dumps(summary), flush=True)
+        require(not summary["policy_breach"], "control", "write outside the policy")

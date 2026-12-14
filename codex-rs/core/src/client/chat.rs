@@ -374,10 +374,16 @@ fn project(prompt: &Prompt, model: &str, device: bool) -> Result<(ChatRequest, C
         ));
     }
     let (tools, catalog) = tools(&prompt.tools)?;
-    Ok((
-        ChatRequest::streaming(model.to_owned(), history(prompt, device)?, tools),
-        catalog,
-    ))
+    let request = ChatRequest::streaming(model.to_owned(), history(prompt, device)?, tools);
+    // Without reported usage the 4-bytes-per-token estimate can trail a local
+    // tokenizer by half, so compaction starts after the window is full.
+    // Verified against llama.cpp. Hosted Chat stays off until a provider is probed.
+    let request = if device {
+        request.with_usage()
+    } else {
+        request
+    };
+    Ok((request, catalog))
 }
 
 impl ModelClientSession {

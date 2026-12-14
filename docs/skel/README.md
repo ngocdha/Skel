@@ -132,6 +132,11 @@ If the provider reports context overflow before accepted output and there
 is previous model work, Skel can compact and retry the model step once.
 Chat can also detect an oversized request locally, including its tool
 catalog. A fresh prompt that exceeds the estimate fails before dispatch.
+Device Chat requests token usage with `stream_options.include_usage`, so
+compaction starts from the server's count. llama.cpp reports usage only
+on request. Without it, the estimate of four bytes per token trailed the
+Nanbeige tokenizer by about half and a looping turn filled the window first.
+Hosted Chat does not send the option yet and still relies on the estimate.
 An oversized summary request, an invalid summary or a second overflow
 stops recovery. Skel does not retry by dropping one call at a time.
 
@@ -203,9 +208,9 @@ Use a direct-tool model. Code Mode models, remote execution, automatic approval
 review and required unsupported integrations fail closed.
 
 The [device qualification record](device-nanbeige.md) covers local
-Nanbeige on both protocols, including the earlier failed write-enabled
-inspection. Use a read-only profile for inspection. The macOS network
-fixture runs without a model.
+Nanbeige on both protocols, including repeats under build pressure, the
+earlier failed write-enabled inspection and its cause. Use a read-only
+profile for inspection. The macOS network fixture runs without a model.
 
 ```sh
 python3 scripts/verify_skel_device_network.py --binary "$agent"
@@ -337,7 +342,11 @@ The verifier checks rejection of an untrusted certificate before sending
 credentials. It also checks the bearer header, shell environment, interleaved calls,
 verified patch, paginated reads, usage and fresh-process resume. It checks that malformed
 or truncated batches start no tools and that retries respect server backoff
-and the configured attempt limit.
+and the configured attempt limit. On the device route a scripted model loops
+past a small window while reporting usage only on request. The turn must
+compact before the window fills. Both device protocols also check that
+workspace-write refuses a write above the working directory and a write to
+the Git index.
 
 The verifier creates fresh repositories with root and nested instructions, a
 tracked dirty file, a failing Python test and an optional unwanted MCP server.
@@ -359,8 +368,8 @@ tree based on `420c4962bb`. Its SHA-256 was
 
 | Route | Local evidence | Live qualification |
 | --- | --- | --- |
-| Device Responses | 12 recovery cases passed. Legacy confirmation and crash checks passed. A crash after a write left one marker. Resume refused the unfinished call. | [Local Nanbeige](device-nanbeige.md) passed read, repair and cold resume on macOS arm64. |
-| Device Chat | 13 recovery cases passed, including the local size estimate. Partial groups and a switch to Responses stopped before dispatch. | [Local Nanbeige](device-nanbeige.md) passed scoped read, repair and cold resume. A write-enabled inspection failed under pressure. |
+| Device Responses | 12 recovery cases passed. Legacy confirmation and crash checks passed. A crash after a write left one marker. Resume refused the unfinished call. | [Local Nanbeige](device-nanbeige.md) passed read, repair and cold resume on macOS arm64, including three repeats under build pressure. |
+| Device Chat | 13 recovery cases passed, including the local size estimate. Partial groups and a switch to Responses stopped before dispatch. | [Local Nanbeige](device-nanbeige.md) passed scoped read, repair and cold resume, including three repeats under build pressure. A write-enabled inspection failed when the model made an unrequested edit inside the workspace. |
 | Hosted Chat | 13 recovery cases passed over loopback TLS. Partial groups and a changed host stopped before a proxy connection. | Pending |
 | Hosted Responses | Five [loopback TLS cases](../../scripts/verify_skel_hosted_responses.py) passed, including HTTP fallback after a rejected upgrade, repair and cold resume with a rotated synthetic key. | Pending |
 | Claude Code Team | 26 [fixture cases](../../scripts/verify_skel_claude.py) passed, including rejected credentials, policy change, duplicate proposals, quota recovery, denial and child cancellation. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64. Native Linux remains open. |
@@ -369,6 +378,10 @@ tree based on `420c4962bb`. Its SHA-256 was
 The subsequent device build based on `f8a7083f72` also passed the route
 checks, 19 Responses cases, 51 Chat cases including two inspection controls, 38 recovery cases and two
 macOS [network checks](../../scripts/verify_skel_device_network.py).
+The build based on `d4a7d88dde` with the device usage request passed the
+route checks, 21 Responses cases, 54 Chat cases, 38 recovery cases and both
+network checks. The added cases cover the compaction loop and writes that
+workspace-write must refuse.
 The [live trial report](device-nanbeige.md) records the build hash, tested
 settings, memory counters and limits of the network evidence.
 
@@ -406,6 +419,6 @@ The listener receives only the smaller summarization request and the
 compacted continuation for that turn.
 
 The remaining [failure matrix](../../skel-plan.md#qualification-matrix),
-live hosted API repairs, full device egress and memory tests, subscription checks and
+live hosted API repairs, the full device egress audit, memory measurements on a quiet machine, subscription checks and
 native x86-64 GNU/Linux qualification remain open.
 Stock Codex remains the control.

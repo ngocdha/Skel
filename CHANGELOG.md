@@ -21,7 +21,11 @@
   after provider recovery. Added hosted Responses tests with loopback TLS.
 - Combined leading device instructions for single-system-message templates.
   Verified [local repairs on both wires](docs/skel/device-nanbeige.md) with
-  Nanbeige and recorded a failed write-enabled inspection under pressure.
+  Nanbeige, including three repeats under build pressure. Traced a failed
+  write-enabled inspection to the model repairing a test it was not asked to fix.
+- Requested token usage on device Chat so compaction starts before a small
+  window fills. Added fixtures for the compaction loop and for writes that
+  workspace-write must refuse, and an inspection control to the live harness.
 - Updated contributor guidance and issue reporting for Skel.
 
 ## [v0.1.0-alpha.1](https://github.com/ngocdha/Skel/tree/v0.1.0-alpha.1)
