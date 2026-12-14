@@ -9,8 +9,8 @@
 //! call site.
 //!
 //! A [`ModelClientSession`] is created per turn and is used to stream one or more Responses API
-//! requests during that turn. It caches a Responses WebSocket connection (opened lazily) and stores
-//! per-turn state such as the `x-codex-turn-state` token used for sticky routing.
+//! requests during that turn. It reuses the Responses HTTP pool or WebSocket connection and
+//! stores per-turn state such as the `x-codex-turn-state` token used for sticky routing.
 //! Cached connections, incremental response state, and turn routing are discarded when auth
 //! ownership changes.
 //!
@@ -33,10 +33,13 @@ use std::sync::OnceLock;
 
 mod chat;
 pub(crate) use chat::is_chat_group_message;
+mod http_transport;
 mod response_delivery;
 #[path = "client_tool_metadata.rs"]
 mod tool_metadata;
 
+pub(crate) use http_transport::ResponsesTurnState;
+use http_transport::TransportPreparation;
 use response_delivery::ResponseDelivery;
 
 use crate::CodexResponsesHeaders;
@@ -410,9 +413,9 @@ pub struct ModelClientSession {
     websocket_session: WebsocketSession,
     /// Startup keeps the generation it checked out. Only a real request can adopt a newer one.
     websocket_generation: u64,
-    /// Turn state for sticky routing.
+    /// Turn state for HTTP pooling and sticky routing.
     ///
-    /// This is an `OnceLock` that stores the turn state value received from the server
+    /// A `OnceLock` stores the turn state value received from the server
     /// on turn start via the `x-codex-turn-state` response header. Once set, this value
     /// should be sent back to the server in the `x-codex-turn-state` request header for
     /// all subsequent requests within the same turn to maintain sticky routing.
@@ -422,21 +425,6 @@ pub struct ModelClientSession {
     /// appends, or continuation requests), and must not send it between different turns.
     /// An auth ownership change clears it so the new owner gets fresh routing state.
     turn_state: ResponsesTurnState,
-}
-
-/// A turn's routing token and the auth owner it was issued to.
-pub(crate) struct ResponsesTurnState {
-    owner: Option<AuthOwner>,
-    token: Arc<OnceLock<String>>,
-}
-
-impl ResponsesTurnState {
-    pub(crate) fn new(owner: Option<AuthOwner>, token: Option<String>) -> Self {
-        Self {
-            owner,
-            token: Arc::new(token.map(OnceLock::from).unwrap_or_default()),
-        }
-    }
 }
 
 /// Executes HTTP Responses requests without owning a turn's WebSocket state.
@@ -2350,7 +2338,6 @@ impl ResponsesHttpExecutor<'_> {
                 &responses_headers,
             );
             tracing::Span::current().record("api.path", "/responses");
-            let transport = client_setup.http_transport("/responses")?;
             let request_auth_context = AuthRequestTelemetryContext::new(
                 client_setup.auth.as_ref().map(CodexAuth::auth_mode),
                 client_setup.api_auth.as_ref(),
@@ -2431,9 +2418,14 @@ impl ResponsesHttpExecutor<'_> {
             }
             let thread_id = self.client.state.thread_id.to_string();
             let kind = codex_extension_api::ModelRequestKind::Generation;
-            crate::model_request::check_budget(&self.client.request_contributors, &thread_id, kind)
-                .await?;
-            // An account switch during the check requires fresh request setup.
+            let contributors = &self.client.request_contributors;
+            crate::model_request::check_budget(contributors, &thread_id, kind).await?;
+            let (transport, preparation) = turn_state.http.for_request(&client_setup).await?;
+            // Another turn may have exhausted the budget during blocking work.
+            if preparation == TransportPreparation::Blocking {
+                crate::model_request::check_budget(contributors, &thread_id, kind).await?;
+            }
+            // An account switch during transport preparation or the budget check requires fresh setup.
             if client_setup
                 .auth_owner
                 .as_ref()
@@ -2469,6 +2461,7 @@ impl ResponsesHttpExecutor<'_> {
                 result_body_destination.as_ref(),
                 &request.input,
             );
+            let http_completed = turn_state.http.start_request();
             let opening = client.stream_request_with_observer(request, options, |wire| {
                 inference_trace_attempt.record_started(
                     wire.clone(),
@@ -2499,6 +2492,7 @@ impl ResponsesHttpExecutor<'_> {
                         client: Arc::clone(&self.client.state),
                         interceptors,
                         continuation: None,
+                        http_completed,
                     });
                 }
                 Err(ApiError::Transport(unauthorized_transport))
@@ -2948,6 +2942,7 @@ impl ModelClientSession {
                 client: Arc::clone(&self.client.state),
                 interceptors,
                 continuation: Some(last_response_tx),
+                http_completed: None,
             };
             self.websocket_session.last_response_rx = Some(last_response_rx);
             return Ok(WebsocketStreamOutcome::Stream(Box::new(stream)));
@@ -3346,6 +3341,7 @@ pub(crate) struct OpenedModelResponse {
     client: Arc<ModelClientState>,
     interceptors: Vec<Box<dyn codex_extension_api::ModelResponseInterceptor>>,
     continuation: Option<oneshot::Sender<LastResponse>>,
+    http_completed: Option<oneshot::Sender<()>>,
 }
 
 impl OpenedModelResponse {
@@ -3379,6 +3375,21 @@ impl OpenedModelResponse {
             .boxed()
         } else {
             self.stream.boxed()
+        };
+        // Interceptors can replace events. Only the provider can confirm completion.
+        let provider_stream = if let Some(tx) = self.http_completed {
+            let mut completed = Some(tx);
+            provider_stream
+                .inspect(move |event| {
+                    if matches!(event, Ok(ResponseEvent::Completed { .. }))
+                        && let Some(tx) = completed.take()
+                    {
+                        let _ = tx.send(());
+                    }
+                })
+                .boxed()
+        } else {
+            provider_stream
         };
         let events = crate::model_request::intercept_stream(provider_stream, self.interceptors);
         let mut stream = map_response_events(
