@@ -6,8 +6,8 @@ or run a single task with JSONL output for automation.
 
 **Development preview · Phase 2.5 complete.** Responses works today. Chat
 Completions profiles pass through configuration validation, but inference is
-disabled. The next step is an isolated Claude subscription experiment.
-Claude support is unproven.
+disabled. The [Claude Team probe](docs/skel/claude-probe.md) completed a live
+repair. Integration remains deferred because a managed plugin stayed active.
 
 ## Try Skel
 
@@ -53,9 +53,9 @@ patch verification, sandbox, approvals and session history across providers.
 | Phase | Status | Milestone |
 | --- | --- | --- |
 | 0–2.5 | Complete | Freeze stock Codex, build the Skel CLI, separate protocol from location and isolate Skel’s home. |
-| 2.6 | Next | Test whether the official Claude CLI can supply one decision at a time using only a personal Team seat’s included usage. Keep tools and history under Skel’s control. |
+| 2.6 | No-go for integration | The [isolated probe](docs/skel/claude-probe.md) verified a repair and replay on included Team usage. Plugin isolation remains unresolved. |
 | 3 | Planned | Implement streamed Chat Completions, tool calls and history replay regardless of the prototype outcome. |
-| 3.5 | Conditional | Integrate the Claude CLI only if the prototype verifies tool isolation, reliable replay and subscription-only use without paid fallback. |
+| 3.5 | Deferred | Integrate the Claude CLI only if the prototype verifies tool isolation, reliable replay and subscription-only use without paid fallback. |
 | 4 | Planned | Qualify both APIs on hosted and device routes. Verify ChatGPT subscription login and refresh, and Claude if enabled. Require subscription-only use without paid fallback, plus native Linux builds and smoke tests. |
 | 4.5 | Planned | Compare a Freehand-inspired minimal prompt and a Pi-inspired minimal toolset separately against the Phase 4 baseline. Adopt at most one. |
 | 5–6 | Planned | Remove unused applications in reversible steps. Repeat Linux smoke tests after each step and require them in CI. |
