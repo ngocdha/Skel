@@ -1,4 +1,4 @@
-"""Compare potential local CLI roots in this Codex workspace. Python 3.11+."""
+"""Compare Skel, stock Codex and alternative Cargo roots offline. Python 3.11+."""
 
 import argparse
 import json
@@ -14,18 +14,33 @@ MACOS = {None, "cfg(unix)", "cfg(any(unix, windows))"}
 LINUX = MACOS | {'cfg(target_os = "linux")'}
 KNOWN = LINUX | {"cfg(windows)", 'cfg(target_os = "windows")'}
 
-LEAVES = "utils-absolute-path utils-process utils-head-tail-buffer utils-pty file-search"
+LEAVES = (
+    "utils-absolute-path utils-process utils-head-tail-buffer utils-pty file-search"
+)
 BASE = LEAVES + " sandboxing execpolicy api"
 KIT = BASE + " apply-patch"
 SCENARIOS = {
     name: name
     for name in (
-        "cli", "tui", "exec", "core", "core-api", "thread-manager-sample",
-        "protocol", "api", "sandboxing", "execpolicy", "exec-server", "apply-patch",
+        "cli",
+        "tui",
+        "exec",
+        "core",
+        "core-api",
+        "thread-manager-sample",
+        "protocol",
+        "api",
+        "sandboxing",
+        "execpolicy",
+        "exec-server",
+        "apply-patch",
     )
 }
 SCENARIOS.update(
     {
+        "skel": "skel",
+        "skel+schema": "skel config-schema",
+        "skel+schema+bwrap": "skel config-schema bwrap",
         "utilities": LEAVES,
         "base": BASE,
         "kit": KIT,
@@ -42,17 +57,28 @@ def cargo(directory, command, *args):
     manifest = directory.resolve() / "Cargo.toml"
     return subprocess.check_output(
         ["cargo", command, "--manifest-path", manifest, *args],
-        cwd=WORKSPACE.parent,
+        cwd=manifest.parent,
         text=True,
     )
 
 
 def graphs():
     metadata = json.loads(
-        cargo(WORKSPACE, "metadata", "--locked", "--offline", "--no-deps", "--format-version=1")
+        cargo(
+            WORKSPACE,
+            "metadata",
+            "--locked",
+            "--offline",
+            "--no-deps",
+            "--format-version=1",
+        )
     )
     packages = metadata["packages"]
-    names = {p["name"] for p in packages}
+    by_name = {p["name"]: p["id"] for p in packages}
+    names = by_name.keys()
+    if len(names) != len(packages):
+        raise ValueError("Ambiguous workspace package names")
+    by_path = {Path(p["manifest_path"]).parent.resolve(): p["id"] for p in packages}
     sources = {p["name"]: Path(p["manifest_path"]).parent / "src" for p in packages}
     mac, linux, manifests = [{name: set() for name in names} for _ in range(3)]
     for package in packages:
@@ -61,7 +87,12 @@ def graphs():
             if "path" not in dep:
                 continue
             name, target = dep["name"], dep["target"]
-            if name not in names or dep["optional"] or target not in KNOWN:
+            if (
+                name not in names
+                or by_path.get(Path(dep["path"]).resolve()) != by_name[name]
+                or dep["optional"]
+                or target not in KNOWN
+            ):
                 raise ValueError(f"Review new workspace dependency {src} -> {dep}")
             manifests[src].add(name)
             if dep["kind"] != "dev":
@@ -109,8 +140,19 @@ def reachable(graph, roots, cuts=()):
 def external_count(directory, roots, expected):
     args = [arg for name in roots for arg in ("-p", name)]
     output = cargo(
-        directory, "tree", "--locked", "--offline", "--target", "aarch64-apple-darwin",
-        "--edges", "normal,build", "--prefix", "none", "--format", "{p}", *args
+        directory,
+        "tree",
+        "--locked",
+        "--offline",
+        "--target",
+        "aarch64-apple-darwin",
+        "--edges",
+        "normal,build",
+        "--prefix",
+        "none",
+        "--format",
+        "{p}",
+        *args,
     )
     ids = {line.removesuffix(" (*)") for line in output.splitlines() if line}
     local = {line.split()[0] for line in ids if " (/" in line}
@@ -122,15 +164,25 @@ def external_count(directory, roots, expected):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "--members",
+        action="store_true",
+        help="list manifest paths and production target membership for the selected roots",
+    )
+    parser.add_argument(
         "--trees-at",
         type=Path,
         metavar="WORKSPACE",
         help="verify macOS results with offline cargo tree in a cached workspace",
     )
-    parser.add_argument("roots", nargs="*", help="optional package names to inspect together")
+    parser.add_argument(
+        "roots", nargs="*", help="optional package names to inspect together"
+    )
     args = parser.parse_args()
+    if args.members and (not args.roots or args.trees_at):
+        parser.error(
+            "--members requires explicit roots and cannot be used with --trees-at"
+        )
     mac, linux, manifests, sources = graphs()
-    print(f"{len(mac)} packages, {sum(map(len, mac.values()))} macOS workspace edges")
 
     def expand(names):
         return [n if n in mac else "codex-" + n for n in names]
@@ -139,13 +191,30 @@ def main():
         roots = expand(args.roots)
         if unknown := set(roots) - mac.keys():
             parser.error(f"Unknown packages {sorted(unknown)}")
+        if args.members:
+            darwin = reachable(mac, roots)
+            gnu = reachable(linux, roots)
+            print("package\tmacOS\tLinux\tmanifest")
+            for name in sorted(reachable(manifests, roots)):
+                path = sources[name].parent.relative_to(WORKSPACE) / "Cargo.toml"
+                print(
+                    f"{name}\t{int(name in darwin)}\t{int(name in gnu)}\t{path.as_posix()}"
+                )
+            return
         scenarios = {"custom": roots}
     else:
-        scenarios = {label: expand(s.split()) for label, s in SCENARIOS.items()}
+        scenarios = {}
+        for label, names in SCENARIOS.items():
+            roots = expand(names.split())
+            if set(roots) <= mac.keys():
+                scenarios[label] = roots
+    print(f"{len(mac)} packages, {sum(map(len, mac.values()))} macOS workspace edges")
     print("root                    mac  linux  manifests  mac external  mac src lines")
     for label, roots in scenarios.items():
         members = reachable(mac, roots)
-        external = external_count(args.trees_at, roots, members) if args.trees_at else "-"
+        external = (
+            external_count(args.trees_at, roots, members) if args.trees_at else "-"
+        )
         lines = sum(source_lines(sources[name]) for name in members)
         print(
             f"{label:22} {len(members):4} {len(reachable(linux, roots)):6} "
@@ -156,20 +225,34 @@ def main():
     if args.roots:
         return
 
-    for src in ("codex-cli", "codex-exec", "codex-core"):
+    for src in ("skel", "codex-cli", "codex-exec", "codex-core"):
+        if src not in mac:
+            continue
         before = reachable(mac, [src])
         savings = Counter(
             len(before - reachable(mac, [src], {(src, dst)})) for dst in mac[src]
         )
         distribution = dict(sorted(savings.items()))
         print(f"{src} single-edge cuts (packages saved -> edge count) {distribution}")
-    for src, dst in (("codex-cli", "codex-tui"), ("codex-exec", "codex-app-server-client")):
-        print(f"Without {src} -> {dst}, {len(reachable(mac, [src], {(src, dst)}))} remain")
+    for src, dst in (
+        ("codex-cli", "codex-tui"),
+        ("codex-exec", "codex-app-server-client"),
+    ):
+        if dst not in mac.get(src, ()):
+            continue
+        print(
+            f"Without {src} -> {dst}, {len(reachable(mac, [src], {(src, dst)}))} remain"
+        )
     gate = ("codex-sandboxing", "codex-statsig")
     test = ("codex-linux-sandbox", "codex-core")
-    kit = expand(KIT.split())
+    if "kit" not in scenarios:
+        return
+    kit = scenarios["kit"]
     print("Kit, Linux without gate edge", len(reachable(linux, kit, {gate})))
-    print("Kit, manifests without both Linux edges", len(reachable(manifests, kit, {gate, test})))
+    print(
+        "Kit, manifests without both Linux edges",
+        len(reachable(manifests, kit, {gate, test})),
+    )
 
 
 if __name__ == "__main__":

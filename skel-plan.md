@@ -30,13 +30,16 @@ dependency counts below describe what we retain and build.
 
 ## What to keep
 
-The [dependency assessment](codex-dependency-assessment.md) measured 181 workspace
-packages. The sample and a temporary profile-aware variant passed `cargo check`.
-Those checks establish a feasible starting point. Release builds, runtime parity
-and live performance still need verification.
+The [original control](docs/skel/baseline/README.md) had 181 workspace packages.
+The [current graph](docs/skel/dependency-graph.txt) has 182 including Skel.
+[Native Chat](codex-dependency-assessment.md#what-native-chat-costs) added
+no Cargo dependencies. The Responses-only and dual-protocol Skel builds
+reached the same 115 local and 826 external macOS packages with the same
+features. Keep one engine and qualify each route separately in Phase 4.
 
 | Existing entry point | macOS packages reached | Packages referenced across all targets and tests | Decision |
 | --- | ---: | ---: | --- |
+| `skel` | 115 | 134 | Use the [actual host](docs/skel/skel-members.tsv) as the product root. Linux reaches 116 local packages by manifest analysis. |
 | `codex-cli` | 163 | 170 | Freeze as the control before removing the application. |
 | `codex-exec` | 147 | 156 | Capture its behavior and fixtures. It [starts the app server in process](codex-rs/exec/src/lib.rs#L1149). |
 | `codex-thread-manager-sample` | 114 | 133 | Use its startup and shutdown sequence as the host template. |
@@ -458,19 +461,20 @@ Land each numbered step as a separate reversible commit. Keep a green build at
 each boundary. If a test, helper or install check fails, restore the last affected
 group and locate the missing dependency before continuing.
 
-1. **Establish the retained set.** Teach the [graph script](scripts/agent_dependency_graph.py)
-   to accept the new roots, export the retained member paths and run when old
-   named scenarios disappear. Resolve by package ID and manifest path. Compute
-   the transitive union across normal, build, dev and target-specific declarations,
-   including nested test packages. Keep a separate per-target production tree.
+1. **Establish the retained set.** Run
+   `python3 scripts/agent_dependency_graph.py --members skel codex-config-schema`.
    Use `skel` as the product root and `codex-config-schema` as a development
-   root. Add explicit roots for shipped helpers and retained tests.
+   root. Add explicit roots for shipped helpers and retained tests. The
+   [script](scripts/agent_dependency_graph.py) lists the full manifest union
+   and marks production membership separately for each target. Compare the
+   paths, locked package identities and enabled features before and after pruning.
 2. **Test a projected workspace.** Copy the retained packages and required assets
-   into a temporary clean tree. The sample projection needed 133 local packages.
-   With an equivalent replacement host and the [schema generator](codex-rs/config-schema/src/main.rs#L21),
-   expect about **134**. A shipped [bubblewrap build](codex-rs/bwrap/build.rs#L14)
-   brings this to **135** plus vendored sources. Recompute after every dependency
-   change. The 114-package macOS build alone omits required test and target paths.
+   into a temporary clean tree. At `702726d802`, Skel needs **134** local
+   manifests, **135** with the [schema generator](codex-rs/config-schema/src/main.rs#L21)
+   and **136** if shipping [bubblewrap](codex-rs/bwrap/build.rs#L14) as well.
+   Both [reduced workspaces](codex-dependency-assessment.md#current-pruning-inventory)
+   reproduced the macOS Skel dependency tree. Recompute after each dependency
+   change and verify vendored sources, Linux builds and tests separately.
 3. **Find dependencies Cargo cannot see.** Inventory `build.rs`, `include_*`,
    generated schemas, migrations, model catalog, prompts, shell assets, helper
    aliases, installed resources, test fixtures and package scripts. Search for
@@ -479,12 +483,14 @@ group and locate the missing dependency before continuing.
    to the new binary or a dedicated fixture. Retire application-only tests only
    after covering the product behaviors they protected. Run with the old binaries
    absent from `PATH` and an empty build directory.
-4. **Remove the outer applications.** Replace the sample with the new package.
+4. **Remove the outer applications.** Retire the sample once its checks are covered by Skel.
    Remove the old CLI, exec and TUI targets, their private clients, benches and
    packaging once the retained set excludes them. Then remove app-server,
    daemon, transport, cloud and migration packages outside that set. Preserve
    `app-server-protocol`, [`app-server/tests/common`](codex-rs/app-server/tests/common/Cargo.toml)
-   and other referenced test descendants. Remove an unneeded parent manifest
+   and other referenced test descendants. Core tests still reach
+   [`codex-app-server-remote-client`](codex-rs/message-board-mcp/Cargo.toml#L25)
+   through `codex-message-board-mcp`. Remove an unneeded parent manifest
    independently of a retained child directory.
 5. **Resolve optional runtimes explicitly.** Exclude the V8 proof of concept,
    code-mode host/runtime, unused plugin and voice hosts, and their unique

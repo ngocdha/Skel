@@ -1,26 +1,130 @@
-# How far to strip Codex for a local coding agent
+# Skel dependency assessment
 
-Decision for `e783d554bf` on 13 December 2026 · Apple Silicon first · no upstream merges
+14 December 2026 · Skel `702726d802` · [original Codex control](docs/skel/baseline/README.md) at `e783d554bf`
 
-**Fork Codex and replace its front end.** Start a small CLI at the
-[ThreadManager sample](codex-rs/thread-manager-sample/src/main.rs#L123), keep
-`codex-core` intact and leave the TUI and app server out of the build. This is the
-shortest path I found to a working agent with an interactive terminal, a batch mode,
-sandboxed shell and edits, approvals, cancellation, resume and one explicitly selected
-hosted or on-device model. It assumes the two chosen servers can speak Responses.
+**Keep native Responses and Chat Completions in one engine.** The original
+assessment assumed that both servers had to speak Responses for the fork to
+pay off. Phase 3 removes that assumption. Adding native Chat changed **zero
+Cargo packages, dependency edges or enabled macOS features**. The cost is in
+the adapter code and the behavior we have to verify on each route.
 
-**For a small independent engine, build a new loop.** That becomes the easier option
-when the product requires native support for several incompatible model protocols,
-a fundamentally different transcript, or the physical absence of plugins, MCP and
-other services inside core. Removing the outer applications is straightforward.
-Untangling the engine is a different project.
+## What native Chat costs
 
-With no upstream merges, the decision turns on which behavior we must implement
-and verify ourselves. The [earlier agent plan](skel-plan.md) still
-supplies the profiles, workload and evaluation criteria. Use stock Codex as the
-control for this fork.
+The comparison starts with Skel immediately before Phase 3. That version
+already understood the Chat configuration but refused dispatch. Comparing
+against the stock CLI would also measure replacing the front end. The last
+row separates the subsequent `read` change from Chat.
 
-## What Cargo actually reaches
+| Revision and change | Direct Skel dependencies | macOS local / external | Linux local | All local manifests | Approx. local Rust lines on macOS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `ba934eb2a7` · Responses dispatch only | 16 | 115 / 826 | 116 | 134 | 712,816 |
+| `c66b9825cb` · device Chat | 16 | 115 / 826 | 116 | 134 | 713,929 |
+| `7c0dc31e2f` · hosted and device Chat | 16 | 115 / 826 | 116 | 134 | 714,036 |
+| `702726d802` · add `read` | 20 | 115 / 826 | 116 | 134 | 714,261 |
+
+- **Dependency identities.** The first three revisions have byte-identical
+  Cargo manifests and lockfiles under `codex-rs`. Their normalized macOS
+  Cargo trees match line for line, including depth and features. All four
+  revisions reach the same 941 package IDs and the same set of enabled
+  features per package. The [`read` tool](codex-rs/skel/src/read.rs) promoted
+  `codex-extension-api`, `codex-tools`, `futures` and `serde` to direct
+  dependencies. All four were already in the build.
+- **Source.** Phase 3 added 1,636 and removed 44 Rust lines across 20 files
+  in five existing packages, including tests. The graph script's narrower
+  source estimate grew by 1,220 lines. The new [Chat fixture](scripts/verify_skel_chat.py)
+  added another 495 Python lines at `7c0dc31e2f`.
+- **Binary size.** Two clean Apple Silicon development builds grew from
+  564,389,472 to 565,316,384 bytes between `ba934eb2a7` and `7c0dc31e2f`.
+  That is **+926,912 bytes (+0.16%)** for the Phase 3 change. The builds
+  emitted identical multisets of package IDs, target names, target kinds
+  and features. These unoptimized file sizes cannot predict release size,
+  startup, RAM use, token overhead or throughput.
+- **Platform coverage.** Linux counts come from target-specific manifest
+  traversal. The offline cache lacked `async-broadcast 0.7.2` for the Linux
+  Cargo tree. Native Linux builds, external counts and smoke tests remain
+  [Phase 4 work](skel-plan.md#phase-4-qualify-both-protocols).
+
+### How Chat reuses the existing graph
+
+The following paths already existed before Chat. Arrows are direct local
+dependencies. The labels describe the work done inside each package.
+
+```mermaid
+flowchart LR
+    skel["skel<br/>profiles and policy"] --> core["codex-core<br/>history and tool validation"]
+    skel --> cloud["codex-cloud-config"]
+    core --> api["codex-api<br/>Responses and Chat"]
+    core --> tools["codex-tools"]
+    core --> exec["codex-exec-server"]
+    api --> client["codex-client"]
+    api --> protocol["codex-protocol"]
+    client --> http["codex-http-client"]
+```
+
+The [Chat endpoint](codex-rs/codex-api/src/endpoint/chat.rs) reuses
+`EndpointSession`, authentication, HTTP transport and telemetry. The
+[stream decoder](codex-rs/codex-api/src/sse/chat.rs) assembles messages and
+tool calls. [Core](codex-rs/core/src/client/chat.rs) projects existing
+history and validates a complete batch against the tool catalog before
+dispatch. The API package reaches 18 local packages on macOS, including
+itself. Neither Core nor the executor is in that set.
+
+**Decision rule.** Keep one persisted history and explicit per-session
+routing. Preserve Responses for the built-in OpenAI route. Qualify the
+two Chat routes separately for streaming, tool replay, cancellation,
+compaction and interrupted writes. Reconsider the loop if a provider
+requires incompatible persistent state or cannot preserve those guarantees.
+A second wire format alone no longer justifies a second engine.
+
+## Current pruning inventory
+
+The [refreshed graph](docs/skel/dependency-graph.txt) has **182 workspace
+packages and 1,151 macOS workspace edges**. The [Skel manifest list](docs/skel/skel-members.tsv)
+names each reachable package and its manifest relative to `codex-rs`.
+A 1 marks normal/build reachability for the target. Rows with two zeros
+still matter when copying member manifests unchanged.
+
+| Roots | macOS local | Linux local | All local manifests |
+| --- | ---: | ---: | ---: |
+| ThreadManager sample | 114 | 115 | 133 |
+| Skel | 115 | 116 | 134 |
+| Skel and schema generator | 116 | 117 | 135 |
+| Skel, schema generator and bubblewrap | 117 | 118 | 136 |
+
+Replacing the sample with Skel swaps one root and adds
+[`codex-cloud-config`](codex-rs/skel/src/config.rs#L404) for managed policy.
+That explains the one-package increase in each pruning estimate. The
+schema generator is a development root. Count bubblewrap separately only
+if shipped. Its vendored files are outside the package count.
+
+The CLI, TUI, exec front end, app server and app-server client implementations
+are absent from Skel's production graph. Keep the protocol types. Two paths
+also matter when retaining tests.
+
+- [Core's dev dependency](codex-rs/core/Cargo.toml#L165) on
+  [`codex-message-board-mcp`](codex-rs/message-board-mcp/Cargo.toml#L25)
+  retains `codex-app-server-remote-client`.
+- Core reaches analytics and plugin archive verification. The latter's
+  [dev dependency](codex-rs/plugin-archive-verification/Cargo.toml#L28) on
+  `app_test_support` retains the nested `app-server/tests/common` package.
+
+I copied the 135- and 136-package sets into separate scratch workspaces,
+kept member manifests intact and removed unused workspace paths and V8
+entries from the root manifest. Both resolved offline. After lockfile
+reconciliation, their locked macOS Skel trees matched the current tree
+including features. Cargo flagged an unused `crossterm` patch. Check that
+patch during pruning. These are resolution checks only. Release builds,
+test binaries, vendored assets and installed helpers still need verification.
+
+Keep stock Codex intact through Phase 4. Start deletion only after Phase 5
+also passes. Recompute the union for the actual helper and test roots in
+[Phase 6](skel-plan.md#phase-6-remove-unused-applications).
+
+## Original Codex control
+
+The following tables describe the starting revision `e783d554bf` on
+13 December 2026. The sample and alternative loops were planning controls.
+Use the Skel inventory above for current packaging.
 
 There are **181 workspace packages and 1,138 direct workspace dependency edges** for
 Apple Silicon. No workspace path dependency is optional. A runtime feature flag can
@@ -157,79 +261,75 @@ leaves 55. On Linux the first cut alone would reduce the production graph from
 while preserving its behavior and move the core-dependent integration tests into
 a separate test package. Verify those tests on Linux before claiming portability.
 
-## Development order for the fork
-
-1. **Prove the model contract first.** The [wire enum](codex-rs/model-provider-info/src/lib.rs#L122)
-   accepts Responses and rejects Chat Completions. The
-   [built-in local providers](codex-rs/model-provider-info/src/lib.rs#L808) use
-   Responses too. On each actual server test a streamed tool call, its result
-   on the next request, an interrupted stream and context overflow. Keep the
-   device profile on loopback and fail closed on server shutdown. If one server
-   needs translation, try a bounded adapter. Choose the independent loop if
-   multiple backends need their own persistent message semantics or the adapter
-   cannot reliably round-trip calls and results.
-2. **Build a small host in the existing workspace.** Start from the sample's
-   [startup and shutdown](codex-rs/thread-manager-sample/src/main.rs#L123).
-   Replace its [hard-coded OpenAI provider and read-only policy](codex-rs/thread-manager-sample/src/main.rs#L235)
-   with the [profile selection](codex-rs/exec/src/lib.rs#L431) and
-   [ConfigBuilder](codex-rs/core/src/config/mod.rs#L1619) path. Pass both helper
-   paths through `ConfigOverrides`. Preserve managed policy, project trust and
-   credential storage behavior. Check the sample's
-   [bootstrap caveat](codex-rs/thread-manager-sample/src/main.rs#L194).
-   Use one foreground thread, explicit provider selection and a minimal terminal
-   renderer with JSONL output for batch runs.
-3. **Complete the event handling.** The sample
-   [exits on approval and input requests](codex-rs/thread-manager-sample/src/main.rs#L518).
-   Match the approval ID and turn, prompt the terminal user, send the
-   [corresponding decision](codex-rs/protocol/src/protocol.rs#L823), and deny
-   unattended requests. Handle interrupt, child exit and bounded shutdown. Use
-   [the existing resume path](codex-rs/core/src/thread_manager.rs#L1806). Test a
-   denied edit, an interrupted command and a restart after a completed write.
-   Require no duplicate writes and no silent change of provider.
-4. **Measure before physically pruning.** Run stock exec and the new host on
-   the same revisions, prompt, tool definitions, provider and test oracle. Record
-   launch to first request, time to first useful edit, peak process-tree memory
-   separately from model memory, input and tool bytes, and verified tasks per
-   hour. Measure clean and incremental builds separately. The
-   [prior loopback timings](skel-plan.md#client-timing) only tested
-   prompt and configuration changes. They cannot establish a speedup from a fork.
-5. **Prune once the host passes.** First restrict build and CI targets. Then
-   keep the tested 133-package layout as the starting point for repository
-   reduction. Retain nested test support, Cargo workspace settings, patches,
-   generated inputs, helper dispatch, licenses and notices. Verify a clean
-   release build, package installation and the retained tests. If the remaining
-   core is too large for a measured resource budget, compare a new loop on the
-   same tasks before paying to extract private core subsystems.
-
 ## Reproduce the graph
 
-Run the [graph script](scripts/agent_dependency_graph.py) from this checkout with
-Python 3.11+ and Cargo. The first two commands run offline without fetched sources.
-The second accepts any union of roots and prints every reachable macOS package.
-The last requires a populated Cargo cache for the specified workspace.
+Use Python 3.11+ and the pinned Cargo 1.100.1 for the refresh. The
+[original control](docs/skel/baseline/README.md) used Cargo 1.99.1.
+Run these offline from the repository root.
 
 ```sh
 python3 scripts/agent_dependency_graph.py
-python3 scripts/agent_dependency_graph.py codex-apply-patch codex-sandboxing codex-api
-python3 scripts/agent_dependency_graph.py --trees-at codex-rs
+python3 scripts/agent_dependency_graph.py --members skel
+python3 scripts/agent_dependency_graph.py --members skel codex-config-schema codex-bwrap
+git diff --exit-code ba934eb2a7 7c0dc31e2f -- 'codex-rs/**/Cargo.toml' codex-rs/Cargo.toml codex-rs/Cargo.lock
 ```
 
-I used Cargo 1.99.1. The script reads `cargo metadata --locked --offline --no-deps`,
-checks all local edges against [Cargo.lock](codex-rs/Cargo.lock), applies the
-target conditions in these manifests and traverses each union of roots. It stops
-on unknown local target predicates or optional path dependencies. Linux counts
-come from these manifests. For the source estimate it scans `src/**/*.rs`, omits
-`tests/`, `tests.rs`, `*_test.rs` and `*_tests.rs`, and includes comments, inline
-tests and platform-specific source.
+The [script](scripts/agent_dependency_graph.py) checks package IDs and paths
+from `cargo metadata --locked --offline --no-deps` against the workspace
+and compares local edges with [Cargo.lock](codex-rs/Cargo.lock). It stops
+on unknown local target conditions, optional path dependencies or ambiguous
+names. The source estimate sums `src/**/*.rs`, excluding `tests/`, `tests.rs`,
+`*_test.rs` and `*_tests.rs`. It includes inline tests, comments and platform
+code. Use the same roots for each revision.
 
-For macOS external counts I ran Cargo's locked, offline dependency tree for each
-root set with `--target aarch64-apple-darwin --edges normal,build` after resolving
-dependencies. A Chromium submodule fetch for the
-[workspace V8 patch](codex-rs/Cargo.toml#L716) failed. I used a temporary copy
-excluding the three unrelated workspace members `v8-poc`, `code-mode-host` and
-`code-mode-runtime` and their V8-related root entries. None was reachable from
-the compared roots. The filtered lock retained 1,502 of 1,530 original package
-IDs with zero new IDs. Every measured macOS workspace set matched the original
-manifest analysis. The two physically reduced layouts reproduced their respective
-package sets. The numbers cover Cargo packages. Runtime helper binaries, packaging
-assets and Bazel targets need separate checks.
+For external counts, use a populated Cargo cache. The full workspace
+depends on a [V8 patch](codex-rs/Cargo.toml#L716) with an unavailable
+Chromium submodule. I used the [direct-tool projection](docs/skel/baseline/README.md#reproduce-the-build)
+in disposable archives. Only the root entries for `v8-poc`, `code-mode-host`,
+`code-mode-runtime` and V8 were removed. The new projected locks kept 1,503
+of 1,531 IDs, adding none. The script also checks that every measured local
+macOS set matches the unmodified workspace.
+
+```sh
+set -eu
+mkdir -p .local-control
+audit=$(mktemp -d "$PWD/.local-control/graph.XXXXXXXX")
+for ref in ba934eb2a7 c66b9825cb 7c0dc31e2f 702726d802; do
+  dir="$audit/$ref"
+  mkdir "$dir"
+  git archive "$ref" codex-rs .cargo | tar -xf - -C "$dir"
+  (
+    cd "$dir/codex-rs"
+    sed -E '/"code-mode-(host|runtime)"|"v8-poc"|^v8 =/d' Cargo.toml > Cargo.filtered
+    mv Cargo.filtered Cargo.toml
+    cargo tree --offline -p skel --target aarch64-apple-darwin -e normal,build >/dev/null
+    cargo tree --offline --locked -p skel --target aarch64-apple-darwin \
+      -e normal,build --prefix depth --format '{p}|{f}' > ../tree.txt
+    sed -E 's@ \(/.*\)\|@ (workspace)|@g' ../tree.txt > ../normalized.txt
+  )
+done
+cmp "$audit/ba934eb2a7/normalized.txt" "$audit/c66b9825cb/normalized.txt"
+cmp "$audit/ba934eb2a7/normalized.txt" "$audit/7c0dc31e2f/normalized.txt"
+python3 scripts/agent_dependency_graph.py --trees-at "$audit/702726d802/codex-rs"
+```
+
+The first three normalized trees had SHA-256
+`3a1d591f6c2a61776af867e5b01a80dd224befbc6b5f53e0a3b40ef17a045dd0`.
+The `read` revision changed the direct edges. Its tree had SHA-256
+`6368c2c948814f03711bfc62f143438c30aaf880ade26a0da2fa13e5a400a4f6`.
+
+For the file-size check, use fresh target directories. Reusing one across
+archives can cause Cargo to reuse stale outputs when archive timestamps
+predate the build. The binaries stay in the disposable directories.
+
+```sh
+for ref in ba934eb2a7 7c0dc31e2f; do
+  (
+    cd "$audit/$ref/codex-rs"
+    export CARGO_TARGET_DIR="$audit/$ref/target"
+    export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=6
+    cargo build --offline --locked -p skel --message-format=json > ../build.jsonl
+    wc -c "$CARGO_TARGET_DIR/debug/skel"
+  )
+done
+```
