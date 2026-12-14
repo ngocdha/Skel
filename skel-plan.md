@@ -97,10 +97,10 @@ after the first two live traces and the first clean build of the reduced workspa
 | [3. Implement Chat Completions](#phase-3-implement-chat-completions) | 4–7 | Complete streamed tool round trip and correct replay in deterministic tests |
 | [3.5. Integrate the Claude CLI adapter](#phase-35-integrate-the-claude-cli-adapter) | 2–4 | Conditional on Phase 2.6 passing and Phase 3 completion |
 | [4. Qualify both protocols](#phase-4-qualify-both-protocols) | 3–5 | Qualify four routes, ChatGPT subscription login and any enabled Claude adapter. Pass the native Linux build and smoke suite before pruning. |
-| [4.5. Cross-harness architecture review and adoption decisions](#phase-45-cross-harness-architecture-review-and-adoption-decisions) | Scope after Phase 4 | Record a decision before pruning. Adopt at most one proven, low-effort change. |
+| [4.5. Minimal prompt vs minimal toolset](#phase-45-minimal-prompt-vs-minimal-toolset) | Scope after Phase 4 | Record a decision before pruning. Adopt at most one proven, low-effort change. |
 | [5. Remove unused applications](#phase-5-remove-unused-applications) | 3–6 | Clean release build and retained tests without the old front ends |
 | [6. Simplify the remaining repository](#phase-6-simplify-the-remaining-repository) | 2–4 | Product-only build, install and CI. Further core cuts require evidence. |
-| [6.5. Experiment with model-managed context](#phase-65-experiment-with-model-managed-context) | Optional | Compare a frontier-only opt-in with runtime management and record a keep or defer decision |
+| [6.5. Hybrid working memory vs baseline](#phase-65-hybrid-working-memory-vs-baseline) | Optional | Test bounded session notes on frontier models with runtime compaction unchanged. |
 | [7. Benchmark and release](#phase-7-benchmark-and-release) | 3–5 | Paired results, compatibility record and tested rollback |
 
 ### Phase 0. Freeze the control
@@ -398,12 +398,20 @@ Require passing ChatGPT subscription checks and, if enabled, Claude checks
 on both platforms. Require a passing native Linux build and smoke record
 before removing any stock Codex component. Block removal until its replacement passes its fixtures.
 
-### Phase 4.5. Cross-harness architecture review and adoption decisions
+### Phase 4.5. Minimal prompt vs minimal toolset
 
-After Phase 4 passes, compare the [design precedents](#design-precedents)
-from Freehand, DeepSeek Harness, Pi, OpenCode and Aider with the frozen Skel
-runtime. **Keep the current architecture unless one change clearly wins.**
-Safety and protocol requirements from earlier phases remain mandatory.
+Compare only two changes against the frozen Phase 4 frontier profile.
+Keep runtime context management, approvals, sandboxing and patch checks fixed.
+
+| Arm | System prompt | Available tools |
+| --- | --- | --- |
+| A. Baseline | Existing | Existing |
+| B. Freehand-inspired minimal prompt | Remove redundant procedural guidance. Preserve project instructions, permissions, user work and verification requirements. | Existing |
+| C. Pi-inspired minimal toolset | Existing | `exec_command`, `write_stdin` and `apply_patch` where supported |
+
+Never combine B and C in this review. Check the actual request first and
+skip any arm identical to A. Adopt at most one change. Keep A if neither
+qualifies or the result is ambiguous. Earlier safety requirements still apply.
 
 1. **Identify a measured problem.** Map each candidate to an existing Codex
    capability and a failure or bottleneck observed in Phase 4. Record what
@@ -538,37 +546,31 @@ artifact size, cold and incremental build times, startup and idle memory. Track
 the retained package count as a diagnostic. A smaller count alone earns no
 performance claim.
 
-### Phase 6.5. Experiment with model-managed context
+### Phase 6.5. Hybrid working memory vs baseline
 
-Keep runtime management as the default and the rollback path. Enable the
-experiment only by explicit opt-in on a pinned frontier model profile. Use
-the same Codex turn loop, session store and permission checks for both
-strategies. Reject an unsupported selection before inference.
+Run one optional paired experiment on a pinned frontier model. Keep the
+Phase 6 prompt, tool permissions, history and automatic compaction policy
+fixed. Smaller models continue to use the existing runtime baseline.
 
-1. Start with a read-only meter showing estimated context used, remaining
-   budget and reserved output space. Measure the meter alone.
-2. Let the model request compaction at a completed step boundary. The runtime
-   validates the request and retains automatic emergency compaction and the
-   existing bounded overflow recovery.
-3. Test selective pruning of complete exchanges and bounded, session-scoped
-   working notes separately. Persist notes across resume as untrusted model
-   text. Changes affect only the context sent to the model. Keep the execution
-   record immutable and preserve instructions, user constraints, route identity,
-   pending work and complete tool call/result groups. The model cannot edit
-   approvals, replay records or the underlying transcript.
-4. Force overflow, interruption and cold resume in fixtures. Verify late
-   constraints survive, mutations occur once and switching back to runtime
-   management reconstructs a usable session. Fail closed on invalid edits.
+- **A. Baseline.** Use existing Codex session history, compaction and resume.
+- **B. Hybrid working memory.** Add one model-facing operation to update
+  session notes during ordinary turns on long tasks. Start with a 1,024-token
+  cap. The model selects objectives, constraints, decisions, progress and
+  remaining work. The runtime validates and persists each accepted update
+  and restores the latest valid notes after compaction or cold resume.
 
-**Exit check.** Compare each addition with the Phase 6 runtime-managed host
-on development tasks that reach context pressure. Hold model, wire, task,
-prompt and unrelated tools fixed. Record verified passes, lost constraints,
-repeated work, latency and spend per pass. Advance a safe, promising candidate
-to Phase 7 or defer it and ship runtime management. Keep the holdout sealed.
-Run the Linux smoke suite with runtime management and exercise the opt-in
-path with deterministic fixtures on Linux before retaining it. Defer any
-candidate that breaks Linux compatibility. An inconclusive experiment does
-not block release.
+Treat notes as untrusted text. They cannot override instructions, change
+permissions or rewrite execution history. Preserve the last valid checkpoint
+on interruption or invalid updates. Skip notes on short tasks and make no
+dedicated inference calls for memory. Defer model-triggered compaction,
+context meters, transcript pruning and cross-session memory.
+
+**Exit check.** Pair long tasks spanning compaction, interruption and late
+requirements. Track verified completions, forgotten constraints, repeated
+tool calls, resume failures, tokens and latency. Check short-task overhead
+and run both arms on macOS and Linux. Apply the Phase 4.5 evidence and effort
+requirements before adoption. Keep the Phase 7 holdout sealed. If results
+are inconclusive, ship the baseline.
 
 ### Phase 7. Benchmark and release
 
@@ -828,19 +830,13 @@ fresh copy. Prove the original fails and the reference fix passes, or use positi
 negative controls for read-only tasks. Check untracked files, modes and deleted tests.
 Use behavior-based grading, so a different correct implementation can pass.
 
-1. **Screen four configurations.** On the primary frontier route use a supported
-   thin-host control, short prompt, minimal tool set and both on the same 12
-   tasks, once per cell. That is 48 attempts. Fix the provider, model, window,
-   transport, reasoning, sampling, permission policy, repository, caches and
-   resource limits within each comparison. Randomize order within task.
-   Record unsupported combinations as failures. Measure the stock Responses
-   baseline separately. The pre-pruning host is the Chat control for removal
-   comparisons. Keep runtime management fixed for this screen.
-   Budget baseline, pruning and Phase 6.5 trials outside the 48 attempts.
-2. **Isolate a cause.** The tool preset changes several features. For a promising
-   result, restore one suspected contributor at a time on affected tasks. Test direct
-   shell vs shell plus editor independently of prompt length. Evaluate waits only on long
-   commands and memory only on tasks that actually reach pressure.
+1. **Screen the Phase 4.5 candidates.** Run A, B and C on the same 12
+   development tasks, once each, for up to 36 attempts. Fix the provider,
+   model, window, transport, reasoning, sampling, permissions, repository,
+   caches and resource limits. Randomize order within each task.
+2. **Verify isolation.** Compare serialized instructions and tool schemas
+   against A. Reject unrelated changes. Budget stock comparisons, independent
+   Phase 4.5 replication, pruning checks and Phase 6.5 trials separately.
 3. **Confirm once.** Freeze one frontier candidate before opening the holdout. Run it
    and its control twice per task, 96 attempts on one route. Pair by task,
    average repeats within task and bootstrap paired tasks stratified by family. Report
@@ -851,8 +847,8 @@ Use behavior-based grading, so a different correct implementation can pass.
    Never tune on the holdout and then reuse it as confirmation.
 4. **Bound the investment.** Start with two frontier smoke tasks. Estimate total
    seconds and spend from the pilot before launching the rest. Set a per-run wall limit
-   per family and a total spend/time ceiling in the runner. At a 10-minute cap, 144 runs
-   can take 24 serial hours before setup and grading. Stop on a policy breach or repeated
+   per family and a total spend/time ceiling in the runner. At a 10-minute cap, 132 runs
+   can take 22 serial hours before setup and grading. Stop on a policy breach or repeated
    protocol failures. Record skipped cases and rerun infrastructure faults symmetrically.
 
 ### Measurements and release rule
@@ -927,14 +923,14 @@ is a useful precedent for distinguishing full output from a failed save.
 
 ## Design precedents
 
-These are candidates for Phase 4.5 review. Listing a project here does not
-authorize adopting its architecture.
+Only the Freehand prompt and Pi toolset enter Phase 4.5. Other ideas are
+background references or existing correctness requirements.
 
 | Design choice | Implementation and trade-off |
 | --- | --- |
 | Freehand's short runtime description | Test a concise prompt with stable permission and project context. Keep an explicit obligation to preserve user work and report verification. Measure whether guidance prevents failed edits or excessive retries. [Freehand v0.1.5](https://github.com/microsoft/FreeHand/blob/v0.1.5/README.md) |
 | DeepSeek Harness's separation of persistent events and live streaming | Freeze model, policy, schema order and context for each step. Reuse the existing rollout and tool IDs across retries. Commit results once. Leave the plugin framework out. [DeepSeek architecture](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/architecture.md) |
-| Pi's small tool set and incomplete-call handling | Compare shell plus the existing editor against shell alone. If device edits fail, test one JSON edit operation. Treat incomplete arguments as invalid. [Pi tools](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/index.ts) and [loop](https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts) |
+| Pi's small tool set and incomplete-call handling | Compare the minimal shell and supported editor set against the existing tools. If device edits fail, test one JSON edit operation. Treat incomplete arguments as invalid. [Pi tools](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/index.ts) and [loop](https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts) |
 | OpenCode's bounded observations and recovery | Page reads, require unique matches for replacements, preserve recent exchanges and allow one bounded overflow recovery. Skip speculative background summaries on a single local model. [Tools](https://opencode.ai/docs/tools/) and [compaction](https://opencode.ai/docs/compaction/) |
 | Aider's model-specific edit format | Select the working edit format in a tested profile. Avoid runtime model routing or maintaining a large compatibility table. Defer a repository map until failed localization dominates. [Edit formats](https://aider.chat/docs/more/edit-formats.html) and [repository map](https://aider.chat/docs/repomap.html) |
 

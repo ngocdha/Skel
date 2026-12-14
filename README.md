@@ -41,8 +41,8 @@ patch verification, sandbox, approvals and session history across providers.
   locally. Phase 4 will test end-to-end isolation through outages and resume.
 - **Frontier models.** The goal is more verified repairs per hour or lower
   cost per verified repair while preserving correctness. Runtime-managed
-  context is the default. An optional experiment would let frontier models
-  request compaction, prune complete exchanges and keep working notes.
+  context is the default. An optional experiment tests whether model-written
+  notes saved by the runtime improve continuity on long tasks.
 - **Local models.** Compatibility means completing a verified edit, handling
   interruption and resuming safely within the device’s memory budget. The
   [Apple Silicon comparison](docs/skel/baseline/nanbeige.md) demonstrates
@@ -57,13 +57,13 @@ patch verification, sandbox, approvals and session history across providers.
 | 3 | Planned | Implement streamed Chat Completions, tool calls and history replay regardless of the prototype outcome. |
 | 3.5 | Conditional | Integrate the Claude CLI only if the prototype verifies tool isolation, reliable replay and subscription-only use without paid fallback. |
 | 4 | Planned | Qualify both APIs on hosted and device routes. Verify ChatGPT subscription login and refresh, and Claude if enabled. Require subscription-only use without paid fallback, plus native Linux builds and smoke tests. |
-| 4.5 | Planned | Review designs from Freehand, DeepSeek Harness, Pi, OpenCode and Aider. Adopt at most one change that clears both the evidence and effort requirements. |
+| 4.5 | Planned | Compare a Freehand-inspired minimal prompt and a Pi-inspired minimal toolset separately against the Phase 4 baseline. Adopt at most one. |
 | 5–6 | Planned | Remove unused applications in reversible steps. Repeat Linux smoke tests after each step and require them in CI. |
-| 6.5 | Optional | Compare model-managed context with runtime management on frontier models. Keep runtime management as the default for smaller models. |
+| 6.5 | Optional | Compare [hybrid working memory](skel-plan.md#phase-65-hybrid-working-memory-vs-baseline) with the existing session baseline on frontier models. Keep automatic compaction unchanged in both arms. |
 | 7 | Planned | Benchmark against frozen controls, publish compatibility results, test installed builds and verify rollback on macOS and Linux. |
 
 **Stock Codex stays intact until Phase 4 passes.** Pruning starts only after
-the [Phase 4.5 review](skel-plan.md#phase-45-cross-harness-architecture-review-and-adoption-decisions).
+the [Phase 4.5 review](skel-plan.md#phase-45-minimal-prompt-vs-minimal-toolset).
 Keeping the current design is a valid outcome.
 
 A candidate needs controlled research and independent Skel benchmarks showing
