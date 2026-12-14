@@ -1,15 +1,44 @@
 # Phase 2.6 · Claude Team inference probe
 
-14 December 2026 · macOS 27.2.1 arm64 · Rust 1.100.1 · Claude Code 2.1.346 · `claude-sonnet-4-6`
+14 December 2026 · macOS arm64 · Rust 1.100.1 · Claude Code 2.1.346 · `claude-haiku-5-5`
 
-**Local checks passed. Phase 3.5 remains deferred.** The
-[revised Phase 2.6 criteria](../../skel-plan.md#phase-26-prototype-claude-subscription-inference)
-allow one managed security plugin with an empty inventory. The revised
-[standalone probe](../../tools/claude-probe/) was tested with a fake CLI only.
-It adds no Skel profile, Codex dependency or dispatch path. The earlier live
-experiment below had one successful repair with the final prompt. Reliability
-and compatibility with the installed CLI under the revised checks still need
-live verification with paid usage disabled.
+**Go for Phase 3.5.** The seat holder confirmed that usage credits and paid
+overage were disabled. The pinned CLI confirmed a first-party Claude.ai Team
+login. The [shared transport](../../codex-rs/claude-code/) passed a Low plumbing
+check and repeated Medium repairs. The [Skel profile](README.md#use-claude-code)
+then passed a real repair and cold resume, with unchanged Responses and Chat suites.
+Phase 4 qualification continues separately.
+
+## Haiku verification
+
+The [redacted records](claude-haiku.jsonl) contain a timed repeat of the probe
+and two integrated checks. They exclude account values, raw CLI output,
+reasoning, model text and workspace paths. These are selected successful runs.
+Earlier integration work stopped on a new zero-token inventory footer, a rate
+event rejected by the original parser and separate adaptive reasoning events.
+The parser requires the exact zero-cost footer if present. It discards thinking
+blocks before the single answer. A warning requires explicit disabled overage,
+no error code and no overage use. A rejection always stops the step.
+
+| Probe step | Stdin bytes | Input including cache writes / output tokens | Preflight ms | Spawn ms | First stdout ms | Process ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Low plumbing | 52 | 680 / 43 | 958.5 | 0.27 | 183.6 | 1,149.2 |
+| Medium read | 110 | 903 / 107 | 229.1 | 0.26 | 85.1 | 1,577.1 |
+| Medium replace | 370 | 1,014 / 253 | 242.6 | 0.25 | 88.6 | 1,718.2 |
+| Medium final | 531 | 1,086 / 153 | 252.6 | 0.26 | 95.9 | 1,654.0 |
+
+Each timed probe step reported no API key, no overage, zero native tools,
+zero skills, zero MCP servers and only the empty managed security policy.
+The repair used one host read and one host write. The final step honored the
+late constraint after replay. First stdout includes initialization.
+
+The Skel batch test took 16.638 seconds including a fresh process and a
+second instruction. The interactive test took 7.714 seconds including
+inspection and approval of the exact one-line diff. Both used Haiku Medium,
+preserved an unrelated dirty file and passed the independent Python test.
+Skel accepted only complete proposals that passed the same billing and
+capability checks. No external invoice was inspected. The remaining Linux
+and broader release checks are listed in [Phase 4](README.md#phase-4-qualification).
 
 ## Local verification of the revised policy
 
@@ -37,7 +66,7 @@ Anthropic distinguishes [subscription login from API credits in print mode](http
 and documents [Team usage credits](https://support.claude.com/en/articles/12005970-manage-usage-credits-for-team-and-seat-based-enterprise-plans)
 separately.
 
-All nine model invocations reported `apiKeySource=none`, an allowed rate
+All nine earlier Sonnet model invocations reported `apiKeySource=none`, an allowed rate
 limit and `isUsingOverage=false`. No API credits or paid overage were indicated.
 There was no independent invoice check. The CLI's estimated dollar cost is
 not billing evidence. The probe now requires the explicit non-overage event
@@ -75,7 +104,7 @@ elsewhere, or additional instructions inside Claude Code. Sentinel agreement
 shows that the custom prompt reached the model. It cannot establish the exact
 provider prompt.
 
-## Earlier live observations
+## Earlier live observations · Sonnet 4.6
 
 [Sanitized event summaries and counters](claude-probe.jsonl) group the nine
 model invocations into four experiments. A separate preflight stopped on the
@@ -119,22 +148,25 @@ offline fixtures. Cargo needs the locked public dependencies cached for
 `--offline`. The default command never launches Claude Code.
 
 ```sh
+(cd codex-rs && cargo test --locked --offline -p codex-claude-code)
 cd tools/claude-probe
 cargo +1.100.1 test --locked --offline
 cargo +1.100.1 run --locked --offline
 cargo +1.100.1 run --locked --offline -- --fixture-managed
+cargo +1.100.1 run --locked --offline -- --plumbing
 cargo +1.100.1 clippy --locked --offline --all-targets -- -D warnings
 ```
 
 Only for a newly verified personal Team seat with paid usage disabled, use
 `cargo +1.100.1 run --locked --offline -- --live --verified-team-credits-disabled`
-in that directory. The second flag records a manual check for this invocation.
+in that directory. For a single Low plumbing check, put `--plumbing` before
+`--live`. The verification flag records a manual check for this invocation.
 Cargo's offline flag only controls dependency fetching. The live probe sends
 synthetic data to Claude and consumes included usage. It expects the native
 installation under `~/.local/share/claude/versions/2.1.346` and the matching
 `~/.local/bin/claude` link. A changed installation requires a new review.
 
-All 15 revised offline tests passed on macOS arm64. The first run command simulates no
+All 12 probe tests and four shared transport tests passed on macOS arm64. The first run command simulates no
 enabled plugins. The second simulates the managed exception. Both modes
 are offline and reject combinations with live flags.
 

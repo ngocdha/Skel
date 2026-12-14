@@ -1,5 +1,9 @@
 //! Model-history and persisted-rollout domain types.
 
+mod tool_journal;
+pub use tool_journal::ToolJournalEntry;
+pub use tool_journal::ToolJournalScan;
+
 mod heartbeat;
 pub use heartbeat::HEARTBEAT_CONTENT_KIND;
 pub use heartbeat::Heartbeat;
@@ -81,6 +85,10 @@ pub struct GuardianMcpHandoff {
 ///
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
 pub struct CodexHarnessMetadata {
+    /// Host-only crash recovery evidence. Absent on older and unbound rollouts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_journal: Option<Box<ToolJournalEntry>>,
+
     /// Realtime provenance for an accepted ordinary turn input. Never model-visible.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub realtime_handoff: Option<Box<RealtimeHandoffMetadata>>,
@@ -478,6 +486,10 @@ pub enum RolloutItem {
 }
 
 impl RolloutItem {
+    pub fn is_tool_journal_record(&self) -> bool {
+        matches!(self, Self::ResponseItem(e) if e.metadata.as_ref().is_some_and(|m| m.tool_journal.is_some()))
+    }
+
     /// Constructs a rollout event without host metadata.
     #[allow(
         non_snake_case,

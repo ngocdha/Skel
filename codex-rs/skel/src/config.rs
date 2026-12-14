@@ -121,6 +121,7 @@ fn loopback(url: &str) -> bool {
 enum Route {
     OpenAi,
     HostedChat,
+    ClaudeCode,
     Device(WireApi),
 }
 
@@ -141,6 +142,21 @@ impl Route {
             .model_providers
             .get(id)
             .context("define the selected provider in the Skel home")?;
+        if id == "claude_code" {
+            // This URI is deliberately unusable as an HTTP endpoint. Chat only
+            // selects the stateless history and schema projection inside Core.
+            let pinned = ModelProviderInfo {
+                name: "Claude Code".into(),
+                base_url: Some("claude-code://team".into()),
+                wire_api: WireApi::Chat,
+                ..Default::default()
+            };
+            ensure!(
+                p == &pinned && base.model.as_deref() == Some(codex_claude_code::protocol::MODEL),
+                "claude requires the pinned Claude Code Team provider and Haiku model"
+            );
+            return Ok(Self::ClaudeCode);
+        }
         let url = p.base_url.as_deref().context("pin the provider base_url")?;
         ensure!(
             !uses_builtin_auth(&p.name)
@@ -277,7 +293,10 @@ impl Route {
                 "device Responses requires responses.process_mode = \"after_complete_response\""
             );
         }
-        if matches!(self, Self::HostedChat | Self::Device(WireApi::Chat)) {
+        if matches!(
+            self,
+            Self::ClaudeCode | Self::HostedChat | Self::Device(WireApi::Chat)
+        ) {
             ensure!(
                 cfg.responses.is_none()
                     && cfg.responses_api_metadata.is_none()
@@ -299,6 +318,7 @@ pub async fn load(
     ephemeral: bool,
 ) -> anyhow::Result<Config> {
     let cwd = AbsolutePathBuf::current_dir()?;
+    let claude = profile.to_string() == "claude";
     let path = resolve_profile_v2_config_path(&home, &profile);
     ensure!(path.is_file(), "missing profile {}", path.display());
     let loader = LoaderOverrides {
@@ -340,6 +360,10 @@ pub async fn load(
     ensure!(
         auth.chatgpt_base_url.is_none() && base.openai_base_url.is_none(),
         "hosted endpoint overrides are unsupported"
+    );
+    ensure!(
+        claude == (id == "claude_code"),
+        "Claude Code requires the explicit claude profile"
     );
     let route = Route::select(id, base)?;
     let loader = LoaderOverrides {
@@ -427,6 +451,17 @@ pub async fn load(
     let policy = network_policy(stack.requirements_toml().application.as_ref())?;
     config.application_network_policy = if first_party {
         policy
+    } else if claude {
+        ensure!(
+            !stack
+                .requirements_toml()
+                .application
+                .as_ref()
+                .and_then(|app| app.network.as_ref())
+                .is_some_and(|network| network.enabled),
+            "Claude Code cannot enforce application host restrictions"
+        );
+        policy.restrict_to_endpoints(Default::default())
     } else {
         let base_url = config
             .model_provider
@@ -487,37 +522,64 @@ pub async fn load(
             .any(|s| s.enabled && s.required),
         "required MCP servers are unsupported"
     );
-    if config.model_provider.wire_api == WireApi::Chat {
+    {
         config
             .features
             .set_enabled(Feature::UnboundedConnectionRetries, false)?;
         ensure!(
             !config.features.enabled(Feature::UnboundedConnectionRetries),
-            "Chat Completions requires bounded retries"
+            "Skel requires bounded retries"
         );
         // Only Core retries opening a stream, bounded by both configured limits.
         let provider = &mut config.model_provider;
+        if claude {
+            provider.request_max_retries = Some(0);
+        }
         provider.stream_max_retries = Some(
             provider
                 .stream_max_retries()
                 .min(provider.request_max_retries()),
         );
+        if provider.wire_api == WireApi::Responses {
+            // Chat disables lower-level retries in its endpoint client.
+            provider.request_max_retries = Some(0);
+        }
+    }
+    if claude {
+        // The generic unknown-model catalog has no native patch binding.
+        // Keep this local and pin the supported tool projection for this route.
+        ensure!(
+            config.model_catalog.is_none(),
+            "Claude Code uses its built-in tool catalog"
+        );
+        let mut model = codex_models_manager::model_info::model_info_from_slug(
+            codex_claude_code::protocol::MODEL,
+        );
+        model.apply_patch_tool_type =
+            Some(codex_protocol::openai_models::ApplyPatchToolType::Freeform);
+        // Host budget for the bounded JSON projection, not a provider claim.
+        model.context_window = Some(65_536);
+        model.max_context_window = model.context_window;
+        config.model_catalog = Some(codex_protocol::openai_models::ModelsResponse {
+            models: vec![model],
+        });
     }
     let validated = match route {
-        Route::OpenAi => None,
-        Route::HostedChat => Some(ValidatedRoute::HostedChat),
-        Route::Device(_) => Some(ValidatedRoute::Device),
+        Route::OpenAi => ValidatedRoute::HostedResponses,
+        Route::ClaudeCode => ValidatedRoute::ClaudeCode,
+        Route::HostedChat => ValidatedRoute::HostedChat,
+        Route::Device(_) => ValidatedRoute::Device,
     };
-    if let Some(validated) = validated {
-        config
-            .model_provider
-            .capabilities
-            .get_or_insert_default()
-            .validated_route = Some(validated);
-        config
-            .model_providers
-            .insert(id.to_owned(), config.model_provider.clone());
-        config.response_process_mode = ResponseProcessMode::AfterCompleteResponse;
+    config
+        .model_provider
+        .capabilities
+        .get_or_insert_default()
+        .validated_route = Some(validated);
+    config
+        .model_providers
+        .insert(id.to_owned(), config.model_provider.clone());
+
+    if !first_party {
         for feature in route.disabled_features() {
             config.features.set_enabled(feature, false)?;
             ensure!(
@@ -530,6 +592,8 @@ pub async fn load(
             config.respect_system_proxy = false;
         }
     }
+    // No Skel endpoint has qualified for overlapping dispatch with streaming.
+    config.response_process_mode = ResponseProcessMode::AfterCompleteResponse;
     // Inference credentials must stay out of shell tools on every route.
     let shell = &mut config.permissions.shell_environment_policy;
     for token in [
@@ -537,6 +601,10 @@ pub async fn load(
         HOSTED_CHAT_TOKEN,
         "OPENAI_API_KEY",
         "CODEX_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN_FILE",
     ] {
         shell
             .exclude

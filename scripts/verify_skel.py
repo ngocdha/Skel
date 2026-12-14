@@ -390,6 +390,21 @@ def launch(cli, server, cwd, env, case, resume=None):
         return thread_id
 
 
+def wait_for_terminal(proc, master, until, expected, timeout=12):
+    buf = b""
+    end = time.monotonic() + timeout
+    while until not in buf and proc.poll() is None and time.monotonic() < end:
+        if select.select([master], [], [], 0.1)[0]:
+            buf += os.read(master, 8192)
+    require(
+        until in buf and expected in buf,
+        "protocol",
+        f"missing {expected!r}: {buf[-400:]!r}",
+    )
+
+    return buf
+
+
 def interactive(cli, server, cwd, env):
     server.case = "interactive"
     server.requests, server.arrivals = [], []
@@ -412,21 +427,8 @@ def interactive(cli, server, cwd, env):
                     b"permissions for this turn",
                     b"OK",
                 ):
-                    buf = b""
-                    end = time.monotonic() + 12
                     until = b"[y/N]" if request != b"OK" else b"OK"
-                    while (
-                        until not in buf
-                        and proc.poll() is None
-                        and time.monotonic() < end
-                    ):
-                        if select.select([master], [], [], 0.1)[0]:
-                            buf += os.read(master, 8192)
-                    require(
-                        until in buf and request in buf,
-                        "protocol",
-                        f"missing {request!r}: {buf[-400:]!r}",
-                    )
+                    wait_for_terminal(proc, master, until, request)
                     os.write(master, b"y\n" if request != b"OK" else b"\n")
                 require(proc.wait(timeout=15) == 0, "protocol", "interactive exit")
             except BaseException:

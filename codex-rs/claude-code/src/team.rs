@@ -12,7 +12,7 @@ use crate::{
     protocol::{VERSION, unique_json},
 };
 
-pub const SETTINGS: &str = r#"{"disableAllHooks":true,"autoMemoryEnabled":false,"alwaysThinkingEnabled":false,"enabledPlugins":{"cc-plugin-agents-md@builtin":false,"cc-plugin-plugin-authoring@builtin":false,"cc-plugin-privacy@builtin":false,"cc-plugin-telemetry@builtin":false,"cc-plugin-verbs@builtin":false}}"#;
+pub const SETTINGS: &str = r#"{"disableAllHooks":true,"autoMemoryEnabled":false,"fallbackModel":[],"enabledPlugins":{"cc-plugin-agents-md@builtin":false,"cc-plugin-plugin-authoring@builtin":false,"cc-plugin-privacy@builtin":false,"cc-plugin-telemetry@builtin":false,"cc-plugin-verbs@builtin":false}}"#;
 
 // Only the official CLI handles login. Keep these two identity fields in
 // memory to catch account changes between steps. Never print auth output.
@@ -26,6 +26,7 @@ fn seat(status: &Value) -> Result<Seat> {
             && status["authMethod"] == "claude.ai"
             && status["subscriptionType"] == "team"
             && status["apiKeySource"].is_null()
+            && status.get("expired").is_none_or(|v| v == false)
             && (status["extraUsageEnabled"].is_null() || status["extraUsageEnabled"] == false),
         "expected first-party Claude Team login without key or extra usage"
     );
@@ -112,11 +113,28 @@ fn check_inventory(details: &str) -> Result<()> {
     const COMPONENTS: [&str; 5] = ["Skills", "Agents", "Hooks", "MCP servers", "LSP servers"];
     let mut expected = std::collections::HashSet::from(COMPONENTS);
     let mut in_inventory = false;
-    for line in details
+    let mut lines = details
         .lines()
         .map(str::trim)
-        .filter(|line| !line.is_empty())
-    {
+        .filter(|line| !line.is_empty());
+    while let Some(line) = lines.next() {
+        if line == "Projected token cost" {
+            ensure!(
+                expected.is_empty()
+                    && lines.next().is_some_and(|cost| cost.split_whitespace().eq([
+                        "Always-on:",
+                        "~0",
+                        "tok",
+                        "added",
+                        "to",
+                        "every",
+                        "session"
+                    ]))
+                    && lines.next().is_none(),
+                "unexpected managed policy cost or trailing inventory"
+            );
+            break;
+        }
         // A display name may have a nonnumeric scope suffix such as "(managed)".
         if !in_inventory
             && !COMPONENTS.iter().any(|name| line.starts_with(name))
@@ -138,7 +156,7 @@ fn check_inventory(details: &str) -> Result<()> {
 }
 
 enum Source {
-    Fixture(&'static str),
+    Fixture(String),
     Installed(PathBuf),
 }
 
@@ -150,11 +168,16 @@ pub struct Team {
 
 impl Team {
     // Only called by the explicit, per-run overage attestation in main.
-    pub fn new() -> Result<Self> {
+    pub fn check_environment() -> Result<()> {
         ensure!(
             !env::vars_os().any(|(key, _)| conflict(&key.to_string_lossy())),
             "conflicting provider or proxy environment"
         );
+        Ok(())
+    }
+
+    pub fn new() -> Result<Self> {
+        Self::check_environment()?;
         let home =
             PathBuf::from(env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("missing home"))?);
         let binary = home.join(".local/share/claude/versions").join(VERSION);
@@ -170,12 +193,18 @@ impl Team {
         })
     }
 
-    pub fn fixture(case: &'static str) -> Self {
+    pub fn fixture(case: &str) -> Self {
         Self {
-            source: Source::Fixture(case),
+            source: Source::Fixture(case.to_owned()),
             seat: None,
             policy: None,
         }
+    }
+
+    /// For a one-way route fingerprint only. Never log or store these fields.
+    pub fn identity(&self) -> Option<(&str, &str, Policy)> {
+        let Seat(org, email) = self.seat.as_ref()?;
+        Some((org, email, self.policy?))
     }
 
     pub fn live(&self) -> bool {
@@ -212,6 +241,15 @@ impl Team {
         step: usize,
         stop: &AtomicBool,
     ) -> Result<(Command, Policy)> {
+        if let Source::Installed(binary) = &self.source {
+            let home =
+                PathBuf::from(env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("missing home"))?);
+            ensure!(
+                binary.canonicalize()? == *binary
+                    && home.join(".local/bin/claude").canonicalize()? == *binary,
+                "Claude version link changed"
+            );
+        }
         let check = |args: &[&str]| {
             process::run(
                 self.cli(cwd, step).args(args),
@@ -267,6 +305,36 @@ impl Team {
     }
 }
 
+pub fn configure(cmd: &mut Command, prompt: &str, effort: &str) {
+    cmd.args([
+        "--safe-mode",
+        "--restricted",
+        "--print",
+        "--verbose",
+        "--output-format",
+        "stream-json",
+        "--model",
+        crate::protocol::MODEL,
+        "--effort",
+        effort,
+        "--max-turns",
+        "1",
+        "--no-session-persistence",
+        "--system-prompt-snapshot",
+        "off",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--permission-mode",
+        "dontAsk",
+        "--settings",
+        SETTINGS,
+        "--system-prompt",
+        prompt,
+    ]);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -305,6 +373,11 @@ mod tests {
             "LSP servers (0)",
         ];
         let inventory = sections.join("\n");
+        let footer = "Projected token cost\n  Always-on:   ~0 tok   added to every session";
+        let full = format!("Component inventory\n{inventory}\n\n{footer}");
+        check_inventory(&full).unwrap();
+        assert!(check_inventory(&full.replace("~0", "~1")).is_err());
+        assert!(check_inventory(&format!("{full}\nHooks (1)")).is_err());
         assert!(check_inventory(&format!("{POLICY} (managed)\n{inventory}")).is_ok());
         for section in sections {
             assert!(check_inventory(&inventory.replace(section, "")).is_err());

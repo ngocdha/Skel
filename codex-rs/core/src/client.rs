@@ -32,6 +32,7 @@ use std::sync::Mutex as StdMutex;
 use std::sync::OnceLock;
 
 mod chat;
+pub(crate) use chat::is_chat_group_message;
 mod response_delivery;
 #[path = "client_tool_metadata.rs"]
 mod tool_metadata;

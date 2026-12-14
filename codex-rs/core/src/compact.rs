@@ -387,6 +387,11 @@ async fn run_compact_task_inner_impl(
                 break response;
             }
             Err(e) if matches!(e.details(), CodexErrorDetails::ContextWindowExceeded) => {
+                // A stateless recovery has one summary attempt. Repeatedly
+                // removing the prefix can split a batch or lose the task.
+                if turn_context.provider.info().is_stateless() {
+                    return Err(e);
+                }
                 if turn_input_len > 1 {
                     // Trim from the beginning to preserve cache (prefix-based) and keep recent messages intact.
                     error!(
@@ -783,6 +788,24 @@ fn build_compacted_history_with_limit(
         ResponseItemEnvelope::is_always_retained,
         /*window_features*/ None,
     );
+    // A summary can omit a diff or a failing check. Carry the last journaled
+    // step verbatim, in source order, without creating new execution records.
+    let group = codex_history::ToolJournalEntry::latest_group(items);
+    if let Some(&first) = group.first() {
+        if first > 0
+            && crate::client::is_chat_group_message(&items[first - 1].item, &items[first].item)
+        {
+            selected.insert(first - 1, items[first - 1].clone());
+        }
+        for pos in group {
+            selected.insert(pos, items[pos].clone());
+        }
+        // The ordinary rolling user budget favors recent constraints. Keep
+        // the original task even when later messages fill that budget.
+        if let Some((pos, _)) = annotated_user_messages(items).next() {
+            selected.insert(pos, items[pos].clone());
+        }
+    }
     if max_tokens > 0 {
         let mut remaining = max_tokens;
         for (position, message) in annotated_user_messages(items).rev() {
@@ -895,6 +918,15 @@ struct CompactionResponse {
     output: Vec<ResponseItem>,
 }
 
+fn valid_stateless_summary(output: &[ResponseItem]) -> bool {
+    output.iter().all(|item| match item {
+        ResponseItem::Message { role, .. } => role == "assistant",
+        ResponseItem::Reasoning { .. } => true,
+        _ => false,
+    }) && get_last_assistant_message_from_turn(output.iter())
+        .is_some_and(|text| !text.trim().is_empty())
+}
+
 async fn drain_to_completed(
     request: &mut crate::hook_runtime::sampling::SamplingRequest,
     sess: &Arc<Session>,
@@ -958,6 +990,14 @@ async fn drain_to_completed(
                 usage_metadata,
                 ..
             }) => {
+                // A tool-only or empty answer must never turn an older
+                // assistant message into the new summary or poison replay.
+                if turn_context.provider.info().is_stateless() && !valid_stateless_summary(&output)
+                {
+                    return Err(CodexErr::InvalidRequest(
+                        "Local compaction requires a text summary without tool calls".into(),
+                    ));
+                }
                 if !matches!(phase, CompactionPhase::PostTurn) {
                     for item in std::mem::take(&mut output) {
                         sess.record_annotated_conversation_items(

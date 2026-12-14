@@ -78,8 +78,8 @@ A second wire format alone no longer justifies a second engine.
 
 ## Current pruning inventory
 
-The [refreshed graph](docs/skel/dependency-graph.txt) has **182 workspace
-packages and 1,152 macOS workspace edges**. Phase 4 route checks use
+The [refreshed graph](docs/skel/dependency-graph.txt) has **183 workspace
+packages and 1,154 macOS workspace edges**. Phase 4 route checks use
 `codex-model-provider` and `sha2` directly. Both packages were already
 in the Skel build. The [Skel manifest list](docs/skel/skel-members.tsv)
 names each reachable package and its manifest relative to `codex-rs`.
@@ -89,13 +89,14 @@ still matter when copying member manifests unchanged.
 | Roots | macOS local | Linux local | All local manifests |
 | --- | ---: | ---: | ---: |
 | ThreadManager sample | 114 | 115 | 133 |
-| Skel | 115 | 116 | 134 |
-| Skel and schema generator | 116 | 117 | 135 |
-| Skel, schema generator and bubblewrap | 117 | 118 | 136 |
+| Skel | 116 | 117 | 135 |
+| Skel and schema generator | 117 | 118 | 136 |
+| Skel, schema generator and bubblewrap | 118 | 119 | 137 |
 
 Replacing the sample with Skel swaps one root and adds
-[`codex-cloud-config`](codex-rs/skel/src/config.rs#L404) for managed policy.
-That explains the one-package increase in each pruning estimate. The
+[`codex-cloud-config`](codex-rs/skel/src/config.rs) for managed policy
+and [`codex-claude-code`](codex-rs/claude-code/) for hosted proposals.
+The latter shares its transport with the standalone probe. The
 schema generator is a development root. Count bubblewrap separately only
 if shipped. Its vendored files are outside the package count.
 

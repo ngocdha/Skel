@@ -17,6 +17,7 @@ use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
 use crate::tools::call_trace;
 use crate::tools::parallel::ToolCallRuntime;
+use crate::tools::router::ToolCall;
 use codex_memories_read::citations::parse_memory_citation;
 use codex_memories_read::citations::thread_ids_from_memory_citation;
 use codex_protocol::error::CodexErr;
@@ -96,7 +97,20 @@ pub(crate) async fn record_completed_response_item_with_finalized_facts(
     item: &ResponseItem,
     finalized_facts: Option<&FinalizedTurnItemFacts>,
 ) {
-    let turn_context = &step_context.turn;
+    sess.record_annotated_conversation_items(
+        &step_context.turn,
+        &step_context.settings.model_info,
+        vec![completed_envelope(sess, step_context, item)],
+    )
+    .await;
+    after_completed_item(sess, step_context, item, finalized_facts).await;
+}
+
+pub(crate) fn completed_envelope(
+    sess: &Session,
+    step_context: &StepContext,
+    item: &ResponseItem,
+) -> ResponseItemEnvelope {
     let mut metadata = step_context
         .sampled_through_sequence
         .map(|sequence| CodexHarnessMetadata {
@@ -106,15 +120,19 @@ pub(crate) async fn record_completed_response_item_with_finalized_facts(
     if let Some(handoff) = crate::agent::control::guardian_mcp_handoff(sess, step_context, item) {
         metadata.get_or_insert_default().guardian_mcp_handoff = Some(handoff);
     }
-    sess.record_annotated_conversation_items(
-        turn_context,
-        &step_context.settings.model_info,
-        vec![ResponseItemEnvelope {
-            item: item.clone(),
-            metadata,
-        }],
-    )
-    .await;
+    ResponseItemEnvelope {
+        item: item.clone(),
+        metadata,
+    }
+}
+
+async fn after_completed_item(
+    sess: &Session,
+    step_context: &StepContext,
+    item: &ResponseItem,
+    finalized_facts: Option<&FinalizedTurnItemFacts>,
+) {
+    let turn_context = &step_context.turn;
     if turn_context.config.otel.agent_response_logging_enabled() {
         turn_context
             .extension_data
@@ -240,6 +258,7 @@ pub(crate) struct OutputItemResult {
     pub last_agent_message: Option<AssistantText>,
     pub needs_follow_up: bool,
     pub tool_future: Option<InFlightFuture<'static>>,
+    pub deferred_tool: Option<Box<(ResponseItem, ToolCall)>>,
 }
 
 pub(crate) struct HandleOutputCtx {
@@ -363,7 +382,7 @@ pub(crate) async fn handle_output_item_done(
     let plan_mode = ctx.step_context.turn.mode() == ModeKind::Plan;
 
     match ctx.step_context.tool_router.build_tool_call(item.clone()) {
-        // The model emitted a tool call; log it, persist the item immediately, and queue the tool execution.
+        // Route-bound threads admit their calls as a group after completion.
         Ok(Some(call)) => {
             call_trace::received(
                 ctx.sess.thread_id,
@@ -385,44 +404,16 @@ pub(crate) async fn handle_output_item_done(
                 call.tool_name,
             );
 
-            record_completed_response_item(ctx.sess.as_ref(), ctx.step_context.as_ref(), &item)
-                .await;
-
-            let cancellation_token = ctx.cancellation_token.child_token();
-            let runtime = ctx.tool_runtime.clone();
-            let dispatch = |allowed: bool| -> InFlightFuture<'static> {
-                if allowed && !cancellation_token.is_cancelled() {
-                    Box::pin(runtime.handle_tool_call(call, cancellation_token))
-                } else {
-                    let output = ToolCallRuntime::aborted_before_dispatch(&call);
-                    Box::pin(std::future::ready(Ok(
-                        output.into_response(/*file_backed_tool_audio*/ false)
-                    )))
-                }
-            };
-            // Steer acceptance appends input under this lock. A buffered request
-            // loses admission if the user steered while its response was settling.
-            output.tool_future = Some(
-                if ctx.step_context.turn.config.response_process_mode
-                    == codex_config::config_toml::ResponseProcessMode::AfterCompleteResponse
-                    && let Some(preempt) = &ctx.step_context.preempt
-                {
-                    if let Some(state) = ctx
-                        .sess
-                        .input_queue
-                        .turn_state_for_sub_id(&ctx.sess.active_turn, &ctx.step_context.turn.sub_id)
-                        .await
-                    {
-                        let state = state.lock().await;
-                        dispatch(!state.pending_input.has_user_input() && !preempt.is_cancelled())
-                    } else {
-                        dispatch(false)
-                    }
-                } else {
-                    dispatch(true)
-                },
-            );
-
+            if ctx
+                .sess
+                .live_thread()
+                .is_some_and(|thread| thread.requires_tool_journal())
+            {
+                output.deferred_tool = Some(Box::new((item, call)));
+            } else {
+                record_completed_response_item(&ctx.sess, &ctx.step_context, &item).await;
+                output.tool_future = Some(dispatch_call(ctx, call).await);
+            }
             output.needs_follow_up = true;
         }
         // No tool call: convert messages/reasoning into turn items and mark them as complete.
@@ -509,6 +500,51 @@ pub(crate) async fn handle_output_item_done(
     }
 
     Ok(output)
+}
+
+pub(crate) async fn dispatch_journaled_call(
+    ctx: &HandleOutputCtx,
+    item: &ResponseItem,
+    call: ToolCall,
+) -> InFlightFuture<'static> {
+    after_completed_item(&ctx.sess, &ctx.step_context, item, None).await;
+    dispatch_call(ctx, call).await
+}
+
+async fn dispatch_call(ctx: &HandleOutputCtx, call: ToolCall) -> InFlightFuture<'static> {
+    let cancellation_token = ctx.cancellation_token.child_token();
+    let runtime = ctx.tool_runtime.clone();
+    let dispatch = |allowed: bool| -> InFlightFuture<'static> {
+        if allowed && !cancellation_token.is_cancelled() {
+            Box::pin(runtime.handle_tool_call(call, cancellation_token))
+        } else {
+            let output = ToolCallRuntime::aborted_before_dispatch(&call);
+            Box::pin(std::future::ready(Ok(
+                output.into_response(/*file_backed_tool_audio*/ false)
+            )))
+        }
+    };
+    // Steer acceptance appends input under this lock. A buffered request
+    // loses admission if the user steered while its response was settling.
+
+    if ctx.step_context.turn.config.response_process_mode
+        == codex_config::config_toml::ResponseProcessMode::AfterCompleteResponse
+        && let Some(preempt) = &ctx.step_context.preempt
+    {
+        if let Some(state) = ctx
+            .sess
+            .input_queue
+            .turn_state_for_sub_id(&ctx.sess.active_turn, &ctx.step_context.turn.sub_id)
+            .await
+        {
+            let state = state.lock().await;
+            dispatch(!state.pending_input.has_user_input() && !preempt.is_cancelled())
+        } else {
+            dispatch(false)
+        }
+    } else {
+        dispatch(true)
+    }
 }
 
 pub(crate) async fn handle_non_tool_response_item(

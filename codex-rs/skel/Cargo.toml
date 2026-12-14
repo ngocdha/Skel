@@ -11,7 +11,12 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[features]
+# This build cannot invoke the installed CLI.
+claude-fixtures = []
+
 [dependencies]
+codex-claude-code = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true, features = ["derive"] }
 codex-cloud-config = { workspace = true }
@@ -25,6 +30,7 @@ codex-http-client = { workspace = true }
 codex-login = { workspace = true }
 codex-model-provider = { workspace = true }
 codex-model-provider-info = { workspace = true }
+codex-models-manager = { workspace = true }
 codex-protocol = { workspace = true }
 codex-thread-store = { workspace = true }
 codex-tools = { workspace = true }
@@ -34,6 +40,4 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 tokio = { workspace = true, features = ["macros", "signal", "sync", "time"] }
-
-[dev-dependencies]
 tempfile = { workspace = true }

@@ -1,6 +1,7 @@
 use super::session::EndpointSession;
 use crate::ApiError;
 use crate::ChatCall;
+use crate::ChatMessage;
 use crate::ChatRequest;
 use crate::Provider;
 use crate::ResponseStream;
@@ -50,15 +51,25 @@ impl<T: HttpTransport> ChatClient<T> {
         let body = EncodedJsonBody::encode(&request).map_err(|e| ApiError::InvalidRequest {
             message: format!("cannot encode Chat request: {e}"),
         })?;
-        if body.as_bytes().len()
-            > context_bytes
-                .unwrap_or(MAX_REQUEST_BYTES)
-                .min(MAX_REQUEST_BYTES)
-        {
+        if body.as_bytes().len() > MAX_REQUEST_BYTES {
             return Err(ApiError::InvalidRequest {
-                message: "Chat request exceeds the configured context estimate or byte limit"
-                    .into(),
+                message: "Chat request exceeds the byte limit".into(),
             });
+        }
+        if context_bytes.is_some_and(|limit| body.as_bytes().len() > limit) {
+            // A fresh prompt or the tool-free compactor itself has no
+            // smaller recovery request. Keep the local diagnostic explicit.
+            if request.tools.is_empty()
+                || !request
+                    .messages
+                    .iter()
+                    .any(|m| matches!(m, ChatMessage::Assistant { .. }))
+            {
+                return Err(ApiError::InvalidRequest {
+                    message: "Chat request exceeds the configured context estimate".into(),
+                });
+            }
+            return Err(ApiError::ContextWindowExceeded);
         }
         on_encoded(body.shared_bytes());
         let idle = self.session.provider().stream_idle_timeout;

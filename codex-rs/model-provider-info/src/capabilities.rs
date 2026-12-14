@@ -12,6 +12,8 @@ use serde::Serialize;
 pub enum ValidatedRoute {
     Device,
     HostedChat,
+    HostedResponses,
+    ClaudeCode,
 }
 
 /// Overrides for the optional API features supported by a custom provider.

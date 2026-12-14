@@ -161,6 +161,9 @@ pub(super) async fn resume_thread(
             });
         }
         store.check_session_route(&meta.meta)?;
+        // Cached model context may start after a compaction. Check the actual
+        // canonical file under writer ownership before allowing a new turn.
+        check_tool_journal(&rollout_path).await?;
     }
     let history_mode = canonical_history_mode_from_rollout_items(&history);
     let cwd = params
@@ -500,6 +503,23 @@ async fn sync_materialized_rollout_path(
         warn!("failed to sync materialized rollout path for thread {thread_id}: {err}");
     }
     Ok(())
+}
+
+async fn check_tool_journal(path: &std::path::Path) -> ThreadStoreResult<()> {
+    let mut reader = codex_rollout::open_rollout_line_reader(path)
+        .await
+        .map_err(thread_store_io_error)?;
+    let mut scan = codex_rollout::ToolJournalScan::default();
+    let invalid = |message: &str| ThreadStoreError::InvalidRequest {
+        message: format!("cannot safely resume: {message}"),
+    };
+    while let Some(line) = reader.next_line().await.map_err(thread_store_io_error)? {
+        let record = codex_rollout::parse_rollout_line(&line).map_err(|_| {
+            invalid("damaged rollout record, inspect the working tree before retrying")
+        })?;
+        scan.observe(&record.item).map_err(invalid)?;
+    }
+    scan.finish().map_err(invalid)
 }
 
 fn thread_store_io_error(err: std::io::Error) -> ThreadStoreError {

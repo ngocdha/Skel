@@ -239,6 +239,18 @@ pub(crate) async fn run_turn(
     prewarmed_client_session: Option<ModelClientSession>,
     cancellation_token: CancellationToken,
 ) -> CodexResult<Option<String>> {
+    // Even pre-turn compaction sends history to the model. An unresolved
+    // command must block it as well as the regular sampling path.
+    if sess
+        .services
+        .thread_extension_data
+        .get::<PendingToolGroup>()
+        .is_some_and(|pending| pending.0.load(Ordering::Acquire))
+    {
+        return Err(CodexErr::Fatal(
+            "unresolved tool group; inspect the working tree and restart".into(),
+        ));
+    }
     let model_info = turn_context.capture_current_model_info();
     if !model_info.input_modalities.contains(&InputModality::Audio)
         && input.iter().any(turn_input_has_uploaded_audio_file)
@@ -2228,6 +2240,40 @@ pub(crate) fn build_prompt(
     }
 }
 
+/// A fresh prompt with no prior model work has nothing to summarize.
+async fn compact_stateless_overflow(
+    sess: &Arc<Session>,
+    step: &Arc<StepContext>,
+    client: &mut ModelClientSession,
+) -> CodexResult<bool> {
+    if !step.turn.provider.info().is_stateless()
+        || !sess.allows_auto_compaction()
+        || step.turn.config.features.enabled(Feature::TokenBudget)
+    {
+        return Ok(false);
+    }
+    let has_work = sess.clone_history().await.raw_items().any(|item| {
+        matches!(item, ResponseItem::Message { role, .. } if role == "assistant")
+            || matches!(
+                item,
+                ResponseItem::FunctionCallOutput { .. } | ResponseItem::CustomToolCallOutput { .. }
+            )
+    });
+    if !has_work {
+        return Ok(false);
+    }
+    run_auto_compact(
+        sess,
+        Arc::clone(step),
+        Arc::clone(step),
+        client,
+        CompactionReason::ContextLimit,
+        CompactionPhase::MidTurn,
+        /*candidate*/ None,
+    )
+    .await
+}
+
 /// Keep each attempt's tool attribution tied to the history that produced it.
 struct SamplingInput {
     history: crate::context_manager::ContextManager,
@@ -2294,6 +2340,7 @@ async fn run_sampling_request(
         incremental_tools,
     );
     let mut retry_state = ResponsesStreamRetryState::default();
+    let mut recovered_overflow = false;
     let mut initial_input = Some(input);
     let mut audio_recovery = crate::compact_audio::Recovery::default();
     let mut notify_messages = Vec::new();
@@ -2444,6 +2491,28 @@ async fn run_sampling_request(
             }
             Err(err) => match err.details() {
                 CodexErrorDetails::ContextWindowExceeded => {
+                    // Retry once before committed output, retaining the
+                    // transport retry state for this same model step.
+                    if !recovered_overflow
+                        && !audio_recovery.output_started()
+                        && !preempt.is_cancelled()
+                        && !cancellation_token.is_cancelled()
+                        && !draining_for_mailbox
+                        && compact_stateless_overflow(&sess, &step_context, client_session).await?
+                    {
+                        recovered_overflow = true;
+                        if run_pending_session_start_hooks(
+                            &sess,
+                            &turn_context,
+                            &cancellation_token,
+                        )
+                        .await
+                        {
+                            return Ok(None);
+                        }
+                        turn_context.turn_timing_state.record_sampling_retry();
+                        continue;
+                    }
                     sess.set_total_tokens_full(&turn_context).await;
                     return Err(err);
                 }
@@ -3314,6 +3383,66 @@ async fn handle_assistant_item_done_in_plan_mode(
     false
 }
 
+/// Remains set if persistence, dispatch or the owning task fails. A new turn
+/// must not continue from the in-memory history after an uncertain write.
+#[derive(Default)]
+struct PendingToolGroup(std::sync::atomic::AtomicBool);
+
+async fn run_journaled_group(
+    sess: &Arc<Session>,
+    step: &StepContext,
+    pending: &PendingToolGroup,
+    calls: Vec<(
+        HandleOutputCtx,
+        ResponseItem,
+        crate::tools::router::ToolCall,
+    )>,
+    cancellation: &CancellationToken,
+) -> CodexResult<()> {
+    let fatal = |message: &str| CodexErr::Fatal(message.to_owned());
+    let entries = codex_history::ToolJournalEntry::group(
+        &step.turn.sub_id,
+        &uuid::Uuid::new_v4().to_string(),
+        calls.iter().map(|(_, item, _)| item),
+    )
+    .map_err(fatal)?;
+    let intents = calls
+        .iter()
+        .zip(&entries)
+        .map(|((_, item, _), entry)| {
+            let mut envelope = crate::stream_events_utils::completed_envelope(sess, step, item);
+            envelope.metadata.get_or_insert_default().tool_journal = Some(Box::new(entry.clone()));
+            envelope
+        })
+        .collect();
+    if pending.0.swap(true, Ordering::AcqRel) {
+        return Err(fatal("unresolved tool group; inspect the working tree"));
+    }
+    sess.record_journal_items(step, intents, super::HistorySource::Internal)
+        .await?;
+    // Constructing a tool future can already start its task. Even a shell
+    // command advertised as parallel can mutate the checkout. Wait for its
+    // durable result before admitting the next call, including on interrupt.
+    for ((ctx, item, call), entry) in calls.into_iter().zip(entries) {
+        let future = crate::stream_events_utils::dispatch_journaled_call(&ctx, &item, call).await;
+        let mut envelope = future
+            .await
+            .map_err(|err| fatal(&format!("tool outcome uncertain: {err}")))?;
+        let outcome = entry.into_outcome(&envelope.item).map_err(fatal)?;
+        envelope.metadata.get_or_insert_default().tool_journal = Some(Box::new(outcome));
+        mark_thread_memory_mode_polluted_if_external_context(sess, &step.turn, &envelope.item)
+            .await;
+        sess.record_journal_items(
+            step,
+            vec![envelope],
+            super::HistorySource::Tool(cancellation),
+        )
+        .await?;
+    }
+    pending.0.store(false, Ordering::Release);
+    Ok(())
+}
+
 #[instrument(level = "trace", skip_all)]
 async fn drain_in_flight(
     in_flight: &mut (impl Stream<Item = CodexResult<ResponseItemEnvelope>> + Unpin),
@@ -3366,6 +3495,23 @@ async fn try_run_sampling_request(
     draining_for_mailbox: &mut bool,
     tool_cancellation: &CancellationToken,
 ) -> CodexResult<SamplingRequestResult> {
+    let journal = sess
+        .live_thread()
+        .filter(|thread| thread.requires_tool_journal())
+        .map(|_| {
+            sess.services
+                .thread_extension_data
+                .get_or_init(PendingToolGroup::default)
+        });
+    if journal
+        .as_ref()
+        .is_some_and(|p| p.0.load(Ordering::Acquire))
+    {
+        return Err(CodexErr::Fatal(
+            "unresolved tool group; inspect the working tree and restart".into(),
+        ));
+    }
+    let mut deferred_calls = Vec::new();
     let turn_context = Arc::clone(&step_context.turn);
     #[expect(deprecated, reason = "Classify feedback using the initial turn cwd.")]
     let diagnostic_cwd = &turn_context.cwd;
@@ -3806,6 +3952,10 @@ async fn try_run_sampling_request(
                     Ok(output_result) => output_result,
                     Err(err) => break Err(err),
                 };
+                if let Some(deferred) = output_result.deferred_tool {
+                    let (item, call) = *deferred;
+                    deferred_calls.push((ctx, item, call));
+                }
                 if let Some(tool) = output_result.tool_future {
                     in_flight.push_back(tool);
                 }
@@ -4093,6 +4243,7 @@ async fn try_run_sampling_request(
                     });
                 }
                 if let Some(prompt) = retry_prompt {
+                    deferred_calls.clear();
                     sampling_timing_guard.mark_resampled();
                     response_completed = false;
                     response_id_for_assessment = None;
@@ -4272,6 +4423,23 @@ async fn try_run_sampling_request(
         *unfinished_plan_id = state.plan_item_state.unfinished_id();
     }
 
+    if let Some(pending) = journal
+        && !deferred_calls.is_empty()
+        && outcome.is_ok()
+        && response_completed
+    {
+        let _timing = turn_context
+            .turn_timing_state
+            .begin_tool_blocking(tool_runtime.batch_timing());
+        run_journaled_group(
+            &sess,
+            &step_context,
+            &pending,
+            deferred_calls,
+            tool_cancellation,
+        )
+        .await?;
+    }
     if !in_flight.is_empty() || !completed_tools.is_empty() {
         let _tool_blocking_timing_guard = turn_context
             .turn_timing_state

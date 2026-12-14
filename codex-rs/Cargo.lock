@@ -2671,6 +2671,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "codex-claude-code"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "nix 0.31.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "codex-cli"
 version = "0.0.0"
 dependencies = [
@@ -3987,6 +3998,7 @@ dependencies = [
  "schemars 0.8.22",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -15279,6 +15291,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "codex-claude-code",
  "codex-cloud-config",
  "codex-config",
  "codex-core",
@@ -15290,6 +15303,7 @@ dependencies = [
  "codex-login",
  "codex-model-provider",
  "codex-model-provider-info",
+ "codex-models-manager",
  "codex-protocol",
  "codex-thread-store",
  "codex-tools",

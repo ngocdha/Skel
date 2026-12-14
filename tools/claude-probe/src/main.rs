@@ -1,11 +1,8 @@
-mod process;
-mod protocol;
-mod team;
+use codex_claude_code::{process, protocol, python, team};
 
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -18,14 +15,6 @@ use team::{Policy, Team};
 
 const BROKEN: &str = "def add(a, b):\n    return a - b\n";
 const FIXED: &str = "def add(a, b):\n    return a + b\n";
-
-fn python(cwd: &Path, script: &str) -> Command {
-    let mut cmd = Command::new("/usr/bin/python3");
-    cmd.env_clear()
-        .current_dir(cwd)
-        .args(["-I", "-S", "-B", "-c", script]);
-    cmd
-}
 
 // Neither test code nor executable arguments come from the model.
 fn verify(root: &Path, stop: &AtomicBool, expected: &[u8]) -> Result<()> {
@@ -49,7 +38,12 @@ struct Counts {
     writes: usize,
 }
 
-fn experiment(backend: &mut Team, stop: &AtomicBool, counts: &mut Counts) -> Result<()> {
+fn experiment(
+    backend: &mut Team,
+    stop: &AtomicBool,
+    counts: &mut Counts,
+    plumbing: bool,
+) -> Result<()> {
     let live = backend.live();
     let fixture = tempfile::tempdir()?;
     let root = fixture.path();
@@ -60,13 +54,23 @@ fn experiment(backend: &mut Team, stop: &AtomicBool, counts: &mut Counts) -> Res
         json!({"user":"Repair add in calc.py. Test add(7, 3) expected 10, got 4. Replace just the arithmetic expression."}),
     ];
     let mut ids = HashSet::new();
+    if plumbing {
+        history = vec![json!({"user":"Return READY in the final answer field."})];
+    }
+    let effort = if plumbing { "low" } else { "medium" };
     for step in 1..=3 {
         let cwd = tempfile::tempdir()?;
         let sentinel = format!(
             "probe-{}",
             cwd.path().file_name().unwrap().to_string_lossy()
         );
-        let prompt = protocol::system_prompt(&sentinel);
+        let prompt = if plumbing {
+            format!(
+                r#"Return exactly this JSON object and nothing else: {{"sentinel":"{sentinel}","decision":{{"action":"final","answer":"READY"}}}}"#
+            )
+        } else {
+            protocol::system_prompt(&sentinel)
+        };
         let input = serde_json::to_vec(&history)?;
         let start = std::time::Instant::now();
         let (mut cmd, policy) = backend.checked_command(cwd.path(), step, stop)?;
@@ -81,31 +85,7 @@ fn experiment(backend: &mut Team, stop: &AtomicBool, counts: &mut Counts) -> Res
             Ok(())
         };
         check_workspace()?;
-        cmd.args([
-            "--safe-mode",
-            "--restricted",
-            "--print",
-            "--verbose",
-            "--output-format",
-            "stream-json",
-            "--model",
-            MODEL,
-            "--max-turns",
-            "1",
-            "--no-session-persistence",
-            "--system-prompt-snapshot",
-            "off",
-            "--tools",
-            "",
-            "--strict-mcp-config",
-            "--disable-slash-commands",
-            "--permission-mode",
-            "dontAsk",
-            "--settings",
-            team::SETTINGS,
-            "--system-prompt",
-            &prompt,
-        ]);
+        team::configure(&mut cmd, &prompt, effort);
         let preflight_us = start.elapsed().as_micros();
         counts.invocations += 1;
         let (out, timing) = process::run(&mut cmd, &input, stop, Duration::from_secs(45))?;
@@ -120,9 +100,16 @@ fn experiment(backend: &mut Team, stop: &AtomicBool, counts: &mut Counts) -> Res
         ensure!(!stop.load(Ordering::SeqCst), "interrupted");
         println!(
             "{}",
-            json!({"live":live,"step":step,"model":MODEL,"version":VERSION,"stdin_bytes":input.len(),
+            json!({"live":live,"step":step,"model":MODEL,"effort":effort,"version":VERSION,"stdin_bytes":input.len(),
             "managed_policy":policy == Policy::ManagedSecurity,"preflight_us":preflight_us,"system_bytes":prompt.len(),"timing":timing,"usage":usage})
         );
+        if plumbing {
+            ensure!(
+                matches!(decision, Decision::Final { answer } if answer == "READY"),
+                "unexpected plumbing decision"
+            );
+            return Ok(());
+        }
         if let Decision::Read { id, path } | Decision::Replace { id, path, .. } = &decision {
             ensure!(
                 path == "calc.py" && !id.trim().is_empty() && ids.insert(id.clone()),
@@ -162,9 +149,11 @@ fn main() -> Result<()> {
         signal_hook::flag::register(sig, stop.clone())?;
     }
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let mut backend = match args.as_slice() {
+    let plumbing = args.first().is_some_and(|a| a == "--plumbing");
+    let mut backend = match &args[usize::from(plumbing)..] {
+        [] if plumbing => Team::fixture("plumbing"),
         [] => Team::fixture("ok"),
-        [mode] if mode == "--fixture-managed" => Team::fixture("managed"),
+        [mode] if !plumbing && mode == "--fixture-managed" => Team::fixture("managed"),
         [live, confirmation]
             if live == "--live" && confirmation == "--verified-team-credits-disabled" =>
         {
@@ -175,7 +164,7 @@ fn main() -> Result<()> {
         ),
     };
     let mut counts = Counts::default();
-    let result = experiment(&mut backend, &stop, &mut counts);
+    let result = experiment(&mut backend, &stop, &mut counts, plumbing);
     println!(
         "{}",
         json!({"live":backend.live(), "verified":result.is_ok(),
@@ -194,6 +183,7 @@ mod tests {
             &mut Team::fixture(case),
             &AtomicBool::new(false),
             &mut counts,
+            false,
         );
         assert_eq!(result.is_ok(), success, "{case} {result:?}");
         assert_eq!(counts.reads, 1, "{case}");
@@ -202,7 +192,7 @@ mod tests {
 
     #[test]
     fn repair_and_replay() {
-        for case in ["ok", "usage"] {
+        for case in ["ok", "usage", "thinking", "warning"] {
             let c = fixture(case, true);
             assert_eq!((c.invocations, c.writes), (3, 1));
         }
@@ -253,6 +243,9 @@ mod tests {
     #[test]
     fn reject_ambiguous_decisions_and_events() {
         for case in [
+            "warning_overage",
+            "warning_missing",
+            "credits_required",
             "duplicate_field",
             "extra_field",
             "duplicate_action",

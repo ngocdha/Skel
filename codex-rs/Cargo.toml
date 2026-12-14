@@ -34,6 +34,7 @@ members = [
     "code-mode-runtime",
     "plugin-host",
     "codex-home",
+    "claude-code",
     "cloud-config",
     "cli",
     "collaboration-mode-templates",
@@ -217,6 +218,7 @@ codex-build-info = { path = "build-info" }
 codex-chatgpt = { path = "chatgpt" }
 codex-client = { path = "codex-client" }
 codex-collaboration-mode-templates = { path = "collaboration-mode-templates" }
+codex-claude-code = { path = "claude-code" }
 codex-cloud-config = { path = "cloud-config" }
 codex-code-mode = { path = "code-mode" }
 codex-code-mode-protocol = { path = "code-mode-protocol" }

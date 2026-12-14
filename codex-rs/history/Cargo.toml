@@ -20,6 +20,7 @@ codex-utils-model-facing-id = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 
 [dev-dependencies]
 codex-thread-context-ids-test-support = { workspace = true }

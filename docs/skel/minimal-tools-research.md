@@ -98,5 +98,5 @@ meet the contract should remain text-only or unsupported.
    creation and deletion separately before considering full replacement.
    Check page boundaries, long lines, Unicode and permission errors for `read`.
 
-The Skel handler has local fixture coverage on Chat and Responses. Live
-model compatibility and the separate Claude CLI integration remain open.
+The Skel handler has local fixture coverage on Chat and Responses. The
+[Claude CLI integration](claude-probe.md) also passed live read and repair checks on macOS arm64.

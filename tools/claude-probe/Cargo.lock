@@ -31,10 +31,20 @@ name = "claude-probe"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "codex-claude-code",
+ "serde_json",
+ "signal-hook",
+ "tempfile",
+]
+
+[[package]]
+name = "codex-claude-code"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
  "nix",
  "serde",
  "serde_json",
- "signal-hook",
  "tempfile",
 ]
 

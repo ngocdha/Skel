@@ -4606,7 +4606,23 @@ impl Session {
                 .map(RolloutItem::EventMsg)
                 .chain(items.into_iter().map(RolloutItem::ResponseItem))
                 .collect::<Vec<_>>();
-            if let Some(write) = review_write {
+            if rollout_items
+                .iter()
+                .any(RolloutItem::is_tool_journal_record)
+            {
+                // Bypass best-effort persistence. The local writer acknowledges
+                // these records only after syncing the canonical rollout.
+                if review_write.is_some() {
+                    return Err(std::io::Error::other(
+                        "cannot journal a deferred review write",
+                    ));
+                }
+                self.live_thread()
+                    .ok_or_else(|| std::io::Error::other("missing tool journal"))?
+                    .append_items(&rollout_items)
+                    .await
+                    .map_err(std::io::Error::other)?;
+            } else if let Some(write) = review_write {
                 if let Some(recording) =
                     self.start_review_write(rollout_items, write, early_guard.take())
                 {

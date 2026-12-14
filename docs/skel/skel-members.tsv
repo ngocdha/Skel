@@ -19,6 +19,7 @@ codex-aws-auth	1	1	aws-auth/Cargo.toml
 codex-backend-client	1	1	backend-client/Cargo.toml
 codex-backend-openapi-models	1	1	codex-backend-openapi-models/Cargo.toml
 codex-build-info	1	1	build-info/Cargo.toml
+codex-claude-code	1	1	claude-code/Cargo.toml
 codex-client	1	1	codex-client/Cargo.toml
 codex-cloud-config	1	1	cloud-config/Cargo.toml
 codex-code-mode	1	1	code-mode/Cargo.toml

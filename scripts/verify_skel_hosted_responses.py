@@ -1,0 +1,221 @@
+"""Exercise built-in Responses using a local TLS terminator and a disposable auth file."""
+
+import argparse
+import json
+import ssl
+import subprocess
+import tempfile
+from pathlib import Path
+
+from probe_agent_profile import fixture_env, reply
+from verify_agent_routes import listener
+from verify_skel import CHECK, PATCH, PROMPT, checkout, require, snapshot, verify
+from verify_skel_chat import ChatFixture, fixture_tls
+
+TOKEN = "synthetic-responses-only"
+OTHER = "synthetic-claude-only"
+
+
+class HostedResponses(ChatFixture):
+    # The CONNECT listener never resolves this name or forwards connections.
+    host = "api.openai.com"
+
+    def do_GET(self):
+        # Reject upgrades explicitly to exercise built-in HTTP fallback.
+        self.send_error(426)
+
+    def do_POST(self):
+        server = self.server
+        if self.path != "/v1/responses" or not isinstance(
+            self.connection, ssl.SSLSocket
+        ):
+            self.send_error(400)
+            return
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        server.requests.append(request)
+        index = len(server.requests)
+        if server.case in ("unauthorized", "bad-request", "outage"):
+            self.send_response(
+                {"unauthorized": 401, "bad-request": 400, "outage": 503}[server.case]
+            )
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"error":{"message":"fixture error"}}')
+            return
+        commands = [
+            PATCH,
+            'test -z "${CLAUDE_CODE_OAUTH_TOKEN+x}${ANTHROPIC_API_KEY+x}${ANTHROPIC_AUTH_TOKEN+x}${OPENAI_API_KEY+x}" && '
+            + CHECK,
+        ]
+        if index <= len(commands):
+            payload = reply(
+                True,
+                index,
+                call_id=f"call_{index}",
+                arguments={"cmd": commands[index - 1], "login": False},
+            )
+        else:
+            payload = reply(False, index)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+def check(binary, server, root, case):
+    env = fixture_env(root)
+    cwd = checkout(root, env)
+    before = snapshot(cwd.parent)
+    env.update(
+        HTTPS_PROXY=f"http://127.0.0.1:{server.server_port}",
+        CLAUDE_CODE_OAUTH_TOKEN=OTHER,
+        ANTHROPIC_API_KEY=OTHER,
+        ANTHROPIC_AUTH_TOKEN=OTHER,
+    )
+    if case != "untrusted-ca":
+        env["CODEX_CA_CERTIFICATE"] = str(server.ca)
+    home = root / "home"
+    (home / "config.toml").write_text("""model = "fixture-model"
+model_provider = "openai"
+sandbox_mode = "workspace-write"
+approval_policy = "never"
+cli_auth_credentials_store = "file"
+check_for_update_on_startup = false
+[features]
+api_key_model_discovery = false
+unbounded_connection_retries = false
+""")
+    (home / "hosted.config.toml").write_text("")
+    auth = home / "auth.json"
+    auth.write_text(json.dumps({"OPENAI_API_KEY": TOKEN}))
+    server.case = case
+    server.rejected_tls = False
+    server.requests, server.attempts = [], []
+
+    def run(*args):
+        proc = subprocess.run(
+            [binary, "--profile", "hosted", "--json", *args],
+            env=env,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        out = proc.stdout + proc.stderr
+        require(TOKEN not in out and OTHER not in out, case, "credential in output")
+        require((proc.returncode == 0) == (case == "repair"), case, out[-600:])
+        return [json.loads(s) for s in proc.stdout.splitlines()]
+
+    def saw_test():
+        return any(
+            item.get("type") == "function_call_output"
+            and item.get("call_id") == "call_2"
+            and "test_passed" in str(item.get("output"))
+            for item in server.requests[-1]["input"]
+        )
+
+    events = run("exec", PROMPT)
+    verify(cwd, before, case == "repair")
+    if case == "repair":
+        thread = events[0]["data"]["thread_id"]
+        require(
+            len(server.requests) == 3 and saw_test(),
+            case,
+            "missing test",
+        )
+        auth.write_text(json.dumps({"OPENAI_API_KEY": TOKEN + "-rotated"}))
+        events = run("resume", thread, "Confirm without changing files.")
+        require(
+            events[0]["data"]["thread_id"] == thread
+            and len(server.requests) == 4
+            and saw_test(),
+            case,
+            "replay",
+        )
+        verify(cwd, before, True)
+        (history,) = (home / "sessions").rglob("*.jsonl")
+        text = history.read_text()
+        route = json.loads(text.splitlines()[0])["payload"]["route"]
+        require(
+            route["provider"] == "openai"
+            and route["base_url"] == "https://api.openai.com/v1"
+            and TOKEN not in text
+            and OTHER not in text,
+            case,
+            "route or secrets",
+        )
+    elif case == "untrusted-ca":
+        require(
+            server.rejected_tls and not server.requests,
+            case,
+            "certificate accepted or no handshake",
+        )
+    else:
+        require(
+            (
+                2 <= len(server.requests) <= 5
+                if case == "outage"
+                else len(server.requests) == 1
+            )
+            and events[-1]["type"] == "turn.failed",
+            case,
+            (len(server.requests), events[-1]["type"] if events else "startup failure"),
+        )
+    posts = 0
+    for method, path, headers, tls in server.attempts:
+        require(OTHER not in str(headers), case, "other credentials")
+        if method == "CONNECT":
+            require(
+                not tls
+                and path == f"{server.RequestHandlerClass.host}:443"
+                and "Authorization" not in headers,
+                case,
+                "proxy destination or auth",
+            )
+        elif method == "GET":
+            require(
+                tls
+                and path == "/v1/responses"
+                and headers.get("Upgrade", "").lower() == "websocket"
+                and headers.get("Authorization")
+                == "Bearer " + TOKEN + ("-rotated" if posts == 3 else ""),
+                case,
+                "invalid WebSocket upgrade",
+            )
+        else:
+            posts += 1
+            require(
+                tls
+                and method == "POST"
+                and path == "/v1/responses"
+                and headers.get("Authorization")
+                == "Bearer "
+                + TOKEN
+                + ("-rotated" if posts == 4 and case == "repair" else ""),
+                case,
+                (method, path),
+            )
+    require(
+        posts == len(server.requests)
+        and OTHER not in str(server.requests)
+        and TOKEN not in str(server.requests),
+        case,
+        "requests or credentials",
+    )
+    print(f"hosted Responses {case} passed ({posts} POSTs)", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, required=True)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as certs, listener(HostedResponses) as server:
+        server.hosted = True
+        server.tls = fixture_tls(Path(certs), host=HostedResponses.host)
+        server.ca = Path(certs) / "ca.pem"
+        for case in ["repair", "unauthorized", "bad-request", "outage", "untrusted-ca"]:
+            with tempfile.TemporaryDirectory() as temp:
+                check(args.binary.resolve(), server, Path(temp).resolve(), case)

@@ -96,6 +96,45 @@ using `skel resume --profile NAME --confirm-legacy-route THREAD_ID`.
 Confirmation applies to that invocation only. It leaves the older metadata
 unchanged and cannot override a recorded mismatch or an unknown version.
 
+### After an interrupted command
+
+Persistent Skel threads wait for a complete response and sync the entire
+group of direct tool calls to the rollout before dispatch. Each record
+identifies the turn, model step, call ID and position within the group.
+A SHA-256 digest covers the tool name and arguments. Skel runs the group
+in order and syncs each result before it starts the next tool or model
+request. A command that returns a running terminal can still continue in
+the background. The journal metadata stays local.
+Earlier unmarked calls and `--ephemeral` sessions lack this protection.
+
+On resume, Skel checks the original rollout under the writer lock, including
+records before the latest compaction. This adds a full scan on restart.
+Completed call/result pairs replay through normal history. If a result is
+missing, Skel stops before inference, even for a read-only call. Inspect
+the working tree, running processes and any external effects of the command.
+Resolve uncertain changes before starting a fresh thread. There is no
+in-place reconciliation command yet. A shell command can have effects
+outside the checkout, and a recorded result cannot prevent a later model
+step from independently requesting the same action.
+
+### When the context fills
+
+Device Responses, Claude Code and both Chat routes use the selected model to summarize
+history without tools. In a persistent thread with journaled calls, local
+compaction keeps the original task and the last complete group of calls and
+results alongside recent user messages. It preserves the Chat assistant
+text associated with that group. Earlier groups can be summarized. Tool
+output limits still apply, so recheck older evidence before relying on it.
+On restart, Skel compares the retained call IDs and argument digests with
+the original journal. This does not authenticate a modified rollout.
+
+If the provider reports context overflow before accepted output and there
+is previous model work, Skel can compact and retry the model step once.
+Chat can also detect an oversized request locally, including its tool
+catalog. A fresh prompt that exceeds the estimate fails before dispatch.
+An oversized summary request, an invalid summary or a second overflow
+stops recovery. Skel does not retry by dropping one call at a time.
+
 ## Choose a route
 
 Each named profile selects a model and provider. Put the provider definition in
@@ -106,6 +145,7 @@ show how to select the protocol independently of where the model runs.
 | Provider | Wire | Current behavior |
 | --- | --- | --- |
 | Built-in `openai` | Responses | Uses the configured credential store in the isolated home, HTTP and eligible WebSockets. |
+| `claude_code` | Hosted subprocess | [Claude Code](#use-claude-code) returns a single validated proposal using an explicitly verified Team seat. |
 | `hosted_chat` | Chat | Streams over HTTPS to a pinned domain with a `/v1` base and `env_key = "HOSTED_CHAT_API_KEY"`. |
 | Custom loopback provider such as `device_chat` | Chat | Streams text and direct function calls over HTTP without a hosted key. |
 | Custom loopback provider such as `device_responses` | Responses | Sends full history over HTTP with direct tools and local compaction. Studio has its own key as described below. |
@@ -160,6 +200,65 @@ This build makes no air-gap guarantee.
 Use a direct-tool model. Code Mode models, remote execution, automatic approval
 review and required unsupported integrations fail closed.
 
+## Use Claude Code
+
+This opt-in hosted route sends instructions, transcript, tool schemas and tool
+results to Claude via the official CLI. Only use it with projects approved for
+hosted processing. It requires the native Claude Code 2.1.346 installation,
+a first-party Claude.ai Team login and the exact model `claude-haiku-5-5`.
+Login and refresh stay with Claude Code. The [probe report](claude-probe.md)
+describes the billing and isolation checks.
+
+Place [claude.config.toml](claude.config.toml) in the Skel home as
+`claude.config.toml`. Keep the read-only, on-request defaults for interactive
+approval. The example selects the built-in catalog. Remove any inherited
+`model_catalog_json` or Responses-only settings from this profile.
+The `chat` setting selects the ordered text and tool projection. The
+`claude-code://team` marker cannot serve HTTP requests.
+
+**Before every launch**, verify that included Team usage is available and
+that usage credits and paid overage are disabled for this seat. CLI login
+status can omit the overage setting. Supply the flag only after confirming
+both. Without confirmation, use the offline fixtures below.
+
+```sh
+"$agent" --profile claude --verified-team-credits-disabled
+"$agent" exec --profile claude --verified-team-credits-disabled "Read counter.py and explain increment"
+"$agent" resume --profile claude --verified-team-credits-disabled THREAD_ID
+```
+
+Skel requires the original account, organization, policy, CLI version and
+model for resume. It stores a fingerprint instead of the email and organization
+ID. Legacy confirmation cannot override this check. Provider keys, proxy
+variables or a changed managed plugin inventory block the run. Resolve the
+cause before explicitly resuming. No automatic model or credential fallback
+is available.
+
+Haiku Medium receives one step at a time in a fresh working directory.
+Skel limits projected input to 256 KiB and stdout to 64 KiB. Each preflight
+command has a ten-second deadline and inference has 45 seconds. Skel checks
+the whole response before dispatching a tool. The trace records
+`claude_code_proposal`. All file access, approvals, execution, local
+compaction and history remain in the host. Haiku Low is reserved for
+[plumbing checks](claude-probe.md#reproduce).
+
+The [Claude verifier](../../scripts/verify_skel_claude.py) defaults to a
+fixture-only build. This build cannot start the installed Claude CLI.
+Copy it before rebuilding the regular binary.
+
+```sh
+(cd codex-rs && cargo build --locked -p skel --features claude-fixtures)
+cp codex-rs/target/debug/skel codex-rs/target/debug/skel-fixture
+python3 scripts/verify_skel_claude.py --binary codex-rs/target/debug/skel-fixture
+(cd codex-rs && cargo build --locked -p skel)
+```
+
+After verifying the seat, use the regular binary with
+`python3 scripts/verify_skel_claude.py --binary "$agent" --live --verified-team-credits-disabled`
+for two synthetic repairs. The batch case grants workspace writes in a disposable
+checkout, then verifies a cold resume. The terminal case approves only the
+expected one-line patch. Both cases consume included subscription usage.
+
 ## Use Unsloth Studio
 
 Open Studio and load a local GGUF model. Start with
@@ -201,7 +300,7 @@ restart checks, including a stock timeout and retry.
 ## Verify without a model
 
 The tests use Python 3.11+, Git, a POSIX shell, a PTY and a loopback listener.
-The Chat verifier also needs the OpenSSL CLI with `req -addext` support.
+The hosted Responses, Chat and recovery verifiers also need the OpenSSL CLI with `req -addext` support.
 Run them from the repository root. Set `stock` to a pinned binary or use
 `stock=$(command -v codex)` for a separate installed-CLI comparison.
 
@@ -211,6 +310,8 @@ python3 scripts/verify_skel.py --cli skel --binary "$agent"
 python3 scripts/verify_skel.py --cli skel --binary "$agent" --case startup
 python3 scripts/verify_agent_routes.py --binary "$agent"
 python3 scripts/verify_skel_chat.py --binary "$agent"
+python3 scripts/verify_skel_hosted_responses.py --binary "$agent"
+python3 scripts/verify_skel_recovery.py --binary "$agent"
 python3 scripts/probe_agent_profile.py --cli stock --binary "$stock" --timing-pairs 3
 python3 scripts/probe_agent_profile.py --cli skel --binary "$agent" --timing-pairs 3
 python3 scripts/agent_dependency_graph.py skel
@@ -239,20 +340,55 @@ the harness against binaries you trust.
 
 ## Phase 4 qualification
 
-The first Apple Silicon checks used isolated homes, synthetic credentials
-and the [offline direct-tool build](baseline/README.md#reproduce-the-build).
-The results below cover the resume checks in the current fixture suite.
+The 14 December 2026 offline checks used isolated homes, synthetic credentials
+and the [offline direct-tool build](baseline/README.md#reproduce-the-build)
+on macOS 27.2.1 arm64 with Rust 1.100.1. The debug build used the working
+tree based on `420c4962bb`. Its SHA-256 was
+`bd17951e97eb9c786adac9c025e8609e6cb513c7041cd9ddb12047fe7289f3e0`.
 
 | Route | Local evidence | Live qualification |
 | --- | --- | --- |
-| Device Responses | Repair and restart passed. Changes to the profile, endpoint, wire, model, permissions or version stopped before a model request. Legacy confirmation passed. | Pending |
-| Device Chat | Tool groups replayed on restart. Switching to Responses stopped before dispatch. | Pending |
-| Hosted Chat | Loopback TLS repair and restart passed. A changed host stopped before a proxy connection. | Pending |
-| Hosted Responses | An offline test distinguished synthetic API-key and ChatGPT routes and checked key rotation. A hosted transport fixture is still needed. | Pending |
+| Device Responses | 12 recovery cases passed. Legacy confirmation and crash checks passed. A crash after a write left one marker. Resume refused the unfinished call. | Pending |
+| Device Chat | 13 recovery cases passed, including the local size estimate. Partial groups and a switch to Responses stopped before dispatch. | Pending |
+| Hosted Chat | 13 recovery cases passed over loopback TLS. Partial groups and a changed host stopped before a proxy connection. | Pending |
+| Hosted Responses | Five [loopback TLS cases](../../scripts/verify_skel_hosted_responses.py) passed, including HTTP fallback after a rejected upgrade, repair and cold resume with a rotated synthetic key. | Pending |
+| Claude Code Team | 26 [fixture cases](../../scripts/verify_skel_claude.py) passed, including rejected credentials, policy change, duplicate proposals, quota recovery, denial and child cancellation. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64. Native Linux remains open. |
 | ChatGPT subscription | Reserved profile refused before inference with synthetic keys present. Login, refresh, quota and billing checks remain open. | Blocked pending billing verification |
 
-The thread-store test checks that the route survives a compaction checkpoint.
-The full [failure matrix](../../skel-plan.md#qualification-matrix), durable
-call tracking and crash recovery, device egress and memory tests, and native
-x86-64 GNU/Linux qualification remain open. Claude integration stays deferred.
+The hosted Responses listener never forwards traffic. It verified a shell
+test with synthetic Claude credentials excluded, one POST each after HTTP
+400 and 401, five attempts during a 503 outage and zero POSTs when TLS trust
+failed. Skel disables unbounded connection retries. Core owns the retry
+budget after provider-specific authentication recovery. The stock application
+keeps its original retry settings.
+
+The [route verifier](../../scripts/verify_agent_routes.py) also checks a
+changed argument digest, a torn record, an unfinished call hidden by a
+synthetic compaction checkpoint and interrupted or malformed Responses
+batches. The recorder test forces a directory sync failure and verifies
+that the writer reports the error before acknowledging an intent.
+
+The [recovery verifier](../../scripts/verify_skel_recovery.py) exercises
+the following cases on all three stateless routes with `fixture-model`.
+
+- A 16,384-token window and scripted usage trigger compaction. The summary
+  omits the diff and failing test. Both results and a late instruction
+  survive the next request and a fresh process. Changing a call in the
+  saved checkpoint blocks resume before a request.
+- A context error allows one retry. Repeated overflow, an oversized
+  compaction request and a tool call in place of a summary stop the turn.
+- Ctrl-C after one write stops a shell and its child, cancels a queued
+  write and preserves all three outcomes for the next process.
+- Terminal approval permits an independently verified repair. Denial,
+  cancellation during approval and unattended denial leave the tree
+  unchanged. Replacing the target with a symlink or changing the line being
+  patched while approval is pending preserves those edits.
+
+Both Chat fixtures also fill the local request estimate with earlier text.
+The listener receives only the smaller summarization request and the
+compacted continuation for that turn.
+
+The remaining [failure matrix](../../skel-plan.md#qualification-matrix),
+live repairs, device egress and memory tests, subscription checks and
+native x86-64 GNU/Linux qualification remain open.
 Stock Codex remains the control.

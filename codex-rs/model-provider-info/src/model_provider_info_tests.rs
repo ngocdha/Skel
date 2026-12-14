@@ -7,7 +7,12 @@ use tempfile::tempdir;
 
 #[test]
 fn validated_routes_cannot_be_granted_by_provider_config() {
-    for route in [ValidatedRoute::Device, ValidatedRoute::HostedChat] {
+    for route in [
+        ValidatedRoute::Device,
+        ValidatedRoute::HostedChat,
+        ValidatedRoute::HostedResponses,
+        ValidatedRoute::ClaudeCode,
+    ] {
         let caps = ModelProviderCapabilities {
             validated_route: Some(route),
             ..Default::default()

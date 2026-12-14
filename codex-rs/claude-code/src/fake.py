@@ -8,9 +8,11 @@ case, invocation, *args = sys.argv[1:]
 assert not any(
     k.startswith(("OPENAI", "ANTHROPIC", "CLAUDE", "AWS", "CODEX")) for k in os.environ
 )
-settings = '{"disableAllHooks":true,"autoMemoryEnabled":false,"alwaysThinkingEnabled":false,"enabledPlugins":{"cc-plugin-agents-md@builtin":false,"cc-plugin-plugin-authoring@builtin":false,"cc-plugin-privacy@builtin":false,"cc-plugin-telemetry@builtin":false,"cc-plugin-verbs@builtin":false}}'
+settings = '{"disableAllHooks":true,"autoMemoryEnabled":false,"fallbackModel":[],"enabledPlugins":{"cc-plugin-agents-md@builtin":false,"cc-plugin-plugin-authoring@builtin":false,"cc-plugin-privacy@builtin":false,"cc-plugin-telemetry@builtin":false,"cc-plugin-verbs@builtin":false}}'
 policy = "cc-plugin-sec-default@builtin"
 base = ["--safe-mode", "--restricted"]
+skel = case.startswith("skel_")
+case = case.removeprefix("skel_")
 managed = case.startswith("managed")
 fault = case if invocation == "2" else ""
 
@@ -22,13 +24,16 @@ if args == base + ["auth", "status", "--json"]:
     print(
         json.dumps(
             {
-                "loggedIn": True,
+                "loggedIn": case != "signed_out",
+                "expired": case == "expired",
                 "apiProvider": "firstParty",
                 "authMethod": "claude.ai",
                 "subscriptionType": "team",
-                "apiKeySource": None,
-                "extraUsageEnabled": False,
-                "orgId": "other" if fault == "managed_account" else "fixture",
+                "apiKeySource": "user" if case == "api_key" else None,
+                "extraUsageEnabled": case == "credits",
+                "orgId": "other"
+                if fault == "managed_account" or case == "other_seat"
+                else "fixture",
                 "email": "fixture@example.invalid",
             }
         )
@@ -69,7 +74,9 @@ assert args[:-1] == base + [
     "--output-format",
     "stream-json",
     "--model",
-    "claude-sonnet-4-6",
+    "claude-haiku-5-5",
+    "--effort",
+    "low" if case == "plumbing" else "medium",
     "--max-turns",
     "1",
     "--no-session-persistence",
@@ -87,31 +94,90 @@ assert args[:-1] == base + [
 ]
 sentinel = args[-1].split('"sentinel":"')[1].split('"')[0]
 history = json.load(sys.stdin)
-assert history[0]["user"].startswith("Repair add")
-step = len(history)
-assert step == {"1": 1, "2": 4, "3": 6}[invocation]
-read = {"action": "read", "id": "1", "path": "calc.py"}
-replace = {
-    "action": "replace",
-    "id": "2",
-    "path": "calc.py",
-    "old": "a - b",
-    "new": "a + b",
-}
-if step == 1:
-    decision = read
-else:
-    assert history[1] == {"decision": read}
-    assert history[2] == {"id": "1", "result": "def add(a, b):\n    return a - b\n"}
-    assert history[3] == {
-        "user": "After verification, set the final JSON decision answer field to FIXED-26. Keep the sentinel and decision envelope."
+if skel:
+    import time
+    from pathlib import Path
+
+    assert history["transport"] == "claude_code_proposal"
+    assert history["model"] == "claude-haiku-5-5"
+    functions = {
+        t["function"]["name"]: t["function"]["parameters"] for t in history["tools"]
     }
-    if step == 4:
-        decision = replace
+    assert "path" in functions["read"]["properties"]
+    assert "patch" in functions["apply_patch"]["properties"]
+    messages = history["messages"]
+    assert messages[0]["role"] == "system"
+    replies = [m for m in messages if m["role"] == "tool"]
+    step = len(replies)
+    logs = Path.cwd().parent
+    with (logs / "fixture-invocations").open("a") as log:
+        print(invocation, file=log)
+    if fault == "cancel":
+        if os.fork() == 0:
+            (logs / "fixture-child").write_text(str(os.getpid()))
+            time.sleep(15)
+            (logs / "orphan").touch()
+            sys.exit()
+        time.sleep(15)
+    if step == 0:
+        decision = {
+            "action": "tool",
+            "id": "1",
+            "name": "read",
+            "arguments": {"path": "counter.py"},
+        }
+    elif step == 1:
+        assert "return n - 1" in replies[0]["content"]
+        decision = {
+            "action": "tool",
+            "id": "2",
+            "name": "apply_patch",
+            "arguments": {
+                "patch": "*** Begin Patch\n*** Update File: counter.py\n@@\n-    return n - 1\n+    return n + 1\n*** End Patch\n"
+            },
+        }
+        if fault == "unknown":
+            decision["name"] = "not_a_tool"
+        if fault == "schema":
+            decision["arguments"]["extra"] = True
     else:
-        assert step == 6 and history[4] == {"decision": replace}
-        assert history[5] == {"id": "2", "result": "independent tests passed"}
-        decision = {"action": "final", "answer": "FIXED-26"}
+        assert step == 2 and replies[1]["tool_call_id"] == "2"
+        decision = {
+            "action": "final",
+            "answer": "REPLAY-35"
+            if "REPLAY-35" in messages[-1]["content"]
+            else "FIXED-35",
+        }
+else:
+    assert history[0]["user"].startswith(
+        "Return" if case == "plumbing" else "Repair add"
+    )
+    step = len(history)
+    assert step == {"1": 1, "2": 4, "3": 6}[invocation]
+    read = {"action": "read", "id": "1", "path": "calc.py"}
+    replace = {
+        "action": "replace",
+        "id": "2",
+        "path": "calc.py",
+        "old": "a - b",
+        "new": "a + b",
+    }
+    if case == "plumbing":
+        decision = {"action": "final", "answer": "READY"}
+    elif step == 1:
+        decision = read
+    else:
+        assert history[1] == {"decision": read}
+        assert history[2] == {"id": "1", "result": "def add(a, b):\n    return a - b\n"}
+        assert history[3] == {
+            "user": "After verification, set the final JSON decision answer field to FIXED-26. Keep the sentinel and decision envelope."
+        }
+        if step == 4:
+            decision = replace
+        else:
+            assert step == 6 and history[4] == {"decision": replace}
+            assert history[5] == {"id": "2", "result": "independent tests passed"}
+            decision = {"action": "final", "answer": "FIXED-26"}
 
 # Fail at the mutation boundary, after a valid read. Also try replaying a completed edit.
 if step == 6 and case in ("repeat", "new_id"):
@@ -135,7 +201,7 @@ if fault == "tool":
 if fault == "oversized":
     print("x" * 65537)
     sys.exit()
-model = "claude-sonnet-4-6"
+model = "claude-haiku-5-5"
 plugins = [{"name": "cc-plugin-sec-default"}] if managed else []
 if fault == "plugin":
     plugins = [{"name": "unexpected"}]
@@ -210,9 +276,35 @@ if fault == "mixed":
     assistant["message"]["content"].append({"type": "tool_use", "name": "Bash"})
 if fault == "incomplete":
     assistant["message"]["stop_reason"] = "max_tokens"
+if fault == "thinking":
+    print(
+        json.dumps(
+            {
+                "type": "system",
+                "subtype": "thinking_tokens",
+                "estimated_tokens": 10,
+                "estimated_tokens_delta": 10,
+            }
+        )
+    )
+    for kind in ["thinking", "redacted_thinking"]:
+        print(
+            json.dumps(
+                {
+                    "type": "assistant",
+                    "message": {"model": model, "content": [{"type": kind}]},
+                }
+            )
+        )
 print(json.dumps(assistant))
 if fault != "no_rate":
     info = {"status": "allowed"}
+    if fault.startswith("warning"):
+        info["status"] = "allowed_warning"
+        if fault != "warning_missing":
+            info["overageEnabled"] = fault == "warning_overage"
+    if fault == "credits_required":
+        info["errorCode"] = "credits_required"
     if fault != "unknown_rate":
         info["isUsingOverage"] = fault == "overage"
     print(json.dumps({"type": "rate_limit_event", "rate_limit_info": info}))

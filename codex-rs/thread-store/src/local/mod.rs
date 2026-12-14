@@ -161,7 +161,7 @@ pub use rollout_migration::RolloutMigrationStatus;
 /// behavior needed for SQLite-less reads, repair, and old local rollout files.
 #[derive(Clone)]
 pub struct LocalThreadStore {
-    route: Option<Box<SessionRoute>>,
+    pub(super) route: Option<Box<SessionRoute>>,
     allow_legacy_route: bool,
     pub(super) config: LocalThreadStoreConfig,
     live_recorders: Arc<Mutex<HashMap<ThreadId, LiveRecorderEntry>>>,

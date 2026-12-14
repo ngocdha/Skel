@@ -10,6 +10,22 @@ fn probe() -> Command {
 }
 
 #[test]
+fn plumbing_is_one_low_effort_step() {
+    let out = probe().arg("--plumbing").output().unwrap();
+    assert!(out.status.success());
+    let rows: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["effort"], "low");
+    assert_eq!(rows[0]["model"], "claude-haiku-5-5");
+    assert_eq!(rows[1]["invocations"], 1);
+    assert_eq!(rows[1]["writes"], 0);
+}
+
+#[test]
 fn default_run_is_offline_and_reports_unknown_usage() {
     verify_replay(&[], false);
 }
@@ -43,6 +59,8 @@ fn verify_replay(args: &[&str], managed: bool) {
     let mut size = 0;
     for row in &rows[..3] {
         assert_eq!(row["live"], false);
+        assert_eq!(row["effort"], "medium");
+        assert_eq!(row["model"], "claude-haiku-5-5");
         assert_eq!(row["managed_policy"], managed);
         assert!(row["usage"]["input_tokens"].is_null());
         assert!(row["usage"]["output_tokens"].is_null());

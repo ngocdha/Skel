@@ -5,7 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 pub const VERSION: &str = "2.1.346";
-pub const MODEL: &str = "claude-sonnet-4-6";
+pub const MODEL: &str = "claude-haiku-5-5";
 
 // serde_json::Value normally keeps the last copy of a repeated key. Reject
 // ambiguous identity, billing, capability and decision fields at every depth.
@@ -85,7 +85,7 @@ pub enum Decision {
 #[serde(deny_unknown_fields)]
 struct Reply {
     sentinel: String,
-    decision: Decision,
+    decision: Value,
 }
 
 pub fn system_prompt(sentinel: &str) -> String {
@@ -113,9 +113,18 @@ fn check_tool_usage(usage: &Value) -> Result<()> {
     Ok(())
 }
 
-// Accept a single plain-text assistant message and its matching terminal result.
+// Haiku can send separate adaptive thinking events before the single answer.
+// Never retain or pass thinking through to the host.
 // Check every record (including the tail) before returning an actionable value.
 pub fn parse(bytes: &[u8], sentinel: &str, policy: Policy) -> Result<(Decision, Value)> {
+    let (decision, usage) = parse_envelope(bytes, sentinel, policy)?;
+    Ok((
+        serde_json::from_value(decision).map_err(|_| anyhow::anyhow!("invalid probe decision"))?,
+        usage,
+    ))
+}
+
+pub fn parse_envelope(bytes: &[u8], sentinel: &str, policy: Policy) -> Result<(Value, Value)> {
     let mut initialized = false;
     let mut included = false;
     let mut text = None;
@@ -151,10 +160,23 @@ pub fn parse(bytes: &[u8], sentinel: &str, policy: Policy) -> Result<(Decision, 
                 }
                 initialized = true;
             }
+            Some("system")
+                if initialized && text.is_none() && e["subtype"] == "thinking_tokens" =>
+            {
+                ensure!(
+                    e["estimated_tokens"].is_u64() && e["estimated_tokens_delta"].is_u64(),
+                    "invalid thinking counter"
+                );
+            }
             Some("rate_limit_event") if initialized => {
                 let info = &e["rate_limit_info"];
                 ensure!(
-                    info["status"] == "allowed" && info["isUsingOverage"] == false,
+                    (info["status"] == "allowed"
+                        || (info["status"] == "allowed_warning"
+                            && info["overageEnabled"] == false))
+                        && info.get("overageEnabled").is_none_or(|v| v == false)
+                        && info["isUsingOverage"] == false
+                        && info["errorCode"].is_null(),
                     "quota, overage or unknown billing"
                 );
                 included = true;
@@ -172,6 +194,15 @@ pub fn parse(bytes: &[u8], sentinel: &str, policy: Policy) -> Result<(Decision, 
                 let blocks = message["content"]
                     .as_array()
                     .ok_or_else(|| anyhow::anyhow!("missing content"))?;
+                if blocks.len() == 1
+                    && matches!(
+                        blocks[0]["type"].as_str(),
+                        Some("thinking" | "redacted_thinking")
+                    )
+                {
+                    ensure!(message["stop_reason"].is_null(), "unexpected thinking stop");
+                    continue;
+                }
                 ensure!(
                     blocks.len() == 1 && blocks[0]["type"] == "text",
                     "unexpected content"
@@ -232,11 +263,16 @@ pub fn evidence(bytes: &[u8]) -> Value {
                 "skills":e["skills"].as_array().map(Vec::len), "policy_only":Policy::ManagedSecurity.matches_init(&e["plugins"])
             }),
             Some("rate_limit_event") => json!({"allowed":e["rate_limit_info"]["status"]=="allowed",
+                "warning":e["rate_limit_info"]["status"]=="allowed_warning",
+                "rejected":e["rate_limit_info"]["status"]=="rejected",
+                "overage_enabled":e["rate_limit_info"]["overageEnabled"].as_bool(),
                 "overage":e["rate_limit_info"]["isUsingOverage"].as_bool()}),
             Some("assistant") => json!({"assistant":true, "model_match":e["message"]["model"]==MODEL,
+                "thinking":matches!(e["message"]["content"][0]["type"].as_str(),Some("thinking" | "redacted_thinking")),
                 "blocks":e["message"]["content"].as_array().map(Vec::len),"text":e["message"]["content"][0]["type"]=="text"}),
             Some("result") => json!({"success":e["subtype"]=="success","turns":e["num_turns"].as_u64(),
                 "end_turn":e["stop_reason"]=="end_turn","denials":e["permission_denials"].as_array().map(Vec::len)}),
+            Some("system") if e["subtype"]=="thinking_tokens" => json!("thinking_counter"),
             Some("system") => json!("other_system"),
             _ => json!("other"),
         });

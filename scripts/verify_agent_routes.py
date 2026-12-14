@@ -5,6 +5,7 @@ import json
 import subprocess
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -47,9 +48,51 @@ class Recorder(Fixture):
         return 200, reply(False, index)
 
 
+class BrokenBatch(Recorder):
+    def respond(self, request, index):
+        if index > 1:
+            return 200, reply(False, index)
+        events = reply(
+            True, index, arguments={"cmd": "printf x >> sentinel", "login": False}
+        ).split(b"\n\n")
+        if self.server.fault == "disconnect":
+            return 200, b"\n\n".join(events[:2]) + b"\n\n"
+        # Deliver a valid first call followed by an inadmissible second one.
+        other = json.loads(events[1].removeprefix(b"data: "))
+        other["item"]["id"] = "fc_other"
+        if self.server.fault == "malformed":
+            other["item"]["call_id"] = "other"
+            other["item"]["arguments"] = "{"
+        events.insert(2, b"data: " + json.dumps(other).encode())
+        return 200, b"\n\n".join(events)
+
+
+class CrashRecorder(Recorder):
+    def respond(self, request, index):
+        if index == 1:
+            return 200, reply(
+                True,
+                index,
+                arguments={
+                    "cmd": "printf x >> sentinel; sleep 3",
+                    "login": False,
+                    "yield_time_ms": 10000,
+                },
+            )
+        if index > 2:
+            return 200, reply(False, index)
+        # Even a new ID must not allow the ambiguous write to repeat.
+        return 200, reply(
+            True,
+            index,
+            call_id="new_id",
+            arguments={"cmd": "printf x >> sentinel", "login": False},
+        )
+
+
 @contextmanager
-def listener():
-    with ThreadingHTTPServer(("127.0.0.1", 0), Recorder) as server:
+def listener(handler=Recorder):
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         server.requests, server.arrivals, server.attempts = [], [], []
         server.redirect, server.headers_seen = None, []
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -177,6 +220,60 @@ def check_resume(cli, server, other):
             "route metadata",
             "missing or unsafe route",
         )
+        records = [json.loads(line) for line in original.splitlines()]
+        intent, result = [r for r in records if "tool_journal" in r.get("metadata", {})]
+        entry = intent["metadata"]["tool_journal"]
+        require(
+            entry["version"] == 1
+            and entry["turn"]
+            and entry["step"]
+            and entry["count"] == 1
+            and entry["index"] == 0
+            and entry["call_id"] == intent["payload"]["call_id"]
+            and len(entry["digest"]) == 64
+            and not entry["outcome"]
+            and result["metadata"]["tool_journal"] == {**entry, "outcome": True}
+            and "tool_journal" not in str(server.requests),
+            "journal",
+            "invalid intent or outcome",
+        )
+        # A cold restart immediately after the result should replay the
+        # recorded pair in the first request without rerunning the command.
+        prefix = records[: records.index(result) + 1]
+        path.write_text("".join(json.dumps(r) + "\n" for r in prefix))
+        require(run(base, thread) == thread, "result recovery", "thread changed")
+        replay = [
+            r
+            for r in server.requests[-1]["input"]
+            if r.get("call_id") == entry["call_id"]
+        ]
+        require(
+            [r["type"] for r in replay] == ["function_call", "function_call_output"]
+            and "profile_smoke" in str(replay[-1]["output"])
+            and path.read_text().count('"tool_journal"') == 2,
+            "result recovery",
+            "missing or repeated call/result",
+        )
+        # Compaction cannot hide an unfinished call from the journal scan.
+        checkpoint = {
+            "type": "compacted",
+            "timestamp": result["timestamp"],
+            "payload": {
+                "message": "summary",
+                "window_number": 2,
+                "replacement_history": [],
+            },
+        }
+        path.write_text(
+            "".join(json.dumps(r) + "\n" for r in [*prefix[:-1], checkpoint])
+        )
+        run(base, thread, error="uncertain tool outcome")
+        path.write_text(original + '{"type":"response_item"')
+        run(base, thread, error="damaged rollout record")
+        intent["payload"]["arguments"] = '{"cmd":"changed"}'
+        path.write_text("".join(json.dumps(r) + "\n" for r in records))
+        run(base, thread, confirm=True, error="argument digest changed")
+        path.write_text(original)
         mismatch = "original profile, route and tool policy"
         for changed in (
             base.replace(f":{server.server_port}/", f":{other.server_port}/"),
@@ -205,6 +302,110 @@ def check_resume(cli, server, other):
             "failed to restore explicitly confirmed history",
         )
         run(base, thread, error="no recorded route")
+
+
+def check_broken_batches(cli):
+    with listener(BrokenBatch) as server, tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        env = fixture_env(root)
+        cwd = checkout(root, env)
+        home = root / "home"
+        (home / "config.toml").write_text(
+            fixture_config(server, "fixture-model", "workspace-write")
+        )
+        (home / "freehand.config.toml").write_text("")
+        for fault in ("disconnect", "duplicate", "malformed"):
+            server.fault = fault
+            server.requests.clear()
+            result = subprocess.run(
+                cli.args("Check batch."),
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                text=True,
+                capture_output=True,
+                timeout=20,
+                check=False,
+            )
+            require(
+                result.returncode != 0
+                and len(server.requests) == 1
+                and "turn.failed" in result.stdout
+                and "command.started" not in result.stdout
+                and not (cwd / "sentinel").exists(),
+                "unsafe Responses batch",
+                f"{fault}: {result.stderr[-300:]} {result.stdout[-500:]}",
+            )
+
+
+def check_crash(cli):
+    with listener(CrashRecorder) as server, tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        env = fixture_env(root)
+        cwd = checkout(root, env)
+        home = root / "home"
+        (home / "config.toml").write_text(
+            fixture_config(server, "fixture-model", "workspace-write")
+        )
+        (home / "freehand.config.toml").write_text("")
+        sentinel = cwd / "sentinel"
+        with subprocess.Popen(
+            cli.args("Append one marker."),
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        ) as proc:
+            try:
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline and proc.poll() is None:
+                    if sentinel.exists() and sentinel.read_bytes() == b"x":
+                        break
+                    time.sleep(0.02)
+                else:
+                    raise RuntimeError("crash fixture did not observe the write")
+            finally:
+                proc.kill()
+                proc.communicate(timeout=10)
+        (path,) = (home / "sessions").rglob("*.jsonl")
+        original = path.read_text()
+        records = [json.loads(line) for line in original.splitlines()]
+        thread = records[0]["payload"]["id"]
+        entries = [
+            r["metadata"]["tool_journal"]
+            for r in records
+            if "tool_journal" in r.get("metadata", {})
+        ]
+        require(
+            len(entries) == 1 and not entries[0]["outcome"],
+            "crash",
+            "missing durable intent",
+        )
+        for confirm in (False, True):
+            args = cli.args("Continue.", resume=thread)
+            if confirm:
+                args.insert(2, "--confirm-legacy-route")
+            proc = subprocess.run(
+                args,
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                text=True,
+                capture_output=True,
+                timeout=20,
+                check=False,
+            )
+            require(
+                proc.returncode != 0
+                and "uncertain tool outcome" in proc.stderr
+                and len(server.attempts) == 1
+                and sentinel.read_bytes() == b"x"
+                and path.read_text() == original,
+                "crash recovery",
+                f"{proc.stderr[-700:]} {server.attempts}",
+            )
 
 
 def check_routes(cli, server, proxy):
@@ -426,6 +627,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     cli = Cli(str(args.binary.resolve()), "skel")
     check_identity(cli)
+    check_crash(cli)
+    check_broken_batches(cli)
     with listener() as server, listener() as proxy:
         check_routes(cli, server, proxy)
         check_resume(cli, server, proxy)

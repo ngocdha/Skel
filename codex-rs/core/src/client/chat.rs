@@ -19,6 +19,9 @@ use serde_json::Value;
 use serde_json::json;
 use std::collections::BTreeMap;
 
+#[path = "proposal.rs"]
+mod proposal;
+
 type Catalog = BTreeMap<String, JsonSchema>;
 
 fn invalid(message: &str) -> CodexErr {
@@ -340,6 +343,17 @@ fn history(prompt: &Prompt) -> Result<Vec<ChatMessage>> {
     Ok(messages)
 }
 
+/// The assistant text and calls become a single message on the Chat wire.
+pub(crate) fn is_chat_group_message(message: &ResponseItem, first_call: &ResponseItem) -> bool {
+    let Ok((group, _)) = group_start(first_call) else {
+        return false;
+    };
+    matches!(message, ResponseItem::Message { role, .. } if role == "assistant")
+        && message
+            .id()
+            .is_some_and(|id| id.strip_prefix("msg_chat_") == Some(group))
+}
+
 fn group_start(item: &ResponseItem) -> Result<(&str, usize)> {
     let (group, count) = item
         .id()
@@ -377,16 +391,14 @@ impl ModelClientSession {
         inference: &InferenceTraceContext,
     ) -> Result<OpenedModelResponse> {
         let client = &self.client;
-        if client
+        let route = client
             .state
             .provider
             .info()
             .capabilities
             .and_then(|caps| caps.validated_route)
-            .is_none()
-        {
-            return Err(invalid("dispatch requires a validated Chat route"));
-        }
+            .filter(|route| *route != codex_model_provider_info::ValidatedRoute::HostedResponses)
+            .ok_or_else(|| invalid("dispatch requires a validated Chat route"))?;
         let (request, catalog) = project(prompt, &model.slug)?;
         let budget = model
             .usable_context_window()
@@ -396,6 +408,43 @@ impl ModelClientSession {
         let kind = codex_extension_api::ModelRequestKind::Generation;
         crate::model_request::check_budget(&client.request_contributors, &thread_id, kind).await?;
         client.check_generation_start(metadata)?;
+        let interceptors = crate::model_request::prepare(
+            &client.request_contributors,
+            &thread_id,
+            &model.slug,
+            kind,
+            &mut None,
+        );
+        let trace = inference.start_attempt();
+        if route == codex_model_provider_info::ValidatedRoute::ClaudeCode {
+            let input = proposal::encode(&request, budget)?;
+            trace.record_started(
+                input.clone(),
+                client.prepared_prompt_for_trace(&trace, prompt),
+                inference.stripped_output_ids(&prompt.input),
+                || Ok(None),
+            );
+            let result = async {
+                let pending = client
+                    .request_contributors
+                    .iter()
+                    .find_map(|contributor| contributor.proposal(&input))
+                    .ok_or_else(|| CodexErr::Fatal("Claude Code transport missing".into()))?;
+                let reply = pending.await.map_err(CodexErr::Fatal)?;
+                proposal::events(reply, &request, &catalog)
+            }
+            .await;
+            let stream = result.inspect_err(|err| trace.record_failed(err, None, &[]))?;
+            return Ok(OpenedModelResponse {
+                stream,
+                wait_for_output: false,
+                telemetry: telemetry.clone().with_inference_request(None, None),
+                trace,
+                client: Arc::clone(&client.state),
+                interceptors,
+                continuation: None,
+            });
+        }
         let setup = client
             .current_client_setup(ClientRouting::ConfiguredProvider)
             .await?;
@@ -413,14 +462,6 @@ impl ModelClientSession {
             RequestRouteTelemetry::for_endpoint(CHAT_PATH),
             client.state.auth_env_telemetry.clone(),
         );
-        let interceptors = crate::model_request::prepare(
-            &client.request_contributors,
-            &thread_id,
-            &model.slug,
-            kind,
-            &mut None,
-        );
-        let trace = inference.start_attempt();
         let api = ChatClient::new(
             transport,
             setup.api_provider,

@@ -30,6 +30,12 @@ pub struct ModelRequestInput<'a> {
     pub model: &'a str,
 }
 
+/// One complete proposal from a host-owned subprocess, before schema validation.
+pub struct ModelProposal {
+    pub decision: serde_json::Value,
+    pub usage: Option<codex_protocol::protocol::TokenUsage>,
+}
+
 /// Checks model requests and creates request-scoped response interceptors.
 pub trait ModelRequestContributor: Send + Sync + std::fmt::Debug {
     /// Core awaits this check before submitting generation to the transport.
@@ -37,6 +43,15 @@ pub trait ModelRequestContributor: Send + Sync + std::fmt::Debug {
     /// transport can still complete or retry. WebSocket warmup skips this check.
     fn budget_exhausted<'a>(&'a self, _thread_id: &'a str) -> ExtensionFuture<'a, bool> {
         Box::pin(async { false })
+    }
+
+    /// Available only on an explicitly validated subprocess route. A missing
+    /// transport must terminate the request without contacting an HTTP provider.
+    fn proposal(
+        &self,
+        _input: &[u8],
+    ) -> Option<ExtensionFuture<'static, Result<ModelProposal, String>>> {
+        None
     }
 
     /// Return None for requests this contributor does not intercept.

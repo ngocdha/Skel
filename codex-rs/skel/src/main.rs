@@ -1,3 +1,4 @@
+mod claude;
 mod config;
 mod read;
 mod route;
@@ -51,6 +52,9 @@ struct Args {
     /// Load NAME.config.toml from SKEL_HOME (default ~/.skel).
     #[arg(long, global = true, value_name = "NAME")]
     profile: Option<ProfileV2Name>,
+    /// Attest for this run that Team usage credits and paid overage are disabled.
+    #[arg(long, global = true)]
+    verified_team_credits_disabled: bool,
     /// Write versioned JSON lines. Disables interactive approvals.
     #[arg(long, global = true)]
     json: bool,
@@ -100,6 +104,12 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         !profile.eq_ignore_ascii_case("chatgpt"),
         "chatgpt is unavailable until subscription-only billing can be verified. No prompt was sent"
     );
+    let claude = profile.to_string() == "claude";
+    ensure!(
+        claude == args.verified_team_credits_disabled
+            && (!profile.eq_ignore_ascii_case("claude") || claude),
+        "only --profile claude requires --verified-team-credits-disabled after current seat verification"
+    );
     let _ = set_default_originator("skel".to_string());
     let batch = args.json
         || matches!(args.command, Some(Command::Exec { .. }))
@@ -113,6 +123,10 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         }) => (Some(thread_id), prompt, false, confirm_legacy_route),
         None => (None, None, false, false),
     };
+    ensure!(
+        !(claude && confirm_legacy_route),
+        "Claude Code requires a recorded Team route for resume"
+    );
     let ui = Terminal { batch };
     let prompt = match prompt {
         Some(text) => text,
@@ -199,7 +213,12 @@ async fn start(
         // the model and before starting the session or any integrations.
         config.model_provider.api_key()?;
     }
-    let route = route::identity(&config, profile, &info, &auth)?;
+    let mut route = route::identity(&config, profile, &info, &auth)?;
+    let mut extensions = ExtensionRegistryBuilder::<Config>::new();
+    if config.model_provider_id == "claude_code" {
+        let adapter = claude::Adapter::open(&mut route)?;
+        extensions.model_request_contributor(Arc::new(adapter));
+    }
     let db = init_state_db(&config).await;
     let store = ThreadStoreBuilder::from_config(&config, db.clone())
         .with_session_route(route, confirm_legacy_route)
@@ -239,7 +258,6 @@ async fn start(
     } else {
         None
     };
-    let mut extensions = ExtensionRegistryBuilder::<Config>::new();
     extensions.tool_contributor(Arc::new(read::ReadTool));
     let manager = ThreadManager::new(
         &config,

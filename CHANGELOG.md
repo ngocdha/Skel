@@ -11,6 +11,14 @@
   remains the default.
 - Added [resume checks](docs/skel/README.md#resume-safely) for the saved
   destination and tool policy. Older threads require explicit confirmation.
+- Added a [tool journal](docs/skel/README.md#after-an-interrupted-command)
+  for persistent Skel threads. Resume stops when a tool outcome is uncertain.
+- Preserved the latest journaled tool group through [local compaction](docs/skel/README.md#when-the-context-fills).
+  Device Responses and both Chat routes allow one recovery attempt after context overflow.
+- Added a [Claude Code Team profile](docs/skel/README.md#use-claude-code)
+  with a pinned Haiku model, seat-bound resume and no automatic fallback.
+- Bounded Skel Responses retries and stopped resending rejected credentials
+  after provider recovery. Added hosted Responses tests with loopback TLS.
 - Updated contributor guidance and issue reporting for Skel.
 
 ## [v0.1.0-alpha.1](https://github.com/ngocdha/Skel/tree/v0.1.0-alpha.1)

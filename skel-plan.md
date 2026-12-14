@@ -31,15 +31,15 @@ dependency counts below describe what we retain and build.
 ## What to keep
 
 The [original control](docs/skel/baseline/README.md) had 181 workspace packages.
-The [current graph](docs/skel/dependency-graph.txt) has 182 including Skel.
+The [current graph](docs/skel/dependency-graph.txt) has 183 including Skel and its Claude Code transport.
 [Native Chat](codex-dependency-assessment.md#what-native-chat-costs) added
 no Cargo dependencies. The Responses-only and dual-protocol Skel builds
 reached the same 115 local and 826 external macOS packages with the same
-features. Keep one engine and qualify each route separately in Phase 4.
+features. Phase 3.5 added one workspace crate and no external macOS packages. Keep one engine and qualify each route separately in Phase 4.
 
 | Existing entry point | macOS packages reached | Packages referenced across all targets and tests | Decision |
 | --- | ---: | ---: | --- |
-| `skel` | 115 | 134 | Use the [actual host](docs/skel/skel-members.tsv) as the product root. Linux reaches 116 local packages by manifest analysis. |
+| `skel` | 116 | 135 | Use the [actual host](docs/skel/skel-members.tsv) as the product root. Linux reaches 117 local packages by manifest analysis. |
 | `codex-cli` | 163 | 170 | Freeze as the control before removing the application. |
 | `codex-exec` | 147 | 156 | Capture its behavior and fixtures. It [starts the app server in process](codex-rs/exec/src/lib.rs#L1149). |
 | `codex-thread-manager-sample` | 114 | 133 | Use its startup and shutdown sequence as the host template. |
@@ -303,7 +303,10 @@ full Responses fixture suite stays green.
 
 ### Phase 3.5. Integrate the Claude CLI adapter
 
-Start only after Phase 3 passes and Phase 2.6 demonstrates feasibility.
+**Passed on macOS arm64, 14 December 2026.** The [live probe and Skel results](docs/skel/claude-probe.md)
+cover the Phase 2.6 prerequisite and the integrated repair. The [Claude verifier](scripts/verify_skel_claude.py)
+also covers credential conflicts, quota recovery, interruption and malformed proposals.
+Native Linux and remaining subscription checks belong to Phase 4.
 
 1. Add an explicit, opt-in hosted subprocess profile. Pin the executable,
    model and authentication mode. Recheck Phase 2.6 billing and isolation
@@ -385,6 +388,11 @@ using the official CLI and the user's Team seat. Leave login and refresh
 with Claude Code. Test signed-out and expired sessions using a fake CLI
 and verify live subscription use with a pinned CLI version and model.
 A deferred adapter stays out of release.
+
+For Claude tests, use Haiku at **low** effort for plumbing and CI checks
+and **medium** effort for full agentic loop runs. Use only included
+subscription usage. If API credits or extra charges cannot be ruled out,
+run fixtures only.
 
 Apply these checks independently to each enabled subscription profile on
 macOS Apple Silicon and native x86-64 GNU/Linux.
@@ -635,6 +643,7 @@ translation proxy, background router or universal provider framework is needed.
 | --- | --- | --- | --- |
 | `hosted` | Built-in `openai` | Responses HTTP or eligible WebSocket | Existing configured auth. Preserve native behavior on the selected model. |
 | `chatgpt` | Built-in `openai` | Same Responses route as `hosted` | [Subscription only](#subscription-only-qualification). Separate Skel login and no paid fallback. |
+| `claude` | Pinned `claude_code` | Hosted CLI proposal, no HTTP client in Skel | [Team subscription](docs/skel/README.md#use-claude-code) with current verification and no credits. |
 | `hosted-chat` | Custom `hosted_chat` | Chat Completions HTTP with SSE | Provider-specific API key. Test a model with function calling. |
 | `device` | Custom `device_chat` | Chat Completions HTTP with SSE | Loopback only, no hosted credentials. First local candidate. |
 | `device-responses` | Custom `device_responses` | Stateless Responses HTTP with SSE | Loopback only, preloaded model with working Responses tool calls. |

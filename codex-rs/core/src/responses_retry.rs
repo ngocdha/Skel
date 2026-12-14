@@ -116,7 +116,22 @@ pub(crate) async fn handle_response_stream_error(
     request: ResponsesStreamRequest,
 ) -> Result<(), CodexErr> {
     let turn_context = &step_context.turn;
-    let chat = turn_context.provider.info().wire_api == WireApi::Chat;
+    let provider = turn_context.provider.info();
+    let chat = provider.wire_api == WireApi::Chat;
+    // Skel marks the routes it validated at startup. Provider-specific auth
+    // recovery has already run. Reopening with identical credentials cannot
+    // fix a terminal rejection. Leave the stock retry policy unchanged.
+    if provider
+        .capabilities
+        .and_then(|caps| caps.validated_route)
+        .is_some()
+        && matches!(
+            err.http_status_code_value(),
+            Some(400 | 401 | 403 | 404 | 422)
+        )
+    {
+        return Err(err);
+    }
     // Chat stream failures are terminal after opening. Only retry transient
     // opening errors, with no Responses guidance or transport switching.
     if chat

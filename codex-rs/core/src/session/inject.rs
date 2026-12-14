@@ -336,6 +336,29 @@ impl Session {
             .await
     }
 
+    pub(super) async fn record_journal_items(
+        &self,
+        step: &StepContext,
+        items: Vec<ResponseItemEnvelope>,
+        source: HistorySource<'_>,
+    ) -> CodexResult<()> {
+        let model = &step.settings.model_info;
+        let (items, images) = self
+            .prepare_history_media(&step.turn, model, items, source)
+            .await;
+        if items.is_empty()
+            || items
+                .iter()
+                .any(|e| e.metadata.as_ref().is_none_or(|m| m.tool_journal.is_none()))
+        {
+            return Err(CodexErr::Fatal("missing tool journal metadata".into()));
+        }
+        self.record_prepared_items(&step.turn, model, items, images, None, None)
+            .await
+            .map_err(|err| CodexErr::Fatal(format!("tool journal write failed: {err}")))?;
+        Ok(())
+    }
+
     pub(super) async fn record_step_items(
         &self,
         step: &StepContext,

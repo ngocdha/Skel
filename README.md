@@ -6,12 +6,13 @@ or run a single task with JSONL output for automation.
 
 **Development preview · Phase 4 in progress.** Skel checks the saved
 [route and tool policy](docs/skel/README.md#resume-safely) before replaying
-a thread. Device and hosted Chat Completions
+a thread. Persistent runs [record tool calls and results](docs/skel/README.md#after-an-interrupted-command)
+and stop on resume if a result is missing. Device and hosted Chat Completions
 passed [local fixtures](scripts/verify_skel_chat.py) for streamed tool calls,
 verified edits and session replay. Live Chat compatibility remains unverified.
-The [Claude Team probe](docs/skel/claude-probe.md) passed local tests for
-the managed security plugin exception. Live validation of the revised checks
-remains open.
+The opt-in [Claude Code profile](docs/skel/README.md#use-claude-code)
+passed live Haiku Medium repairs in terminal and batch modes on macOS arm64.
+It requires a verified Team seat with usage credits and paid overage disabled.
 
 ## Try Skel
 
@@ -58,10 +59,10 @@ patch verification, sandbox, approvals and session history across providers.
 | Phase | Status | Milestone |
 | --- | --- | --- |
 | 0–2.5 | Complete | Freeze stock Codex, build the Skel CLI, separate protocol from location and isolate Skel’s home. |
-| 2.6 | Fixtures passed | The [isolated probe](docs/skel/claude-probe.md) checks the managed security plugin before each step. Repeatable live repair and replay remain unverified under the revised rules. |
+| 2.6 | Complete | The [Team probe](docs/skel/claude-probe.md) passed Haiku Low plumbing and repeated Haiku Medium repair and replay checks. |
 | 3 | Complete | Both Chat routes pass deterministic tool, patch, failure and replay checks. The Responses fixtures still pass. |
-| 3.5 | Deferred | Integrate the Claude CLI only if the prototype verifies tool isolation, reliable replay and subscription-only use without paid fallback. |
-| 4 | In progress | [Resume checks](docs/skel/README.md#phase-4-qualification) have started. Live repairs, crash recovery, device isolation, ChatGPT subscription-only billing and native Linux qualification remain open. |
+| 3.5 | Complete | Claude Code proposes one action per step. Skel validates proposals and owns execution, approvals and resume. |
+| 4 | In progress | [Local checks](docs/skel/README.md#phase-4-qualification) now cover all four HTTP routes. Live API and device qualification, isolation, subscription checks and native Linux remain open. |
 | 5 | Planned | Pair the Freehand-inspired minimal prompt with the Pi-inspired [four-tool set](docs/skel/minimal-tools-research.md) and qualify both against Phase 4. The tools are `exec_command`, `write_stdin`, `apply_patch` where supported, and `read`. |
 | 6 | Planned | Remove unused applications in reversible steps. Repeat Linux smoke tests after each step. |
 | 7 | Planned | Simplify the remaining repository and require Linux builds and smoke tests in CI. |

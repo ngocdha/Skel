@@ -1,0 +1,12 @@
+# Hosted Team subscription. Requires current seat verification on every launch.
+model = "claude-haiku-5-5"
+model_provider = "claude_code"
+sandbox_mode = "read-only"
+approval_policy = "on-request"
+check_for_update_on_startup = false
+
+[model_providers.claude_code]
+name = "Claude Code"
+# Chat selects Skel's history projection. This URI has no HTTP transport.
+base_url = "claude-code://team"
+wire_api = "chat"

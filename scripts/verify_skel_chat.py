@@ -44,7 +44,7 @@ PATCH_TEXT = PATCH.split("\n", 1)[1].removesuffix("PATCH")
 COMMAND = 'test -z "$OPENAI_API_KEY$CODEX_API_KEY$HOSTED_CHAT_API_KEY$UNSLOTH_STUDIO_AUTH_TOKEN" && printf "café\\nline 2\\n"'
 
 
-def fixture_tls(root):
+def fixture_tls(root, host=HOST):
     # Trust this temporary CA only in the child process. The CONNECT listener
     # terminates TLS itself, without resolving the host or forwarding any bytes.
     def openssl(*args):
@@ -71,14 +71,14 @@ def fixture_tls(root):
         "-new",
         *key,
         "-subj",
-        f"/CN={HOST}",
+        f"/CN={host}",
         "-keyout",
         "server.key",
         "-out",
         "server.csr",
     )
     (root / "extensions").write_text(
-        f"subjectAltName=DNS:{HOST}\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n"
+        f"subjectAltName=DNS:{host}\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n"
     )
     openssl(
         "x509",
@@ -168,6 +168,8 @@ def reply(case):
 
 
 class ChatFixture(BaseHTTPRequestHandler):
+    host = HOST
+
     def log_message(self, *args):
         pass
 
@@ -187,7 +189,7 @@ class ChatFixture(BaseHTTPRequestHandler):
     def do_CONNECT(self):
         if (
             not self.server.hosted
-            or self.path != f"{HOST}:443"
+            or self.path != f"{self.host}:443"
             or isinstance(self.connection, ssl.SSLSocket)
         ):
             self.send_error(403)
@@ -202,7 +204,7 @@ class ChatFixture(BaseHTTPRequestHandler):
             self.server.rejected_tls = True
             return
         with conn:
-            ChatFixture(conn, self.client_address, self.server)
+            type(self)(conn, self.client_address, self.server)
 
     def do_POST(self):
         server = self.server
@@ -249,6 +251,19 @@ class ChatFixture(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
 
+def hosted_config(server, config, env, *, trust_ca=True):
+    env["HTTPS_PROXY"] = f"http://127.0.0.1:{server.server_port}"
+    env["HOSTED_CHAT_API_KEY"] = TOKEN
+    if trust_ca:
+        env["CODEX_CA_CERTIFICATE"] = str(server.ca)
+    config = (
+        config.replace('"fixture"', '"hosted_chat"')
+        .replace("model_providers.fixture", "model_providers.hosted_chat")
+        .replace(f"http://127.0.0.1:{server.server_port}/v1", f"https://{HOST}/v1/")
+    )
+    return config + 'env_key = "HOSTED_CHAT_API_KEY"\n'
+
+
 def check(cli, server, case, root):
     env = fixture_env(root)
     env.update(
@@ -262,15 +277,7 @@ def check(cli, server, case, root):
     home = root / "home"
     config = fixture_config(server, "fixture-model", "workspace-write")
     if server.hosted:
-        env["HTTPS_PROXY"] = f"http://127.0.0.1:{server.server_port}"
-        if case != "untrusted-ca":
-            env["CODEX_CA_CERTIFICATE"] = str(server.ca)
-        config = (
-            config.replace('"fixture"', '"hosted_chat"')
-            .replace("model_providers.fixture", "model_providers.hosted_chat")
-            .replace(f"http://127.0.0.1:{server.server_port}/v1", f"https://{HOST}/v1/")
-        )
-        config += 'env_key = "HOSTED_CHAT_API_KEY"\n'
+        config = hosted_config(server, config, env, trust_ca=case != "untrusted-ca")
     if case in FAILURES:
         # A terminal stream or validation error must not consume a retry.
         config = config.replace("max_retries = 0", "max_retries = 2")
@@ -415,33 +422,59 @@ def check(cli, server, case, root):
             "Chat route metadata",
             case,
         )
+        journal = [
+            r["metadata"]["tool_journal"]
+            for r in map(json.loads, text.splitlines())
+            if "tool_journal" in r.get("metadata", {})
+        ]
+        require(
+            len(journal) == 4
+            and len({e["step"] for e in journal}) == 1
+            and all(e["count"] == 2 for e in journal)
+            and [(e["index"], e["call_id"], e["outcome"]) for e in journal]
+            == [(i, f"call_{i}", done) for done in (False, True) for i in (0, 1)]
+            and "tool_journal" not in str(server.requests),
+            "Chat journal",
+            case,
+        )
         changed = (
             config.replace(HOST, "other.fixture.invalid")
             if server.hosted
             else config.replace('"chat"', '"responses"')
         )
-        (home / "config.toml").write_text(changed)
-        attempts = len(server.attempts)
-        result = subprocess.run(
-            cli.args("Confirm.", resume=thread),
-            cwd=cwd,
-            env=env,
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            timeout=20,
-            check=False,
+        # Simulate losing the second outcome after the first reached disk.
+        partial = "".join(
+            line
+            for line in text.splitlines(keepends=True)
+            if json.loads(line).get("metadata", {}).get("tool_journal") != journal[-1]
         )
-        require(
-            result.returncode == 1
-            and "original profile, route and tool policy" in result.stderr
-            and not result.stdout
-            and len(server.attempts) == attempts
-            and path.read_text() == text,
-            "changed Chat destination",
-            case,
-        )
-        (home / "config.toml").write_text(config)
+        for settings, history, expected in (
+            (changed, text, "original profile, route and tool policy"),
+            (config, partial, "uncertain tool outcome"),
+        ):
+            (home / "config.toml").write_text(settings)
+            path.write_text(history)
+            attempts = len(server.attempts)
+            result = subprocess.run(
+                cli.args("Confirm.", resume=thread),
+                cwd=cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=20,
+                check=False,
+            )
+            require(
+                result.returncode == 1
+                and expected in result.stderr
+                and not result.stdout
+                and len(server.attempts) == attempts
+                and path.read_text() == history,
+                "unsafe Chat resume",
+                f"{expected}: {result.stderr[-500:]}",
+            )
+        path.write_text(text)
     usage = []
     for path in (home / "sessions").rglob("*.jsonl"):
         for line in path.read_text().splitlines():

@@ -1042,6 +1042,32 @@ async fn persist_reports_filesystem_error_and_retries_buffered_items() -> std::i
 #[tokio::test]
 async fn first_realtime_seal_requires_directory_sync_after_ordinary_writes() -> std::io::Result<()>
 {
+    let record = RolloutItem::RealtimeItem(codex_protocol::realtime::RealtimeItem {
+        id: "opening".to_string(),
+        realtime_session_id: "voice".to_string(),
+        observed_at_ms: Some(1),
+        content: codex_protocol::realtime::RealtimeItemContent::RealtimeSessionStarted,
+    });
+    check_directory_sync(record).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn tool_intent_requires_directory_sync_after_ordinary_writes() -> std::io::Result<()> {
+    let item = serde_json::from_value(serde_json::json!({
+        "type": "function_call", "call_id": "id", "name": "read", "arguments": "{}"
+    }))?;
+    let mut envelope = ResponseItemEnvelope::new(item);
+    let entry =
+        codex_history::ToolJournalEntry::group("turn", "step", [&envelope.item].into_iter())
+            .unwrap()
+            .remove(0);
+    envelope.metadata.get_or_insert_default().tool_journal = Some(Box::new(entry));
+    check_directory_sync(RolloutItem::ResponseItem(envelope)).await
+}
+
+#[cfg(unix)]
+async fn check_directory_sync(record: RolloutItem) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
     let home = TempDir::new()?;
@@ -1072,12 +1098,6 @@ async fn first_realtime_seal_requires_directory_sync_after_ordinary_writes() -> 
     fs::set_permissions(parent, permissions)?;
     ordinary_flush?;
 
-    let record = RolloutItem::RealtimeItem(codex_protocol::realtime::RealtimeItem {
-        id: "opening".to_string(),
-        realtime_session_id: "voice".to_string(),
-        observed_at_ms: Some(1),
-        content: codex_protocol::realtime::RealtimeItemContent::RealtimeSessionStarted,
-    });
     recorder.record_canonical_items(&[record]).await?;
     // The open file still accepts writes. Only the directory barrier can see this failure.
     let moved = home.path().join("moved");
@@ -1127,7 +1147,7 @@ async fn writer_state_retries_write_error_before_reporting_flush_success() -> st
             file: tokio::fs::File::from_std(read_only_file),
         }),
         deferred_creation: false,
-        realtime_sync_pending: false,
+        durable_sync_pending: false,
         #[cfg(unix)]
         directories_to_sync: Vec::new(),
         pending_items: Vec::new(),

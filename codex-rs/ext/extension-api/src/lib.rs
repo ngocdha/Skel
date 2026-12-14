@@ -144,6 +144,7 @@ pub use codex_mcp::McpRequestHookProvider;
 pub use codex_mcp::McpRequestLike;
 pub use codex_mcp::MetadataEdit;
 pub use model_request::GuardianAssessment;
+pub use model_request::ModelProposal;
 pub use model_request::ModelRequestContributor;
 pub use model_request::ModelRequestInput;
 pub use model_request::ModelRequestKind;

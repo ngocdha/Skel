@@ -137,6 +137,14 @@ impl Drop for LiveThreadInitGuard {
 }
 
 impl LiveThread {
+    /// Only route-bound local runs require a durable tool journal.
+    pub fn requires_tool_journal(&self) -> bool {
+        self.thread_store
+            .as_any()
+            .downcast_ref::<LocalThreadStore>()
+            .is_some_and(|store| store.route.is_some())
+    }
+
     /// A nonblocking subscriber for local paginated history, if one is active.
     pub fn file_edit_subscriber(
         &self,

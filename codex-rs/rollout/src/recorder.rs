@@ -1021,7 +1021,7 @@ impl RolloutRecorder {
                     writer: Some(JsonlWriter { file }),
                     deferred_creation: false,
                     pending_items: Vec::new(),
-                    realtime_sync_pending: false,
+                    durable_sync_pending: false,
                     #[cfg(unix)]
                     directories_to_sync: rollout_directories_to_sync(&path)?,
                     meta: None,
@@ -1773,9 +1773,9 @@ struct RolloutWriterState {
     /// True until a newly created rollout is first materialized.
     deferred_creation: bool,
     pending_items: Vec<RolloutItem>,
-    /// A sealed V1 event requires a disk barrier, even if background append drained its item.
-    realtime_sync_pending: bool,
-    /// Directory entries that must reach disk before the first realtime seal is acknowledged.
+    /// A sealed V1 event or journal entry requires a disk barrier, even if background append drained its item.
+    durable_sync_pending: bool,
+    /// Directory entries that must reach disk before the first durable record is acknowledged.
     #[cfg(unix)]
     directories_to_sync: Vec<PathBuf>,
     meta: Option<(SessionMeta, RolloutGitInfo)>,
@@ -1800,7 +1800,7 @@ impl RolloutWriterState {
             writer: None,
             deferred_creation: true,
             pending_items: Vec::new(),
-            realtime_sync_pending: false,
+            durable_sync_pending: false,
             #[cfg(unix)]
             directories_to_sync: Vec::new(),
             ordinal_state: RolloutOrdinalState::for_new_rollout(
@@ -1814,9 +1814,9 @@ impl RolloutWriterState {
     }
 
     fn add_items(&mut self, items: Vec<RolloutItem>) {
-        self.realtime_sync_pending |= items
+        self.durable_sync_pending |= items
             .iter()
-            .any(|item| item.realtime_observed_at_ms().is_some());
+            .any(|item| item.realtime_observed_at_ms().is_some() || item.is_tool_journal_record());
         self.pending_items.extend(items);
     }
 
@@ -1838,7 +1838,7 @@ impl RolloutWriterState {
             return Ok(());
         }
         self.write_pending_with_recovery("flush").await?;
-        if self.realtime_sync_pending
+        if self.durable_sync_pending
             && let Some(writer) = self.writer.as_mut()
         {
             writer.file.sync_data().await?;
@@ -1849,7 +1849,7 @@ impl RolloutWriterState {
                 }
                 self.directories_to_sync.clear();
             }
-            self.realtime_sync_pending = false;
+            self.durable_sync_pending = false;
         }
         Ok(())
     }
