@@ -18,6 +18,7 @@ use codex_analytics::CompactionPhase;
 use codex_client::RetryOperation;
 use codex_features::Feature;
 use codex_http_client::RetryAfter;
+use codex_model_provider_info::WireApi;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrKind;
 use codex_protocol::error::CodexErrorDetails;
@@ -115,6 +116,23 @@ pub(crate) async fn handle_response_stream_error(
     request: ResponsesStreamRequest,
 ) -> Result<(), CodexErr> {
     let turn_context = &step_context.turn;
+    let chat = turn_context.provider.info().wire_api == WireApi::Chat;
+    // Chat stream failures are terminal after opening. Only retry transient
+    // opening errors, with no Responses guidance or transport switching.
+    if chat
+        && !matches!(
+            err.details(),
+            CodexErrorDetails::ConnectionFailed(_)
+                | CodexErrorDetails::Timeout
+                | CodexErrorDetails::RequestTimeout
+                | CodexErrorDetails::ServerOverloaded
+                | CodexErrorDetails::RateLimitExceeded(_)
+                | CodexErrorDetails::InternalServerError
+        )
+        && !matches!(err.http_status_code_value(), Some(408 | 429 | 500..=599))
+    {
+        return Err(err);
+    }
     if matches!(request, ResponsesStreamRequest::Sampling)
         && matches!(err.details(), CodexErrorDetails::ContentFilter)
     {
@@ -147,10 +165,11 @@ pub(crate) async fn handle_response_stream_error(
     let retry_after = err.retry_after();
 
     let post_turn = matches!(phase, Some(CompactionPhase::PostTurn));
-    if turn_context
-        .config
-        .features
-        .enabled(Feature::UnboundedConnectionRetries)
+    if !chat
+        && turn_context
+            .config
+            .features
+            .enabled(Feature::UnboundedConnectionRetries)
         && !post_turn
         && matches!(err.details(), CodexErrorDetails::ConnectionFailed(_))
         && !turn_context.session_source.is_internal()
@@ -179,7 +198,8 @@ pub(crate) async fn handle_response_stream_error(
         max_retries = max_retries.min(MAX_POST_TURN_REMOTE_COMPACTION_RETRIES);
     }
     let requires_http_fallback = err.requires_http_fallback();
-    let switched = (requires_http_fallback || retry_state.retries >= max_retries)
+    let switched = !chat
+        && (requires_http_fallback || retry_state.retries >= max_retries)
         && client_session.try_switch_fallback_transport(&turn_context.session_telemetry, &err);
     if switched {
         // Changing transport must not bypass the server's retry deadline.

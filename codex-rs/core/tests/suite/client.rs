@@ -138,7 +138,7 @@ async fn chat_never_prewarms_or_falls_back_to_responses() -> anyhow::Result<()> 
     })
     .await;
     assert!(
-        error.contains("Chat Completions dispatch is not yet implemented"),
+        error.contains("dispatch requires a validated device route"),
         "{error}"
     );
     assert!(server.received_requests().await.unwrap().is_empty());

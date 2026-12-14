@@ -1,0 +1,458 @@
+//! Project Core's ordered history at the HTTP boundary. Freeze exactly the
+//! schemas advertised on this step for the lifetime of the response.
+use super::*;
+use codex_api::CHAT_PATH;
+use codex_api::ChatCall;
+use codex_api::ChatClient;
+use codex_api::ChatFunction;
+use codex_api::ChatMessage;
+use codex_api::ChatRequest;
+use codex_api::ChatTool;
+use codex_protocol::models::ContentItem;
+use codex_protocol::models::FunctionCallOutputContentItem;
+use codex_protocol::models::FunctionCallOutputPayload;
+use codex_tools::AdditionalProperties;
+use codex_tools::JsonSchema;
+use codex_tools::JsonSchemaPrimitiveType as Primitive;
+use codex_tools::JsonSchemaType;
+use serde_json::Value;
+use serde_json::json;
+use std::collections::BTreeMap;
+
+type Catalog = BTreeMap<String, JsonSchema>;
+
+fn invalid(message: &str) -> CodexErr {
+    CodexErr::InvalidRequest(format!("Chat Completions: {message}"))
+}
+
+// Reject unsupported constraints at declaration time. Never treat a schema
+// keyword that the validator doesn't implement as a successful validation.
+fn supported(schema: &JsonSchema) -> bool {
+    schema.schema_ref.is_none()
+        && schema.defs.is_none()
+        && schema.definitions.is_none()
+        && schema.encrypted.is_none()
+        && schema.any_of.is_none()
+        && schema.one_of.is_none()
+        && schema.all_of.is_none()
+        && matches!(schema.schema_type, Some(JsonSchemaType::Single(_)))
+        && !matches!(
+            schema.additional_properties,
+            Some(AdditionalProperties::Schema(_))
+        )
+        && schema.items.as_deref().is_none_or(supported)
+        && schema
+            .properties
+            .as_ref()
+            .is_none_or(|props| props.values().all(supported))
+}
+
+fn accepts(schema: &JsonSchema, value: &Value) -> bool {
+    if schema
+        .enum_values
+        .as_ref()
+        .is_some_and(|values| !values.contains(value))
+    {
+        return false;
+    }
+    let Some(JsonSchemaType::Single(kind)) = schema.schema_type else {
+        return false;
+    };
+    match kind {
+        Primitive::String => value.is_string(),
+        Primitive::Number => value.is_number(),
+        Primitive::Integer => value.is_i64() || value.is_u64(),
+        Primitive::Boolean => value.is_boolean(),
+        Primitive::Null => value.is_null(),
+        Primitive::Array => value.as_array().is_some_and(|values| {
+            values.len() >= schema.min_items.unwrap_or_default()
+                && schema
+                    .items
+                    .as_ref()
+                    .is_none_or(|item| values.iter().all(|v| accepts(item, v)))
+        }),
+        Primitive::Object => value.as_object().is_some_and(|fields| {
+            schema
+                .required
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .all(|key| fields.contains_key(key))
+                && fields.iter().all(|(name, v)| {
+                    match schema.properties.as_ref().and_then(|props| props.get(name)) {
+                        Some(prop) => accepts(prop, v),
+                        None => !matches!(
+                            schema.additional_properties,
+                            Some(AdditionalProperties::Boolean(false))
+                        ),
+                    }
+                })
+        }),
+    }
+}
+
+fn tools(specs: &[ToolSpec]) -> Result<(Vec<ChatTool>, Catalog)> {
+    let mut catalog = Catalog::new();
+    let mut tools = Vec::new();
+    for spec in specs {
+        let name = spec.name();
+        let (description, schema) = match spec {
+            ToolSpec::Function(tool) if name != "apply_patch" && tool.defer_loading != Some(true) => {
+                (tool.description.clone(), tool.parameters.clone())
+            }
+            ToolSpec::Freeform(tool) if name == "apply_patch" && tool.defer_loading != Some(true) => (
+                "Edit files with a patch string starting with *** Begin Patch and ending with *** End Patch. Use *** Add File:, *** Delete File: or *** Update File: followed by the path. Use @@ for update hunks, prefix context with a space, removed lines with - and added lines with +.".to_owned(),
+                JsonSchema::object(
+                    BTreeMap::from([("patch".into(), JsonSchema::string(None))]),
+                    Some(vec!["patch".into()]),
+                    Some(false.into()),
+                ),
+            ),
+            _ => return Err(invalid(&format!("unsupported tool {name}"))),
+        };
+        if !supported(&schema)
+            || schema.schema_type != Some(JsonSchemaType::Single(Primitive::Object))
+            || name.is_empty()
+            || name.len() > 64
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            return Err(invalid(&format!(
+                "unsupported function or schema for {name}"
+            )));
+        }
+        let parameters =
+            serde_json::to_value(&schema).map_err(|_| invalid("invalid tool schema"))?;
+        if catalog.insert(name.to_owned(), schema).is_some() {
+            return Err(invalid("duplicate function name"));
+        }
+        tools.push(ChatTool::Function {
+            function: ChatFunction {
+                name: name.to_owned(),
+                description,
+                parameters,
+            },
+        });
+    }
+    Ok((tools, catalog))
+}
+
+fn validate_batch(
+    catalog: &Catalog,
+    calls: Vec<ChatCall>,
+    group: &str,
+) -> std::result::Result<Vec<ResponseItem>, ApiError> {
+    let count = calls.len();
+    calls
+        .into_iter()
+        .enumerate()
+        .map(|(index, call)| {
+            let name = call.function.name;
+            let arguments = call.function.arguments;
+            let error = || ApiError::InvalidRequest {
+                message: "Chat returned an unknown tool or invalid arguments".into(),
+            };
+            let schema = catalog.get(&name).ok_or_else(error)?;
+            let value: Value = serde_json::from_str(&arguments).map_err(|_| error())?;
+            if !accepts(schema, &value) {
+                return Err(error());
+            }
+            // The local item ID survives rollout serialization. It is never sent as
+            // a Chat call ID. The count also detects partial groups after trimming.
+            let id = Some(ResponseItemId::with_suffix(
+                "fc_chat",
+                format!("{group}_{index}_{count}"),
+            ));
+            let call_id = call.id;
+            if name == "apply_patch" {
+                let input = value["patch"].as_str().ok_or_else(error)?.to_owned();
+                codex_apply_patch::parse_patch(&input).map_err(|_| error())?;
+                Ok(ResponseItem::CustomToolCall {
+                    id,
+                    call_id,
+                    name,
+                    input,
+                    namespace: None,
+                    status: None,
+                    encrypted_content: None,
+                    internal_chat_message_metadata_passthrough: None,
+                })
+            } else {
+                Ok(ResponseItem::FunctionCall {
+                    id,
+                    call_id,
+                    name,
+                    arguments,
+                    namespace: None,
+                    status: None,
+                    encrypted_content: None,
+                    encrypted_function_args: None,
+                    internal_chat_message_metadata_passthrough: None,
+                })
+            }
+        })
+        .collect()
+}
+
+fn tool_text(output: &FunctionCallOutputPayload) -> Result<String> {
+    if output.content_items().is_some_and(|parts| {
+        parts
+            .iter()
+            .any(|p| !matches!(p, FunctionCallOutputContentItem::InputText { .. }))
+    }) {
+        return Err(invalid("non-text tool output"));
+    }
+    output
+        .body
+        .to_text()
+        .ok_or_else(|| invalid("missing tool output"))
+}
+
+fn history(prompt: &Prompt) -> Result<Vec<ChatMessage>> {
+    let mut messages = Vec::new();
+    if !prompt.base_instructions.text.is_empty() {
+        messages.push(ChatMessage::System {
+            content: prompt.base_instructions.text.clone(),
+        });
+    }
+    let mut items = prompt.input.iter();
+    let mut previous_message = None;
+    while let Some(item) = items.next() {
+        let previous = previous_message.take();
+        match item {
+            ResponseItem::Message {
+                role,
+                content,
+                encrypted_content: None,
+                ..
+            } => {
+                previous_message = item.id().map(ResponseItemId::as_str);
+                let content = content
+                    .iter()
+                    .map(|part| match part {
+                        ContentItem::InputText { text } | ContentItem::OutputText { text, .. } => {
+                            Ok(text.as_str())
+                        }
+                        _ => Err(invalid("only text messages are supported")),
+                    })
+                    .collect::<Result<Vec<_>>>()?
+                    .join("\n");
+                messages.push(match role.as_str() {
+                    "developer" | "system" => ChatMessage::System { content },
+                    "user" => ChatMessage::User { content },
+                    "assistant" => ChatMessage::Assistant {
+                        content: Some(content),
+                        tool_calls: vec![],
+                    },
+                    _ => return Err(invalid("unsupported message role")),
+                });
+            }
+            ResponseItem::FunctionCall { .. } | ResponseItem::CustomToolCall { .. } => {
+                let (group, count) = group_start(item)?;
+                let mut calls = Vec::new();
+                let mut results = BTreeMap::new();
+                // Core may persist a result before the next call in the same
+                // batch. Collect by ID, then emit replies in original call order.
+                for entry in std::iter::once(item).chain(items.by_ref()).take(2 * count) {
+                    let call = match entry {
+                        ResponseItem::FunctionCall {
+                            call_id,
+                            name,
+                            arguments,
+                            namespace: None,
+                            encrypted_content: None,
+                            encrypted_function_args: None,
+                            ..
+                        } => ChatCall::new(call_id.clone(), name.clone(), arguments.clone()),
+                        ResponseItem::CustomToolCall {
+                            call_id,
+                            name,
+                            input,
+                            namespace: None,
+                            encrypted_content: None,
+                            ..
+                        } if name == "apply_patch" => ChatCall::new(
+                            call_id.clone(),
+                            name.clone(),
+                            json!({"patch":input}).to_string(),
+                        ),
+                        ResponseItem::FunctionCallOutput {
+                            call_id: Some(call_id),
+                            output,
+                            ..
+                        }
+                        | ResponseItem::CustomToolCallOutput {
+                            call_id, output, ..
+                        } => {
+                            if results.insert(call_id, tool_text(output)?).is_some() {
+                                return Err(invalid("duplicate tool reply"));
+                            }
+                            continue;
+                        }
+                        _ => return Err(invalid("interrupted or unsupported tool group")),
+                    };
+                    let expected = format!("fc_chat_{group}_{}_{count}", calls.len());
+                    if entry.id().map(ResponseItemId::as_str) != Some(expected.as_str()) {
+                        return Err(invalid("inconsistent tool group"));
+                    }
+                    calls.push(call);
+                }
+                if calls.len() != count || results.len() != count {
+                    return Err(invalid("incomplete tool group"));
+                }
+                let replies = calls
+                    .iter()
+                    .map(|call| {
+                        let content = results
+                            .remove(&call.id)
+                            .ok_or_else(|| invalid("unmatched tool call"))?;
+                        Ok(ChatMessage::Tool {
+                            tool_call_id: call.id.clone(),
+                            content,
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let text_id = format!("msg_chat_{group}");
+                // Match the persisted model step, never just an adjacent message.
+                let content = if let Some(ChatMessage::Assistant {
+                    content,
+                    tool_calls,
+                }) = messages.last_mut()
+                    && tool_calls.is_empty()
+                    && previous == Some(text_id.as_str())
+                {
+                    let text = content.take();
+                    messages.pop();
+                    text
+                } else {
+                    None
+                };
+                messages.push(ChatMessage::Assistant {
+                    content,
+                    tool_calls: calls,
+                });
+                messages.extend(replies);
+            }
+            _ => return Err(invalid("unsupported history item or orphan tool output")),
+        }
+    }
+    Ok(messages)
+}
+
+fn group_start(item: &ResponseItem) -> Result<(&str, usize)> {
+    let (group, count) = item
+        .id()
+        .and_then(|id| id.strip_prefix("fc_chat_"))
+        .and_then(|s| s.rsplit_once("_0_"))
+        .ok_or_else(|| invalid("missing Chat group boundary"))?;
+    let count = count
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (1..=64).contains(n))
+        .ok_or_else(|| invalid("invalid Chat group size"))?;
+    Ok((group, count))
+}
+
+fn project(prompt: &Prompt, model: &str) -> Result<(ChatRequest, Catalog)> {
+    if prompt.output_schema.is_some() || prompt.cyber_access_program.is_some() {
+        return Err(invalid(
+            "structured output and access programs are unsupported",
+        ));
+    }
+    let (tools, catalog) = tools(&prompt.tools)?;
+    Ok((
+        ChatRequest::streaming(model.to_owned(), history(prompt)?, tools),
+        catalog,
+    ))
+}
+
+impl ModelClientSession {
+    pub(super) async fn open_chat_response(
+        &self,
+        prompt: &Arc<Prompt>,
+        model: &ModelInfo,
+        telemetry: &SessionTelemetry,
+        metadata: &CodexResponsesMetadata,
+        inference: &InferenceTraceContext,
+    ) -> Result<OpenedModelResponse> {
+        let client = &self.client;
+        if !client.state.provider.info().is_device() {
+            return Err(invalid("dispatch requires a validated device route"));
+        }
+        let (request, catalog) = project(prompt, &model.slug)?;
+        let budget = model
+            .usable_context_window()
+            .and_then(|n| usize::try_from(n).ok())
+            .map(codex_utils_string::approx_bytes_for_tokens);
+        let thread_id = client.state.thread_id.to_string();
+        let kind = codex_extension_api::ModelRequestKind::Generation;
+        crate::model_request::check_budget(&client.request_contributors, &thread_id, kind).await?;
+        client.check_generation_start(metadata)?;
+        let setup = client
+            .current_client_setup(ClientRouting::ConfiguredProvider)
+            .await?;
+        let transport = setup.http_transport(CHAT_PATH)?;
+        let auth = AuthRequestTelemetryContext::new(
+            setup.auth.as_ref().map(CodexAuth::auth_mode),
+            setup.api_auth.as_ref(),
+            setup.agent_identity_telemetry.clone(),
+            PendingUnauthorizedRetry::default(),
+        )
+        .map_err(|e| client.state.provider.map_api_error(e))?;
+        let (request_telemetry, _) = Self::build_streaming_telemetry(
+            telemetry,
+            auth,
+            RequestRouteTelemetry::for_endpoint(CHAT_PATH),
+            client.state.auth_env_telemetry.clone(),
+        );
+        let interceptors = crate::model_request::prepare(
+            &client.request_contributors,
+            &thread_id,
+            &model.slug,
+            kind,
+            &mut None,
+        );
+        let trace = inference.start_attempt();
+        let api = ChatClient::new(
+            transport,
+            setup.api_provider,
+            setup.api_auth,
+            request_telemetry,
+        );
+        let stream = api
+            .stream_request(
+                request,
+                budget,
+                |wire| {
+                    trace.record_started(
+                        wire.clone(),
+                        client.prepared_prompt_for_trace(&trace, prompt),
+                        inference.stripped_output_ids(&prompt.input),
+                        || Ok(None),
+                    )
+                },
+                move |calls, group| validate_batch(&catalog, calls, group),
+            )
+            .await
+            .map_err(|err| {
+                let context = extract_response_debug_context_from_api_error(&err);
+                let err = client.state.provider.map_api_error(err);
+                trace.record_failed(&err, context.request_id.as_deref(), &[]);
+                err
+            })?;
+        Ok(OpenedModelResponse {
+            stream,
+            wait_for_output: false,
+            telemetry: telemetry.clone().with_inference_request(None, None),
+            trace,
+            client: Arc::clone(&client.state),
+            interceptors,
+            continuation: None,
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "chat_tests.rs"]
+mod tests;

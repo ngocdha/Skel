@@ -157,10 +157,9 @@ def check_routes(cli, server, proxy):
         provider = (
             f'[model_providers.fixture]\nname = "fixture"\nbase_url = "{endpoint}"\n'
         )
-        unavailable = "Chat Completions dispatch is not yet implemented"
         for config, profile, override, error in [
-            (chat, "", "", unavailable),
-            (hosted, "", "", unavailable),
+            (hosted, "", "", "Hosted Chat Completions dispatch is disabled"),
+            (chat, 'model_reasoning_effort = "high"', "", "reasoning"),
             (
                 hosted.replace("HOSTED_CHAT_API_KEY", "OPENAI_API_KEY"),
                 "",
@@ -236,6 +235,17 @@ def check_routes(cli, server, proxy):
                 f"expected {error!r} before startup: {result.stderr[-400:]} {server.attempts}",
             )
 
+        # Count the complete serialized request including the tool catalog.
+        # A small window must fail locally even for a short user message.
+        result = run(chat, "model_context_window = 256")
+        require(
+            result.returncode == 1
+            and not server.attempts
+            and "context estimate" in result.stdout + result.stderr,
+            "protocol",
+            f"Chat request cap ignored: {result.stderr[-400:]} {server.attempts}",
+        )
+
         # A redirect back to the exact approved URL must also be rejected.
         server.redirect = endpoint + "/responses"
         result = run(base)
@@ -244,6 +254,14 @@ def check_routes(cli, server, proxy):
             result.returncode == 1 and server.attempts == expected,
             "protocol",
             "followed redirect",
+        )
+        server.redirect = endpoint + "/chat/completions"
+        result = run(chat)
+        require(
+            result.returncode == 1
+            and server.attempts == [("POST", "/v1/chat/completions")],
+            "protocol",
+            f"unexpected Chat redirect behavior: {result.stderr[-500:]} {server.attempts}",
         )
         server.redirect = None
         env["HOSTED_CHAT_API_KEY"] = "fixture-only"

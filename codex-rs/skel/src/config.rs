@@ -279,8 +279,11 @@ impl Route {
             ensure!(
                 cfg.responses.is_none()
                     && cfg.responses_api_metadata.is_none()
-                    && cfg.model_reasoning_summary.is_none(),
-                "Chat Completions cannot use Responses settings or reasoning summaries"
+                    && cfg.model_reasoning_summary.is_none()
+                    && cfg.model_reasoning_effort.is_none()
+                    && cfg.model_verbosity.is_none()
+                    && cfg.service_tier.is_none(),
+                "Chat Completions cannot use Responses settings, reasoning, verbosity or service tiers"
             );
         }
         Ok(())
@@ -482,11 +485,27 @@ pub async fn load(
             .any(|s| s.enabled && s.required),
         "required MCP servers are unsupported"
     );
-    // Stop before credential resolution, model discovery or session startup.
+    // Keep hosted inference gated before credential resolution.
     ensure!(
-        config.model_provider.wire_api != WireApi::Chat,
-        "Chat Completions dispatch is not yet implemented"
+        route != Route::HostedChat,
+        "Hosted Chat Completions dispatch is disabled"
     );
+    if route == Route::Device(WireApi::Chat) {
+        config
+            .features
+            .set_enabled(Feature::UnboundedConnectionRetries, false)?;
+        ensure!(
+            !config.features.enabled(Feature::UnboundedConnectionRetries),
+            "Chat Completions requires bounded retries"
+        );
+        // Only Core retries opening a stream, bounded by both configured limits.
+        let provider = &mut config.model_provider;
+        provider.stream_max_retries = Some(
+            provider
+                .stream_max_retries()
+                .min(provider.request_max_retries()),
+        );
+    }
     if matches!(route, Route::Device(_)) {
         config
             .model_provider

@@ -88,13 +88,21 @@ show how to select the protocol independently of where the model runs.
 | --- | --- | --- |
 | Built-in `openai` | Responses | Uses the configured credential store in the isolated home, HTTP and eligible WebSockets. |
 | `hosted_chat` | Chat | Validates a pinned HTTPS domain with a `/v1` base and `env_key = "HOSTED_CHAT_API_KEY"`. |
-| Custom loopback provider such as `device_chat` | Chat | Validates the device boundary without a hosted key. |
+| Custom loopback provider such as `device_chat` | Chat | Streams text and direct function calls over HTTP without a hosted key. |
 | Custom loopback provider such as `device_responses` | Responses | Sends full history over HTTP with direct tools and local compaction. Studio has its own key as described below. |
 
-**Chat is configuration-only during Phase 2.** Both Chat routes exit with a
-diagnostic before reading a key or contacting a model. There is no automatic
-fallback to Responses. Remote thread configuration remains Responses-only.
-The retired `ollama-chat` alias stays invalid.
+**Device Chat is experimental.** It sends the full text history and function
+catalog to `/v1/chat/completions`. The server must stream one indexed choice,
+finish with `stop` or `tool_calls` and send `[DONE]`. Tool calls need unique
+IDs and indexed arguments. Skel validates the complete batch before execution.
+A model with native patch support receives a function taking one string
+called `patch`. Unsupported tools and non-text history fail before dispatch.
+
+Hosted Chat stops before reading a key or contacting a model. There is no
+automatic fallback to Responses. Remote thread configuration remains
+Responses-only. The retired `ollama-chat` alias stays invalid. Use a fresh
+thread for each route. Endpoint and policy changes on resume, crash recovery
+and live provider compatibility still need Phase 4 qualification.
 
 Device inference requires a numeric loopback address, an explicit port and
 the HTTP path `/v1`. Requests bypass inherited proxies and reject redirects.
@@ -103,9 +111,9 @@ Set the window to match the loaded model. Project configuration cannot change
 the provider, wire, model, catalog or window. Device routes reject WebSockets,
 remote compaction, incremental tools and hosted search. The host waits for a
 complete device response before processing tool calls. Leave `responses.process_mode`
-unset or choose `"after_complete_response"`. Subprocess and inference
-server egress still need separate qualification. This build makes no air-gap
-guarantee.
+unset for Chat. Device Responses also accepts `"after_complete_response"`.
+Subprocess and inference server egress still need separate qualification.
+This build makes no air-gap guarantee.
 
 Use a direct-tool model. Code Mode models, remote execution, automatic approval
 review and required unsupported integrations fail closed.
@@ -159,13 +167,17 @@ python3 scripts/verify_skel.py --cli stock --binary "$stock"
 python3 scripts/verify_skel.py --cli skel --binary "$agent"
 python3 scripts/verify_skel.py --cli skel --binary "$agent" --case startup
 python3 scripts/verify_agent_routes.py --binary "$agent"
+python3 scripts/verify_skel_chat.py --binary "$agent"
 python3 scripts/probe_agent_profile.py --cli stock --binary "$stock" --timing-pairs 3
 python3 scripts/probe_agent_profile.py --cli skel --binary "$agent" --timing-pairs 3
 python3 scripts/agent_dependency_graph.py skel
 ```
 
-The current scripts expect a Phase 2.5 or later Skel build. They count requests on both the
-model and proxy listeners, including unexpected paths and upgrade attempts.
+Use a Phase 3 build for the route and Chat checks. The route verifier counts
+requests on both the model and proxy listeners, including unexpected paths
+and upgrade attempts. The Chat verifier uses synthetic responses to check
+shell output, interleaved calls, a verified patch and fresh-process resume.
+It also checks that malformed and truncated batches start no tools.
 
 The verifier creates fresh repositories with root and nested instructions, a
 tracked dirty file, a failing Python test and an optional unwanted MCP server.

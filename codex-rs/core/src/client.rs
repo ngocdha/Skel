@@ -31,6 +31,7 @@ use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::sync::OnceLock;
 
+mod chat;
 mod response_delivery;
 #[path = "client_tool_metadata.rs"]
 mod tool_metadata;
@@ -3027,9 +3028,16 @@ impl ModelClientSession {
     ) -> Result<OpenedModelResponse> {
         let wire_api = self.client.state.provider.info().wire_api;
         match wire_api {
-            WireApi::Chat => Err(CodexErr::InvalidRequest(
-                "Chat Completions dispatch is not yet implemented".into(),
-            )),
+            WireApi::Chat => {
+                self.open_chat_response(
+                    prompt,
+                    model_info,
+                    session_telemetry,
+                    responses_metadata,
+                    inference_trace,
+                )
+                .await
+            }
             WireApi::Responses => {
                 if let Some(generation) = self.client.active_websocket_generation() {
                     if self.websocket_generation != generation {

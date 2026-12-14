@@ -1,0 +1,81 @@
+use super::session::EndpointSession;
+use crate::ApiError;
+use crate::ChatCall;
+use crate::ChatRequest;
+use crate::Provider;
+use crate::ResponseStream;
+use crate::SharedAuthProvider;
+use crate::sse::chat::spawn_stream;
+use codex_client::EncodedJsonBody;
+use codex_client::HttpTransport;
+use codex_client::RequestTelemetry;
+use codex_protocol::models::ResponseItem;
+use http::HeaderMap;
+use http::HeaderValue;
+use http::Method;
+use std::sync::Arc;
+
+pub const CHAT_PATH: &str = "/chat/completions";
+const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+
+pub struct ChatClient<T: HttpTransport> {
+    session: EndpointSession<T>,
+}
+
+impl<T: HttpTransport> ChatClient<T> {
+    pub fn new(
+        transport: T,
+        mut provider: Provider,
+        auth: SharedAuthProvider,
+        telemetry: Arc<dyn RequestTelemetry>,
+    ) -> Self {
+        // Core owns retries before the stream opens. Never multiply its budget.
+        provider.retry.max_attempts = 0;
+        Self {
+            session: EndpointSession::new(transport, provider, auth)
+                .with_request_telemetry(Some(telemetry)),
+        }
+    }
+
+    pub async fn stream_request(
+        &self,
+        request: ChatRequest,
+        context_bytes: Option<usize>,
+        on_encoded: impl FnOnce(&bytes::Bytes),
+        validate_batch: impl FnOnce(Vec<ChatCall>, &str) -> Result<Vec<ResponseItem>, ApiError>
+        + Send
+        + 'static,
+    ) -> Result<ResponseStream, ApiError> {
+        let body = EncodedJsonBody::encode(&request).map_err(|e| ApiError::InvalidRequest {
+            message: format!("cannot encode Chat request: {e}"),
+        })?;
+        if body.as_bytes().len()
+            > context_bytes
+                .unwrap_or(MAX_REQUEST_BYTES)
+                .min(MAX_REQUEST_BYTES)
+        {
+            return Err(ApiError::InvalidRequest {
+                message: "Chat request exceeds the configured context estimate or byte limit"
+                    .into(),
+            });
+        }
+        on_encoded(body.shared_bytes());
+        let idle = self.session.provider().stream_idle_timeout;
+        let stream = self
+            .session
+            .stream_encoded_json_with(
+                Method::POST,
+                CHAT_PATH,
+                HeaderMap::new(),
+                Some(body),
+                |req| {
+                    req.headers.insert(
+                        http::header::ACCEPT,
+                        HeaderValue::from_static("text/event-stream"),
+                    );
+                },
+            )
+            .await?;
+        Ok(spawn_stream(stream, idle, validate_batch))
+    }
+}
