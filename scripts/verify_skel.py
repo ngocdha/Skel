@@ -130,6 +130,10 @@ class Scenario(Fixture):
             )
         if case == "disconnect":
             return 200, b'data: {"type":"response.created","response":{"id":"cut"}}\n\n'
+        if case == "read" and index == 1:
+            return 200, reply(
+                True, index, tool="read", arguments={"path": "counter.py", "limit": 1}
+            )
         if case == "interactive" and index == 2:
             return 200, reply(
                 True,
@@ -316,7 +320,7 @@ def launch(cli, server, cwd, env, case, resume=None):
     first = requests[0]
     if cli.kind == "skel":
         require(
-            trace(first)["tools"] == ["exec_command", "write_stdin"],
+            trace(first)["tools"] == ["exec_command", "write_stdin", "read"],
             "protocol",
             "unexpected tools",
         )
@@ -335,6 +339,18 @@ def launch(cli, server, cwd, env, case, resume=None):
         f"incomplete turn: {err[-500:]}",
     )
     require("OK" in out, "model", "missing final answer")
+    if case == "read":
+        result = requests[-1]["input"][-1]
+        require(
+            len(requests) == 2
+            and result["type"] == "function_call_output"
+            and result["call_id"] == "call_probe"
+            and json.loads(result["output"])
+            == {"content": "1: def increment(n):\n", "next_offset": 2}
+            and "command.started" not in kinds,
+            "protocol",
+            "unexpected read result",
+        )
     if case == "studio":
         require(
             len(requests) == 2
@@ -471,7 +487,9 @@ def run_case(cli, server, case):
             config = fixture_config(
                 server,
                 "fixture-model",
-                "read-only" if case in ("denied", "interactive") else "workspace-write",
+                "read-only"
+                if case in ("denied", "interactive", "read")
+                else "workspace-write",
                 "on-request" if case in ("denied", "interactive") else "never",
             )
         config += f'[projects.{json.dumps(str(cwd.parent))}]\ntrust_level = "trusted"\n'
@@ -540,6 +558,7 @@ def main():
             "studio-unauthorized",
             *STUDIO_FAILURES,
             "startup",
+            "read",
             "redirect",
             "interactive",
             "text",
@@ -567,6 +586,7 @@ def main():
     if not args.case and cli.kind == "skel":
         cases.extend(
             [
+                "read",
                 "redirect",
                 "interactive",
                 "studio",

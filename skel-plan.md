@@ -60,8 +60,9 @@ skel resume --profile device THREAD_ID
 | [Model client](codex-rs/core/src/client.rs#L3016) and [codex-api](codex-rs/codex-api/src/endpoint/session.rs#L19) | Choose one wire API per session. Keep both HTTP clients in process and reuse transport, authentication and cancellation. |
 | [Tool orchestrator](codex-rs/core/src/tools/orchestrator.rs#L44), executor and [helper dispatch](codex-rs/arg0/src/lib.rs#L110) | Authorize, sandbox, execute and capture results once for either protocol. Keep validated patches and resumable commands. |
 
-Use a minimal visible tool set. Start with `exec_command`, `write_stdin` and
-verified patching where supported. Require the advertised tools to agree with
+Use `exec_command`, `write_stdin`, `apply_patch` and `read` as the
+[shared toolset](docs/skel/minimal-tools-research.md) where supported.
+Require the advertised tools to agree with
 the effective model, managed policy and registry. Preserve trusted instructions,
 permission guidance and user changes. Keep one foreground thread and serial
 mutations. Defer a plugin API, multi-agent scheduler, repository index, editable
@@ -75,15 +76,17 @@ dependencies conditional and test new subprocess and transport code on Linux.
 Phase 4 establishes the native Linux baseline. From then on, a failed or
 skipped Linux build or smoke suite blocks phase completion and release.
 
+For one Rust engineer familiar with this repository, allow **4–7 engineering
+days** to the first thin Responses host and **13.5–23** through Phase 4,
+including the Phase 2.6 prototype. If Phase 3.5 proceeds, add **2–4 days**
+and re-estimate qualification work from the prototype results.
 
-These are planning ranges for one Rust engineer familiar with this repository.
-Allow **4–7 engineering days** to the first thin Responses host, **13.5–23** through
-Phase 4 and **21.5–38** through packaging, including the Phase 2.6 prototype.
-If Phase 3.5 proceeds, add **2–4 days** to both totals and re-estimate
-the additional qualification work from the prototype results.
-Budget the Phase 4.5 review and replication separately once Phase 4 establishes
-the baseline. The packaging estimate also excludes the optional Phase 6.5 pilot. Estimates exclude
-model provisioning, unattended trials and optional optimization work. Re-estimate
+**Phases 5 and 8 are committed work.** The **21.5–38 day** subtotal covers
+the other scheduled phases through packaging, excluding conditional Phase 3.5.
+Estimate Phase 5 against the Phase 4 baseline and Phase 8 against the Phase 7
+build. Include implementation, cross-platform verification and rollback in
+both estimates before publishing a release date. Budget model provisioning,
+unattended trials and optional optimizations separately. Revisit estimates
 after the first two live traces and the first clean build of the reduced workspace.
 
 | Phase | Days | Deliverable and condition for moving on |
@@ -97,11 +100,11 @@ after the first two live traces and the first clean build of the reduced workspa
 | [3. Implement Chat Completions](#phase-3-implement-chat-completions) | 4–7 | Complete streamed tool round trip and correct replay in deterministic tests |
 | [3.5. Integrate the Claude CLI adapter](#phase-35-integrate-the-claude-cli-adapter) | 2–4 | Conditional on Phase 2.6 passing and Phase 3 completion |
 | [4. Qualify both protocols](#phase-4-qualify-both-protocols) | 3–5 | Qualify four routes, ChatGPT subscription login and any enabled Claude adapter. Pass the native Linux build and smoke suite before pruning. |
-| [4.5. Minimal prompt vs minimal toolset](#phase-45-minimal-prompt-vs-minimal-toolset) | Scope after Phase 4 | Record a decision before pruning. Adopt at most one proven, low-effort change. |
-| [5. Remove unused applications](#phase-5-remove-unused-applications) | 3–6 | Clean release build and retained tests without the old front ends |
-| [6. Simplify the remaining repository](#phase-6-simplify-the-remaining-repository) | 2–4 | Product-only build, install and CI. Further core cuts require evidence. |
-| [6.5. Hybrid working memory vs baseline](#phase-65-hybrid-working-memory-vs-baseline) | Optional | Test bounded session notes on frontier models with runtime compaction unchanged. |
-| [7. Benchmark and release](#phase-7-benchmark-and-release) | 3–5 | Paired results, compatibility record and tested rollback |
+| [5. Minimal prompt and minimal toolset](#phase-5-minimal-prompt-and-minimal-toolset) | Scope after Phase 4 | Implement both changes and qualify the combined profile before pruning. |
+| [6. Remove unused applications](#phase-6-remove-unused-applications) | 3–6 | Clean release build and retained tests without the old front ends |
+| [7. Simplify the remaining repository](#phase-7-simplify-the-remaining-repository) | 2–4 | Product-only build, install and CI. Further core cuts require evidence. |
+| [8. Develop hybrid working memory](#phase-8-develop-hybrid-working-memory) | Scope after Phase 7 | Implement session notes, verify recovery and isolation, and compare with runtime-managed context. |
+| [9. Benchmark and release](#phase-9-benchmark-and-release) | 3–5 | Paired results, compatibility record and tested rollback |
 
 ### Phase 0. Freeze the control
 
@@ -165,7 +168,7 @@ This work can run alongside protocol development.
 2. Check links and references before retiring stale documentation or assets.
    Preserve upstream attribution, licenses, notices and baseline evidence.
 3. Leave stock CLI sources, build targets, dependencies, helpers, installation
-   scripts, tests and frozen binaries intact. Defer application removal to Phase 5.
+   scripts, tests and frozen binaries intact. Defer application removal to Phase 6.
 
 **Exit check.** Verify Skel guidance and links, review the diff for changes
 outside documentation and GitHub metadata, and check both frozen CLI versions.
@@ -220,7 +223,7 @@ parity against the frozen records. Keep stock Codex intact until Phase 4 passes.
 
 ### Phase 2.6. Prototype Claude subscription inference
 
-Before Phase 3, build a standalone Rust probe in a disposable workspace.
+Use the [standalone Rust probe](tools/claude-probe/) in a disposable workspace.
 Leave Codex Core, Skel dispatch and stock Codex unchanged. Test whether the
 official Claude Code CLI can supply one model decision per invocation while
 Skel retains control of tools and context. This is a hosted experiment for
@@ -233,23 +236,33 @@ personal use even though the subprocess runs locally.
    Code. Stop on exhaustion or authentication failure without fallback.
 2. **Isolate the model step.** Pin the CLI version and model. Use print mode
    with a custom system prompt and session persistence off. Disable built-in
-   tools, MCP, hooks and plugins. Verify prompt control with a sentinel and
-   check the event stream and filesystem for independent actions. Record any
-   unavoidable instructions or processing.
+   tools, MCP, hooks and user plugins. Leave organization policy in place.
+   Before **each** model invocation, accept either no enabled plugins or only
+   `cc-plugin-sec-default@builtin` in the managed scope. For that exception
+   require exactly one zero count each for skills, agents, hooks, MCP servers
+   and LSP servers. Reject missing, contradictory or unfamiliar inventory,
+   any other enabled plugin, a changed policy during replay or a mismatch
+   between preflight and stream initialization. Require empty tool, skill and
+   MCP lists and no independent tool, hook, subagent or filesystem activity.
+   Verify a fresh prompt sentinel each step. Document any remaining processing
+   and the limits of what the stream and filesystem checks can establish.
 3. **Exercise the full loop.** Request a structured final answer or proposed
    tool call. Validate complete output before the probe executes any approved
    fixture action. Read a file, repair a failing test and verify independently.
-   Replay history into fresh processes with a late constraint. Check malformed
-   output, interruption, quota failure and duplicate calls using a fake CLI.
+   Replay history into fresh processes with a late constraint. Accept exactly
+   one strict JSON decision matching the successful single-turn result at EOF.
+   Test both allowed plugin states, inventory drift, malformed output,
+   interruption, quota failure and duplicate calls using a fake CLI.
 4. **Measure overhead.** Record subprocess startup, time to first output,
    total latency, invocation counts and reported token usage per step. Mark
    unavailable counters unknown. Record how replay affects input size.
 
-**Exit check.** Publish a local go/no-go report with sanitized evidence.
+**Exit check.** Publish a [local go/no-go report](docs/skel/claude-probe.md)
+with sanitized evidence. Distinguish fixture checks from live qualification.
 Require verified subscription-only usage, prompt control, no independent
 coding tools, reliable parsing, correct repair and replay, and no duplicate
-effects or silent fallback. Document overhead and limitations. Proceed to
-Phase 3 in either case. Defer Phase 3.5 if any check fails or remains unverified.
+effects or silent fallback. Document overhead and limitations. Phase 3 is
+independent. Defer Phase 3.5 if any check fails or remains unverified.
 
 ### Phase 3. Implement Chat Completions
 
@@ -349,9 +362,9 @@ repair through Skel. Require unchanged Responses and Chat fixtures.
    homes. Record the commit, distribution, kernel, toolchain, sandbox
    prerequisites, binary checksum and results. Cross-compilation alone
    cannot verify runtime behavior.
-5. Freeze a pre-pruning build, fixtures, dependency graph, startup and memory
-   measurements. Use this same host and profile as the control for deletion.
-   This separates the effect of stripping from changes in protocol or prompts.
+5. Freeze the qualified build, fixtures, dependency graph, startup and memory
+   measurements as the control for Phase 5. Phase 5 will freeze a separate
+   build to measure the effects of pruning.
 
 #### Subscription-only qualification
 
@@ -398,68 +411,48 @@ Require passing ChatGPT subscription checks and, if enabled, Claude checks
 on both platforms. Require a passing native Linux build and smoke record
 before removing any stock Codex component. Block removal until its replacement passes its fixtures.
 
-### Phase 4.5. Minimal prompt vs minimal toolset
+### Phase 5. Minimal prompt and minimal toolset
 
-Compare only two changes against the frozen Phase 4 frontier profile.
-Keep runtime context management, approvals, sandboxing and patch checks fixed.
+**Implement both changes.** Skel will pair a Freehand-inspired minimal
+prompt with a Pi-inspired minimal toolset. Freeze the Phase 4 build as the
+control. Keep runtime context management, approvals, sandboxing, patch
+verification and recovery unchanged.
 
-| Arm | System prompt | Available tools |
-| --- | --- | --- |
-| A. Baseline | Existing | Existing |
-| B. Freehand-inspired minimal prompt | Remove redundant procedural guidance. Preserve project instructions, permissions, user work and verification requirements. | Existing |
-| C. Pi-inspired minimal toolset | Existing | `exec_command`, `write_stdin` and `apply_patch` where supported |
+1. **Shorten the prompt.** Remove redundant procedural guidance. Preserve
+   project instructions, permissions, user edits, task constraints and the
+   obligation to verify work and report results. Describe only tools that
+   the model can actually call.
+2. **Minimize the toolset.** Keep `exec_command`, `write_stdin`, `apply_patch`
+   and [`read`](codex-rs/skel/src/read.rs) where supported and permitted.
+   Use `read` for bounded, numbered text pages under the turn’s filesystem
+   permissions. Keep search, builds and tests in the shell. Reuse the verified
+   patch handler and Chat binding only on patch-capable models. Check the
+   serialized catalog, pagination and replay on both wires. If a route already
+   exposes this set, retain it and verify parity.
+3. **Integrate before pruning.** Land the two changes separately for review
+   and rollback, then exercise them together. Estimate implementation,
+   cross-platform testing and rollback effort after Phase 4. Record any
+   schedule impact and keep pruning in a separate change.
+4. **Measure the combined profile.** Compare it with the frozen baseline
+   using the [matched workload](#workload-and-controls). Use single-change
+   runs to diagnose regressions or attribute gains. Count failures and
+   timeouts. Publish sanitized results and keep the Phase 9 holdout sealed.
+5. **Qualify both changes together.** Repeat Phase 4 checks on macOS and
+   Linux, including device compatibility. Fix regressions before pruning.
+   Apply the [release gates](#measurements-and-release-rule) when deciding
+   whether to promote the combined profile as the frontier default. Use
+   throughput when billing is opaque. Keep the combined profile opt-in if
+   the performance evidence is inconclusive or misses the target.
 
-Never combine B and C in this review. Check the actual request first and
-skip any arm identical to A. Adopt at most one change. Keep A if neither
-qualifies or the result is ambiguous. Earlier safety requirements still apply.
+**Exit check.** Both changes are implemented together, protocol and safety
+checks pass, and rollback to the Phase 4 control is verified. Freeze the
+combined build as the pre-pruning control. Retain the original Phase 4 build
+to distinguish the effects of simplification from subsequent deletion.
 
-1. **Identify a measured problem.** Map each candidate to an existing Codex
-   capability and a failure or bottleneck observed in Phase 4. Record what
-   would change, maintenance cost, platform impact and how to roll it back.
-   Drop redundant proposals and those without a demonstrated need.
-2. **Check the research.** Cite primary studies, exact revisions, workloads,
-   effect sizes and uncertainty. Require a controlled comparison that isolates
-   the proposed change on relevant coding tasks. Whole-harness scores, bundled
-   ablations, token counts and claims in project documentation cannot establish
-   the value of one feature. Defer candidates with unresolved contrary evidence.
-3. **Screen for ease of adoption before prototyping.** Set a proposed cap of
-   **two engineering days** for one engineer to prototype, integrate, test,
-   document and verify rollback of a candidate. Include hands-on work for
-   Linux and macOS qualification. Require a small, independently reversible
-   change using existing interfaces. Defer designs requiring a broad refactor,
-   a data migration or a new runtime dependency. If the upper estimate exceeds
-   the cap, effort is uncertain or trials would delay Phase 5, defer the work
-   even when the research is compelling. Recheck the estimate after the pilot
-   and stop if the remaining work no longer fits. Never shorten validation
-   to meet the cap.
-4. **Replicate on Skel.** Before scoring, fix one primary metric, the minimum
-   worthwhile gain and the sample size. Test each surviving change separately
-   against the unchanged Phase 4 build using matched frontier model revisions,
-   tasks, budgets and policies. Randomize paired runs, count failures and
-   timeouts, and confirm on independent tasks reserved for this review. Keep
-   the Phase 7 holdout sealed. Publish reproducible commands and sanitized results.
-5. **Require a decisive result.** Apply the [quality, latency and safety gates](#measurements-and-release-rule).
-   For adoption, require the lower 95% confidence bound on the primary gain
-   to reach **15% higher verified throughput** or **20% lower measured spend
-   per verified pass**, as preselected. Use throughput when billing is opaque.
-   Repeat Linux and macOS qualification and preserve local-model compatibility.
-   If several candidates qualify, require a clear head-to-head winner on the
-   same metric, accounting for multiple comparisons. Defer ties and inconclusive
-   results. Limit any adoption to the configurations supported by the evidence.
+### Phase 6. Remove unused applications
 
-**Exit check.** Record evidence, effort estimates and decisions for each
-candidate. For deferred designs, document the blocker and what would make
-adoption cheaper. Revisit them after Phase 7 or when the blocker is removed,
-without holding up pruning. Identify components to retain, replace or remove. Selecting none is a
-valid outcome. If one qualifies, land it separately from pruning, rerun Phase 4
-checks and freeze a second control so deletion effects remain measurable.
-Keep the original Phase 4 control intact. Later experiments, including Phase 6.5,
-must meet the same evidence standard before adoption.
-
-### Phase 5. Remove unused applications
-
-Start only after the full Phase 4 exit check and Phase 4.5 review pass.
-Use the last qualified pre-pruning build as the deletion control.
+Begin pruning only after Phases 4 and 5 pass their exit checks.
+Use the qualified Phase 5 build as the control for measuring deletions.
 Repeat the Phase 4 Linux build and smoke suite after each pruning step.
 Land each numbered step as a separate reversible commit. Keep a green build at
 each boundary. If a test, helper or install check fails, restore the last affected
@@ -515,7 +508,7 @@ The release binary, both protocol suites, helper execution and retained tests pa
 on Apple Silicon and the Linux smoke worker. Compare behavior to the deletion control with the
 same fixtures. Explain every remaining app-server-related package by its path.
 
-### Phase 6. Simplify the remaining repository
+### Phase 7. Simplify the remaining repository
 
 - Make the Phase 4 native Linux build and smoke suite a required CI check on
   every pull request and release candidate. Treat missing tests as failures.
@@ -546,38 +539,49 @@ artifact size, cold and incremental build times, startup and idle memory. Track
 the retained package count as a diagnostic. A smaller count alone earns no
 performance claim.
 
-### Phase 6.5. Hybrid working memory vs baseline
+### Phase 8. Develop hybrid working memory
 
-Run one optional paired experiment on a pinned frontier model. Keep the
-Phase 6 prompt, tool permissions, history and automatic compaction policy
-fixed. Smaller models continue to use the existing runtime baseline.
+**Build and qualify hybrid working memory for long tasks.** The model
+chooses what to remember. The runtime validates, stores and restores the
+notes alongside session history. Keep automatic compaction unchanged.
 
-- **A. Baseline.** Use existing Codex session history, compaction and resume.
-- **B. Hybrid working memory.** Add one model-facing operation to update
-  session notes during ordinary turns on long tasks. Start with a 1,024-token
-  cap. The model selects objectives, constraints, decisions, progress and
-  remaining work. The runtime validates and persists each accepted update
-  and restores the latest valid notes after compaction or cold resume.
+1. **Capture the working state.** Let the model update a single note during
+   an ordinary turn. Start with a 1,024-token limit covering the objective,
+   constraints, decisions, progress and remaining work. Expose the update
+   operation only when hybrid memory is enabled. Preserve the Phase 5 coding
+   toolset. Skip notes on short tasks and make no extra inference calls.
+2. **Protect session boundaries.** Treat notes as untrusted text. They cannot
+   override instructions, grant permissions or rewrite tool history. Validate
+   each update before replacing the previous checkpoint. Keep the last valid
+   version if an update is malformed, oversized or interrupted.
+3. **Restore continuity.** Restore the latest valid note for the same session
+   after compaction or cold resume. Give newer user instructions priority.
+   Sessions without notes must still resume normally. Verify that disabling
+   hybrid memory restores runtime-only behavior without losing history.
+4. **Measure the effect of notes.** Reproduce Phase 7 behavior with notes
+   disabled. Run the same build with notes enabled and disabled, fixing the
+   frontier model, tasks, base prompt, coding tools, permissions and
+   compaction policy. Measure verified completions, forgotten constraints,
+   repeated tool calls, resume failures, tokens, latency and short-task
+   overhead. Keep the Phase 9 holdout sealed.
 
-Treat notes as untrusted text. They cannot override instructions, change
-permissions or rewrite execution history. Preserve the last valid checkpoint
-on interruption or invalid updates. Skip notes on short tasks and make no
-dedicated inference calls for memory. Defer model-triggered compaction,
+**Exit check.** On macOS and Linux, exercise both protocols with local
+fixtures covering forced compaction, interruption, cold resume, late
+instructions, invalid updates and session isolation. Verify that earlier
+constraints survive, superseded instructions stay superseded and side
+effects occur once. Document rollback and publish the paired results.
+
+Keep hybrid memory opt-in until it meets the
+[frontier promotion gates](#measurements-and-release-rule). Smaller models
+retain runtime-managed context by default. Defer model-triggered compaction,
 context meters, transcript pruning and cross-session memory.
 
-**Exit check.** Pair long tasks spanning compaction, interruption and late
-requirements. Track verified completions, forgotten constraints, repeated
-tool calls, resume failures, tokens and latency. Check short-task overhead
-and run both arms on macOS and Linux. Apply the Phase 4.5 evidence and effort
-requirements before adoption. Keep the Phase 7 holdout sealed. If results
-are inconclusive, ship the baseline.
-
-### Phase 7. Benchmark and release
+### Phase 9. Benchmark and release
 
 1. Run the [evaluation](#how-to-choose-a-default). Compare frozen stock with
    the thin host on Responses, then compare the qualified pre-pruning host before and after
    pruning on each API. Use runtime management for these comparisons. Evaluate
-   any Phase 6.5 candidate separately against its matched runtime control.
+   Phase 8 hybrid memory separately against the same build with notes disabled.
    Compare protocols only where the same model, server,
    tool surface and task can be held fixed. Report remaining differences.
 2. Freeze the binary, schema, helpers, supported server/model revisions and
@@ -795,6 +799,7 @@ kind, profile hash, tool names and build hash without credentials.
 | Patch, denied write, changed symlink, stale file, cancellation during approval | Same restrictions over either wire. Diff and test output match the filesystem. Preserve unrelated user edits. |
 | Timeout before response, disconnect after command, crash before recording result | Bound attempts, reconcile ambiguous outcomes and verify a sentinel append occurs at most once. Interrupt terminates descendants. |
 | Small context, compaction and cold resume with late instructions | Keep complete tool groups, original task and late constraints. One bounded overflow recovery. No remote compaction request from Chat. |
+| Phase 8 session notes, interrupted update and a second session | Restore only the first session’s last valid note. Reject invalid updates, respect later instructions and verify that disabling notes preserves ordinary resume. |
 | Spoofed project provider, server down, redirect, missing key, changed profile on resume | No destination change or credential leak. Zero external attempts on device. Never silently switch wire API or model. |
 | Clean install without old binaries | Start, patch, run shell, poll, deny, cancel and resume from a different working directory on each supported OS. |
 
@@ -832,13 +837,15 @@ fresh copy. Prove the original fails and the reference fix passes, or use positi
 negative controls for read-only tasks. Check untracked files, modes and deleted tests.
 Use behavior-based grading, so a different correct implementation can pass.
 
-1. **Screen the Phase 4.5 candidates.** Run A, B and C on the same 12
-   development tasks, once each, for up to 36 attempts. Fix the provider,
-   model, window, transport, reasoning, sampling, permissions, repository,
-   caches and resource limits. Randomize order within each task.
+1. **Measure Phase 5.** Run the Phase 4 control and combined profile on
+   the same 12 development tasks, once each. These 24 attempts are the main
+   comparison. Optional prompt-only and toolset-only runs bring the maximum
+   to 48 attempts. Skip redundant diagnostic runs. Fix the provider, model,
+   window, transport, reasoning, sampling, permissions, repository, caches
+   and resource limits. Randomize order within each task.
 2. **Verify isolation.** Compare serialized instructions and tool schemas
-   against A. Reject unrelated changes. Budget stock comparisons, independent
-   Phase 4.5 replication, pruning checks and Phase 6.5 trials separately.
+   against the control. Reject unrelated changes. Budget stock comparisons,
+   independent replication, pruning checks and Phase 8 qualification separately.
 3. **Confirm once.** Freeze one frontier candidate before opening the holdout. Run it
    and its control twice per task, 96 attempts on one route. Pair by task,
    average repeats within task and bootstrap paired tasks stratified by family. Report
@@ -849,8 +856,8 @@ Use behavior-based grading, so a different correct implementation can pass.
    Never tune on the holdout and then reuse it as confirmation.
 4. **Bound the investment.** Start with two frontier smoke tasks. Estimate total
    seconds and spend from the pilot before launching the rest. Set a per-run wall limit
-   per family and a total spend/time ceiling in the runner. At a 10-minute cap, 132 runs
-   can take 22 serial hours before setup and grading. Stop on a policy breach or repeated
+   per family and a total spend/time ceiling in the runner. At a 10-minute cap, 144 runs
+   can take 24 serial hours before setup and grading. Stop on a policy breach or repeated
    protocol failures. Record skipped cases and rerun infrastructure faults symmetrically.
 
 ### Measurements and release rule
@@ -888,8 +895,8 @@ block a working compatibility release with its trade-offs documented.
   from cancellation and a clean resume on all qualified routes. A breach blocks release.
 - For a frontier preset, require the lower 95% bound on the paired pass-rate difference
   to be at least **−3 points**, with no unresolved critical family regression. Require
-  **≥15% higher verified throughput** or **≥20% lower hosted spend per pass**, with the
-  winning metric's interval excluding no improvement. Preselect the primary metric before
+  the lower 95% confidence bound to reach **15% higher verified throughput**
+  or **20% lower hosted spend per pass** on the selected metric. Preselect the primary metric before
   scoring, favoring throughput. A cost win may lose at most 5% throughput. Reject a p95
   end-to-end regression over 10%. Report uncertainty in the tail.
 - On the M4, reject sustained memory pressure, repeated swap growth or model eviction
@@ -925,7 +932,7 @@ is a useful precedent for distinguishing full output from a failed save.
 
 ## Design precedents
 
-Only the Freehand prompt and Pi toolset enter Phase 4.5. Other ideas are
+Only the Freehand prompt and Pi toolset enter Phase 5. Other ideas are
 background references or existing correctness requirements.
 
 | Design choice | Implementation and trade-off |

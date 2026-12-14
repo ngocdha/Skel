@@ -91,6 +91,19 @@ show how to select the protocol independently of where the model runs.
 | Custom loopback provider such as `device_chat` | Chat | Streams text and direct function calls over HTTP without a hosted key. |
 | Custom loopback provider such as `device_responses` | Responses | Sends full history over HTTP with direct tools and local compaction. Studio has its own key as described below. |
 
+Skel exposes `exec_command`, `write_stdin`, `apply_patch` where supported,
+and [`read`](../../codex-rs/skel/src/read.rs). Both protocols use the same
+`read` handler. It opens a file under the turn’s filesystem permissions
+without starting a shell. For example, `{"path":"src/main.rs","offset":21,"limit":10}`
+requests lines 21 through 30 relative to the working directory. Absolute
+paths also work within those permissions.
+
+The result contains numbered UTF-8 text in `content` and a `next_offset`
+to use for the next page, or `null` at EOF. The first line is 1. A page
+defaults to 200 lines and stops at 200 lines or 16 KiB of numbered text.
+Each call scans at most 8 MiB plus one byte to detect overflow. A line too
+large to fit on its own, invalid UTF-8 or a NUL byte produces an error.
+
 **Both Chat routes are experimental.** Skel sends the full text history and function
 catalog to `/v1/chat/completions`. The server must stream one indexed choice
 as `text/event-stream`, finish with `stop` or `tool_calls` and send `[DONE]`.
@@ -187,7 +200,7 @@ and hosted HTTPS. A loopback CONNECT listener terminates TLS for
 `chat.fixture.invalid` with a temporary certificate. It never forwards traffic.
 The verifier checks rejection of an untrusted certificate before sending
 credentials. It also checks the bearer header, shell environment, interleaved calls,
-verified patch, usage and fresh-process resume. It checks that malformed
+verified patch, paginated reads, usage and fresh-process resume. It checks that malformed
 or truncated batches start no tools and that retries respect server backoff
 and the configured attempt limit.
 

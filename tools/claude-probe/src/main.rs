@@ -14,7 +14,7 @@ use anyhow::{Result, bail, ensure};
 use protocol::{Decision, MODEL, VERSION};
 use serde_json::json;
 use signal_hook::consts::{SIGINT, SIGTERM};
-use team::Team;
+use team::{Policy, Team};
 
 const BROKEN: &str = "def add(a, b):\n    return a - b\n";
 const FIXED: &str = "def add(a, b):\n    return a + b\n";
@@ -42,11 +42,6 @@ print("pass" if add(7, 3) == 10 and add(-1, 2) == 1 else "fail")
     Ok(())
 }
 
-enum Backend<'a> {
-    Fake(&'a str),
-    Live(Team),
-}
-
 #[derive(Default)]
 struct Counts {
     invocations: usize,
@@ -54,8 +49,8 @@ struct Counts {
     writes: usize,
 }
 
-fn experiment(backend: &mut Backend, stop: &AtomicBool, counts: &mut Counts) -> Result<()> {
-    let live = matches!(backend, Backend::Live(_));
+fn experiment(backend: &mut Team, stop: &AtomicBool, counts: &mut Counts) -> Result<()> {
+    let live = backend.live();
     let fixture = tempfile::tempdir()?;
     let root = fixture.path();
     let file = root.join("calc.py");
@@ -74,14 +69,18 @@ fn experiment(backend: &mut Backend, stop: &AtomicBool, counts: &mut Counts) -> 
         let prompt = protocol::system_prompt(&sentinel);
         let input = serde_json::to_vec(&history)?;
         let start = std::time::Instant::now();
-        let (mut cmd, managed) = match backend {
-            Backend::Fake(case) => {
-                let mut cmd = python(cwd.path(), include_str!("fake.py"));
-                cmd.arg(*case);
-                (cmd, false)
-            }
-            Backend::Live(team) => team.checked_command(cwd.path(), stop)?,
+        let (mut cmd, policy) = backend.checked_command(cwd.path(), step, stop)?;
+        let check_workspace = || -> Result<()> {
+            ensure!(
+                fs::read_dir(cwd.path())?.next().is_none()
+                    && fs::read_dir(root)?.count() == 1
+                    && file.symlink_metadata()?.is_file()
+                    && fs::read_to_string(&file)? == if step <= 2 { BROKEN } else { FIXED },
+                "independent write"
+            );
+            Ok(())
         };
+        check_workspace()?;
         cmd.args([
             "--safe-mode",
             "--restricted",
@@ -110,25 +109,19 @@ fn experiment(backend: &mut Backend, stop: &AtomicBool, counts: &mut Counts) -> 
         let preflight_us = start.elapsed().as_micros();
         counts.invocations += 1;
         let (out, timing) = process::run(&mut cmd, &input, stop, Duration::from_secs(45))?;
-        ensure!(
-            fs::read_dir(cwd.path())?.next().is_none()
-                && fs::read_dir(root)?.count() == 1
-                && file.symlink_metadata()?.is_file()
-                && fs::read_to_string(&file)? == if step <= 2 { BROKEN } else { FIXED },
-            "independent write"
-        );
+        check_workspace()?;
         if live {
             eprintln!(
                 "{}",
                 json!({"events":protocol::evidence(&out),"timing":timing})
             );
         }
-        let (decision, usage) = protocol::parse(&out, &sentinel, managed)?;
+        let (decision, usage) = protocol::parse(&out, &sentinel, policy)?;
         ensure!(!stop.load(Ordering::SeqCst), "interrupted");
         println!(
             "{}",
             json!({"live":live,"step":step,"model":MODEL,"version":VERSION,"stdin_bytes":input.len(),
-            "managed_policy":managed,"preflight_us":preflight_us,"system_bytes":prompt.len(),"timing":timing,"usage":usage})
+            "managed_policy":policy == Policy::ManagedSecurity,"preflight_us":preflight_us,"system_bytes":prompt.len(),"timing":timing,"usage":usage})
         );
         if let Decision::Read { id, path } | Decision::Replace { id, path, .. } = &decision {
             ensure!(
@@ -170,11 +163,12 @@ fn main() -> Result<()> {
     }
     let args: Vec<_> = std::env::args().skip(1).collect();
     let mut backend = match args.as_slice() {
-        [] => Backend::Fake("ok"),
+        [] => Team::fixture("ok"),
+        [mode] if mode == "--fixture-managed" => Team::fixture("managed"),
         [live, confirmation]
             if live == "--live" && confirmation == "--verified-team-credits-disabled" =>
         {
-            Backend::Live(Team::new()?)
+            Team::new()?
         }
         _ => bail!(
             "offline by default. Live requires current seat verification, see the Phase 2.6 report"
@@ -184,7 +178,7 @@ fn main() -> Result<()> {
     let result = experiment(&mut backend, &stop, &mut counts);
     println!(
         "{}",
-        json!({"live":matches!(backend, Backend::Live(_)), "verified":result.is_ok(),
+        json!({"live":backend.live(), "verified":result.is_ok(),
         "invocations":counts.invocations,"reads":counts.reads,"writes":counts.writes})
     );
     result
@@ -194,10 +188,10 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
 
-    fn fixture(case: &str, success: bool) -> Counts {
+    fn fixture(case: &'static str, success: bool) -> Counts {
         let mut counts = Counts::default();
         let result = experiment(
-            &mut Backend::Fake(case),
+            &mut Team::fixture(case),
             &AtomicBool::new(false),
             &mut counts,
         );
@@ -211,6 +205,64 @@ mod tests {
         for case in ["ok", "usage"] {
             let c = fixture(case, true);
             assert_eq!((c.invocations, c.writes), (3, 1));
+        }
+    }
+
+    #[test]
+    fn changed_preflight_stops_before_the_next_model_process() {
+        for case in [
+            "added",
+            "managed_removed",
+            "managed_extra",
+            "managed_scope",
+            "managed_hook",
+            "managed_missing",
+            "managed_contradiction",
+            "managed_unknown",
+            "managed_account",
+            "managed_write",
+        ] {
+            let c = fixture(case, false);
+            assert_eq!((c.invocations, c.writes), (1, 0), "{case}");
+        }
+        let c = fixture("managed_late", false);
+        assert_eq!((c.invocations, c.writes), (2, 1));
+    }
+
+    #[test]
+    fn managed_policy_cannot_grant_independent_activity() {
+        for case in [
+            "managed_init_missing",
+            "managed_init_scope",
+            "managed_init_id",
+            "managed_init_extra",
+            "managed_skills",
+            "managed_mcp_servers",
+            "managed_hooks",
+            "managed_lsp_servers",
+            "managed_hook_event",
+            "managed_child",
+            "managed_server_tool",
+            "managed_result_tool",
+        ] {
+            let c = fixture(case, false);
+            assert_eq!((c.invocations, c.writes), (2, 0), "{case}");
+        }
+    }
+
+    #[test]
+    fn reject_ambiguous_decisions_and_events() {
+        for case in [
+            "duplicate_field",
+            "extra_field",
+            "duplicate_action",
+            "markdown",
+            "mixed",
+            "incomplete",
+            "denied",
+        ] {
+            let c = fixture(case, false);
+            assert_eq!((c.invocations, c.writes), (2, 0), "{case}");
         }
     }
 

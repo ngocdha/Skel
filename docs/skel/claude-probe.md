@@ -2,13 +2,30 @@
 
 14 December 2026 · macOS 27.2.1 arm64 · Rust 1.100.1 · Claude Code 2.1.346 · `claude-sonnet-4-6`
 
-**No-go for Phase 3.5.** A live three-step repair succeeded on included Team
-usage. The Team policy left one managed security plugin active, so the
-[plugin-free isolation check](../../skel-plan.md#phase-26-prototype-claude-subscription-inference)
-remains unmet. The final prompt has one successful trial. The earlier failures
-show how sensitive the JSON contract is to wording. Phase 3 can proceed
-independently. The [standalone probe](../../tools/claude-probe/) adds no Skel
-profile, Codex dependency or dispatch path.
+**Local checks passed. Phase 3.5 remains deferred.** The
+[revised Phase 2.6 criteria](../../skel-plan.md#phase-26-prototype-claude-subscription-inference)
+allow one managed security plugin with an empty inventory. The revised
+[standalone probe](../../tools/claude-probe/) was tested with a fake CLI only.
+It adds no Skel profile, Codex dependency or dispatch path. The earlier live
+experiment below had one successful repair with the final prompt. Reliability
+and compatibility with the installed CLI under the revised checks still need
+live verification with paid usage disabled.
+
+## Local verification of the revised policy
+
+Both fixture modes exercise the same version, account, plugin and stream
+checks as the live path. The fake CLI runs in an empty environment and
+supplies synthetic metadata and decisions. Neither mode launches Claude Code.
+
+| Fixture | Observed outcome |
+| --- | --- |
+| No enabled plugins, or only the managed security plugin | Each repair used three fresh decision processes, one host read and one verified edit. The final decision followed the late instruction. |
+| Plugin added or removed, wrong scope, extra plugin, nonempty or inconsistent inventory, account change or preflight write | Stopped before the second decision process. No edit. |
+| A hook appeared before the final step | Stopped after the verified edit. No second write or successful final answer. |
+| Initialization differed from preflight, tool activity appeared, or the reply contained duplicate keys, mixed content or extra fields | Rejected the proposed edit without retrying. |
+
+The original JSONL evidence below covers the earlier live experiment only.
+Fixture output has `live=false` and provides no billing evidence.
 
 ## Billing and isolation
 
@@ -41,19 +58,24 @@ checks both temporary directories before dispatch. It never accepts a shell
 command or a model-selected destination. The only approved mutation replaces
 `a - b` with `a + b` in the synthetic `calc.py`.
 
-Safe mode alone left five plugins in the first initialization event. Session
-settings disabled the user plugins. The CLI still reported the managed
-`cc-plugin-sec-default@builtin` policy. For diagnostic runs the probe allows
-only this specific managed policy after checking its inventory for zero
-skills, agents, hooks, MCP servers and language servers. It leaves the
-organization's policy in place. All nine streams reported zero tools,
+Safe mode alone left five plugins in the first live initialization event.
+Session settings disabled the user plugins. The CLI still reported the
+managed `cc-plugin-sec-default@builtin` policy. The probe leaves it in place.
+Before every step the probe checks for exactly one zero count each for
+skills, agents, hooks, MCP servers and language servers when this plugin is
+enabled. The enabled set must stay fixed throughout replay. The stream must
+match preflight. The probe rejects hook events, child tool activity and
+nonzero server tool counters. It checks both temporary directories before
+and after each decision process.
+
+All nine earlier live streams reported zero tools,
 skills and MCP servers. No independent action appeared in the events or the
 checked directories. These checks cannot rule out transient effects, writes
 elsewhere, or additional instructions inside Claude Code. Sentinel agreement
 shows that the custom prompt reached the model. It cannot establish the exact
 provider prompt.
 
-## Live observations
+## Earlier live observations
 
 [Sanitized event summaries and counters](claude-probe.jsonl) group the nine
 model invocations into four experiments. A separate preflight stopped on the
@@ -100,6 +122,7 @@ offline fixtures. Cargo needs the locked public dependencies cached for
 cd tools/claude-probe
 cargo +1.100.1 test --locked --offline
 cargo +1.100.1 run --locked --offline
+cargo +1.100.1 run --locked --offline -- --fixture-managed
 cargo +1.100.1 clippy --locked --offline --all-targets -- -D warnings
 ```
 
@@ -111,7 +134,11 @@ synthetic data to Claude and consumes included usage. It expects the native
 installation under `~/.local/share/claude/versions/2.1.346` and the matching
 `~/.local/bin/claude` link. A changed installation requires a new review.
 
-All 10 offline tests passed on macOS arm64 and Debian 12.15 x86-64 GNU/Linux
+All 15 revised offline tests passed on macOS arm64. The first run command simulates no
+enabled plugins. The second simulates the managed exception. Both modes
+are offline and reject combinations with live flags.
+
+The original 10 offline tests passed on macOS arm64 and Debian 12.15 x86-64 GNU/Linux
 under Docker Desktop emulation on arm64. The Linux run used
 `rust:1.100.1-bookworm`, Linux 7.0.14-linuxkit, UID 65534, a read-only
 source copy and no network. This covers subprocess behavior under emulation.

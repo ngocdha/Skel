@@ -11,7 +11,26 @@ fn probe() -> Command {
 
 #[test]
 fn default_run_is_offline_and_reports_unknown_usage() {
-    let out = probe().output().unwrap();
+    verify_replay(&[], false);
+}
+
+#[test]
+fn managed_fixture_uses_no_credentials_and_replays_once() {
+    verify_replay(&["--fixture-managed"], true);
+    let mixed = probe()
+        .args([
+            "--fixture-managed",
+            "--live",
+            "--verified-team-credits-disabled",
+        ])
+        .output()
+        .unwrap();
+    assert!(!mixed.status.success());
+    assert!(mixed.stdout.is_empty());
+}
+
+fn verify_replay(args: &[&str], managed: bool) {
+    let out = probe().args(args).output().unwrap();
     assert!(out.status.success());
     assert!(out.stderr.is_empty());
     let stdout = String::from_utf8(out.stdout).unwrap();
@@ -24,6 +43,7 @@ fn default_run_is_offline_and_reports_unknown_usage() {
     let mut size = 0;
     for row in &rows[..3] {
         assert_eq!(row["live"], false);
+        assert_eq!(row["managed_policy"], managed);
         assert!(row["usage"]["input_tokens"].is_null());
         assert!(row["usage"]["output_tokens"].is_null());
         assert!(row["timing"]["first_stdout_us"].is_number());
@@ -32,6 +52,9 @@ fn default_run_is_offline_and_reports_unknown_usage() {
         size = bytes;
     }
     assert_eq!(rows[3]["verified"], true);
+    assert_eq!(rows[3]["live"], false);
+    assert_eq!(rows[3]["invocations"], 3);
+    assert_eq!(rows[3]["reads"], 1);
     assert_eq!(rows[3]["writes"], 1);
 }
 

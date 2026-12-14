@@ -112,6 +112,8 @@ def calls_for(case):
     calls = [("exec_command", {"cmd": COMMAND, "login": False})]
     if case == "patch":
         calls = [("apply_patch", {"patch": PATCH_TEXT})]
+    elif case == "read":
+        calls = [("read", {"path": "counter.py", "offset": 2, "limit": 1})]
     elif case in ("batch", "duplicate"):
         calls.append(("exec_command", {"cmd": "printf second", "login": False}))
     elif case == "unknown":
@@ -277,7 +279,7 @@ def check(cli, server, case, root):
     if case in HTTP_ERRORS or case == "no-headers":
         config = config.replace("request_max_retries = 0", "request_max_retries = 1")
         config = config.replace("stream_max_retries = 0", "stream_max_retries = 3")
-    if case in ("patch", "invalid-patch"):
+    if case in ("patch", "invalid-patch", "read"):
         # Give this synthetic model an explicit native patch binding.
         models = json.loads(CATALOG.read_text())["models"]
         model = next(
@@ -385,7 +387,7 @@ def check(cli, server, case, root):
             "completion",
             detail,
         )
-        commands = 0 if resume or case == "patch" else len(calls_for(case))
+        commands = 0 if resume or case in ("patch", "read") else len(calls_for(case))
         require(
             kinds.count("command.started")
             == kinds.count("command.finished")
@@ -449,7 +451,16 @@ def check(cli, server, case, root):
             "tool result",
             case,
         )
-    if case != "patch":
+    if case == "read":
+        require(
+            sorted(tool["function"]["name"] for tool in first["tools"])
+            == ["apply_patch", "exec_command", "read", "write_stdin"]
+            and json.loads(group[1]["content"])
+            == {"content": "2:     return n - 1\n", "next_offset": None},
+            "read",
+            str(group[1]),
+        )
+    elif case != "patch":
         require("café\nline 2" in group[1]["content"], "unicode", str(group[1]))
     if case == "batch":
         require("second" in group[2]["content"], "interleaved result", case)
@@ -484,6 +495,7 @@ if __name__ == "__main__":
                     "shell",
                     "batch",
                     "patch",
+                    "read",
                     *FAILURES,
                     *HTTP_ERRORS,
                     "no-headers",

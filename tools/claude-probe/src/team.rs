@@ -7,7 +7,10 @@ use std::time::Duration;
 use anyhow::{Result, ensure};
 use serde_json::Value;
 
-use crate::{process, protocol::VERSION};
+use crate::{
+    process,
+    protocol::{VERSION, unique_json},
+};
 
 pub const SETTINGS: &str = r#"{"disableAllHooks":true,"autoMemoryEnabled":false,"alwaysThinkingEnabled":false,"enabledPlugins":{"cc-plugin-agents-md@builtin":false,"cc-plugin-plugin-authoring@builtin":false,"cc-plugin-privacy@builtin":false,"cc-plugin-telemetry@builtin":false,"cc-plugin-verbs@builtin":false}}"#;
 
@@ -57,30 +60,92 @@ fn conflict(name: &str) -> bool {
 
 const POLICY: &str = "cc-plugin-sec-default@builtin";
 
-fn managed_policy(plugins: &Value) -> Result<bool> {
-    let mut managed = false;
-    for plugin in plugins
-        .as_array()
-        .ok_or_else(|| anyhow::anyhow!("missing plugin list"))?
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Policy {
+    NoPlugins,
+    ManagedSecurity,
+}
+
+impl Policy {
+    fn from_list(plugins: &Value) -> Result<Self> {
+        let mut policy = Self::NoPlugins;
+        for plugin in plugins
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("missing plugin list"))?
+        {
+            if plugin["enabled"] == false {
+                continue;
+            }
+            ensure!(
+                policy == Self::NoPlugins
+                    && plugin["enabled"] == true
+                    && plugin["id"] == POLICY
+                    && plugin["scope"] == "managed",
+                "unexpected plugin"
+            );
+            policy = Self::ManagedSecurity;
+        }
+        Ok(policy)
+    }
+
+    // The pinned CLI reports a display name in init. Require any additional
+    // identity fields it supplies to agree with the authoritative plugin list.
+    pub fn matches_init(self, plugins: &Value) -> bool {
+        match (self, plugins.as_array().map(Vec::as_slice)) {
+            (Self::NoPlugins, Some([])) => true,
+            (Self::ManagedSecurity, Some([plugin])) => {
+                matches!(
+                    plugin["name"].as_str(),
+                    Some("cc-plugin-sec-default" | POLICY)
+                ) && plugin.get("id").is_none_or(|id| id == POLICY)
+                    && plugin.get("scope").is_none_or(|scope| scope == "managed")
+                    && plugin.get("enabled").is_none_or(|enabled| enabled == true)
+            }
+            _ => false,
+        }
+    }
+}
+
+// The pinned CLI emits human-readable section headings. A zero heading
+// somewhere in the output is insufficient if another section contradicts it.
+fn check_inventory(details: &str) -> Result<()> {
+    const COMPONENTS: [&str; 5] = ["Skills", "Agents", "Hooks", "MCP servers", "LSP servers"];
+    let mut expected = std::collections::HashSet::from(COMPONENTS);
+    let mut in_inventory = false;
+    for line in details
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
     {
-        if plugin["enabled"] == false {
+        // A display name may have a nonnumeric scope suffix such as "(managed)".
+        if !in_inventory
+            && !COMPONENTS.iter().any(|name| line.starts_with(name))
+            && !line
+                .split_once('(')
+                .is_some_and(|(_, rest)| rest.starts_with(|c: char| c.is_ascii_digit()))
+        {
             continue;
         }
+        in_inventory = true;
         ensure!(
-            !managed
-                && plugin["enabled"] == true
-                && plugin["id"] == POLICY
-                && plugin["scope"] == "managed",
-            "unexpected plugin"
+            line.strip_suffix(" (0)")
+                .is_some_and(|name| expected.remove(name)),
+            "unexpected managed policy inventory"
         );
-        managed = true;
     }
-    Ok(managed)
+    ensure!(expected.is_empty(), "incomplete managed policy inventory");
+    Ok(())
+}
+
+enum Source {
+    Fixture(&'static str),
+    Installed(PathBuf),
 }
 
 pub struct Team {
-    binary: PathBuf,
+    source: Source,
     seat: Option<Seat>,
+    policy: Option<Policy>,
 }
 
 impl Team {
@@ -98,11 +163,35 @@ impl Team {
                 && binary.canonicalize()? == home.join(".local/bin/claude").canonicalize()?,
             "Claude version link changed"
         );
-        Ok(Self { binary, seat: None })
+        Ok(Self {
+            source: Source::Installed(binary),
+            seat: None,
+            policy: None,
+        })
     }
 
-    fn cli(&self, cwd: &Path) -> Command {
-        let mut cmd = Command::new(&self.binary);
+    pub fn fixture(case: &'static str) -> Self {
+        Self {
+            source: Source::Fixture(case),
+            seat: None,
+            policy: None,
+        }
+    }
+
+    pub fn live(&self) -> bool {
+        matches!(self.source, Source::Installed(_))
+    }
+
+    fn cli(&self, cwd: &Path, step: usize) -> Command {
+        let binary = match &self.source {
+            Source::Fixture(case) => {
+                let mut cmd = crate::python(cwd, include_str!("fake.py"));
+                cmd.arg(case).arg(step.to_string());
+                return cmd;
+            }
+            Source::Installed(binary) => binary,
+        };
+        let mut cmd = Command::new(binary);
         cmd.current_dir(cwd)
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -117,10 +206,20 @@ impl Team {
         cmd
     }
 
-    pub fn checked_command(&mut self, cwd: &Path, stop: &AtomicBool) -> Result<(Command, bool)> {
+    pub fn checked_command(
+        &mut self,
+        cwd: &Path,
+        step: usize,
+        stop: &AtomicBool,
+    ) -> Result<(Command, Policy)> {
         let check = |args: &[&str]| {
-            process::run(self.cli(cwd).args(args), &[], stop, Duration::from_secs(10))
-                .map(|(bytes, _)| bytes)
+            process::run(
+                self.cli(cwd, step).args(args),
+                &[],
+                stop,
+                Duration::from_secs(10),
+            )
+            .map(|(bytes, _)| bytes)
         };
         let version = check(&["--version"])?;
         ensure!(
@@ -128,9 +227,8 @@ impl Team {
             "unexpected Claude version"
         );
         let status = check(&["--safe-mode", "--restricted", "auth", "status", "--json"])?;
-        let current = seat(
-            &serde_json::from_slice(&status).map_err(|_| anyhow::anyhow!("bad login status"))?,
-        )?;
+        let current =
+            seat(&unique_json(&status).map_err(|_| anyhow::anyhow!("bad login status"))?)?;
         ensure!(
             self.seat.as_ref().is_none_or(|s| s == &current),
             "Team account changed"
@@ -145,11 +243,13 @@ impl Team {
             "--json",
         ])?;
         let plugins: Value =
-            serde_json::from_slice(&plugins).map_err(|_| anyhow::anyhow!("invalid plugin list"))?;
-        // A mandatory security policy can remain active even in safe mode.
-        // Never attempt to turn it off. This is a diagnostic run only.
-        let managed = managed_policy(&plugins)?;
-        if managed {
+            unique_json(&plugins).map_err(|_| anyhow::anyhow!("invalid plugin list"))?;
+        let policy = Policy::from_list(&plugins)?;
+        ensure!(
+            self.policy.is_none_or(|previous| previous == policy),
+            "plugin policy changed"
+        );
+        if policy == Policy::ManagedSecurity {
             let details = check(&[
                 "--safe-mode",
                 "--restricted",
@@ -159,22 +259,11 @@ impl Team {
                 "details",
                 POLICY,
             ])?;
-            let details = std::str::from_utf8(&details)?;
-            for component in [
-                "Skills (0)",
-                "Agents (0)",
-                "Hooks (0)",
-                "MCP servers (0)",
-                "LSP servers (0)",
-            ] {
-                ensure!(
-                    details.lines().any(|line| line.trim() == component),
-                    "managed policy inventory changed"
-                );
-            }
+            check_inventory(std::str::from_utf8(&details)?)?;
         }
+        self.policy = Some(policy);
         self.seat = Some(current);
-        Ok((self.cli(cwd), managed))
+        Ok((self.cli(cwd, step), policy))
     }
 }
 
@@ -207,13 +296,44 @@ mod tests {
     }
 
     #[test]
+    fn inventory_requires_each_empty_section_exactly_once() {
+        let sections = [
+            "Skills (0)",
+            "Agents (0)",
+            "Hooks (0)",
+            "MCP servers (0)",
+            "LSP servers (0)",
+        ];
+        let inventory = sections.join("\n");
+        assert!(check_inventory(&format!("{POLICY} (managed)\n{inventory}")).is_ok());
+        for section in sections {
+            assert!(check_inventory(&inventory.replace(section, "")).is_err());
+            assert!(
+                check_inventory(&inventory.replace(section, &section.replace('0', "1"))).is_err()
+            );
+            assert!(check_inventory(&format!("{section}\n{inventory}")).is_err());
+        }
+        for extra in ["Hooks: 1", "Commands (1)", "Hooks (unknown)"] {
+            assert!(check_inventory(&format!("{extra}\n{inventory}")).is_err());
+        }
+    }
+
+    #[test]
     fn only_the_managed_security_policy_can_remain() {
         let policy = json!({"id":POLICY,"scope":"managed","enabled":true});
-        assert!(managed_policy(&json!([policy])).unwrap());
-        assert!(!managed_policy(&json!([{"enabled":false}])).unwrap());
-        assert!(managed_policy(&json!([policy, policy])).is_err());
-        assert!(managed_policy(&json!([{"id":POLICY,"scope":"user","enabled":true}])).is_err());
-        assert!(managed_policy(&json!([{"id":"other","scope":"managed","enabled":true}])).is_err());
+        assert_eq!(
+            Policy::from_list(&json!([policy])).unwrap(),
+            Policy::ManagedSecurity
+        );
+        assert_eq!(
+            Policy::from_list(&json!([{"enabled":false}])).unwrap(),
+            Policy::NoPlugins
+        );
+        assert!(Policy::from_list(&json!([policy, policy])).is_err());
+        assert!(Policy::from_list(&json!([{"id":POLICY,"scope":"user","enabled":true}])).is_err());
+        assert!(
+            Policy::from_list(&json!([{"id":"other","scope":"managed","enabled":true}])).is_err()
+        );
     }
 
     #[test]

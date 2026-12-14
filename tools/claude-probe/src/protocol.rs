@@ -1,9 +1,67 @@
+use crate::team::Policy;
 use anyhow::{Result, bail, ensure};
-use serde::{Deserialize, Serialize};
+use serde::de::{Error, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 pub const VERSION: &str = "2.1.346";
 pub const MODEL: &str = "claude-sonnet-4-6";
+
+// serde_json::Value normally keeps the last copy of a repeated key. Reject
+// ambiguous identity, billing, capability and decision fields at every depth.
+struct Unique(Value);
+
+impl<'de> Deserialize<'de> for Unique {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Json;
+        impl<'de> Visitor<'de> for Json {
+            type Value = Value;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("JSON without duplicate keys")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Value, A::Error> {
+                let mut map = serde_json::Map::new();
+                while let Some(key) = entries.next_key::<String>()? {
+                    if map.contains_key(&key) {
+                        return Err(A::Error::custom("duplicate key"));
+                    }
+                    map.insert(key, entries.next_value::<Unique>()?.0);
+                }
+                Ok(Value::Object(map))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut entries: A) -> Result<Value, A::Error> {
+                let mut values = Vec::new();
+                while let Some(entry) = entries.next_element::<Unique>()? {
+                    values.push(entry.0);
+                }
+                Ok(Value::Array(values))
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Value, E> {
+                Ok(v.into())
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Value, E> {
+                Ok(v.into())
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Value, E> {
+                Ok(v.into())
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<Value, E> {
+                Ok(v.into())
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Value, E> {
+                Ok(v.into())
+            }
+            fn visit_unit<E>(self) -> Result<Value, E> {
+                Ok(Value::Null)
+            }
+        }
+        deserializer.deserialize_any(Json).map(Unique)
+    }
+}
+
+pub fn unique_json(bytes: &[u8]) -> serde_json::Result<Value> {
+    serde_json::from_slice::<Unique>(bytes).map(|v| v.0)
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -42,17 +100,35 @@ Use a fresh id for each call. History is a JSON array. Read first. Once you have
     )
 }
 
+// Server-side tools can leave counters even without a local tool event.
+fn check_tool_usage(usage: &Value) -> Result<()> {
+    if let Some(counts) = usage.get("server_tool_use") {
+        ensure!(
+            counts
+                .as_object()
+                .is_some_and(|fields| fields.values().all(|n| n.as_u64() == Some(0))),
+            "unexpected server tool usage"
+        );
+    }
+    Ok(())
+}
+
 // Accept a single plain-text assistant message and its matching terminal result.
 // Check every record (including the tail) before returning an actionable value.
-pub fn parse(bytes: &[u8], sentinel: &str, managed: bool) -> Result<(Decision, Value)> {
+pub fn parse(bytes: &[u8], sentinel: &str, policy: Policy) -> Result<(Decision, Value)> {
     let mut initialized = false;
     let mut included = false;
     let mut text = None;
     let mut result = None;
     for line in std::str::from_utf8(bytes)?.lines() {
         ensure!(result.is_none(), "trailing event");
-        let event: Value = serde_json::from_str(line).map_err(|_| anyhow::anyhow!("bad event"))?;
+        let event: Value =
+            unique_json(line.as_bytes()).map_err(|_| anyhow::anyhow!("bad event"))?;
         let e = &event;
+        ensure!(
+            e["parent_tool_use_id"].is_null() && e["error"].is_null(),
+            "independent activity or error"
+        );
         match e["type"].as_str() {
             Some("system") if !initialized && e["subtype"] == "init" => {
                 ensure!(
@@ -60,21 +136,18 @@ pub fn parse(bytes: &[u8], sentinel: &str, managed: bool) -> Result<(Decision, V
                     "identity mismatch"
                 );
                 ensure!(e["apiKeySource"] == "none", "unexpected key source");
-                let plugins = e["plugins"]
-                    .as_array()
-                    .ok_or_else(|| anyhow::anyhow!("missing plugin record"))?;
                 ensure!(
-                    (!managed && plugins.is_empty())
-                        || (managed
-                            && plugins.len() == 1
-                            && matches!(
-                                plugins[0]["name"].as_str(),
-                                Some("cc-plugin-sec-default" | "cc-plugin-sec-default@builtin")
-                            )),
-                    "unexpected plugin"
+                    policy.matches_init(&e["plugins"]),
+                    "plugin preflight mismatch"
                 );
                 for field in ["tools", "mcp_servers", "skills"] {
                     ensure!(e[field] == json!([]), "unexpected capabilities");
+                }
+                for field in ["hooks", "lsp_servers"] {
+                    ensure!(
+                        e.get(field).is_none_or(|items| items == &json!([])),
+                        "unexpected capabilities"
+                    );
                 }
                 initialized = true;
             }
@@ -88,8 +161,12 @@ pub fn parse(bytes: &[u8], sentinel: &str, managed: bool) -> Result<(Decision, V
             }
             Some("assistant") if initialized && text.is_none() => {
                 let message = &e["message"];
+                check_tool_usage(&message["usage"])?;
                 ensure!(
-                    message["model"] == MODEL && e["error"].is_null(),
+                    message["model"] == MODEL
+                        && (message["stop_reason"].is_null()
+                            || message["stop_reason"] == "end_turn")
+                        && message["error"].is_null(),
                     "assistant error"
                 );
                 let blocks = message["content"]
@@ -118,6 +195,7 @@ pub fn parse(bytes: &[u8], sentinel: &str, managed: bool) -> Result<(Decision, V
                     "unsuccessful or inconsistent result"
                 );
                 let usage = &e["usage"];
+                check_tool_usage(usage)?;
                 result = Some(json!({
                     "input_tokens":usage["input_tokens"].as_u64(),
                     "output_tokens":usage["output_tokens"].as_u64(),
@@ -129,8 +207,10 @@ pub fn parse(bytes: &[u8], sentinel: &str, managed: bool) -> Result<(Decision, V
         }
     }
     let usage = result.ok_or_else(|| anyhow::anyhow!("missing result"))?;
-    let reply: Reply =
-        serde_json::from_str(&text.unwrap()).map_err(|_| anyhow::anyhow!("invalid decision"))?;
+    let text = text.ok_or_else(|| anyhow::anyhow!("missing assistant"))?;
+    let reply: Reply = unique_json(text.as_bytes())
+        .and_then(serde_json::from_value)
+        .map_err(|_| anyhow::anyhow!("invalid decision"))?;
     ensure!(reply.sentinel == sentinel, "sentinel mismatch");
     Ok((reply.decision, usage))
 }
@@ -143,13 +223,13 @@ pub fn evidence(bytes: &[u8]) -> Value {
         .filter(|line| !line.is_empty())
         .take(12)
     {
-        let e: Value = serde_json::from_slice(line).unwrap_or_default();
+        let e: Value = unique_json(line).unwrap_or_default();
         events.push(match e["type"].as_str() {
             Some("system") if e["subtype"] == "init" => json!({
                 "init":true,"version_match":e["claude_code_version"]==VERSION,"model_match":e["model"]==MODEL,
                 "no_api_key":e["apiKeySource"]=="none","tools":e["tools"].as_array().map(Vec::len),
                 "mcp":e["mcp_servers"].as_array().map(Vec::len),"plugins":e["plugins"].as_array().map(Vec::len),
-                "skills":e["skills"].as_array().map(Vec::len), "policy_only":e["plugins"][0]["name"]=="cc-plugin-sec-default"
+                "skills":e["skills"].as_array().map(Vec::len), "policy_only":Policy::ManagedSecurity.matches_init(&e["plugins"])
             }),
             Some("rate_limit_event") => json!({"allowed":e["rate_limit_info"]["status"]=="allowed",
                 "overage":e["rate_limit_info"]["isUsingOverage"].as_bool()}),

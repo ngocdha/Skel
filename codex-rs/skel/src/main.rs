@@ -1,4 +1,5 @@
 mod config;
+mod read;
 mod terminal;
 
 use std::io::IsTerminal;
@@ -220,13 +221,15 @@ async fn start(
         // the model and before starting the session or any integrations.
         config.model_provider.api_key()?;
     }
+    let mut extensions = ExtensionRegistryBuilder::<Config>::new();
+    extensions.tool_contributor(Arc::new(read::ReadTool));
     let manager = ThreadManager::new(
         &config,
         startup,
         CodexAppsToolsCache::default(),
         SessionSource::Exec,
         environments,
-        Arc::new(ExtensionRegistryBuilder::<Config>::new().build()),
+        Arc::new(extensions.build()),
         Arc::new(CodexHomeUserInstructionsProvider::new(
             config.codex_home.clone(),
         )),

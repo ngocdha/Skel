@@ -7,8 +7,9 @@ or run a single task with JSONL output for automation.
 **Development preview · Phase 3 complete.** Device and hosted Chat Completions
 passed [local fixtures](scripts/verify_skel_chat.py) for streamed tool calls,
 verified edits and session replay. Live Chat compatibility remains unverified.
-The [Claude Team probe](docs/skel/claude-probe.md) completed a live
-repair. Integration remains deferred because a managed plugin stayed active.
+The [Claude Team probe](docs/skel/claude-probe.md) passed local tests for
+the managed security plugin exception. Live validation of the revised checks
+remains open.
 
 ## Try Skel
 
@@ -42,8 +43,9 @@ patch verification, sandbox, approvals and session history across providers.
   locally. Phase 4 will test end-to-end isolation through outages and resume.
 - **Frontier models.** The goal is more verified repairs per hour or lower
   cost per verified repair while preserving correctness. Runtime-managed
-  context is the default. An optional experiment tests whether model-written
-  notes saved by the runtime improve continuity on long tasks.
+  context is the default. Phase 8 will add hybrid working memory for long
+  tasks. The model writes bounded session notes and the runtime restores
+  them after compaction or restart.
 - **Local models.** Compatibility means completing a verified edit, handling
   interruption and resuming safely within the device’s memory budget. The
   [Apple Silicon comparison](docs/skel/baseline/nanbeige.md) demonstrates
@@ -54,25 +56,26 @@ patch verification, sandbox, approvals and session history across providers.
 | Phase | Status | Milestone |
 | --- | --- | --- |
 | 0–2.5 | Complete | Freeze stock Codex, build the Skel CLI, separate protocol from location and isolate Skel’s home. |
-| 2.6 | No-go for integration | The [isolated probe](docs/skel/claude-probe.md) verified a repair and replay on included Team usage. Plugin isolation remains unresolved. |
+| 2.6 | Fixtures passed | The [isolated probe](docs/skel/claude-probe.md) checks the managed security plugin before each step. Repeatable live repair and replay remain unverified under the revised rules. |
 | 3 | Complete | Both Chat routes pass deterministic tool, patch, failure and replay checks. The Responses fixtures still pass. |
 | 3.5 | Deferred | Integrate the Claude CLI only if the prototype verifies tool isolation, reliable replay and subscription-only use without paid fallback. |
 | 4 | Planned | Qualify both APIs on hosted and device routes. Verify ChatGPT subscription login and refresh, and Claude if enabled. Require subscription-only use without paid fallback, plus native Linux builds and smoke tests. |
-| 4.5 | Planned | Compare a Freehand-inspired minimal prompt and a Pi-inspired minimal toolset separately against the Phase 4 baseline. Adopt at most one. |
-| 5–6 | Planned | Remove unused applications in reversible steps. Repeat Linux smoke tests after each step and require them in CI. |
-| 6.5 | Optional | Compare [hybrid working memory](skel-plan.md#phase-65-hybrid-working-memory-vs-baseline) with the existing session baseline on frontier models. Keep automatic compaction unchanged in both arms. |
-| 7 | Planned | Benchmark against frozen controls, publish compatibility results, test installed builds and verify rollback on macOS and Linux. |
+| 5 | Planned | Pair the Freehand-inspired minimal prompt with the Pi-inspired [four-tool set](docs/skel/minimal-tools-research.md) and qualify both against Phase 4. The tools are `exec_command`, `write_stdin`, `apply_patch` where supported, and `read`. |
+| 6 | Planned | Remove unused applications in reversible steps. Repeat Linux smoke tests after each step. |
+| 7 | Planned | Simplify the remaining repository and require Linux builds and smoke tests in CI. |
+| 8 | Planned | Develop [hybrid working memory](skel-plan.md#phase-8-develop-hybrid-working-memory). Verify session isolation and recovery, then compare against the Phase 7 baseline. |
+| 9 | Planned | Benchmark against frozen controls, publish compatibility results, test installed builds and verify rollback on macOS and Linux. |
 
 **Stock Codex stays intact until Phase 4 passes.** Pruning starts only after
-the [Phase 4.5 review](skel-plan.md#phase-45-minimal-prompt-vs-minimal-toolset).
-Keeping the current design is a valid outcome.
+the [combined Phase 5 profile](skel-plan.md#phase-5-minimal-prompt-and-minimal-toolset)
+passes compatibility and safety checks. Preserve the Phase 4 baseline for
+comparison and rollback.
 
-A candidate needs controlled research and independent Skel benchmarks showing
-at least 15% higher verified throughput or 20% lower measured spend per verified
-pass at the lower 95% confidence bound. It must also pass the quality, latency
-and safety checks. The proposed effort cap is **two engineering days** including
-testing and rollback verification. Defer larger or uncertain changes so they
-don’t delay pruning.
+**Phases 5 and 8 are committed work.** The combined profile and hybrid
+memory each stay opt-in until they qualify as frontier defaults.
+Promotion requires at least 15% higher verified throughput or 20% lower
+measured spend per verified pass at the lower 95% confidence bound,
+alongside the quality, latency and safety checks.
 
 The [implementation plan](skel-plan.md) details recovery, duplicate-write
 prevention, device isolation and the Linux compatibility requirements for all
