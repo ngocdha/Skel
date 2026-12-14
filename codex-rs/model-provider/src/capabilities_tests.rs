@@ -1,6 +1,7 @@
 use super::*;
 use crate::create_model_provider;
 use codex_model_provider_info::ModelProviderCapabilities;
+use codex_model_provider_info::ValidatedRoute;
 use pretty_assertions::assert_eq;
 
 #[test]
@@ -41,7 +42,7 @@ fn stateless_routes_cannot_inherit_hosted_capabilities() {
             name: "Azure".into(),
             wire_api,
             capabilities: Some(ModelProviderCapabilities {
-                device: wire_api == WireApi::Responses,
+                validated_route: (wire_api == WireApi::Responses).then_some(ValidatedRoute::Device),
                 external_web_access: Some(true),
                 remote_compaction: Some(RemoteCompactionSupport::V2),
                 ..Default::default()

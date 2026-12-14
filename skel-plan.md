@@ -630,8 +630,9 @@ translation proxy, background router or universal provider framework is needed.
 | `device-responses` | Custom `device_responses` | Stateless Responses HTTP with SSE | Loopback only, preloaded model with working Responses tool calls. |
 
 These profiles use the [wire selection](codex-rs/model-provider-info/src/lib.rs) added in Phase 2.
-Phase 3 is in progress. Device Chat has [loopback coverage](scripts/verify_skel_chat.py)
-for shell, patch and resume. Hosted Chat still stops before dispatch.
+Phase 3 passed the [local fixture checks](scripts/verify_skel_chat.py) for both
+Chat routes. The hosted fixture terminates TLS on loopback using a temporary
+certificate and a synthetic key. Live provider qualification belongs to Phase 4.
 Keep provider definitions in the isolated base `config.toml`. The following
 examples assume an already-running local server. The hosted example uses OpenAI's
 API host with a separate environment variable. Replace the host and key together

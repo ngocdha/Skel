@@ -205,10 +205,10 @@ async fn start(
         ),
         "{model} requires Code Mode; select a direct-tool model"
     );
-    if config.model_provider.is_device() {
+    if config.model_provider.is_stateless() {
         ensure!(
             !info.use_responses_lite,
-            "device routes do not support Responses Lite"
+            "stateless routes do not support Responses Lite"
         );
         ensure!(
             config.model_context_window.is_none()
@@ -216,7 +216,7 @@ async fn start(
             "model_context_window exceeds the model limit"
         );
         config.model_context_window = info.context_window;
-        // Only Studio can have an env_key here. Check it after validating
+        // Check the route-specific credential only after validating
         // the model and before starting the session or any integrations.
         config.model_provider.api_key()?;
     }

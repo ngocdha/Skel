@@ -33,6 +33,7 @@ use codex_model_provider_info::LEGACY_OLLAMA_CHAT_PROVIDER_ID;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OLLAMA_CHAT_PROVIDER_REMOVED_ERROR;
 use codex_model_provider_info::RemoteCompactionSupport;
+use codex_model_provider_info::ValidatedRoute;
 use codex_model_provider_info::WireApi;
 use codex_model_provider_info::uses_builtin_auth;
 use codex_protocol::config_types::EnvironmentVariablePattern;
@@ -177,10 +178,11 @@ impl Route {
                     .map_err(anyhow::Error::msg)?;
             ensure!(
                 p.wire_api == WireApi::Chat
-                    && endpoint
-                        .domain()
-                        .is_some_and(|host| host.contains('.') && !host.ends_with(".localhost"))
-                    && endpoint.path().trim_end_matches('/') == "/v1"
+                    && endpoint.domain().is_some_and(|host| host.contains('.')
+                        && !host.ends_with(".localhost")
+                        && host.split('.').all(|label| !label.is_empty()))
+                    && matches!(endpoint.path(), "/v1" | "/v1/")
+                    && endpoint.port() != Some(0)
                     && endpoint.query().is_none()
                     && endpoint.as_str() == url
                     && p.env_key.as_deref() == Some(HOSTED_CHAT_TOKEN),
@@ -373,11 +375,11 @@ pub async fn load(
             .validate_settings(resolved)
             .map_err(std::io::Error::other)
     };
-    let hosted = route == Route::OpenAi;
+    let first_party = route == Route::OpenAi;
     let store = auth.auth_credentials_store_mode;
     let requirements = bootstrap.config_layer_stack.requirements_toml();
     let local_policy = network_policy(requirements.application.as_ref())?;
-    let cloud = if hosted {
+    let cloud = if first_party {
         // Reject project redirection before consulting the hosted credential
         // store or fetching managed policy. Recheck after applying that policy.
         let layered = load_config_toml_with_layer_stack(
@@ -403,7 +405,7 @@ pub async fn load(
     } else {
         ensure!(
             !requirements.requires_remote_config(),
-            "local sessions cannot fetch required remote policy"
+            "custom routes cannot fetch required remote policy"
         );
         Default::default()
     };
@@ -423,14 +425,14 @@ pub async fn load(
     let stack = &config.config_layer_stack;
     stack.ensure_config_server_applied()?;
     let policy = network_policy(stack.requirements_toml().application.as_ref())?;
-    config.application_network_policy = if hosted {
+    config.application_network_policy = if first_party {
         policy
     } else {
         let base_url = config
             .model_provider
             .base_url
             .as_deref()
-            .context("missing local endpoint")?;
+            .context("missing stateless endpoint")?;
         let path = match config.model_provider.wire_api {
             WireApi::Responses => "responses",
             WireApi::Chat => "chat/completions",
@@ -447,7 +449,7 @@ pub async fn load(
         config.model_provider_id == id
             && config.model == base.model
             && !config.chatgpt_base_url_is_explicit
-            && if hosted {
+            && if first_party {
                 config.model_provider.base_url.is_none()
             } else {
                 base.model_providers.get(id) == Some(&config.model_provider)
@@ -485,12 +487,7 @@ pub async fn load(
             .any(|s| s.enabled && s.required),
         "required MCP servers are unsupported"
     );
-    // Keep hosted inference gated before credential resolution.
-    ensure!(
-        route != Route::HostedChat,
-        "Hosted Chat Completions dispatch is disabled"
-    );
-    if route == Route::Device(WireApi::Chat) {
+    if config.model_provider.wire_api == WireApi::Chat {
         config
             .features
             .set_enabled(Feature::UnboundedConnectionRetries, false)?;
@@ -506,12 +503,17 @@ pub async fn load(
                 .min(provider.request_max_retries()),
         );
     }
-    if matches!(route, Route::Device(_)) {
+    let validated = match route {
+        Route::OpenAi => None,
+        Route::HostedChat => Some(ValidatedRoute::HostedChat),
+        Route::Device(_) => Some(ValidatedRoute::Device),
+    };
+    if let Some(validated) = validated {
         config
             .model_provider
             .capabilities
             .get_or_insert_default()
-            .device = true;
+            .validated_route = Some(validated);
         config
             .model_providers
             .insert(id.to_owned(), config.model_provider.clone());
@@ -520,16 +522,18 @@ pub async fn load(
             config.features.set_enabled(feature, false)?;
             ensure!(
                 !config.features.enabled(feature),
-                "managed features.{} conflicts with device inference",
+                "managed features.{} conflicts with stateless inference",
                 feature.key()
             );
         }
-        config.respect_system_proxy = false;
+        if config.model_provider.is_device() {
+            config.respect_system_proxy = false;
+        }
     }
     // A user might export either token and then select another profile.
     let shell = &mut config.permissions.shell_environment_policy;
     let mut tokens = vec![STUDIO_TOKEN, HOSTED_CHAT_TOKEN];
-    if config.model_provider.is_device() {
+    if config.model_provider.is_stateless() {
         tokens.extend(["OPENAI_API_KEY", "CODEX_API_KEY"]);
     }
     for token in tokens {
@@ -583,6 +587,7 @@ mod tests {
     use codex_core_api::Arg0DispatchPaths;
     use codex_core_api::AuthCredentialsStoreMode;
     use codex_model_provider_info::ModelProviderInfo;
+    use codex_model_provider_info::ValidatedRoute;
     use codex_model_provider_info::WireApi;
 
     #[test]
@@ -639,6 +644,62 @@ mod tests {
                 .acquire(&"http://127.0.0.1:9999/v1/responses".parse()?)
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn hosted_chat_is_pinned_without_device_or_responses_access() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        std::fs::write(
+            home.join("config.toml"),
+            r#"
+[model_providers.hosted_chat]
+name = "Hosted fixture"
+base_url = "https://chat.fixture.invalid/v1/"
+wire_api = "chat"
+env_key = "HOSTED_CHAT_API_KEY"
+request_max_retries = 1
+stream_max_retries = 4
+"#,
+        )?;
+        std::fs::write(
+            home.join("test.config.toml"),
+            "model = 'fixture'\nmodel_provider = 'hosted_chat'\n",
+        )?;
+        let config = Box::pin(load(
+            home,
+            "test".parse()?,
+            Arg0DispatchPaths::default(),
+            true,
+        ))
+        .await?;
+        let provider = &config.model_provider;
+        assert!(!provider.is_device());
+        assert_eq!(
+            provider.capabilities.and_then(|caps| caps.validated_route),
+            Some(ValidatedRoute::HostedChat)
+        );
+        assert_eq!(config.model_providers.get("hosted_chat"), Some(provider));
+        assert_eq!(provider.stream_max_retries(), 1);
+        assert_eq!(
+            config.response_process_mode,
+            super::ResponseProcessMode::AfterCompleteResponse
+        );
+        let policy = &config.application_network_policy;
+        assert!(
+            policy
+                .acquire(&"https://chat.fixture.invalid/v1/chat/completions".parse()?)
+                .is_ok()
+        );
+        for url in [
+            "https://chat.fixture.invalid/v1/responses",
+            "https://chat.fixture.invalid/v1/models",
+            "https://other.invalid/v1/chat/completions",
+            "http://127.0.0.1:8080/v1/chat/completions",
+        ] {
+            assert!(policy.acquire(&url.parse()?).is_err(), "{url}");
+        }
         Ok(())
     }
 

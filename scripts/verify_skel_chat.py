@@ -1,10 +1,12 @@
-"""Exercise Skel device Chat against a synthetic loopback server, without a model."""
+"""Exercise device and hosted Chat against loopback fixtures with synthetic keys."""
 
 import argparse
 import json
+import ssl
 import subprocess
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -20,10 +22,85 @@ FAILURES = (
     "length",
     "filter",
     "truncated",
+    "refusal",
+    "bare-done",
+    "mismatched",
+    "invalid-patch",
+    "late-error",
+    "wrong-type",
 )
+HTTP_ERRORS = {
+    "unauthorized": 401,
+    "unsupported": 400,
+    "redirect": 307,
+    "unavailable": 503,
+    "rate-limited": 429,
+}
+RETRIED = ("unavailable", "rate-limited", "no-headers")
+HOST = "chat.fixture.invalid"
+TOKEN = "synthetic-hosted-chat-token"
 DONE = b"data: [DONE]\n\n"
 PATCH_TEXT = PATCH.split("\n", 1)[1].removesuffix("PATCH")
-COMMAND = 'test -z "$OPENAI_API_KEY$CODEX_API_KEY$HOSTED_CHAT_API_KEY" && printf "café\\nline 2\\n"'
+COMMAND = 'test -z "$OPENAI_API_KEY$CODEX_API_KEY$HOSTED_CHAT_API_KEY$UNSLOTH_STUDIO_AUTH_TOKEN" && printf "café\\nline 2\\n"'
+
+
+def fixture_tls(root):
+    # Trust this temporary CA only in the child process. The CONNECT listener
+    # terminates TLS itself, without resolving the host or forwarding any bytes.
+    def openssl(*args):
+        subprocess.run(["openssl", *args], cwd=root, capture_output=True, check=True)
+
+    key = ["-newkey", "rsa:2048", "-nodes"]
+    openssl(
+        "req",
+        "-x509",
+        *key,
+        "-days",
+        "1",
+        "-subj",
+        "/CN=Skel fixture CA",
+        "-keyout",
+        "ca.key",
+        "-out",
+        "ca.pem",
+        "-addext",
+        "basicConstraints=critical,CA:TRUE",
+    )
+    openssl(
+        "req",
+        "-new",
+        *key,
+        "-subj",
+        f"/CN={HOST}",
+        "-keyout",
+        "server.key",
+        "-out",
+        "server.csr",
+    )
+    (root / "extensions").write_text(
+        f"subjectAltName=DNS:{HOST}\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n"
+    )
+    openssl(
+        "x509",
+        "-req",
+        "-in",
+        "server.csr",
+        "-CA",
+        "ca.pem",
+        "-CAkey",
+        "ca.key",
+        "-set_serial",
+        "2",
+        "-days",
+        "1",
+        "-extfile",
+        "extensions",
+        "-out",
+        "server.pem",
+    )
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(root / "server.pem", root / "server.key")
+    return tls
 
 
 def frame(delta, finish=None):
@@ -41,6 +118,8 @@ def calls_for(case):
         calls.append(("not_registered", {}))
     elif case == "invalid":
         calls.append(("exec_command", {"cmd": False}))
+    elif case == "invalid-patch":
+        calls.append(("apply_patch", {"patch": "bad patch"}))
     return [
         {
             "type": "function",
@@ -52,6 +131,8 @@ def calls_for(case):
 
 
 def reply(case):
+    if case == "bare-done":
+        return DONE
     first, last = [], []
     for i, call in enumerate(calls_for(case)):
         function = call["function"]
@@ -71,10 +152,16 @@ def reply(case):
         del first[0]["id"]
     elif case == "malformed":
         last[0]["function"]["arguments"] = "{"
-    finish = {"filter": "content_filter", "length": "length"}.get(case, "tool_calls")
+    finish = {"filter": "content_filter", "length": "length", "mismatched": "stop"}.get(
+        case, "tool_calls"
+    )
     result = frame({"role": "assistant", "content": "Checking."})
     result += frame({"tool_calls": first})
+    if case == "refusal":
+        result += frame({"refusal": "no"})
     result += frame({"tool_calls": last[::-1]}, finish)
+    if case == "late-error":
+        result += b'data: {"error":{"code":"context_length_exceeded"},"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}\n\n'
     return result if case == "truncated" else result + DONE
 
 
@@ -82,11 +169,60 @@ class ChatFixture(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        self.server.attempts.append(
+            (
+                self.command,
+                self.path,
+                self.headers,
+                isinstance(self.connection, ssl.SSLSocket),
+            )
+        )
+        return True
+
+    def do_CONNECT(self):
+        if (
+            not self.server.hosted
+            or self.path != f"{HOST}:443"
+            or isinstance(self.connection, ssl.SSLSocket)
+        ):
+            self.send_error(403)
+            return
+        self.send_response(200, "Connection Established")
+        self.end_headers()
+        try:
+            conn = self.server.tls.wrap_socket(self.connection, server_side=True)
+        except ssl.SSLError:
+            if self.server.case != "untrusted-ca":
+                raise
+            self.server.rejected_tls = True
+            return
+        with conn:
+            ChatFixture(conn, self.client_address, self.server)
+
     def do_POST(self):
         server = self.server
-        server.attempts.append((self.path, self.headers))
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         server.requests.append(request)
+        server.arrivals.append(time.monotonic())
+        if server.case == "no-headers":
+            # A client that waits indefinitely for headers will hit the
+            # subprocess deadline. A timeout closes the connection here.
+            self.connection.settimeout(26)
+            self.connection.recv(1)
+            return
+        if server.case in HTTP_ERRORS:
+            self.send_response(HTTP_ERRORS[server.case])
+            if server.case == "redirect":
+                self.send_header("Location", "/v1/chat/completions")
+            if server.case == "rate-limited":
+                self.send_header("Retry-After", "1")
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(encode({"error": {"message": server.case}}))
+            return
         if len(server.requests) == 1:
             payload = reply(server.case)
         else:
@@ -100,7 +236,12 @@ class ChatFixture(BaseHTTPRequestHandler):
                 payload += b"data: " + encode({"choices": [], "usage": usage}) + b"\n\n"
             payload += DONE
         self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
+        mime = (
+            "application/json"
+            if server.case == "wrong-type"
+            else "text/event-stream; charset=utf-8"
+        )
+        self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
@@ -108,16 +249,35 @@ class ChatFixture(BaseHTTPRequestHandler):
 
 def check(cli, server, case, root):
     env = fixture_env(root)
-    for key in ["OPENAI_API_KEY", "CODEX_API_KEY", "HOSTED_CHAT_API_KEY"]:
-        env[key] = "fixture-only"
+    env.update(
+        OPENAI_API_KEY="unused-openai",
+        CODEX_API_KEY="unused-codex",
+        UNSLOTH_STUDIO_AUTH_TOKEN="unused-studio",
+        HOSTED_CHAT_API_KEY=TOKEN,
+    )
     cwd = checkout(root, env)
     before = snapshot(cwd.parent)
     home = root / "home"
     config = fixture_config(server, "fixture-model", "workspace-write")
+    if server.hosted:
+        env["HTTPS_PROXY"] = f"http://127.0.0.1:{server.server_port}"
+        if case != "untrusted-ca":
+            env["CODEX_CA_CERTIFICATE"] = str(server.ca)
+        config = (
+            config.replace('"fixture"', '"hosted_chat"')
+            .replace("model_providers.fixture", "model_providers.hosted_chat")
+            .replace(f"http://127.0.0.1:{server.server_port}/v1", f"https://{HOST}/v1/")
+        )
+        config += 'env_key = "HOSTED_CHAT_API_KEY"\n'
     if case in FAILURES:
         # A terminal stream or validation error must not consume a retry.
         config = config.replace("max_retries = 0", "max_retries = 2")
-    if case == "patch":
+    if case == "no-headers":
+        config += "stream_idle_timeout_ms = 1000\n"
+    if case in HTTP_ERRORS or case == "no-headers":
+        config = config.replace("request_max_retries = 0", "request_max_retries = 1")
+        config = config.replace("stream_max_retries = 0", "stream_max_retries = 3")
+    if case in ("patch", "invalid-patch"):
         # Give this synthetic model an explicit native patch binding.
         models = json.loads(CATALOG.read_text())["models"]
         model = next(
@@ -133,7 +293,8 @@ def check(cli, server, case, root):
         config = f"model_catalog_json = {json.dumps(str(catalog))}\n" + config
     (home / "config.toml").write_text(config.replace('"responses"', '"chat"'))
     (home / "freehand.config.toml").write_text("")
-    server.case, server.requests, server.attempts = case, [], []
+    server.case, server.requests, server.attempts, server.arrivals = case, [], [], []
+    server.rejected_tls = False
 
     def run(resume=None):
         proc = subprocess.run(
@@ -149,19 +310,58 @@ def check(cli, server, case, root):
         events = [json.loads(line) for line in proc.stdout.splitlines()]
         kinds = [event["type"] for event in events]
         detail = f"{case}: {proc.stderr[-500:]} {proc.stdout[-900:]}"
-        for path, headers in server.attempts:
+        require(
+            TOKEN not in proc.stdout + proc.stderr + str(server.requests),
+            "key leaked",
+            case,
+        )
+        for method, path, headers, tls in server.attempts:
+            if method == "CONNECT":
+                require(
+                    server.hosted
+                    and path == f"{HOST}:443"
+                    and not tls
+                    and "Authorization" not in headers,
+                    "tunnel",
+                    detail,
+                )
+                continue
             require(
-                path == "/v1/chat/completions"
-                and "Authorization" not in headers
+                method == "POST"
+                and path == "/v1/chat/completions"
+                and tls == server.hosted
+                and (not tls or headers.get("Host") == HOST)
+                and headers.get_all("Authorization", [])
+                == ([f"Bearer {TOKEN}"] if tls else [])
+                and headers.get_content_type() == "application/json"
                 and headers.get("Accept") == "text/event-stream"
-                and "x-codex-turn-state" not in headers,
+                and all(
+                    h not in headers
+                    for h in (
+                        "x-codex-turn-state",
+                        "ChatGPT-Account-Id",
+                        "OpenAI-Project",
+                        "OpenAI-Organization",
+                    )
+                ),
                 "route",
                 detail,
             )
-        if case in FAILURES:
+        if case == "untrusted-ca":
             require(
                 proc.returncode != 0
-                and len(server.requests) == 1
+                and server.rejected_tls
+                and not server.requests
+                and "turn.failed" in kinds,
+                "untrusted certificate",
+                detail,
+            )
+            return None
+        if case in FAILURES or case in HTTP_ERRORS or case == "no-headers":
+            require(
+                proc.returncode != 0
+                and len(server.requests) == (2 if case in RETRIED else 1)
+                and all(r == server.requests[0] for r in server.requests)
                 and "turn.failed" in kinds
                 and not set(kinds).intersection(
                     {"command.started", "patch.finished", "message", "turn.completed"}
@@ -169,6 +369,12 @@ def check(cli, server, case, root):
                 "unsafe batch",
                 detail,
             )
+            if case == "rate-limited":
+                require(
+                    server.arrivals[1] - server.arrivals[0] >= 1,
+                    "ignored Retry-After",
+                    detail,
+                )
             return None
         require(
             proc.returncode == 0
@@ -262,12 +468,28 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     cli = Cli(str(parser.parse_args().binary.resolve()), "skel")
-    with ThreadingHTTPServer(("127.0.0.1", 0), ChatFixture) as server:
+    with (
+        tempfile.TemporaryDirectory() as certs,
+        ThreadingHTTPServer(("127.0.0.1", 0), ChatFixture) as server,
+    ):
+        server.tls = fixture_tls(Path(certs))
+        server.ca = Path(certs) / "ca.pem"
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            for case in (*FAILURES, "shell", "batch", "patch"):
-                with tempfile.TemporaryDirectory() as tmp:
-                    check(cli, server, case, Path(tmp).resolve())
-                    print(f"Chat {case} passed")
+            for route in ("hosted", "device"):
+                server.hosted = route == "hosted"
+                tls_cases = ("untrusted-ca",) if server.hosted else ()
+                for case in (
+                    *tls_cases,
+                    "shell",
+                    "batch",
+                    "patch",
+                    *FAILURES,
+                    *HTTP_ERRORS,
+                    "no-headers",
+                ):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        check(cli, server, case, Path(tmp).resolve())
+                        print(f"{route} Chat {case} passed")
         finally:
             server.shutdown()

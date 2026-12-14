@@ -377,8 +377,15 @@ impl ModelClientSession {
         inference: &InferenceTraceContext,
     ) -> Result<OpenedModelResponse> {
         let client = &self.client;
-        if !client.state.provider.info().is_device() {
-            return Err(invalid("dispatch requires a validated device route"));
+        if client
+            .state
+            .provider
+            .info()
+            .capabilities
+            .and_then(|caps| caps.validated_route)
+            .is_none()
+        {
+            return Err(invalid("dispatch requires a validated Chat route"));
         }
         let (request, catalog) = project(prompt, &model.slug)?;
         let budget = model

@@ -197,7 +197,7 @@ pub(crate) async fn handle_response_stream_error(
     if post_turn && matches!(request, ResponsesStreamRequest::RemoteCompactionV2(_)) {
         max_retries = max_retries.min(MAX_POST_TURN_REMOTE_COMPACTION_RETRIES);
     }
-    let requires_http_fallback = err.requires_http_fallback();
+    let requires_http_fallback = !chat && err.requires_http_fallback();
     let switched = !chat
         && (requires_http_fallback || retry_state.retries >= max_retries)
         && client_session.try_switch_fallback_transport(&turn_context.session_telemetry, &err);

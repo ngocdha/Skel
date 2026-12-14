@@ -4,6 +4,7 @@ use crate::ApiError;
 use crate::ChatCall;
 use crate::ResponseEvent;
 use crate::ResponseStream;
+use crate::error::parse_terminal_provider_error;
 use codex_client::StreamResponse;
 use codex_http_client::CodexHeaderMap;
 use codex_protocol::ResponseItemId;
@@ -40,13 +41,16 @@ fn incomplete(reason: &str) -> ApiError {
 #[derive(Deserialize)]
 struct Chunk {
     id: Option<String>,
-    choices: Vec<Choice>,
+    error: Option<Value>,
+    choices: Option<Vec<Choice>>,
     usage: Option<Usage>,
 }
 
 #[derive(Deserialize)]
 struct Choice {
     index: usize,
+    message: Option<Value>,
+    error: Option<Value>,
     #[serde(default)]
     delta: Delta,
     finish_reason: Option<String>,
@@ -155,8 +159,21 @@ impl Answer {
     fn push(&mut self, data: &str) -> Result<Option<String>, ApiError> {
         let chunk: Chunk =
             serde_json::from_str(data).map_err(|_| incomplete("malformed or unsupported chunk"))?;
+        if let Some(error) = chunk.error {
+            // Never turn a late error into a compaction retry after output.
+            if !self.finished
+                && self.text.is_empty()
+                && self.calls.is_empty()
+                && chunk.choices.as_ref().is_none_or(Vec::is_empty)
+                && let Some(terminal) = parse_terminal_provider_error(Some(&error), None)
+            {
+                return Err(terminal);
+            }
+            return Err(incomplete("provider reported a stream error"));
+        }
         retain(&mut self.id, chunk.id)?;
-        if chunk.choices.is_empty()
+        let choices = chunk.choices.ok_or_else(|| incomplete("missing choices"))?;
+        if choices.is_empty()
             && self.finished
             && self.usage.is_none()
             && let Some(usage) = chunk.usage
@@ -164,11 +181,11 @@ impl Answer {
             self.usage = Some(usage.checked()?);
             return Ok(None);
         }
-        let [choice]: [Choice; 1] = chunk
-            .choices
+        let [choice]: [Choice; 1] = choices
             .try_into()
             .map_err(|_| incomplete("expected one choice"))?;
-        if self.finished || choice.index != 0 {
+        if self.finished || choice.index != 0 || choice.message.is_some() || choice.error.is_some()
+        {
             return Err(incomplete("unexpected choice or data after finish"));
         }
         let delta = choice.delta;

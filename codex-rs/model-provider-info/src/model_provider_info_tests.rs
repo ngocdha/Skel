@@ -6,6 +6,20 @@ use std::num::NonZeroU64;
 use tempfile::tempdir;
 
 #[test]
+fn validated_routes_cannot_be_granted_by_provider_config() {
+    for route in [ValidatedRoute::Device, ValidatedRoute::HostedChat] {
+        let caps = ModelProviderCapabilities {
+            validated_route: Some(route),
+            ..Default::default()
+        };
+        assert_eq!(toml::to_string(&caps).unwrap(), "");
+        let parsed: ModelProviderCapabilities =
+            toml::from_str(&format!("validated_route = '{route:?}'")).unwrap();
+        assert_eq!(parsed.validated_route, None);
+    }
+}
+
+#[test]
 fn runtime_internal_metadata_opt_in_is_not_serialized_or_configurable() {
     let trusted = ModelProviderInfo {
         include_internal_metadata: true,

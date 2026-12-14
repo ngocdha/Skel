@@ -122,6 +122,12 @@ async fn malformed_or_unfinished_input_never_releases_a_batch() {
         format!("{start}{DONE}"),
         format!("{finish}{stop}{DONE}"),
         format!("{start}{stop}{DONE}"),
+        format!(
+            "{start}data: {{\"error\":{{\"code\":\"context_length_exceeded\"}},\"choices\":[{{\"index\":0,\"finish_reason\":\"tool_calls\"}}]}}\n\n{DONE}"
+        ),
+        format!(
+            "{start}data: {{\"choices\":[{{\"index\":0,\"message\":{{\"refusal\":\"no\"}},\"finish_reason\":\"tool_calls\"}}]}}\n\n{DONE}"
+        ),
         format!("{stop}data: bad\n\n{DONE}"),
         format!("data: {{\"choices\":[{{\"index\":1}}]}}\n\n{stop}{DONE}"),
         format!("data: {{\"choices\":[{{\"index\":0}},{{\"index\":1}}]}}\n\n{stop}{DONE}"),
@@ -169,6 +175,23 @@ async fn malformed_or_unfinished_input_never_releases_a_batch() {
             Ok(ResponseEvent::OutputItemDone(_) | ResponseEvent::Completed { .. })
         )));
     }
+}
+
+#[test]
+fn context_error_only_allows_recovery_before_output() {
+    let error = r#"{"error":{"code":"context_length_exceeded"}}"#;
+    let mut answer = Answer::default();
+    assert!(matches!(
+        answer.push(error),
+        Err(ApiError::ContextWindowExceeded)
+    ));
+    answer
+        .push(r#"{"choices":[{"index":0,"delta":{"content":"partial"}}]}"#)
+        .unwrap();
+    assert!(matches!(
+        answer.push(error),
+        Err(ApiError::ResponseIncomplete(_))
+    ));
 }
 
 #[tokio::test(start_paused = true)]

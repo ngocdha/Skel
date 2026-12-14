@@ -40,6 +40,7 @@ mod gateway_oauth;
 mod oauth_session;
 pub use capabilities::ModelProviderCapabilities;
 pub use capabilities::RemoteCompactionSupport;
+pub use capabilities::ValidatedRoute;
 pub use gateway_oauth::GatewayOAuthConfig;
 pub use gateway_oauth::GatewayOAuthDelivery;
 pub use gateway_oauth::GatewayOAuthSettings;
@@ -321,7 +322,7 @@ fn default_aws_auth_refresh_timeout_ms() -> NonZeroU64 {
 
 impl ModelProviderInfo {
     pub fn is_device(&self) -> bool {
-        self.capabilities.is_some_and(|caps| caps.device)
+        self.capabilities.and_then(|caps| caps.validated_route) == Some(ValidatedRoute::Device)
     }
 
     /// Stateless routes replay full history and cannot prewarm a Responses session.

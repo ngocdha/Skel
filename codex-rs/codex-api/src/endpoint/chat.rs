@@ -9,6 +9,7 @@ use crate::sse::chat::spawn_stream;
 use codex_client::EncodedJsonBody;
 use codex_client::HttpTransport;
 use codex_client::RequestTelemetry;
+use codex_client::TransportError;
 use codex_protocol::models::ResponseItem;
 use http::HeaderMap;
 use http::HeaderValue;
@@ -61,21 +62,33 @@ impl<T: HttpTransport> ChatClient<T> {
         }
         on_encoded(body.shared_bytes());
         let idle = self.session.provider().stream_idle_timeout;
-        let stream = self
-            .session
-            .stream_encoded_json_with(
-                Method::POST,
-                CHAT_PATH,
-                HeaderMap::new(),
-                Some(body),
-                |req| {
-                    req.headers.insert(
-                        http::header::ACCEPT,
-                        HeaderValue::from_static("text/event-stream"),
-                    );
-                },
-            )
-            .await?;
+        let opening = self.session.stream_encoded_json_with(
+            Method::POST,
+            CHAT_PATH,
+            HeaderMap::new(),
+            Some(body),
+            |req| {
+                req.headers.insert(
+                    http::header::ACCEPT,
+                    HeaderValue::from_static("text/event-stream"),
+                );
+            },
+        );
+        // The stream reader's idle timer only starts once headers arrive.
+        let stream = tokio::time::timeout(idle, opening)
+            .await
+            .map_err(|_| ApiError::Transport(TransportError::Timeout))??;
+        let is_sse = stream
+            .headers
+            .get(http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
+        if !is_sse {
+            return Err(ApiError::InvalidRequest {
+                message: "Chat Completions requires a text/event-stream response".into(),
+            });
+        }
         Ok(spawn_stream(stream, idle, validate_batch))
     }
 }

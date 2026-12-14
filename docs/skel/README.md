@@ -87,19 +87,25 @@ show how to select the protocol independently of where the model runs.
 | Provider | Wire | Current behavior |
 | --- | --- | --- |
 | Built-in `openai` | Responses | Uses the configured credential store in the isolated home, HTTP and eligible WebSockets. |
-| `hosted_chat` | Chat | Validates a pinned HTTPS domain with a `/v1` base and `env_key = "HOSTED_CHAT_API_KEY"`. |
+| `hosted_chat` | Chat | Streams over HTTPS to a pinned domain with a `/v1` base and `env_key = "HOSTED_CHAT_API_KEY"`. |
 | Custom loopback provider such as `device_chat` | Chat | Streams text and direct function calls over HTTP without a hosted key. |
 | Custom loopback provider such as `device_responses` | Responses | Sends full history over HTTP with direct tools and local compaction. Studio has its own key as described below. |
 
-**Device Chat is experimental.** It sends the full text history and function
-catalog to `/v1/chat/completions`. The server must stream one indexed choice,
-finish with `stop` or `tool_calls` and send `[DONE]`. Tool calls need unique
-IDs and indexed arguments. Skel validates the complete batch before execution.
+**Both Chat routes are experimental.** Skel sends the full text history and function
+catalog to `/v1/chat/completions`. The server must stream one indexed choice
+as `text/event-stream`, finish with `stop` or `tool_calls` and send `[DONE]`.
+Tool calls need unique IDs and indexed arguments. Skel validates the complete
+batch before execution.
 A model with native patch support receives a function taking one string
 called `patch`. Unsupported tools and non-text history fail before dispatch.
 
-Hosted Chat stops before reading a key or contacting a model. There is no
-automatic fallback to Responses. Remote thread configuration remains
+Hosted Chat requires its own environment key and rejects redirects. It can
+use a configured HTTPS proxy. A real hosted endpoint may incur API charges.
+The local verifier supplies a synthetic key and needs no account.
+Neither Chat route falls back to Responses. The smaller of
+`request_max_retries` and `stream_max_retries` bounds retries before the stream
+opens. The idle timeout also bounds the wait for response headers. Skel waits
+for completion before releasing a tool batch. Remote thread configuration remains
 Responses-only. The retired `ollama-chat` alias stays invalid. Use a fresh
 thread for each route. Endpoint and policy changes on resume, crash recovery
 and live provider compatibility still need Phase 4 qualification.
@@ -159,6 +165,7 @@ restart checks, including a stock timeout and retry.
 ## Verify without a model
 
 The tests use Python 3.11+, Git, a POSIX shell, a PTY and a loopback listener.
+The Chat verifier also needs the OpenSSL CLI with `req -addext` support.
 Run them from the repository root. Set `stock` to a pinned binary or use
 `stock=$(command -v codex)` for a separate installed-CLI comparison.
 
@@ -175,9 +182,14 @@ python3 scripts/agent_dependency_graph.py skel
 
 Use a Phase 3 build for the route and Chat checks. The route verifier counts
 requests on both the model and proxy listeners, including unexpected paths
-and upgrade attempts. The Chat verifier uses synthetic responses to check
-shell output, interleaved calls, a verified patch and fresh-process resume.
-It also checks that malformed and truncated batches start no tools.
+and upgrade attempts. The Chat verifier runs the same cases over device HTTP
+and hosted HTTPS. A loopback CONNECT listener terminates TLS for
+`chat.fixture.invalid` with a temporary certificate. It never forwards traffic.
+The verifier checks rejection of an untrusted certificate before sending
+credentials. It also checks the bearer header, shell environment, interleaved calls,
+verified patch, usage and fresh-process resume. It checks that malformed
+or truncated batches start no tools and that retries respect server backoff
+and the configured attempt limit.
 
 The verifier creates fresh repositories with root and nested instructions, a
 tracked dirty file, a failing Python test and an optional unwanted MCP server.

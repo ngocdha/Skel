@@ -126,7 +126,7 @@ def check_routes(cli, server, proxy):
         hosted = (
             chat.replace('"fixture"', '"hosted_chat"')
             .replace("model_providers.fixture", "model_providers.hosted_chat")
-            .replace(endpoint, "https://api.openai.com/v1")
+            .replace(endpoint, "https://chat.fixture.invalid/v1")
         )
         hosted = hosted.replace(
             'wire_api = "chat"', 'wire_api = "chat"\nenv_key = "HOSTED_CHAT_API_KEY"'
@@ -158,7 +158,24 @@ def check_routes(cli, server, proxy):
             f'[model_providers.fixture]\nname = "fixture"\nbase_url = "{endpoint}"\n'
         )
         for config, profile, override, error in [
-            (hosted, "", "", "Hosted Chat Completions dispatch is disabled"),
+            (hosted, "", "", "HOSTED_CHAT_API_KEY"),
+            (hosted, "[features]\nincremental_tools = true", "", "incremental_tools"),
+            (hosted, 'model_reasoning_effort = "high"', "", "reasoning"),
+            (
+                hosted.replace("https://chat.fixture.invalid/v1", endpoint),
+                "",
+                "",
+                "HTTPS",
+            ),
+            (hosted.replace("/v1", "/v1/chat/completions"), "", "", "pinned HTTPS"),
+            (
+                hosted,
+                "",
+                '[model_providers.hosted_chat]\nname = "fixture"\nbase_url = "https://other.invalid/v1"\nwire_api = "chat"\nenv_key = "HOSTED_CHAT_API_KEY"',
+                "redirects",
+            ),
+            (hosted, "", "model = 'different'", "redirects"),
+            (hosted, "", "model_context_window = 1024", "redirects"),
             (chat, 'model_reasoning_effort = "high"', "", "reasoning"),
             (
                 hosted.replace("HOSTED_CHAT_API_KEY", "OPENAI_API_KEY"),

@@ -4,9 +4,9 @@ Skel is a terminal coding agent built on the Codex Rust engine. It can inspect
 a checkout, run commands, apply patches and resume a session. Use it interactively
 or run a single task with JSONL output for automation.
 
-**Development preview · Phase 3 in progress.** Responses works today.
-Device Chat Completions supports streamed text and direct function calls in
-[loopback fixtures](scripts/verify_skel_chat.py). Hosted Chat remains disabled.
+**Development preview · Phase 3 complete.** Device and hosted Chat Completions
+passed [local fixtures](scripts/verify_skel_chat.py) for streamed tool calls,
+verified edits and session replay. Live Chat compatibility remains unverified.
 The [Claude Team probe](docs/skel/claude-probe.md) completed a live
 repair. Integration remains deferred because a managed plugin stayed active.
 
@@ -55,7 +55,7 @@ patch verification, sandbox, approvals and session history across providers.
 | --- | --- | --- |
 | 0–2.5 | Complete | Freeze stock Codex, build the Skel CLI, separate protocol from location and isolate Skel’s home. |
 | 2.6 | No-go for integration | The [isolated probe](docs/skel/claude-probe.md) verified a repair and replay on included Team usage. Plugin isolation remains unresolved. |
-| 3 | In progress | Stream Chat Completions, validate tool batches and replay local history. Hosted Chat remains gated. |
+| 3 | Complete | Both Chat routes pass deterministic tool, patch, failure and replay checks. The Responses fixtures still pass. |
 | 3.5 | Deferred | Integrate the Claude CLI only if the prototype verifies tool isolation, reliable replay and subscription-only use without paid fallback. |
 | 4 | Planned | Qualify both APIs on hosted and device routes. Verify ChatGPT subscription login and refresh, and Claude if enabled. Require subscription-only use without paid fallback, plus native Linux builds and smoke tests. |
 | 4.5 | Planned | Compare a Freehand-inspired minimal prompt and a Pi-inspired minimal toolset separately against the Phase 4 baseline. Adopt at most one. |

@@ -7,14 +7,21 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
 
+/// Runtime proof that the host checked the destination and credential source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValidatedRoute {
+    Device,
+    HostedChat,
+}
+
 /// Overrides for the optional API features supported by a custom provider.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct ModelProviderCapabilities {
-    /// Set by the host only after validating and pinning a loopback endpoint.
+    /// Config files and remote provider definitions cannot grant dispatch.
     #[serde(skip)]
     #[schemars(skip)]
-    pub device: bool,
+    pub validated_route: Option<ValidatedRoute>,
     /// Whether the provider accepts explicit `access_programs.cyber` selections.
     /// Defaults to enabled for the built-in OpenAI provider and disabled otherwise.
     /// This does not grant program access or change authentication.

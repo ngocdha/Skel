@@ -138,7 +138,7 @@ async fn chat_never_prewarms_or_falls_back_to_responses() -> anyhow::Result<()> 
     })
     .await;
     assert!(
-        error.contains("dispatch requires a validated device route"),
+        error.contains("dispatch requires a validated Chat route"),
         "{error}"
     );
     assert!(server.received_requests().await.unwrap().is_empty());

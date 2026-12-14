@@ -206,11 +206,12 @@ pub async fn resolve_request(
                     .map(|state| state.generation)
                     .or(state.map(|state| state.generation)),
                 api_provider,
-                redirect_policy: if provider
-                    .info()
-                    .gateway_oauth
-                    .as_ref()
-                    .is_some_and(GatewayOAuthConfig::rejects_redirects)
+                redirect_policy: if provider.info().is_stateless()
+                    || provider
+                        .info()
+                        .gateway_oauth
+                        .as_ref()
+                        .is_some_and(GatewayOAuthConfig::rejects_redirects)
                 {
                     ClientRedirectPolicy::Reject
                 } else {
