@@ -1,0 +1,53 @@
+sha256 626e0b3a717feb060aad5d25492fea8da815e7ba561434944f4209037bf465ce
+verifier mode accepted
+verifier symlink accepted
+invalid home 1 created=True skel: choose a home outside ~/.codex
+logout 0 'Signed out of Skel locally for default\n' cleared= True
+login status 1 '* default\nskel: Sign in with skel --profile chatgpt login\n' cleared= True
+chat valid exec 0 turn.completed requests=2 marker=True ['OK']
+chat negative-offset exec 0 turn.completed requests=2 marker=True ['OK'] [('b', 'read: invalid value: integer `-1`, expected usize at line 1 column 30')]
+chat zero-limit exec 0 turn.completed requests=2 marker=True ['OK'] [('b', 'read: offset starts at 1 and limit must be 1..=200')]
+chat unknown exec 1 turn.failed requests=1 marker=False []
+chat null-path exec 1 turn.failed requests=1 marker=False []
+chat empty exec 1 turn.failed requests=1 marker=False []
+chat spaces exec 1 turn.failed requests=1 marker=False []
+chat denied exec 3 turn.denied requests=2 marker=False ['OK'] declined=True
+chat denied-disconnect exec 1 turn.failed requests=2 marker=False [] declined=True
+chat drift exec 0 turn.completed requests=3 marker=False ['OK'] [('a', '{"content":"1: RESULT_ORIGINAL\\n","next_offset":null}')]
+chat drift resume 0 turn.completed requests=1 marker=False ['OK'] [('a', '{"content":"1: RESULT_DIFFERENT\\n","next_offset":null}')]
+chat tail-together exec 1 turn.failed requests=1 marker=False []
+chat tail-split exec 0 turn.completed requests=2 marker=True ['OK']
+responses valid exec 0 turn.completed requests=2 marker=True ['OK']
+responses negative-offset exec 0 turn.completed requests=2 marker=True ['OK'] [('b', 'read: invalid value: integer `-1`, expected usize at line 1 column 30')]
+responses zero-limit exec 0 turn.completed requests=2 marker=True ['OK'] [('b', 'read: offset starts at 1 and limit must be 1..=200')]
+responses unknown exec 0 turn.completed requests=2 marker=True ['OK'] [('b', 'unsupported call: not_a_tool')]
+responses null-path exec 0 turn.completed requests=2 marker=True ['OK'] [('b', 'read: invalid type: null, expected a string at line 1 column 12')]
+responses empty exec 0 turn.completed requests=1 marker=False []
+responses spaces exec 0 turn.completed requests=1 marker=False []
+responses denied exec 3 turn.denied requests=2 marker=False ['OK'] declined=True
+responses denied-disconnect exec 1 turn.failed requests=2 marker=False [] declined=True
+responses drift exec 0 turn.completed requests=3 marker=False ['OK'] [('a', '{"content":"1: RESULT_ORIGINAL\\n","next_offset":null}')]
+responses drift resume 0 turn.completed requests=1 marker=False ['OK'] [('a', '{"content":"1: RESULT_DIFFERENT\\n","next_offset":null}')]
+responses interrupted exec 0 turn.completed requests=2 marker=True ['OK']
+responses token-limit exec 1 turn.failed requests=1 marker=False []
+responses unfinished-call exec 0 turn.completed requests=2 marker=True ['OK']
+responses unfinished-response exec 0 turn.completed requests=2 marker=True ['OK']
+responses wrong-id exec 0 turn.completed requests=2 marker=True ['OK']
+responses bad-item exec 0 turn.completed requests=2 marker=True ['OK']
+responses bad-frame exec 0 turn.completed requests=2 marker=True ['OK']
+responses missing-id exec 0 turn.completed requests=2 marker=True ['OK']
+responses duplicate-id exec 1 turn.failed requests=1 marker=False []
+responses malformed-args exec 1 turn.failed requests=1 marker=False []
+responses interleaved exec 0 turn.completed requests=2 marker=False ['OK'] BETWEEN a b a-result b-result [('b', '{"content":"1: RESULT_SECOND\\n","next_offset":null}')]
+responses interleaved resume 0 turn.completed requests=1 marker=False ['OK'] BETWEEN a b a-result b-result [('b', '{"content":"1: RESULT_SECOND\\n","next_offset":null}')]
+responses unfinished-message exec 0 turn.completed requests=1 marker=False ['PART']
+responses summary-interrupted exec 0 turn.completed requests=3 marker=False ['OK'] summary_replayed=True
+responses summary-interrupted resume 0 turn.completed requests=1 marker=False ['OK'] summary_replayed=True
+responses summary-unfinished exec 0 turn.completed requests=3 marker=False ['OK'] summary_replayed=True
+responses partial-retry exec 0 turn.completed requests=2 marker=False ['OK']
+
+device-responses threshold passed
+device-chat threshold passed
+hosted-chat threshold passed
+hosted-responses threshold passed
+custom-responses threshold passed
