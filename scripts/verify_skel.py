@@ -139,6 +139,18 @@ class Scenario(Fixture):
             return 200, reply(
                 True, index, tool="read", arguments={"path": "counter.py", "limit": 1}
             )
+        if case == "read-pages":
+            offset = 1
+            if index > 1:
+                offset = json.loads(request["input"][-1]["output"])["next_offset"]
+            if offset:
+                return 200, reply(
+                    True,
+                    index,
+                    tool="read",
+                    call_id=f"call_{index}",
+                    arguments={"path": "pages.txt", "offset": offset},
+                )
         if case == "interactive" and index == 2:
             return 200, reply(
                 True,
@@ -396,6 +408,18 @@ def launch(cli, server, cwd, env, case, resume=None):
             "protocol",
             "unexpected read result",
         )
+    if case == "read-pages":
+        pages = [
+            json.loads(item["output"])["content"]
+            for item in requests[-1]["input"]
+            if item["type"] == "function_call_output"
+        ]
+        lines = (cwd / "pages.txt").read_text().splitlines()
+        require(
+            "".join(pages) == "".join(f"{n}: {x}\n" for n, x in enumerate(lines, 1)),
+            "protocol",
+            f"{len(pages)} read pages lost or repeated lines",
+        )
     if case in OUTSIDE:
         denial = str(requests[-1]["input"][-1].get("output")).lower()
         staged = subprocess.run(
@@ -554,7 +578,7 @@ def run_case(cli, server, case):
                 server,
                 "fixture-model",
                 "read-only"
-                if case in ("denied", "interactive", "read")
+                if case in ("denied", "interactive", "read", "read-pages")
                 else "workspace-write",
                 "on-request" if case in ("denied", "interactive") else "never",
             )
@@ -575,6 +599,10 @@ def run_case(cli, server, case):
                 profile = profile.replace(endpoint, "http://127.0.0.1:1/v1")
                 override = f'[model_providers.unsloth_api]\nbase_url = "{endpoint}"\n'
             (project / "config.toml").write_text(override)
+            before = snapshot(cwd.parent)
+        if case == "read-pages":
+            # A full page of these lines exceeds the default output limit.
+            (cwd / "pages.txt").write_text(f'{"x" * 60} "quoted"\n' * 400)
             before = snapshot(cwd.parent)
         if case == "invalid":
             config = config.replace('wire_api = "responses"', 'wire_api = "typo"')
@@ -625,6 +653,7 @@ def main():
             *STUDIO_FAILURES,
             "startup",
             "read",
+            "read-pages",
             "redirect",
             "interactive",
             "text",
@@ -654,6 +683,7 @@ def main():
         cases.extend(
             [
                 "read",
+                "read-pages",
                 *OUTSIDE,
                 "redirect",
                 "interactive",

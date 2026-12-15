@@ -181,7 +181,8 @@ paths also work within those permissions.
 
 The result contains numbered UTF-8 text in `content` and a `next_offset`
 to use for the next page, or `null` at EOF. The first line is 1. A page
-defaults to 200 lines and stops at 200 lines or 16 KiB of numbered text.
+defaults to 200 lines. It stops at 200 lines, 16 KiB of JSON or the model's
+tool output limit, whichever comes first, so no line is cut from the middle.
 Each call scans at most 8 MiB plus one byte to detect overflow. A line too
 large to fit on its own, invalid UTF-8 or a NUL byte produces an error.
 

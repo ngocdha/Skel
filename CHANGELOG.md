@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Sized `read` pages to fit the output limit so no lines are lost.
+
 - Updated the Skel Cargo toolchain to Rust 1.100.1.
 
 - Renamed the preview CLI and Cargo package to `skel`. The default home is
