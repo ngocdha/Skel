@@ -1360,6 +1360,33 @@ impl ModelClient {
         responses_metadata: &CodexResponsesMetadata,
         include_internal: bool,
     ) -> Result<ResponsesApiRequest> {
+        let mut request = self.build_responses_request_base(
+            prompt,
+            model_info,
+            effort,
+            summary,
+            service_tier,
+            responses_metadata,
+            include_internal,
+        )?;
+        request.client_metadata = (!self.state.provider.info().omits_client_metadata())
+            .then(|| responses_metadata.client_metadata(include_internal));
+        Ok(request)
+    }
+
+    // WebSocket frames fill in client metadata after connection setup, when the latest
+    // workspace information is available. Avoid serializing the tool inventory twice.
+    #[allow(clippy::too_many_arguments)]
+    fn build_responses_request_base(
+        &self,
+        prompt: &Prompt,
+        model_info: &ModelInfo,
+        effort: Option<ReasoningEffortConfig>,
+        summary: ReasoningSummaryConfig,
+        service_tier: Option<String>,
+        responses_metadata: &CodexResponsesMetadata,
+        include_internal: bool,
+    ) -> Result<ResponsesApiRequest> {
         let (base, consumed) = prompt.request_instructions(self.state.provider.info().is_device());
         let mut input = prompt.get_formatted_input_for_request(model_info);
         input.drain(..consumed);
@@ -1493,8 +1520,6 @@ impl ModelClient {
                 }
             }
         }
-        let client_metadata = (!self.state.provider.info().omits_client_metadata())
-            .then(|| responses_metadata.client_metadata(include_internal));
         let request = ResponsesApiRequest {
             model: model_info.slug.clone(),
             input,
@@ -1513,7 +1538,7 @@ impl ModelClient {
                 .prompt_cache_ttl
                 .map(|ttl| codex_api::PromptCacheOptions { ttl }),
             text,
-            client_metadata,
+            client_metadata: None,
             access_programs: None,
             request_country: Default::default(),
         };
@@ -2590,7 +2615,7 @@ impl ModelClientSession {
                 pending_retry,
             )
             .map_err(|error| self.client.state.provider.map_api_error(error))?;
-            let mut request = self.client.build_responses_request(
+            let mut request = self.client.build_responses_request_base(
                 prompt,
                 model_info,
                 sampling.reasoning_effort.clone(),
