@@ -10,7 +10,10 @@ use codex_core_api::Config;
 use codex_core_api::Feature;
 use codex_model_provider::resolve_api_provider;
 use codex_protocol::config_types::EnvironmentVariablePattern;
+use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::ModelInfo;
+use codex_protocol::permissions::FileSystemAccessMode;
+use codex_protocol::permissions::FileSystemPath;
 use codex_protocol::protocol::SessionRoute;
 use sha2::Digest;
 use sha2::Sha256;
@@ -49,7 +52,7 @@ pub fn identity(
         (
             config.active_project.trust_level,
             permissions.approval_policy.get(),
-            permissions.effective_permission_profile(),
+            stable_permissions(config),
             permissions.allow_login_shell,
             &shell.inherit,
             shell.ignore_default_excludes,
@@ -83,6 +86,42 @@ pub fn identity(
         credential_source,
         policy_sha256: format!("{digest:x}"),
     })
+}
+
+// Restricted profiles include the transient read-only alias directory
+// that arg0 creates for this process. Exclude only that helper from the
+// fingerprint. The actual sandbox and all other entries stay unchanged.
+fn stable_permissions(config: &Config) -> PermissionProfile {
+    let profile = config.permissions.effective_permission_profile();
+    let Some(paths) = std::env::var_os("PATH") else {
+        return profile;
+    };
+    let root = config
+        .codex_home
+        .join("tmp")
+        .join(format!("arg0-{}", std::env::consts::OS));
+    let Some(helper) = std::env::split_paths(&paths).find(|path| {
+        path.parent() == Some(root.as_path())
+            && path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("codex-arg0"))
+    }) else {
+        return profile;
+    };
+    let (mut fs, network) = profile.to_runtime_permissions();
+    if let Some(i) = fs.entries.iter().rposition(|entry| {
+        entry.access == FileSystemAccessMode::Read
+            && matches!(&entry.path, FileSystemPath::Path { path }
+                if path.to_abs_path().is_ok_and(|p| p.as_path() == helper))
+    }) {
+        fs.entries.remove(i);
+        return PermissionProfile::from_runtime_permissions_with_enforcement(
+            profile.enforcement(),
+            &fs,
+            network,
+        );
+    }
+    profile
 }
 
 fn patterns(values: &[EnvironmentVariablePattern]) -> Vec<(String, bool)> {

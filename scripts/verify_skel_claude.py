@@ -84,10 +84,14 @@ def cancel(cmd, env, cwd, root):
 
 def interactive(binary, env, cwd, case):
     (Path(env["SKEL_HOME"]) / "claude.config.toml").write_text(PROFILE.read_text())
+    interactive_repair([binary, "--profile", "claude", FLAG], env, cwd, case)
+
+
+def interactive_repair(args, env, cwd, case):
     master, slave = pty.openpty()
     try:
         with subprocess.Popen(
-            [binary, "--profile", "claude", FLAG],
+            args,
             cwd=cwd,
             env=env,
             stdin=slave,

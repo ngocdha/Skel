@@ -1,5 +1,5 @@
 # Match the loaded model ID, context size and API port in Unsloth Studio.
-model = "Nanbeige/Nanbeige4.3-3B-GGUF"
+model = "unsloth/Qwen3.5-4B-GGUF"
 model_provider = "unsloth_api"
 model_context_window = 16384
 model_auto_compact_token_limit = 12288

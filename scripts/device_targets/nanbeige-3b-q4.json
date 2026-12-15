@@ -1,0 +1,8 @@
+{
+  "alias": "nanbeige-3b-q4",
+  "model_sha256": "13e6af49c47760a4f05cb438ca6d0828ff351f937e9f3fd78ae87a54b23c67d8",
+  "template_sha256": "4a350a1ea24800e2d198557304bbd1c5bc83feecadf8252e7800df87eb050d0d",
+  "build": "b13171-d967bd480",
+  "context": 8192,
+  "compact_at": 6144
+}

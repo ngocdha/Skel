@@ -29,8 +29,8 @@ were outside the experiment.
 
 Each client ran in a fresh temporary home with its own copy of the
 [verification repository](../../../scripts/verify_skel.py). The two
-clients received matching profiles and prompts. The [Studio profile](../studio.config.toml)
-used unattended approvals (`never`), disabled analytics and web search,
+clients received matching profiles and prompts. The [Studio profile](../studio.config.toml),
+which named Nanbeige at the time, used unattended approvals (`never`), disabled analytics and web search,
 excluded the Studio token from shell environments and applied the same
 [headless tool settings](../../../scripts/probe_agent_profile.py) to each
 client. The client instruction prompts were left at their defaults.

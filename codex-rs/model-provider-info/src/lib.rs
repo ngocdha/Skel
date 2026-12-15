@@ -325,9 +325,21 @@ impl ModelProviderInfo {
         self.capabilities.and_then(|caps| caps.validated_route) == Some(ValidatedRoute::Device)
     }
 
+    /// Another company's API has no use for the installation ID or the checkout's
+    /// path, commit and remotes that Codex attaches for OpenAI.
+    pub fn omits_client_metadata(&self) -> bool {
+        self.capabilities.and_then(|caps| caps.validated_route)
+            == Some(ValidatedRoute::CustomResponses)
+    }
+
     /// Stateless routes replay full history and cannot prewarm a Responses session.
     pub fn is_stateless(&self) -> bool {
-        self.wire_api == WireApi::Chat || self.is_device()
+        self.wire_api == WireApi::Chat
+            || self.is_device()
+            || matches!(
+                self.capabilities.and_then(|caps| caps.validated_route),
+                Some(ValidatedRoute::ChatGptSubscription | ValidatedRoute::CustomResponses)
+            )
     }
 
     /// Checks that a configured Bedrock entry only customizes supported fields.

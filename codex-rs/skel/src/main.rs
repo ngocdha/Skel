@@ -1,3 +1,4 @@
+mod chatgpt;
 mod claude;
 mod config;
 mod read;
@@ -59,6 +60,9 @@ struct Args {
     /// Attest for this run that Team usage credits and paid overage are disabled.
     #[arg(long, global = true)]
     verified_team_credits_disabled: bool,
+    /// Confirm included-only spending controls for this active ChatGPT login label.
+    #[arg(long, global = true, value_name = "LABEL")]
+    verified_chatgpt_account: Option<String>,
     /// Write versioned JSON lines. Disables interactive approvals.
     #[arg(long, global = true)]
     json: bool,
@@ -68,6 +72,8 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(flatten)]
+    Chatgpt(chatgpt::Command),
     /// Run one unattended turn and emit JSONL. Reads stdin if PROMPT is omitted.
     Exec {
         #[arg(long)]
@@ -103,17 +109,6 @@ fn main() -> ExitCode {
 async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     let args = Args::parse();
     let profile = args.profile.context("--profile NAME is required")?;
-    // Reserve this name before any credential lookup or remote configuration.
-    ensure!(
-        !profile.eq_ignore_ascii_case("chatgpt"),
-        "chatgpt is unavailable until subscription-only billing can be verified. No prompt was sent"
-    );
-    let claude = profile.to_string() == "claude";
-    ensure!(
-        claude == args.verified_team_credits_disabled
-            && (!profile.eq_ignore_ascii_case("claude") || claude),
-        "only --profile claude requires --verified-team-credits-disabled after current seat verification"
-    );
     let _ = set_default_originator("skel".to_string());
     let batch = args.json
         || matches!(args.command, Some(Command::Exec { .. }))
@@ -126,18 +121,39 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
             confirm_legacy_route,
         }) => (Some(thread_id), prompt, false, confirm_legacy_route),
         None => (None, None, false, false),
+        Some(Command::Chatgpt(command)) => {
+            ensure!(
+                profile.to_string() == "chatgpt"
+                    && !args.verified_team_credits_disabled
+                    && args.verified_chatgpt_account.is_none()
+                    && !args.json
+                    && args.cd.is_none(),
+                "use skel --profile chatgpt login [status|verify] or logout"
+            );
+            return chatgpt::run(command).await;
+        }
     };
+    let chatgpt = profile.to_string() == "chatgpt";
+    ensure!(
+        chatgpt == args.verified_chatgpt_account.is_some()
+            && (!profile.eq_ignore_ascii_case("chatgpt") || chatgpt),
+        "ChatGPT subscription-only billing requires --profile chatgpt --verified-chatgpt-account LABEL after checking https://chatgpt.com/settings/usage"
+    );
+    ensure!(
+        !(chatgpt && confirm_legacy_route),
+        "ChatGPT requires a recorded subscription route for resume"
+    );
+    let claude = profile.to_string() == "claude";
+    ensure!(
+        claude == args.verified_team_credits_disabled
+            && (!profile.eq_ignore_ascii_case("claude") || claude),
+        "only --profile claude requires --verified-team-credits-disabled after current seat verification"
+    );
     ensure!(
         !(claude && confirm_legacy_route),
         "Claude Code requires a recorded Team route for resume"
     );
-    let ui = Terminal { batch };
-    let prompt = match prompt {
-        Some(text) => text,
-        None => ui.read_prompt().await?.context("no prompt on stdin")?,
-    };
-    ensure!(!prompt.trim().is_empty(), "empty prompt");
-    let config = config::load(
+    let mut config = config::load(
         find_codex_home()?,
         profile.clone(),
         paths,
@@ -145,6 +161,22 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         args.cd,
     )
     .await?;
+    let subscription = match args.verified_chatgpt_account {
+        Some(label) => {
+            let source = chatgpt::authorize(&mut config, &label).await?;
+            eprintln!(
+                "Using ChatGPT plan for {label} with verified settings. Manage usage at https://chatgpt.com/settings/usage"
+            );
+            Some(source)
+        }
+        None => None,
+    };
+    let ui = Terminal { batch };
+    let prompt = match prompt {
+        Some(text) => text,
+        None => ui.read_prompt().await?.context("no prompt on stdin")?,
+    };
+    ensure!(!prompt.trim().is_empty(), "empty prompt");
     for warning in &config.startup_warnings {
         eprintln!("warning: {warning}");
     }
@@ -153,7 +185,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         NewThread {
             thread_id, thread, ..
         },
-    ) = start(config, &profile, resume, confirm_legacy_route).await?;
+    ) = start(config, &profile, resume, confirm_legacy_route, subscription).await?;
     let result = ui.session(&thread, thread_id, prompt).await;
     let shutdown = timeout(Duration::from_secs(10), async {
         let result = thread.shutdown_and_wait().await;
@@ -171,6 +203,7 @@ async fn start(
     profile: &ProfileV2Name,
     resume: Option<ThreadId>,
     confirm_legacy_route: bool,
+    subscription: Option<String>,
 ) -> anyhow::Result<(ThreadManager, NewThread)> {
     ensure!(
         !config.codex_home.join("environments.toml").exists(),
@@ -225,6 +258,9 @@ async fn start(
         config.model_provider.api_key()?;
     }
     let mut route = route::identity(&config, profile, &info, &auth)?;
+    if let Some(source) = subscription {
+        route.credential_source = source;
+    }
     let mut extensions = ExtensionRegistryBuilder::<Config>::new();
     if config.model_provider_id == "claude_code" {
         let adapter = claude::Adapter::open(&mut route)?;

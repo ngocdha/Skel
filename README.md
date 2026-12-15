@@ -11,10 +11,12 @@ and stop on resume if a result is missing. Device and hosted Chat Completions
 passed [local fixtures](scripts/verify_skel_chat.py) for streamed tool calls,
 verified edits and session replay. Both device APIs completed a
 [live Nanbeige repair and cold resume](docs/skel/device-nanbeige.md),
-including three repeats under build pressure. No run wrote outside its
-permission policy. With write access, a small model given a loose read
+including three repeats under build pressure. [Qwen3.5-4B](docs/skel/device-qwen.md),
+now the default local test model, passed the same trial on both APIs.
+No run wrote outside its permission policy. With write access, a small model given a loose read
 request sometimes edited the checkout. Use read-only permissions for
-inspection. Hosted Chat remains unverified against a live provider.
+inspection. Hosted Chat remains unverified against a live provider, and new
+Chat work is [paused](skel-plan.md#chat-work-is-paused).
 The opt-in [Claude Code profile](docs/skel/README.md#use-claude-code)
 passed live Haiku Medium repairs in terminal and batch modes on macOS arm64.
 It requires a verified Team seat with usage credits and paid overage disabled.
@@ -58,6 +60,8 @@ patch verification, sandbox, approvals and session history across providers.
   interruption and resuming safely within the device’s memory budget. The
   [Apple Silicon comparison](docs/skel/baseline/nanbeige.md) demonstrates
   a repair and restart on one setup. It establishes no speed advantage.
+  Two models have passed on llama.cpp. Ollama, LM Studio and native Linux
+  are untested.
 
 ## Roadmap
 

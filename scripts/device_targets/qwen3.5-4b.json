@@ -1,0 +1,8 @@
+{
+  "alias": "qwen3.5-4b-q4",
+  "model_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+  "template_sha256": "7f0e529032c25183bcd66c7f238da2d377f43be754a94e2725a58c4e16d2ed67",
+  "build": "b13171-cf15641df",
+  "context": 8192,
+  "compact_at": 6144
+}

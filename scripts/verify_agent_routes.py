@@ -42,7 +42,7 @@ class Recorder(Fixture):
         )
         if index == 1:
             command = (
-                'test -z "${HOSTED_CHAT_API_KEY+x}${OPENAI_API_KEY+x}${CODEX_API_KEY+x}" '
+                'test -z "${HOSTED_CHAT_API_KEY+x}${OPENAI_API_KEY+x}${CODEX_API_KEY+x}${CODEX_ACCESS_TOKEN+x}" '
                 "&& printf profile_smoke"
             )
             return 200, reply(True, index, arguments={"cmd": command, "login": False})
@@ -148,6 +148,123 @@ def check_identity(cli):
                 f"unexpected result for SKEL_HOME={invalid}: {result.stderr}",
             )
         require(not any(stock.iterdir()), "startup", "stock home modified")
+
+
+def check_chatgpt(cli, proxy):
+    """Check production CLI isolation. Never give the binary a usable credential."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        env = fixture_env(root)
+        home = root / "home"
+        stock = root / ".codex"
+        (stock / "sessions").mkdir(parents=True)
+        env["CODEX_HOME"] = env["CODEX_SQLITE_HOME"] = str(stock)
+        env["HTTPS_PROXY"] = f"http://127.0.0.1:{proxy.server_port}"
+        proxy.attempts.clear()
+        markers = [
+            stock / "auth.json",
+            stock / "sessions" / "old.jsonl",
+            home / "auth.json",
+        ]
+        for marker in markers:
+            marker.write_text("secret-sentinel")
+
+        def run(args, message, success=False, **overrides):
+            result = subprocess.run(
+                [cli.binary, "--profile", "chatgpt", *args],
+                cwd=root / "work",
+                env={**env, **overrides},
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            require(
+                result.returncode == (0 if success else 1)
+                and message in result.stderr
+                and "secret" not in result.stderr
+                and not result.stdout
+                and not proxy.attempts,
+                "chatgpt",
+                f"unexpected output or network activity for {args[0]} ({result.returncode})",
+            )
+
+        status = ["login", "status"]
+        verify = ["login", "verify"]
+        run(status, "Sign in with")
+        run(verify, "Sign in with")
+        run(["login"], "in a terminal")
+        for name in [
+            "OPENAI_API_KEY",
+            "CODEX_API_KEY",
+            "CODEX_ACCESS_TOKEN",
+            "CODEX_REFRESH_TOKEN_URL_OVERRIDE",
+            "CODEX_REVOKE_TOKEN_URL_OVERRIDE",
+            "CODEX_APP_SERVER_LOGIN_CLIENT_ID",
+            "OPENAI_BASE_URL",
+        ]:
+            run(verify, f"Unset {name}", **{name: "secret-override"})
+
+        legacy = home / "chatgpt-auth" / "auth.json"
+        legacy.write_text("secret-sentinel")
+        markers.append(legacy)
+        run(status, "Sign in with")
+        run(verify, "Sign in with")
+        auth = home / "chatgpt-auth" / "siwc.json"
+        auth.symlink_to(markers[0])
+        run(["logout"], "Unsafe")
+        run(verify, "Unsafe")
+        auth.unlink()
+        auth.hardlink_to(markers[0])
+        run(["logout"], "Linked")
+        auth.unlink()
+
+        data = {
+            "ext_agent_host_id": "urn:uuid:9bd730c4-e864-4195-a507-905f0e144790",
+            "active": "work",
+            "accounts": {
+                "work": {
+                    "client_id": "dynamic_agent_client",
+                    "subject": "secret-user",
+                    "credentials": {
+                        "access_token": "secret-access",
+                        "id_token": "secret-id",
+                        "refresh_token": None,
+                        "expires_at": 1,
+                        "scopes": ["openid"],
+                    },
+                },
+            },
+        }
+        auth.write_text(json.dumps(data))
+        auth.chmod(0o600)
+        run(verify, "Invalid ChatGPT registration")
+        data["accounts"]["work"]["client_id"] = "oaiapp_demo"
+        auth.write_text(json.dumps(data))
+        run(verify, "permission disabled")
+        run(["login", "--account", "work", "status"], "token expired", success=True)
+        run(["login", "--account", "another", "status"], "Sign in with")
+        run(status, "token expired", success=True)
+        run(["exec", "secret-prompt"], "subscription-only billing")
+        run(
+            ["resume", "12345678-1234-1234-1234-123456789012", "secret-prompt"],
+            "subscription-only billing",
+        )
+        run(["logout"], "Signed out", success=True)
+        run(status, "Sign in with")
+        require(
+            json.loads(auth.read_text())
+            == {
+                **data,
+                "accounts": {"work": {**data["accounts"]["work"], "credentials": None}},
+            }
+            and auth.stat().st_mode & 0o777 == 0o600
+            and not (home / "sessions").exists()
+            and all(marker.read_text() == "secret-sentinel" for marker in markers),
+            "chatgpt",
+            "unexpected change to credentials or sessions",
+        )
 
 
 def check_resume(cli, server, other):
@@ -613,6 +730,7 @@ def check_routes(cli, server, proxy):
         )
         server.redirect = None
         env["HOSTED_CHAT_API_KEY"] = "fixture-only"
+        env["CODEX_ACCESS_TOKEN"] = "synthetic-only"
         for config in [base, base.replace('wire_api = "responses"', "")]:
             result = run(config)
             require(result.returncode == 0, "protocol", result.stderr[-500:])
@@ -661,6 +779,7 @@ if __name__ == "__main__":
     check_crash(cli)
     check_broken_batches(cli)
     with listener() as server, listener() as proxy:
+        check_chatgpt(cli, proxy)
         check_routes(cli, server, proxy)
         check_resume(cli, server, proxy)
     print("Route checks passed")

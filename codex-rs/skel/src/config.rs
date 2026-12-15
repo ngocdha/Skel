@@ -42,6 +42,7 @@ use codex_protocol::config_types::EnvironmentVariablePattern;
 const STUDIO_PROVIDER: &str = "unsloth_api";
 const STUDIO_TOKEN: &str = "UNSLOTH_STUDIO_AUTH_TOKEN";
 const HOSTED_CHAT_TOKEN: &str = "HOSTED_CHAT_API_KEY";
+const HOSTED_RESPONSES_TOKEN: &str = "HOSTED_RESPONSES_API_KEY";
 
 const STATELESS_DISABLED: &[Feature] = &[
     Feature::IncrementalTools,
@@ -55,7 +56,7 @@ const DEVICE_DISABLED: &[Feature] = &[Feature::SystemProxyFallback, Feature::Res
 
 // Same application-level host allowlist as stock exec, independent of the
 // tool sandbox. These sessions have a single account and no policy reload UI.
-fn network_policy(
+pub(crate) fn network_policy(
     application: Option<&ApplicationRequirementsToml>,
 ) -> anyhow::Result<NetworkPolicy> {
     let controller = NetworkPolicyController::default();
@@ -121,7 +122,9 @@ fn loopback(url: &str) -> bool {
 enum Route {
     OpenAi,
     HostedChat,
+    CustomResponses,
     ClaudeCode,
+    ChatGpt,
     Device(WireApi),
 }
 
@@ -142,6 +145,18 @@ impl Route {
             .model_providers
             .get(id)
             .context("define the selected provider in the Skel home")?;
+        if id == "chatgpt" {
+            let pinned = ModelProviderInfo {
+                name: "ChatGPT".into(),
+                base_url: Some(super::chatgpt::RESOURCE.into()),
+                ..Default::default()
+            };
+            ensure!(
+                p == &pinned,
+                "ChatGPT requires the pinned public Responses provider"
+            );
+            return Ok(Self::ChatGpt);
+        }
         if id == "claude_code" {
             // This URI is deliberately unusable as an HTTP endpoint. Chat only
             // selects the stateless history and schema projection inside Core.
@@ -206,9 +221,28 @@ impl Route {
             );
             return Ok(Self::HostedChat);
         }
+        if id == "hosted_responses" {
+            let endpoint =
+                codex_http_client::validate_https_endpoint_url(url, "hosted_responses.base_url")
+                    .map_err(anyhow::Error::msg)?;
+            // Providers differ on the base path. The network policy pins the
+            // exact URL, so only reject spellings that would be rewritten.
+            ensure!(
+                p.wire_api == WireApi::Responses
+                    && endpoint.domain().is_some_and(|host| host.contains('.')
+                        && !host.ends_with(".localhost")
+                        && host.split('.').all(|label| !label.is_empty()))
+                    && endpoint.port() != Some(0)
+                    && endpoint.query().is_none()
+                    && endpoint.as_str().trim_end_matches('/') == url.trim_end_matches('/')
+                    && p.env_key.as_deref() == Some(HOSTED_RESPONSES_TOKEN),
+                "hosted_responses requires wire_api = \"responses\", a pinned HTTPS base and env_key = \"{HOSTED_RESPONSES_TOKEN}\""
+            );
+            return Ok(Self::CustomResponses);
+        }
         ensure!(
             loopback(url),
-            "device providers require a numeric loopback HTTP /v1 URL with an explicit port"
+            "device providers require a numeric loopback HTTP /v1 URL with an explicit port. Name a hosted provider hosted_responses or hosted_chat"
         );
         let model = base
             .model
@@ -286,11 +320,22 @@ impl Route {
                 "stateless routes require web_search = \"disabled\""
             );
         }
-        if self == Self::Device(WireApi::Responses) {
+        if self == Self::ChatGpt {
+            ensure!(
+                cfg.model_catalog_json.is_none()
+                    && cfg.service_tier.is_none()
+                    && cfg.responses_api_metadata.is_none(),
+                "ChatGPT forbids custom catalogs, service tiers and request metadata"
+            );
+        }
+        if matches!(
+            self,
+            Self::Device(WireApi::Responses) | Self::CustomResponses
+        ) {
             ensure!(
                 cfg.responses.as_ref().and_then(|r| r.process_mode)
                     != Some(ResponseProcessMode::Streaming),
-                "device Responses requires responses.process_mode = \"after_complete_response\""
+                "stateless Responses requires responses.process_mode = \"after_complete_response\""
             );
         }
         if matches!(
@@ -330,6 +375,7 @@ pub async fn load(
         None => AbsolutePathBuf::current_dir()?,
     };
     let claude = profile.to_string() == "claude";
+    let chatgpt = profile.to_string() == "chatgpt";
     let path = resolve_profile_v2_config_path(&home, &profile);
     ensure!(path.is_file(), "missing profile {}", path.display());
     let loader = LoaderOverrides {
@@ -375,6 +421,10 @@ pub async fn load(
     ensure!(
         claude == (id == "claude_code"),
         "Claude Code requires the explicit claude profile"
+    );
+    ensure!(
+        chatgpt == (id == "chatgpt"),
+        "ChatGPT requires the explicit chatgpt profile and provider"
     );
     let route = Route::select(id, base)?;
     let loader = LoaderOverrides {
@@ -544,7 +594,7 @@ pub async fn load(
         );
         // Only Core retries opening a stream, bounded by both configured limits.
         let provider = &mut config.model_provider;
-        if claude {
+        if claude || chatgpt {
             provider.request_max_retries = Some(0);
         }
         provider.stream_max_retries = Some(
@@ -557,16 +607,21 @@ pub async fn load(
             provider.request_max_retries = Some(0);
         }
     }
-    if claude {
+    if claude || chatgpt {
         // The generic unknown-model catalog has no native patch binding.
         // Keep this local and pin the supported tool projection for this route.
         ensure!(
             config.model_catalog.is_none(),
-            "Claude Code uses its built-in tool catalog"
+            "Subscription profiles use their built-in tool catalog"
         );
         let mut model = codex_models_manager::model_info::model_info_from_slug(
-            codex_claude_code::protocol::MODEL,
+            config.model.as_deref().context("model required")?,
         );
+        if chatgpt {
+            // The bundled Codex catalog uses internal Responses Lite. Public
+            // subscription requests use ordinary Responses with direct tools.
+            model.supports_reasoning_summary_parameter = false;
+        }
         model.apply_patch_tool_type =
             Some(codex_protocol::openai_models::ApplyPatchToolType::Freeform);
         // Host budget for the bounded JSON projection, not a provider claim.
@@ -579,7 +634,9 @@ pub async fn load(
     let validated = match route {
         Route::OpenAi => ValidatedRoute::HostedResponses,
         Route::ClaudeCode => ValidatedRoute::ClaudeCode,
+        Route::ChatGpt => ValidatedRoute::ChatGptSubscription,
         Route::HostedChat => ValidatedRoute::HostedChat,
+        Route::CustomResponses => ValidatedRoute::CustomResponses,
         Route::Device(_) => ValidatedRoute::Device,
     };
     config
@@ -611,8 +668,10 @@ pub async fn load(
     for token in [
         STUDIO_TOKEN,
         HOSTED_CHAT_TOKEN,
+        HOSTED_RESPONSES_TOKEN,
         "OPENAI_API_KEY",
         "CODEX_API_KEY",
+        "CODEX_ACCESS_TOKEN",
         "ANTHROPIC_API_KEY",
         "ANTHROPIC_AUTH_TOKEN",
         "CLAUDE_CODE_OAUTH_TOKEN",
@@ -624,6 +683,24 @@ pub async fn load(
         shell
             .r#set
             .retain(|key, _| !key.eq_ignore_ascii_case(token));
+    }
+    if chatgpt {
+        let policy = config.permissions.file_system_sandbox_policy();
+        let auth_dir = home.join("chatgpt-auth");
+        for path in [
+            auth_dir.clone(),
+            auth_dir.join("siwc.json"),
+            auth_dir.join("auth.json"),
+        ] {
+            ensure!(
+                !policy.can_read_local_path_with_cwd(path.as_path(), config.cwd.as_path()),
+                "ChatGPT requires a filesystem policy excluding chatgpt-auth"
+            );
+        }
+        ensure!(
+            config.cli_auth_credentials_store_mode == codex_login::AuthCredentialsStoreMode::File,
+            "ChatGPT requires file credential storage"
+        );
     }
     config.mcp_servers.set(Default::default())?;
     config.web_search_mode.set(WebSearchMode::Disabled)?;
@@ -785,6 +862,49 @@ stream_max_retries = 4
             assert!(policy.acquire(&url.parse()?).is_err(), "{url}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn hosted_responses_pins_https_and_its_own_key() {
+        let select = |base_url: &str, env_key: &str, wire_api| {
+            let provider = ModelProviderInfo {
+                name: "hosted".into(),
+                base_url: Some(base_url.into()),
+                env_key: Some(env_key.into()),
+                wire_api,
+                ..Default::default()
+            };
+            let base = ConfigToml {
+                model: Some("fixture".into()),
+                model_providers: [("hosted_responses".into(), provider)].into(),
+                ..Default::default()
+            };
+            Route::select("hosted_responses", &base)
+        };
+        let key = super::HOSTED_RESPONSES_TOKEN;
+        for url in [
+            "https://api.deepseek.com",
+            "https://api.deepseek.com/",
+            "https://api.moonshot.ai/v1",
+        ] {
+            assert_eq!(
+                select(url, key, WireApi::Responses).unwrap(),
+                Route::CustomResponses
+            );
+        }
+        for url in [
+            "http://api.deepseek.com",
+            "https://127.0.0.1/v1",
+            "https://localhost/v1",
+            "https://user@api.deepseek.com",
+            "https://api.deepseek.com/v1?key=1",
+            "https://api.deepseek.com/a/../v1",
+        ] {
+            assert!(select(url, key, WireApi::Responses).is_err(), "{url}");
+        }
+        let url = "https://api.deepseek.com";
+        assert!(select(url, "OPENAI_API_KEY", WireApi::Responses).is_err());
+        assert!(select(url, key, WireApi::Chat).is_err());
     }
 
     #[tokio::test]

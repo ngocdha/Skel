@@ -15310,6 +15310,9 @@ name = "skel"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "chrono",
  "clap",
  "codex-claude-code",
  "codex-cloud-config",
@@ -15329,11 +15332,18 @@ dependencies = [
  "codex-tools",
  "dirs",
  "futures",
+ "jsonwebtoken",
+ "rand 0.9.3",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "tiny_http",
  "tokio",
+ "url",
+ "uuid",
+ "webbrowser",
+ "wiremock",
 ]
 
 [[package]]

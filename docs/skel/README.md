@@ -168,14 +168,16 @@ show how to select the protocol independently of where the model runs.
 | Provider | Wire | Current behavior |
 | --- | --- | --- |
 | Built-in `openai` | Responses | Uses the configured credential store in the isolated home, HTTP and eligible WebSockets. |
+| `chatgpt` | Responses | [ChatGPT subscription](#run-with-chatgpt) with a per-launch spending confirmation and the public OpenAI endpoint. |
 | `claude_code` | Hosted subprocess | [Claude Code](#use-claude-code) returns a single validated proposal using an explicitly verified Team seat. |
 | `hosted_chat` | Chat | Streams over HTTPS to a pinned domain with a `/v1` base and `env_key = "HOSTED_CHAT_API_KEY"`. |
+| `hosted_responses` | Responses | Sends full history over HTTPS to one pinned address with `env_key = "HOSTED_RESPONSES_API_KEY"`. See [Use DeepSeek](#use-deepseek). |
 | Custom loopback provider such as `device_chat` | Chat | Streams text and direct function calls over HTTP without a hosted key. |
 | Custom loopback provider such as `device_responses` | Responses | Sends full history over HTTP with direct tools and local compaction. Studio has its own key as described below. |
 
-The profile name `chatgpt` is reserved. Skel refuses it before loading
-credentials until it can verify subscription-only billing. Other hosted
-profiles can incur charges. The loopback tests below need no account.
+Check the subscription profile’s spending controls before inference.
+Other hosted profiles can incur charges.
+The loopback tests below need no account.
 
 On both HTTP APIs, `stream_idle_timeout_ms` bounds each attempt to open
 the stream, including the wait for response headers. After the stream
@@ -204,7 +206,9 @@ tool output limit, whichever comes first, so no line is cut from the middle.
 Each call scans at most 8 MiB plus one byte to detect overflow. A line too
 large to fit on its own, invalid UTF-8 or a NUL byte produces an error.
 
-**Both Chat routes are experimental.** Skel sends the full text history and function
+**Both Chat routes are experimental** and new Chat work is
+[paused](../../skel-plan.md#chat-work-is-paused). Choose Responses when a server
+offers both. On Chat, Skel sends the full text history and function
 catalog to `/v1/chat/completions`. The server must stream one indexed choice
 as `text/event-stream`, finish with `stop` or `tool_calls` and send `[DONE]`.
 Tool calls need unique IDs and indexed arguments. Skel validates the complete
@@ -216,7 +220,8 @@ Skel accepts batches of up to 64 calls with at most 2 MiB of arguments
 in total. It runs them in index order and rejects the whole batch if any
 call is invalid. Skel omits `parallel_tool_calls` and rejects
 `delta.reasoning_content`, even when its value is `null`. DeepSeek V4.1
-Flash 1214 thinking mode is unsupported. With thinking disabled, the
+Flash 1214 thinking mode is unsupported on Chat. Use
+[its Responses API](#use-deepseek) instead. With thinking disabled, the
 server must omit that field entirely.
 
 Hosted Chat requires its own environment key and rejects redirects. It can
@@ -239,8 +244,9 @@ plain developer messages to the base instructions for templates that accept
 one opening system message. Later instructions stay in order. The host waits
 for a complete device response before processing tool calls. Leave `responses.process_mode`
 unset for Chat. Device Responses also accepts `"after_complete_response"`.
-Subprocess and inference server egress still need separate qualification.
-This build makes no air-gap guarantee.
+The [macOS network checks](device-nanbeige.md#device-network-checks) cover
+the host and local server during live reads and resume. Separate shell
+fixtures check both tool sandboxes. This build makes no air-gap guarantee.
 
 Skel runs every model with direct tools. It ignores catalog entries that select
 Code Mode, Responses Lite or extra model-specific tools, and replaces prompt
@@ -252,14 +258,161 @@ way, still need a live run.
 Remote execution, automatic approval review and required unsupported
 integrations fail closed.
 
-The [device qualification record](device-nanbeige.md) covers local
-Nanbeige on both protocols, including repeats under build pressure, the
-earlier failed write-enabled inspection and its cause. Use a read-only
+[Qwen3.5-4B](device-qwen.md) is the default local test model. Its page has
+the setup steps and the results on both protocols. The
+[earlier Nanbeige record](device-nanbeige.md) covers repeats under build
+pressure, the failed write-enabled inspection and its cause. Use a read-only
 profile for inspection. The macOS network fixture runs without a model.
+The optional live check starts and stops a dedicated offline server using
+the [pinned local files](device-qwen.md#reproduce).
+Skel's default prompt leaves little room in an 8,192-token window.
 
 ```sh
 python3 scripts/verify_skel_device_network.py --binary "$agent"
+python3 scripts/verify_skel_device_live_network.py --binary "$agent" --server "$server" --model "$model"
 ```
+
+## Use DeepSeek
+
+**Tested against a local stand-in only.** Nobody has run it against the real
+service yet. It sends your prompts and code to DeepSeek and costs money.
+
+1. Copy [`deepseek.config.toml`](deepseek.config.toml) to `~/.skel/`.
+2. In zsh, enter the key without showing it or saving it to history:
+
+   ```bash
+   read -s "HOSTED_RESPONSES_API_KEY?DeepSeek API key: " && export HOSTED_RESPONSES_API_KEY
+   ```
+
+3. From the project directory, run `skel --profile deepseek`.
+
+Skel sends every request to `https://api.deepseek.com/responses`, refuses to
+follow redirects and hides the key from shell commands. DeepSeek stores no
+history, so Skel resends the conversation and its thinking each time. It leaves
+out the installation ID and git details that Codex attaches for OpenAI. The
+prompt still includes the working directory and project instructions.
+
+Skel does not know this model, so it uses the general prompt, a 272,000-token
+window and `apply_patch` as a shell command. `model_reasoning_effort` accepts
+`none`, `low`, `high` or `max` on [DeepSeek](https://api-docs.deepseek.com/guides/thinking_mode/).
+
+The same provider name works for another company's Responses API. Change
+`base_url`, `name` and `model` together. Only DeepSeek's rules have a
+[fixture](../../scripts/verify_skel_custom_responses.py):
+
+```bash
+python3 scripts/verify_skel_custom_responses.py --binary codex-rs/target/debug/skel
+```
+
+## Check a ChatGPT subscription
+
+The `chatgpt` profile uses OpenAI’s [open-source Sign in with ChatGPT
+flow](https://developers.openai.com/siwc/token-sharing-open-source/sign-in).
+Skel registers under its own name. If you used the preview device-code
+login, sign in once in your browser. Skel leaves the old
+`chatgpt-auth/auth.json`, other profiles and stock Codex alone. It cannot
+reuse the old grant.
+
+Use a private Skel home outside the checkout. Unset `OPENAI_API_KEY`,
+`CODEX_API_KEY`, `CODEX_ACCESS_TOKEN`, workload identity settings and
+endpoint overrides, including any in the Skel home’s `.env`. No model
+configuration is needed for login. Local login and network restrictions apply.
+A policy requiring a specific workspace ID blocks this flow because the
+open-source grant does not expose a comparable workspace ID.
+
+```sh
+"$agent" --profile chatgpt login
+"$agent" --profile chatgpt login status
+"$agent" --profile chatgpt login verify
+```
+
+Choose the account and workspace in your system browser. Review Skel’s
+request for ChatGPT plan access. The browser returns to a temporary
+listener on `127.0.0.1`. Keep browser links and callback URLs private.
+Skel validates the signed ID token and checks the plan permission granted
+by the token endpoint. Signing in can succeed with plan usage disabled.
+
+- `login status` lists local account labels and marks the selected one
+  with `*`. It checks saved authorization and expiry offline.
+- `login --account work` registers a separate account or workspace under
+  the label `work`, or reauthorizes the saved registration. A successful
+  sign-in selects that label. Use `login --account work --consent` to
+  request plan permission again after declining it.
+- `login verify` renews a token near expiry and checks access to
+  [the public model catalog](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference).
+  It uses the selected grant for `GET https://api.openai.com/v1/models`.
+  It sends no prompts and never falls back to a key.
+- `"$agent" --profile chatgpt logout` attempts remote revocation and clears
+  the selected account’s local tokens. Add `--account work` to target a
+  label. If revocation cannot be confirmed, disconnect Skel in ChatGPT
+  Settings.
+
+Skel stores a stable host ID, registrations and tokens in
+`$SKEL_HOME/chatgpt-auth/siwc.json` (default `~/.skel/chatgpt-auth/siwc.json`).
+It locks the store during updates and replaces the file atomically with
+owner-only permissions. [Sign-out retains the registration and host ID](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)
+for future sign-ins. Do not copy this file to another machine.
+
+**`login verify` exits 1 even after a successful browser billing check.**
+The catalog confirms plan access. It does not report the saved spending
+controls. Skel requires separate confirmation before accepting a prompt.
+
+### Check spending controls on a personal plan
+
+For the account used to sign in to Skel, open
+[ChatGPT Settings → Usage](https://chatgpt.com/settings/usage). Under
+**Connected App Limits**, confirm that Skel can use plan limits and
+read its saved weekly limit.
+Check the separate preference for allowing apps to use credits after
+included usage runs out.
+
+- A weekly limit below 100% prevents Skel from using credits.
+- At 100%, verify that app credit use is explicitly off. If the preference
+  is on or unavailable, leave billing unverified.
+- A zero credit balance or disabled automatic purchases alone cannot
+  establish that credit spending is disabled.
+
+These [OpenAI spending controls](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites)
+apply to personal plans. Business workspaces have separate permissions.
+Recheck the selected account and saved settings before a live run.
+Skel does not store a browser check as authorization for future requests.
+
+### Run with ChatGPT
+
+Use this route only for projects approved for hosted processing. Skel
+sends the conversation, instructions, tool schemas and results to OpenAI.
+Install [chatgpt.config.toml](chatgpt.config.toml) in your Skel home and
+start in the repository root so the sandbox can read project instructions.
+The example uses `gpt-5.6-luna` at low effort, reads the workspace and
+asks before editing. Choose a visible model from `login verify` if needed.
+A policy that exposes the ChatGPT credentials to tools is rejected.
+
+After [checking spending controls](#check-spending-controls-on-a-personal-plan),
+pass the active label from `login status` on each launch. This flag confirms
+you verified included-only usage for that account. It cannot change or
+monitor the settings. Stop and recheck if the account or controls change.
+
+```sh
+cp -n docs/skel/chatgpt.config.toml "${SKEL_HOME:-$HOME/.skel}/chatgpt.config.toml"
+"$agent" --profile chatgpt --verified-chatgpt-account default
+"$agent" --profile chatgpt --verified-chatgpt-account default exec "Read counter.py and explain increment"
+"$agent" --profile chatgpt --verified-chatgpt-account default resume THREAD_ID
+```
+
+Skel checks the model against the selected grant on each launch. It
+streams `POST https://api.openai.com/v1/responses` with `store=false`
+and local history. It disables redirects, automatic retries and key
+fallback. If the plan or app reaches a limit, check Usage before resuming.
+A new process refreshes a near-expiry token. Resume requires the same
+registration, subject, account label, model, working directory and tool
+policy. A legacy thread without a route cannot be resumed here.
+
+Run [the TLS fixtures](../../scripts/verify_skel_chatgpt.py) offline with
+`python3 scripts/verify_skel_chatgpt.py --binary "$agent"`. For the live
+suite, use a signed-in test home with no existing `chatgpt.config.toml`
+and append `--live --verified-chatgpt-account default` after verifying the
+account. The suite creates and removes a temporary profile, keeps local
+sessions and consumes included usage. It never overwrites an existing profile.
 
 ## Use Claude Code
 
@@ -323,8 +476,8 @@ expected one-line patch. Both cases consume included subscription usage.
 ## Use Unsloth Studio
 
 Open Studio and load a local GGUF model. Start with
-[Nanbeige4.3-3B](https://huggingface.co/Nanbeige/Nanbeige4.3-3B-GGUF)
-at `Q8_0` with one slot and a 16,384-token context. In **Settings → API Access**,
+[Qwen3.5-4B](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF)
+at `Q4_K_M` with one slot and a 16,384-token context. In **Settings → API Access**,
 create a dedicated Studio inference key. Studio manages the model and
 [serves the Responses API](https://github.com/unslothai/unsloth/discussions/5285).
 Leave Studio running. A separate server and the stock Codex launcher are
@@ -355,8 +508,9 @@ The host accepts `UNSLOTH_STUDIO_AUTH_TOKEN` only for `unsloth_api` and
 excludes it from shell tool environments. A missing key stops startup.
 If Studio returns HTTP 401, check the key and the selected Studio instance.
 The verifier tests this profile with a simulated endpoint and synthetic key.
-The [live results](baseline/nanbeige.md#results) cover the read, repair and
-restart checks, including a stock timeout and retry.
+Qwen has passed on llama.cpp but has not yet run through Studio. The
+[live Studio results](baseline/nanbeige.md#results) used Nanbeige and cover
+the read, repair and restart checks, including a stock timeout and retry.
 
 ## Verify without a model
 
@@ -416,12 +570,78 @@ tree based on `420c4962bb`. Its SHA-256 was
 
 | Route | Local evidence | Live qualification |
 | --- | --- | --- |
-| Device Responses | 12 recovery cases passed. Legacy confirmation and crash checks passed. A crash after a write left one marker. Resume refused the unfinished call. | [Local Nanbeige](device-nanbeige.md) passed read, repair and cold resume on macOS arm64, including three repeats under build pressure. |
-| Device Chat | 13 recovery cases passed, including the local size estimate. Partial groups and a switch to Responses stopped before dispatch. | [Local Nanbeige](device-nanbeige.md) passed scoped read, repair and cold resume, including three repeats under build pressure. A write-enabled inspection failed when the model made an unrequested edit inside the workspace. |
+| Device Responses | 12 recovery cases passed. Legacy confirmation and crash checks passed. A crash after a write left one marker. Resume refused the unfinished call. | [Local Nanbeige](device-nanbeige.md) passed read, repair and cold resume on macOS arm64, including three repeats under build pressure. [Qwen3.5-4B](device-qwen.md) passed ten trials on two server builds. |
+| Device Chat | 13 recovery cases passed, including the local size estimate. Partial groups and a switch to Responses stopped before dispatch. | [Local Nanbeige](device-nanbeige.md) passed scoped read, repair and cold resume, including three repeats under build pressure. A write-enabled inspection failed when the model made an unrequested edit inside the workspace. [Qwen3.5-4B](device-qwen.md) passed ten trials on two server builds and made no unrequested edits. |
 | Hosted Chat | 13 recovery cases passed over loopback TLS. Partial groups and a changed host stopped before a proxy connection. | Pending |
 | Hosted Responses | Five [loopback TLS cases](../../scripts/verify_skel_hosted_responses.py) passed, including HTTP fallback after a rejected upgrade, repair and cold resume with a rotated synthetic key. | Pending |
+| Custom hosted Responses | Seven [loopback TLS cases](../../scripts/verify_skel_custom_responses.py) modeled on DeepSeek passed, including repair, returned thinking, cold resume with a rotated key, a refused redirect and a missing key. Compaction and crash recovery are untested on this route. | Pending |
 | Claude Code Team | 26 [fixture cases](../../scripts/verify_skel_claude.py) passed, including rejected credentials, policy change, duplicate proposals, quota recovery, denial and child cancellation. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64. Native Linux remains open. |
-| ChatGPT subscription | Reserved profile refused before inference with synthetic keys present. Login, refresh, quota and billing checks remain open. | Blocked pending billing verification |
+| ChatGPT subscription | [Browser callback](../../codex-rs/skel/src/chatgpt/browser.rs), [signed-token and refresh tests](../../codex-rs/skel/src/chatgpt_tests.rs) and [credential isolation](../../scripts/verify_agent_routes.py) passed on macOS arm64. | Open-source sign-in and public catalog access passed. [Automated browser spending check](#check-spending-controls-on-a-personal-plan) passed on macOS for one Plus account. Batch and interactive repairs, cold resume, denial and interruption passed on macOS arm64. Direct CLI access to billing settings, live refresh and sign-out qualification, and native Linux checks remain open. |
+
+On 15 December, Skel registered with OpenAI’s open-source browser flow
+on macOS 27.2.1 arm64. The locked Rust 1.100.1 debug build based on
+`06425334af` used `CARGO_PROFILE_DEV_DEBUG=0` and had SHA-256
+`5bd5f21164d423f4fafa40ebc694c69f727a0853dc9484cbc52d763a27eb5bc4`.
+Separate CLI processes reused the registration. Status reported an
+unexpired token with `chatgpt.tokens.use.direct`. The public catalog
+returned nine visible models. Verification stopped before inference with
+exit 1. The account stayed signed in. No prompt, tool call or model
+generation was part of the check.
+
+On 15 December 2026, the account holder confirmed a saved weekly Skel
+limit of 100% and app credit use **off** for the personal Plus account
+used for Skel sign-in. This passed the manual pre-inference check for
+that account at that time. The catalog recheck again returned nine models.
+The separate Codex usage view showed available included usage and zero
+credits before and after the check. That view cannot identify the Skel
+registration or establish its spending controls. No settings changed.
+
+At 13:32 UTC+7 on 15 December 2026, a read-only automated check of
+ChatGPT Settings → Usage independently confirmed the Plus account’s
+saved controls. Connected App Limits showed one Skel entry, plan use
+enabled and a 100% limit. The switch allowing apps to use credits after
+plan exhaustion was explicitly off. Save was disabled. Automatic reload
+was off, the balance was zero and both usage windows had allowance left.
+The credit switch established the spending restriction.
+
+This result applies to the displayed account at the time of the check.
+The page showed the app name without an OAuth client ID. The CLI again
+listed nine visible models and exited 1 because it could not verify the
+controls for its registration. No settings changed and Skel sent no
+inference request during that check.
+
+On 15 December 2026 the [live suite](../../scripts/verify_skel_chatgpt.py)
+passed on macOS 27.2.1 arm64 with the open-source grant, a fresh browser
+check and `gpt-5.6-luna` at low effort. Both batch and interactive approval
+changed only the expected subtraction in `counter.py`. The host verified
+the failing test before each repair, the exact patch, passing test and
+preserved user edits. Cold resume made no second write. Denial and
+interruption at approval left the original files intact. Each session
+recorded one read and one patch proposal with matching outcomes.
+
+The browser showed plan access enabled at 100%, app credits and automatic
+reload off, zero balance and no credit usage recorded before and after.
+The shared five-hour allowance went from 92% to 89% remaining and the
+weekly allowance from 27% to 26%. Other activity counts toward both.
+No additional spend was observed. The CLI relies on the operator for
+the spending check and never treats the catalog as billing evidence.
+
+After the live run, the CLI added a check for profile-level login and
+workspace restrictions. The rebuilt Skel and provider suites passed
+68 tests on macOS. Loopback TLS covered repair, quota and cold resume,
+rejected credentials, denied access, redirects and service failure.
+Each failed inference made one POST. Changing the registration or tool
+policy blocked replay. A synthetic credential scan covered files in the
+test home outside the credential store. The route fingerprint ignores
+the per-process read-only helper directory while preserving the actual
+sandbox permissions.
+
+All 19 Skel tests and the route suite passed. Loopback fixtures covered
+state and PKCE, client ID reuse, signed identity, changed accounts, lost
+permissions, rotating credentials, revocation, redirects and rate limits.
+Separate CLI processes rejected linked credentials, ignored the earlier
+device-code file and preserved synthetic stock credentials and sessions.
+The earlier device-code usage snapshot applies only to that retired flow.
 
 On 15 December, the working tree based on `48e041cf8d` passed all 59
 [recovery cases](tool-journal-review.md#verification) on Linux ARM64 and macOS
@@ -525,6 +745,7 @@ The listener receives only the smaller summarization request and the
 compacted continuation for that turn.
 
 The remaining [failure matrix](../../skel-plan.md#qualification-matrix),
-live hosted API repairs, the full device egress audit, memory measurements on a quiet machine, subscription checks and
+live hosted API repairs, a combined network audit during live device repairs,
+memory measurements on a quiet machine, subscription checks and
 native x86-64 GNU/Linux qualification remain open.
 Stock Codex remains the control.

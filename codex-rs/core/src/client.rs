@@ -1226,6 +1226,9 @@ impl ModelClient {
         &self,
         responses_metadata: &CodexResponsesMetadata,
     ) -> ApiHeaderMap {
+        if self.state.provider.info().omits_client_metadata() {
+            return ApiHeaderMap::new();
+        }
         let mut extra_headers = responses_metadata.compatibility_headers();
         if matches!(
             self.state.session_source,
@@ -1461,7 +1464,8 @@ impl ModelClient {
                 }
             }
         }
-        let client_metadata = responses_metadata.client_metadata(include_internal);
+        let client_metadata = (!self.state.provider.info().omits_client_metadata())
+            .then(|| responses_metadata.client_metadata(include_internal));
         let request = ResponsesApiRequest {
             model: model_info.slug.clone(),
             input,
@@ -1479,7 +1483,7 @@ impl ModelClient {
                 .prompt_cache_ttl
                 .map(|ttl| codex_api::PromptCacheOptions { ttl }),
             text,
-            client_metadata: Some(client_metadata),
+            client_metadata,
             access_programs: None,
             request_country: Default::default(),
         };

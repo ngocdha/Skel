@@ -1,0 +1,247 @@
+"""Exercise hosted_responses against a local TLS stand-in for DeepSeek's documented API."""
+
+import argparse
+import json
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+
+from probe_agent_profile import encode, fixture_env
+from verify_agent_routes import listener
+from verify_skel import CHECK, PATCH, PROMPT, checkout, require, snapshot, verify
+from verify_skel_chat import ChatFixture, fixture_tls
+
+TOKEN = "synthetic-deepseek-only"
+OTHER = "synthetic-other-only"
+THOUGHT = "fixture reasoning for step "
+SECRETS = ["HOSTED_RESPONSES_API_KEY", "OPENAI_API_KEY", "HOSTED_CHAT_API_KEY"]
+COMMANDS = [
+    PATCH,
+    'test -z "' + "".join(f"${{{name}+x}}" for name in SECRETS) + '" && ' + CHECK,
+]
+STATUS = {"unauthorized": 401, "bad-request": 400, "outage": 503, "redirect": 307}
+
+
+def stream(index):
+    thought = {"type": "reasoning_text", "text": f"{THOUGHT}{index}"}
+    reasoning = {"type": "reasoning", "id": f"rs_{index}", "summary": []}
+    if index <= len(COMMANDS):
+        item = {
+            "type": "function_call",
+            "id": f"fc_{index}",
+            "call_id": f"call_{index}",
+            "name": "exec_command",
+            "arguments": json.dumps({"cmd": COMMANDS[index - 1], "login": False}),
+        }
+    else:
+        item = {
+            "type": "message",
+            "id": f"msg_{index}",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "OK"}],
+        }
+    response = {"id": f"resp_{index}"}
+    usage = {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+    events = [
+        {"type": "response.created", "response": response},
+        {"type": "response.in_progress", "response": response},
+        {"type": "response.output_item.added", "item": {**reasoning, "content": []}},
+        {
+            "type": "response.reasoning_text.delta",
+            "item_id": reasoning["id"],
+            "content_index": 0,
+            "delta": thought["text"],
+        },
+        {
+            "type": "response.output_item.done",
+            "item": {**reasoning, "content": [thought]},
+        },
+        {"type": "response.output_item.done", "item": item},
+        {"type": "response.completed", "response": {**response, "usage": usage}},
+    ]
+    # DeepSeek ends with response.completed and never sends [DONE].
+    return b"".join(
+        f"event: {event['type']}\n".encode()
+        + b"data: "
+        + encode({**event, "sequence_number": number})
+        + b"\n\n"
+        for number, event in enumerate(events)
+    )
+
+
+class DeepSeek(ChatFixture):
+    # The CONNECT listener never resolves this name or forwards connections.
+    host = "api.deepseek.com"
+
+    def do_GET(self):
+        self.send_error(404)
+
+    def do_POST(self):
+        server = self.server
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        server.requests.append(request)
+        unsupported = any(
+            tool["type"] == "custom" and tool["name"] != "apply_patch"
+            for tool in request["tools"]
+        )
+        status = STATUS.get(server.case, 400 if unsupported else 200)
+        if status == 200:
+            mime, payload = "text/event-stream", stream(len(server.requests))
+        else:
+            mime, payload = "application/json", b'{"error":{"message":"fixture error"}}'
+        self.send_response(status)
+        if status == 307:
+            self.send_header("Location", "https://other.invalid/responses")
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+def check(binary, server, root, case, save):
+    env = fixture_env(root)
+    env.update(
+        HTTPS_PROXY=f"http://127.0.0.1:{server.server_port}",
+        HOSTED_RESPONSES_API_KEY=TOKEN,
+        HOSTED_CHAT_API_KEY=OTHER,
+        OPENAI_API_KEY=OTHER,
+    )
+    if case != "untrusted-ca":
+        env["CODEX_CA_CERTIFICATE"] = str(server.ca)
+    if case == "missing-key":
+        del env["HOSTED_RESPONSES_API_KEY"]
+    cwd = checkout(root, env)
+    before = snapshot(cwd.parent)
+    home = root / "home"
+    (home / "config.toml").write_text("")
+    example = Path(__file__).parents[1] / "docs/skel/deepseek.config.toml"
+    (home / "deepseek.config.toml").write_text(
+        example.read_text()
+        .replace('approval_policy = "on-request"', 'approval_policy = "never"')
+        .replace("stream_max_retries = 2", "stream_max_retries = 1")
+    )
+    server.case, server.rejected_tls = case, False
+    server.requests, server.attempts = [], []
+
+    def run(*args):
+        proc = subprocess.run(
+            [binary, "--profile", "deepseek", "--json", *args],
+            env=env,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+        out = proc.stdout + proc.stderr
+        require(TOKEN not in out and OTHER not in out, case, "credential in output")
+        require((proc.returncode == 0) == (case == "repair"), case, out[-900:])
+        return [json.loads(line) for line in proc.stdout.splitlines()]
+
+    events = run("exec", PROMPT)
+    verify(cwd, before, case == "repair")
+    if case == "repair":
+        require(len(server.requests) == 3, case, "unexpected request count")
+        thread = events[0]["data"]["thread_id"]
+        env["HOSTED_RESPONSES_API_KEY"] = TOKEN + "-rotated"
+        run("resume", thread, "Confirm without changing files.")
+        verify(cwd, before, True)
+        require(len(server.requests) == 4, case, "unexpected resume count")
+        for number, request in enumerate(server.requests):
+            items = request["input"]
+            # No stored state: every request carries the whole history,
+            # with the plain-text thinking the provider streamed earlier.
+            thoughts = [
+                part["text"]
+                for item in items
+                if item["type"] == "reasoning"
+                for part in item.get("content") or []
+            ]
+            require(
+                thoughts == [f"{THOUGHT}{i + 1}" for i in range(number)],
+                case,
+                ("thinking not returned", number, thoughts),
+            )
+            require(
+                request["store"] is False
+                and "previous_response_id" not in request
+                and "client_metadata" not in request
+                and any(PROMPT in str(item) for item in items),
+                case,
+                "history",
+            )
+        require("test_passed" in str(server.requests[-1]["input"]), case, "replay")
+        (history,) = (home / "sessions").rglob("*.jsonl")
+        text = history.read_text()
+        route = json.loads(text.splitlines()[0])["payload"]["route"]
+        require(
+            route["provider"] == "hosted_responses"
+            and route["base_url"] == "https://api.deepseek.com"
+            and route["credential_source"] == "env:HOSTED_RESPONSES_API_KEY"
+            and TOKEN not in text
+            and OTHER not in text,
+            case,
+            ("route or secrets", route),
+        )
+        if save:
+            headers = [dict(h) for m, _, h, _ in server.attempts if m == "POST"]
+            save.write_text(
+                json.dumps({"requests": server.requests, "headers": headers}, indent=1)
+            )
+    elif case == "missing-key":
+        require(not server.attempts, case, "connected without a key")
+    elif case == "untrusted-ca":
+        require(server.rejected_tls and not server.requests, case, "TLS")
+    else:
+        count = len(server.requests)
+        # One retry for an outage. A redirect retries the same address and is
+        # never followed, which the CONNECT check below confirms.
+        require(
+            count == (2 if case in ("outage", "redirect") else 1)
+            and events[-1]["type"] == "turn.failed",
+            case,
+            count,
+        )
+    for number, (method, path, headers, tls) in enumerate(server.attempts):
+        require(OTHER not in str(headers), case, "other credentials")
+        require("x-codex-turn-metadata" not in headers, case, "checkout metadata")
+        if method == "CONNECT":
+            require(
+                not tls
+                and path == f"{DeepSeek.host}:443"
+                and "Authorization" not in headers,
+                case,
+                "proxy destination or auth",
+            )
+        else:
+            require(
+                tls
+                and (method, path) == ("POST", "/responses")
+                and headers.get("Authorization", "").startswith("Bearer " + TOKEN),
+                case,
+                (number, method, path),
+            )
+    require(
+        TOKEN not in str(server.requests) and OTHER not in str(server.requests),
+        case,
+        "credentials in a request body",
+    )
+    print(f"hosted_responses {case} passed ({len(server.requests)} POSTs)", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--save", type=Path, help="write the repair requests here")
+    args = parser.parse_args()
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory() as certs, listener(DeepSeek) as server:
+        server.hosted = True
+        server.tls = fixture_tls(Path(certs), host=DeepSeek.host)
+        server.ca = Path(certs) / "ca.pem"
+        for case in ["repair", *STATUS, "untrusted-ca", "missing-key"]:
+            with tempfile.TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                check(args.binary.resolve(), server, root, case, args.save)

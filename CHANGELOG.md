@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Made [Qwen3.5-4B](docs/skel/device-qwen.md) the default model for local
+  tests and the Studio example, replacing Nanbeige4.3-3B. The device trial and
+  live network scripts accept other models with `--target`. The trial script
+  tests Skel's default prompt with `--bundled-prompt`.
+
+- Extended the [macOS device network checks](docs/skel/device-nanbeige.md#device-network-checks)
+  to cover IPv4 and IPv6 shell denials and live Nanbeige reads and cold
+  resume on both APIs with restricted outbound connections.
+
+- Switched the [ChatGPT profile](docs/skel/README.md#check-a-chatgpt-subscription)
+  to OpenAI’s open-source browser sign-in. Skel now has its own registration,
+  supports separate account labels and verifies public model catalog access.
+  Previous device-code users must sign in again. After verifying spending
+  controls, pass `--verified-chatgpt-account LABEL` to run or resume with
+  the selected account. Verified live repairs on macOS arm64.
+
 - Added `--cd DIR` and `-C DIR` to select the working directory. You can
   [resume from elsewhere](docs/skel/README.md#resume-safely) by specifying
   the thread's original directory.
@@ -39,6 +55,9 @@
 - Requested token usage on device Chat so compaction starts before a small
   window fills. Added fixtures for the compaction loop and for writes that
   workspace-write must refuse, and an inspection control to the live harness.
+- Added a `hosted_responses` provider for other companies' Responses APIs,
+  with a [DeepSeek profile](docs/skel/README.md#use-deepseek). It passed local
+  fixtures and has not run against the real service.
 - Updated contributor guidance and issue reporting for Skel.
 
 ## [v0.1.0-alpha.1](https://github.com/ngocdha/Skel/tree/v0.1.0-alpha.1)

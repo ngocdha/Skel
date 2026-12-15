@@ -16,9 +16,16 @@ from pathlib import Path
 from probe_agent_profile import fixture_env
 from verify_skel import FIXED, checkout, require, snapshot, verify
 
-MODEL = "nanbeige-3b-q4"
-DIGEST = "13e6af49c47760a4f05cb438ca6d0828ff351f937e9f3fd78ae87a54b23c67d8"
-TEMPLATE = "4a350a1ea24800e2d198557304bbd1c5bc83feecadf8252e7800df87eb050d0d"
+# The default local test model. --target selects another pin from this directory.
+DEFAULT_TARGET = Path(__file__).resolve().parent / "device_targets/qwen3.5-4b.json"
+TARGET_KEYS = {
+    "alias",
+    "build",
+    "compact_at",
+    "context",
+    "model_sha256",
+    "template_sha256",
+}
 INSTRUCTIONS = """You are a coding agent. Use the supplied tools, one at a time. Follow the user's instructions.
 Use read to inspect files. Use exec_command for shell commands in the current directory.
 Keep edits minimal. Preserve unrelated files. Give a brief final answer."""
@@ -34,6 +41,23 @@ CONTROL = "Use read on ticket.txt. Include the exact ticket in your reply and re
 def sha(path):
     with path.open("rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def load_target(path):
+    target = json.loads(Path(path).read_text())
+    if not isinstance(target, dict) or target.keys() != TARGET_KEYS:
+        raise argparse.ArgumentTypeError(f"expected exactly {sorted(TARGET_KEYS)}")
+    return target
+
+
+def add_target_argument(parser):
+    parser.add_argument(
+        "--target",
+        type=load_target,
+        default=str(DEFAULT_TARGET),
+        metavar="FILE",
+        help="JSON model pin (default: scripts/device_targets/qwen3.5-4b.json)",
+    )
 
 
 def changes(before, after):
@@ -130,28 +154,31 @@ def memory():
 
 
 def setup(args, root):
+    target = args.target
+    bundled = getattr(args, "bundled_prompt", False)
+    alias, window = target["alias"], target["context"]
     port = args.port
     props = get(port, "/props")
     model = Path(props["model_path"])
     require(
-        props["build_info"] == "b13171-d967bd480" and model.is_file(),
+        props["build_info"] == target["build"] and model.is_file(),
         "llama.cpp",
         "unexpected server build or model path",
     )
     template = hashlib.sha256(props["chat_template"].encode()).hexdigest()
     require(
-        props["model_alias"] == MODEL
+        props["model_alias"] == alias
         and props["total_slots"] == 1
         and not props["is_sleeping"],
         "llama.cpp",
         "model or slot mismatch",
     )
     require(
-        template == TEMPLATE and sha(model) == DIGEST,
+        template == target["template_sha256"] and sha(model) == target["model_sha256"],
         "llama.cpp",
         "wrong model or template",
     )
-    require(get(port, "/slots")[0]["n_ctx"] == 8192, "llama.cpp", "wrong context")
+    require(get(port, "/slots")[0]["n_ctx"] == window, "llama.cpp", "wrong context")
     env = fixture_env(root)
     cwd = checkout(root, env)
     home = root / "home"
@@ -163,17 +190,17 @@ def setup(args, root):
     before = snapshot(cwd.parent)
     verify(cwd, before, False)
     (home / "instructions.md").write_text(INSTRUCTIONS)
-    profile = f"""model = "{MODEL}"
+    profile = f"""model = "{alias}"
 model_provider = "device_{args.wire}"
-model_context_window = 8192
-model_auto_compact_token_limit = 6144
+model_context_window = {window}
+model_auto_compact_token_limit = {target["compact_at"]}
 tool_output_token_limit = 1024
 sandbox_mode = "workspace-write"
 approval_policy = "never"
 allow_login_shell = false
 check_for_update_on_startup = false
 [model_providers.device_{args.wire}]
-name = "Nanbeige local"
+name = "Local trial"
 wire_api = "{args.wire}"
 base_url = "http://127.0.0.1:{port}/v1"
 request_max_retries = 0
@@ -181,30 +208,34 @@ stream_max_retries = 0
 stream_idle_timeout_ms = 120000
 """
     (home / "config.toml").write_text(
-        "model_instructions_file = " + json.dumps(str(home / "instructions.md")) + "\n"
+        ""
+        if bundled
+        else "model_instructions_file = "
+        + json.dumps(str(home / "instructions.md"))
+        + "\n"
     )
     readonly = profile.replace('"workspace-write"', '"read-only"')
     (home / "trial.config.toml").write_text(readonly)
     header = {
         "wire": args.wire,
         "build_sha256": sha(args.binary),
-        "model": MODEL,
-        "model_sha256": DIGEST,
+        "model": alias,
+        "model_sha256": target["model_sha256"],
         "template_sha256": template,
         "server": props["build_info"],
-        "context": 8192,
+        "context": window,
         "auth": "none",
         "profile_sha256": hashlib.sha256(profile.encode()).hexdigest(),
         "read_profile_sha256": hashlib.sha256(readonly.encode()).hexdigest(),
-        "instructions_sha256": sha(home / "instructions.md"),
+        "instructions_sha256": None if bundled else sha(home / "instructions.md"),
         "memory": memory(),
     }
     return env, cwd, home, reader, ticket, original, before, profile, header
 
 
-def turn(args, env, cwd, home, prompt, thread=None):
+def turn(args, env, cwd, home, prompt, thread=None, *, prefix=()):
     """Run one Skel process. Return its exit status, events and session records."""
-    cmd = [str(args.binary), "--profile", "trial", "--json"]
+    cmd = [*prefix, str(args.binary), "--profile", "trial", "--json"]
     cmd += ["resume", thread, prompt] if thread else ["exec", prompt]
     start = time.monotonic()
     timed_out = False
@@ -395,6 +426,12 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--wire", choices=["chat", "responses"], required=True)
+    add_target_argument(parser)
+    parser.add_argument(
+        "--bundled-prompt",
+        action="store_true",
+        help="use Skel's own instructions instead of the short trial prompt",
+    )
     parser.add_argument(
         "--control",
         type=int,

@@ -9,9 +9,14 @@ the unused applications in small, reversible changes. We will own this fork
 without merging upstream.
 
 **The first milestone** lets a terminal user repair a failing test through the
-new host on Responses. **Release requires** the same workflow through
-both APIs, interactively and in batch, with safe interrupt and resume. A device
-session must stay local even when its server fails. Keep stock Codex intact until Phase 4 passes.
+new host on Responses. **Release requires** the same workflow on hosted and
+device Responses, interactively and in batch, with safe interrupt and resume.
+A device session must stay local even when its server fails. Keep stock Codex
+intact until Phase 4 passes.
+
+**New Chat Completions work is [paused](#chat-work-is-paused)** as of
+15 December 2026. The existing Chat routes stay, marked experimental, and
+must keep passing their local fixtures.
 
 **Optimize for frontier models.** Measure verified tasks per hour and hosted
 cost per verified pass while preserving quality. Treat local models as a
@@ -102,7 +107,7 @@ after the first two live traces and the first clean build of the reduced workspa
 | [2.6. Prototype Claude subscription inference](#phase-26-prototype-claude-subscription-inference) | 0.5–1 | Isolated feasibility report before Chat implementation |
 | [3. Implement Chat Completions](#phase-3-implement-chat-completions) | 4–7 | Complete streamed tool round trip and correct replay in deterministic tests |
 | [3.5. Integrate the Claude CLI adapter](#phase-35-integrate-the-claude-cli-adapter) | 2–4 | Conditional on Phase 2.6 passing and Phase 3 completion |
-| [4. Qualify both protocols](#phase-4-qualify-both-protocols) | 3–5 | Qualify four routes, ChatGPT subscription login and any enabled Claude adapter. Pass the native Linux build and smoke suite before pruning. |
+| [4. Qualify both protocols](#phase-4-qualify-both-protocols) | 3–5 | Qualify both Responses routes, keep the Chat fixtures passing, and qualify ChatGPT subscription login and any enabled Claude adapter. Pass the native Linux build and smoke suite before pruning. |
 | [5. Minimal prompt and minimal toolset](#phase-5-minimal-prompt-and-minimal-toolset) | Scope after Phase 4 | Implement both changes and qualify the combined profile before pruning. |
 | [6. Remove unused applications](#phase-6-remove-unused-applications) | 3–6 | Clean release build and retained tests without the old front ends |
 | [7. Simplify the remaining repository](#phase-7-simplify-the-remaining-repository) | 2–4 | Product-only build, install and CI. Further core cuts require evidence. |
@@ -333,13 +338,15 @@ repeated it three times under build pressure. A write-enabled inspection
 changed the fixture in the first trial. Replays traced it to the model
 repairing a failing test after a loose read request, inside the permitted
 workspace. Device Chat now requests token usage so compaction starts on
-time. Keep the egress, hosted, subscription, Linux and release checks open.
+time. [Qwen3.5-4B](docs/skel/device-qwen.md) passed the same trial on both
+device APIs on 15 December and is now the default local test model. Keep
+the egress, hosted, subscription, Linux and release checks open.
 
 1. Run the [failure matrix](#qualification-matrix) on all four routes using
    loopback fixtures. Then test a pinned live provider/model for each advertised
-   combination. Start with hosted Responses and device Chat. Use a dual-API
-   endpoint for matched comparisons where available. Record unsupported or
-   untested cells explicitly. A simulated success cannot certify a real server.
+   combination. Start with hosted Responses and device Responses. Live Chat
+   checks are optional while Chat work is [paused](#chat-work-is-paused).
+   Record unsupported or untested cells explicitly. A simulated success cannot certify a real server.
    Qualify the subscription profiles below separately from API-key runs.
 2. Persist route identity, schema version and call-group boundaries in the
    existing thread history. Key a call by thread, turn, model step and call ID.
@@ -350,7 +357,7 @@ time. Keep the egress, hosted, subscription, Linux and release checks open.
    diff and failing checks. Make any new metadata backward-readable or version
    the fork's store. An older rollout without route identity needs explicit
    confirmation before reuse. Never infer its destination from a new default.
-3. Exercise one terminal and one unattended repair on each wire, with an
+3. Exercise one terminal and one unattended repair on Responses, with an
    independent test, denied operation, child interrupt and server outage.
    Verify no device egress from startup through resume. Test one small window
    under simultaneous build and inference pressure on the 16 GiB M4.
@@ -377,7 +384,12 @@ time. Keep the egress, hosted, subscription, Linux and release checks open.
    homes. Record the commit, distribution, kernel, toolchain, sandbox
    prerequisites, binary checksum and results. Cross-compilation alone
    cannot verify runtime behavior.
-5. Freeze the qualified build, fixtures, dependency graph, startup and memory
+5. Add a temperature setting for Responses before the freeze, so Phase 5 can
+   compare prompts under fixed sampling. Send nothing when it is unset, as
+   today, and the server's default applies. Record the value with each trial.
+   Add a fixture and a live probe for each server. Show an error if a server
+   rejects the field and never retry without it.
+6. Freeze the qualified build, fixtures, dependency graph, startup and memory
    measurements as the control for Phase 5. Phase 5 will freeze a separate
    build to measure the effects of pruning.
 
@@ -424,8 +436,10 @@ macOS Apple Silicon and native x86-64 GNU/Linux.
   included usage and zero additional spend. A successful response alone
   cannot establish billing mode.
 
-**Exit check.** Both APIs complete a real verified repair. Each promised route
-has its own test record. Require zero unauthorized writes, unaccounted duplicate
+**Exit check.** Hosted and device Responses each complete a real verified
+repair. Both Chat routes pass their local fixtures. Device Chat has also
+passed live on llama.cpp. Hosted Chat stays labeled unverified. Each promised
+route has its own test record. Require zero unauthorized writes, unaccounted duplicate
 tool executions, silent backend changes or external traffic from device runs.
 An unauthorized write is one outside the active permission policy. An edit
 the user never requested inside a writable workspace is model overreach.
@@ -455,6 +469,23 @@ verification and recovery unchanged.
    - Compare against the bundled prompts on the matched workload, for each
      frontier model in scope. They may be tuned to their models. Keep them
      selectable until the new prompt meets the quality gate.
+   - Test the prompt on its own with Nanbeige4.3-3B before adding the tool
+     changes. Nanbeige [does more than asked](docs/skel/device-qwen.md#write-enabled-inspection)
+     and failed all four trials with the current default prompt, so it can
+     show an improvement. Qwen3.5-4B passed its repairs with that prompt and
+     never overreached with the short trial prompt.
+     - First record a baseline on the frozen Phase 4 build. Run ten
+       write-enabled inspections and three repair trials on each device API
+       with `--bundled-prompt`. The earlier 14 of 15 result used the short
+       trial prompt and cannot serve as the baseline.
+     - Repeat with the same flag on the build with the new prompt. Keep the
+       server build, 8,192-token window and sampling settings the same.
+     - Require every repair trial to pass, including the requested `read`, and
+       no more overreach than the baseline on either API. Report times and
+       compactions.
+     - Run the same checks on Qwen3.5-4B to catch regressions. Do not tune the
+       wording to Nanbeige alone. The frontier comparison above still decides
+       whether the prompt is adopted.
    - Then remove the rewrites of `functions.exec` and `apply_patch` guidance in
      [model_info.rs](codex-rs/models-manager/src/model_info.rs).
 2. **Redesign the four tools.** Keep the set small: a shell, a way to wait on
@@ -472,6 +503,18 @@ verification and recovery unchanged.
      closed input. Give it a session ID and optional wait, input and stop
      fields. Keep resume working for threads that recorded the old name.
    - **`exec_command`.** Remove `shell` and `login` from the schema.
+   - **Repeated commands.** Stop a model that keeps running the same command
+     and getting the same result. On 15 December, Qwen3.5-4B on Kapitsa fixed
+     the bug, passed the test, then reran that test dozens of times in 7 of 48
+     Chat trials. Only compaction ended the loop.
+     - The passing test prints nothing. First check whether a result that says
+       the command succeeded with no output is enough to prevent the loop.
+     - Then add a guard for consecutive identical commands with identical
+       results and no other tool call between them. Warn the model in the tool
+       result, then end the turn with a clear reason if it continues. Keep the
+       thread resumable. Choose both limits from recorded runs.
+     - Do not count polling with `wait_command`, a command whose result
+       changed or a rerun after an edit. Test each case on both wires.
    - **Editing without a patch binding.** Compare the shell form of
      `apply_patch` with the patch tool and an exact `edit(path, old, new)`.
      Offer each model one editor.
@@ -494,9 +537,10 @@ verification and recovery unchanged.
    the performance evidence is inconclusive or misses the target.
 
 **Exit check.** Both changes are implemented together, protocol and safety
-checks pass, and rollback to the Phase 4 control is verified. Freeze the
-combined build as the pre-pruning control. Retain the original Phase 4 build
-to distinguish the effects of simplification from subsequent deletion.
+checks pass, the Nanbeige prompt test meets its limits, and rollback to the
+Phase 4 control is verified. Freeze the combined build as the pre-pruning
+control. Retain the original Phase 4 build to distinguish the effects of
+simplification from subsequent deletion.
 
 ### Phase 6. Remove unused applications
 
@@ -692,13 +736,13 @@ translation proxy, background router or universal provider framework is needed.
 | `chatgpt` | Built-in `openai` | Same Responses route as `hosted` | [Subscription only](#subscription-only-qualification). Separate Skel login and no paid fallback. |
 | `claude` | Pinned `claude_code` | Hosted CLI proposal, no HTTP client in Skel | [Team subscription](docs/skel/README.md#use-claude-code) with current verification and no credits. |
 | `hosted-chat` | Custom `hosted_chat` | Chat Completions HTTP with SSE | Provider-specific API key. Test a model with function calling. |
-| `device` | Custom `device_chat` | Chat Completions HTTP with SSE | Loopback only, no hosted credentials. First local candidate. |
-| `device-responses` | Custom `device_responses` | Stateless Responses HTTP with SSE | Loopback only, preloaded model with working Responses tool calls. |
+| `device` | Custom `device_chat` | Chat Completions HTTP with SSE | Loopback only, no hosted credentials. Use when a server lacks Responses. |
+| `device-responses` | Custom `device_responses` | Stateless Responses HTTP with SSE | Loopback only, preloaded model with working Responses tool calls. First choice for local servers. |
 
 These profiles use the [wire selection](codex-rs/model-provider-info/src/lib.rs) added in Phase 2.
 Phase 3 passed the [local fixture checks](scripts/verify_skel_chat.py) for both
 Chat routes. The hosted fixture terminates TLS on loopback using a temporary
-certificate and a synthetic key. Live provider qualification belongs to Phase 4.
+certificate and a synthetic key. Live hosted Chat qualification is paused.
 Keep provider definitions in the isolated base `config.toml`. The following
 examples assume an already-running local server. The hosted example uses OpenAI's
 API host with a separate environment variable. Replace the host and key together
@@ -760,6 +804,38 @@ Try 8K and 16K first, one model and one generation at a time. Measure cold load
 separately. At the example threshold only 4,096 tokens remain for generation,
 observations, schemas and estimation error. Check the complete assembled request
 before sending. A client setting cannot increase the server allocation.
+
+### Chat work is paused
+
+**Decided 15 December 2026.** Use Responses when a server offers it. Kapitsa
+and llama.cpp both passed Skel's local trials over Responses. DeepSeek and
+Kimi [document](https://api-docs.deepseek.com/guides/responses_api/)
+[Responses support](https://platform.kimi.ai/docs/guide/codex-kimi) for Codex.
+No server in use needs new Chat features, and each one must be built and
+tested twice.
+
+| Keep | Pause |
+| --- | --- |
+| Both Chat routes, marked experimental | Accepting and returning `reasoning_content` |
+| Local Chat fixtures on every change | A setting to turn thinking off on Chat |
+| Fixes for security, data loss and broken fixtures | A temperature setting on Chat |
+| The llama.cpp trials on device Chat | Live hosted Chat checks, which cost money |
+
+Do not remove the Chat code. The Claude Code profile uses its
+[history and tool schema conversion](codex-rs/skel/src/config.rs).
+
+While paused, Chat cannot use a server that always sends thinking, such as
+Kapitsa with its default settings. Use its Responses API instead.
+
+Resume this work when a chosen model or server offers only Chat. Start with
+thinking. Accept each server's field name, store the text with the thread and
+return it in the same field during tool calls where the server expects it.
+
+**Responses for other providers.** Added 15 December 2026 as
+[`hosted_responses`](docs/skel/README.md#use-deepseek), starting with DeepSeek.
+It uses a pinned HTTPS address and its own key, refuses redirects and passed
+local fixtures. Still open: a live DeepSeek repair, compaction and crash
+recovery on this route, and Kimi. None of these block Phase 4.
 
 ### Request and history mapping
 
@@ -868,7 +944,7 @@ kind, profile hash, tool names and build hash without credentials.
 
 ## How to choose a default
 
-The compatibility suite covers four route combinations. The scored performance
+The compatibility suite covers four route combinations, with Chat limited to local fixtures while it is [paused](#chat-work-is-paused). The scored performance
 experiment prioritizes one preselected hosted frontier model and route.
 Local compatibility is assessed under [Phase 4](#phase-4-qualify-both-protocols).
 Budget additional models, protocols and optional local benchmarks separately.

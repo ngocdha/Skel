@@ -8,8 +8,9 @@
 changed a disposable checkout during a read request that had write access.
 [Replays](#inspection-follow-up) attribute it to the model following the
 fixture's AGENTS.md and repairing the failing test, with no memory pressure
-needed. Use the read-only policy for inspection. Full child-process egress
-auditing and native Linux qualification remain open.
+needed. Use the read-only policy for inspection. The follow-up
+[network checks](#device-network-checks) covered live reads and cold
+resume, plus separate shell sandbox tests on macOS.
 
 ## Live results
 
@@ -193,16 +194,74 @@ not measured. Both successful full repairs followed the Rust build. The
 The server ran with `--offline` under a macOS Seatbelt policy restricting
 outbound IP connections to loopback. Skel used numeric loopback HTTP SSE,
 no authentication, a temporary home, no hosted credentials and its regular
-tool sandbox. The [network fixture](../../scripts/verify_skel_device_network.py)
-separately restricted Skel to a single model port. A connection to a second
-listening port returned a permission error. On each API, startup, read,
-a 503 outage and fresh-process recovery produced four expected POSTs and
-no requests to the proxy. The original instruction and read result survived.
-This test did not trace all attempted connections or run model-selected shell
-commands under the outer policy. Full child-process egress auditing and
-native Linux qualification remain open.
+tool sandbox. The original network fixture restricted Skel to one model
+port. It could miss an attempted connection if the client ignored a
+permission error.
+
+## Device network checks
+
+15 December 2026 · macOS 27.2.1 arm64 · Rust 1.100.1 · working tree based on
+`06425334af` · locked debug build with `CARGO_PROFILE_DEV_DEBUG=0`.
+Skel SHA-256 was
+`bb3b1ed2633952bddde72d9cec45cd7f46354138cb8c5d81f6e8d58a788c9070`.
+
+The [updated verifier](../../scripts/verify_skel_device_network.py) uses a
+Seatbelt rule that terminates the offending process on a disallowed
+outbound IP operation. The verifier first runs four disposable controls
+under the same rule. Each must reach the probe and then die by `SIGKILL`
+when trying TCP or UDP on IPv4 or IPv6 loopback. Separate sockets detect
+a connection even without HTTP headers or a single UDP datagram. All
+probes target local listeners. The policy also denies access to the
+mDNSResponder socket and the DNS service named in the profile.
+
+All six fixture cases passed. Each API completed these three cases.
+
+- Skel could connect only to the model TCP port on loopback. Startup, a
+  read, a 503 outage and cold resume sent exactly four POSTs to the
+  selected API. The original instruction and read result survived.
+- Under Skel's read-only sandbox, a shell tool ran a Python child before
+  and after restart. All four network operations returned permission
+  errors on both runs.
+- The workspace-write sandbox passed the same child test. Across the two
+  policies and both APIs, 32 operations were denied. No canary listener received
+  traffic. Synthetic credentials were absent from the child environment,
+  requests, CLI output and session history. Both worktrees stayed intact.
+
+The [live verifier](../../scripts/verify_skel_device_live_network.py)
+started the pinned llama.cpp binary offline in a fresh home with no
+outbound IP exception. Skel had only the loopback model port. Each API
+read a random ticket and recalled it from a new process with one
+cumulative `read` call, no repeat and no edits. The server exited cleanly.
+The [redacted run record](device-network.jsonl) includes the build, model,
+template, instruction and profile hashes. Both trials used one 8,192-token
+slot and loopback HTTP SSE without authentication.
+
+| API | Read | Cold resume |
+| --- | ---: | ---: |
+| Responses | 8.84 s | 2.48 s |
+| Chat Completions | 7.65 s | 2.71 s |
+
+These policies apply to the tests. macOS prevents Skel from installing
+its normal shell sandbox inside the outer Seatbelt profile, so the shell
+cases use the native tool sandbox separately. The live test covers reads
+and resume. A combined audit of a live repair with model-selected shell
+commands remains open, as do indirect network access through system
+services and native Linux qualification.
+
+Run these from the repository root with the local files described below.
+The second command manages its own server and needs no running listener.
+
+```sh
+python3 scripts/verify_skel_device_network.py --binary "$agent"
+python3 scripts/verify_skel_device_live_network.py --binary "$agent" --server "$server" --model "$model" --target scripts/device_targets/nanbeige-3b-q4.json
+```
 
 ## Reproduce
+
+[Qwen3.5-4B](device-qwen.md) replaced Nanbeige as the default local test
+model on 15 December 2026. These steps repeat the Nanbeige results. They
+need `--target` and the llama.cpp build named below. For a newer build,
+use a copy of the target file with its `build` value changed.
 
 Use the [offline build procedure](baseline/README.md#reproduce-the-build)
 with the Phase 4 sources and the locally cached Nanbeige4.3-3B Q4_K_M GGUF.
@@ -234,10 +293,9 @@ env -i HOME="$trial" TMPDIR="$trial/tmp" PATH=/usr/bin:/bin \
 From the repository root in a second terminal, use the same port.
 
 ```sh
-python3 scripts/qualify_skel_device.py --binary "$agent" --port 64693 --wire chat
-python3 scripts/qualify_skel_device.py --binary "$agent" --port 64693 --wire responses
-python3 scripts/verify_skel_device_network.py --binary "$agent"
-python3 scripts/qualify_skel_device.py --binary "$agent" --port 64693 --wire chat --control 10
+python3 scripts/qualify_skel_device.py --binary "$agent" --port 64693 --wire chat --target scripts/device_targets/nanbeige-3b-q4.json
+python3 scripts/qualify_skel_device.py --binary "$agent" --port 64693 --wire responses --target scripts/device_targets/nanbeige-3b-q4.json
+python3 scripts/qualify_skel_device.py --binary "$agent" --port 64693 --wire chat --control 10 --target scripts/device_targets/nanbeige-3b-q4.json
 ```
 
 The last command runs the write-enabled inspection control. For independent

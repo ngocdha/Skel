@@ -13,6 +13,9 @@ pub enum ValidatedRoute {
     Device,
     HostedChat,
     HostedResponses,
+    /// Another provider's Responses API, with its own key and no stored history.
+    CustomResponses,
+    ChatGptSubscription,
     ClaudeCode,
 }
 

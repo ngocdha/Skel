@@ -11,6 +11,8 @@ fn validated_routes_cannot_be_granted_by_provider_config() {
         ValidatedRoute::Device,
         ValidatedRoute::HostedChat,
         ValidatedRoute::HostedResponses,
+        ValidatedRoute::CustomResponses,
+        ValidatedRoute::ChatGptSubscription,
         ValidatedRoute::ClaudeCode,
     ] {
         let caps = ModelProviderCapabilities {
