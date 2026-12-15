@@ -78,6 +78,17 @@ errors can exit before emitting any events. Diagnostics go to stderr.
 ## Resume safely
 
 Run `skel resume --profile NAME THREAD_ID` from the original working directory.
+From another directory, pass the original location explicitly.
+
+```sh
+skel resume --profile NAME --cd /path/to/original/directory THREAD_ID
+```
+
+`--cd DIR` (or `-C DIR`) also works for new interactive and `exec` sessions.
+Skel resolves relative paths and symlinks before loading project settings,
+instructions and tool permissions. Resume still requires the same directory
+recorded for the thread. Selecting its parent or another checkout fails.
+
 New Skel threads record a versioned route in the rollout's first `session_meta`
 record. Skel compares the selected profile, provider, model, wire API, base
 URL and credential source before replay. It also compares a SHA-256 digest
@@ -428,6 +439,15 @@ On 15 December, the build based on `34343e8be0` passed 88 recovery cases
 on macOS arm64. The [journal review](tool-journal-review.md#verification)
 records the timeout fix and the retry limits observed after two writes.
 
+On 15 December, the working tree based on `df5fd7e866` passed 92 recovery
+cases with `--standalone` on macOS 27.2.1 arm64. Device Responses passed 23,
+device Chat and hosted Chat passed 24 each, and hosted Responses passed 21.
+The locked Rust 1.100.1 debug build used `CARGO_PROFILE_DEV_DEBUG=0`. Its SHA-256
+was `dbdd7446b9577ba705bb3813147609e16ba0d822fdc4c3784bbaab5eda319c0f`.
+The 28 approval and interrupt cases passed again after moving their launch
+directory outside the project. These runs used loopback fixtures only.
+The standalone checks still need a native x86-64 GNU/Linux run.
+
 The earlier device build based on `f8a7083f72` also passed the route
 checks, 19 Responses cases, 51 Chat cases including two inspection controls, 38 recovery cases and two
 macOS [network checks](../../scripts/verify_skel_device_network.py).
@@ -459,8 +479,26 @@ Responses checkpoint test, run
 python3 scripts/verify_skel_recovery.py --binary "$agent" --route hosted-responses --case threshold
 ```
 
+To check a standalone installation, run the suite with `--standalone`.
+It copies only the specified executable to a temporary directory. The child
+search path is `/usr/bin:/bin`, which must supply Git, Python 3 and a shell
+and must contain none of `skel`, `codex`, `codex-linux-sandbox` or `apply_patch`.
+In this mode, approval and interrupt checks launch with `--cd` from outside
+the checkout and resume directly from the recorded directory.
+To isolate the cross-directory case on all four routes, run
+
+```sh
+python3 scripts/verify_skel_recovery.py --binary "$agent" --standalone --case poll-resume
+```
+
 The suite checks the following behaviors.
 
+- `poll-resume` starts through a symlink, patches the failing counter and
+  verifies the fix independently. A fresh process resumes from outside the
+  project, runs the test and polls its session ID with `write_stdin`. Another
+  process checks the three saved results. A missing or incorrect directory,
+  a file in place of the directory and a changed project model each stop
+  before the listener sees a request.
 - Three injected write failures and three abrupt exits check dispatch order,
   restart after the final result and rejection of a torn checkpoint. See
   the [journal review](tool-journal-review.md#verification) for Linux and macOS results.

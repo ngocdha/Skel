@@ -5,6 +5,7 @@ mod route;
 mod terminal;
 
 use std::io::IsTerminal;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,6 +53,9 @@ struct Args {
     /// Load NAME.config.toml from SKEL_HOME (default ~/.skel).
     #[arg(long, global = true, value_name = "NAME")]
     profile: Option<ProfileV2Name>,
+    /// Use DIR for project configuration and tools. Resume requires the original directory.
+    #[arg(short = 'C', long, global = true, value_name = "DIR")]
+    cd: Option<PathBuf>,
     /// Attest for this run that Team usage credits and paid overage are disabled.
     #[arg(long, global = true)]
     verified_team_credits_disabled: bool,
@@ -133,7 +137,14 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         None => ui.read_prompt().await?.context("no prompt on stdin")?,
     };
     ensure!(!prompt.trim().is_empty(), "empty prompt");
-    let config = config::load(find_codex_home()?, profile.clone(), paths, ephemeral).await?;
+    let config = config::load(
+        find_codex_home()?,
+        profile.clone(),
+        paths,
+        ephemeral,
+        args.cd,
+    )
+    .await?;
     for warning in &config.startup_warnings {
         eprintln!("warning: {warning}");
     }
@@ -233,7 +244,7 @@ async fn start(
             .await?;
         ensure!(
             saved.cwd == config.cwd.as_path(),
-            "resume from the original project directory"
+            "resume from the original project directory or specify it with --cd"
         );
         ensure!(
             saved.model_provider == config.model_provider_id

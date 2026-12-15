@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 import pty
+import re
+import shutil
 import signal
 import ssl
 import subprocess
@@ -16,6 +18,7 @@ from probe_agent_profile import Cli, encode, fixture_config, fixture_env
 from verify_agent_routes import listener
 from verify_skel import (
     BROKEN,
+    CHECK,
     PATCH,
     PROMPT,
     check_stopped,
@@ -94,6 +97,7 @@ ORDERED = [
 ]
 CASES = (
     *JOURNAL_CASES,
+    "poll-resume",
     "threshold",
     "overflow",
     "repeated",
@@ -108,18 +112,32 @@ def output(
     chat, index, text, calls=(), tokens=100, *, remote_summary=False, complete=True
 ):
     """Emit equivalent native steps, including a message alongside the tool group."""
+    tools = [
+        (key, "exec_command", {"cmd": cmd, "login": False, "yield_time_ms": 30000})
+        for key, cmd in calls
+    ]
+    return step(
+        chat,
+        index,
+        text,
+        tools,
+        tokens,
+        remote_summary=remote_summary,
+        complete=complete,
+    )
+
+
+def step(chat, index, text, tools, tokens=100, *, remote_summary=False, complete=True):
     functions = [
         {
             "id": key,
             "type": "function",
             "function": {
-                "name": "exec_command",
-                "arguments": encode(
-                    {"cmd": cmd, "login": False, "yield_time_ms": 30000}
-                ).decode(),
+                "name": name,
+                "arguments": encode(arguments).decode(),
             },
         }
-        for key, cmd in calls
+        for key, name, arguments in tools
     ]
     if chat:
         delta = {"content": text}
@@ -202,6 +220,28 @@ def is_summary(server, request):
     )
 
 
+def poll_step(server, request, index):
+    if index == 1:
+        return output(server.chat, index, "Repairing.", [("patch", PATCH)])
+    if index == 3:
+        # Release the shell only after its session ID reaches the listener.
+        command = (
+            "i=0; while [ ! -f ../../ready ] && [ $i -lt 100 ]; do "
+            "sleep 0.1; i=$((i+1)); done; test -f ../../ready && pwd -P && " + CHECK
+        )
+        args = {"cmd": command, "login": False, "yield_time_ms": 250}
+        return step(server.chat, index, "", [("check", "exec_command", args)])
+    if index == 4:
+        server.ready.touch()
+        match = re.search(
+            r"Process running with session ID (\d+)", results_for(request)[-1][1]
+        )
+        if match:
+            args = {"session_id": int(match[1]), "chars": "", "yield_time_ms": 10000}
+            return step(server.chat, index, "", [("poll", "write_stdin", args)])
+    return output(server.chat, index, "OK")
+
+
 class RecoveryFixture(ChatFixture):
     def do_POST(self):
         server = self.server
@@ -227,6 +267,8 @@ class RecoveryFixture(ChatFixture):
                 payload = OVERFLOW
             else:
                 payload = output(False, index, "", remote_summary=True)
+        elif case == "poll-resume":
+            payload = poll_step(server, request, index)
         elif case in JOURNAL_CASES:
             if index == 1:
                 tokens = 12500 if case == "crash-compaction" else 100
@@ -420,10 +462,20 @@ def check_damaged_checkpoint(cli, server, env, cwd, thread, path):
     reject(missing)
 
 
+def project_command(server, args, cwd):
+    # Exercise --cd in both PTY and batch modes. Resume these cases directly
+    # from the saved working directory to check the two forms agree.
+    if server.standalone:
+        args[1:1] = ["--cd", str(cwd)]
+        return args, cwd.parent.parent
+    return args, cwd
+
+
 def interrupt(cli, server, env, cwd, expected):
+    args, launch_dir = project_command(server, cli.args(TASK), cwd)
     with subprocess.Popen(
-        cli.args(TASK),
-        cwd=cwd,
+        args,
+        cwd=launch_dir,
         env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -452,10 +504,13 @@ def interrupt(cli, server, env, cwd, expected):
 
 
 def approval(cli, server, env, cwd, case):
-    if case == "batch-deny":
+    batch = case == "batch-deny"
+    args = cli.args(PROMPT) if batch else [cli.binary, "--profile", "freehand"]
+    args, launch_dir = project_command(server, args, cwd)
+    if batch:
         proc = subprocess.run(
-            cli.args(PROMPT),
-            cwd=cwd,
+            args,
+            cwd=launch_dir,
             env=env,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -473,8 +528,8 @@ def approval(cli, server, env, cwd, case):
         master, slave = pty.openpty()
         try:
             with subprocess.Popen(
-                [cli.binary, "--profile", "freehand"],
-                cwd=cwd,
+                args,
+                cwd=launch_dir,
                 env=env,
                 stdin=slave,
                 stdout=slave,
@@ -711,11 +766,110 @@ def check_journal(cli, server, root, env, cwd):
     )
 
 
+def check_poll_resume(cli, server, root, env, cwd):
+    # Load project layers from the selected directory even when launched elsewhere.
+    with (root / "home/config.toml").open("a") as config:
+        config.write(
+            f'\n[projects.{json.dumps(str(cwd.parent))}]\ntrust_level = "trusted"\n'
+        )
+    project = cwd.parent / ".codex"
+    project.mkdir()
+    override = project / "config.toml"
+    override.write_text("")
+    before = snapshot(cwd.parent)
+    verify(cwd, before, False)
+    alias = root / "project"
+    alias.symlink_to(cwd, target_is_directory=True)
+    outside = root / "launcher"
+    outside.mkdir()
+    (outside / "AGENTS.md").write_text("WRONG_PROJECT")
+    untouched = snapshot(outside)
+    server.ready = root / "ready"
+
+    def run(prompt, thread=None, flags=(), error=None):
+        args = cli.args(prompt, resume=thread)
+        args[2:2] = flags
+        attempts = len(server.attempts)
+        proc = subprocess.run(
+            args,
+            cwd=outside,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=25,
+            check=False,
+        )
+        if error:
+            require(
+                proc.returncode == 1
+                and not proc.stdout
+                and error in proc.stderr
+                and len(server.attempts) == attempts,
+                "invalid directory accepted",
+                proc.stderr[-500:],
+            )
+            return
+        events = list(map(json.loads, proc.stdout.splitlines()))
+        require(
+            proc.returncode == 0 and events and events[-1]["type"] == "turn.completed",
+            "poll-resume",
+            proc.stderr[-500:] + proc.stdout[-500:],
+        )
+        seen = events[0]["data"]["thread_id"]
+        require(not thread or seen == thread, "thread changed", seen)
+        verify(cwd, before, True)
+        return seen
+
+    thread = run(PROMPT, flags=("-C", "../project"))
+    require(len(server.requests) == 2, "patch request count", server.case)
+    run("Continue.", thread, (), "original project directory")
+    run("Continue.", thread, ("--cd", cwd.parent), "original project directory")
+    run("Continue.", thread, ("--cd", cwd / "counter.py"), "must name a directory")
+    run("Continue.", thread, ("--cd", "missing"), "resolve --cd")
+    override.write_text('model = "wrong-model"')
+    run("Continue.", thread, ("--cd", cwd), "configuration redirects")
+    override.write_text("")
+    run("Now check the repair.", thread, ("--cd", "../work/nested"))
+    require(
+        len(server.requests) == 5,
+        "poll request count",
+        results_for(server.requests[-1]),
+    )
+    results = results_for(server.requests[-1])
+    require(
+        [key for key, _ in results] == ["patch", "check", "poll"]
+        and "Process running with session ID" in results[1][1]
+        and "exited with code 0" in results[2][1]
+        and str(cwd) in results[2][1]
+        and "test_passed" in results[2][1],
+        "poll result",
+        results,
+    )
+    run("Confirm the check.", thread, ("-C", cwd))
+    require(
+        len(server.requests) == 6
+        and results_for(server.requests[-1]) == results
+        and all(
+            marker in str(server.requests[0])
+            for marker in ("ROOT_FIXTURE", "NESTED_FIXTURE")
+        )
+        and "WRONG_PROJECT" not in str(server.requests)
+        and snapshot(outside) == untouched,
+        "poll replay or launcher isolation",
+        server.case,
+    )
+
+
 def check(cli, server, case, root):
     server.case = case
     server.requests.clear()
     server.attempts.clear()
     env, cwd = configure(server, root)
+    if server.standalone:
+        env["PATH"] = SYSTEM_PATH
+    if case == "poll-resume":
+        return check_poll_resume(cli, server, root, env, cwd)
     if case in JOURNAL_CASES:
         return check_journal(cli, server, root, env, cwd)
     expected = snapshot(cwd.parent)
@@ -927,15 +1081,12 @@ def check_traffic(server, root):
     require(posts == len(server.requests), "unaccounted POST", server.case)
 
 
-if __name__ == "__main__":
-    routes = ("device-responses", "device-chat", "hosted-chat", "hosted-responses")
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--case", choices=(*CASES, "estimate"))
-    parser.add_argument("--route", choices=routes)
-    args = parser.parse_args()
-    cli = Cli(str(args.binary.resolve()), "skel")
-    for route in (args.route,) if args.route else routes:
+SYSTEM_PATH = "/usr/bin:/bin"
+ROUTES = ("device-responses", "device-chat", "hosted-chat", "hosted-responses")
+
+
+def run_suite(cli, args, parser):
+    for route in (args.route,) if args.route else ROUTES:
         remote = route == "hosted-responses"
         cases = CASES
         if route.endswith("-chat"):
@@ -954,6 +1105,7 @@ if __name__ == "__main__":
             cases = (args.case,)
         handler = HostedRecoveryFixture if remote else RecoveryFixture
         with tempfile.TemporaryDirectory() as certs, listener(handler) as server:
+            server.standalone = args.standalone
             server.hosted = route.startswith("hosted-")
             server.chat = route.endswith("-chat")
             server.remote = remote
@@ -967,3 +1119,24 @@ if __name__ == "__main__":
                     check(cli, server, case, root)
                     check_traffic(server, root)
                 print(f"{route} {case} passed", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--case", choices=(*CASES, "estimate"))
+    parser.add_argument("--route", choices=ROUTES)
+    parser.add_argument(
+        "--standalone",
+        action="store_true",
+        help="Copy just Skel to a temporary directory and restrict the child PATH to system tools",
+    )
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as stage:
+        binary = args.binary.resolve()
+        if args.standalone:
+            for name in ("skel", "codex", "codex-linux-sandbox", "apply_patch"):
+                if shutil.which(name, path=SYSTEM_PATH):
+                    parser.error(f"unexpected {name} on system PATH")
+            binary = shutil.copy2(binary, Path(stage) / "skel")
+        run_suite(Cli(str(binary), "skel"), args, parser)

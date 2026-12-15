@@ -316,8 +316,19 @@ pub async fn load(
     profile: ProfileV2Name,
     paths: Arg0DispatchPaths,
     ephemeral: bool,
+    directory: Option<PathBuf>,
 ) -> anyhow::Result<Config> {
-    let cwd = AbsolutePathBuf::current_dir()?;
+    // Use one physical directory for bootstrap, project layers and tool permissions.
+    let cwd = match directory {
+        Some(path) => {
+            let resolved = path
+                .canonicalize()
+                .with_context(|| format!("resolve --cd {}", path.display()))?;
+            ensure!(resolved.is_dir(), "--cd must name a directory");
+            AbsolutePathBuf::from_absolute_path(resolved)?
+        }
+        None => AbsolutePathBuf::current_dir()?,
+    };
     let claude = profile.to_string() == "claude";
     let path = resolve_profile_v2_config_path(&home, &profile);
     ensure!(path.is_file(), "missing profile {}", path.display());
@@ -437,6 +448,7 @@ pub async fn load(
         .codex_home(home.to_path_buf())
         .loader_overrides(loader)
         .harness_overrides(ConfigOverrides {
+            cwd: Some(cwd.to_path_buf()),
             codex_self_exe: paths.codex_self_exe,
             codex_linux_sandbox_exe: paths.codex_linux_sandbox_exe,
             ephemeral: Some(ephemeral),
@@ -743,6 +755,7 @@ stream_max_retries = 4
             "test".parse()?,
             Arg0DispatchPaths::default(),
             true,
+            None,
         ))
         .await?;
         let provider = &config.model_provider;
@@ -796,6 +809,7 @@ base_url = "http://127.0.0.1:9999/v1"
             "test".parse()?,
             Arg0DispatchPaths::default(),
             true,
+            None,
         ))
         .await?;
         assert!(config.model_provider.is_device());

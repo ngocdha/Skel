@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added `--cd DIR` and `-C DIR` to select the working directory. You can
+  [resume from elsewhere](docs/skel/README.md#resume-safely) by specifying
+  the thread's original directory.
+
 - Ran every catalog model with direct tools. Skel no longer refuses models
   whose entry selects Code Mode. Verified on local fixtures, not yet live.
 
