@@ -632,8 +632,14 @@ impl ContextManager {
                         // prompt shape.
                         // TODO(ccunningham): if we drop support for None replacement_history compaction items,
                         // we can get rid of this second loop entirely and just build `history` directly in the first loop.
-                        let rebuilt =
-                            compact::build_compacted_history(&history, &compacted.message);
+                        // Skel rejects a missing replacement after a journaled step
+                        // under the writer lock. For other legacy readers, preserve
+                        // the original history if it cannot be safely compacted.
+                        let Ok(rebuilt) =
+                            compact::build_compacted_history(&history, &compacted.message)
+                        else {
+                            continue;
+                        };
                         let retained_context = history.retained_context().clone();
                         history.replace_annotated(rebuilt);
                         history.restore_retained_context(Some(&retained_context));

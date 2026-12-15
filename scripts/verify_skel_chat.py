@@ -11,10 +11,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from probe_agent_profile import CATALOG, Cli, encode, fixture_config, fixture_env
+from verify_agent_routes import check_no_calls
 from verify_skel import FIXED, PATCH, PROMPT, checkout, require, snapshot, verify
 
 FAILURES = (
     "invalid",
+    "wide-batch-invalid",
     "unknown",
     "malformed",
     "missing-id",
@@ -36,6 +38,17 @@ HTTP_ERRORS = {
     "unavailable": 503,
     "rate-limited": 429,
 }
+CASES = (
+    "shell",
+    "batch",
+    "wide-batch",
+    "patch",
+    "read",
+    *FAILURES,
+    *HTTP_ERRORS,
+    "no-headers",
+)
+WIDE_LETTERS = "ABCDEFGH"
 RETRIED = ("unavailable", "rate-limited", "no-headers")
 HOST = "chat.fixture.invalid"
 TOKEN = "synthetic-hosted-chat-token"
@@ -132,6 +145,20 @@ def calls_for(case):
         calls = [("read", {"path": "counter.py", "offset": 2, "limit": 1})]
     elif case in ("batch", "duplicate"):
         calls.append(("exec_command", {"cmd": "printf second", "login": False}))
+    elif case in ("wide-batch", "wide-batch-invalid"):
+        # Every result must see precisely the prefix written so far.
+        calls = [
+            (
+                "exec_command",
+                {
+                    "cmd": f"printf {letter} >> order.txt && cat order.txt",
+                    "login": False,
+                },
+            )
+            for letter in WIDE_LETTERS
+        ]
+        if case == "wide-batch-invalid":
+            calls[len(calls) // 2][1]["cmd"] = False
     elif case == "unknown":
         calls.append(("not_registered", {}))
     elif case == "invalid":
@@ -390,6 +417,14 @@ def check_compaction(cli, server, root):
     return len(summaries), peak
 
 
+def journal_records(text):
+    return [
+        record
+        for record in map(json.loads, text.splitlines())
+        if "tool_journal" in record.get("metadata", {})
+    ]
+
+
 def check(cli, server, case, root):
     env = fixture_env(root)
     env.update(
@@ -499,7 +534,9 @@ def check(cli, server, case, root):
                 detail,
             )
             return None
-        if case in FAILURES or case in HTTP_ERRORS or case == "no-headers":
+        if not resume and (
+            case in FAILURES or case in HTTP_ERRORS or case == "no-headers"
+        ):
             require(
                 proc.returncode != 0
                 and len(server.requests) == (2 if case in RETRIED else 1)
@@ -511,6 +548,17 @@ def check(cli, server, case, root):
                 "unsafe batch",
                 detail,
             )
+            if case in FAILURES:
+                (path,) = (home / "sessions").rglob("*.jsonl")
+                check_no_calls(path)
+                if case == "wide-batch-invalid":
+                    require(
+                        "unknown tool or invalid arguments" in proc.stderr + proc.stdout
+                        and not (cwd / "order.txt").exists(),
+                        "wide batch schema rejection",
+                        detail,
+                    )
+                    return events[0]["data"]["thread_id"]
             if case == "rate-limited":
                 require(
                     server.arrivals[1] - server.arrivals[0] >= 1,
@@ -548,10 +596,31 @@ def check(cli, server, case, root):
         return events[0]["data"]["thread_id"]
 
     thread = run()
+    if case == "wide-batch":
+        before["nested/order.txt"] = WIDE_LETTERS.encode()
     verify(cwd, before, fixed)
+    if case == "wide-batch-invalid":
+        require(
+            thread and run(thread) == thread and len(server.requests) == 2,
+            "resume",
+            case,
+        )
+        require(
+            not any(
+                m.get("tool_calls") or m["role"] == "tool"
+                for m in server.requests[-1]["messages"]
+            ),
+            "rejected calls reached resumed history",
+            case,
+        )
+        (path,) = (home / "sessions").rglob("*.jsonl")
+        check_no_calls(path)
+        verify(cwd, before, fixed)
+        return
     if thread is None:
         return
-    if case == "batch":
+    if case in ("batch", "read", "wide-batch"):
+        count = len(calls_for(case))
         (path,) = (home / "sessions").rglob("*.jsonl")
         text = path.read_text()
         route = json.loads(text.splitlines()[0])["payload"]["route"]
@@ -563,17 +632,18 @@ def check(cli, server, case, root):
             "Chat route metadata",
             case,
         )
-        journal = [
-            r["metadata"]["tool_journal"]
-            for r in map(json.loads, text.splitlines())
-            if "tool_journal" in r.get("metadata", {})
-        ]
+        records = journal_records(text)
+        journal = [r["metadata"]["tool_journal"] for r in records]
         require(
-            len(journal) == 4
-            and len({e["step"] for e in journal}) == 1
-            and all(e["count"] == 2 for e in journal)
+            len(journal) == 2 * count
+            and len({(e["turn"], e["step"]) for e in journal}) == 1
+            and all(e["count"] == count for e in journal)
+            and journal[count:]
+            == [{**intent, "outcome": True} for intent in journal[:count]]
+            and [r["payload"]["call_id"] for r in records]
+            == [e["call_id"] for e in journal]
             and [(e["index"], e["call_id"], e["outcome"]) for e in journal]
-            == [(i, f"call_{i}", done) for done in (False, True) for i in (0, 1)]
+            == [(i, f"call_{i}", done) for done in (False, True) for i in range(count)]
             and "tool_journal" not in str(server.requests),
             "Chat journal",
             case,
@@ -583,7 +653,7 @@ def check(cli, server, case, root):
             if server.hosted
             else config.replace('"chat"', '"responses"')
         )
-        # Simulate losing the second outcome after the first reached disk.
+        # Lose only the last outcome, including for a read-only tool.
         partial = "".join(
             line
             for line in text.splitlines(keepends=True)
@@ -617,8 +687,8 @@ def check(cli, server, case, root):
             )
         path.write_text(text)
     usage = []
-    for path in (home / "sessions").rglob("*.jsonl"):
-        for line in path.read_text().splitlines():
+    for rollout in (home / "sessions").rglob("*.jsonl"):
+        for line in rollout.read_text().splitlines():
             record = json.loads(line)
             if record.get("type") == "event_msg":
                 event = record["payload"]
@@ -669,7 +739,18 @@ def check(cli, server, case, root):
             "tool result",
             case,
         )
-    if case == "read":
+    if case == "wide-batch":
+        for i, result in enumerate(group[1:]):
+            require(
+                "exited with code 0" in result["content"]
+                and result["content"].splitlines()[-1] == WIDE_LETTERS[: i + 1]
+                and records[i]["payload"]["arguments"]
+                == calls[i]["function"]["arguments"]
+                and records[i + len(calls)]["payload"]["output"] == result["content"],
+                "wide batch order or journal mismatch",
+                str(result),
+            )
+    elif case == "read":
         require(
             sorted(tool["function"]["name"] for tool in first["tools"])
             == ["apply_patch", "exec_command", "read", "write_stdin"]
@@ -707,13 +788,27 @@ def check(cli, server, case, root):
         "cold replay",
         case,
     )
+    if case == "wide-batch":
+        require(
+            journal_records(path.read_text()) == records
+            and [m for m in replay if m.get("tool_calls") or m["role"] == "tool"]
+            == group
+            and all("parallel_tool_calls" not in request for request in server.requests)
+            and "tool_journal" not in str(server.requests),
+            "wide batch repeated or changed on resume",
+            case,
+        )
     verify(cwd, before, fixed)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
-    cli = Cli(str(parser.parse_args().binary.resolve()), "skel")
+    parser.add_argument(
+        "--case", choices=(*CASES, *INSPECTIONS, "untrusted-ca", "compact")
+    )
+    args = parser.parse_args()
+    cli = Cli(str(args.binary.resolve()), "skel")
     with (
         tempfile.TemporaryDirectory() as certs,
         ThreadingHTTPServer(("127.0.0.1", 0), ChatFixture) as server,
@@ -726,21 +821,13 @@ if __name__ == "__main__":
                 server.hosted = route == "hosted"
                 tls_cases = ("untrusted-ca",) if server.hosted else ()
                 inspections = () if server.hosted else INSPECTIONS
-                for case in (
-                    *tls_cases,
-                    *inspections,
-                    "shell",
-                    "batch",
-                    "patch",
-                    "read",
-                    *FAILURES,
-                    *HTTP_ERRORS,
-                    "no-headers",
-                ):
+                for case in (*tls_cases, *inspections, *CASES):
+                    if args.case and case != args.case:
+                        continue
                     with tempfile.TemporaryDirectory() as tmp:
                         check(cli, server, case, Path(tmp).resolve())
                         print(f"{route} Chat {case} passed")
-                if not server.hosted:
+                if not server.hosted and args.case in (None, "compact"):
                     with tempfile.TemporaryDirectory() as tmp:
                         count, peak = check_compaction(cli, server, Path(tmp).resolve())
                         print(

@@ -1,12 +1,14 @@
 """Qualify local compaction, context recovery and restart without a live model."""
 
 import argparse
+import hashlib
 import json
 import os
 import pty
 import signal
 import ssl
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -21,7 +23,7 @@ from verify_skel import (
     require,
     snapshot,
     verify,
-    wait_for_child,
+    wait_for_children,
     wait_for_terminal,
 )
 from verify_skel_chat import (
@@ -64,7 +66,22 @@ EDITED = BROKEN.replace("n - 1", "n - 2")
 # The fallback model reserves 5% of this window. Chat estimates four bytes
 # per token over the entire JSON request, including the catalog.
 CHAT_LIMIT = (16384 * 95 // 100) * 4
+# Expected complete journal lines, marker contents and POST count at process exit.
+JOURNAL_CASES = {
+    "fail-intent": (1, b"", 1),
+    "fail-result": (2, b"1", 1),
+    "fail-last": (3, b"12", 1),
+    "crash-between": (3, b"1", 1),
+    "crash-complete": (4, b"12", 1),
+    "crash-compaction": (4, b"12", 2),
+    "retry-results": (4, b"12", 3),
+}
+ORDERED = [
+    ("first", "printf 1 >> sentinel; printf 'café first'"),
+    ("second", "printf 2 >> sentinel; printf 'second result'"),
+]
 CASES = (
+    *JOURNAL_CASES,
     "threshold",
     "overflow",
     "repeated",
@@ -167,7 +184,18 @@ class RecoveryFixture(ChatFixture):
         index = len(server.requests)
         case = server.case
         status = 200
-        if case in APPROVALS:
+        if case in JOURNAL_CASES:
+            if index == 1:
+                tokens = 12500 if case == "crash-compaction" else 100
+                payload = output(server.chat, index, "Checking.", ORDERED, tokens)
+            elif case == "retry-results" and index == 2:
+                status = 503
+                payload = encode({"error": {"message": "try again"}})
+            else:
+                payload = output(
+                    server.chat, index, "OK" if request.get("tools") else SUMMARY
+                )
+        elif case in APPROVALS:
             payload = (
                 output(server.chat, index, "Fixing.", [("patch", PATCH)])
                 if index == 1
@@ -239,6 +267,8 @@ def configure(server, root):
         else ("workspace-write", "never")
     )
     config = WINDOW + fixture_config(server, "fixture-model", *policy)
+    if server.case in JOURNAL_CASES:
+        config = config.replace("max_retries = 0", "max_retries = 1")
     if server.chat:
         config = config.replace('"responses"', '"chat"')
     if server.hosted:
@@ -278,38 +308,56 @@ def evidence(request, chat, *, compacted=False):
 
 
 def check_damaged_checkpoint(cli, server, env, cwd, thread, path):
-    original = path.read_text()
-    records = list(map(json.loads, original.splitlines()))
+    records = list(map(json.loads, path.read_text().splitlines()))
     (checkpoint,) = [r["payload"] for r in records if r["type"] == "compacted"]
-    (call,) = [
-        i
-        for i in checkpoint["replacement_history"]
-        if i.get("call_id") == "diff" and i["type"] == "function_call"
-    ]
-    call["arguments"] = '{"cmd":"changed"}'
-    damaged = "".join(json.dumps(r) + "\n" for r in records)
-    path.write_text(damaged)
     attempts = len(server.attempts)
-    failure = subprocess.run(
-        cli.args("Resume.", resume=thread),
-        cwd=cwd,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=20,
-        check=False,
-    )
-    require(
-        failure.returncode == 1
-        and not failure.stdout
-        and "argument digest changed" in failure.stderr
-        and len(server.attempts) == attempts
-        and path.read_text() == damaged,
-        "unsafe checkpoint replay",
-        failure.stderr[-500:],
-    )
-    path.write_text(original)
+
+    def reject(expected):
+        damaged = "".join(json.dumps(r) + "\n" for r in records)
+        path.write_text(damaged)
+        failure = subprocess.run(
+            cli.args("Resume.", resume=thread),
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        require(
+            failure.returncode == 1
+            and not failure.stdout
+            and expected in failure.stderr
+            and len(server.attempts) == attempts
+            and path.read_text() == damaged,
+            "unsafe checkpoint replay",
+            failure.stderr[-500:],
+        )
+
+    items = checkpoint["replacement_history"]
+    metadata = checkpoint["replacement_history_metadata"]
+    (call,) = [
+        i for i in items if i.get("call_id") == "diff" and i["type"] == "function_call"
+    ]
+    original = call["arguments"]
+    call["arguments"] = '{"cmd":"printf changed_checkpoint_call"}'
+    reject("argument digest changed")
+
+    # Keep the canonical records intact. Neither stripping the tags nor
+    # removing the whole group may turn this into a legacy checkpoint.
+    missing = "missing the latest tool journal group"
+    keep = [i for i, entry in enumerate(metadata) if "tool_journal" not in entry]
+    require(len(items) - len(keep) == 4, "checkpoint journal", server.case)
+    for entry in metadata:
+        entry.pop("tool_journal", None)
+    reject(missing)
+    call["arguments"] = original
+    del checkpoint["replacement_history_metadata"]
+    reject(missing)
+    checkpoint["replacement_history"] = [items[i] for i in keep]
+    checkpoint["replacement_history_metadata"] = [metadata[i] for i in keep]
+    reject(missing)
 
 
 def interrupt(cli, server, env, cwd, expected):
@@ -323,7 +371,7 @@ def interrupt(cli, server, env, cwd, expected):
         text=True,
     ) as proc:
         try:
-            child = wait_for_child(proc, cwd / "child.pid")
+            pids = wait_for_children(proc, cwd / "child.pid", cwd / "grandchild.pid")
             out, err = proc.communicate(timeout=18)
         except BaseException:
             proc.kill()
@@ -336,8 +384,8 @@ def interrupt(cli, server, env, cwd, expected):
         "interrupt",
         err[-500:] + out[-500:],
     )
-    check_stopped(child)
-    check_stopped(int((cwd / "grandchild.pid").read_text()))
+    for pid in pids:
+        check_stopped(pid)
     for name in ("child.pid", "grandchild.pid"):
         expected["nested/" + name] = (cwd / name).read_bytes()
     return events[0]["data"]["thread_id"]
@@ -431,11 +479,145 @@ def results_for(request):
     ]
 
 
+def journal_fault_env(root, case):
+    # Load only in the disposable first process. Resume uses an ordinary binary.
+    mac = sys.platform == "darwin"
+    library = root / "journal-fault.so"
+    source = Path(__file__).with_name("skel_journal_fault.c")
+    if not library.exists():
+        subprocess.run(
+            ["cc", "-dynamiclib" if mac else "-shared", "-fPIC", source, "-o", library],
+            check=True,
+        )
+    return {
+        "DYLD_INSERT_LIBRARIES" if mac else "LD_PRELOAD": str(library),
+        "SKEL_JOURNAL_FAULT": case,
+    }
+
+
+def check_journal(cli, server, root, env, cwd):
+    case = server.case
+    retry = case == "retry-results"
+    torn = case == "crash-compaction"
+    count, effects, posts = JOURNAL_CASES[case]
+    faults = {} if retry else journal_fault_env(server.ca.parent, case)
+
+    def run(thread=None):
+        return subprocess.run(
+            cli.args("Continue." if thread else TASK, resume=thread),
+            cwd=cwd,
+            env=env if thread else {**env, **faults},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    proc = run()
+    detail = f"{case}: {proc.returncode} {proc.stderr[-500:]} {proc.stdout[-500:]}"
+    if case.startswith("fail-"):
+        require(
+            proc.returncode == 1
+            and "tool journal write failed" in proc.stdout + proc.stderr,
+            "failed append acknowledged",
+            detail,
+        )
+    else:
+        require(proc.returncode == (0 if retry else 86), "journal exit", detail)
+    require(
+        len(server.requests) == posts,
+        "unexpected request",
+        detail,
+    )
+    (path,) = (root / "home/sessions").rglob("*.jsonl")
+    original = path.read_bytes()
+    lines = original.splitlines()
+    if torn:
+        partial = lines.pop()
+        require(
+            b'"type":"compacted"' in partial
+            and not original.endswith(b"\n")
+            and not server.requests[-1].get("tools"),
+            "expected torn checkpoint",
+            detail,
+        )
+    records = list(map(json.loads, lines))
+    thread = records[0]["payload"]["id"]
+    journal = [r for r in records if "tool_journal" in r.get("metadata", {})]
+    entries = [r["metadata"]["tool_journal"] for r in journal]
+    expected = [("first", False), ("second", False), ("first", True), ("second", True)]
+    require(
+        [(e["call_id"], e["outcome"]) for e in entries] == expected[:count]
+        and len({(e["turn"], e["step"]) for e in entries}) == 1
+        and all(e["count"] == 2 and e["index"] == i % 2 for i, e in enumerate(entries)),
+        "wrong journal prefix",
+        str(entries),
+    )
+    for i, record in enumerate(journal):
+        item = record["payload"]
+        key, cmd = ORDERED[i % 2]
+        args = {"cmd": cmd, "login": False, "yield_time_ms": 30000}
+        digest = hashlib.sha256(
+            encode(["function", None, "exec_command", args, None])
+        ).hexdigest()
+        require(
+            item["call_id"] == key
+            and entries[i]["digest"] == digest
+            and (i >= 2 or json.loads(item["arguments"]) == args)
+            and (i < 2 or entries[i] == {**entries[i - 2], "outcome": True}),
+            "journal identity",
+            str(record),
+        )
+    marker = cwd / "sentinel"
+    require(
+        (marker.read_bytes() if marker.exists() else b"") == effects,
+        "dispatch order",
+        detail,
+    )
+    attempts = len(server.attempts)
+    resumed = run(thread)
+    if torn or count < 4:
+        reason = "damaged rollout record" if torn else "uncertain tool outcome"
+        require(
+            resumed.returncode == 1
+            and reason in resumed.stderr
+            and not resumed.stdout
+            and len(server.attempts) == attempts
+            and path.read_bytes() == original,
+            "unsafe restart",
+            f"{case}: {resumed.stderr[-500:]}",
+        )
+    else:
+        outputs = [
+            (r["payload"]["call_id"], r["payload"]["output"]) for r in journal[2:]
+        ]
+        require(
+            resumed.returncode == 0
+            and len(server.requests) == posts + 1
+            and "café first" in outputs[0][1]
+            and "second result" in outputs[1][1]
+            and all(results_for(r) == outputs for r in server.requests[1:])
+            and (not retry or server.requests[1] == server.requests[2])
+            and path.read_bytes().count(b'"tool_journal"') == 4,
+            "lost or repeated results",
+            f"{case}: {resumed.stderr[-500:]} {list(map(results_for, server.requests))}",
+        )
+    require(
+        (marker.read_bytes() if marker.exists() else b"") == effects
+        and "tool_journal" not in str(server.requests),
+        "repeated effect or leaked metadata",
+        case,
+    )
+
+
 def check(cli, server, case, root):
     server.case = case
     server.requests.clear()
     server.attempts.clear()
     env, cwd = configure(server, root)
+    if case in JOURNAL_CASES:
+        return check_journal(cli, server, root, env, cwd)
     expected = snapshot(cwd.parent)
     if case not in APPROVALS:
         expected["nested/counter.py"] += (MARKER + "\n").encode()
@@ -562,8 +744,6 @@ def check(cli, server, case, root):
         case,
     )
     if not failure:
-        if case == "threshold":
-            check_damaged_checkpoint(cli, server, env, cwd, thread, path)
         require(
             run("Confirm the findings.", thread) == thread
             and len(requests) == summary_index + 3,
@@ -579,6 +759,9 @@ def check(cli, server, case, root):
             "compacted replay",
             case,
         )
+    if case == "threshold":
+        check_damaged_checkpoint(cli, server, env, cwd, thread, path)
+        verify_checkout()
     require(
         "tool_journal" not in str(requests)
         and TOKEN not in path.read_text()

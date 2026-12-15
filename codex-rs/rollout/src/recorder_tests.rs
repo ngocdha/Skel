@@ -1054,16 +1054,139 @@ async fn first_realtime_seal_requires_directory_sync_after_ordinary_writes() -> 
 #[cfg(unix)]
 #[tokio::test]
 async fn tool_intent_requires_directory_sync_after_ordinary_writes() -> std::io::Result<()> {
-    let item = serde_json::from_value(serde_json::json!({
+    let [intent, _] = tool_records()?;
+    check_directory_sync(intent).await
+}
+
+#[cfg(unix)]
+fn tool_records() -> std::io::Result<[RolloutItem; 2]> {
+    let call: ResponseItem = serde_json::from_value(serde_json::json!({
         "type": "function_call", "call_id": "id", "name": "read", "arguments": "{}"
     }))?;
-    let mut envelope = ResponseItemEnvelope::new(item);
-    let entry =
-        codex_history::ToolJournalEntry::group("turn", "step", [&envelope.item].into_iter())
-            .unwrap()
-            .remove(0);
-    envelope.metadata.get_or_insert_default().tool_journal = Some(Box::new(entry));
-    check_directory_sync(RolloutItem::ResponseItem(envelope)).await
+    let result = serde_json::from_value(serde_json::json!({
+        "type": "function_call_output", "call_id": "id", "output": "done"
+    }))?;
+    let intent = codex_history::ToolJournalEntry::group("turn", "step", [&call].into_iter())
+        .unwrap()
+        .remove(0);
+    let outcome = intent.clone().into_outcome(&result).unwrap();
+    let record = |item, entry| {
+        let mut envelope = ResponseItemEnvelope::new(item);
+        envelope.metadata.get_or_insert_default().tool_journal = Some(Box::new(entry));
+        RolloutItem::ResponseItem(envelope)
+    };
+    Ok([record(call, intent), record(result, outcome)])
+}
+
+#[cfg(unix)]
+fn deferred_writer(path: &Path) -> RolloutWriterState {
+    RolloutWriterState::deferred(
+        path.to_owned(),
+        SessionMeta {
+            cwd: path.parent().unwrap().to_owned(),
+            ..Default::default()
+        },
+        crate::RolloutGitInfo::CollectOnWrite,
+        /*writer_lock*/ None,
+    )
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn deferred_intent_is_materialized_by_flush_without_persist() -> std::io::Result<()> {
+    let home = TempDir::new()?;
+    let path = home.path().join("rollout.jsonl");
+    let mut state = deferred_writer(&path);
+    let [intent, _] = tool_records()?;
+    state.add_items(vec![intent]);
+    state.flush_if_materialized().await;
+    assert!(!path.exists());
+    assert!(state.durable_sync_pending);
+    state.flush().await?;
+    assert!(!state.durable_sync_pending);
+    assert!(state.directories_to_sync.is_empty());
+    let lines = read_rollout_lines(&path)?;
+    assert_eq!(lines.len(), 2);
+    assert!(matches!(lines[0].item, RolloutItem::SessionMeta(_)));
+    assert!(lines[1].item.is_tool_journal_record());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn first_intent_requires_sync_of_created_directories() -> std::io::Result<()> {
+    let home = TempDir::new()?;
+    let path = home.path().join("sessions/day/rollout.jsonl");
+    let mut state = deferred_writer(&path);
+    let [intent, _] = tool_records()?;
+    state.add_items(vec![intent]);
+    // On first open, every newly created parent and its existing ancestor
+    // needs a barrier. A missing ancestor must prevent acknowledgement.
+    state.ensure_writer_open().await?;
+    assert_eq!(
+        state.directories_to_sync,
+        vec![
+            home.path().join("sessions/day"),
+            home.path().join("sessions"),
+            home.path().to_owned()
+        ]
+    );
+    let moved = home.path().join("moved");
+    fs::rename(home.path().join("sessions"), &moved)?;
+    assert_eq!(
+        state.flush().await.unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert!(state.durable_sync_pending);
+    assert!(state.pending_items.is_empty());
+    fs::rename(moved, home.path().join("sessions"))?;
+    state.flush().await?;
+    assert!(!state.durable_sync_pending);
+    assert!(state.directories_to_sync.is_empty());
+    assert_eq!(read_rollout_lines(&path)?.len(), 2);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn recovered_intent_and_each_result_require_separate_file_syncs() -> std::io::Result<()> {
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+
+    let home = TempDir::new()?;
+    let path = home.path().join("rollout.jsonl");
+    let mut state = deferred_writer(&path);
+    state.persist().await?;
+    // Fail the append on a read-only handle, forcing a reopen and retry.
+    state.writer.as_mut().unwrap().file = tokio::fs::File::from_std(File::open(&path)?);
+    for (i, record) in tool_records()?.into_iter().enumerate() {
+        state.add_items(vec![record]);
+        state.flush_if_materialized().await;
+        assert!(state.pending_items.is_empty());
+        assert!(state.durable_sync_pending);
+        assert!(
+            read_rollout_lines(&path)?[i + 1]
+                .item
+                .is_tool_journal_record()
+        );
+
+        // A socket accepts flush but fails sync_data. Even with no items left,
+        // each barrier must be reported and retried independently.
+        let (socket, _peer) = UnixStream::pair()?;
+        let writer = state.writer.replace(JsonlWriter {
+            file: tokio::fs::File::from_std(File::from(OwnedFd::from(socket))),
+        });
+        state
+            .flush()
+            .await
+            .expect_err("must sync each journal append");
+        assert!(state.durable_sync_pending);
+        state.writer = writer;
+        state.flush().await?;
+        assert!(!state.durable_sync_pending);
+        assert_eq!(read_rollout_lines(&path)?.len(), i + 2);
+    }
+    Ok(())
 }
 
 #[cfg(unix)]

@@ -105,6 +105,124 @@ async fn interleaved_arguments_are_ordered_by_index() {
     );
 }
 
+async fn assert_reasoning_content_rejected(value: Value) {
+    let reasoning = event(
+        json!({"role":"assistant","content":null,"reasoning_content":value}),
+        None,
+    );
+    let calls = event(
+        json!({"tool_calls":[
+            {"index":0,"id":"a","type":"function","function":{"name":"one","arguments":"{}"}}
+        ]}),
+        Some("tool_calls"),
+    );
+    let body = format!("{reasoning}{calls}{DONE}");
+    let events = spawn_stream(
+        response(body.as_bytes(), 7),
+        Duration::from_secs(2),
+        |_, _| panic!("unsupported reasoning reached batch validation"),
+    )
+    .collect::<Vec<_>>()
+    .await;
+    assert!(
+        matches!(events.as_slice(), [Err(ApiError::ResponseIncomplete(error))]
+            if error.reason == "Chat Completions: malformed or unsupported chunk"),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn reasoning_content_before_tool_calls_is_rejected_until_supported() {
+    assert_reasoning_content_rejected(json!("Checking the available tools.")).await;
+}
+
+#[tokio::test]
+async fn null_reasoning_content_is_rejected_until_supported() {
+    assert_reasoning_content_rejected(Value::Null).await;
+}
+
+#[tokio::test]
+async fn ten_interleaved_calls_are_released_once_in_index_order_after_done() {
+    let mut body = String::new();
+    for i in [6, 3, 0, 9, 4, 2, 8, 7, 5, 1] {
+        body += &event(
+            json!({"tool_calls":[{
+                "index":i, "id":format!("call_{i}"), "type":"function",
+                "function":{"name":"read","arguments":format!("{{\"path\":\"file_{i}")}
+            }]}),
+            None,
+        );
+    }
+    for i in [5, 1, 7, 9, 0, 6, 4, 8, 2, 3] {
+        body += &event(
+            json!({"tool_calls":[{
+                "index":i, "function":{"arguments":format!("_{i}\"}}")}
+            }]}),
+            None,
+        );
+    }
+    body += &event(json!({}), Some("tool_calls"));
+
+    // A finish reason alone must not release even a fully assembled batch.
+    let incomplete = spawn_stream(
+        response(body.as_bytes(), 13),
+        Duration::from_secs(2),
+        |_, _| panic!("released tool calls before [DONE]"),
+    )
+    .collect::<Vec<_>>()
+    .await;
+    assert!(matches!(
+        incomplete.as_slice(),
+        [Ok(ResponseEvent::Created { .. }), Err(ApiError::ResponseIncomplete(error))]
+            if error.reason.ends_with("EOF before [DONE]")
+    ));
+
+    body += DONE;
+    let mut events = spawn_stream(
+        response(body.as_bytes(), 13),
+        Duration::from_secs(2),
+        |calls, _| {
+            assert_eq!(calls.len(), 10);
+            Ok(calls
+                .into_iter()
+                .map(|call| ResponseItem::FunctionCall {
+                    id: None,
+                    status: None,
+                    call_id: call.id,
+                    name: call.function.name,
+                    arguments: call.function.arguments,
+                    namespace: None,
+                    encrypted_content: None,
+                    encrypted_function_args: None,
+                    internal_chat_message_metadata_passthrough: None,
+                })
+                .collect())
+        },
+    );
+    assert!(matches!(
+        events.next().await,
+        Some(Ok(ResponseEvent::Created { .. }))
+    ));
+    for i in 0..10 {
+        let Some(Ok(ResponseEvent::OutputItemAdded(item))) = events.next().await else {
+            panic!("missing call {i}");
+        };
+        assert!(
+            matches!(&item, ResponseItem::FunctionCall { call_id, name, arguments, .. }
+            if call_id == &format!("call_{i}") && name == "read"
+                && arguments == &format!(r#"{{"path":"file_{i}_{i}"}}"#))
+        );
+        assert!(
+            matches!(events.next().await, Some(Ok(ResponseEvent::OutputItemDone(done))) if done == item)
+        );
+    }
+    assert!(matches!(
+        events.next().await,
+        Some(Ok(ResponseEvent::Completed { .. }))
+    ));
+    assert!(events.next().await.is_none());
+}
+
 #[tokio::test]
 async fn malformed_or_unfinished_input_never_releases_a_batch() {
     let call = json!({"index":0,"id":"a","function":{"name":"one","arguments":"{}"}});

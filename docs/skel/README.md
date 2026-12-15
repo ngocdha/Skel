@@ -125,8 +125,11 @@ compaction keeps the original task and the last complete group of calls and
 results alongside recent user messages. It preserves the Chat assistant
 text associated with that group. Earlier groups can be summarized. Tool
 output limits still apply, so recheck older evidence before relying on it.
-On restart, Skel compares the retained call IDs and argument digests with
-the original journal. This does not authenticate a modified rollout.
+If the latest journal group is incomplete or invalid, compaction stops
+without installing a checkpoint. On restart, Skel checks each checkpoint
+against the original journal up to that point. Resume stops before inference
+if the latest group or its journal metadata is missing, or if retained call
+IDs or argument digests differ. This does not authenticate a modified rollout.
 
 If the provider reports context overflow before accepted output and there
 is previous model work, Skel can compact and retry the model step once.
@@ -179,6 +182,13 @@ Tool calls need unique IDs and indexed arguments. Skel validates the complete
 batch before execution.
 A model with native patch support receives a function taking one string
 called `patch`. Unsupported tools and non-text history fail before dispatch.
+
+Skel accepts batches of up to 64 calls with at most 2 MiB of arguments
+in total. It runs them in index order and rejects the whole batch if any
+call is invalid. Skel omits `parallel_tool_calls` and rejects
+`delta.reasoning_content`, even when its value is `null`. DeepSeek V4.1
+Flash 1214 thinking mode is unsupported. With thinking disabled, the
+server must omit that field entirely.
 
 Hosted Chat requires its own environment key and rejects redirects. It can
 use a configured HTTPS proxy. A real hosted endpoint may incur API charges.
@@ -317,6 +327,9 @@ restart checks, including a stock timeout and retry.
 
 The tests use Python 3.11+, Git, a POSIX shell, a PTY and a loopback listener.
 The hosted Responses, Chat and recovery verifiers also need the OpenSSL CLI with `req -addext` support.
+The recovery verifier compiles a test-only shared library with `cc`. On Linux,
+use a dynamically linked Skel build, bubblewrap with user namespaces, and
+a readable `/proc` with task children and `NSpid` for the interrupt checks.
 Run them from the repository root. Set `stock` to a pinned binary or use
 `stock=$(command -v codex)` for a separate installed-CLI comparison.
 
@@ -335,8 +348,8 @@ python3 scripts/agent_dependency_graph.py skel
 
 Use the current Phase 4 build for the route and Chat checks. The route verifier counts
 requests on both the model and proxy listeners, including unexpected paths
-and upgrade attempts. The Chat verifier runs the same cases over device HTTP
-and hosted HTTPS. A loopback CONNECT listener terminates TLS for
+and upgrade attempts. The Chat verifier runs shared cases over device HTTP
+and hosted HTTPS, plus route-specific checks. A loopback CONNECT listener terminates TLS for
 `chat.fixture.invalid` with a temporary certificate. It never forwards traffic.
 The verifier checks rejection of an untrusted certificate before sending
 credentials. It also checks the bearer header, shell environment, interleaved calls,
@@ -375,7 +388,14 @@ tree based on `420c4962bb`. Its SHA-256 was
 | Claude Code Team | 26 [fixture cases](../../scripts/verify_skel_claude.py) passed, including rejected credentials, policy change, duplicate proposals, quota recovery, denial and child cancellation. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64. Native Linux remains open. |
 | ChatGPT subscription | Reserved profile refused before inference with synthetic keys present. Login, refresh, quota and billing checks remain open. | Blocked pending billing verification |
 
-The subsequent device build based on `f8a7083f72` also passed the route
+On 15 December, the working tree based on `48e041cf8d` passed all 59
+[recovery cases](tool-journal-review.md#verification) on Linux ARM64 and macOS
+ARM64. All 58 Chat cases passed on macOS, including eight-call batches and
+rejection of an invalid fifth call on both routes. Use `--case wide-batch`
+or `--case wide-batch-invalid` with the Chat verifier to isolate those checks.
+These tests used local fixtures only.
+
+The earlier device build based on `f8a7083f72` also passed the route
 checks, 19 Responses cases, 51 Chat cases including two inspection controls, 38 recovery cases and two
 macOS [network checks](../../scripts/verify_skel_device_network.py).
 The build based on `d4a7d88dde` with the device usage request passed the
@@ -401,6 +421,9 @@ that the writer reports the error before acknowledging an intent.
 The [recovery verifier](../../scripts/verify_skel_recovery.py) exercises
 the following cases on all three stateless routes with `fixture-model`.
 
+- Three injected write failures and three abrupt exits check dispatch order,
+  restart after the final result and rejection of a torn checkpoint. See
+  the [journal review](tool-journal-review.md#verification) for Linux and macOS results.
 - A 16,384-token window and scripted usage trigger compaction. The summary
   omits the diff and failing test. Both results and a late instruction
   survive the next request and a fresh process. Changing a call in the

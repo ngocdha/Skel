@@ -398,6 +398,54 @@ async fn upload_failure_keeps_resized_image_inline() {
     assert_eq!(decoded_image(image_url).1.dimensions(), (1600, 1600));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn journal_outcome_survives_resize_but_the_notice_has_no_journal_entry() {
+    let call: ResponseItem = from_value(json!({
+        "type":"function_call", "call_id":"a", "name":"view_image", "arguments":"{}"
+    }))
+    .unwrap();
+    let (url, _) = png_data_url(/*width*/ 2048, /*height*/ 2048);
+    let output = from_value(json!({
+        "type":"function_call_output", "call_id":"a",
+        "output":[{"type":"input_image","image_url":url,"detail":"high"}]
+    }))
+    .unwrap();
+    let entry = codex_history::ToolJournalEntry::group("turn", "step", [&call].into_iter())
+        .unwrap()
+        .remove(0)
+        .into_outcome(&output)
+        .unwrap();
+    let mut result = ResponseItemEnvelope::new(output);
+    result.metadata.get_or_insert_default().tool_journal = Some(Box::new(entry.clone()));
+    let mut items = vec![result];
+    super::prepare_response_items(
+        "journal",
+        /*ephemeral*/ false,
+        &mut items,
+        ImagePreparationMode::default(),
+        ImageResizeNoticeMode::Enabled,
+        &InlineAttachmentStore,
+    )
+    .await;
+    let [output, notice] = items.as_slice() else {
+        panic!("expected a result and a resize notice")
+    };
+    assert!(
+        matches!(&output.item, ResponseItem::FunctionCallOutput { call_id: Some(id), .. } if id == "a")
+    );
+    assert_eq!(
+        output.metadata.as_ref().unwrap().tool_journal.as_deref(),
+        Some(&entry)
+    );
+    // record_journal_items rejects a batch containing this unmarked addition.
+    assert!(
+        notice
+            .metadata
+            .as_ref()
+            .is_none_or(|m| m.tool_journal.is_none())
+    );
+}
+
 /// File-backed images retain their sequence positions even though preparation skips them.
 #[tokio::test(flavor = "multi_thread")]
 async fn resize_notices_count_file_backed_images_and_skip_failed_images() {

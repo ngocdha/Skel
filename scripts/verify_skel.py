@@ -198,13 +198,52 @@ def trace(request):
     }
 
 
-def wait_for_child(proc, path):
+def linux_descendants(parent):
+    pending = [parent]
+    while pending:
+        for children in Path(f"/proc/{pending.pop()}/task").glob("*/children"):
+            try:
+                child_ids = children.read_text().split()
+            except FileNotFoundError:
+                continue  # A worker thread exited during the walk.
+            for child in map(int, child_ids):
+                pending.append(child)
+                yield child
+
+
+def verifier_pids(parent, pids):
+    if sys.platform != "linux":
+        return pids
+
+    # Bubblewrap can give the shell its own PID namespace. Resolve its
+    # markers while the processes are alive, only within this CLI's tree.
+    matches = {pid: [] for pid in pids}
+    for child in linux_descendants(parent):
+        try:
+            status = Path(f"/proc/{child}/status").read_bytes()
+        except FileNotFoundError:
+            continue
+        for line in status.splitlines():
+            if line.startswith(b"NSpid:"):
+                inner = int(line.split()[-1])
+                if inner in matches:
+                    matches[inner].append(child)
+                break
+    require(
+        all(len(found) == 1 for found in matches.values()),
+        "command",
+        f"could not uniquely identify sandbox processes: {matches}",
+    )
+    return [matches[pid][0] for pid in pids]
+
+
+def wait_for_children(proc, *paths):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline and proc.poll() is None:
-        if path.exists() and path.read_text().strip():
-            pid = int(path.read_text())
+        if all(path.exists() and path.read_text().strip() for path in paths):
+            pids = verifier_pids(proc.pid, [int(path.read_text()) for path in paths])
             proc.send_signal(signal.SIGINT)
-            return pid
+            return pids
         time.sleep(0.025)
     raise RuntimeError("command: delayed child never started")
 
@@ -250,14 +289,14 @@ def launch(cli, server, cwd, env, case, resume=None):
                     )
                 )
                 server.release.set()
-            pid = (
-                wait_for_child(proc, cwd / "child.pid") if case == "interrupt" else None
-            )
+            pids = []
+            if case == "interrupt":
+                pids = wait_for_children(proc, cwd / "child.pid")
             out, err = proc.communicate(prompt if case == "text" else None, timeout=25)
         except BaseException:
             proc.kill()
             raise
-    if pid:
+    for pid in pids:
         check_stopped(pid)
     try:
         events = [json.loads(line) for line in out.splitlines()]

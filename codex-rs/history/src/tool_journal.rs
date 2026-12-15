@@ -28,12 +28,13 @@ pub struct ToolJournalEntry {
 impl ToolJournalEntry {
     /// Find the last complete step in the active window. Do not infer a batch
     /// from adjacent call IDs, which can be reused by a later model step.
-    pub fn latest_group(items: &[ResponseItemEnvelope]) -> Vec<usize> {
+    /// Only an unjournaled window has no group. An invalid group must stop compaction.
+    pub fn latest_group(items: &[ResponseItemEnvelope]) -> Result<Vec<usize>, &'static str> {
         let mut records = items.iter().enumerate().rev().filter_map(|(pos, item)| {
             Some((pos, item.metadata.as_ref()?.tool_journal.as_deref()?))
         });
         let Some((last, end)) = records.next() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let mut positions = vec![last];
         for (pos, entry) in records {
@@ -44,14 +45,11 @@ impl ToolJournalEntry {
         }
         positions.reverse();
         let mut scan = ToolJournalScan::default();
-        if positions
-            .iter()
-            .any(|&pos| scan.observe_item(&items[pos]).is_err())
-            || scan.finish().is_err()
-        {
-            return Vec::new();
+        for &pos in &positions {
+            scan.observe_item(&items[pos])?;
         }
-        positions
+        scan.finish()?;
+        Ok(positions)
     }
 
     pub fn group<'a>(
@@ -153,6 +151,7 @@ fn identity(item: &ResponseItem) -> Result<(&str, String), &'static str> {
 #[derive(Default)]
 pub struct ToolJournalScan {
     steps: HashMap<(String, String), [u8; 32]>,
+    latest_step: Option<(String, String)>,
     group: Vec<ToolJournalEntry>,
     call_ids: HashSet<String>,
     results: usize,
@@ -165,6 +164,7 @@ impl ToolJournalScan {
             RolloutItem::Compacted(checkpoint) => {
                 // Verify each replayed group against its original durable
                 // intents. A checkpoint cannot establish a missing outcome.
+                self.finish()?;
                 let mut replay = Self::default();
                 for envelope in checkpoint.replacement_history.iter().flatten() {
                     replay.observe_item(envelope)?;
@@ -174,7 +174,13 @@ impl ToolJournalScan {
                         return Err("compacted tool group differs from the original journal");
                     }
                 }
-                replay.finish()
+                replay.finish()?;
+                // A checkpoint with no tags is legacy only before the first
+                // journaled step. An older valid group cannot stand in for it.
+                if replay.latest_step != self.latest_step {
+                    return Err("compaction checkpoint is missing the latest tool journal group");
+                }
+                Ok(())
             }
             _ => Ok(()),
         }
@@ -209,7 +215,9 @@ impl ToolJournalScan {
                 let key = (entry.turn.clone(), entry.step.clone());
                 let intents =
                     serde_json::to_vec(&self.group).map_err(|_| "cannot encode tool group")?;
-                self.steps.insert(key, Sha256::digest(intents).into());
+                self.steps
+                    .insert(key.clone(), Sha256::digest(intents).into());
+                self.latest_step = Some(key);
                 self.group.clear();
                 self.call_ids.clear();
                 self.results = 0;
@@ -242,7 +250,7 @@ impl ToolJournalScan {
         Ok(())
     }
 
-    pub fn finish(self) -> Result<(), &'static str> {
+    pub fn finish(&self) -> Result<(), &'static str> {
         if self.group.is_empty() {
             Ok(())
         } else {
@@ -287,38 +295,41 @@ mod tests {
         assert!(ToolJournalScan::default().observe(&changed).is_err());
     }
 
+    fn pair(args: &str, step: &str) -> [RolloutItem; 2] {
+        let call = call("a", args);
+        let entry = ToolJournalEntry::group("turn", step, [&call].into_iter())
+            .unwrap()
+            .remove(0);
+        let output = serde_json::from_value(json!({
+            "type":"function_call_output", "call_id":"a", "output":"done"
+        }))
+        .unwrap();
+        let outcome = entry.clone().into_outcome(&output).unwrap();
+        [record(call, entry), record(output, outcome)]
+    }
+
+    fn envelopes(records: &[RolloutItem]) -> Vec<ResponseItemEnvelope> {
+        records
+            .iter()
+            .map(|r| {
+                let RolloutItem::ResponseItem(e) = r else {
+                    unreachable!()
+                };
+                e.clone()
+            })
+            .collect()
+    }
+
+    fn checkpoint(records: &[RolloutItem]) -> RolloutItem {
+        let mut item: crate::CompactedItem =
+            serde_json::from_value(json!({"message":"summary"})).unwrap();
+        item.replacement_history = Some(envelopes(records));
+        let wire = serde_json::to_string(&RolloutItem::Compacted(Box::new(item))).unwrap();
+        serde_json::from_str(&wire).unwrap()
+    }
+
     #[test]
     fn checkpoint_replays_only_whole_groups_from_the_same_rollout() {
-        let pair = |args: &str, step: &str| {
-            let call = call("a", args);
-            let entry = ToolJournalEntry::group("turn", step, [&call].into_iter())
-                .unwrap()
-                .remove(0);
-            let output = serde_json::from_value(json!({
-                "type":"function_call_output", "call_id":"a", "output":"done"
-            }))
-            .unwrap();
-            let outcome = entry.clone().into_outcome(&output).unwrap();
-            [record(call, entry), record(output, outcome)]
-        };
-        let envelopes = |records: &[RolloutItem]| {
-            records
-                .iter()
-                .map(|r| {
-                    let RolloutItem::ResponseItem(e) = r else {
-                        unreachable!()
-                    };
-                    e.clone()
-                })
-                .collect::<Vec<_>>()
-        };
-        let checkpoint = |records: &[RolloutItem]| {
-            let mut item: crate::CompactedItem =
-                serde_json::from_value(json!({"message":"summary"})).unwrap();
-            item.replacement_history = Some(envelopes(records));
-            let wire = serde_json::to_string(&RolloutItem::Compacted(Box::new(item))).unwrap();
-            serde_json::from_str(&wire).unwrap()
-        };
         let records = pair("{}", "first");
         let second = pair(r#"{"x":1}"#, "second");
         let mut scan = ToolJournalScan::default();
@@ -327,14 +338,180 @@ mod tests {
         }
         let mut history = envelopes(&records);
         history.extend(envelopes(&second));
-        assert_eq!(ToolJournalEntry::latest_group(&history), vec![2, 3]);
-        assert!(ToolJournalEntry::latest_group(&history[..3]).is_empty());
+        assert_eq!(ToolJournalEntry::latest_group(&history), Ok(vec![2, 3]));
+        assert!(ToolJournalEntry::latest_group(&history[..3]).is_err());
         scan.observe(&checkpoint(&second)).unwrap();
         scan.observe(&checkpoint(&second)).unwrap();
         assert!(scan.observe(&checkpoint(&records[..1])).is_err());
         assert!(scan.observe(&checkpoint(&pair("{}", "second"))).is_err());
         assert!(scan.observe(&checkpoint(&pair("{}", "unknown"))).is_err());
         scan.finish().unwrap();
+    }
+
+    #[test]
+    fn checkpoint_without_journal_metadata_is_only_valid_before_the_first_group() {
+        let mut scan = ToolJournalScan::default();
+        for item in pair("{}", "one") {
+            scan.observe(&item).unwrap();
+        }
+        let changed = checkpoint(&pair(r#"{"cmd":"changed"}"#, "one"));
+        assert_eq!(
+            scan.observe(&changed),
+            Err("compacted tool group differs from the original journal")
+        );
+
+        // Removing the entire sidecar must not let the changed call pass.
+        let mut wire = serde_json::to_value(changed).unwrap();
+        let payload = wire["payload"].as_object_mut().unwrap();
+        payload.remove("replacement_history_metadata").unwrap();
+        let unmarked = serde_json::from_value(wire).unwrap();
+        let mut legacy = ToolJournalScan::default();
+        legacy.observe(&unmarked).unwrap();
+        legacy.finish().unwrap();
+        assert_eq!(
+            scan.observe(&unmarked),
+            Err("compaction checkpoint is missing the latest tool journal group")
+        );
+    }
+
+    #[test]
+    fn every_checkpoint_must_end_with_the_latest_canonical_step() {
+        // The two steps have identical calls, arguments and outcomes.
+        let first = pair("{}", "first");
+        let second = pair("{}", "second");
+        let mut scan = ToolJournalScan::default();
+        scan.observe(&checkpoint(&[])).unwrap();
+        for item in &first {
+            scan.observe(item).unwrap();
+        }
+        scan.observe(&checkpoint(&first)).unwrap();
+        for item in &second {
+            scan.observe(item).unwrap();
+        }
+        let both = [first.clone(), second.clone()].concat();
+        scan.observe(&checkpoint(&both)).unwrap();
+        scan.observe(&checkpoint(&second)).unwrap();
+
+        let summary_only = RolloutItem::Compacted(Box::new(
+            serde_json::from_value(json!({"message":"summary"})).unwrap(),
+        ));
+        for missing in [
+            summary_only,
+            checkpoint(&[]),
+            checkpoint(&first),
+            checkpoint(&[second, first].concat()),
+        ] {
+            assert_eq!(
+                scan.observe(&missing),
+                Err("compaction checkpoint is missing the latest tool journal group")
+            );
+        }
+    }
+
+    #[test]
+    fn reject_changed_name_call_id_or_outcome_digest() {
+        let item = call("a", "{}");
+        let entry = ToolJournalEntry::group("turn", "one", [&item].into_iter())
+            .unwrap()
+            .remove(0);
+        let mut renamed = item.clone();
+        let ResponseItem::FunctionCall { name, .. } = &mut renamed else {
+            unreachable!()
+        };
+        *name = "other".into();
+        for changed in [renamed, call("b", "{}")] {
+            assert_eq!(
+                ToolJournalScan::default().observe(&record(changed, entry.clone())),
+                Err("tool call ID or argument digest changed")
+            );
+        }
+        let mut scan = ToolJournalScan::default();
+        scan.observe(&record(item, entry.clone())).unwrap();
+        let output = serde_json::from_value(json!({
+            "type":"function_call_output", "call_id":"a", "output":"done"
+        }))
+        .unwrap();
+        let mut outcome = entry.into_outcome(&output).unwrap();
+        outcome.digest = "changed".into();
+        assert_eq!(
+            scan.observe(&record(output, outcome)),
+            Err("tool outcome does not match its group")
+        );
+    }
+
+    #[test]
+    fn reject_invalid_version_and_boundaries() {
+        let item = call("id", "{}");
+        let entry = ToolJournalEntry::group("turn", "step", [&item].into_iter())
+            .unwrap()
+            .remove(0);
+        for invalid in [
+            ToolJournalEntry {
+                version: 2,
+                ..entry.clone()
+            },
+            ToolJournalEntry {
+                turn: String::new(),
+                ..entry.clone()
+            },
+            ToolJournalEntry {
+                step: String::new(),
+                ..entry.clone()
+            },
+            ToolJournalEntry {
+                index: 1,
+                ..entry.clone()
+            },
+            ToolJournalEntry { count: 0, ..entry },
+        ] {
+            assert_eq!(
+                ToolJournalScan::default().observe(&record(item.clone(), invalid)),
+                Err("invalid tool journal version or group boundary")
+            );
+        }
+    }
+
+    #[test]
+    fn reject_reused_step_even_with_a_self_consistent_new_digest() {
+        let mut scan = ToolJournalScan::default();
+        for item in pair("{}", "same") {
+            scan.observe(&item).unwrap();
+        }
+        assert_eq!(
+            scan.observe(&pair(r#"{"cmd":"different"}"#, "same")[0]),
+            Err("duplicate tool step in rollout")
+        );
+    }
+
+    #[test]
+    fn invalid_latest_group_stops_compaction_and_cannot_be_repaired_by_a_checkpoint() {
+        let first = pair("{}", "one");
+        let second = pair("{}", "two");
+        let mut history = envelopes(&first);
+        history.extend(envelopes(&second));
+        let ResponseItem::FunctionCallOutput { call_id, .. } = &mut history[3].item else {
+            unreachable!()
+        };
+        *call_id = Some("wrong".into());
+        assert_eq!(
+            ToolJournalEntry::latest_group(&history),
+            Err("tool result does not match the pending call")
+        );
+        assert_eq!(ToolJournalEntry::latest_group(&[]), Ok(Vec::new()));
+
+        let mut scan = ToolJournalScan::default();
+        for record in first.iter().chain(&second[..1]) {
+            scan.observe(record).unwrap();
+        }
+        for replacement in [checkpoint(&[]), checkpoint(&first), checkpoint(&second)] {
+            assert!(
+                scan.observe(&replacement)
+                    .unwrap_err()
+                    .contains("uncertain tool outcome")
+            );
+        }
+        assert!(scan.observe_item(&history[3]).is_err());
+        assert!(scan.finish().is_err());
     }
 
     #[test]

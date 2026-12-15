@@ -433,7 +433,7 @@ async fn run_compact_task_inner_impl(
     };
     let summary_text = format!("{SUMMARY_PREFIX}\n{summary_suffix}");
 
-    let mut new_history = build_compacted_history(&history_snapshot, &summary_text);
+    let mut new_history = build_compacted_history(&history_snapshot, &summary_text)?;
     if let Some(summary_item) = new_history.last_mut() {
         // This replacement history skips `record_conversation_items`; only the appended summary
         // belongs to this compaction turn.
@@ -763,7 +763,7 @@ pub(crate) fn insert_initial_context_before_last_real_user_or_summary(
 pub(crate) fn build_compacted_history(
     history: &ContextManager,
     summary_text: &str,
-) -> Vec<ResponseItemEnvelope> {
+) -> CodexResult<Vec<ResponseItemEnvelope>> {
     build_compacted_history_with_limit(
         &ActiveInputContext::from_history(history),
         history.annotated_items(),
@@ -779,7 +779,7 @@ fn build_compacted_history_with_limit(
     summary_text: &str,
     max_tokens: usize,
     audio_durations: &FileAudioDurations,
-) -> Vec<ResponseItemEnvelope> {
+) -> CodexResult<Vec<ResponseItemEnvelope>> {
     // An injected user message can qualify under both budgets. Its position
     // identifies the occurrence even if another message has the same client ID.
     let mut selected = retained_client_items(
@@ -790,7 +790,9 @@ fn build_compacted_history_with_limit(
     );
     // A summary can omit a diff or a failing check. Carry the last journaled
     // step verbatim, in source order, without creating new execution records.
-    let group = codex_history::ToolJournalEntry::latest_group(items);
+    let group = codex_history::ToolJournalEntry::latest_group(items).map_err(|reason| {
+        CodexErr::Fatal(format!("cannot safely compact tool journal: {reason}"))
+    })?;
     if let Some(&first) = group.first() {
         if first > 0
             && crate::client::is_chat_group_message(&items[first - 1].item, &items[first].item)
@@ -910,7 +912,7 @@ fn build_compacted_history_with_limit(
         CompactionSummary::new(summary_text),
     )));
 
-    history
+    Ok(history)
 }
 
 struct CompactionResponse {

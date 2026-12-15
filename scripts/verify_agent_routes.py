@@ -1,6 +1,7 @@
 """Exercise skel protocol selection against isolated loopback listeners."""
 
 import argparse
+import fcntl
 import json
 import subprocess
 import tempfile
@@ -55,7 +56,7 @@ class BrokenBatch(Recorder):
         events = reply(
             True, index, arguments={"cmd": "printf x >> sentinel", "login": False}
         ).split(b"\n\n")
-        if self.server.fault == "disconnect":
+        if self.server.fault in ("disconnect", "retry"):
             return 200, b"\n\n".join(events[:2]) + b"\n\n"
         # Deliver a valid first call followed by an inadmissible second one.
         other = json.loads(events[1].removeprefix(b"data: "))
@@ -267,6 +268,11 @@ def check_resume(cli, server, other):
         path.write_text(
             "".join(json.dumps(r) + "\n" for r in [*prefix[:-1], checkpoint])
         )
+        # Lock ownership precedes the scan, even for an unsafe prefix.
+        lock = home / "thread-writer-locks" / f"{thread}.lock"
+        with lock.open("a") as writer:
+            fcntl.flock(writer, fcntl.LOCK_EX)
+            run(base, thread, error="already has an active writer")
         run(base, thread, error="uncertain tool outcome")
         path.write_text(original + '{"type":"response_item"')
         run(base, thread, error="damaged rollout record")
@@ -310,11 +316,15 @@ def check_broken_batches(cli):
         env = fixture_env(root)
         cwd = checkout(root, env)
         home = root / "home"
-        (home / "config.toml").write_text(
-            fixture_config(server, "fixture-model", "workspace-write")
-        )
+        config = fixture_config(server, "fixture-model", "workspace-write")
         (home / "freehand.config.toml").write_text("")
-        for fault in ("disconnect", "duplicate", "malformed"):
+        for fault in ("disconnect", "duplicate", "malformed", "retry"):
+            retry = fault == "retry"
+            (home / "config.toml").write_text(
+                config.replace("max_retries = 0", "max_retries = 1")
+                if retry
+                else config
+            )
             server.fault = fault
             server.requests.clear()
             result = subprocess.run(
@@ -328,14 +338,33 @@ def check_broken_batches(cli):
                 check=False,
             )
             require(
-                result.returncode != 0
-                and len(server.requests) == 1
-                and "turn.failed" in result.stdout
+                result.returncode == (0 if retry else 1)
+                and len(server.requests) == (2 if retry else 1)
+                and (not retry or server.requests[0] == server.requests[1])
+                and ("turn.completed" if retry else "turn.failed") in result.stdout
                 and "command.started" not in result.stdout
                 and not (cwd / "sentinel").exists(),
                 "unsafe Responses batch",
                 f"{fault}: {result.stderr[-300:]} {result.stdout[-500:]}",
             )
+
+        paths = list((home / "sessions").rglob("*.jsonl"))
+        require(len(paths) == 4, "missing batch rollout", str(paths))
+        for path in paths:
+            check_no_calls(path)
+
+
+def check_no_calls(path):
+    for line in path.read_text().splitlines():
+        record = json.loads(line)
+        require(
+            "tool_journal" not in record.get("metadata", {})
+            and not (
+                record["type"] == "response_item" and "call_id" in record["payload"]
+            ),
+            "discarded call persisted",
+            line[:300],
+        )
 
 
 def check_crash(cli):

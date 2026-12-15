@@ -20,6 +20,53 @@ use pretty_assertions::assert_eq;
 use std::sync::Arc;
 use tracing_subscriber::prelude::*;
 
+#[tokio::test]
+async fn journal_owner_drop_during_intent_recording_blocks_a_second_group() {
+    let (session, turn) = make_session_and_context().await;
+    let session = Arc::new(session);
+    let step = StepContext::for_test(Arc::new(turn));
+    let pending = session
+        .services
+        .thread_extension_data
+        .get_or_init(PendingToolGroup::default);
+    let cancel = CancellationToken::new();
+    let group = || {
+        let item: ResponseItem = serde_json::from_value(serde_json::json!({
+            "type":"function_call", "name":"read", "call_id":"a", "arguments":"{}"
+        }))
+        .unwrap();
+        let call = step
+            .tool_router
+            .build_tool_call(item.clone())
+            .unwrap()
+            .unwrap();
+        let ctx = HandleOutputCtx {
+            sess: Arc::clone(&session),
+            step_context: Arc::clone(&step),
+            turn_store: Arc::new(ExtensionData::new(step.turn.sub_id.clone())),
+            tool_runtime: ToolCallRuntime::new(
+                Arc::clone(&session),
+                Arc::clone(&step),
+                Default::default(),
+            ),
+            cancellation_token: cancel.child_token(),
+        };
+        vec![(ctx, item, call)]
+    };
+    // Block the intent before history publication and drop the owning future.
+    let state = session.state.lock().await;
+    let first = run_journaled_group(&session, &step, &pending, group(), &cancel);
+    assert!(first.now_or_never().is_none());
+    drop(state);
+    assert!(pending.0.load(Ordering::Acquire));
+    let err = run_journaled_group(&session, &step, &pending, group(), &cancel)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err.details(), CodexErrorDetails::Fatal(message) if message.contains("unresolved tool group"))
+    );
+}
+
 fn reserve_realtime_handoff(session: &mut Session) -> PreparedRealtimeInput {
     let mut history = RealtimeHistoryState::default();
     history.frame_enrollment = Some(true);

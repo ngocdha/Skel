@@ -280,6 +280,7 @@ fn compact_items(items: &[ResponseItemEnvelope], summary: &str) -> Vec<ResponseI
         COMPACT_USER_MESSAGE_MAX_TOKENS,
         &FileAudioDurations::default(),
     )
+    .unwrap()
 }
 
 #[tokio::test]
@@ -593,7 +594,8 @@ fn build_token_limited_compacted_history_truncates_overlong_user_messages(
         "SUMMARY",
         max_tokens,
         &FileAudioDurations::default(),
-    );
+    )
+    .unwrap();
     assert_eq!(history.len(), 2);
 
     let truncated_message = &history[0].item;
@@ -665,6 +667,46 @@ fn build_token_limited_compacted_history_truncates_overlong_user_messages(
 }
 
 #[test]
+fn journal_pins_task_and_group_or_stops_compaction() {
+    let call = serde_json::from_value(json!({
+        "type":"function_call", "call_id":"a", "name":"read", "arguments":"{}"
+    }))
+    .unwrap();
+    let output = serde_json::from_value(json!({
+        "type":"function_call_output", "call_id":"a", "output":"diff"
+    }))
+    .unwrap();
+    let intent = codex_history::ToolJournalEntry::group("turn", "step", [&call].into_iter())
+        .unwrap()
+        .remove(0);
+    let outcome = intent.clone().into_outcome(&output).unwrap();
+    let mut items = annotated(vec![
+        user_message("original task"),
+        call,
+        output,
+        user_message("late"),
+    ]);
+    items[1].metadata.get_or_insert_default().tool_journal = Some(Box::new(intent));
+    items[2].metadata.get_or_insert_default().tool_journal = Some(Box::new(outcome));
+    // Only the late constraint fits without a pin.
+    let compact = |items: &[ResponseItemEnvelope]| {
+        build_compacted_history_with_limit(
+            &Default::default(),
+            items,
+            "summary",
+            /*max_tokens*/ 1,
+            &FileAudioDurations::default(),
+        )
+    };
+    let complete = compact(&items).unwrap();
+    assert_eq!(&complete[..4], &items);
+    items.remove(2);
+    let error = compact(&items).unwrap_err();
+    assert!(matches!(error.details(), CodexErrorDetails::Fatal(_)));
+    assert!(error.to_string().contains("uncertain tool outcome"));
+}
+
+#[test]
 fn local_compaction_keeps_an_ordinary_user_beside_a_pinned_user() {
     use codex_protocol::turn_input::InjectedResponseItem;
     use codex_protocol::turn_input::ItemRetention;
@@ -681,7 +723,8 @@ fn local_compaction_keeps_an_ordinary_user_beside_a_pinned_user() {
         "summary",
         /*max_tokens*/ 1,
         &FileAudioDurations::default(),
-    );
+    )
+    .unwrap();
     assert_eq!(&compacted[..2], &[ordinary, pin]);
 }
 

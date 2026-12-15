@@ -1,0 +1,138 @@
+# Skel tool journal recovery review
+
+This review covers [Phase 4, step 2](../../skel-plan.md#phase-4-qualify-both-protocols),
+[stream recovery, item 5](../../skel-plan.md#stream-completion-and-recovery) and
+the [interruption](README.md#after-an-interrupted-command) and
+[compaction](README.md#when-the-context-fills) guarantees. The initial review at
+`48e041cf8d` found two gaps. Compaction silently discarded an invalid group
+and resume accepted a checkpoint with all journal tags removed. The fixes
+below stop compaction on a validation error and require every checkpoint
+after a journaled step to retain the latest complete group.
+
+## Coverage
+
+Rust tests are named by function. Fixture cases refer to
+[Routes](../../scripts/verify_agent_routes.py),
+[Recovery](../../scripts/verify_skel_recovery.py) and
+[Chat](../../scripts/verify_skel_chat.py). “Added” includes stronger assertions
+in an existing case.
+
+| Guarantee | Code providing it | Covering test |
+| --- | --- | --- |
+| Wait for the whole response. Rejected batches leave no calls, journal entries or effects. | [Skel configuration](../../codex-rs/skel/src/config.rs#L596), [ResponseDelivery](../../codex-rs/core/src/client/response_delivery.rs#L64), [handle_output_item_done](../../codex-rs/core/src/stream_events_utils.rs#L407), [completion gate](../../codex-rs/core/src/session/turn.rs#L4426) | Routes `check_broken_batches` and Chat `FAILURES`. Added rollout inspection and a successful retry after disconnect. |
+| Scope a versioned group to its thread, turn and step. Capture unique call IDs, positions and count. | [resume_thread](../../codex-rs/thread-store/src/local/live_writer.rs#L151) binds the file to the thread. [ToolJournalEntry::group](../../codex-rs/history/src/tool_journal.rs#L55) and [observe_item](../../codex-rs/history/src/tool_journal.rs#L189) validate the boundaries. | Routes `check_resume`, Chat `batch`, history `canonical_arguments_and_group_validation` and `require_whole_group_and_ordered_results`. Added `reject_invalid_version_and_boundaries`. |
+| Bind each call to its tool name and arguments with SHA-256. Reject ID, digest or step conflicts. | [identity](../../codex-rs/history/src/tool_journal.rs#L102) recursively sorts JSON object keys. [observe_item](../../codex-rs/history/src/tool_journal.rs#L189) recomputes the digest, pairs outcomes and rejects reused steps. | Routes `check_resume`. Added history `reject_changed_name_call_id_or_outcome_digest`, `reject_reused_step_even_with_a_self_consistent_new_digest` and independent digest computation in Recovery `check_journal`. |
+| Keep the journal local and preserve legacy readability. A missing route requires explicit confirmation. | [Optional metadata](../../codex-rs/history/src/lib.rs#L86), [rollout payload](../../codex-rs/history/src/rollout_payload.rs#L505), [route check](../../codex-rs/thread-store/src/local/live_writer.rs#L151) | Routes `check_resume`, Chat `batch`, Recovery `threshold` and `check_journal`. |
+| Sync **all** intents before constructing even the first tool future. Stop on failure. | [run_journaled_group](../../codex-rs/core/src/session/turn.rs#L3391), [record_journal_items](../../codex-rs/core/src/session/inject.rs#L339), [record_prepared_items](../../codex-rs/core/src/session/mod.rs#L4611) | Routes `check_crash`. Added Recovery `fail-intent` injects an I/O error on the second intent and expects no effects. |
+| Explicit flush covers deferred creation, directory creation, drained queues and reopened files. | [write_and_project](../../codex-rs/thread-store/src/local/live_writer.rs#L569), [directory selection](../../codex-rs/rollout/src/recorder.rs#L1719), [add_items and flush](../../codex-rs/rollout/src/recorder.rs#L1816), [reopen](../../codex-rs/rollout/src/recorder.rs#L1864) | [Recorder tests](../../codex-rs/rollout/src/recorder_tests.rs#L1056) include `tool_intent_requires_directory_sync_after_ordinary_writes`. Added `deferred_intent_is_materialized_by_flush_without_persist`, `first_intent_requires_sync_of_created_directories` and `recovered_intent_and_each_result_require_separate_file_syncs`. |
+| Run in order and sync each result before the next tool or inference. Preserve IDs and metadata through preparation. | [Sequential dispatch](../../codex-rs/core/src/session/turn.rs#L3421), [media preparation](../../codex-rs/core/src/session/mod.rs#L4280), [persistence filter](../../codex-rs/rollout/src/policy.rs#L93) and the same flush as intents | Added recorder `recovered_intent_and_each_result_require_separate_file_syncs`, Recovery `fail-result`, `fail-last`, `crash-between`, `crash-complete`, `retry-results` and Core `journal_outcome_survives_resize_but_the_notice_has_no_journal_entry`. |
+| A retry must never replay the request that produced a dispatched group. Bound opening retries and respect server backoff. | [Skel retry configuration](../../codex-rs/skel/src/config.rs#L526), [sampling loop](../../codex-rs/core/src/session/turn.rs#L2467), [handle_response_stream_error](../../codex-rs/core/src/responses_retry.rs#L110) | Added Recovery `retry-results` and Routes `check_broken_batches` retry. Chat `rate-limited`, `unavailable`, `no-headers`, `unauthorized`, `unsupported` cover opening failures. |
+| An abandoned group blocks further admission within the same session. | [PendingToolGroup](../../codex-rs/core/src/session/turn.rs#L3418) and the [pre-sampling check](../../codex-rs/core/src/session/turn.rs#L3506) | Added Core `journal_owner_drop_during_intent_recording_blocks_a_second_group`. |
+| Cancellation resolves admitted calls in order, including aborted and undispatched work. | [dispatch_call](../../codex-rs/core/src/stream_events_utils.rs#L514), [group loop](../../codex-rs/core/src/session/turn.rs#L3426) | Recovery `interrupt`, `cancel`, `deny` and `batch-deny` check cold replay and worktree contents. |
+| Scan the canonical file under writer ownership, even with cached history or a checkpoint. Reject torn records or missing results before any request, including reads. | [Lock and scan](../../codex-rs/thread-store/src/local/live_writer.rs#L94), [check_tool_journal](../../codex-rs/thread-store/src/local/live_writer.rs#L508), [finish](../../codex-rs/history/src/tool_journal.rs#L253) | Routes `check_resume` and `check_crash`, Chat `batch`. Added competing lock, Chat `read`, Recovery `crash-between` and `crash-compaction`. |
+| Reuse completed pairs on the first cold request without executing them again. | [Resume history](../../codex-rs/thread-store/src/local/live_writer.rs#L128), [Chat projection](../../codex-rs/core/src/client/chat.rs#L257) | Routes `check_resume` trims the file after a result. Added Recovery `crash-complete` checks a real process exit, both recorded outputs and both effects. |
+| Summarize without tools. Keep the original task, recent constraints, newest complete group, its diff and failing check, and its associated Chat text. | [latest_group](../../codex-rs/history/src/tool_journal.rs#L32), [build_compacted_history_with_limit](../../codex-rs/core/src/compact.rs#L776), [is_chat_group_message](../../codex-rs/core/src/client/chat.rs#L346) | Recovery `threshold` and `overflow` compare live and cold requests. Added Core `journal_pins_task_and_group_or_stops_compaction` and history `invalid_latest_group_stops_compaction_and_cannot_be_repaired_by_a_checkpoint`. |
+| Require the latest group in every checkpoint and compare all retained groups to the original intents. A checkpoint cannot supply a missing canonical result. | [ToolJournalScan::observe](../../codex-rs/history/src/tool_journal.rs#L161) compares ordered intent hashes and the final turn and step of both scans. | History `checkpoint_replays_only_whole_groups_from_the_same_rollout`, Recovery `check_damaged_checkpoint`, Routes `check_resume`. Added `checkpoint_without_journal_metadata_is_only_valid_before_the_first_group` and `every_checkpoint_must_end_with_the_latest_canonical_step`. |
+| On overflow, compact at most once before accepted output when previous work exists. Stop on a second overflow or unusable summary. Never trim a group one call at a time. | [Overflow eligibility](../../codex-rs/core/src/session/turn.rs#L2244), [single retry](../../codex-rs/core/src/session/turn.rs#L2492), [summary validation](../../codex-rs/core/src/compact.rs#L923), [Chat usage](../../codex-rs/core/src/client/chat.rs#L378) and [encoded size check](../../codex-rs/codex-api/src/endpoint/chat.rs#L59) | Recovery `overflow`, `repeated`, `summary-overflow`, `invalid-summary`, `estimate`, Chat `check_compaction` and Routes `check_routes` (oversized fresh prompt). |
+
+## Why the UUID is sufficient for this retry loop
+
+The UUID is minted on admission. It does not deduplicate model requests.
+The guard is the control flow. [Deferred calls](../../codex-rs/core/src/session/turn.rs#L3955)
+belong to one attempt. An error or missing completion bypasses the group.
+[In-stream resampling](../../codex-rs/core/src/session/turn.rs#L4245) clears the
+vector and resets completion. That branch is a Guardian review mechanism.
+[ResponseResampling::filter](../../codex-rs/core/src/guardian/response_resampling.rs#L63)
+ends review buffering when it sees a dispatchable call. There is no ordinary
+Skel fixture that reaches this branch with a nonempty vector. The disconnect
+test exercises the outer retry, with complete-response buffering enabled.
+
+A successful group can only follow an already successful stream outcome.
+Afterward, cancellation returns `TurnAborted`,
+[ResponseWork::finish](../../codex-rs/core/src/rollout_budget/work_gate.rs#L115)
+returns success, and the outer loop immediately returns the result.
+A group error is fatal. [PendingToolGroup](../../codex-rs/core/src/session/turn.rs#L3506)
+also blocks further sampling in the same session if the task disappears after
+admission. The [owner-drop test](../../codex-rs/core/src/session/turn_tests.rs#L23)
+drops the group future during intent recording and verifies that a second
+group in the same session fails with a fatal error.
+
+## What survives
+
+- The recorder sets the sync flag at enqueue time. Background writes can
+  drain the queue without clearing it. An explicit flush reopens and retries
+  failed writes, then calls `sync_data` on the file and, on Unix, `sync_all`
+  on the tracked directories. A failed barrier leaves the flag set.
+- Preparation preserves the journal envelope and call ID on Skel's text
+  results. Media content can change. When enabled, an image resize can add
+  an unmarked notice. [The metadata guard](../../codex-rs/core/src/session/inject.rs#L349)
+  rejects that batch before append. Skel [disables view_image](../../codex-rs/skel/src/config.rs#L632).
+- Local compaction distinguishes an unmarked window from a failed scan.
+  A malformed or unfinished latest group returns a fatal error before
+  replacement. A valid group keeps its original task and associated Chat
+  text even under a one-token user budget.
+- At each checkpoint the canonical scan must have no pending calls. The
+  replacement must end its journal with the same turn and step, even if
+  an older step used identical calls. Earlier complete groups can be
+  omitted. A checkpoint never advances the canonical scan. Unmarked legacy
+  history remains readable before the first journaled group.
+- Recovery `threshold` changes an argument, strips the journal tags, removes
+  the metadata sidecar with the original arguments restored, and drops the
+  entire group. Each attempt must fail without traffic or a rollout write.
+  These checks rely on the canonical records and do not authenticate the file.
+- On uncertainty, Skel refuses inference and tells the operator to inspect
+  and resolve changes. The plan's inspection step is manual. Skel performs
+  no automated reconciliation.
+
+## Verification
+
+All 59 recovery cases and the standalone interrupt check passed on both
+Debian 12.15 ARM64 and macOS ARM64. The recovery suite ran 19 device
+Responses, 20 device Chat and 20 hosted Chat cases against local fixtures.
+On Linux, the `LD_PRELOAD` helper injected three write errors and three
+abrupt exits on each route. A separate check verified the exact byte prefix
+left by each fault and an unmodified control write.
+
+The Linux run used the working tree based on `48e041cf8d`, Rust 1.100.1,
+glibc 2.36 and Python 3.11.2 on Docker Desktop's ARM64 Linux 7.0.14-linuxkit
+VM. The offline locked debug build used system OpenSSL with debug information
+and incremental compilation disabled. The binary's SHA-256 was
+`c13d83e33ec12fa7818f954b8688b115d5852570368a54ffbcb2173f3666d11f`.
+The test container ran as UID 65534 with no capabilities, external network
+or host mounts. Docker's default seccomp filter blocked user namespaces,
+so this isolated container ran without that outer filter. Skel used
+bubblewrap 0.8.0. Native x86-64 Linux qualification remains open.
+
+The first Linux run exposed a false pass. The shell recorded PIDs 2 and 3
+inside bubblewrap, which were unrelated to the verifier's PID namespace.
+The [shared verifier](../../scripts/verify_skel.py) now resolves both
+markers through `NSpid` in the CLI's descendant tree before sending SIGINT.
+A missing or ambiguous match fails the test. The suite passed again with
+the corrected checks.
+
+On macOS, the locked build, all 53 history tests, four recorder tests,
+32 selected Core tests, route checks and 58 Chat cases also passed. The
+Chat suite includes valid and invalid eight-call batches on both routes.
+
+## Reproduction
+
+Run from the repository root. The local recovery verifier uses a C compiler
+and a [test-only write fault helper](../../scripts/skel_journal_fault.c) on macOS or
+Linux. The helper stops the process inside a real rollout write, after writing
+a complete result line or part of a checkpoint. This precedes the recorder's
+sync acknowledgement. The tests distinguish process exit from power loss.
+The recorder tests separately force sync failures. Resume runs without the helper.
+
+```sh
+(cd codex-rs && cargo test --locked -p codex-history)
+(cd codex-rs && cargo test --locked -p codex-rollout --lib intent)
+(cd codex-rs && cargo test --locked -p codex-core --lib -- compact::tests:: record_initial_history_reconstructs_ journal_)
+(cd codex-rs && cargo build --locked -p skel)
+python3 scripts/verify_agent_routes.py --binary codex-rs/target/debug/skel
+python3 scripts/verify_skel_chat.py --binary codex-rs/target/debug/skel
+python3 scripts/verify_skel_recovery.py --binary codex-rs/target/debug/skel
+python3 scripts/verify_skel.py --cli skel --binary codex-rs/target/debug/skel --case interrupt
+```
+
+Use `--case threshold` to isolate the checkpoint checks across device
+Responses, device Chat and loopback TLS hosted Chat.
