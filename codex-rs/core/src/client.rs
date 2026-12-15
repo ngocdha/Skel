@@ -2401,17 +2401,29 @@ impl ResponsesHttpExecutor<'_> {
                 result_body_destination.as_ref(),
                 &request.input,
             );
-            let stream_result = client
-                .stream_request_with_observer(request, options, |wire| {
-                    inference_trace_attempt.record_started(
-                        wire.clone(),
-                        self.client
-                            .prepared_prompt_for_trace(&inference_trace_attempt, prompt),
-                        history_ids,
-                        || Ok(None),
-                    );
-                })
-                .await;
+            let opening = client.stream_request_with_observer(request, options, |wire| {
+                inference_trace_attempt.record_started(
+                    wire.clone(),
+                    self.client
+                        .prepared_prompt_for_trace(&inference_trace_attempt, prompt),
+                    history_ids,
+                    || Ok(None),
+                );
+            });
+            // The SSE idle timer starts after headers. Bound the opening wait
+            // separately on Skel routes, leaving retries and tracing to Core.
+            let provider = self.client.state.provider.info();
+            let stream_result = if provider
+                .capabilities
+                .and_then(|caps| caps.validated_route)
+                .is_some()
+            {
+                tokio::time::timeout(provider.stream_idle_timeout(), opening)
+                    .await
+                    .unwrap_or(Err(ApiError::Transport(TransportError::Timeout)))
+            } else {
+                opening.await
+            };
 
             match stream_result {
                 Ok(stream) => {

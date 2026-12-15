@@ -26,7 +26,7 @@ in an existing case.
 | Sync **all** intents before constructing even the first tool future. Stop on failure. | [run_journaled_group](../../codex-rs/core/src/session/turn.rs#L3391), [record_journal_items](../../codex-rs/core/src/session/inject.rs#L339), [record_prepared_items](../../codex-rs/core/src/session/mod.rs#L4611) | Routes `check_crash`. Added Recovery `fail-intent` injects an I/O error on the second intent and expects no effects. |
 | Explicit flush covers deferred creation, directory creation, drained queues and reopened files. | [write_and_project](../../codex-rs/thread-store/src/local/live_writer.rs#L569), [directory selection](../../codex-rs/rollout/src/recorder.rs#L1719), [add_items and flush](../../codex-rs/rollout/src/recorder.rs#L1816), [reopen](../../codex-rs/rollout/src/recorder.rs#L1864) | [Recorder tests](../../codex-rs/rollout/src/recorder_tests.rs#L1056) include `tool_intent_requires_directory_sync_after_ordinary_writes`. Added `deferred_intent_is_materialized_by_flush_without_persist`, `first_intent_requires_sync_of_created_directories` and `recovered_intent_and_each_result_require_separate_file_syncs`. |
 | Run in order and sync each result before the next tool or inference. Preserve IDs and metadata through preparation. | [Sequential dispatch](../../codex-rs/core/src/session/turn.rs#L3421), [media preparation](../../codex-rs/core/src/session/mod.rs#L4280), [persistence filter](../../codex-rs/rollout/src/policy.rs#L93) and the same flush as intents | Added recorder `recovered_intent_and_each_result_require_separate_file_syncs`, Recovery `fail-result`, `fail-last`, `crash-between`, `crash-complete`, `retry-results` and Core `journal_outcome_survives_resize_but_the_notice_has_no_journal_entry`. |
-| A retry must never replay the request that produced a dispatched group. Bound opening retries and respect server backoff. | [Skel retry configuration](../../codex-rs/skel/src/config.rs#L526), [sampling loop](../../codex-rs/core/src/session/turn.rs#L2467), [handle_response_stream_error](../../codex-rs/core/src/responses_retry.rs#L110) | Added Recovery `retry-results` and Routes `check_broken_batches` retry. Chat `rate-limited`, `unavailable`, `no-headers`, `unauthorized`, `unsupported` cover opening failures. |
+| A retry must never replay the request that produced a dispatched group. Bound opening retries and respect server backoff. | [Skel retry configuration](../../codex-rs/skel/src/config.rs#L526), [sampling loop](../../codex-rs/core/src/session/turn.rs#L2467), [handle_response_stream_error](../../codex-rs/core/src/responses_retry.rs#L110) | Recovery `retry-results`, `disconnect-results`, `mixed-results`, `no-headers` and Routes `check_broken_batches` retry. Chat `rate-limited`, `unavailable`, `no-headers`, `unauthorized`, `unsupported` cover opening failures. |
 | An abandoned group blocks further admission within the same session. | [PendingToolGroup](../../codex-rs/core/src/session/turn.rs#L3418) and the [pre-sampling check](../../codex-rs/core/src/session/turn.rs#L3506) | Added Core `journal_owner_drop_during_intent_recording_blocks_a_second_group`. |
 | Cancellation resolves admitted calls in order, including aborted and undispatched work. | [dispatch_call](../../codex-rs/core/src/stream_events_utils.rs#L514), [group loop](../../codex-rs/core/src/session/turn.rs#L3426) | Recovery `interrupt`, `cancel`, `deny` and `batch-deny` check cold replay and worktree contents. |
 | Scan the canonical file under writer ownership, even with cached history or a checkpoint. Reject torn records or missing results before any request, including reads. | [Lock and scan](../../codex-rs/thread-store/src/local/live_writer.rs#L94), [check_tool_journal](../../codex-rs/thread-store/src/local/live_writer.rs#L508), [finish](../../codex-rs/history/src/tool_journal.rs#L253) | Routes `check_resume` and `check_crash`, Chat `batch`. Added competing lock, Chat `read`, Recovery `crash-between` and `crash-compaction`. |
@@ -95,6 +95,43 @@ group in the same session fails with a fatal error.
 
 ## Verification
 
+On 15 December 2026, the working tree based on `34343e8be0` passed 88
+recovery cases on macOS 27.2.1 ARM64. The offline locked debug build used
+Rust 1.100.1 with debug information and incremental compilation disabled.
+Its SHA-256 was
+`2cfed70be090ad00ef43a4eff12d0de0eb7ab6fa112e753eb6d6968c98e21fe3`.
+
+Before the fix, device Responses was still waiting for headers after seven
+seconds with a one-second idle limit. The SSE reader only started its
+timer after headers arrived. [Core](../../codex-rs/core/src/client.rs#L2413)
+now applies the timeout while opening HTTP streams on validated Skel
+routes. The ordinary Codex path retains its previous behavior.
+
+The table counts attempts to send the two saved results. It excludes
+the initial request that produced the writes and the cold resume.
+
+| Route | Cases passed | Missing stream terminator | HTTP 503 then missing terminator | No headers |
+| --- | ---: | ---: | ---: | ---: |
+| Device Responses | 22 | 2 | 2 | 2 |
+| Device Chat | 23 | 1 | 2 | 2 |
+| Hosted Chat | 23 | 1 | 2 | 2 |
+| Hosted Responses | 20 | 5 | 5 | Core test only |
+
+Chat stops on EOF after the stream opens. Responses can retry the same
+request within the remaining budget. All retries carried the same JSON
+body. The incomplete proposal for a third write never appeared in history
+or a later request. After cold resume, the sentinel still contained `12`
+and the journal contained exactly two intents and two outcomes.
+
+The no-headers fixture sets a one-second limit and one retry. The built-in
+hosted provider uses a fixed default, so [Core tests](../../codex-rs/core/src/client_tests.rs#L1012)
+exercise both validated route markers and a stock control with delayed
+headers. All 71 Core client and retry tests and 10 Skel tests passed.
+The same binary passed 21 Responses cases, 58 Chat cases, five hosted
+Responses TLS cases, route checks and both macOS network checks. The
+protocol fixtures used loopback servers only. The 11 new recovery cases
+have only run on macOS ARM64.
+
 On 15 December 2026, the working tree based on `5edd314b4b` passed 77 local
 recovery cases on macOS 27.2.1 ARM64. These included 19 device Responses,
 20 device Chat, 20 hosted Chat and 18 hosted Responses cases. Hosted
@@ -147,6 +184,7 @@ The recorder tests separately force sync failures. Resume runs without the helpe
 (cd codex-rs && cargo test --locked -p codex-rollout --lib intent)
 (cd codex-rs && cargo test --locked -p codex-core --lib -- compact::tests:: record_initial_history_reconstructs_ journal_)
 (cd codex-rs && cargo test --locked -p codex-core --lib -- compact::tests:: compact_remote_v2:: compact_remote_history::)
+(cd codex-rs && cargo test --locked -p codex-core --lib -- responses_http_bounds_header_wait_only_on_validated_routes)
 (cd codex-rs && cargo test --locked -p skel)
 (cd codex-rs && cargo build --locked -p skel)
 python3 scripts/verify_skel_hosted_responses.py --binary codex-rs/target/debug/skel

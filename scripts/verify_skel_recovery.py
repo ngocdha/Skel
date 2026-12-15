@@ -1,4 +1,4 @@
-"""Qualify compaction, context recovery and restart on four loopback routes."""
+"""Qualify compaction, transport failures and restart on four loopback routes."""
 
 import argparse
 import hashlib
@@ -75,15 +75,19 @@ EDITED = BROKEN.replace("n - 1", "n - 2")
 # per token over the entire JSON request, including the catalog.
 CHAT_LIMIT = (16384 * 95 // 100) * 4
 # Expected complete journal lines, marker contents and POST count at process exit.
-JOURNAL_CASES = {
+WRITE_FAULTS = {
     "fail-intent": (1, b"", 1),
     "fail-result": (2, b"1", 1),
     "fail-last": (3, b"12", 1),
     "crash-between": (3, b"1", 1),
     "crash-complete": (4, b"12", 1),
     "crash-compaction": (4, b"12", 2),
-    "retry-results": (4, b"12", 3),
 }
+# After two durable writes, interrupt the request carrying their results.
+# Keep persistent faults active until process exit, independent of POST count.
+RESULT_CASES = ("retry-results", "disconnect-results", "mixed-results", "no-headers")
+JOURNAL_CASES = (*WRITE_FAULTS, *RESULT_CASES)
+UNCOMMITTED = [("discarded-call", "printf 3 >> sentinel")]
 ORDERED = [
     ("first", "printf 1 >> sentinel; printf 'café first'"),
     ("second", "printf 2 >> sentinel; printf 'second result'"),
@@ -100,7 +104,9 @@ CASES = (
 )
 
 
-def output(chat, index, text, calls=(), tokens=100, *, remote_summary=False):
+def output(
+    chat, index, text, calls=(), tokens=100, *, remote_summary=False, complete=True
+):
     """Emit equivalent native steps, including a message alongside the tool group."""
     functions = [
         {
@@ -133,7 +139,7 @@ def output(chat, index, text, calls=(), tokens=100, *, remote_summary=False):
                 }
             )
             + b"\n\n"
-            + DONE
+            + (DONE if complete else b"")
         )
     rid = f"resp_{index}"
     items = (
@@ -174,6 +180,8 @@ def output(chat, index, text, calls=(), tokens=100, *, remote_summary=False):
             },
         },
     ]
+    if not complete:
+        events.pop()  # response.completed
     return b"".join(b"data: " + encode(event) + b"\n\n" for event in events)
 
 
@@ -223,9 +231,20 @@ class RecoveryFixture(ChatFixture):
             if index == 1:
                 tokens = 12500 if case == "crash-compaction" else 100
                 payload = output(server.chat, index, "Checking.", ORDERED, tokens)
-            elif case == "retry-results" and index == 2:
+            elif case in ("retry-results", "mixed-results") and index == 2:
                 status = 503
                 payload = encode({"error": {"message": "try again"}})
+            elif case == "no-headers" and not server.resuming:
+                # Wait for client cancellation, past the subprocess watchdog.
+                self.connection.settimeout(35)
+                self.connection.recv(1)
+                return
+            elif (
+                case in ("disconnect-results", "mixed-results") and not server.resuming
+            ):
+                # Deliver a valid write proposal but close the SSE stream
+                # before [DONE] or response.completed authorizes dispatch.
+                payload = output(server.chat, index, "", UNCOMMITTED, complete=False)
             else:
                 payload = output(
                     server.chat, index, "OK" if request.get("tools") else SUMMARY
@@ -308,6 +327,8 @@ def configure(server, root):
         config = WINDOW + fixture_config(server, "fixture-model", *policy)
         if server.case in JOURNAL_CASES:
             config = config.replace("max_retries = 0", "max_retries = 1")
+        if server.case == "no-headers":
+            config += "stream_idle_timeout_ms = 1000\n"
         if server.chat:
             config = config.replace('"responses"', '"chat"')
         if server.hosted:
@@ -536,10 +557,23 @@ def journal_fault_env(root, case):
 
 def check_journal(cli, server, root, env, cwd):
     case = server.case
-    retry = case == "retry-results"
+    server.resuming = False
+    network = case in RESULT_CASES
     torn = case == "crash-compaction"
-    count, effects, posts = JOURNAL_CASES[case]
-    faults = {} if retry else journal_fault_env(server.ca.parent, case)
+    if network:
+        # Chat treats an opened stream failure as terminal. Responses can
+        # repeat the uncommitted step within the same opening/stream budget.
+        if server.chat and case == "disconnect-results":
+            retries = 0
+        elif server.remote and case != "retry-results":
+            retries = 4
+        else:
+            retries = 1
+        count, effects, posts = 4, b"12", 2 + retries
+        faults = {}
+    else:
+        count, effects, posts = WRITE_FAULTS[case]
+        faults = journal_fault_env(server.ca.parent, case)
 
     def run(thread=None):
         return subprocess.run(
@@ -562,12 +596,31 @@ def check_journal(cli, server, root, env, cwd):
             "failed append acknowledged",
             detail,
         )
+    elif network:
+        success = case == "retry-results"
+        events = list(map(json.loads, proc.stdout.splitlines()))
+        require(
+            proc.returncode == int(not success)
+            and events
+            and events[-1]["type"] == ("turn.completed" if success else "turn.failed"),
+            "unexpected network outcome",
+            detail,
+        )
+        if not success:
+            reason = (
+                "EOF before [DONE]"
+                if server.chat
+                else "stream closed before response.completed"
+            )
+            if case == "no-headers":
+                reason = "timed out"
+            require(reason in events[-1]["data"]["message"], "wrong failure", detail)
     else:
-        require(proc.returncode == (0 if retry else 86), "journal exit", detail)
+        require(proc.returncode == 86, "journal exit", detail)
     require(
         len(server.requests) == posts,
-        "unexpected request",
-        detail,
+        "unexpected request count",
+        f"{len(server.requests)} vs {posts}: {detail}",
     )
     (path,) = (root / "home/sessions").rglob("*.jsonl")
     original = path.read_bytes()
@@ -615,6 +668,7 @@ def check_journal(cli, server, root, env, cwd):
         detail,
     )
     attempts = len(server.attempts)
+    server.resuming = True
     resumed = run(thread)
     if torn or count < 4:
         reason = "damaged rollout record" if torn else "uncertain tool outcome"
@@ -631,14 +685,21 @@ def check_journal(cli, server, root, env, cwd):
         outputs = [
             (r["payload"]["call_id"], r["payload"]["output"]) for r in journal[2:]
         ]
+        events = list(map(json.loads, resumed.stdout.splitlines()))
+        history = path.read_bytes()
         require(
             resumed.returncode == 0
+            and events
+            and events[0]["data"]["thread_id"] == thread
+            and events[-1]["type"] == "turn.completed"
             and len(server.requests) == posts + 1
             and "café first" in outputs[0][1]
             and "second result" in outputs[1][1]
             and all(results_for(r) == outputs for r in server.requests[1:])
-            and (not retry or server.requests[1] == server.requests[2])
-            and path.read_bytes().count(b'"tool_journal"') == 4,
+            and all(r == server.requests[1] for r in server.requests[2:posts])
+            and "discarded-call" not in str(server.requests)
+            and b"discarded-call" not in history
+            and history.count(b'"tool_journal"') == 4,
             "lost or repeated results",
             f"{case}: {resumed.stderr[-500:]} {list(map(results_for, server.requests))}",
         )
@@ -880,8 +941,11 @@ if __name__ == "__main__":
         if route.endswith("-chat"):
             cases = (*CASES, "estimate")
         elif remote:
-            # A hosted overflow is terminal, so a second overflow cannot occur.
-            cases = tuple(case for case in CASES if case != "repeated")
+            # Hosted overflow is terminal. The built-in provider has a fixed
+            # idle timeout, so its delayed headers are covered in Core tests.
+            cases = tuple(
+                case for case in CASES if case not in ("repeated", "no-headers")
+            )
         if args.case:
             if args.case not in cases:
                 if args.route:

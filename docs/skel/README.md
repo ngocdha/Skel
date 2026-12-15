@@ -166,6 +166,12 @@ The profile name `chatgpt` is reserved. Skel refuses it before loading
 credentials until it can verify subscription-only billing. Other hosted
 profiles can incur charges. The loopback tests below need no account.
 
+On both HTTP APIs, `stream_idle_timeout_ms` bounds each attempt to open
+the stream, including the wait for response headers. After the stream
+opens, the idle timer applies to the incoming events. The default is
+five minutes. A retry starts a new timer. This setting does not limit
+the total duration of a turn.
+
 Skel exposes `exec_command`, `write_stdin`, `apply_patch` where supported,
 and [`read`](../../codex-rs/skel/src/read.rs). Both protocols use the same
 `read` handler. It opens a file under the turn’s filesystem permissions
@@ -199,11 +205,10 @@ use a configured HTTPS proxy. A real hosted endpoint may incur API charges.
 The local verifier supplies a synthetic key and needs no account.
 Neither Chat route falls back to Responses. The smaller of
 `request_max_retries` and `stream_max_retries` bounds retries before the stream
-opens. The idle timeout also bounds the wait for response headers. Skel waits
-for completion before releasing a tool batch. Remote thread configuration remains
-Responses-only. The retired `ollama-chat` alias stays invalid. Use a fresh
-thread for each route. Crash recovery and live provider compatibility
-still need Phase 4 qualification.
+opens. Skel waits for completion before releasing a tool batch.
+Remote thread configuration remains Responses-only. The retired
+`ollama-chat` alias stays invalid. Use a fresh thread for each route.
+Crash recovery and live provider compatibility still need Phase 4 qualification.
 
 Device inference requires a numeric loopback address, an explicit port and
 the HTTP path `/v1`. Requests bypass inherited proxies and reject redirects.
@@ -404,6 +409,10 @@ on macOS arm64. The added 18 hosted Responses cases cover native compaction,
 cold resume, faults and approvals over loopback TLS. The [journal review](tool-journal-review.md#verification)
 records the failure before the fix and the passing build hash.
 
+On 15 December, the build based on `34343e8be0` passed 88 recovery cases
+on macOS arm64. The [journal review](tool-journal-review.md#verification)
+records the timeout fix and the retry limits observed after two writes.
+
 The earlier device build based on `f8a7083f72` also passed the route
 checks, 19 Responses cases, 51 Chat cases including two inspection controls, 38 recovery cases and two
 macOS [network checks](../../scripts/verify_skel_device_network.py).
@@ -440,6 +449,10 @@ The suite checks the following behaviors.
 - Three injected write failures and three abrupt exits check dispatch order,
   restart after the final result and rejection of a torn checkpoint. See
   the [journal review](tool-journal-review.md#verification) for Linux and macOS results.
+- `disconnect-results` drops the stream after a third write is proposed.
+  `mixed-results` first returns HTTP 503. Neither case executes that write.
+  `no-headers` stalls the request carrying the two saved results on the
+  three configurable routes. A fresh process replays both results once.
 - A 16,384-token window and scripted usage trigger compaction. The summary
   omits the diff and failing test. Both results and a late instruction
   survive the next request and a fresh process. Changing a call in the

@@ -41,6 +41,7 @@ use codex_model_provider::SharedModelProvider;
 use codex_model_provider::create_model_provider;
 use codex_model_provider_info::CHATGPT_CODEX_BASE_URL;
 use codex_model_provider_info::ModelProviderInfo;
+use codex_model_provider_info::ValidatedRoute;
 use codex_model_provider_info::WireApi;
 use codex_model_provider_info::create_oss_provider_with_base_url;
 use codex_models_manager::manager::SharedModelsManager;
@@ -1006,6 +1007,75 @@ fn websocket_continuation_reports_unavailable_response_state() {
         session.prepare_websocket_request(&request).err(),
         Some(NonIncrementalReason::NoPreviousResponseId),
     );
+}
+
+#[test_case::test_case(Some(ValidatedRoute::Device); "device")]
+#[test_case::test_case(Some(ValidatedRoute::HostedResponses); "hosted")]
+#[test_case::test_case(None; "stock")]
+#[tokio::test]
+async fn responses_http_bounds_header_wait_only_on_validated_routes(
+    route: Option<ValidatedRoute>,
+) -> anyhow::Result<()> {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/responses"))
+        .respond_with(
+            ResponseTemplate::new(/*status*/ 200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(concat!(
+                    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp-1\"}}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp-1\"}}\n\n",
+                ))
+                .set_delay(Duration::from_millis(500)),
+        )
+        .mount(&server)
+        .await;
+    let mut provider =
+        create_oss_provider_with_base_url(&format!("{}/v1", server.uri()), WireApi::Responses);
+    provider.stream_idle_timeout_ms = Some(100);
+    provider
+        .capabilities
+        .get_or_insert_default()
+        .validated_route = route;
+    let mut client = test_model_client(SessionSource::Cli);
+    Arc::get_mut(&mut client.state).unwrap().provider =
+        create_model_provider(provider, /*auth_manager*/ None);
+    let metadata = test_responses_metadata_for_client(
+        &client,
+        /*turn_id*/ None,
+        format!("{}:0", client.state.thread_id),
+        /*parent_thread_id*/ None,
+        TestCodexResponsesRequestKind::Turn,
+    );
+    let result = client
+        .new_session()
+        .stream(
+            &Arc::new(Prompt::default()),
+            &test_model_info(),
+            &test_session_telemetry(),
+            /*effort*/ None,
+            codex_protocol::config_types::ReasoningSummary::None,
+            /*service_tier*/ None,
+            &metadata,
+            &InferenceTraceContext::disabled(),
+        )
+        .await;
+    if route.is_some() {
+        assert!(
+            matches!(result, Err(err) if matches!(err.details(), CodexErrorDetails::RequestTimeout))
+        );
+    } else {
+        let mut stream = result?;
+        let mut completed = false;
+        while let Some(event) = stream.next().await {
+            if let ResponseEvent::Completed { response_id, .. } = event? {
+                assert_eq!(response_id, "resp-1");
+                completed = true;
+            }
+        }
+        assert!(completed);
+    }
+    Ok(())
 }
 
 #[tokio::test]
