@@ -7,6 +7,7 @@ pub use codex_app_server_protocol::ServerNotification;
 pub use codex_app_server_protocol::item_event_to_server_notification;
 pub use codex_arg0::Arg0DispatchPaths;
 pub use codex_arg0::arg0_dispatch_or_else;
+pub use codex_arg0::arg0_dispatch_with_setup;
 pub use codex_config::ConfigLayerStack;
 pub use codex_config::ConfigLoadOptions;
 pub use codex_config::ConfigRequirements;

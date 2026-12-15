@@ -274,14 +274,6 @@ def probe(cli, server, root, model, arm):
         ):
             return {"legacy_rejected_before_request": True}
         raise RuntimeError("The legacy-profile behavior changed")
-    if cli.kind == "skel" and model != "fixture-model":
-        if (
-            proc.returncode
-            and not server.requests
-            and "requires Code Mode" in proc.stderr
-        ):
-            return {"code_mode_rejected_before_request": True}
-        raise RuntimeError(f"Expected rejection of Code Mode. {proc.stderr[-600:]}")
     if proc.returncode or not server.requests:
         raise RuntimeError(f"Fixture failed for {model} {arm}. {proc.stderr[-600:]}")
     data = summarize(server.requests)

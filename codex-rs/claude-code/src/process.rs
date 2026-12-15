@@ -5,7 +5,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, poll};
 use nix::sys::signal::{Signal, killpg};
@@ -57,7 +57,7 @@ pub fn run(
         reaped: false,
     };
     let spawn_us = start.elapsed().as_micros();
-    let mut stdout = group.child.stdout.take().unwrap();
+    let mut stdout = group.child.stdout.take().context("child has no stdout")?;
     let mut data = Vec::new();
     let mut first_stdout_us = None;
     let mut buf = [0; 4096];

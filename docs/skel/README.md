@@ -649,7 +649,13 @@ and the configured attempt limit. On the device route a scripted model loops
 past a small window while reporting usage only on request. The turn must
 compact before the window fills. Both device protocols also check that
 workspace-write refuses a write above the working directory and a write to
-the Git index.
+the Git index. Those cases grant the working directory alone, because the
+default policy also allows the temporary directories and Linux puts the
+fixture checkout under `/tmp`. Each first proves that a write inside the
+working directory succeeds, then judges the denial by exit status, files and
+the index. The error text differs between macOS and Linux. The Responses
+verifier separately checks that the default policy lets a command write to
+its temporary directory.
 
 The verifier creates fresh repositories with root and nested instructions, a
 tracked dirty file, a failing Python test and an optional unwanted MCP server.

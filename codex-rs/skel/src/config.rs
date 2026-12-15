@@ -79,15 +79,9 @@ pub(crate) fn network_policy(
     Ok(policy)
 }
 
-/// Select the host home before arg0 creates aliases or loads dotenv.
+/// Select the host home after arg0 dispatches helpers and before it loads
+/// dotenv or creates aliases.
 pub fn isolate_home() -> anyhow::Result<()> {
-    // The filesystem helper runs with a scrubbed environment and may not
-    // access any home. arg0 handles it before any config or auth lookup.
-    if std::env::args_os().nth(1).as_deref()
-        == Some(codex_exec_server::CODEX_FS_HELPER_ARG1.as_ref())
-    {
-        return Ok(());
-    }
     let user = dirs::home_dir().context("cannot resolve home directory")?;
     let home = std::env::var_os("SKEL_HOME")
         .map(PathBuf::from)
@@ -290,11 +284,10 @@ impl Route {
                 .is_none_or(|n| n > 0 && window.is_none_or(|w| n <= w)),
             "model_auto_compact_token_limit must be positive and fit model_context_window"
         );
-        let features = cfg
-            .features
-            .as_ref()
-            .map(|f| f.entries())
-            .unwrap_or_default();
+        let features = match &cfg.features {
+            Some(features) => features.entries(),
+            None => Default::default(),
+        };
         for feature in [
             Feature::CodeMode,
             Feature::CodeModeOnly,

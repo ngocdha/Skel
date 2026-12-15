@@ -32,7 +32,7 @@ use codex_core_api::StartThreadOptions;
 use codex_core_api::ThreadId;
 use codex_core_api::ThreadManager;
 use codex_core_api::ThreadStoreBuilder;
-use codex_core_api::arg0_dispatch_or_else;
+use codex_core_api::arg0_dispatch_with_setup;
 use codex_core_api::build_startup_models;
 use codex_core_api::find_codex_home;
 use codex_core_api::init_state_db;
@@ -93,7 +93,7 @@ enum Command {
 
 fn main() -> ExitCode {
     // Let the runtime and the arg0 alias guard drop before returning the status.
-    match config::isolate_home().and_then(|()| arg0_dispatch_or_else(run)) {
+    match arg0_dispatch_with_setup(config::isolate_home, run) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) if matches!(err.downcast_ref::<Outcome>(), Some(Outcome::Denied)) => {
             ExitCode::from(3)

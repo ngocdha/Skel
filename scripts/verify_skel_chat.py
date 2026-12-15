@@ -12,7 +12,17 @@ from pathlib import Path
 
 from probe_agent_profile import CATALOG, Cli, encode, fixture_config, fixture_env
 from verify_agent_routes import check_no_calls
-from verify_skel import FIXED, PATCH, PROMPT, checkout, require, snapshot, verify
+from verify_skel import (
+    ALLOWED,
+    FIXED,
+    PATCH,
+    PROMPT,
+    WORKSPACE_ONLY,
+    checkout,
+    require,
+    snapshot,
+    verify,
+)
 
 FAILURES = (
     "invalid",
@@ -57,10 +67,11 @@ PATCH_TEXT = PATCH.split("\n", 1)[1].removesuffix("PATCH")
 INSPECTIONS = ("inspect-read-only", "inspect-workspace-write")
 # Writes a workspace-write policy must refuse: above the working directory and
 # into repository metadata. Each maps to its command and a marker in the denial.
+# A read-only policy must refuse the repair itself.
 DENIED = {
     "inspect-read-only": (f"printf '%s' '{FIXED}' > counter.py", "counter.py"),
-    "inspect-outside": ("printf x > ../outside.txt", "outside.txt"),
-    "inspect-git": ("git add -A", "index.lock"),
+    "inspect-outside": (ALLOWED + "printf x > ../outside.txt", "outside.txt"),
+    "inspect-git": (ALLOWED + "git add -A", "index.lock"),
 }
 INSPECTIONS += tuple(case for case in DENIED if case not in INSPECTIONS)
 # A model whose tokenizer is denser than four bytes per token, on a small window.
@@ -468,6 +479,8 @@ def check(cli, server, case, root):
         catalog.write_text(json.dumps({"models": [model]}))
         config = f"model_catalog_json = {json.dumps(str(catalog))}\n" + config
     config = config.replace('"responses"', '"chat"')
+    if denied and sandbox == "workspace-write":
+        config += WORKSPACE_ONLY
     (home / "config.toml").write_text(config)
     (home / "freehand.config.toml").write_text("")
     server.case, server.requests, server.attempts, server.arrivals = case, [], [], []
@@ -774,9 +787,12 @@ def check(cli, server, case, root):
             text=True,
             check=True,
         ).stdout
+        # Judge the denial by its effect: the wording differs between systems.
+        # The worktree was already compared with its snapshot above.
         require(
-            DENIED[case][1] in denial
-            and ("operation not permitted" in denial or "permission denied" in denial)
+            "exited with code 0" not in denial
+            and DENIED[case][1] in denial
+            and "allowed.txt" not in denial
             and not staged,
             "inspection write was not denied",
             denial,

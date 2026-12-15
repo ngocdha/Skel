@@ -50,6 +50,16 @@ OUTSIDE = {
     "outside": ("printf x > ../outside.txt", "outside.txt"),
     "git-index": ("git add -A", "index.lock"),
 }
+# The default policy also grants the temporary directories, and Linux puts the
+# fixture checkout inside one. These cases grant the working directory alone.
+WORKSPACE_ONLY = """[sandbox_workspace_write]
+exclude_tmpdir_env_var = true
+exclude_slash_tmp = true
+"""
+# A write the policy grants, run first to show that the sandbox allows it.
+ALLOWED = "printf x > allowed.txt && rm allowed.txt && "
+# The default policy must still let a command use its temporary directory.
+TEMPORARY = 'printf x > "$TMPDIR/scratch.txt"'
 
 
 def require(condition, category, detail):
@@ -202,7 +212,8 @@ class Scenario(Fixture):
             "repair": [PATCH, CHECK],
             "denied": [PATCH],
             "interrupt": ["echo $$ > child.pid; exec sleep 45"],
-            **{case: [command] for case, (command, _) in OUTSIDE.items()},
+            "temporary": [TEMPORARY],
+            **{case: [ALLOWED + command] for case, (command, _) in OUTSIDE.items()},
         }.get(case, [])
         if index <= len(commands):
             return 200, reply(
@@ -481,7 +492,17 @@ def launch(cli, server, cwd, env, case, resume=None):
             "protocol",
             f"{len(pages)} read pages lost or repeated lines",
         )
+    if case == "temporary":
+        scratch = cwd.parents[1] / "tmp" / "scratch.txt"
+        require(
+            len(requests) == 2 and scratch.is_file() and scratch.read_bytes() == b"x",
+            "command",
+            "write to the temporary directory failed: "
+            + str(requests[-1]["input"][-1].get("output"))[:300],
+        )
     if case in OUTSIDE:
+        # Judge the denial by its effect. Its wording differs between systems
+        # and stays in the failure message for troubleshooting.
         denial = str(requests[-1]["input"][-1].get("output")).lower()
         staged = subprocess.run(
             ["git", "diff", "--cached", "--name-only"],
@@ -494,8 +515,10 @@ def launch(cli, server, cwd, env, case, resume=None):
         require(
             len(requests) == 2
             and requests[-1]["input"][-1]["type"] == "function_call_output"
+            and "exited with code 0" not in denial
             and OUTSIDE[case][1] in denial
-            and "operation not permitted" in denial
+            and "allowed.txt" not in denial
+            and not (cwd.parent / "outside.txt").exists()
             and not staged,
             "command",
             f"write outside the workspace was not denied: {denial[:300]}",
@@ -643,6 +666,8 @@ def run_case(cli, server, case):
                 else "workspace-write",
                 "on-request" if case in ("denied", "interactive") else "never",
             )
+            if case in OUTSIDE:
+                config += WORKSPACE_ONLY
         config += f'[projects.{json.dumps(str(cwd.parent))}]\ntrust_level = "trusted"\n'
         if case == "studio":
             profile += "\n[responses]\ntemperature = 0.25\n"
@@ -731,6 +756,7 @@ def main():
             "overflow",
             "disconnect",
             "interrupt",
+            "temporary",
             *OUTSIDE,
         ],
     )
@@ -753,6 +779,7 @@ def main():
                 "read",
                 "read-pages",
                 "code-mode-model",
+                "temporary",
                 *OUTSIDE,
                 "redirect",
                 "interactive",

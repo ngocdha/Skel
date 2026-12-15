@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Made the [model-free verifiers](docs/skel/README.md#verify-without-a-model)
+  pass on Linux. The denied-write cases grant only the working directory and
+  judge a denial by its exit status, files and Git index instead of macOS
+  error text. A new case covers the default temporary-directory grant. The
+  [request probe](scripts/probe_agent_profile.py) no longer expects Skel to
+  reject Code Mode models, and the Linux credential test no longer fails when
+  it runs beside other tests.
+
+- Fixed Linux profiles that restrict reads with `":minimal"`, such as the
+  [ChatGPT example](docs/skel/chatgpt.config.toml). Skel failed at startup with
+  a read-only file system error, and sandboxed shell commands could not start.
+  Sandbox helpers also no longer create `~/.skel` when `SKEL_HOME` is elsewhere.
+
 - Added optional [Responses temperature](docs/skel/README.md#set-the-responses-temperature)
   for fixed sampling trials. Skel reports explicit values in JSONL and
   leaves the server default alone when the setting is absent.

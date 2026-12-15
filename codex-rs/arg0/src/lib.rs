@@ -66,6 +66,12 @@ impl Arg0PathEntryGuard {
 }
 
 pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
+    dispatch_helper();
+    prepare_environment()
+}
+
+/// Run the helper named by argv[0] or argv[1] and exit. Return for any other invocation.
+fn dispatch_helper() {
     // Linux procfs retains the initial environment even after remove_var.
     let keys = [TERMINAL_RESUME_TOKEN_ENV, LEGACY_RESUME_TOKEN_ENV];
     #[cfg(target_os = "linux")]
@@ -162,7 +168,9 @@ pub fn arg0_dispatch() -> Option<Arg0PathEntryGuard> {
         };
         std::process::exit(exit_code);
     }
+}
 
+fn prepare_environment() -> Option<Arg0PathEntryGuard> {
     // This modifies the environment, which is not thread-safe, so do this
     // before creating any threads/the Tokio runtime.
     load_dotenv();
@@ -230,10 +238,27 @@ where
     F: FnOnce(Arg0DispatchPaths) -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<()>>,
 {
+    arg0_dispatch_with_setup(|| Ok(()), main_fn)
+}
+
+/// Like [`arg0_dispatch_or_else`], but call `setup` before loading `.env` or
+/// creating aliases. Helpers never reach it. They can run inside a sandbox with
+/// a scrubbed environment, where the home may be wrong, hidden or read-only.
+/// `setup` runs before any thread starts, so it may change the environment.
+pub fn arg0_dispatch_with_setup<F, Fut>(
+    setup: impl FnOnce() -> anyhow::Result<()>,
+    main_fn: F,
+) -> anyhow::Result<()>
+where
+    F: FnOnce(Arg0DispatchPaths) -> Fut + Send + 'static,
+    Fut: Future<Output = anyhow::Result<()>>,
+{
+    dispatch_helper();
+    setup()?;
     // Retain the TempDir so it exists for the lifetime of the invocation of
     // this executable. Admittedly, we could invoke `keep()` on it, but it
     // would be nice to avoid leaving temporary directories behind, if possible.
-    let path_entry_guard = arg0_dispatch();
+    let path_entry_guard = prepare_environment();
     let current_exe = std::env::current_exe().ok();
 
     #[cfg(target_os = "linux")]
