@@ -317,6 +317,7 @@ impl HousekeeperSampler {
             }),
             store: false,
             stream: true,
+            temperature: None,
             stream_options: None,
             include: vec!["reasoning.encrypted_content".to_owned()],
             service_tier: self.service_tier.clone(),

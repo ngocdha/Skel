@@ -145,6 +145,7 @@ async fn connector_results_reach_websocket_without_payload_logs() -> Result<()> 
         parallel_tool_calls: false,
         reasoning: None,
         store: false,
+        temperature: None,
         stream_options: None,
         include: &[],
         prompt_cache_key: None,

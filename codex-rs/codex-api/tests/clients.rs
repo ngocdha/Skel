@@ -362,6 +362,7 @@ async fn responses_client_stream_request_preserves_item_ids() -> Result<()> {
         reasoning: None,
         store: false,
         stream: true,
+        temperature: None,
         stream_options: None,
         include: Vec::new(),
         service_tier: None,
@@ -420,6 +421,7 @@ async fn responses_client_stream_request_sends_routing_fields_ahead_of_large_inp
         reasoning: None,
         store: false,
         stream: true,
+        temperature: None,
         stream_options: None,
         include: Vec::new(),
         service_tier: Some("priority".into()),
@@ -506,6 +508,7 @@ fn sampling_request(input: Vec<ResponseItem>) -> ResponsesApiRequest {
         reasoning: None,
         store: false,
         stream: true,
+        temperature: None,
         stream_options: None,
         include: Vec::new(),
         service_tier: None,
@@ -515,6 +518,23 @@ fn sampling_request(input: Vec<ResponseItem>) -> ResponsesApiRequest {
         client_metadata: None,
         access_programs: None,
     }
+}
+
+#[test]
+fn responses_temperature_is_optional_on_http_and_websocket() -> Result<()> {
+    let mut request = sampling_request(Vec::new());
+    for temperature in [None, Some(0.0), Some(0.625), Some(2.0)] {
+        request.temperature = temperature;
+        let frame = codex_api::ResponseCreateWsRequest::from(&request);
+        let expected = temperature.map(serde_json::Value::from);
+        for body in [
+            serde_json::to_value(&request)?,
+            serde_json::to_value(frame)?,
+        ] {
+            assert_eq!(body.get("temperature"), expected.as_ref());
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -718,6 +738,7 @@ async fn azure_store_sends_ids_and_headers() -> Result<()> {
         reasoning: None,
         store: true,
         stream: true,
+        temperature: None,
         stream_options: None,
         include: Vec::new(),
         service_tier: None,

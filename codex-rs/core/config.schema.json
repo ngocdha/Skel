@@ -5066,6 +5066,13 @@
             }
           ],
           "description": "When to process response items, including text and tool calls. Defaults to `streaming`."
+        },
+        "temperature": {
+          "description": "Sampling temperature for Responses. Omit to use the server default.",
+          "format": "double",
+          "maximum": 2.0,
+          "minimum": 0.0,
+          "type": "number"
         }
       },
       "type": "object"

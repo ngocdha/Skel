@@ -14,7 +14,7 @@ from pathlib import Path
 from qualify_skel_device import (
     READ,
     RECALL,
-    add_target_argument,
+    add_device_arguments,
     calls_in,
     get,
     setup,
@@ -175,7 +175,7 @@ if __name__ == "__main__":
             type=lambda path: Path(path).resolve(strict=True),
             required=True,
         )
-    add_target_argument(parser)
+    add_device_arguments(parser)
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("macOS Seatbelt required")

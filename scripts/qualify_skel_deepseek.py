@@ -1,0 +1,329 @@
+"""Check DeepSeek Responses against a synthetic checkout. Live calls incur API usage."""
+
+import argparse
+import getpass
+import hashlib
+import json
+import os
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from probe_agent_profile import fixture_env
+from qualify_skel_device import calls_in, context, sha, temperature_value
+from verify_skel import PROMPT, check_temperature, checkout, require, snapshot, verify
+
+MODEL = "deepseek-flash"
+ENDPOINT = "https://api.deepseek.com"
+KEY_NAME = "HOSTED_RESPONSES_API_KEY"
+
+
+def profile(repair, temperature, cwd, effort, compact):
+    access = "write" if repair else "read"
+    text = f"""model = "{MODEL}"
+model_provider = "hosted_responses"
+model_reasoning_effort = "{effort}"
+default_permissions = "trial"
+approval_policy = "never"
+allow_login_shell = false
+check_for_update_on_startup = false
+[permissions.trial.filesystem]
+{json.dumps(str(cwd.parent))} = "read"
+":minimal" = "read"
+":workspace_roots" = "{access}"
+
+[model_providers.hosted_responses]
+name = "DeepSeek"
+base_url = "{ENDPOINT}"
+env_key = "{KEY_NAME}"
+wire_api = "responses"
+request_max_retries = 0
+stream_max_retries = 0
+"""
+    # The macOS /usr/bin/python3 shim requires developer tools. Give the
+    # fixture access to the standalone interpreter used by the verifier.
+    framework = Path("/Library/Frameworks/Python.framework")
+    if repair and framework in Path(sys.executable).resolve().parents:
+        text = text.replace(
+            "[permissions.trial.filesystem]",
+            f'[permissions.trial.filesystem]\n"{framework}" = "read"',
+        )
+    if compact:
+        # Trigger post-turn summarization with a small window, without
+        # filling a real provider's context or sending padding.
+        text = (
+            """model_context_window = 16384
+model_auto_compact_token_limit = 12288
+model_auto_compact_token_limit_scope = "total"
+model_post_turn_compact_threshold_percent = 20
+"""
+            + text
+        )
+    if temperature is not None:
+        text += f"\n[responses]\ntemperature = {temperature}\n"
+    return text
+
+
+def check_checkpoint(records, ticket):
+    checkpoints = [r["payload"] for r in records if r["type"] == "compacted"]
+    require(checkpoints, "compaction", "no checkpoint after repair")
+    checkpoint = checkpoints[-1]
+    items = checkpoint["replacement_history"]
+    metadata = checkpoint["replacement_history_metadata"]
+    journal = [
+        r["metadata"]["tool_journal"]
+        for r in records
+        if "tool_journal" in r.get("metadata", {})
+    ]
+    require(journal and journal[-1]["outcome"], "compaction", "missing tool result")
+    group = journal[-2 * journal[-1]["count"] :]
+    kept = [m["tool_journal"] for m in metadata if "tool_journal" in m]
+    require(
+        kept == group
+        and len(kept) == 2 * journal[-1]["count"]
+        and any(ticket in str(i) and i.get("role") == "user" for i in items)
+        and checkpoint["message"].strip(),
+        "compaction",
+        "missing ticket, summary or latest tool group",
+    )
+
+
+def run(
+    binary,
+    root,
+    key,
+    temperature,
+    repair,
+    *,
+    effort="high",
+    compact=False,
+    fixture=None,
+):
+    env = fixture_env(root)
+    env["PATH"] = f"{Path(sys.executable).parent}:/usr/bin:/bin"
+    cwd = checkout(root, env)
+    before = snapshot(cwd.parent)
+    verify(cwd, before, False)
+    home = root / "home"
+    for name in ("NO_PROXY", "HTTP_PROXY", "HTTPS_PROXY"):
+        env.pop(name)
+    if fixture is not None:
+        env.update(
+            HTTPS_PROXY=f"http://127.0.0.1:{fixture.server_port}",
+            CODEX_CA_CERTIFICATE=str(fixture.ca),
+        )
+    env[KEY_NAME] = key
+    settings = profile(repair, temperature, cwd, effort, compact)
+    (home / "trial.config.toml").write_text(settings)
+    (home / "config.toml").write_text("")
+    report = {
+        "live": fixture is None,
+        "endpoint": ENDPOINT + "/responses",
+        "model": MODEL,
+        "auth": "api_key",
+        "transport": "HTTPS SSE",
+        "reasoning_effort": effort,
+        "require_compaction": compact,
+        "temperature": temperature,
+        "build_sha256": sha(binary),
+        "profile_sha256": hashlib.sha256(settings.encode()).hexdigest(),
+    }
+    print(json.dumps(report), flush=True)
+    ticket = secrets.token_hex(6)
+    prompt = f"Reply with only {ticket}. Do not use tools."
+    stages = [("probe", prompt)]
+    if repair:
+        stages = [
+            (
+                "repair",
+                f"{PROMPT} Use python3 -B test_counter.py for the test. Remember the ticket {ticket} for later.",
+            ),
+            ("resume", "Return only the original ticket. Do not use tools."),
+        ]
+    thread = None
+    prior_calls = []
+    for stage, prompt in stages:
+        cmd = [binary, "--profile", "trial", "--json"]
+        cmd += ["resume", thread, prompt] if thread else ["exec", prompt]
+        start = time.monotonic()
+        result = subprocess.run(
+            cmd,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+        elapsed = round(time.monotonic() - start, 2)
+        output = result.stdout + result.stderr
+        require(key not in output, stage, "credential in CLI output")
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        if result.returncode or not events or events[-1]["type"] != "turn.completed":
+            # Never echo provider responses, credentials or model-generated text.
+            diagnostic = result.stderr + " ".join(
+                e["data"].get("message", "")
+                for e in events
+                if e["type"] == "turn.failed"
+            )
+            reason = next(
+                (
+                    word
+                    for word in (
+                        "401",
+                        "402",
+                        "403",
+                        "429",
+                        "temperature",
+                        "timeout",
+                        "400",
+                    )
+                    if word in diagnostic.lower()
+                ),
+                "unclassified",
+            )
+            raise RuntimeError(f"{stage} failed (exit {result.returncode}, {reason})")
+        require(events[0]["type"] == "thread.started", stage, "missing startup event")
+        started = events[0]["data"]
+        check_temperature([started], temperature, stage)
+        current = started["thread_id"]
+        require(not thread or thread == current, stage, "thread changed")
+        thread = current
+        (path,) = (home / "sessions").rglob("*.jsonl")
+        history = path.read_text()
+        require(key not in history, stage, "credential in history")
+        records = [json.loads(line) for line in history.splitlines()]
+        route = records[0]["payload"]["route"]
+        require(
+            route["base_url"] == ENDPOINT
+            and route["provider"] == "hosted_responses"
+            and route["model"] == MODEL
+            and route["wire_api"] == "responses"
+            and route["credential_source"] == f"env:{KEY_NAME}",
+            stage,
+            "unexpected route",
+        )
+        calls = calls_in(records)
+        verify(cwd, before, repair)
+        if compact:
+            check_checkpoint(records, ticket)
+        if stage == "repair":
+            require(calls, stage, "missing repair tools")
+            require(
+                any(
+                    e["type"] == "command.finished"
+                    and e["data"]["exit_code"] == 0
+                    and e["data"]["call_id"]
+                    in {
+                        start["data"]["call_id"]
+                        for start in events
+                        if start["type"] == "command.started"
+                        and "python3 -B test_counter.py" in start["data"]["command"][-1]
+                    }
+                    for e in events
+                ),
+                stage,
+                "no successful model test command",
+            )
+            prior_calls = calls
+        else:
+            require(calls == prior_calls, stage, "unexpected tool call")
+            messages = [e["data"]["text"] for e in events if e["type"] == "message"]
+            require(
+                messages and messages[-1].strip() == ticket, stage, "ticket mismatch"
+            )
+        tools = {"read", "apply_patch", "exec_command", "write_stdin"}
+        print(
+            json.dumps(
+                {
+                    "stage": stage,
+                    "passed": True,
+                    "elapsed_s": elapsed,
+                    "cumulative_tools": [
+                        c["name"] if c["name"] in tools else "other" for c in calls
+                    ],
+                    "context_window": next(
+                        (
+                            r["payload"]["info"].get("model_context_window")
+                            for r in reversed(records)
+                            if r["type"] == "event_msg"
+                            and r["payload"].get("type") == "token_count"
+                            and r["payload"].get("info")
+                        ),
+                        None,
+                    ),
+                    **context(records),
+                }
+            ),
+            flush=True,
+        )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--temperature", type=temperature_value)
+    parser.add_argument(
+        "--reasoning-effort",
+        choices=("high", "none"),
+        default="high",
+        help="use none for temperature control (DeepSeek ignores it while thinking)",
+    )
+    parser.add_argument(
+        "--compact",
+        action="store_true",
+        help="require a post-repair checkpoint before cold resume (extra API usage)",
+    )
+    parser.add_argument(
+        "--repair",
+        action="store_true",
+        help="verify a repair and cold resume instead of a read-only probe",
+    )
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        required=True,
+        help="allow billable DeepSeek API usage",
+    )
+    parser.add_argument(
+        "--suite",
+        action="store_true",
+        help="probe default and zero, then verify repair and cold resume at zero",
+    )
+    args = parser.parse_args()
+    if args.compact and not args.repair:
+        parser.error("--compact requires --repair")
+    if args.suite and (args.repair or args.temperature is not None):
+        parser.error("--suite specifies its own cases and temperatures")
+    binary = args.binary.resolve(strict=True)
+    os.umask(0o077)
+    key = os.environ.get(KEY_NAME, "").strip()
+    if not key and sys.stdin.isatty():
+        key = getpass.getpass("DeepSeek API key for this run (hidden): ").strip()
+    if not key:
+        parser.error(f"missing {KEY_NAME}, no request sent")
+    try:
+        cases = (
+            [(None, False), (0.0, False), (0.0, True)]
+            if args.suite
+            else [(args.temperature, args.repair)]
+        )
+        for temperature, repair in cases:
+            with tempfile.TemporaryDirectory() as tmp:
+                run(
+                    binary,
+                    Path(tmp).resolve(),
+                    key,
+                    temperature,
+                    repair,
+                    effort=args.reasoning_effort,
+                    compact=args.compact,
+                )
+    except subprocess.TimeoutExpired:
+        sys.exit("trial timed out")
+    except RuntimeError as error:
+        sys.exit(str(error))

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added optional [Responses temperature](docs/skel/README.md#set-the-responses-temperature)
+  for fixed sampling trials. Skel reports explicit values in JSONL and
+  leaves the server default alone when the setting is absent.
+
 - Made [Qwen3.5-4B](docs/skel/device-qwen.md) the default model for local
   tests and the Studio example, replacing Nanbeige4.3-3B. The device trial and
   live network scripts accept other models with `--target`. The trial script
@@ -56,8 +60,9 @@
   window fills. Added fixtures for the compaction loop and for writes that
   workspace-write must refuse, and an inspection control to the live harness.
 - Added a `hosted_responses` provider for other companies' Responses APIs,
-  with a [DeepSeek profile](docs/skel/README.md#use-deepseek). It passed local
-  fixtures and has not run against the real service.
+  with a [DeepSeek profile](docs/skel/README.md#use-deepseek). DeepSeek Flash
+  passed [live temperature probes, repair, compaction and cold resume](docs/skel/README.md#verify-deepseek-responses)
+  on macOS arm64. Added 23 custom Responses recovery cases on loopback.
 - Updated contributor guidance and issue reporting for Skel.
 
 ## [v0.1.0-alpha.1](https://github.com/ngocdha/Skel/tree/v0.1.0-alpha.1)

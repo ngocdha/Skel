@@ -104,8 +104,13 @@ impl Terminal {
         thread: &Arc<CodexThread>,
         id: ThreadId,
         mut prompt: String,
+        temperature: Option<f64>,
     ) -> anyhow::Result<()> {
-        self.emit("thread.started", json!({"thread_id":id}))?;
+        let mut data = json!({"thread_id": id});
+        if let Some(value) = temperature {
+            data["temperature"] = json!(value);
+        }
+        self.emit("thread.started", data)?;
         if !self.batch {
             eprintln!("Thread {id}");
         }

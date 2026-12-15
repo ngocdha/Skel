@@ -373,6 +373,7 @@ pub(crate) struct QuoteGuardianReplies;
 #[derive(Debug, Clone)]
 pub struct ModelClient {
     quote_guardian_replies: bool,
+    responses_temperature: Option<f64>,
     usage_attribution_policy: UsageAttributionPolicy,
     state: Arc<ModelClientState>,
     agent_identity_policy: AgentIdentityAuthPolicy,
@@ -537,6 +538,7 @@ fn responses_request_properties_mismatch(
         tool_choice: previous_tool_choice,
         parallel_tool_calls: previous_parallel_tool_calls,
         reasoning: previous_reasoning,
+        temperature: previous_temperature,
         store: previous_store,
         stream: previous_stream,
         stream_options: _,
@@ -556,6 +558,7 @@ fn responses_request_properties_mismatch(
         tool_choice: current_tool_choice,
         parallel_tool_calls: current_parallel_tool_calls,
         reasoning: current_reasoning,
+        temperature: current_temperature,
         store: current_store,
         stream: current_stream,
         stream_options: _,
@@ -581,6 +584,8 @@ fn responses_request_properties_mismatch(
         "parallel_tool_calls_changed"
     } else if previous_reasoning != current_reasoning {
         "reasoning_changed"
+    } else if previous_temperature != current_temperature {
+        "temperature_changed"
     } else if previous_store != current_store {
         "store_changed"
     } else if previous_stream != current_stream {
@@ -724,6 +729,7 @@ impl ModelClient {
             && !memory_consolidation;
         Self {
             quote_guardian_replies: false,
+            responses_temperature: None,
             state: Arc::new(ModelClientState {
                 thread_id,
                 context_ids,
@@ -761,6 +767,11 @@ impl ModelClient {
                 cyber_access_program::ApiKeyCyberAccessPrograms::UnsupportedProvider,
             required_cyber_access_programs: None,
         }
+    }
+
+    pub(crate) fn with_responses_temperature(mut self, temperature: Option<f64>) -> Self {
+        self.responses_temperature = temperature;
+        self
     }
 
     pub(crate) fn with_executed_tool_calls(mut self, recorder: ExecutedToolCalls) -> Self {
@@ -1473,6 +1484,7 @@ impl ModelClient {
             tool_choice: "auto".to_string(),
             parallel_tool_calls: prompt.parallel_tool_calls && !model_info.use_responses_lite,
             reasoning: Some(reasoning),
+            temperature: self.responses_temperature,
             store: false,
             stream: true,
             stream_options,

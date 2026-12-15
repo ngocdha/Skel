@@ -57,6 +57,19 @@ def require(condition, category, detail):
         raise RuntimeError(f"{category}: {detail}")
 
 
+def check_temperature(records, expected, case):
+    for record in records:
+        if expected is None:
+            require("temperature" not in record, case, "unexpected temperature")
+        else:
+            value = record.get("temperature")
+            require(
+                type(value) in (int, float) and value == expected,
+                case,
+                f"expected temperature {expected}, got {value!r}",
+            )
+
+
 def checkout(root, env):
     repo = root / "work"
     cwd = repo / "nested"
@@ -127,6 +140,8 @@ class Scenario(Fixture):
             # Hold the first response so the main process is idle while sampled.
             self.server.arrived.set()
             self.server.release.wait(timeout=10)
+        if case == "temperature-rejected":
+            return 400, encode({"error": {"message": "unsupported temperature"}})
         if case == "overflow":
             return 400, encode(
                 {
@@ -207,6 +222,7 @@ def trace(request):
     # Allowlist structure, never copy headers, paths, instructions, or tool output.
     return {
         "model": request["model"],
+        "temperature": request.get("temperature"),
         "tools": [t.get("name", t["type"]) for t in request.get("tools", [])],
         "input": [
             {k: item[k] for k in ("type", "role", "name", "call_id") if k in item}
@@ -361,6 +377,7 @@ def launch(cli, server, cwd, env, case, resume=None):
             "interrupt": 130,
             "invalid": 1,
             "overflow": 1,
+            "temperature-rejected": 1,
             "disconnect": 1,
         }.get(case, 0)
         require(status == expected, "protocol", f"{case} exit {status}: {err[-600:]}")
@@ -370,6 +387,18 @@ def launch(cli, server, cwd, env, case, resume=None):
             require(STUDIO_KEY in err, "protocol", "missing key not diagnosed")
         return
     require(requests, "protocol", f"missing request: {err[-600:]}")
+    if cli.kind == "skel":
+        temperature = {"studio": 0.25, "temperature-rejected": 2}.get(case)
+        check_temperature([events[0]["data"], *requests], temperature, case)
+    if case == "temperature-rejected":
+        require(
+            len(requests) == 1
+            and kinds[-1] == "turn.failed"
+            and "unsupported temperature" in events[-1]["data"]["message"],
+            case,
+            "retried or hid the rejection",
+        )
+        return
     if case == "studio-unauthorized":
         require(len(requests) == 1, "protocol", "retried rejected Studio credentials")
         return
@@ -615,6 +644,11 @@ def run_case(cli, server, case):
                 "on-request" if case in ("denied", "interactive") else "never",
             )
         config += f'[projects.{json.dumps(str(cwd.parent))}]\ntrust_level = "trusted"\n'
+        if case == "studio":
+            profile += "\n[responses]\ntemperature = 0.25\n"
+        if case == "temperature-rejected":
+            profile += "\n[responses]\ntemperature = 2\n"
+            config = config.replace("max_retries = 0", "max_retries = 2")
         if case == "text":
             config += f'[mcp_servers.unwanted]\ncommand = "/usr/bin/touch"\nargs = [{json.dumps(str(root / "unwanted"))}]\n'
         if case in ("redirect", "studio-redirect"):
@@ -682,6 +716,7 @@ def main():
         choices=[
             "studio",
             "studio-unauthorized",
+            "temperature-rejected",
             *STUDIO_FAILURES,
             "startup",
             "read",
@@ -723,6 +758,7 @@ def main():
                 "interactive",
                 "studio",
                 "studio-unauthorized",
+                "temperature-rejected",
                 *STUDIO_FAILURES,
             ]
         )

@@ -165,6 +165,28 @@ write-enabled inspection. The network check starts its own server.
 python3 scripts/verify_skel_device_live_network.py --binary "$agent" --server "$server" --model "$model"
 ```
 
+### Responses temperature probes
+
+On 15 December 2026, the `dev-small` build based on `6cdca4ec9e` passed
+two additional [live probes](responses-temperature.jsonl) on the pinned
+`b13171-cf15641df` server. At an explicit `0`, Skel read the ticket,
+repaired the fixture, passed the independent check and resumed without
+repeating tools. At `0.25`, the network check verified read and resume
+with outbound traffic restricted. Its Chat control passed with no request
+temperature. Both servers started with `--temp 0`. These probes check
+acceptance and task completion. They do not measure sampling distributions.
+
+With the setup above, use the running server for the first command. Stop
+it before the second command, which starts its own server.
+
+```sh
+python3 scripts/qualify_skel_device.py --binary "$agent" --port 64693 --wire responses --temperature 0
+python3 scripts/verify_skel_device_live_network.py --binary "$agent" --server "$server" --model "$model" --temperature 0.25
+```
+
+The trial header records the request temperature or `null` for the server
+default. The network check applies the flag only to its Responses run.
+
 ### Use another model
 
 Both scripts read [qwen3.5-4b.json](../../scripts/device_targets/qwen3.5-4b.json)

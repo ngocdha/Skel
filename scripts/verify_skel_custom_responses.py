@@ -3,13 +3,24 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
 
 from probe_agent_profile import encode, fixture_env
+from qualify_skel_deepseek import run as run_trial
 from verify_agent_routes import listener
-from verify_skel import CHECK, PATCH, PROMPT, checkout, require, snapshot, verify
+from verify_skel import (
+    CHECK,
+    PATCH,
+    PROMPT,
+    check_temperature,
+    checkout,
+    require,
+    snapshot,
+    verify,
+)
 from verify_skel_chat import ChatFixture, fixture_tls
 
 TOKEN = "synthetic-deepseek-only"
@@ -23,10 +34,10 @@ COMMANDS = [
 STATUS = {"unauthorized": 401, "bad-request": 400, "outage": 503, "redirect": 307}
 
 
-def stream(index):
+def stream(index, answer="OK", *, probe=False, compact=False):
     thought = {"type": "reasoning_text", "text": f"{THOUGHT}{index}"}
     reasoning = {"type": "reasoning", "id": f"rs_{index}", "summary": []}
-    if index <= len(COMMANDS):
+    if not probe and index <= len(COMMANDS):
         item = {
             "type": "function_call",
             "id": f"fc_{index}",
@@ -39,7 +50,7 @@ def stream(index):
             "type": "message",
             "id": f"msg_{index}",
             "role": "assistant",
-            "content": [{"type": "output_text", "text": "OK"}],
+            "content": [{"type": "output_text", "text": answer}],
         }
     response = {"id": f"resp_{index}"}
     usage = {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
@@ -60,6 +71,11 @@ def stream(index):
         {"type": "response.output_item.done", "item": item},
         {"type": "response.completed", "response": {**response, "usage": usage}},
     ]
+    if compact:
+        # Non-thinking trial. Cross the post-turn threshold on the repair,
+        # then again on resume to exercise the second checkpoint.
+        events = [events[0], events[1], events[-2], events[-1]]
+        usage.update(input_tokens=5000, total_tokens=5001)
     # DeepSeek ends with response.completed and never sends [DONE].
     return b"".join(
         f"event: {event['type']}\n".encode()
@@ -87,7 +103,21 @@ class DeepSeek(ChatFixture):
         )
         status = STATUS.get(server.case, 400 if unsupported else 200)
         if status == 200:
-            mime, payload = "text/event-stream", stream(len(server.requests))
+            answer = "OK"
+            if server.case.startswith("trial-"):
+                match = re.search(
+                    r"(?:Reply with only |Remember the ticket )([a-f0-9]{12})",
+                    json.dumps(request["input"]),
+                )
+                if match:
+                    answer = match[1]
+            mime = "text/event-stream"
+            payload = stream(
+                len(server.requests),
+                answer if request.get("tools") else "Repair completed.",
+                probe=server.case == "trial-probe",
+                compact=server.case == "trial-compact",
+            )
         else:
             mime, payload = "application/json", b'{"error":{"message":"fixture error"}}'
         self.send_response(status)
@@ -114,7 +144,10 @@ def check(binary, server, root, case, save):
     cwd = checkout(root, env)
     before = snapshot(cwd.parent)
     home = root / "home"
-    (home / "config.toml").write_text("")
+    temperature = 0 if case in ("repair", "bad-request", "outage") else None
+    (home / "config.toml").write_text(
+        f"responses.temperature = {temperature}" if temperature is not None else ""
+    )
     example = Path(__file__).parents[1] / "docs/skel/deepseek.config.toml"
     (home / "deepseek.config.toml").write_text(
         example.read_text()
@@ -228,6 +261,7 @@ def check(binary, server, root, case, save):
         case,
         "credentials in a request body",
     )
+    check_temperature(server.requests, temperature, case)
     print(f"hosted_responses {case} passed ({len(server.requests)} POSTs)", flush=True)
 
 
@@ -245,3 +279,42 @@ if __name__ == "__main__":
             with tempfile.TemporaryDirectory() as temp:
                 root = Path(temp).resolve()
                 check(args.binary.resolve(), server, root, case, args.save)
+        for case, temperature in [
+            ("trial-probe", None),
+            ("trial-probe", 0.0),
+            ("trial-repair", 0.0),
+            ("trial-compact", 0.0),
+        ]:
+            server.case = case
+            repair = case != "trial-probe"
+            compact = case == "trial-compact"
+            effort = "none" if compact else "high"
+            server.requests, server.attempts = [], []
+            with tempfile.TemporaryDirectory() as temp:
+                run_trial(
+                    args.binary.resolve(),
+                    Path(temp).resolve(),
+                    TOKEN,
+                    temperature,
+                    repair,
+                    effort=effort,
+                    compact=compact,
+                    fixture=server,
+                )
+            require(
+                [bool(r.get("tools")) for r in server.requests]
+                == (
+                    [True, True, True, False, True, False]
+                    if compact
+                    else [True] * (4 if repair else 1)
+                ),
+                case,
+                "unexpected generation or summary request",
+            )
+            require(
+                all(r["reasoning"]["effort"] == effort for r in server.requests),
+                case,
+                "reasoning changed",
+            )
+            check_temperature(server.requests, temperature, server.case)
+            require(TOKEN not in str(server.requests), server.case, "credential leak")

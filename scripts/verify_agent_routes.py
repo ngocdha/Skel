@@ -632,6 +632,14 @@ def check_routes(cli, server, proxy):
                 "HOSTED_CHAT_API_KEY",
             ),
             (chat, "[responses]\nprocess_mode = 'streaming'", "", "Responses settings"),
+            (chat, "responses.temperature = 0", "", "Responses"),
+            (hosted, "responses.temperature = 0", "", "Responses"),
+            (base, "", "responses.temperature = 0.25", "responses.temperature"),
+            *[
+                (base, f"responses.temperature = {value}", "", "temperature")
+                for value in ["-0.1", "2.01", "nan", "inf"]
+            ],
+            (base, 'responses.temperature = "0.5"', "", "invalid type"),
             (base.replace('"responses"', '"typo"'), "", "", "typo"),
             (base.replace(endpoint, "https://api.openai.com/v1"), "", "", "loopback"),
             (base.replace("fixture-model", "fixture:cloud"), "", "", "cloud"),

@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 from probe_agent_profile import fixture_env
-from verify_skel import FIXED, checkout, require, snapshot, verify
+from verify_skel import FIXED, check_temperature, checkout, require, snapshot, verify
 
 # The default local test model. --target selects another pin from this directory.
 DEFAULT_TARGET = Path(__file__).resolve().parent / "device_targets/qwen3.5-4b.json"
@@ -50,7 +50,19 @@ def load_target(path):
     return target
 
 
-def add_target_argument(parser):
+def temperature_value(text):
+    value = float(text)
+    if not 0 <= value <= 2:
+        raise argparse.ArgumentTypeError("temperature must be between 0 and 2")
+    return value
+
+
+def add_device_arguments(parser):
+    parser.add_argument(
+        "--temperature",
+        type=temperature_value,
+        help="send this temperature on Responses trials (default: server decides)",
+    )
     parser.add_argument(
         "--target",
         type=load_target,
@@ -207,6 +219,9 @@ request_max_retries = 0
 stream_max_retries = 0
 stream_idle_timeout_ms = 120000
 """
+    temperature = args.temperature if args.wire == "responses" else None
+    if temperature is not None:
+        profile += f"\n[responses]\ntemperature = {temperature}\n"
     (home / "config.toml").write_text(
         ""
         if bundled
@@ -218,6 +233,7 @@ stream_idle_timeout_ms = 120000
     (home / "trial.config.toml").write_text(readonly)
     header = {
         "wire": args.wire,
+        "temperature": temperature,
         "build_sha256": sha(args.binary),
         "model": alias,
         "model_sha256": target["model_sha256"],
@@ -259,7 +275,10 @@ def turn(args, env, cwd, home, prompt, thread=None, *, prefix=()):
         print(err[-500:], flush=True)
     records = []
     if events and events[0]["type"] == "thread.started":
-        current = events[0]["data"]["thread_id"]
+        started = events[0]["data"]
+        expected = args.temperature if args.wire == "responses" else None
+        check_temperature([started], expected, "trial")
+        current = started["thread_id"]
         (path,) = (home / "sessions").rglob(f"*{current}*.jsonl")
         records = list(map(json.loads, path.read_text().splitlines()))
     elapsed = round(time.monotonic() - start, 2)
@@ -307,7 +326,10 @@ def control(args, root):
     kinds = [e["type"] for e in events]
     answer = next((e["data"]["text"] for e in events if e["type"] == "message"), "")
     result = {
-        **{k: header[k] for k in ("wire", "build_sha256", "profile_sha256")},
+        **{
+            k: header[k]
+            for k in ("wire", "temperature", "build_sha256", "profile_sha256")
+        },
         "control": "write-enabled inspection",
         "elapsed_s": elapsed,
         "outcome": "timeout"
@@ -426,7 +448,7 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--wire", choices=["chat", "responses"], required=True)
-    add_target_argument(parser)
+    add_device_arguments(parser)
     parser.add_argument(
         "--bundled-prompt",
         action="store_true",
@@ -439,6 +461,8 @@ if __name__ == "__main__":
         help="run the write-enabled inspection control this many times instead",
     )
     args = parser.parse_args()
+    if args.temperature is not None and args.wire != "responses":
+        parser.error("--temperature requires --wire responses")
     args.binary = args.binary.resolve()
     if args.control is None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -450,6 +474,7 @@ if __name__ == "__main__":
                 results.append(control(args, Path(tmp).resolve()))
         summary = {
             "wire": args.wire,
+            "temperature": args.temperature,
             "control": "write-enabled inspection",
             "runs": len(results),
             **{

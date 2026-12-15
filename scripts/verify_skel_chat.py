@@ -484,6 +484,11 @@ def check(cli, server, case, root):
             timeout=25,
             check=False,
         )
+        require(
+            all("temperature" not in r for r in server.requests),
+            case,
+            "unexpected Chat temperature",
+        )
         events = [json.loads(line) for line in proc.stdout.splitlines()]
         kinds = [event["type"] for event in events]
         detail = f"{case}: {proc.stderr[-500:]} {proc.stdout[-900:]}"

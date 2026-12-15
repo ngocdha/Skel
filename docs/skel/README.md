@@ -130,8 +130,9 @@ step from independently requesting the same action.
 
 ### When the context fills
 
-Device Responses, Claude Code and both Chat routes use the selected model to summarize
-history without tools. Hosted Responses uses native remote compaction.
+Device Responses, custom hosted Responses, Claude Code and both Chat routes
+use the selected model to summarize history without tools. Built-in OpenAI
+Responses uses native remote compaction.
 In a persistent thread with journaled calls, both paths keep the original
 task and the last complete group of calls and results alongside recent user
 messages. Chat also keeps the assistant text associated with that group.
@@ -143,9 +144,10 @@ against the original journal up to that point. Resume stops before inference
 if the latest group or its journal metadata is missing, or if retained call
 IDs or argument digests differ. This does not authenticate a modified rollout.
 
-On device Responses and both Chat routes, Skel can compact and retry a model
-step once if the provider reports context overflow before accepted output
-and there is previous model work. Hosted Responses can compact at the usage
+On device Responses, custom hosted Responses and both Chat routes, Skel can
+compact and retry a model step once if the provider reports context overflow
+before accepted output and there is previous model work. Built-in OpenAI
+Responses can compact at the usage
 threshold, but a context error ends the turn. If the remote compaction request
 is too large, Skel leaves the journaled results intact and stops the turn.
 Chat can also detect an oversized request locally, including its tool
@@ -272,10 +274,46 @@ python3 scripts/verify_skel_device_network.py --binary "$agent"
 python3 scripts/verify_skel_device_live_network.py --binary "$agent" --server "$server" --model "$model"
 ```
 
+## Set the Responses temperature
+
+To hold the requested temperature fixed across prompt trials, add this to
+the selected profile in `SKEL_HOME`. If the file already has a `[responses]`
+table, add just the `temperature` line there.
+
+```toml
+[responses]
+temperature = 0.0
+```
+
+Skel accepts finite numbers from 0 through 2, including both endpoints.
+Omit the setting to use the server default. Explicit zero is sent on every
+Responses generation request, including tool follow-ups. Transient retries
+keep the same value. If the server rejects it, Skel reports the error and
+never retries without the field. Chat and Claude Code reject this setting
+before inference.
+
+Project files cannot override the value. Resume reads the current profile,
+so keep it unchanged during a trial. When set, `thread.started.data.temperature`
+records the requested value in JSONL. An accepted request alone cannot tell
+you whether a server used the value when sampling.
+
+To probe a server, use a read-only profile and an empty directory. Run once
+with the setting omitted and again with the trial value. Replace
+`device-responses` with the profile for each server. Hosted runs may incur
+charges. For ChatGPT, follow the [account checks](#run-with-chatgpt) and
+supply the required account flag on each run.
+
+```sh
+"$agent" --profile device-responses --cd "$(mktemp -d)" exec --ephemeral "Reply OK without tools."
+```
+
+The [Qwen probes](device-qwen.md#responses-temperature-probes) also verify
+file reads and fresh-process resume.
+
 ## Use DeepSeek
 
-**Tested against a local stand-in only.** Nobody has run it against the real
-service yet. It sends your prompts and code to DeepSeek and costs money.
+**Live repair and resume passed on 15 December 2026.** This route sends
+your prompts and code to DeepSeek and incurs API charges.
 
 1. Copy [`deepseek.config.toml`](deepseek.config.toml) to `~/.skel/`.
 2. In zsh, enter the key without showing it or saving it to history:
@@ -303,6 +341,69 @@ The same provider name works for another company's Responses API. Change
 ```bash
 python3 scripts/verify_skel_custom_responses.py --binary codex-rs/target/debug/skel
 ```
+
+### Verify DeepSeek Responses
+
+The [live verifier](../../scripts/qualify_skel_deepseek.py) uses a temporary
+Skel home and synthetic Git checkout for each case. The suite uses billable
+API calls. Set `HOSTED_RESPONSES_API_KEY` or enter the key at the hidden
+Terminal prompt. With Python 3.11 or later, run from the repository root.
+
+```sh
+python3 scripts/qualify_skel_deepseek.py --binary "$agent" --live --suite
+```
+
+Omit `--suite` for one read-only probe. Use `--temperature 0` to send an
+explicit zero or `--repair --temperature 0` for just the repair and resume.
+The suite stops on the first failure. It sets both retry limits to zero.
+
+The [live results](deepseek-live.jsonl) used `deepseek-flash` at high
+reasoning effort on macOS 27.2.1 arm64, with a locked `dev-small` build
+based on `6cdca4ec9e`. The server accepted both temperature cases. Each
+read-only probe returned its random ticket without tools. At zero, the
+model used two shell calls to repair `counter.py` and run the test. The
+verifier checked the exact change, preserved the existing user edit and
+independently reran the test. A new Skel process recalled the ticket
+without another tool call.
+
+| Stage | Requested temperature | Seconds | Peak reported input tokens |
+| --- | --- | ---: | ---: |
+| Read-only probe | Server default | 0.80 | 5,038 |
+| Read-only probe | 0 | 0.66 | 5,029 |
+| Repair | 0 | 4.85 | 6,192 |
+| Cold resume | 0 | 0.87 | 6,697 |
+
+No compaction occurred in these first trials. DeepSeek's
+[Responses reference](https://api-docs.deepseek.com/guides/responses_api/)
+says the server ignores temperature while thinking. The default high-effort
+profile tests acceptance only. For temperature comparisons, set
+`model_reasoning_effort = "none"` at the top level of the profile or pass
+`--reasoning-effort none` to the verifier to [disable thinking](https://api-docs.deepseek.com/guides/thinking_mode/).
+
+#### Check compaction and resume
+
+This additional live trial incurs charges for the repair, summaries and
+resume. Run it separately from `--suite`.
+
+```sh
+python3 scripts/qualify_skel_deepseek.py --binary "$agent" --live --repair --compact --temperature 0 --reasoning-effort none
+```
+
+On the same build, this [trial](deepseek-live.jsonl) passed with thinking
+off and temperature zero. A 16,384-token window gave Skel 15,564 usable
+tokens. The verifier set the post-turn threshold to 20% to exercise
+summarization without filling the provider's window. Peak reported input
+was 6,042 tokens.
+
+| Stage | Seconds | Cumulative shell calls | Cumulative checkpoints |
+| --- | ---: | ---: | ---: |
+| Repair and independent test | 4.66 | 3 | 1 |
+| Fresh-process resume | 1.81 | 3 | 2 |
+
+The checkpoint kept the ticket and latest tool journal group. The new
+process returned the ticket without another tool call. The test did not
+force a live provider overflow or crash. The exact model revision behind
+the alias, sampling distribution and amount billed remain unverified.
 
 ## Check a ChatGPT subscription
 
@@ -574,7 +675,7 @@ tree based on `420c4962bb`. Its SHA-256 was
 | Device Chat | 13 recovery cases passed, including the local size estimate. Partial groups and a switch to Responses stopped before dispatch. | [Local Nanbeige](device-nanbeige.md) passed scoped read, repair and cold resume, including three repeats under build pressure. A write-enabled inspection failed when the model made an unrequested edit inside the workspace. [Qwen3.5-4B](device-qwen.md) passed ten trials on two server builds and made no unrequested edits. |
 | Hosted Chat | 13 recovery cases passed over loopback TLS. Partial groups and a changed host stopped before a proxy connection. | Pending |
 | Hosted Responses | Five [loopback TLS cases](../../scripts/verify_skel_hosted_responses.py) passed, including HTTP fallback after a rejected upgrade, repair and cold resume with a rotated synthetic key. | Pending |
-| Custom hosted Responses | Seven [loopback TLS cases](../../scripts/verify_skel_custom_responses.py) modeled on DeepSeek passed, including repair, returned thinking, cold resume with a rotated key, a refused redirect and a missing key. Compaction and crash recovery are untested on this route. | Pending |
+| Custom hosted Responses | Seven [loopback TLS cases](../../scripts/verify_skel_custom_responses.py), four verifier cases and 23 [recovery cases](../../scripts/verify_skel_recovery.py) passed, including interrupted writes and a torn checkpoint. | [DeepSeek Flash](#verify-deepseek-responses) passed default and zero-temperature probes, a verified repair, [post-turn compaction and cold resume](#check-compaction-and-resume). Crash tests used loopback only. |
 | Claude Code Team | 26 [fixture cases](../../scripts/verify_skel_claude.py) passed, including rejected credentials, policy change, duplicate proposals, quota recovery, denial and child cancellation. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64. Native Linux remains open. |
 | ChatGPT subscription | [Browser callback](../../codex-rs/skel/src/chatgpt/browser.rs), [signed-token and refresh tests](../../codex-rs/skel/src/chatgpt_tests.rs) and [credential isolation](../../scripts/verify_agent_routes.py) passed on macOS arm64. | Open-source sign-in and public catalog access passed. [Automated browser spending check](#check-spending-controls-on-a-personal-plan) passed on macOS for one Plus account. Batch and interactive repairs, cold resume, denial and interruption passed on macOS arm64. Direct CLI access to billing settings, live refresh and sign-out qualification, and native Linux checks remain open. |
 
@@ -692,11 +793,15 @@ batches. The recorder test forces a directory sync failure and verifies
 that the writer reports the error before acknowledging an intent.
 
 The [recovery verifier](../../scripts/verify_skel_recovery.py) exercises
-all four HTTP routes with `fixture-model`. To reproduce just the hosted
-Responses checkpoint test, run
+the four original routes with `fixture-model` and a fifth route with
+`deepseek-flash` on a local TLS server. The custom route checks that
+generation, summary and replay requests keep temperature zero, thinking
+off, the pinned endpoint and the correct synthetic key. Run the built-in
+OpenAI checkpoint case or the full custom route with
 
 ```sh
 python3 scripts/verify_skel_recovery.py --binary "$agent" --route hosted-responses --case threshold
+python3 scripts/verify_skel_recovery.py --binary "$agent" --route custom-responses
 ```
 
 To check a standalone installation, run the suite with `--standalone`.
@@ -705,7 +810,7 @@ search path is `/usr/bin:/bin`, which must supply Git, Python 3 and a shell
 and must contain none of `skel`, `codex`, `codex-linux-sandbox` or `apply_patch`.
 In this mode, approval and interrupt checks launch with `--cd` from outside
 the checkout and resume directly from the recorded directory.
-To isolate the cross-directory case on all four routes, run
+To isolate the cross-directory case on all five routes, run
 
 ```sh
 python3 scripts/verify_skel_recovery.py --binary "$agent" --standalone --case poll-resume
@@ -725,14 +830,14 @@ The suite checks the following behaviors.
 - `disconnect-results` drops the stream after a third write is proposed.
   `mixed-results` first returns HTTP 503. Neither case executes that write.
   `no-headers` stalls the request carrying the two saved results on the
-  three configurable routes. A fresh process replays both results once.
+  four configurable routes. A fresh process replays both results once.
 - A 16,384-token window and scripted usage trigger compaction. The summary
   omits the diff and failing test. Both results and a late instruction
   survive the next request and a fresh process. Changing a call in the
   saved checkpoint blocks resume before a request.
-- A context error allows one retry on the three stateless routes. Hosted
+- A context error allows one retry on the four stateless routes. Built-in OpenAI
   Responses stops on the first overflow. An oversized compaction request
-  and a tool call in place of a summary stop the turn on all four routes.
+  and a tool call in place of a summary stop the turn on all five routes.
 - Ctrl-C after one write stops a shell and its child, cancels a queued
   write and preserves all three outcomes for the next process.
 - Terminal approval permits an independently verified repair. Denial,
@@ -745,7 +850,7 @@ The listener receives only the smaller summarization request and the
 compacted continuation for that turn.
 
 The remaining [failure matrix](../../skel-plan.md#qualification-matrix),
-live hosted API repairs, a combined network audit during live device repairs,
+a live built-in OpenAI API repair, a combined network audit during live device repairs,
 memory measurements on a quiet machine, subscription checks and
 native x86-64 GNU/Linux qualification remain open.
 Stock Codex remains the control.

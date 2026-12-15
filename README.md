@@ -71,7 +71,7 @@ patch verification, sandbox, approvals and session history across providers.
 | 2.6 | Complete | The [Team probe](docs/skel/claude-probe.md) passed Haiku Low plumbing and repeated Haiku Medium repair and replay checks. |
 | 3 | Complete | Both Chat routes pass deterministic tool, patch, failure and replay checks. The Responses fixtures still pass. |
 | 3.5 | Complete | Claude Code proposes one action per step. Skel validates proposals and owns execution, approvals and resume. |
-| 4 | In progress | [Local checks](docs/skel/README.md#phase-4-qualification) now cover all four HTTP routes. Device pressure and write-isolation checks passed. Live hosted API checks, the device egress audit, subscription checks and native Linux remain open. |
+| 4 | In progress | [Local checks](docs/skel/README.md#phase-4-qualification) cover the four original routes and custom hosted Responses. Device pressure and write-isolation checks passed. [DeepSeek Flash](docs/skel/README.md#verify-deepseek-responses) passed live repair, compaction and cold resume. The built-in OpenAI API check, the device egress audit, subscription checks and native Linux remain open. |
 | 5 | Planned | Pair the Freehand-inspired minimal prompt with the Pi-inspired [four-tool set](docs/skel/minimal-tools-research.md) and qualify both against Phase 4. The tools are `exec_command`, `write_stdin`, `apply_patch` where supported, and `read`. |
 | 6 | Planned | Remove unused applications in reversible steps. Repeat Linux smoke tests after each step. |
 | 7 | Planned | Simplify the remaining repository and require Linux builds and smoke tests in CI. |

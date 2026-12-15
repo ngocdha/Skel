@@ -194,7 +194,8 @@ python3 scripts/verify_skel_recovery.py --binary codex-rs/target/debug/skel
 python3 scripts/verify_skel.py --cli skel --binary codex-rs/target/debug/skel --case interrupt
 ```
 
-Use `--case threshold` to isolate the checkpoint checks across all four
-routes. Add `--route hosted-responses` for native remote compaction alone.
+Use `--case threshold` to isolate the checkpoint checks across all five
+routes. Add `--route custom-responses` for the DeepSeek loopback fixture,
+or `--route hosted-responses` for native remote compaction alone.
 The fixture refuses WebSocket upgrades and returns a synthetic compaction
 item over loopback HTTPS when it receives a `compaction_trigger`.

@@ -1220,6 +1220,9 @@ pub struct Config {
     /// When to process model output, including text and tool calls.
     pub response_process_mode: ResponseProcessMode,
 
+    /// Explicit sampling temperature for Responses generation requests.
+    pub responses_temperature: Option<f64>,
+
     /// Configuration for the experimental code-mode tool surface.
     pub code_mode: CodeModeConfig,
 
@@ -4375,6 +4378,22 @@ impl Config {
             })?
             .clone();
 
+        let responses_temperature = cfg.responses.as_ref().and_then(|r| r.temperature);
+        if let Some(temperature) = responses_temperature {
+            if model_provider.wire_api != codex_model_provider_info::WireApi::Responses {
+                return Err(std::io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "responses.temperature requires the Responses API",
+                ));
+            }
+            if !(0.0..=2.0).contains(&temperature) {
+                return Err(std::io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "responses.temperature must be a finite number between 0 and 2 inclusive",
+                ));
+            }
+        }
+
         let shell_environment_policy = ShellEnvironmentPolicy::from(cfg.shell_environment_policy);
         let allow_login_shell = cfg.allow_login_shell.unwrap_or(true);
 
@@ -5098,6 +5117,7 @@ impl Config {
             direct_tools: false,
             tool_registry,
             response_process_mode,
+            responses_temperature,
             code_mode,
             background_terminal_max_timeout,
             thread_unload_delay,

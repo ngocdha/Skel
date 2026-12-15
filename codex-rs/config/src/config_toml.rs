@@ -740,9 +740,12 @@ pub struct CodeModeToml {
     pub heartbeat_interval_s: Option<u32>,
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct ResponsesToml {
+    /// Sampling temperature for Responses. Omit to use the server default.
+    #[schemars(range(min = 0, max = 2))]
+    pub temperature: Option<f64>,
     /// When to process response items, including text and tool calls. Defaults to `streaming`.
     pub process_mode: Option<ResponseProcessMode>,
 }

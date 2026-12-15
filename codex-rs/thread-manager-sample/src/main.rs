@@ -402,6 +402,7 @@ async fn new_config(
         direct_tools: false,
         tool_registry: Default::default(),
         response_process_mode: Default::default(),
+        responses_temperature: None,
         code_mode: Default::default(),
         background_terminal_max_timeout: 300_000,
         thread_unload_delay: std::time::Duration::from_secs(/*secs*/ 60),

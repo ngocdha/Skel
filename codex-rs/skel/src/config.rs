@@ -508,6 +508,10 @@ pub async fn load(
         .cloud_config_bundle(cloud)
         .build_with_validation(|resolved, _, _| validate(resolved))
         .await?;
+    ensure!(
+        config.responses_temperature == base.responses.as_ref().and_then(|r| r.temperature),
+        "project configuration cannot change responses.temperature"
+    );
     let stack = &config.config_layer_stack;
     stack.ensure_config_server_applied()?;
     let policy = network_policy(stack.requirements_toml().application.as_ref())?;

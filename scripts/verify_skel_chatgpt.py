@@ -10,7 +10,14 @@ from pathlib import Path
 
 from probe_agent_profile import fixture_env, reply
 from verify_agent_routes import listener
-from verify_skel import DIRECT_PATCH, checkout, require, snapshot, verify
+from verify_skel import (
+    DIRECT_PATCH,
+    check_temperature,
+    checkout,
+    require,
+    snapshot,
+    verify,
+)
 from verify_skel_chat import ChatFixture, fixture_tls
 from verify_skel_claude import LATE, PROMPT, interactive_repair
 
@@ -181,6 +188,8 @@ def offline(binary, server, root, case):
         )
         profile.write_text(settings(False, cwd))
     save()
+    if case == "repair":
+        profile.write_text("responses.temperature = 0.5\n" + settings(False, cwd))
     success = case == "repair"
     events = invoke([*base, "exec", PROMPT], cwd, env, success)
     require(
@@ -249,6 +258,7 @@ def offline(binary, server, root, case):
                 case,
                 "route or grant",
             )
+    check_temperature(server.requests, 0.5 if success else None, case)
     for request in server.requests:
         require(
             request.get("store") is False

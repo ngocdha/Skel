@@ -2082,6 +2082,7 @@ impl Session {
                 workspace_routing.as_ref().clone(),
                 extensions.model_request_contributors().to_vec(),
             )
+            .with_responses_temperature(config.responses_temperature)
             .with_guardian_reply_rendering(
                 thread_extension_data
                     .get::<crate::client::QuoteGuardianReplies>()

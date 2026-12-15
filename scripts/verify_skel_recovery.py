@@ -1,4 +1,4 @@
-"""Qualify compaction, transport failures and restart on four loopback routes."""
+"""Qualify compaction, transport failures and restart on loopback routes."""
 
 import argparse
 import hashlib
@@ -15,6 +15,7 @@ import tempfile
 from pathlib import Path
 
 from probe_agent_profile import Cli, encode, fixture_config, fixture_env
+from qualify_skel_deepseek import ENDPOINT, KEY_NAME, MODEL
 from verify_agent_routes import listener
 from verify_skel import (
     BROKEN,
@@ -22,6 +23,7 @@ from verify_skel import (
     PATCH,
     PROMPT,
     check_stopped,
+    check_temperature,
     checkout,
     require,
     snapshot,
@@ -37,6 +39,7 @@ from verify_skel_chat import (
     frame,
     hosted_config,
 )
+from verify_skel_custom_responses import TOKEN as DEEPSEEK_TOKEN
 from verify_skel_hosted_responses import (
     OTHER,
     HostedResponses,
@@ -245,9 +248,8 @@ def poll_step(server, request, index):
 class RecoveryFixture(ChatFixture):
     def do_POST(self):
         server = self.server
-        expected = "/v1/chat/completions" if server.chat else "/v1/responses"
         if (
-            self.path != expected
+            self.path != server.endpoint
             or isinstance(self.connection, ssl.SSLSocket) != server.hosted
             or self.headers.get_all("Authorization", [])
             != ([f"Bearer {server.token}"] if server.hosted else [])
@@ -355,6 +357,10 @@ class HostedRecoveryFixture(RecoveryFixture):
         self.send_error(426)
 
 
+class DeepSeekRecoveryFixture(RecoveryFixture):
+    host = "api.deepseek.com"
+
+
 def configure(server, root):
     env = fixture_env(root)
     cwd = checkout(root, env)
@@ -373,7 +379,22 @@ def configure(server, root):
             config += "stream_idle_timeout_ms = 1000\n"
         if server.chat:
             config = config.replace('"responses"', '"chat"')
-        if server.hosted:
+        if server.custom:
+            env.update(
+                HTTPS_PROXY=f"http://127.0.0.1:{server.server_port}",
+                CODEX_CA_CERTIFICATE=str(server.ca),
+                HOSTED_RESPONSES_API_KEY=DEEPSEEK_TOKEN,
+                OPENAI_API_KEY=OTHER,
+            )
+            config = (
+                'responses.temperature = 0\nmodel_reasoning_effort = "none"\n'
+                + config.replace('"fixture-model"', f'"{MODEL}"')
+                .replace('"fixture"', '"hosted_responses"')
+                .replace("model_providers.fixture", "model_providers.hosted_responses")
+                .replace(f"http://127.0.0.1:{server.server_port}/v1", ENDPOINT)
+                + f'env_key = "{KEY_NAME}"\n'
+            )
+        elif server.hosted:
             config = hosted_config(server, config, env)
     home = root / "home"
     (home / "config.toml").write_text(config)
@@ -1041,13 +1062,32 @@ def check_traffic(server, root):
         "tool_journal" not in requests
         and all(
             key.encode() not in history and key not in requests
-            for key in (TOKEN, RESPONSES_TOKEN, OTHER)
+            for key in (TOKEN, RESPONSES_TOKEN, DEEPSEEK_TOKEN, OTHER)
         ),
         "leaked journal or credentials",
         server.case,
     )
+    if server.custom:
+        route = json.loads(history.splitlines()[0])["payload"]["route"]
+        require(
+            route["provider"] == "hosted_responses"
+            and route["base_url"] == ENDPOINT
+            and route["credential_source"] == f"env:{KEY_NAME}",
+            "custom route changed",
+            server.case,
+        )
+        check_temperature(server.requests, 0, server.case)
+        for request in server.requests:
+            require(
+                request["model"] == MODEL
+                and request.get("reasoning", {}).get("effort") == "none"
+                and request.get("store") is False
+                and "previous_response_id" not in request
+                and "client_metadata" not in request,
+                "custom request changed",
+                (server.case, request.get("reasoning")),
+            )
     posts = 0
-    endpoint = "/v1/chat/completions" if server.chat else "/v1/responses"
     for method, path, headers, tls in server.attempts:
         require(OTHER not in str(headers), "other provider credential", server.case)
         if method == "CONNECT":
@@ -1063,7 +1103,8 @@ def check_traffic(server, root):
         else:
             require(
                 tls == server.hosted
-                and path == endpoint
+                and path == server.endpoint
+                and (not server.custom or "x-codex-turn-metadata" not in headers)
                 and headers.get_all("Authorization", [])
                 == ([f"Bearer {server.token}"] if server.hosted else [])
                 and (
@@ -1082,7 +1123,13 @@ def check_traffic(server, root):
 
 
 SYSTEM_PATH = "/usr/bin:/bin"
-ROUTES = ("device-responses", "device-chat", "hosted-chat", "hosted-responses")
+ROUTES = (
+    "device-responses",
+    "device-chat",
+    "hosted-chat",
+    "hosted-responses",
+    "custom-responses",
+)
 
 
 def run_suite(cli, args, parser):
@@ -1103,13 +1150,21 @@ def run_suite(cli, args, parser):
                     parser.error(f"{args.case} does not apply to {route}")
                 continue
             cases = (args.case,)
+        custom = route == "custom-responses"
         handler = HostedRecoveryFixture if remote else RecoveryFixture
+        if custom:
+            handler = DeepSeekRecoveryFixture
         with tempfile.TemporaryDirectory() as certs, listener(handler) as server:
             server.standalone = args.standalone
-            server.hosted = route.startswith("hosted-")
+            server.custom = custom
+            server.hosted = custom or route.startswith("hosted-")
             server.chat = route.endswith("-chat")
             server.remote = remote
             server.token = RESPONSES_TOKEN if remote else TOKEN
+            server.endpoint = "/v1/chat/completions" if server.chat else "/v1/responses"
+            if custom:
+                server.token = DEEPSEEK_TOKEN
+                server.endpoint = "/responses"
             server.ca = Path(certs) / "ca.pem"
             if server.hosted:
                 server.tls = fixture_tls(Path(certs), host=handler.host)

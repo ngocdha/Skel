@@ -9,7 +9,16 @@ from pathlib import Path
 
 from probe_agent_profile import fixture_env, reply
 from verify_agent_routes import listener
-from verify_skel import CHECK, PATCH, PROMPT, checkout, require, snapshot, verify
+from verify_skel import (
+    CHECK,
+    PATCH,
+    PROMPT,
+    check_temperature,
+    checkout,
+    require,
+    snapshot,
+    verify,
+)
 from verify_skel_chat import ChatFixture, fixture_tls
 
 TOKEN = "synthetic-responses-only"
@@ -95,7 +104,10 @@ def check(binary, server, root, case):
     )
     home = root / "home"
     (home / "config.toml").write_text(config)
-    (home / "hosted.config.toml").write_text("")
+    temperature = 0 if case in ("repair", "bad-request", "outage") else None
+    (home / "hosted.config.toml").write_text(
+        f"responses.temperature = {temperature}" if temperature is not None else ""
+    )
     auth = home / "auth.json"
     server.case = case
     server.rejected_tls = False
@@ -213,6 +225,7 @@ def check(binary, server, root, case):
         case,
         "requests or credentials",
     )
+    check_temperature(server.requests, temperature, case)
     print(f"hosted Responses {case} passed ({posts} POSTs)", flush=True)
 
 

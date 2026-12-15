@@ -384,11 +384,13 @@ the egress, hosted, subscription, Linux and release checks open.
    homes. Record the commit, distribution, kernel, toolchain, sandbox
    prerequisites, binary checksum and results. Cross-compilation alone
    cannot verify runtime behavior.
-5. Add a temperature setting for Responses before the freeze, so Phase 5 can
-   compare prompts under fixed sampling. Send nothing when it is unset, as
-   today, and the server's default applies. Record the value with each trial.
-   Add a fixture and a live probe for each server. Show an error if a server
-   rejects the field and never retry without it.
+5. [Responses temperature](docs/skel/README.md#set-the-responses-temperature)
+   is implemented for Phase 5 prompt comparisons. Fixtures cover omission,
+   explicit zero, retries and visible rejection without dropping the field.
+   The [Qwen probes](docs/skel/device-qwen.md#responses-temperature-probes)
+   passed on llama.cpp. [DeepSeek](docs/skel/README.md#verify-deepseek-responses)
+   accepted explicit zero. Before the freeze, probe each remaining server and
+   record its model, requested value or server default, and result.
 6. Freeze the qualified build, fixtures, dependency graph, startup and memory
    measurements as the control for Phase 5. Phase 5 will freeze a separate
    build to measure the effects of pruning.
@@ -834,8 +836,13 @@ return it in the same field during tool calls where the server expects it.
 **Responses for other providers.** Added 15 December 2026 as
 [`hosted_responses`](docs/skel/README.md#use-deepseek), starting with DeepSeek.
 It uses a pinned HTTPS address and its own key, refuses redirects and passed
-local fixtures. Still open: a live DeepSeek repair, compaction and crash
-recovery on this route, and Kimi. None of these block Phase 4.
+local fixtures. [DeepSeek Flash](docs/skel/README.md#verify-deepseek-responses)
+passed live probes with the default temperature and explicit zero, a
+verified repair and cold resume. A second live repair with thinking disabled
+passed [post-turn compaction and resume](docs/skel/README.md#check-compaction-and-resume).
+All 23 custom recovery fixtures passed on loopback, including interrupted
+writes and a torn checkpoint. Live crashes and Kimi remain untested.
+These checks are separate from the built-in OpenAI route.
 
 ### Request and history mapping
 

@@ -171,6 +171,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         }
         None => None,
     };
+    let temperature = config.responses_temperature;
     let ui = Terminal { batch };
     let prompt = match prompt {
         Some(text) => text,
@@ -186,7 +187,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
             thread_id, thread, ..
         },
     ) = start(config, &profile, resume, confirm_legacy_route, subscription).await?;
-    let result = ui.session(&thread, thread_id, prompt).await;
+    let result = ui.session(&thread, thread_id, prompt, temperature).await;
     let shutdown = timeout(Duration::from_secs(10), async {
         let result = thread.shutdown_and_wait().await;
         manager.remove_thread(&thread_id).await;
