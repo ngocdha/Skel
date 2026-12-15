@@ -592,7 +592,7 @@ fn build_v2_compacted_history(
     features: &Features,
     image_budget: RetainedImageBudget,
     audio_durations: &FileAudioDurations,
-) -> (Vec<ResponseItemEnvelope>, usize) {
+) -> CodexResult<(Vec<ResponseItemEnvelope>, usize)> {
     debug_assert_eq!(prompt_input.len(), prompt_input_metadata.len());
     let prompt_input = prompt_input
         .into_iter()
@@ -616,6 +616,7 @@ fn build_v2_compacted_history(
         audio_durations,
     );
     active.retain(&prompt_input, &mut selected);
+    crate::compact::retain_latest_tool_group(&prompt_input, &mut selected)?;
     let retained = selected.into_values().collect::<Vec<_>>();
     let retained_image_count = retained
         .iter()
@@ -630,7 +631,7 @@ fn build_v2_compacted_history(
     }
     let retained =
         crate::compact_pending_input::insert_summary(retained, checkpoint, pending_sequence);
-    (retained, retained_image_count)
+    Ok((retained, retained_image_count))
 }
 
 /// Select pins for the destination, plus configured client items on a window reset.
@@ -1060,6 +1061,7 @@ mod tests {
             RetainedImageBudget::Disabled,
             &FileAudioDurations::default(),
         )
+        .expect("valid compaction history")
     }
 
     fn annotated(items: Vec<ResponseItem>) -> Vec<ResponseItemEnvelope> {
@@ -1158,7 +1160,8 @@ mod tests {
             &Features::with_defaults(),
             RetainedImageBudget::Disabled,
             &FileAudioDurations::default(),
-        );
+        )
+        .expect("valid compaction history");
         assert_eq!(
             raw(retained),
             vec![old, context, new, heartbeat, checkpoint, mail]
@@ -1210,6 +1213,37 @@ mod tests {
     }
 
     #[test]
+    fn remote_checkpoint_rejects_an_unfinished_journal_group() {
+        let call = serde_json::from_value(serde_json::json!({
+            "type": "function_call", "call_id": "a", "name": "read", "arguments": "{}"
+        }))
+        .unwrap();
+        let intent = codex_history::ToolJournalEntry::group("turn", "step", [&call].into_iter())
+            .unwrap()
+            .remove(0);
+        let metadata = CodexHarnessMetadata {
+            tool_journal: Some(Box::new(intent)),
+            ..Default::default()
+        };
+        let error = build_v2_compacted_history(
+            &Default::default(),
+            (vec![call], vec![Some(metadata)]),
+            ResponseItem::Compaction {
+                id: None,
+                encrypted_content: "summary".to_string(),
+                internal_chat_message_metadata_passthrough: None,
+            },
+            /*quote_guardian_replies*/ false,
+            &Features::with_defaults(),
+            RetainedImageBudget::Disabled,
+            &FileAudioDurations::default(),
+        )
+        .unwrap_err();
+        assert!(matches!(error.details(), CodexErrorDetails::Fatal(_)));
+        assert!(error.to_string().contains("uncertain tool outcome"));
+    }
+
+    #[test]
     fn build_v2_compacted_history_preserves_retained_metadata_sidecar() {
         let retained = message("user", "keep", /*phase*/ None);
         let generated_notice = message(
@@ -1258,7 +1292,8 @@ mod tests {
                 &features,
                 RetainedImageBudget::Disabled,
                 &FileAudioDurations::default(),
-            );
+            )
+            .expect("valid compaction history");
             let mut expected = vec![
                 ResponseItemEnvelope {
                     item: retained.clone(),

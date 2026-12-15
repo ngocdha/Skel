@@ -31,9 +31,10 @@ in an existing case.
 | Cancellation resolves admitted calls in order, including aborted and undispatched work. | [dispatch_call](../../codex-rs/core/src/stream_events_utils.rs#L514), [group loop](../../codex-rs/core/src/session/turn.rs#L3426) | Recovery `interrupt`, `cancel`, `deny` and `batch-deny` check cold replay and worktree contents. |
 | Scan the canonical file under writer ownership, even with cached history or a checkpoint. Reject torn records or missing results before any request, including reads. | [Lock and scan](../../codex-rs/thread-store/src/local/live_writer.rs#L94), [check_tool_journal](../../codex-rs/thread-store/src/local/live_writer.rs#L508), [finish](../../codex-rs/history/src/tool_journal.rs#L253) | Routes `check_resume` and `check_crash`, Chat `batch`. Added competing lock, Chat `read`, Recovery `crash-between` and `crash-compaction`. |
 | Reuse completed pairs on the first cold request without executing them again. | [Resume history](../../codex-rs/thread-store/src/local/live_writer.rs#L128), [Chat projection](../../codex-rs/core/src/client/chat.rs#L257) | Routes `check_resume` trims the file after a result. Added Recovery `crash-complete` checks a real process exit, both recorded outputs and both effects. |
-| Summarize without tools. Keep the original task, recent constraints, newest complete group, its diff and failing check, and its associated Chat text. | [latest_group](../../codex-rs/history/src/tool_journal.rs#L32), [build_compacted_history_with_limit](../../codex-rs/core/src/compact.rs#L776), [is_chat_group_message](../../codex-rs/core/src/client/chat.rs#L346) | Recovery `threshold` and `overflow` compare live and cold requests. Added Core `journal_pins_task_and_group_or_stops_compaction` and history `invalid_latest_group_stops_compaction_and_cannot_be_repaired_by_a_checkpoint`. |
+| For local compaction, summarize without tools. Keep the original task, recent constraints, newest complete group, its diff and failing check, and its associated Chat text. | [latest_group](../../codex-rs/history/src/tool_journal.rs#L32), [build_compacted_history_with_limit](../../codex-rs/core/src/compact.rs#L804), [is_chat_group_message](../../codex-rs/core/src/client/chat.rs#L346) | Recovery `threshold` and `overflow` compare live and cold requests. Added Core `journal_pins_task_and_group_or_stops_compaction` and history `invalid_latest_group_stops_compaction_and_cannot_be_repaired_by_a_checkpoint`. |
+| Retain the original task and latest complete group through hosted Responses compaction. Fail before installing an incomplete group. | [Shared group selection](../../codex-rs/core/src/compact.rs#L777), [remote checkpoint](../../codex-rs/core/src/compact_remote_v2.rs#L619), [output trimming](../../codex-rs/core/src/compact_remote_history.rs#L171) | Recovery `--route hosted-responses --case threshold`, Core `remote_checkpoint_rejects_an_unfinished_journal_group` and `rewriting_preserves_metadata_and_skips_journaled_results`. |
 | Require the latest group in every checkpoint and compare all retained groups to the original intents. A checkpoint cannot supply a missing canonical result. | [ToolJournalScan::observe](../../codex-rs/history/src/tool_journal.rs#L161) compares ordered intent hashes and the final turn and step of both scans. | History `checkpoint_replays_only_whole_groups_from_the_same_rollout`, Recovery `check_damaged_checkpoint`, Routes `check_resume`. Added `checkpoint_without_journal_metadata_is_only_valid_before_the_first_group` and `every_checkpoint_must_end_with_the_latest_canonical_step`. |
-| On overflow, compact at most once before accepted output when previous work exists. Stop on a second overflow or unusable summary. Never trim a group one call at a time. | [Overflow eligibility](../../codex-rs/core/src/session/turn.rs#L2244), [single retry](../../codex-rs/core/src/session/turn.rs#L2492), [summary validation](../../codex-rs/core/src/compact.rs#L923), [Chat usage](../../codex-rs/core/src/client/chat.rs#L378) and [encoded size check](../../codex-rs/codex-api/src/endpoint/chat.rs#L59) | Recovery `overflow`, `repeated`, `summary-overflow`, `invalid-summary`, `estimate`, Chat `check_compaction` and Routes `check_routes` (oversized fresh prompt). |
+| On stateless routes, compact at most once on overflow before accepted output when previous work exists. Stop on a second overflow or unusable summary. Never trim a group one call at a time. | [Overflow eligibility](../../codex-rs/core/src/session/turn.rs#L2244), [single retry](../../codex-rs/core/src/session/turn.rs#L2492), [summary validation](../../codex-rs/core/src/compact.rs#L932), [Chat usage](../../codex-rs/core/src/client/chat.rs#L378) and [encoded size check](../../codex-rs/codex-api/src/endpoint/chat.rs#L59) | Recovery `overflow`, `repeated`, `summary-overflow`, `invalid-summary`, `estimate`, Chat `check_compaction` and Routes `check_routes` (oversized fresh prompt). |
 
 ## Why the UUID is sufficient for this retry loop
 
@@ -71,6 +72,14 @@ group in the same session fails with a fatal error.
   A malformed or unfinished latest group returns a fatal error before
   replacement. A valid group keeps its original task and associated Chat
   text even under a one-token user budget.
+- The hosted Responses fixture exposed a separate failure at `5edd314b4b`.
+  Native remote compaction received the tool results but omitted the latest
+  group from the replacement history. The next process refused that checkpoint.
+  Local and remote compaction now use the same group selection and validation.
+  Remote compaction builds its checkpoint from the summary request, so the
+  request trimmer must also preserve journaled outputs. Replacing a result with
+  a truncation notice would lose evidence while keeping a valid call digest.
+  An older checkpoint already missing its group still blocks resume.
 - At each checkpoint the canonical scan must have no pending calls. The
   replacement must end its journal with the same turn and step, even if
   an older step used identical calls. Earlier complete groups can be
@@ -86,7 +95,17 @@ group in the same session fails with a fatal error.
 
 ## Verification
 
-All 59 recovery cases and the standalone interrupt check passed on both
+On 15 December 2026, the working tree based on `5edd314b4b` passed 77 local
+recovery cases on macOS 27.2.1 ARM64. These included 19 device Responses,
+20 device Chat, 20 hosted Chat and 18 hosted Responses cases. Hosted
+Responses stops on the first context error, so it has no repeated-overflow
+case. The five hosted Responses TLS cases, route checks, 62 Core compaction
+tests, 53 history tests and 10 Skel tests passed. The locked offline debug
+build used Rust 1.100.1 with debug information disabled. The binary SHA-256
+was `568f4ffd8dbedf920ef01976cc891c55220a7e286d92260bc1b3c49c4b56ea5c`.
+The new hosted Responses cases have only run on macOS.
+
+In the earlier run, all 59 recovery cases and the standalone interrupt check passed on both
 Debian 12.15 ARM64 and macOS ARM64. The recovery suite ran 19 device
 Responses, 20 device Chat and 20 hosted Chat cases against local fixtures.
 On Linux, the `LD_PRELOAD` helper injected three write errors and three
@@ -127,12 +146,17 @@ The recorder tests separately force sync failures. Resume runs without the helpe
 (cd codex-rs && cargo test --locked -p codex-history)
 (cd codex-rs && cargo test --locked -p codex-rollout --lib intent)
 (cd codex-rs && cargo test --locked -p codex-core --lib -- compact::tests:: record_initial_history_reconstructs_ journal_)
+(cd codex-rs && cargo test --locked -p codex-core --lib -- compact::tests:: compact_remote_v2:: compact_remote_history::)
+(cd codex-rs && cargo test --locked -p skel)
 (cd codex-rs && cargo build --locked -p skel)
+python3 scripts/verify_skel_hosted_responses.py --binary codex-rs/target/debug/skel
 python3 scripts/verify_agent_routes.py --binary codex-rs/target/debug/skel
 python3 scripts/verify_skel_chat.py --binary codex-rs/target/debug/skel
 python3 scripts/verify_skel_recovery.py --binary codex-rs/target/debug/skel
 python3 scripts/verify_skel.py --cli skel --binary codex-rs/target/debug/skel --case interrupt
 ```
 
-Use `--case threshold` to isolate the checkpoint checks across device
-Responses, device Chat and loopback TLS hosted Chat.
+Use `--case threshold` to isolate the checkpoint checks across all four
+routes. Add `--route hosted-responses` for native remote compaction alone.
+The fixture refuses WebSocket upgrades and returns a synthetic compaction
+item over loopback HTTPS when it receives a `compaction_trigger`.

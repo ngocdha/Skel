@@ -120,19 +120,23 @@ step from independently requesting the same action.
 ### When the context fills
 
 Device Responses, Claude Code and both Chat routes use the selected model to summarize
-history without tools. In a persistent thread with journaled calls, local
-compaction keeps the original task and the last complete group of calls and
-results alongside recent user messages. It preserves the Chat assistant
-text associated with that group. Earlier groups can be summarized. Tool
-output limits still apply, so recheck older evidence before relying on it.
+history without tools. Hosted Responses uses native remote compaction.
+In a persistent thread with journaled calls, both paths keep the original
+task and the last complete group of calls and results alongside recent user
+messages. Chat also keeps the assistant text associated with that group.
+Earlier groups can be summarized. Tool output limits still apply, so recheck
+older evidence before relying on it.
 If the latest journal group is incomplete or invalid, compaction stops
 without installing a checkpoint. On restart, Skel checks each checkpoint
 against the original journal up to that point. Resume stops before inference
 if the latest group or its journal metadata is missing, or if retained call
 IDs or argument digests differ. This does not authenticate a modified rollout.
 
-If the provider reports context overflow before accepted output and there
-is previous model work, Skel can compact and retry the model step once.
+On device Responses and both Chat routes, Skel can compact and retry a model
+step once if the provider reports context overflow before accepted output
+and there is previous model work. Hosted Responses can compact at the usage
+threshold, but a context error ends the turn. If the remote compaction request
+is too large, Skel leaves the journaled results intact and stops the turn.
 Chat can also detect an oversized request locally, including its tool
 catalog. A fresh prompt that exceeds the estimate fails before dispatch.
 Device Chat requests token usage with `stream_options.include_usage`, so
@@ -395,6 +399,11 @@ rejection of an invalid fifth call on both routes. Use `--case wide-batch`
 or `--case wide-batch-invalid` with the Chat verifier to isolate those checks.
 These tests used local fixtures only.
 
+The follow-up build based on `5edd314b4b` passed 77 local recovery cases
+on macOS arm64. The added 18 hosted Responses cases cover native compaction,
+cold resume, faults and approvals over loopback TLS. The [journal review](tool-journal-review.md#verification)
+records the failure before the fix and the passing build hash.
+
 The earlier device build based on `f8a7083f72` also passed the route
 checks, 19 Responses cases, 51 Chat cases including two inspection controls, 38 recovery cases and two
 macOS [network checks](../../scripts/verify_skel_device_network.py).
@@ -419,7 +428,14 @@ batches. The recorder test forces a directory sync failure and verifies
 that the writer reports the error before acknowledging an intent.
 
 The [recovery verifier](../../scripts/verify_skel_recovery.py) exercises
-the following cases on all three stateless routes with `fixture-model`.
+all four HTTP routes with `fixture-model`. To reproduce just the hosted
+Responses checkpoint test, run
+
+```sh
+python3 scripts/verify_skel_recovery.py --binary "$agent" --route hosted-responses --case threshold
+```
+
+The suite checks the following behaviors.
 
 - Three injected write failures and three abrupt exits check dispatch order,
   restart after the final result and rejection of a torn checkpoint. See
@@ -428,8 +444,9 @@ the following cases on all three stateless routes with `fixture-model`.
   omits the diff and failing test. Both results and a late instruction
   survive the next request and a fresh process. Changing a call in the
   saved checkpoint blocks resume before a request.
-- A context error allows one retry. Repeated overflow, an oversized
-  compaction request and a tool call in place of a summary stop the turn.
+- A context error allows one retry on the three stateless routes. Hosted
+  Responses stops on the first overflow. An oversized compaction request
+  and a tool call in place of a summary stop the turn on all four routes.
 - Ctrl-C after one write stops a shell and its child, cancels a queued
   write and preserves all three outcomes for the next process.
 - Terminal approval permits an independently verified repair. Denial,

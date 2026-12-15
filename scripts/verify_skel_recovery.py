@@ -1,4 +1,4 @@
-"""Qualify local compaction, context recovery and restart without a live model."""
+"""Qualify compaction, context recovery and restart on four loopback routes."""
 
 import argparse
 import hashlib
@@ -28,17 +28,25 @@ from verify_skel import (
 )
 from verify_skel_chat import (
     DONE,
-    HOST,
     TOKEN,
     ChatFixture,
     fixture_tls,
     frame,
     hosted_config,
 )
+from verify_skel_hosted_responses import (
+    OTHER,
+    HostedResponses,
+    responses_config,
+)
+from verify_skel_hosted_responses import TOKEN as RESPONSES_TOKEN
 
 TASK = "Investigate the broken counter. Keep my unrelated changes."
 LATE = "Do not fix the counter yet. Show the diff and the failing check."
 SUMMARY = "Investigation in progress."
+OVERFLOW = encode(
+    {"error": {"code": "context_length_exceeded", "message": "Context window exceeded"}}
+)
 MARKER = "# inspected once"
 PREPARE = [("prepare", f"printf '{MARKER}\\n' >> counter.py")]
 EVIDENCE = [("diff", "git diff -- counter.py"), ("test", "python3 -B test_counter.py")]
@@ -92,7 +100,7 @@ CASES = (
 )
 
 
-def output(chat, index, text, calls=(), tokens=100):
+def output(chat, index, text, calls=(), tokens=100, *, remote_summary=False):
     """Emit equivalent native steps, including a message alongside the tool group."""
     functions = [
         {
@@ -140,6 +148,8 @@ def output(chat, index, text, calls=(), tokens=100):
         if text
         else []
     )
+    if remote_summary:
+        items.append({"type": "compaction", "encrypted_content": SUMMARY})
     items += [
         {
             "type": "function_call",
@@ -167,6 +177,23 @@ def output(chat, index, text, calls=(), tokens=100):
     return b"".join(b"data: " + encode(event) + b"\n\n" for event in events)
 
 
+def at_threshold(server):
+    # Only stateless routes compact on a context error. Trigger native
+    # compaction via usage to test failures of the summary request itself.
+    return server.case == "threshold" or (
+        server.remote and server.case in ("invalid-summary", "summary-overflow")
+    )
+
+
+def is_summary(server, request):
+    # Native Responses compaction retains the catalog and appends a trigger.
+    if not server.remote:
+        return not request.get("tools")
+    return any(
+        item["type"] == "compaction_trigger" for item in request.get("input", [])
+    )
+
+
 class RecoveryFixture(ChatFixture):
     def do_POST(self):
         server = self.server
@@ -175,7 +202,7 @@ class RecoveryFixture(ChatFixture):
             self.path != expected
             or isinstance(self.connection, ssl.SSLSocket) != server.hosted
             or self.headers.get_all("Authorization", [])
-            != ([f"Bearer {TOKEN}"] if server.hosted else [])
+            != ([f"Bearer {server.token}"] if server.hosted else [])
         ):
             self.send_error(403)
             return
@@ -184,7 +211,15 @@ class RecoveryFixture(ChatFixture):
         index = len(server.requests)
         case = server.case
         status = 200
-        if case in JOURNAL_CASES:
+        if server.remote and is_summary(server, request):
+            if case == "invalid-summary":
+                payload = output(False, index, "", PREPARE)
+            elif case == "summary-overflow":
+                status = 400
+                payload = OVERFLOW
+            else:
+                payload = output(False, index, "", remote_summary=True)
+        elif case in JOURNAL_CASES:
             if index == 1:
                 tokens = 12500 if case == "crash-compaction" else 100
                 payload = output(server.chat, index, "Checking.", ORDERED, tokens)
@@ -226,7 +261,7 @@ class RecoveryFixture(ChatFixture):
                 index,
                 "Checking.",
                 EVIDENCE,
-                12500 if case == "threshold" else 100,
+                12500 if at_threshold(server) else 100,
             )
         elif (
             (index == 4 and case != "threshold")
@@ -234,14 +269,7 @@ class RecoveryFixture(ChatFixture):
             or (index == 6 and case == "repeated")
         ):
             status = 400
-            payload = encode(
-                {
-                    "error": {
-                        "code": "context_length_exceeded",
-                        "message": "Context window exceeded",
-                    }
-                }
-            )
+            payload = OVERFLOW
         elif not request.get("tools"):
             if case == "invalid-summary":
                 payload = output(server.chat, index, "", PREPARE)
@@ -258,6 +286,14 @@ class RecoveryFixture(ChatFixture):
         self.wfile.write(payload)
 
 
+class HostedRecoveryFixture(RecoveryFixture):
+    host = HostedResponses.host
+
+    def do_GET(self):
+        # Exercise HTTP fallback after a refused WebSocket upgrade.
+        self.send_error(426)
+
+
 def configure(server, root):
     env = fixture_env(root)
     cwd = checkout(root, env)
@@ -266,13 +302,16 @@ def configure(server, root):
         if server.case in APPROVALS
         else ("workspace-write", "never")
     )
-    config = WINDOW + fixture_config(server, "fixture-model", *policy)
-    if server.case in JOURNAL_CASES:
-        config = config.replace("max_retries = 0", "max_retries = 1")
-    if server.chat:
-        config = config.replace('"responses"', '"chat"')
-    if server.hosted:
-        config = hosted_config(server, config, env)
+    if server.remote:
+        config = WINDOW + responses_config(server, env, *policy)
+    else:
+        config = WINDOW + fixture_config(server, "fixture-model", *policy)
+        if server.case in JOURNAL_CASES:
+            config = config.replace("max_retries = 0", "max_retries = 1")
+        if server.chat:
+            config = config.replace('"responses"', '"chat"')
+        if server.hosted:
+            config = hosted_config(server, config, env)
     home = root / "home"
     (home / "config.toml").write_text(config)
     (home / "freehand.config.toml").write_text("")
@@ -538,7 +577,7 @@ def check_journal(cli, server, root, env, cwd):
         require(
             b'"type":"compacted"' in partial
             and not original.endswith(b"\n")
-            and not server.requests[-1].get("tools"),
+            and is_summary(server, server.requests[-1]),
             "expected torn checkpoint",
             detail,
         )
@@ -702,7 +741,12 @@ def check(cli, server, case, root):
         )
         return
     thread = run(TASK)
-    failure = case in ("repeated", "summary-overflow", "invalid-summary")
+    hosted_overflow = server.remote and case == "overflow"
+    failure = hosted_overflow or case in (
+        "repeated",
+        "summary-overflow",
+        "invalid-summary",
+    )
     require(run(LATE, thread, failure) == thread, "resume", case)
     requests = server.requests
     if case == "estimate":
@@ -719,11 +763,23 @@ def check(cli, server, case, root):
             str([len(encode(r)) for r in requests]),
         )
         return
-    summary_index = 3 if case == "threshold" else 4
+    (path,) = (root / "home/sessions").rglob("*.jsonl")
+    records = list(map(json.loads, path.read_text().splitlines()))
+    if hosted_overflow:
+        require(
+            len(requests) == 4
+            and not any(is_summary(server, r) for r in requests)
+            and not any(r["type"] == "compacted" for r in records),
+            "unexpected retry after hosted overflow",
+            case,
+        )
+        evidence(requests[-1], server.chat)
+        return
+    summary_index = 3 if at_threshold(server) else 4
     rejected = case in ("summary-overflow", "invalid-summary")
     require(
         len(requests) == summary_index + (1 if rejected else 2)
-        and [i for i, r in enumerate(requests) if not r.get("tools")]
+        and [i for i, r in enumerate(requests) if is_summary(server, r)]
         == [summary_index],
         "recovery budget",
         str([len(r.get("tools", [])) for r in requests]),
@@ -735,8 +791,6 @@ def check(cli, server, case, root):
         "missing history at compaction",
         case,
     )
-    (path,) = (root / "home/sessions").rglob("*.jsonl")
-    records = list(map(json.loads, path.read_text().splitlines()))
     require(
         sum(r["type"] == "compacted" for r in records) == int(not rejected)
         and sum("tool_journal" in r.get("metadata", {}) for r in records) == 6,
@@ -762,35 +816,90 @@ def check(cli, server, case, root):
     if case == "threshold":
         check_damaged_checkpoint(cli, server, env, cwd, thread, path)
         verify_checkout()
+
+
+def check_traffic(server, root):
+    (path,) = (root / "home/sessions").rglob("*.jsonl")
+    history = path.read_bytes()
+    requests = str(server.requests)
     require(
-        "tool_journal" not in str(requests)
-        and TOKEN not in path.read_text()
+        "tool_journal" not in requests
         and all(
-            method == "POST"
-            or (server.hosted and method == "CONNECT" and path == f"{HOST}:443")
-            for method, path, _, _ in server.attempts
+            key.encode() not in history and key not in requests
+            for key in (TOKEN, RESPONSES_TOKEN, OTHER)
         ),
-        "unexpected traffic",
-        case,
+        "leaked journal or credentials",
+        server.case,
     )
+    posts = 0
+    endpoint = "/v1/chat/completions" if server.chat else "/v1/responses"
+    for method, path, headers, tls in server.attempts:
+        require(OTHER not in str(headers), "other provider credential", server.case)
+        if method == "CONNECT":
+            require(
+                server.hosted
+                and not tls
+                and path == f"{server.RequestHandlerClass.host}:443"
+                and server.token not in str(headers)
+                and "Authorization" not in headers,
+                "unexpected CONNECT",
+                server.case,
+            )
+        else:
+            require(
+                tls == server.hosted
+                and path == endpoint
+                and headers.get_all("Authorization", [])
+                == ([f"Bearer {server.token}"] if server.hosted else [])
+                and (
+                    method == "POST"
+                    or (
+                        method == "GET"
+                        and server.remote
+                        and headers.get("Upgrade", "").lower() == "websocket"
+                    )
+                ),
+                "unexpected traffic",
+                (server.case, method, path),
+            )
+            posts += method == "POST"
+    require(posts == len(server.requests), "unaccounted POST", server.case)
 
 
 if __name__ == "__main__":
+    routes = ("device-responses", "device-chat", "hosted-chat", "hosted-responses")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--case", choices=(*CASES, "estimate"))
+    parser.add_argument("--route", choices=routes)
     args = parser.parse_args()
     cli = Cli(str(args.binary.resolve()), "skel")
-    with tempfile.TemporaryDirectory() as certs, listener(RecoveryFixture) as server:
-        server.tls = fixture_tls(Path(certs))
-        server.ca = Path(certs) / "ca.pem"
-        for route in ("device-responses", "device", "hosted-chat"):
-            server.hosted = route == "hosted-chat"
-            server.chat = route != "device-responses"
-            cases = (*CASES, "estimate") if server.chat else CASES
+    for route in (args.route,) if args.route else routes:
+        remote = route == "hosted-responses"
+        cases = CASES
+        if route.endswith("-chat"):
+            cases = (*CASES, "estimate")
+        elif remote:
+            # A hosted overflow is terminal, so a second overflow cannot occur.
+            cases = tuple(case for case in CASES if case != "repeated")
+        if args.case:
+            if args.case not in cases:
+                if args.route:
+                    parser.error(f"{args.case} does not apply to {route}")
+                continue
+            cases = (args.case,)
+        handler = HostedRecoveryFixture if remote else RecoveryFixture
+        with tempfile.TemporaryDirectory() as certs, listener(handler) as server:
+            server.hosted = route.startswith("hosted-")
+            server.chat = route.endswith("-chat")
+            server.remote = remote
+            server.token = RESPONSES_TOKEN if remote else TOKEN
+            server.ca = Path(certs) / "ca.pem"
+            if server.hosted:
+                server.tls = fixture_tls(Path(certs), host=handler.host)
             for case in cases:
-                if args.case and case != args.case:
-                    continue
                 with tempfile.TemporaryDirectory() as tmp:
-                    check(cli, server, case, Path(tmp).resolve())
+                    root = Path(tmp).resolve()
+                    check(cli, server, case, root)
+                    check_traffic(server, root)
                 print(f"{route} {case} passed", flush=True)

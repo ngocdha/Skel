@@ -171,6 +171,15 @@ pub(crate) fn trim_function_call_history_to_fit_context_window(
 fn rewritten_output_for_context_window(
     envelope: &ResponseItemEnvelope,
 ) -> Option<ResponseItemEnvelope> {
+    // The remote checkpoint is built from this same prompt. A placeholder
+    // would permanently replace a recorded result on continuation and resume.
+    if envelope
+        .metadata
+        .as_ref()
+        .is_some_and(|m| m.tool_journal.is_some())
+    {
+        return None;
+    }
     let item = match &envelope.item {
         ResponseItem::FunctionCallOutput {
             id,

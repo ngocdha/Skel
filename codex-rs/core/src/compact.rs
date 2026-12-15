@@ -1,4 +1,5 @@
 use crate::context::UserGoalUpdate;
+use std::collections::BTreeMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
@@ -773,21 +774,10 @@ pub(crate) fn build_compacted_history(
     )
 }
 
-fn build_compacted_history_with_limit(
-    active: &ActiveInputContext<'_>,
+pub(crate) fn retain_latest_tool_group(
     items: &[ResponseItemEnvelope],
-    summary_text: &str,
-    max_tokens: usize,
-    audio_durations: &FileAudioDurations,
-) -> CodexResult<Vec<ResponseItemEnvelope>> {
-    // An injected user message can qualify under both budgets. Its position
-    // identifies the occurrence even if another message has the same client ID.
-    let mut selected = retained_client_items(
-        items,
-        audio_durations,
-        ResponseItemEnvelope::is_always_retained,
-        /*window_features*/ None,
-    );
+    selected: &mut BTreeMap<usize, ResponseItemEnvelope>,
+) -> CodexResult<()> {
     // A summary can omit a diff or a failing check. Carry the last journaled
     // step verbatim, in source order, without creating new execution records.
     let group = codex_history::ToolJournalEntry::latest_group(items).map_err(|reason| {
@@ -808,6 +798,25 @@ fn build_compacted_history_with_limit(
             selected.insert(pos, items[pos].clone());
         }
     }
+    Ok(())
+}
+
+fn build_compacted_history_with_limit(
+    active: &ActiveInputContext<'_>,
+    items: &[ResponseItemEnvelope],
+    summary_text: &str,
+    max_tokens: usize,
+    audio_durations: &FileAudioDurations,
+) -> CodexResult<Vec<ResponseItemEnvelope>> {
+    // An injected user message can qualify under both budgets. Its position
+    // identifies the occurrence even if another message has the same client ID.
+    let mut selected = retained_client_items(
+        items,
+        audio_durations,
+        ResponseItemEnvelope::is_always_retained,
+        /*window_features*/ None,
+    );
+    retain_latest_tool_group(items, &mut selected)?;
     if max_tokens > 0 {
         let mut remaining = max_tokens;
         for (position, message) in annotated_user_messages(items).rev() {

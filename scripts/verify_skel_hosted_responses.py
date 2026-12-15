@@ -63,32 +63,40 @@ class HostedResponses(ChatFixture):
         self.wfile.write(payload)
 
 
-def check(binary, server, root, case):
-    env = fixture_env(root)
-    cwd = checkout(root, env)
-    before = snapshot(cwd.parent)
+def responses_config(server, env, sandbox, approval, *, trust_ca=True):
     env.update(
         HTTPS_PROXY=f"http://127.0.0.1:{server.server_port}",
         CLAUDE_CODE_OAUTH_TOKEN=OTHER,
         ANTHROPIC_API_KEY=OTHER,
         ANTHROPIC_AUTH_TOKEN=OTHER,
     )
-    if case != "untrusted-ca":
+    if trust_ca:
         env["CODEX_CA_CERTIFICATE"] = str(server.ca)
-    home = root / "home"
-    (home / "config.toml").write_text("""model = "fixture-model"
+    home = Path(env["SKEL_HOME"])
+    (home / "auth.json").write_text(json.dumps({"OPENAI_API_KEY": TOKEN}))
+    return f"""model = "fixture-model"
 model_provider = "openai"
-sandbox_mode = "workspace-write"
-approval_policy = "never"
+sandbox_mode = "{sandbox}"
+approval_policy = "{approval}"
 cli_auth_credentials_store = "file"
 check_for_update_on_startup = false
 [features]
 api_key_model_discovery = false
 unbounded_connection_retries = false
-""")
+"""
+
+
+def check(binary, server, root, case):
+    env = fixture_env(root)
+    cwd = checkout(root, env)
+    before = snapshot(cwd.parent)
+    config = responses_config(
+        server, env, "workspace-write", "never", trust_ca=case != "untrusted-ca"
+    )
+    home = root / "home"
+    (home / "config.toml").write_text(config)
     (home / "hosted.config.toml").write_text("")
     auth = home / "auth.json"
-    auth.write_text(json.dumps({"OPENAI_API_KEY": TOKEN}))
     server.case = case
     server.rejected_tls = False
     server.requests, server.attempts = [], []
