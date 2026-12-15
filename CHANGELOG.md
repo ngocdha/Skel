@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fixed Linux profiles that restrict reads with `":minimal"`, such as the
+  [ChatGPT example](docs/skel/chatgpt.config.toml). Skel failed at startup with
+  a read-only file system error, and sandboxed shell commands could not start.
+  Sandbox helpers also no longer create `~/.skel` when `SKEL_HOME` is elsewhere.
+
 - Added optional [Responses temperature](docs/skel/README.md#set-the-responses-temperature)
   for fixed sampling trials. Skel reports explicit values in JSONL and
   leaves the server default alone when the setting is absent.

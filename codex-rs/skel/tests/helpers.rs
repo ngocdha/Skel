@@ -1,0 +1,53 @@
+//! Sandbox helpers re-execute Skel with a scrubbed environment. They must run
+//! before home setup, which would otherwise touch or require the user's home.
+#![cfg(target_os = "linux")]
+
+use std::os::unix::process::CommandExt;
+use std::process::Command;
+use std::process::Output;
+use std::process::Stdio;
+
+/// Run Skel with a home that does not exist. Report whether the run created it.
+fn run(arg0: &str, args: &[&str]) -> anyhow::Result<(Output, bool)> {
+    let root = tempfile::tempdir()?;
+    let home = root.path().join("home");
+    let output = Command::new(env!("CARGO_BIN_EXE_skel"))
+        .arg0(arg0)
+        .args(args)
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::null())
+        .output()?;
+    Ok((output, home.exists()))
+}
+
+#[test]
+fn helpers_never_set_up_a_home() -> anyhow::Result<()> {
+    for (arg0, args, succeeds) in [
+        ("codex-linux-sandbox", &["--help"][..], true),
+        // Bubblewrap without --argv0 passes the inner descriptor instead.
+        ("/proc/self/fd/9", &["--inner-exe-fd=9", "--help"][..], true),
+        ("skel", &["--codex-run-as-fs-helper"][..], true),
+        ("apply_patch", &["--help"][..], false),
+        // Incomplete arguments stop this helper after dispatch.
+        ("skel", &["--codex-run-as-process-setup"][..], false),
+    ] {
+        let (output, created) = run(arg0, args)?;
+        assert!(!created, "{arg0} {args:?} created a home");
+        assert_eq!(
+            output.status.success(),
+            succeeds,
+            "{arg0} {args:?}: {output:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn host_sets_up_its_home() -> anyhow::Result<()> {
+    let (output, created) = run("skel", &[])?;
+    assert!(created, "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--profile NAME is required"));
+    Ok(())
+}

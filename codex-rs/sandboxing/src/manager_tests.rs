@@ -522,6 +522,53 @@ fn transform_linux_seccomp_preserves_helper_path_in_arg0_when_available() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn linux_launcher_is_readable_under_restricted_reads() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    let dir = AbsolutePathBuf::from_absolute_path(canonicalize(dir.path())?)?;
+    let workspace = dir.join("workspace");
+    let bin = dir.join("bin");
+    std::fs::create_dir(&workspace)?;
+    std::fs::create_dir(&bin)?;
+    let executable = bin.join("skel");
+    let sibling = bin.join("private");
+    std::fs::write(&executable, "")?;
+    std::fs::write(&sibling, "")?;
+    let alias = workspace.join("codex-linux-sandbox");
+    std::os::unix::fs::symlink(&executable, &alias)?;
+
+    let policy = FileSystemSandboxPolicy::restricted(vec![
+        FileSystemSandboxEntry::new(
+            FileSystemPath::Special {
+                value: FileSystemSpecialPath::Minimal,
+            },
+            FileSystemAccessMode::Read,
+        ),
+        FileSystemSandboxEntry::new(workspace.clone().into(), FileSystemAccessMode::Read),
+    ]);
+    let permissions =
+        PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted);
+    let cwd = PathUri::from_abs_path(&workspace);
+    let roots = [cwd.clone()];
+    let request = SandboxManager::new()
+        .transform(SandboxTransformRequest {
+            executables: SandboxExecutables::Launcher(Some(alias.as_path())),
+            selection: SandboxSelection::Explicit(SandboxType::LinuxSeccomp),
+            workspace_roots: Some(&roots),
+            ..test_request(&cwd, &permissions)
+        })?
+        .request;
+
+    let (launched, _) = request.permission_profile.to_runtime_permissions();
+    let readable = |path: &AbsolutePathBuf| launched.can_read_local_path_with_cwd(path, &workspace);
+    assert!(!policy.can_read_local_path_with_cwd(&executable, &workspace));
+    assert!(readable(&executable));
+    assert!(!launched.can_write_local_path_with_cwd(&executable, &workspace));
+    assert!(!readable(&sibling));
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn transform_linux_seccomp_uses_helper_alias_when_launcher_is_not_helper_path() {
     let codex_linux_sandbox_exe = std::path::PathBuf::from("/tmp/codex");
     for (mode, first_helper_arg) in [

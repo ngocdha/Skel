@@ -25,7 +25,6 @@ codex-cloud-config = { workspace = true }
 codex-config = { workspace = true }
 codex-core = { workspace = true }
 codex-core-api = { workspace = true }
-codex-exec-server = { workspace = true }
 codex-extension-api = { workspace = true }
 codex-history = { workspace = true }
 codex-http-client = { workspace = true }

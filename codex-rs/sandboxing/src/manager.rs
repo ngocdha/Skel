@@ -173,10 +173,10 @@ impl<'a> SandboxNetwork<'a> {
     }
 }
 
-/// Executables supplied by the host. Only executor-provisioned helpers can receive runtime read access.
+/// Executables supplied by the host. Runtime read access covers only these files.
 #[derive(Clone, Copy)]
 pub enum SandboxExecutables<'a> {
-    /// A caller supplies its backend launcher and needs no additional executable grants.
+    /// A caller supplies its backend launcher. Linux makes that executable readable.
     Launcher(Option<&'a Path>),
     /// Paths from executor startup and the optional argv[0] used by its command helper.
     Executor {
@@ -460,6 +460,16 @@ impl SandboxManager {
         mut request: SandboxTransformRequest<'_>,
     ) -> Result<WrappedSandboxCommand, SandboxTransformError> {
         let mut runtime_readable_paths = Vec::new();
+        // Bubblewrap runs the launcher again inside the sandbox. A profile with
+        // restricted reads can hide it, so grant the file behind any alias.
+        // Policies without workspace roots are already final.
+        if let SandboxExecutables::Launcher(Some(launcher)) = request.executables
+            && cfg!(target_os = "linux")
+            && request.workspace_roots.is_some()
+            && let Ok(launcher) = launcher.canonicalize()
+        {
+            runtime_readable_paths.extend(AbsolutePathBuf::from_absolute_path(launcher));
+        }
         if let SandboxExecutables::Executor {
             codex,
             linux_sandbox,
