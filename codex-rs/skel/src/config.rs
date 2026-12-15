@@ -619,6 +619,8 @@ pub async fn load(
     config.agents_enabled = false;
     config.experimental_request_user_input_enabled = false;
     config.update_plan_enabled = false;
+    // Catalog entries can select Code Mode, which Skel does not run.
+    config.direct_tools = true;
     config.analytics_enabled = Some(false);
     config.notify = None;
     for feature in [

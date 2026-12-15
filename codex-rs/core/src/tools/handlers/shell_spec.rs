@@ -10,6 +10,12 @@ use serde_json::Value;
 use serde_json::json;
 use std::collections::BTreeMap;
 
+const EXEC_COMMAND_DESCRIPTION: &str =
+    "Runs a command in a PTY, returning output or a session ID for ongoing interaction.";
+// The stock wording implies an open terminal. Commands get one only with `tty`.
+const DIRECT_EXEC_COMMAND_DESCRIPTION: &str = "Runs a shell command and returns its output, or a session ID for `write_stdin` if it is still running after `yield_time_ms`. Stdin is closed unless `tty` is true.";
+pub(super) const DIRECT_WRITE_STDIN_DESCRIPTION: &str = "Waits for a running command and returns its new output. Set `chars` to \\u0003 (Ctrl-C) to interrupt it. Other input requires a command started with `tty` true.";
+
 pub(super) enum ShellToolContext {
     Direct,
     CodeMode,
@@ -85,20 +91,23 @@ pub(super) fn create_exec_command_tool(
             JsonSchema::string(Some(description.to_string())),
         );
     }
-    properties.extend(create_approval_parameters(
-        options.exec_permission_approvals_enabled,
-    ));
+    if !options.hide_escalation {
+        properties.extend(create_approval_parameters(
+            options.exec_permission_approvals_enabled,
+        ));
+    }
+    let description = if options.direct_tools {
+        DIRECT_EXEC_COMMAND_DESCRIPTION
+    } else {
+        EXEC_COMMAND_DESCRIPTION
+    };
 
     ToolSpec::Function(ResponsesApiTool {
         name: "exec_command".to_string(),
         description: if options.include_windows_shell_guidance {
-            format!(
-                "Runs a command in a PTY, returning output or a session ID for ongoing interaction.\n\n{}",
-                windows_shell_guidance()
-            )
+            format!("{description}\n\n{}", windows_shell_guidance())
         } else {
-            "Runs a command in a PTY, returning output or a session ID for ongoing interaction."
-                .to_string()
+            description.to_string()
         },
         strict: false,
         defer_loading: None,

@@ -1211,6 +1211,9 @@ pub struct Config {
     /// Whether to register the update_plan tool.
     pub update_plan_enabled: bool,
 
+    /// Host override that runs every model with direct tool calls. Not read from config.toml.
+    pub direct_tools: bool,
+
     /// Policy for collecting and validating tool runtimes.
     pub tool_registry: ToolRegistryConfig,
 
@@ -1972,6 +1975,7 @@ impl Config {
             }),
             personality: self.personality,
             model_catalog: self.model_catalog.clone(),
+            direct_tools: self.direct_tools,
         }
     }
 
@@ -5091,6 +5095,7 @@ impl Config {
             use_search_mcp,
             experimental_request_user_input_enabled,
             update_plan_enabled,
+            direct_tools: false,
             tool_registry,
             response_process_mode,
             code_mode,

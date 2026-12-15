@@ -213,3 +213,35 @@ fn request_permissions_tool_includes_full_permission_schema() {
         })]
     );
 }
+
+#[test]
+fn direct_tools_describe_plain_pipes_and_hide_rejected_escalation() {
+    let spec = |direct_tools, hide_escalation| {
+        let ToolSpec::Function(tool) = create_exec_command_tool(
+            ExecCommandHandlerOptions {
+                direct_tools,
+                hide_escalation,
+                ..Default::default()
+            },
+            ShellToolContext::Direct,
+        ) else {
+            panic!("expected a function tool")
+        };
+        tool
+    };
+    let keys = |tool: &ResponsesApiTool| {
+        let properties = tool.parameters.properties.as_ref().unwrap();
+        properties.keys().cloned().collect::<Vec<_>>()
+    };
+    let stock = spec(false, false);
+    let offered = spec(true, false);
+    assert_eq!(offered.description, DIRECT_EXEC_COMMAND_DESCRIPTION);
+    assert_eq!(offered.parameters, stock.parameters);
+    let escalation = ["justification", "prefix_rule", "sandbox_permissions"];
+    let expected: Vec<_> = keys(&stock)
+        .into_iter()
+        .filter(|name| !escalation.contains(&name.as_str()))
+        .collect();
+    assert_eq!(expected.len() + escalation.len(), keys(&stock).len());
+    assert_eq!(keys(&spec(true, true)), expected);
+}

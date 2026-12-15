@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Ran every catalog model with direct tools. Skel no longer refuses models
+  whose entry selects Code Mode. Verified on local fixtures, not yet live.
+
+- Corrected what Skel tells models about its tools. Shell descriptions state
+  that stdin is closed by default, escalation options appear only when they can
+  be approved, and models without a patch tool are told to use the shell form.
+
 - Sized `read` pages to fit the output limit so no lines are lost.
 
 - Updated the Skel Cargo toolchain to Rust 1.100.1.

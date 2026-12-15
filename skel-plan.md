@@ -442,17 +442,42 @@ prompt with a Pi-inspired minimal toolset. Freeze the Phase 4 build as the
 control. Keep runtime context management, approvals, sandboxing, patch
 verification and recovery unchanged.
 
-1. **Shorten the prompt.** Remove redundant procedural guidance. Preserve
-   project instructions, permissions, user edits, task constraints and the
-   obligation to verify work and report results. Describe only tools that
-   the model can actually call.
-2. **Minimize the toolset.** Keep `exec_command`, `write_stdin`, `apply_patch`
-   and [`read`](codex-rs/skel/src/read.rs) where supported and permitted.
-   Use `read` for bounded, numbered text pages under the turn’s filesystem
-   permissions. Keep search, builds and tests in the shell. Reuse the verified
-   patch handler and Chat binding only on patch-capable models. Check the
-   serialized catalog, pagination and replay on both wires. If a route already
-   exposes this set, retain it and verify parity.
+1. **Use one Skel prompt.** Replace the bundled per-model prompts and the
+   [fallback prompt](codex-rs/models-manager/prompt.md) with a single short
+   prompt for every model. Preserve project instructions, permissions, user
+   edits, task constraints and the obligation to verify work and report
+   results. Describe only tools that the model can actually call.
+   - Override the prompt for each resolved model. Hosted routes can refresh the
+     catalog, so deleting the bundled text alone would let old prompts return.
+     Keep an explicit user prompt override working.
+   - Trace which other catalog messages reach Skel's requests, such as approval,
+     permission and compaction text. Replace only what Skel uses.
+   - Compare against the bundled prompts on the matched workload, for each
+     frontier model in scope. They may be tuned to their models. Keep them
+     selectable until the new prompt meets the quality gate.
+   - Then remove the rewrites of `functions.exec` and `apply_patch` guidance in
+     [model_info.rs](codex-rs/models-manager/src/model_info.rs).
+2. **Redesign the four tools.** Keep the set small: a shell, a way to wait on
+   it, an editor and [`read`](codex-rs/skel/src/read.rs). Keep search, builds
+   and tests in the shell. Every route already exposes this set, so the work is
+   in how the tools behave. Land and measure each change separately:
+   - **Long shell output.** Save the full text to a file when a result is cut,
+     and return its path. Decide who can read the file and when it is deleted.
+     Move this into Phase 4 if cut output makes live runs fail.
+   - **`read`.** Open images on models and routes that accept them. Match the
+     shell's output limit, drop the 200-line cap and return plain text with a
+     continuation note. Tell the model to use it, and replace prompt advice
+     that favors `cat` and `sed`. Count its use in live runs.
+   - **`write_stdin`.** Rename it `wait_command`, since most commands have
+     closed input. Give it a session ID and optional wait, input and stop
+     fields. Keep resume working for threads that recorded the old name.
+   - **`exec_command`.** Remove `shell` and `login` from the schema.
+   - **Editing without a patch binding.** Compare the shell form of
+     `apply_patch` with the patch tool and an exact `edit(path, old, new)`.
+     Offer each model one editor.
+
+   Apply these to Skel only while stock Codex is the control. Check the
+   serialized catalog, pagination and replay on both wires.
 3. **Integrate before pruning.** Land the two changes separately for review
    and rollback, then exercise them together. Estimate implementation,
    cross-platform testing and rollback effort after Phase 4. Record any
@@ -517,12 +542,21 @@ group and locate the missing dependency before continuing.
    code-mode host/runtime, unused plugin and voice hosts, and their unique
    dependencies only after verifying direct tools on the supported models.
    Remove the [V8 patch](codex-rs/Cargo.toml#L716) when its last consumer is gone.
-   A Code Mode-only model needs a separately tested host or a clear unsupported
-   error at startup. Keep it in the control suite. Remove provider launch helpers
+   Skel [overrides Code Mode entries](docs/skel/README.md) to use direct tools.
+   Complete a live repair on one of those models before removing the host. Keep
+   the stock Code Mode run in the control suite. Remove provider launch helpers
    such as Ollama and LM Studio only when direct HTTP to already-running servers
    and the profile tests cover their replacement. Retain `exec-server`, the
    sandbox helpers, networking policy and the editor.
-6. **Reconcile each deletion with Cargo.** Update workspace members, inherited
+6. **Trim the model catalog.** Start once Skel's own prompt has passed Phase 5
+   and stock Codex no longer needs the bundled text. Of the 739 KB in
+   [models.json](codex-rs/models-manager/models.json), about 302 KB is prompts,
+   380 KB is other model messages and 40 KB is metadata. Remove the prompts and
+   the messages Skel does not use. Keep context windows, output limits, patch
+   and image support and reasoning levels. Without them every model gets the
+   272,000-token and 10,000-byte fallbacks and no patch tool. Check whether the
+   older `*_prompt.md` files in [core](codex-rs/core/) still have any users.
+7. **Reconcile each deletion with Cargo.** Update workspace members, inherited
    dependency paths, patches and default build targets together. Permit only
    explained lockfile changes. Compare name, version and source before and after.
    Run locked metadata and trees for both targets. Build from an empty target
@@ -764,9 +798,9 @@ this tool, omit it consistently from the registry and prompt.
 
 Support only validated direct JSON functions and that one patch binding on
 Chat in v1. Reject an unsupported required [tool kind](codex-rs/tools/src/tool_spec.rs#L21),
-schema, multimodal item, reasoning replay requirement or [Code Mode-only model](codex-rs/core/src/tools/mod.rs#L82)
-before sending a lossy request. Keep provider-specific reasoning formats out of
-the initial contract. Pin model, provider, endpoint, wire and tool policy on
+schema, multimodal item or reasoning replay requirement before sending a lossy
+request. Code Mode entries use direct tools instead. Keep provider-specific
+reasoning formats out of the initial contract. Pin model, provider, endpoint, wire and tool policy on
 resume. Revalidate current trust and policy. Switching routes starts a fresh
 thread and sends no old transcript.
 
@@ -1044,11 +1078,12 @@ a regression on the hard ones.
   or context overflow. A local endpoint can also front a cloud model. Verify the serving
   process and loaded model before using private code.
 - **The wrong context limit can break the first real task.** An unknown slug gets
-  [synthetic metadata](codex-rs/models-manager/src/model_info.rs#L99) with 272,000 tokens,
+  [synthetic metadata](codex-rs/models-manager/src/model_info.rs#L158) with 272,000 tokens,
   a **10,000-byte** truncation policy, no native patch declaration and no search tool.
   That context number is independent of the server's allocation. The
-  [fallback instructions](codex-rs/models-manager/prompt.md#L132) still mention
-  `apply_patch`. A shell invocation may be [intercepted](codex-rs/core/src/tools/handlers/apply_patch.rs#L437).
+  [fallback instructions](codex-rs/models-manager/prompt.md#L132) describe
+  `apply_patch` as a tool. Skel rewrites that line to the shell form, which the
+  patch handler [intercepts](codex-rs/core/src/tools/handlers/apply_patch.rs#L437).
   Test the edit path that actually runs.
 - **Counting top-level tools misses real input.** The [bundled Astra entry](codex-rs/models-manager/models.json#L3)
   selects Code Mode only and Responses Lite. [Model choice takes precedence](codex-rs/core/src/tools/mod.rs#L82)

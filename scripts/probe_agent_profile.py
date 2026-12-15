@@ -91,7 +91,13 @@ def encode(value):
 
 
 def reply(
-    run_command, index, *, arguments=None, tool="exec_command", call_id="call_probe"
+    run_command,
+    index,
+    *,
+    arguments=None,
+    tool="exec_command",
+    call_id="call_probe",
+    patch=None,
 ):
     item = {
         "type": "message",
@@ -108,6 +114,14 @@ def reply(
             "arguments": json.dumps(
                 arguments or {"cmd": "printf profile_smoke", "login": False}
             ),
+        }
+    if patch:
+        item = {
+            "type": "custom_tool_call",
+            "id": f"ctc_{call_id}",
+            "call_id": call_id,
+            "name": "apply_patch",
+            "input": patch,
         }
     response = {"id": f"resp_{index}"}
     usage = {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}

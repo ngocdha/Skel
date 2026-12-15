@@ -179,7 +179,14 @@ without starting a shell. For example, `{"path":"src/main.rs","offset":21,"limit
 requests lines 21 through 30 relative to the working directory. Absolute
 paths also work within those permissions.
 
-The result contains numbered UTF-8 text in `content` and a `next_offset`
+Commands run on plain pipes with stdin closed unless `tty` is true.
+`write_stdin` waits for any running command or interrupts it with Ctrl-C, and
+sends other input only to a `tty` command. When the approval policy rejects
+escalation, Skel leaves those options out of `exec_command`. A model without a
+patch binding is told to run `apply_patch` as a shell command. The same patch
+verification and permissions apply.
+
+The result of `read` contains numbered UTF-8 text in `content` and a `next_offset`
 to use for the next page, or `null` at EOF. The first line is 1. A page
 defaults to 200 lines. It stops at 200 lines, 16 KiB of JSON or the model's
 tool output limit, whichever comes first, so no line is cut from the middle.
@@ -224,8 +231,15 @@ unset for Chat. Device Responses also accepts `"after_complete_response"`.
 Subprocess and inference server egress still need separate qualification.
 This build makes no air-gap guarantee.
 
-Use a direct-tool model. Code Mode models, remote execution, automatic approval
-review and required unsupported integrations fail closed.
+Skel runs every model with direct tools. It ignores catalog entries that select
+Code Mode, Responses Lite or extra model-specific tools, and replaces prompt
+lines that name `functions.exec`. Enabling a Code Mode feature in the
+configuration is still an error. These models have passed local fixtures only.
+Their quality with direct tools, and whether the hosted API accepts them this
+way, still need a live run.
+
+Remote execution, automatic approval review and required unsupported
+integrations fail closed.
 
 The [device qualification record](device-nanbeige.md) covers local
 Nanbeige on both protocols, including repeats under build pressure, the

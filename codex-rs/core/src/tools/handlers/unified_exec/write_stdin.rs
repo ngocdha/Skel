@@ -19,6 +19,7 @@ use codex_tools::ToolName;
 use codex_tools::ToolSpec;
 use serde::Deserialize;
 
+use super::super::shell_spec::DIRECT_WRITE_STDIN_DESCRIPTION;
 use super::super::shell_spec::ShellToolContext;
 use super::super::shell_spec::create_write_stdin_tool;
 use super::post_unified_exec_tool_use_payload;
@@ -44,7 +45,10 @@ impl WriteStdinArgs {
     }
 }
 
-pub struct WriteStdinHandler;
+#[derive(Default)]
+pub struct WriteStdinHandler {
+    pub(crate) direct_tools: bool,
+}
 
 impl ToolExecutor<ToolInvocation> for WriteStdinHandler {
     fn tool_name(&self) -> ToolName {
@@ -52,7 +56,13 @@ impl ToolExecutor<ToolInvocation> for WriteStdinHandler {
     }
 
     fn spec(&self) -> ToolSpec {
-        create_write_stdin_tool(ShellToolContext::Direct)
+        let mut spec = create_write_stdin_tool(ShellToolContext::Direct);
+        if self.direct_tools
+            && let ToolSpec::Function(tool) = &mut spec
+        {
+            tool.description = DIRECT_WRITE_STDIN_DESCRIPTION.to_string();
+        }
+        spec
     }
 
     fn supports_parallel_tool_calls(&self) -> bool {

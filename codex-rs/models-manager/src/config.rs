@@ -9,4 +9,6 @@ pub struct ModelsManagerConfig {
     pub base_instructions: Option<String>,
     pub personality: Option<Personality>,
     pub model_catalog: Option<ModelsResponse>,
+    /// Run every model with direct tool calls, whatever its catalog entry selects.
+    pub direct_tools: bool,
 }

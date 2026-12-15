@@ -282,3 +282,85 @@ fn model_context_window_uses_model_value_without_override() {
 
     assert_eq!(updated, model);
 }
+
+#[test]
+fn direct_tools_removes_code_mode_from_every_bundled_model() {
+    let config = ModelsManagerConfig {
+        direct_tools: true,
+        ..Default::default()
+    };
+    let models = crate::bundled_models_response()
+        .expect("bundled catalog")
+        .models;
+    let code_mode = |model: &ModelInfo| !matches!(model.tool_mode, None | Some(ToolMode::Direct));
+    assert!(models.iter().any(code_mode));
+    let mut rewritten = 0;
+    for model in models {
+        let unchanged = with_config_overrides(model.clone(), &ModelsManagerConfig::default());
+        assert_eq!(unchanged, model);
+
+        let direct = with_config_overrides(model.clone(), &config);
+        let instructions = render_model_instructions(&direct);
+        assert!(!code_mode(&direct), "{}", model.slug);
+        assert!(!direct.use_responses_lite, "{}", model.slug);
+        assert!(
+            direct.experimental_supported_tools.is_empty(),
+            "{}",
+            model.slug
+        );
+        assert!(!instructions.contains("functions.exec"), "{}", model.slug);
+        if render_model_instructions(&model).contains("functions.exec") {
+            rewritten += 1;
+            assert_eq!(instructions.matches(DIRECT_BATCH_GUIDANCE).count(), 1);
+        } else {
+            assert_eq!(instructions, render_model_instructions(&model));
+        }
+        // Saved threads hash the tool mode, so an unset one must stay unset.
+        assert_eq!(direct.tool_mode.is_none(), model.tool_mode.is_none());
+    }
+    assert!(rewritten > 0);
+}
+
+#[test]
+fn direct_tools_keeps_other_tool_names_and_explicit_instructions() {
+    let mut model = model_info_from_slug("fixture");
+    model
+        .model_messages
+        .get_or_insert_default()
+        .instructions_template = Some(
+        "Use functions.exec_command.\nUse `functions.exec`.\nUse functions.exec\nDone.".into(),
+    );
+    let mut config = ModelsManagerConfig {
+        direct_tools: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        render_model_instructions(&with_config_overrides(model.clone(), &config)),
+        format!("Use functions.exec_command.\n{DIRECT_BATCH_GUIDANCE}Done.")
+    );
+    config.base_instructions = Some("Mention functions.exec.".into());
+    assert_eq!(
+        render_model_instructions(&with_config_overrides(model, &config)),
+        "Mention functions.exec."
+    );
+}
+
+#[test]
+fn direct_tools_describes_apply_patch_as_a_command_without_a_patch_binding() {
+    let direct = ModelsManagerConfig {
+        direct_tools: true,
+        ..Default::default()
+    };
+    let mut model = model_info_from_slug("fixture");
+    let stock = render_model_instructions(&model);
+    assert_eq!(stock.matches(PATCH_TOOL_GUIDANCE).count(), 1);
+    assert_eq!(
+        render_model_instructions(&with_config_overrides(model.clone(), &direct)),
+        stock.replace(PATCH_TOOL_GUIDANCE, PATCH_COMMAND_GUIDANCE)
+    );
+    model.apply_patch_tool_type = Some(codex_protocol::openai_models::ApplyPatchToolType::Freeform);
+    assert_eq!(
+        render_model_instructions(&with_config_overrides(model, &direct)),
+        stock
+    );
+}

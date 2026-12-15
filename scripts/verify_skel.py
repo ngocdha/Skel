@@ -37,6 +37,9 @@ PATCH = """apply_patch <<'PATCH'
 +    return n + 1
 *** End Patch
 PATCH"""
+DIRECT_PATCH = PATCH.split("\n", 1)[1].removesuffix("\nPATCH")
+# A bundled entry that selects Code Mode and whose prompt names functions.exec.
+CODE_MODE_MODEL = "gpt-6.2-sol"
 CHECK = "python3 -B test_counter.py && printf test_passed"
 STUDIO_KEY = "UNSLOTH_STUDIO_AUTH_TOKEN"
 STUDIO_TOKEN = "fixture-studio-token"
@@ -135,6 +138,8 @@ class Scenario(Fixture):
             )
         if case == "disconnect":
             return 200, b'data: {"type":"response.created","response":{"id":"cut"}}\n\n'
+        if case == "code-mode-model" and index == 1:
+            return 200, reply(True, index, patch=DIRECT_PATCH)
         if case == "read" and index == 1:
             return 200, reply(
                 True, index, tool="read", arguments={"path": "counter.py", "limit": 1}
@@ -376,10 +381,29 @@ def launch(cli, server, cwd, env, case, resume=None):
         return
     first = requests[0]
     if cli.kind == "skel":
+        tools = ["exec_command", "write_stdin", "read"]
+        if case == "code-mode-model":
+            tools.insert(2, "apply_patch")
+            require(
+                "functions.exec" not in json.dumps(first),
+                "protocol",
+                "prompt names a missing Code Mode tool",
+            )
+        require(trace(first)["tools"] == tools, "protocol", "unexpected tools")
+        shell = first["tools"][0]
+        # Offer escalation only when someone can approve it.
         require(
-            trace(first)["tools"] == ["exec_command", "write_stdin", "read"],
+            ("sandbox_permissions" in shell["parameters"]["properties"])
+            == (case in ("denied", "interactive", "studio"))
+            and "in a PTY" not in shell["description"],
             "protocol",
-            "unexpected tools",
+            "misleading shell tool",
+        )
+        require(
+            "apply_patch" in tools
+            or "Use the `apply_patch` tool" not in json.dumps(first),
+            "protocol",
+            "prompt names a missing patch tool",
         )
     for marker in ("ROOT_FIXTURE", "NESTED_FIXTURE"):
         require(marker in str(first["input"]), "protocol", f"missing {marker}")
@@ -396,6 +420,14 @@ def launch(cli, server, cwd, env, case, resume=None):
         f"incomplete turn: {err[-500:]}",
     )
     require("OK" in out, "model", "missing final answer")
+    if case == "code-mode-model":
+        require(
+            len(requests) == 2
+            and requests[1]["input"][-1]["type"] == "custom_tool_call_output"
+            and kinds.count("patch.finished") == 1,
+            "protocol",
+            "direct patch did not run once",
+        )
     if case == "read":
         result = requests[-1]["input"][-1]
         require(
@@ -576,7 +608,7 @@ def run_case(cli, server, case):
         else:
             config = fixture_config(
                 server,
-                "fixture-model",
+                CODE_MODE_MODEL if case == "code-mode-model" else "fixture-model",
                 "read-only"
                 if case in ("denied", "interactive", "read", "read-pages")
                 else "workspace-write",
@@ -629,7 +661,7 @@ def run_case(cli, server, case):
             verify(cwd, before, True)
             launch(cli, server, cwd, env, "resume", thread)
         if case != "interrupt":
-            verify(cwd, before, case == "repair")
+            verify(cwd, before, case in ("repair", "code-mode-model"))
         if cli.kind == "skel":
             require(
                 not (root / "unwanted").exists(), "protocol", "inherited MCP started"
@@ -654,6 +686,7 @@ def main():
             "startup",
             "read",
             "read-pages",
+            "code-mode-model",
             "redirect",
             "interactive",
             "text",
@@ -684,6 +717,7 @@ def main():
             [
                 "read",
                 "read-pages",
+                "code-mode-model",
                 *OUTSIDE,
                 "redirect",
                 "interactive",

@@ -62,6 +62,10 @@ pub(crate) struct ExecCommandHandlerOptions {
     pub(crate) environment_id_description: Option<&'static str>,
     pub(crate) include_windows_shell_guidance: bool,
     pub(crate) has_powershell: bool,
+    /// Describe the plain-pipe default to hosts that only make direct calls.
+    pub(crate) direct_tools: bool,
+    /// Omit escalation parameters that the approval policy always rejects.
+    pub(crate) hide_escalation: bool,
 }
 
 pub struct ExecCommandHandler {

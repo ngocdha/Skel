@@ -4,6 +4,7 @@ use codex_protocol::openai_models::ConfigShellToolType;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelMessages;
 use codex_protocol::openai_models::ModelVisibility;
+use codex_protocol::openai_models::ToolMode;
 use codex_protocol::openai_models::TruncationMode;
 use codex_protocol::openai_models::TruncationPolicyConfig;
 use codex_protocol::openai_models::WebSearchToolType;
@@ -16,6 +17,20 @@ use tracing::warn;
 
 pub const BASE_INSTRUCTIONS: &str = include_str!("../prompt.md");
 const PERSONALITY_SECTION_HEADER: &str = "# Personality";
+const DIRECT_BATCH_GUIDANCE: &str = "- Send independent tool calls together in one response. Keep dependencies, edits, approvals, waits, and adaptive follow-ups sequential. Avoid unnecessary output.\n";
+// The fallback prompt names a tool that models without a patch binding never receive.
+const PATCH_TOOL_GUIDANCE: &str = r#"- Use the `apply_patch` tool to edit files (NEVER try `applypatch` or `apply-patch`, only `apply_patch`): {"command":["apply_patch","*** Begin Patch\\n*** Update File: path/to/file.py\\n@@ def example():\\n- pass\\n+ return 123\\n*** End Patch"]}"#;
+const PATCH_COMMAND_GUIDANCE: &str = r#"- Edit files by running `apply_patch` through `exec_command`. It is a command, not a separate tool (NEVER try `applypatch` or `apply-patch`). For example, set `cmd` to:
+```
+apply_patch <<'EOF'
+*** Begin Patch
+*** Update File: path/to/file.py
+@@ def example():
+-    pass
++    return 123
+*** End Patch
+EOF
+```"#;
 
 pub fn with_config_overrides(mut model: ModelInfo, config: &ModelsManagerConfig) -> ModelInfo {
     if let Some(context_window) = config.model_context_window {
@@ -44,6 +59,27 @@ pub fn with_config_overrides(mut model: ModelInfo, config: &ModelsManagerConfig)
         };
     }
 
+    if config.direct_tools {
+        // Leave an unset mode alone. It already resolves to direct tools.
+        if model.tool_mode.is_some() {
+            model.tool_mode = Some(ToolMode::Direct);
+        }
+        model.use_responses_lite = false;
+        model.experimental_supported_tools.clear();
+        if let Some(template) = model
+            .model_messages
+            .as_mut()
+            .and_then(|messages| messages.instructions_template.as_mut())
+        {
+            replace_code_mode_guidance(template);
+            if model.apply_patch_tool_type.is_none() {
+                *template = template
+                    .replace(PATCH_TOOL_GUIDANCE, PATCH_COMMAND_GUIDANCE)
+                    .into();
+            }
+        }
+    }
+
     if let Some(base_instructions) = &config.base_instructions {
         let model_messages = model.model_messages.get_or_insert_default();
         model_messages.instructions_template = Some(base_instructions.as_str().into());
@@ -57,6 +93,28 @@ pub fn with_config_overrides(mut model: ModelInfo, config: &ModelsManagerConfig)
     }
 
     model
+}
+
+/// Code Mode prompts batch work through `functions.exec`, which direct tools lack.
+fn replace_code_mode_guidance(instructions: &mut CodexCachedStr) {
+    if !instructions.contains("functions.exec") {
+        return;
+    }
+    let mut text = String::with_capacity(instructions.len());
+    let mut replaced = false;
+    for line in instructions.split_inclusive('\n') {
+        let names_exec = line
+            .split("functions.exec")
+            .skip(1)
+            .any(|rest| !rest.starts_with('_'));
+        if !names_exec {
+            text.push_str(line);
+        } else if !replaced {
+            text.push_str(DIRECT_BATCH_GUIDANCE);
+            replaced = true;
+        }
+    }
+    *instructions = text.into();
 }
 
 fn strip_personality_section(instructions: &mut CodexCachedStr) {
