@@ -19,7 +19,10 @@ async fn workspace_credentials_stay_masked_across_host_rotation() {
     }
     let home = match required_parent {
         Some(parent) => tempfile::tempdir_in(parent),
-        None => tempfile::tempdir(),
+        // The helper pins every entry beside a credential's ancestors, and bubblewrap then
+        // resolves each one by path again. An entry removed in between fails the launch, and
+        // concurrent tests keep removing theirs from the default temporary directory.
+        None => tempfile::tempdir_in("/var/tmp").or_else(|_| tempfile::tempdir()),
     }
     .expect("fixture home");
     let project = home.path().join("project");

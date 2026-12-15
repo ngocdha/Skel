@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use anyhow::Context;
 use codex_config::ProfileV2Name;
 use codex_core_api::AuthManager;
+use codex_core_api::CodexAuth;
 use codex_core_api::Config;
 use codex_core_api::Feature;
 use codex_model_provider::resolve_api_provider;
@@ -72,8 +73,8 @@ pub fn identity(
             &config.tool_registry,
             config.sleep_tool_mode,
         ),
-        cached.as_ref().and_then(|auth| auth.get_account_id()),
-        cached.as_ref().and_then(|auth| auth.get_chatgpt_user_id()),
+        cached.as_ref().and_then(CodexAuth::get_account_id),
+        cached.as_ref().and_then(CodexAuth::get_chatgpt_user_id),
     );
     let digest = Sha256::digest(serde_json::to_vec(&policy)?);
     Ok(SessionRoute {

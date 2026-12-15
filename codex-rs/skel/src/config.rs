@@ -284,11 +284,10 @@ impl Route {
                 .is_none_or(|n| n > 0 && window.is_none_or(|w| n <= w)),
             "model_auto_compact_token_limit must be positive and fit model_context_window"
         );
-        let features = cfg
-            .features
-            .as_ref()
-            .map(|f| f.entries())
-            .unwrap_or_default();
+        let features = match &cfg.features {
+            Some(features) => features.entries(),
+            None => Default::default(),
+        };
         for feature in [
             Feature::CodeMode,
             Feature::CodeModeOnly,
