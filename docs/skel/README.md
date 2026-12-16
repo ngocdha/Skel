@@ -175,8 +175,8 @@ show how to select the protocol independently of where the model runs.
 
 | Provider | Wire | Current behavior |
 | --- | --- | --- |
-| Built-in `openai` | Responses | Uses the configured credential store in the isolated home, HTTP and eligible WebSockets. |
-| `chatgpt` | Responses | [ChatGPT subscription](#run-with-chatgpt) with a per-launch spending confirmation and the public OpenAI endpoint. |
+| Built-in `openai` | Responses | Experimental, fixtures only since 16 December 2026. Uses the configured credential store in the isolated home, HTTP and eligible WebSockets. |
+| `chatgpt` | Responses | Experimental, fixtures only since 16 December 2026. [ChatGPT subscription](#run-with-chatgpt) with a per-launch spending confirmation and the public OpenAI endpoint. |
 | `claude_code` | Hosted subprocess | [Claude Code](#use-claude-code) returns a single validated proposal using an explicitly verified Team seat. |
 | `hosted_chat` | Chat | Streams over HTTPS to a pinned domain with a `/v1` base and `env_key = "HOSTED_CHAT_API_KEY"`. |
 | `hosted_responses` | Responses | Sends full history over HTTPS to one pinned address with `env_key = "HOSTED_RESPONSES_API_KEY"`. See [Use DeepSeek](#use-deepseek). |
@@ -443,6 +443,10 @@ force a live provider overflow or crash. The exact model revision behind
 the alias, sampling distribution and amount billed remain unverified.
 
 ## Check a ChatGPT subscription
+
+**This route is experimental.** It passed its live suite on macOS on
+15 December 2026. The subscription used for testing has since ended, so
+the route is covered by offline fixtures only and has never run on Linux.
 
 The `chatgpt` profile uses OpenAI’s [open-source Sign in with ChatGPT
 flow](https://developers.openai.com/siwc/token-sharing-open-source/sign-in).
@@ -916,7 +920,7 @@ The listener receives only the smaller summarization request and the
 compacted continuation for that turn.
 
 The remaining [failure matrix](../../skel-plan.md#qualification-matrix),
-a live built-in OpenAI API repair, continuous host network enforcement during repairs,
-memory measurements on a quiet machine, subscription checks and
+continuous host network enforcement during repairs,
+memory measurements on a quiet machine and
 native x86-64 GNU/Linux qualification remain open.
 Stock Codex remains the control.

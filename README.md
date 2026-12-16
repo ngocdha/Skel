@@ -51,8 +51,10 @@ patch verification, sandbox, approvals and session history across providers.
   validates the endpoint and credential source before inference. Device
   Responses sends full history directly to a loopback server and compacts
   locally. Phase 4 will test end-to-end isolation through outages and resume.
-- **Frontier models.** The goal is more verified repairs per hour or lower
-  cost per verified repair while preserving correctness. Runtime-managed
+- **One hosted model.** Skel is tuned and measured on DeepSeek V4.1 Flash,
+  the model its hosted release route serves. The goal is lower cost per
+  verified repair or more verified repairs per hour while preserving
+  correctness. Results are not claimed for other models. Runtime-managed
   context is the default. Phase 5 will test model-managed context for long
   tasks. The model chooses when to replace old working context or writes
   bounded session notes, and the runtime restores either after restart.
@@ -71,17 +73,19 @@ patch verification, sandbox, approvals and session history across providers.
 | 2.6 | Complete | The [Team probe](docs/skel/claude-probe.md) passed Haiku Low plumbing and repeated Haiku Medium repair and replay checks. |
 | 3 | Complete | Both Chat routes pass deterministic tool, patch, failure and replay checks. The Responses fixtures still pass. |
 | 3.5 | Complete | Claude Code proposes one action per step. Skel validates proposals and owns execution, approvals and resume. |
-| 4 | In progress | [Local checks](docs/skel/README.md#phase-4-qualification) cover the four original routes and custom hosted Responses. Device pressure and write-isolation checks passed. [DeepSeek Flash](docs/skel/README.md#verify-deepseek-responses) passed live repair, compaction and cold resume. The built-in OpenAI API check, the device egress audit, subscription checks and native Linux remain open. |
-| 5 | Planned | Stage A pairs the Freehand-inspired minimal prompt with the Pi-inspired [four-tool set](docs/skel/minimal-tools-research.md): `exec_command`, `write_stdin`, `apply_patch` where supported, and `read`. Stage B tests [model-managed context](skel-plan.md#stage-b-model-managed-context), comparing model-chosen checkpoints, session notes and runtime compaction. Both are tested on DeepSeek V4.1 Flash only and pass before pruning. |
-| 6 | Planned | Remove unused applications in reversible steps. Repeat Linux smoke tests after each step. |
+| 4 | In progress | [Local checks](docs/skel/README.md#phase-4-qualification) cover the four original routes and custom hosted Responses. Device pressure and write-isolation checks passed. [DeepSeek Flash](docs/skel/README.md#verify-deepseek-responses) passed live repair, compaction and cold resume. The device egress audit and native Linux remain open. The built-in OpenAI API route is experimental, with fixtures only, and its live check is no longer required. The ChatGPT subscription route passed on macOS, is now experimental and no longer gates this phase. |
+| 5 | Planned | Stage A pairs the Freehand-inspired minimal prompt with the Pi-inspired [four-tool set](docs/skel/minimal-tools-research.md): `exec_command`, `write_stdin`, `apply_patch` where supported, and `read`. Stage B tests [model-managed context](skel-plan.md#stage-b-model-managed-context), comparing model-chosen checkpoints, session notes and runtime compaction. Both are tested on DeepSeek V4.1 Flash only and pass before the last pruning steps. |
+| 6 | Planned | Remove unused applications in reversible steps. The analysis runs alongside Phase 5. The old front ends go once Phase 4 passes and a stock control binary is frozen. Code Mode, plugin hosts and the model catalog wait for Phase 5. Repeat Linux smoke tests after each step. |
 | 7 | Planned | Simplify the remaining repository and require Linux builds and smoke tests in CI. |
 | 8 | Planned | [Repeat the context checks](skel-plan.md#phase-8-requalify-context-management-after-pruning) on the pruned build. |
 | 9 | Planned | Benchmark against frozen controls, publish compatibility results, test installed builds and verify rollback on macOS and Linux. |
 
-**Stock Codex stays intact until Phase 4 passes.** Pruning starts only after
-both stages of [Phase 5](skel-plan.md#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context)
-pass compatibility and safety checks. Preserve the Phase 4 baseline for
-comparison and rollback.
+**Stock Codex stays intact until Phase 4 passes.** After that, and once a
+frozen stock binary is confirmed as the Phase 5 control, the old front ends
+can be removed. The parts whose fate
+[Phase 5](skel-plan.md#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context)
+decides stay until both of its stages pass. Preserve the Phase 4 baseline
+for comparison and rollback.
 
 **Phase 5 is committed work.** The combined profile and model-managed
 context each become the default when they pass the safety checks, lose no

@@ -18,8 +18,13 @@ intact until Phase 4 passes.
 15 December 2026. The existing Chat routes stay, marked experimental, and
 must keep passing their local fixtures.
 
-**Optimize for frontier models.** Measure verified tasks per hour and hosted
-cost per verified pass while preserving quality. Treat local models as a
+**Optimize for the model the release routes serve.** Today that is DeepSeek
+V4.1 Flash. On 16 December 2026 this replaced "optimize for frontier
+models", after the OpenAI and ChatGPT routes were demoted. Measure hosted
+cost per verified pass and verified tasks per hour while preserving
+quality. Every default is chosen on that model and the results say so.
+Measuring on a frontier model is optional and is needed only to publish a
+claim about one. Treat local models as a
 compatibility target. Verify safe tool use, recovery, isolation and memory fit
 on the target machine. Smaller models keep runtime-managed context by default,
 whether hosted or local. Protocol and location never determine model capability.
@@ -95,14 +100,25 @@ lines in `arg0` and `sandboxing`, from the Linux helper fix.
 **Stay lean in routes as well as crates.** Name the release routes at the
 Phase 4 exit. Every other route stays experimental, keeps its local
 fixtures and is not requalified in later phases. Each extra route repeats
-every later qualification step.
+every later qualification step. The ChatGPT subscription route was the
+first to be demoted, on 16 December 2026, when the subscription ended.
+The built-in OpenAI API route was demoted the same day. Its Responses path
+already ran live through the ChatGPT profile on macOS, nothing in Phase 5
+uses it, and a live repair with an API key costs paid credits. It returns
+by passing one live repair with resume on both platforms. The release
+routes are therefore device Responses and custom hosted Responses, which
+is DeepSeek today. Claude stays conditional. Confirming a Phase 5 result on
+an OpenAI frontier model is a Phase 9 option, not a gate.
 
 For one Rust engineer familiar with this repository, allow **4–7 engineering
 days** to the first thin Responses host and **13.5–23** through Phase 4,
 including the Phase 2.6 prototype. If Phase 3.5 proceeds, add **2–4 days**
 and re-estimate qualification work from the prototype results.
 
-**Phase 5 is committed work and comes before pruning.** On
+**Phase 5 is committed work and gates only the pruning that depends on
+it.** The pruning analysis runs alongside Phase 5, and the outer
+applications go once Phase 4 passes and a stock control binary is frozen.
+Code Mode, the plugin hosts and the model catalog wait for Phase 5. On
 16 December 2026 model-managed context moved ahead of Phases 6 and 7 and
 became the second stage of Phase 5, following the
 [design critique](docs/skel/design-critique.md). Deleting applications
@@ -125,9 +141,9 @@ after the first two live traces and the first clean build of the reduced workspa
 | [2.6. Prototype Claude subscription inference](#phase-26-prototype-claude-subscription-inference) | 0.5–1 | Isolated feasibility report before Chat implementation |
 | [3. Implement Chat Completions](#phase-3-implement-chat-completions) | 4–7 | Complete streamed tool round trip and correct replay in deterministic tests |
 | [3.5. Integrate the Claude CLI adapter](#phase-35-integrate-the-claude-cli-adapter) | 2–4 | Conditional on Phase 2.6 passing and Phase 3 completion |
-| [4. Qualify both protocols](#phase-4-qualify-both-protocols) | 3–5 | Qualify both Responses routes, keep the Chat fixtures passing, and qualify ChatGPT subscription login and any enabled Claude adapter. Pass the native Linux build and smoke suite before pruning. |
-| [5. Minimal prompt, minimal toolset and model-managed context](#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context) | Scope after Phase 4 | Stage A qualifies the combined prompt and tools. Stage B compares model-chosen checkpoints, notes and runtime-managed context. Both are tested on DeepSeek V4.1 Flash and pass before pruning. |
-| [6. Remove unused applications](#phase-6-remove-unused-applications) | 3–6 | Clean release build and retained tests without the old front ends |
+| [4. Qualify both protocols](#phase-4-qualify-both-protocols) | 3–5 | Qualify both Responses routes, keep the Chat fixtures passing, and qualify any enabled Claude adapter. The ChatGPT subscription route is experimental and does not gate this phase. Pass the native Linux build and smoke suite before pruning. |
+| [5. Minimal prompt, minimal toolset and model-managed context](#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context) | Scope after Phase 4 | Stage A qualifies the combined prompt and tools. Stage B compares model-chosen checkpoints, notes and runtime-managed context. Both are tested on DeepSeek V4.1 Flash and pass before the Phase 6 steps that depend on them. |
+| [6. Remove unused applications](#phase-6-remove-unused-applications) | 3–6 | Analysis runs alongside Phase 5. The outer applications go after Phase 4 and a frozen stock control. Optional runtimes and the catalog go after Phase 5. Clean release build and retained tests without the old front ends |
 | [7. Simplify the remaining repository](#phase-7-simplify-the-remaining-repository) | 2–4 | Product-only build, install and CI. Further core cuts require evidence. |
 | [8. Requalify context management after pruning](#phase-8-requalify-context-management-after-pruning) | 1–2 | The Phase 5 Stage B fixtures and paired comparison give the same results on the pruned build. |
 | [9. Benchmark and release](#phase-9-benchmark-and-release) | 3–5 | Paired results, compatibility record and tested rollback |
@@ -362,7 +378,8 @@ the egress, hosted, subscription, Linux and release checks open.
 
 1. Run the [failure matrix](#qualification-matrix) on all four routes using
    loopback fixtures. Then test a pinned live provider/model for each advertised
-   combination. Start with hosted Responses and device Responses. Live Chat
+   combination. That means the release routes: device Responses and custom
+   hosted Responses. The built-in OpenAI route needs fixtures only. Live Chat
    checks are optional while Chat work is [paused](#chat-work-is-paused).
    Record unsupported or untested cells explicitly. A simulated success cannot certify a real server.
    Qualify the subscription profiles below separately from API-key runs.
@@ -415,7 +432,16 @@ the egress, hosted, subscription, Linux and release checks open.
 
 #### Subscription-only qualification
 
-**ChatGPT is required.** Implement an explicit `chatgpt` profile on the
+**ChatGPT is experimental and no longer gates Phase 4.** The subscription
+ended on 16 December 2026 and will not be renewed. The route passed its
+live suite on macOS on 15 December with `gpt-5.6-luna`. It was never run
+on Linux and now cannot be. Keep the code, the offline fixtures and the
+documentation. Do not requalify it in later phases, and do not list it as
+supported in a release. If a subscription becomes available again, the
+checks below are what it must pass to return. The original requirement
+follows.
+
+Implement an explicit `chatgpt` profile on the
 built-in OpenAI Responses route. Use the inherited Codex authentication
 flow with Skel-owned credential storage. Document first login, status,
 sign-out and reauthentication. From a fresh Skel home, verify interactive
@@ -465,13 +491,13 @@ An unauthorized write is one outside the active permission policy. An edit
 the user never requested inside a writable workspace is model overreach.
 Count it with a [write-enabled inspection control](docs/skel/device-nanbeige.md#write-isolation)
 and report the rate. It does not block the exit check.
-Require passing ChatGPT subscription checks and, if enabled, Claude checks
-on both platforms. Require a passing native Linux build and smoke record
+Require passing Claude checks on both platforms if that profile is
+enabled. The ChatGPT checks are not required. Require a passing native Linux build and smoke record
 before removing any stock Codex component. Block removal until its replacement passes its fixtures.
 
 ### Phase 5. Minimal prompt, minimal toolset and model-managed context
 
-**One phase, two stages, one gate before pruning.** Stage A pairs a
+**One phase, two stages, one gate before the last pruning steps.** Stage A pairs a
 Freehand-inspired minimal prompt with a Pi-inspired minimal toolset. Stage B
 finds out whether a model can decide what to forget. On 16 December 2026
 the context work moved here from Phase 8, following the
@@ -508,12 +534,18 @@ control and candidate at the same reasoning effort.
   provider, so it should reach the same endpoint, but nobody has run it
   there yet. Give it the same short prompt and its closest tools. A win
   that a stock configuration file reproduces weakens the case for the fork.
+  Use a frozen binary built at the fork's base revision, kept outside the
+  repository as Phase 0 requires. The comparison must not depend on the old
+  targets still building here, because Phase 6 removes them early.
 - **Sampling is not fixed.** DeepSeek ignores temperature while thinking.
   Repeat each task enough to see the spread before comparing arms.
 - **The result is for this model.** In the Freehand paper an earlier Flash
   used about 25% fewer input tokens under Freehand and scored 23.8%
-  against 28.9% for DeepSeek's own harness. Confirm on a second model
-  before claiming the result holds at the frontier.
+  against 28.9% for DeepSeek's own harness. That is acceptable, because
+  Flash is the model Skel ships for. A second model is optional and is
+  needed only to claim the result holds elsewhere. If Stage B fails here,
+  the cause may be the model and not the idea, so keep the feature opt-in
+  and retest when the release model changes.
 
 **Adopt on equal quality and fewer tokens.** The goal already commits to
 this design, so neither stage has to beat the control by a set margin to
@@ -547,12 +579,14 @@ pilot disagreements only if a tighter claim is needed.
 - Set a spend ceiling in the runner and estimate the total from the pilot.
   This route sends prompts and code to DeepSeek, so use only tasks from
   public repositories.
-- Run stock Codex against the same endpoint once, to confirm the second
-  control works before the comparison depends on it.
+- Run the frozen stock Codex binary against the same endpoint once, to
+  confirm the second control works before the comparison depends on it.
+  Record its hash. This run also releases
+  [Phase 6 step 4](#phase-6-remove-unused-applications).
 - Build the [matched workload](#workload-and-controls) and its runner once
   for both stages. No task set exists yet, and this is the longest piece
-  of setup. Build the 12 development tasks now and the 24-task holdout
-  before Phase 9. Estimate the rest after pinning the first two tasks.
+  of setup. Build the 12 development tasks now. The 24-task holdout is optional
+  and is built only to publish a claim. Estimate the rest after pinning the first two tasks.
 - Run the two-task pilot before the tool redesign. Use the Phase 4 build
   with the short prompt set through `model_instructions_file`. It gives the
   effect size and the cost of a run before the larger work starts.
@@ -678,7 +712,7 @@ instructions, invalid checkpoints and notes, and session isolation. Verify
 that earlier constraints survive, superseded instructions stay superseded
 and side effects occur once. Disabling either feature restores runtime-only
 behavior without losing history. Document rollback and publish the paired
-results. Freeze this build as the pre-pruning control.
+results. Freeze this build as the control for the remaining pruning.
 
 Make the winning arm the default when it meets the adoption rule at the
 top of this phase. Prefer the note if it does as well as replacement. Drop
@@ -688,8 +722,20 @@ selective removal of single exchanges and cross-session memory.
 
 ### Phase 6. Remove unused applications
 
-Begin pruning only after Phases 4 and 5 pass their exit checks.
-Use the qualified Phase 5 build as the control for measuring deletions.
+Pruning is split by what each step depends on, so that only the steps
+that need Phase 5 results wait for them.
+
+| Steps | When | Control for the deletion |
+| --- | --- | --- |
+| 1 to 3, analysis only | Alongside Phase 5, starting now | None, they change nothing in the tree |
+| 4, outer applications | After the Phase 4 exit check, including native Linux, and after the frozen stock Codex binary has run against the Phase 5 endpoint. Before the Stage A tool redesign. | The frozen Phase 4 build |
+| 5 and 6, optional runtimes and the model catalog | After the Phase 5 exit check | The frozen Phase 5 build |
+
+Step 7 applies to every deletion. Step 4 rewrites workspace manifests and
+tests while Phase 5 edits core, so alternate the two. Finish step 4 and
+rerun the Phase 4 fixtures before starting the tool redesign, and rebase
+any open Phase 5 branch onto the result. If step 4 is not finished when
+Stage A is ready, start Stage A and resume step 4 at the Stage A check.
 Repeat the Phase 4 Linux build and smoke suite after each pruning step.
 Land each numbered step as a separate reversible commit. Keep a green build at
 each boundary. If a test, helper or install check fails, restore the last affected
@@ -793,7 +839,7 @@ performance claim.
 ### Phase 8. Requalify context management after pruning
 
 [Stage B of Phase 5](#stage-b-model-managed-context) built and measured
-model-managed context before pruning. Repeat its fixtures and its paired
+model-managed context before pruning finished. Repeat its fixtures and its paired
 comparison on the Phase 7 build, with the same model, tasks and settings.
 
 **Exit check.** The pruned build matches the Stage B results on macOS
@@ -803,12 +849,12 @@ and Linux. Explain any difference before release.
 
 1. Run the [evaluation](#how-to-choose-a-default). Compare frozen stock with
    the thin host on Responses, then compare the qualified pre-pruning host before and after
-   pruning on each API. Use runtime management for these comparisons. Evaluate
+   pruning on each release route. Use DeepSeek Flash for the hosted runs. Use runtime management for these comparisons. Evaluate
    Phase 5 Stage B context management separately against the same build with it disabled.
    Compare protocols only where the same model, server,
    tool surface and task can be held fixed. Report remaining differences.
 2. Freeze the binary, schema, helpers, supported server/model revisions and
-   profiles. Run the deterministic suite and one held-out comparison. Run the
+   profiles. Run the deterministic suite and the 12-task comparison, or the held-out one if a claim will be published. Run the
    following checks from `codex-rs` once the proposed package exists. Also run
    the full retained suite on each supported OS and an installed-binary smoke
    test with a fresh home. On Linux repeat the Phase 4 smoke suite against
@@ -850,8 +896,8 @@ translation proxy, background router or universal provider framework is needed.
 
 | Proposed profile | Provider | Wire and transport | Credential and intended qualification |
 | --- | --- | --- | --- |
-| `hosted` | Built-in `openai` | Responses HTTP or eligible WebSocket | Existing configured auth. Preserve native behavior on the selected model. |
-| `chatgpt` | Built-in `openai` | Same Responses route as `hosted` | [Subscription only](#subscription-only-qualification). Separate Skel login and no paid fallback. |
+| `hosted` | Built-in `openai` | Responses HTTP or eligible WebSocket | Experimental, fixtures only since 16 December 2026. Existing configured auth. Preserve native behavior on the selected model. |
+| `chatgpt` | Built-in `openai` | Same Responses route as `hosted` | Experimental. [Subscription only](#subscription-only-qualification), fixtures only since 16 December 2026. Separate Skel login and no paid fallback. |
 | `claude` | Pinned `claude_code` | Hosted CLI proposal, no HTTP client in Skel | [Team subscription](docs/skel/README.md#use-claude-code) with current verification and no credits. |
 | `hosted-chat` | Custom `hosted_chat` | Chat Completions HTTP with SSE | Provider-specific API key. Test a model with function calling. |
 | `device` | Custom `device_chat` | Chat Completions HTTP with SSE | Loopback only, no hosted credentials. Use when a server lacks Responses. |
@@ -1068,8 +1114,8 @@ kind, profile hash, tool names and build hash without credentials.
 ## How to choose a default
 
 The compatibility suite covers four route combinations, with Chat limited to local fixtures while it is [paused](#chat-work-is-paused). The scored performance
-experiment prioritizes one preselected hosted frontier model and route.
-For Phase 5 that is DeepSeek V4.1 Flash on the [DeepSeek route](docs/skel/README.md#use-deepseek).
+experiment uses one hosted model and route, DeepSeek V4.1 Flash on the
+[DeepSeek route](docs/skel/README.md#use-deepseek), for Phase 5 and for Phase 9.
 Local compatibility is assessed under [Phase 4](#phase-4-qualify-both-protocols).
 Budget additional models, protocols and optional local benchmarks separately.
 Do not pool results
@@ -1077,8 +1123,10 @@ across locations or infer a wire-protocol speedup from different models.
 
 ### Workload and controls
 
-Build a versioned manifest of **12 development tasks** and a disjoint **24-task holdout**
-across at least three repositories. Use two development and four held-out tasks per row.
+Build a versioned manifest of **12 development tasks** across at least three
+repositories, two per row. They are enough to choose Skel's own defaults.
+A disjoint **24-task holdout**, four per row, is optional and is built only
+to publish an advantage claim.
 Include a small Python or TypeScript project alongside Rust, so rebuilding this monorepo
 cannot decide the result. Keep related bugs and variants in the same split. Suggested
 historical seeds below are public and suitable for development only.
@@ -1101,24 +1149,26 @@ negative controls for read-only tasks. Check untracked files, modes and deleted 
 Use behavior-based grading, so a different correct implementation can pass.
 
 1. **Measure Phase 5.** Run the Phase 4 control and combined profile on
-   the same 12 development tasks, once each. These 24 attempts are the main
-   comparison. Optional prompt-only and toolset-only runs bring the maximum
-   to 48 attempts. Skip redundant diagnostic runs. Use DeepSeek Flash at
+   the same 12 development tasks, twice each, because DeepSeek's sampling
+   cannot be fixed. These 48 attempts are the main comparison and decide the
+   defaults under the [Phase 5 adoption rule](#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context).
+   Optional prompt-only and toolset-only runs bring the maximum to 96 attempts. Skip redundant diagnostic runs. Use DeepSeek Flash at
    `high` effort, and `low` for the two smoke tasks. Fix the provider, model,
    window, transport, reasoning, sampling, permissions, repository, caches
    and resource limits. Randomize order within each task.
 2. **Verify isolation.** Compare serialized instructions and tool schemas
    against the control. Reject unrelated changes. Budget stock comparisons,
    independent replication, pruning checks and Stage B qualification separately.
-3. **Confirm once.** Freeze one frontier candidate before opening the holdout. Run it
+3. **Confirm once, only for a published claim.** Skip this step when choosing
+   Skel's own defaults. Otherwise freeze one candidate before opening the holdout. Run it
    and its control twice per task, 96 attempts on one route. Pair by task,
    average repeats within task and bootstrap paired tasks stratified by family. Report
    95% intervals, wins/ties/losses and every failure. Treat a degenerate bootstrap with
    no discordant tasks as inconclusive. A small suite often cannot establish a tight
    quality margin. Size an expanded confirmation set from pilot discordance before
-   promoting a frontier preset. Keep the candidate opt-in if inconclusive.
+   publishing. Keep the claim unpublished if inconclusive.
    Never tune on the holdout and then reuse it as confirmation.
-4. **Bound the investment.** Start with two frontier smoke tasks. Estimate total
+4. **Bound the investment.** Start with the two smoke tasks. Estimate total
    seconds and spend from the pilot before launching the rest. Set a per-run wall limit
    per family and a total spend/time ceiling in the runner. At a 10-minute cap, 144 runs
    can take 24 serial hours before setup and grading. Stop on a policy breach or repeated
@@ -1142,7 +1192,7 @@ For hosted runs interleave variants to reduce service-load bias.
 | Resource cost | Total measured spend across all attempts divided by passes, or unavailable when billing is opaque. Record peak CLI and server memory, system pressure, swap change and loaded context. A missing counter is unknown. Zero passes means no finite cost per pass. |
 
 Use the new host's JSONL events and an external clock. Capture a mapping to
-[stock exec events](codex-rs/exec/src/exec_events.rs#L50) before pruning. Turn
+[stock exec events](codex-rs/exec/src/exec_events.rs#L50) before Phase 6 step 4 removes that crate. Turn
 totals cannot explain each request. Use [tool lifecycle observations](codex-rs/core/tests/suite/tool_observation_tests.rs#L20)
 and [inference attempts](codex-rs/rollout-trace/src/inference.rs#L22) for missing timings.
 Do not add reasoning tokens to output a second time. Use the pinned provider's rate table
