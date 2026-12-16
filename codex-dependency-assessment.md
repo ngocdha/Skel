@@ -119,8 +119,9 @@ including features. Cargo flagged an unused `crossterm` patch. Check that
 patch during pruning. These are resolution checks only. Release builds,
 test binaries, vendored assets and installed helpers still need verification.
 
-Keep stock Codex intact through Phase 4. Start deletion only after Phase 5
-also passes. Recompute the union for the actual helper and test roots in
+Keep stock Codex intact through Phase 4. Deletion follows it directly, before
+Phase 5, and leaves [Core whole](skel-plan.md#keep-core-whole). Recompute the
+union for the actual helper and test roots in
 [Phase 6](skel-plan.md#phase-6-remove-unused-applications).
 
 ## Original Codex control
