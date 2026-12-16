@@ -248,6 +248,7 @@ class Scenario(Fixture):
             "interrupt": ["echo $$ > child.pid; exec sleep 45"],
             "temporary": [TEMPORARY],
             **{case: [ALLOWED + command] for case, (command, _) in OUTSIDE.items()},
+            "blocked-prompt": [OUTSIDE["outside"][0]],
         }.get(case, [])
         created, message, completed = reply(False, index).split(b"\n\n")[:3]
         if index <= len(commands):
@@ -602,6 +603,19 @@ def launch(cli, server, cwd, env, case, resume=None):
             "command",
             f"write outside the workspace was not denied: {denial[:300]}",
         )
+        if cli.kind == "skel":
+            started = [e["data"] for e in events if e["type"] == "command.started"]
+            finished = [e["data"] for e in events if e["type"] == "command.finished"]
+            require(
+                len(started) == len(finished) == 1
+                and OUTSIDE[case][0] in started[0]["command"][-1]
+                and finished[0]["call_id"] == started[0]["call_id"]
+                and finished[0]["status"] == "failed"
+                and finished[0]["exit_code"] != 0
+                and events[-1]["type"] == "turn.completed",
+                "command",
+                f"blocked command not reported: {kinds}",
+            )
     if case == "studio":
         require(
             len(requests) == 2
@@ -714,6 +728,46 @@ def interactive(cli, server, cwd, env):
     )
 
 
+def blocked_prompt(cli, server, cwd, env):
+    """Someone at the prompt must see a command that the sandbox blocks."""
+    server.case = "blocked-prompt"
+    server.requests, server.arrivals = [], []
+    master, slave = pty.openpty()
+    try:
+        with subprocess.Popen(
+            [cli.binary, "--profile", "freehand"],
+            cwd=cwd,
+            env=env,
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+        ) as proc:
+            try:
+                os.write(master, (PROMPT + "\n").encode())
+                screen = wait_for_terminal(proc, master, b"OK", b"OK")
+                os.write(master, b"\n")
+                require(proc.wait(timeout=15) == 0, "protocol", "blocked-prompt exit")
+            except BaseException:
+                proc.kill()
+                raise
+    finally:
+        os.close(master)
+        os.close(slave)
+    # The prompt echoes the request, so look only at what follows it.
+    screen = screen.split(b"Thread ", 1)[1].decode(errors="replace")
+    running = screen.find("Running ")
+    failed = screen.find("Failed with exit code ")
+    require(
+        0 <= running < failed
+        and "../outside.txt" in screen[running:failed]
+        and "outside.txt" in screen[failed:].splitlines()[0]
+        and not (cwd.parent / "outside.txt").exists(),
+        "command",
+        f"blocked command not shown: {screen[-400:]!r}",
+    )
+    print(json.dumps({"case": "blocked-prompt", "exit": 0}), flush=True)
+
+
 def run_case(cli, server, case):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
@@ -745,7 +799,7 @@ def run_case(cli, server, case):
                 else "workspace-write",
                 "on-request" if case in (*DENIED, "interactive") else "never",
             )
-            if case in OUTSIDE:
+            if case in (*OUTSIDE, "blocked-prompt"):
                 config += WORKSPACE_ONLY
         config += f'[projects.{json.dumps(str(cwd.parent))}]\ntrust_level = "trusted"\n'
         if case == "studio":
@@ -788,6 +842,11 @@ def run_case(cli, server, case):
             )
             interactive(cli, server, cwd, env)
             verify(cwd, before, True)
+            return
+        if case == "blocked-prompt":
+            require(cli.kind == "skel", "protocol", f"{case} requires --cli skel")
+            blocked_prompt(cli, server, cwd, env)
+            verify(cwd, before, False)
             return
         if case == "startup":
             for temperature in ("cold", "warm"):
@@ -865,6 +924,7 @@ def main():
             "interrupt",
             "temporary",
             *OUTSIDE,
+            "blocked-prompt",
         ],
     )
     args = parser.parse_args()
@@ -893,6 +953,7 @@ def main():
                 *OUTSIDE,
                 "redirect",
                 "interactive",
+                "blocked-prompt",
                 "studio",
                 "studio-unauthorized",
                 "temperature-rejected",

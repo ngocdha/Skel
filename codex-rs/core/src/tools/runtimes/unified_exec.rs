@@ -66,6 +66,7 @@ use tokio_util::sync::CancellationToken;
 mod launch;
 mod snapshot_metrics;
 
+pub(crate) use launch::publish_failed_attempt;
 use launch::with_launch_failure_events;
 
 // Allow 5s for Guardian cleanup and 5s for controller processing after review.

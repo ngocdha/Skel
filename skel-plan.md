@@ -373,8 +373,14 @@ changed the fixture in the first trial. Replays traced it to the model
 repairing a failing test after a loose read request, inside the permitted
 workspace. Device Chat now requests token usage so compaction starts on
 time. [Qwen3.5-4B](docs/skel/device-qwen.md) passed the same trial on both
-device APIs on 15 December and is now the default local test model. Keep
-the egress, hosted, subscription, Linux and release checks open.
+device APIs on 15 December and is now the default local test model. On
+16 December, Qwen on both device APIs and [DeepSeek Flash](docs/skel/README.md#verify-deepseek-responses)
+passed again on the code with the context reset fix, and the
+[suite](docs/skel/README.md#linux-ci) passed on native x86-64 Linux. Still open
+are the Linux release build, the Claude decision and the freeze. An approved
+[interactive repair](docs/skel/README.md#live-repairs-at-the-interactive-prompt)
+passed live on both release routes. After a declined one the sandbox held,
+but Qwen repeated blocked commands without end.
 
 1. Run the [failure matrix](#qualification-matrix) on all four routes using
    loopback fixtures. Then test a pinned live provider/model for each advertised
@@ -420,8 +426,9 @@ the egress, hosted, subscription, Linux and release checks open.
    prerequisites, binary checksum and results. Cross-compilation alone
    cannot verify runtime behavior.
    The [Linux workflow](docs/skel/README.md#linux-ci) does this on GitHub's
-   runner when started by hand. It was added on 16 December 2026 and has not
-   run yet.
+   runner when started by hand. Its development-build suite passed on native
+   x86-64 on 16 December 2026, in [run 49753413752](https://github.com/ngocdha/Skel/actions/runs/49753413752).
+   The release build has not run. Run it on the commit that will be frozen.
 5. [Responses temperature](docs/skel/README.md#set-the-responses-temperature)
    is implemented for Phase 5 prompt comparisons. Fixtures cover omission,
    explicit zero, retries and visible rejection without dropping the field.

@@ -35,6 +35,7 @@ use crate::tools::ApprovalContext;
 use crate::tools::context::ExecCommandToolOutput;
 use crate::tools::events::ToolEmitter;
 use crate::tools::events::ToolEventCtx;
+use crate::tools::events::ToolEventFailure;
 use crate::tools::handlers::unified_exec::preparation::PreparedExecCommand;
 use crate::tools::network_approval::DeferredNetworkApproval;
 use crate::tools::network_approval::finish_deferred_network_approval;
@@ -43,6 +44,7 @@ use crate::tools::runtimes::is_managed_proxy_env_var;
 use crate::tools::runtimes::unified_exec::UnifiedExecAttempt;
 use crate::tools::runtimes::unified_exec::UnifiedExecRequest as UnifiedExecToolRequest;
 use crate::tools::runtimes::unified_exec::UnifiedExecRuntime;
+use crate::tools::runtimes::unified_exec::publish_failed_attempt;
 use crate::tools::sandboxing::ToolCtx;
 use crate::tools::sandboxing::ToolError;
 use crate::unified_exec::ExecCommandRequest;
@@ -1675,6 +1677,19 @@ impl UnifiedExecProcessManager {
                 },
                 other => UnifiedExecError::create_process(format!("{other:?}")),
             });
+        // A command the sandbox stopped at once has no process to report on.
+        // Without these events a client cannot see that it was attempted.
+        if let Err(UnifiedExecError::SandboxDenied { output, .. }) = &result {
+            publish_failed_attempt(
+                prepared,
+                &context.session,
+                &context.step_context,
+                &context.call_id,
+                ToolEventFailure::Output(output.clone()),
+                &mut runtime.command_approval,
+            )
+            .await;
+        }
         if result.is_err() {
             runtime.command_approval.fail().await;
         }

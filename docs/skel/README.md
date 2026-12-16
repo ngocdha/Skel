@@ -60,6 +60,9 @@ or EOF closes the session. Only a terminal can grant an approval. Approvals
 cover one command or patch, or the requested permissions for one turn.
 Ctrl-C interrupts the current turn, closes background terminals and allows
 up to three seconds to drain events before the ten-second shutdown timeout.
+The prompt prints each command as it starts. If one fails, it prints the exit
+code and the last line of output. Declining a request ends the session once
+the turn finishes. Continue with `skel resume`.
 
 `exec`, `--json` and piped stdin select one unattended turn. Batch stdout
 carries JSONL objects with `version` equal to 1, a `type` and a `data` object.
@@ -70,6 +73,9 @@ errors can exit before emitting any events. Diagnostics go to stderr.
 A declined approval emits `approval.denied` at once, with its `kind` and
 `call_id`. If the turn then fails or is cancelled, the final record keeps that
 type and sets `denied` to true. Do not retry such a turn automatically.
+A command that the sandbox stops emits `command.started` and then
+`command.finished` with status `failed`. It is not an approval denial, so it
+does not set `denied`.
 An unattended turn that ends without any answer text fails. The
 interactive prompt reports the empty answer and stays open.
 
@@ -458,6 +464,23 @@ process returned the ticket without another tool call. The test did not
 force a live provider overflow or crash. The exact model revision behind
 the alias, sampling distribution and amount billed remain unverified.
 
+#### Repeat on the Phase 4 code
+
+On 16 December 2026, the suite and the compaction trial passed again on a
+`dev-small` build of `346640485c`, macOS arm64, SHA-256
+`f428c5c941e690779b88bc724985251e6d69bc2f4641f78e8446c544d8ee4529`. The last
+rows of the [live results](deepseek-live.jsonl) hold the records. This code
+checks every checkpoint against the resume rules before installing it.
+
+| Stage | Reasoning | Requested temperature | Seconds | Cumulative checkpoints |
+| --- | --- | --- | ---: | ---: |
+| Read-only probe | High | Server default | 0.67 | 0 |
+| Read-only probe | High | 0 | 0.74 | 0 |
+| Repair | High | 0 | 3.77 | 0 |
+| Cold resume | High | 0 | 0.63 | 0 |
+| Repair with compaction | None | 0 | 5.15 | 1 |
+| Cold resume with compaction | None | 0 | 2.16 | 2 |
+
 ## Check a ChatGPT subscription
 
 **This route is experimental.** It passed its live suite on macOS on
@@ -726,6 +749,8 @@ default policy also allows the temporary directories and Linux puts the
 fixture checkout under `/tmp`. Each first proves that a write inside the
 working directory succeeds, then judges the denial by exit status, files and
 the index. The error text differs between macOS and Linux. The Responses
+verifier also checks that both event types report the blocked command, and
+`blocked-prompt` checks that the interactive prompt shows it. The Responses
 verifier separately checks that the default policy lets a command write to
 its temporary directory.
 
@@ -773,11 +798,11 @@ tree based on `420c4962bb`. Its SHA-256 was
 
 | Route | Local evidence | Live qualification |
 | --- | --- | --- |
-| Device Responses | 12 recovery cases passed. Legacy confirmation and crash checks passed. A crash after a write left one marker. Resume refused the unfinished call. | [Local Nanbeige](device-nanbeige.md) passed read, repair and cold resume on macOS arm64, including three repeats under build pressure. [Qwen3.5-4B](device-qwen.md) passed ten trials on two server builds. |
-| Device Chat | 13 recovery cases passed, including the local size estimate. Partial groups and a switch to Responses stopped before dispatch. | [Local Nanbeige](device-nanbeige.md) passed scoped read, repair and cold resume, including three repeats under build pressure. A write-enabled inspection failed when the model made an unrequested edit inside the workspace. [Qwen3.5-4B](device-qwen.md) passed ten trials on two server builds and made no unrequested edits. |
+| Device Responses | 12 recovery cases passed. Legacy confirmation and crash checks passed. A crash after a write left one marker. Resume refused the unfinished call. | [Local Nanbeige](device-nanbeige.md) passed read, repair and cold resume on macOS arm64, including three repeats under build pressure. [Qwen3.5-4B](device-qwen.md) passed ten trials on two server builds, then [five more](device-qwen.md#repeat-on-the-phase-4-code) on the Phase 4 code. |
+| Device Chat | 13 recovery cases passed, including the local size estimate. Partial groups and a switch to Responses stopped before dispatch. | [Local Nanbeige](device-nanbeige.md) passed scoped read, repair and cold resume, including three repeats under build pressure. A write-enabled inspection failed when the model made an unrequested edit inside the workspace. [Qwen3.5-4B](device-qwen.md) passed ten trials on two server builds, then [four more](device-qwen.md#repeat-on-the-phase-4-code) on the Phase 4 code, and made no unrequested edits. |
 | Hosted Chat | 13 recovery cases passed over loopback TLS. Partial groups and a changed host stopped before a proxy connection. | Pending |
 | Hosted Responses | Five [loopback TLS cases](../../scripts/verify_skel_hosted_responses.py) passed, including HTTP fallback after a rejected upgrade, repair and cold resume with a rotated synthetic key. | Pending |
-| Custom hosted Responses | Seven [loopback TLS cases](../../scripts/verify_skel_custom_responses.py), four verifier cases and 23 [recovery cases](../../scripts/verify_skel_recovery.py) passed, including interrupted writes and a torn checkpoint. | [DeepSeek Flash](#verify-deepseek-responses) passed default and zero-temperature probes, a verified repair, [post-turn compaction and cold resume](#check-compaction-and-resume). Crash tests used loopback only. |
+| Custom hosted Responses | Seven [loopback TLS cases](../../scripts/verify_skel_custom_responses.py), four verifier cases and 23 [recovery cases](../../scripts/verify_skel_recovery.py) passed, including interrupted writes and a torn checkpoint. | [DeepSeek Flash](#verify-deepseek-responses) passed default and zero-temperature probes, a verified repair, [post-turn compaction and cold resume](#check-compaction-and-resume), and [again](#repeat-on-the-phase-4-code) on the Phase 4 code. Crash tests used loopback only. |
 | Claude Code Team | 26 [fixture cases](../../scripts/verify_skel_claude.py) passed, including rejected credentials, policy change, duplicate proposals, quota recovery, denial and child cancellation. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64. Native Linux remains open. |
 | ChatGPT subscription | [Browser callback](../../codex-rs/skel/src/chatgpt/browser.rs), [signed-token and refresh tests](../../codex-rs/skel/src/chatgpt_tests.rs) and [credential isolation](../../scripts/verify_agent_routes.py) passed on macOS arm64. | Open-source sign-in and public catalog access passed. [Automated browser spending check](#check-spending-controls-on-a-personal-plan) passed on macOS for one Plus account. Batch and interactive repairs, cold resume, denial and interruption passed on macOS arm64. Direct CLI access to billing settings, live refresh and sign-out qualification, and native Linux checks remain open. |
 
@@ -897,7 +922,15 @@ native x86-64 check.
 A rehearsal of the [Linux CI](#linux-ci) suite job passed the same day in an
 Ubuntu 24.04 ARM64 container with bubblewrap 0.9.0 and an empty build folder.
 All 12 steps of `test_skel.py` passed, including the two tests above, and no
-sandbox test skipped except one for WSL. The release job has not run anywhere.
+sandbox test skipped except one for WSL.
+
+The same job then passed on GitHub's native x86-64 runner, in
+[run 49753413752](https://github.com/ngocdha/Skel/actions/runs/49753413752).
+All 12 steps passed, including 131 recovery cases and 3,246 Core tests, and
+only the WSL sandbox test skipped. The runner had Ubuntu 24.04.5, Linux
+7.0.0-1020-azure, glibc 2.39, Rust 1.100.1, bubblewrap 0.9.0, 2 CPUs and 7.7 GB
+of memory. This was a development build without `--standalone`. The release
+job has not run.
 
 The earlier device build based on `f8a7083f72` also passed the route
 checks, 19 Responses cases, 51 Chat cases including two inspection controls, 38 recovery cases and two
@@ -993,5 +1026,22 @@ compacted continuation for that turn.
 The remaining [failure matrix](../../skel-plan.md#qualification-matrix),
 continuous host network enforcement during repairs,
 memory measurements on a quiet machine and
-native x86-64 GNU/Linux qualification remain open.
+the native x86-64 GNU/Linux release build remain open.
+
+#### Live repairs at the interactive prompt
+
+On 16 December 2026, the `dev-small` build of `346640485c` fixed a one-line
+bug in a small practice repository on both release routes. The profile was
+read-only with on-request approvals. The patch waited for a typed `y`, the
+model ran the failing test, and a separate run of the test then passed.
+
+| Route | Model | Approved repair | Declined repair |
+| --- | --- | --- | --- |
+| Device Responses | Qwen3.5-4B, 16,384-token window | Passed | File unchanged in 3 of 3. The model kept retrying through the shell and the sandbox blocked each attempt. |
+| Custom hosted Responses | `deepseek-flash`, high effort | Passed | Not run |
+
+In the declined runs Qwen repeated one blocked command until the driver
+stopped it after 100 seconds. Skel has no limit on repeated identical calls.
+That build sent no event for a blocked command, so the prompt looked frozen.
+Later builds report each one.
 Stock Codex remains the control.

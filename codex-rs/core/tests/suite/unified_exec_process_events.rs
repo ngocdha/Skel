@@ -24,6 +24,7 @@ use codex_protocol::permissions::project_roots_glob_pattern;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::ExecCommandStatus;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::protocol::ThreadSettingsOverrides;
@@ -1439,6 +1440,7 @@ timeout = 900
                 .msg;
             match event {
                 EventMsg::ExecCommandBegin(event) if event.call_id == CALL_ID => {
+                    assert!(!saw_exec_command_begin, "repeated command start");
                     saw_exec_command_begin = true;
                     exec_command_begin_command = Some(event.command);
                     if cancel_after_exit || output_after_yield || terminate_initial_collection {
@@ -1522,6 +1524,7 @@ timeout = 900
                     output_ready.notify_one();
                 }
                 EventMsg::ExecCommandEnd(event) if event.call_id == CALL_ID => {
+                    assert!(command_end.is_none(), "repeated command finish");
                     command_end = Some(event);
                 }
                 EventMsg::TurnAborted(_) if cancel_after_exit => {
@@ -1547,8 +1550,10 @@ timeout = 900
     }
     if wait_for_end {
         assert_eq!(
-            command_end.map(|end| (end.exit_code, end.aggregated_output)),
-            Some((0, COMPLETE_OUTPUT.to_string()))
+            command_end
+                .as_ref()
+                .map(|end| (end.exit_code, end.aggregated_output.as_str())),
+            Some((0, COMPLETE_OUTPUT))
         );
         assert!(test.codex.list_background_terminals().await.is_empty());
     }
@@ -2052,7 +2057,12 @@ timeout = 900
             unreachable!("dangerous command returned early")
         }
         PushedExecScenario::DirectDenied { .. } => {
-            assert!(!saw_exec_command_begin);
+            // A command the sandbox stopped at once is still reported once.
+            assert!(saw_exec_command_begin);
+            assert_eq!(
+                command_end.map(|end| (end.status, end.exit_code)),
+                Some((ExecCommandStatus::Failed, 1))
+            );
             assert!(output.contains("Process exited with code 1"));
             assert_eq!(process_read_requests, 0, "unexpected compatibility read");
         }
@@ -2067,7 +2077,12 @@ timeout = 900
             unreachable!("unsandboxed intercepted patch returned early")
         }
         PushedExecScenario::LegacyExit => {
-            assert!(!saw_exec_command_begin);
+            // A command the sandbox stopped at once is still reported once.
+            assert!(saw_exec_command_begin);
+            assert_eq!(
+                command_end.map(|end| (end.status, end.exit_code)),
+                Some((ExecCommandStatus::Failed, 1))
+            );
             assert!(output.contains("Process exited with code 1"));
             assert_eq!(process_read_requests, 1, "expected compatibility read");
         }
