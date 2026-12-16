@@ -60,6 +60,9 @@ or EOF closes the session. Only a terminal can grant an approval. Approvals
 cover one command or patch, or the requested permissions for one turn.
 Ctrl-C interrupts the current turn, closes background terminals and allows
 up to three seconds to drain events before the ten-second shutdown timeout.
+The prompt prints each command as it starts. If one fails, it prints the exit
+code and the last line of output. Declining a request ends the session once
+the turn finishes. Continue with `skel resume`.
 
 `exec`, `--json` and piped stdin select one unattended turn. Batch stdout
 carries JSONL objects with `version` equal to 1, a `type` and a `data` object.
@@ -70,6 +73,9 @@ errors can exit before emitting any events. Diagnostics go to stderr.
 A declined approval emits `approval.denied` at once, with its `kind` and
 `call_id`. If the turn then fails or is cancelled, the final record keeps that
 type and sets `denied` to true. Do not retry such a turn automatically.
+A command that the sandbox stops emits `command.started` and then
+`command.finished` with status `failed`. It is not an approval denial, so it
+does not set `denied`.
 An unattended turn that ends without any answer text fails. The
 interactive prompt reports the empty answer and stays open.
 
@@ -726,6 +732,8 @@ default policy also allows the temporary directories and Linux puts the
 fixture checkout under `/tmp`. Each first proves that a write inside the
 working directory succeeds, then judges the denial by exit status, files and
 the index. The error text differs between macOS and Linux. The Responses
+verifier also checks that both event types report the blocked command, and
+`blocked-prompt` checks that the interactive prompt shows it. The Responses
 verifier separately checks that the default policy lets a command write to
 its temporary directory.
 

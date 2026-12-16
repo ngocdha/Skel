@@ -67,6 +67,24 @@ fn decision(allow: bool) -> ReviewDecision {
     }
 }
 
+/// Say why a command failed, such as a write the sandbox blocked. The last
+/// line of output is usually the reason. Debug escapes control characters.
+fn failure(exit_code: i32, output: &str) -> String {
+    let reason: String = output
+        .lines()
+        .rfind(|line| !line.trim().is_empty())
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(200)
+        .collect();
+    if reason.is_empty() {
+        format!("Failed with exit code {exit_code}")
+    } else {
+        format!("Failed with exit code {exit_code}: {reason:?}")
+    }
+}
+
 impl Terminal {
     pub async fn read_prompt(&self) -> anyhow::Result<Option<String>> {
         let tty = std::io::stdin().is_terminal();
@@ -206,6 +224,9 @@ impl Terminal {
                 }
                 EventMsg::ExecCommandEnd(e) => {
                     *denied |= matches!(e.status, ExecCommandStatus::Declined);
+                    if !self.batch && matches!(e.status, ExecCommandStatus::Failed) {
+                        eprintln!("{}", failure(e.exit_code, &e.aggregated_output));
+                    }
                     self.emit(
                         "command.finished",
                         json!({"call_id":e.call_id,"status":e.status,"exit_code":e.exit_code}),
@@ -314,5 +335,24 @@ async fn interrupt(thread: &CodexThread) {
     };
     if !matches!(timeout(Duration::from_secs(3), drain).await, Ok(Ok(()))) {
         eprintln!("interrupt drain incomplete, shutting down thread");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_shows_the_last_line_without_control_characters() {
+        assert_eq!(failure(2, " \n"), "Failed with exit code 2");
+        assert_eq!(
+            failure(1, "first\nsed: a.py: Operation not permitted\n\n"),
+            r#"Failed with exit code 1: "sed: a.py: Operation not permitted""#
+        );
+        assert_eq!(
+            failure(1, "\u{1b}[2Jgone"),
+            r#"Failed with exit code 1: "\u{1b}[2Jgone""#
+        );
+        assert!(failure(1, &"x".repeat(5_000)).len() < 300);
     }
 }
