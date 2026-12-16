@@ -16,7 +16,9 @@ use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
 use crate::tools::call_trace;
+use crate::tools::context::FunctionToolOutput;
 use crate::tools::parallel::ToolCallRuntime;
+use crate::tools::registry::AnyToolResult;
 use crate::tools::router::ToolCall;
 use codex_memories_read::citations::parse_memory_citation;
 use codex_memories_read::citations::thread_ids_from_memory_citation;
@@ -502,13 +504,30 @@ pub(crate) async fn handle_output_item_done(
     Ok(output)
 }
 
+/// Run an admitted call, or answer it with the reason its group was refused.
 pub(crate) async fn dispatch_journaled_call(
     ctx: &HandleOutputCtx,
     item: &ResponseItem,
     call: ToolCall,
+    refusal: Option<String>,
 ) -> InFlightFuture<'static> {
     after_completed_item(&ctx.sess, &ctx.step_context, item, None).await;
-    dispatch_call(ctx, call).await
+    let Some(reason) = refusal else {
+        return dispatch_call(ctx, call).await;
+    };
+    ctx.sess
+        .services
+        .executed_tool_calls
+        .observe_non_dispatched_call(item);
+    let output = AnyToolResult {
+        call_id: call.call_id,
+        payload: call.payload,
+        result: Box::new(FunctionToolOutput::from_text(reason, Some(false))),
+        post_tool_use_payload: None,
+    };
+    Box::pin(std::future::ready(Ok(
+        output.into_response(/*file_backed_tool_audio*/ false)
+    )))
 }
 
 async fn dispatch_call(ctx: &HandleOutputCtx, call: ToolCall) -> InFlightFuture<'static> {

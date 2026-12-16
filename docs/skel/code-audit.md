@@ -2,6 +2,12 @@
 
 15 December 2026 · Linux x86-64 · Source baseline `4e3ce68b6c`
 
+> **Findings 1–3 were fixed on 16 December 2026.** Skel now
+> [rejects unfinished, inconsistent or unreadable Responses output](README.md#check-a-response-before-acting-on-it)
+> and checks every call in a group before starting one. The text and
+> [results](code-audit-results.txt) below describe the original baseline.
+> Findings 4–11 remain open.
+
 **Pause unattended writes on device Responses and Chat until findings 1–3 are fixed.** A persistent
 Responses session executed a command after the provider explicitly reported
 an interrupted generation. A persistent Chat session executed the first

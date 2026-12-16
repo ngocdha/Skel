@@ -15,6 +15,7 @@ use crate::ResponseEngineTiming;
 use crate::common::ResponseEvent;
 use crate::common::ResponseInterrupt;
 use crate::error::ApiError;
+use crate::sse::OutputCheck;
 use crate::telemetry::WebsocketTelemetry;
 use assert_matches::assert_matches;
 use bytes::Bytes;
@@ -124,6 +125,7 @@ async fn upload_with_interrupt(
         /*turn_state*/ None,
         &ResponsesWebsocketTimingLogContext::default(),
         interrupt,
+        OutputCheck::default(),
         &mut completion,
     )
     .await;
@@ -133,6 +135,55 @@ async fn upload_with_interrupt(
     }
     result?;
     events.try_recv().expect("expected a response event")
+}
+
+#[tokio::test]
+async fn strict_output_rejects_damaged_items_and_keeps_usage() {
+    let item = r#"{"type":"response.output_item.done","item":{"type":"function_call","name":"read","arguments":"{}""#;
+    for (frame, reason) in [
+        (item.to_owned(), "unreadable stream event"),
+        (format!("{item}}}}}"), "unreadable output item"),
+    ] {
+        for strict in [true, false] {
+            let (mut client, mut server) = backpressured_websockets(/*capacity*/ 1024).await;
+            let serve_request = async {
+                assert_matches!(server.next().await, Some(Ok(Message::Text(_))));
+                for text in [CREATED, &frame, COMPLETED_WITH_USAGE] {
+                    server.send(Message::text(text)).await.unwrap();
+                }
+            };
+            let (tx, _events) = mpsc::channel(8);
+            let mut completion = None;
+            let timing_log_context = ResponsesWebsocketTimingLogContext::default();
+            let stream = run_websocket_response_stream(
+                &mut client,
+                tx,
+                WsRequestText {
+                    text: r#"{"type":"response.create"}"#.into(),
+                    private: false,
+                },
+                TIMEOUT,
+                /*telemetry*/ None,
+                /*turn_state*/ None,
+                &timing_log_context,
+                std::future::pending(),
+                OutputCheck::new(strict),
+                &mut completion,
+            );
+            let (result, ()) =
+                tokio::time::timeout(TIMEOUT, async { tokio::join!(stream, serve_request) })
+                    .await
+                    .expect("peer should complete the response");
+            if strict {
+                assert_matches!(result, Err(ApiError::ResponseIncomplete(error))
+                    if error.reason == reason
+                        && error.token_usage.as_ref().is_some_and(|usage| usage.total_tokens == 3));
+                assert_matches!(completion, None);
+            } else {
+                result.unwrap();
+            }
+        }
+    }
 }
 
 #[test]
@@ -313,6 +364,7 @@ async fn websocket_completion_only_carries_one_matching_measurement() {
             /*turn_state*/ None,
             &timing_log_context,
             std::future::pending(),
+            OutputCheck::default(),
             &mut completion,
         );
         let (result, ()) =

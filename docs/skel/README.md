@@ -219,8 +219,9 @@ A model with native patch support receives a function taking one string
 called `patch`. Unsupported tools and non-text history fail before dispatch.
 
 Skel accepts batches of up to 64 calls with at most 2 MiB of arguments
-in total. It runs them in index order and rejects the whole batch if any
-call is invalid. Skel omits `parallel_tool_calls` and rejects
+in total. It runs them in index order. A call outside the catalog or its
+schema stops the turn before the batch starts. Both APIs then apply the
+[group check](#check-a-response-before-acting-on-it) below. Skel omits `parallel_tool_calls` and rejects
 `delta.reasoning_content`, even when its value is `null`. DeepSeek V4.1
 Flash 1214 thinking mode is unsupported on Chat. Use
 [its Responses API](#use-deepseek) instead. With thinking disabled, the
@@ -277,6 +278,27 @@ python3 scripts/verify_skel_device_network.py --binary "$agent"
 python3 scripts/verify_skel_device_live_network.py --binary "$agent" --server "$server" --model "$model"
 python3 scripts/verify_skel_device_live_network.py --binary "$agent" --server "$server" --model "$model" --repair --temperature 0
 ```
+
+### Check a response before acting on it
+
+Skel runs no tool call and installs no summary from a damaged Responses
+answer, over SSE or WebSocket. The turn fails with `Incomplete response
+returned` and a reason, without a retry, when
+
+- the response ends as interrupted or with a status other than `completed`,
+- its ID changes between creation and completion,
+- an output item is marked unfinished or a tool call never finishes, or
+- an event or output item cannot be read, such as a call without a `call_id`.
+
+Reported token usage still counts. Servers may omit statuses and the creation
+event's ID. Skel ignores unknown events and unknown output item types. A stream that closes early is retried as before
+and discards everything from the abandoned attempt.
+
+On both APIs, Skel then resolves every call in the group against the offered
+tools and parses it with the handler's own parser. If one is invalid, none
+run. Each call gets a recorded result, the invalid one with its error, so the
+model can send a corrected group. Missing files, permissions and command
+failures are still reported by the call itself.
 
 ## Set the Responses temperature
 
@@ -798,8 +820,8 @@ keeps its original retry settings.
 
 The [route verifier](../../scripts/verify_agent_routes.py) also checks a
 changed argument digest, a torn record, an unfinished call hidden by a
-synthetic compaction checkpoint and interrupted or malformed Responses
-batches. The recorder test forces a directory sync failure and verifies
+synthetic compaction checkpoint and interrupted, unfinished, inconsistent
+or malformed Responses batches, with the broken item first and last. The recorder test forces a directory sync failure and verifies
 that the writer reports the error before acknowledging an intent.
 
 The [recovery verifier](../../scripts/verify_skel_recovery.py) exercises
@@ -845,6 +867,10 @@ The suite checks the following behaviors.
   omits the diff and failing test. Both results and a late instruction
   survive the next request and a fresh process. Changing a call in the
   saved checkpoint blocks resume before a request.
+- `refused-groups` pairs valid writes with calls their handlers cannot parse.
+  No write runs, each call keeps one result, and a fresh process replays them.
+- `interrupted-summary` ends a Responses summary as interrupted. No checkpoint
+  is installed and cold resume still has the full history.
 - A context error allows one retry on the four stateless routes. Built-in OpenAI
   Responses stops on the first overflow. An oversized compaction request
   and a tool call in place of a summary stop the turn on all five routes.

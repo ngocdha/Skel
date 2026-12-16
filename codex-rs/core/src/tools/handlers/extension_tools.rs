@@ -57,6 +57,10 @@ impl ToolExecutor<ToolInvocation> for ExtensionToolAdapter {
         self.0.search_info()
     }
 
+    fn check_arguments(&self, payload: &ToolPayload) -> Result<(), codex_tools::FunctionCallError> {
+        self.0.check_arguments(payload)
+    }
+
     fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
         Box::pin(async move {
             let step = &invocation.step_context;

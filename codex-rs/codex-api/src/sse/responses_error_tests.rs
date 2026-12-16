@@ -204,6 +204,7 @@ async fn terminal_failure_with_retry_header_ends_stream_immediately() {
                 Duration::from_secs(60),
                 /*telemetry*/ None,
                 /*turn_state*/ None,
+                /*strict_output*/ false,
             );
             let error = loop {
                 match stream.next().await {
@@ -351,6 +352,7 @@ async fn keep_open_error(event: serde_json::Value) -> crate::ApiError {
         Duration::from_secs(60),
         /*telemetry*/ None,
         /*turn_state*/ None,
+        /*strict_output*/ false,
     );
     let started = tokio::time::Instant::now();
     let error = loop {

@@ -210,6 +210,60 @@ fn test_tool_router(
 }
 
 #[tokio::test]
+async fn check_call_parses_like_the_handler_and_requires_an_offered_tool() {
+    let (session, turn) = make_session_and_context().await;
+    let step = StepContext::for_test(Arc::new(turn));
+    let router = test_tool_router(&step, Vec::new(), Vec::new(), &[]);
+    let check = |name: &str, payload: ToolPayload| {
+        router.check_call(
+            &session,
+            &step,
+            &ToolCall {
+                tool_name: ToolName::plain(name).with_default_namespace(),
+                call_id: "call".into(),
+                payload,
+                encrypted_function_args: None,
+                native_call: None,
+            },
+        )
+    };
+    let function = |arguments: serde_json::Value| ToolPayload::Function {
+        arguments: arguments.to_string(),
+    };
+    for (name, arguments, valid) in [
+        (
+            "exec_command",
+            json!({"cmd": "true", "workdir": "sub"}),
+            true,
+        ),
+        ("exec_command", json!({"workdir": "sub"}), false),
+        (
+            "exec_command",
+            json!({"cmd": "true", "yield_time_ms": -1}),
+            false,
+        ),
+        (
+            "exec_command",
+            json!({"cmd": "true", "justification": "x"}),
+            false,
+        ),
+        ("write_stdin", json!({"session_id": 1}), true),
+        ("write_stdin", json!({"chars": "x"}), false),
+        (
+            "write_stdin",
+            json!({"session_id": 1, "yield_time_ms": -1}),
+            false,
+        ),
+        ("not_a_tool", json!({}), false),
+    ] {
+        let result = check(name, function(arguments.clone()));
+        assert_eq!(result.is_ok(), valid, "{name} {arguments}: {result:?}");
+    }
+    // Free text cannot reach a tool that takes JSON arguments.
+    assert!(check("exec_command", ToolPayload::Custom { input: "x".into() }).is_err());
+}
+
+#[tokio::test]
 async fn parallel_support_does_not_match_namespaced_local_tool_names() -> anyhow::Result<()> {
     let (session, turn) = make_session_and_context().await;
     let turn = Arc::new(turn);

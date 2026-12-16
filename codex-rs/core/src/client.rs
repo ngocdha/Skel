@@ -1762,7 +1762,9 @@ impl ModelClient {
         )
         .await
         {
-            Ok(result) => result,
+            Ok(result) => result.map(|connection| {
+                connection.with_strict_output(self.state.provider.info().has_validated_route())
+            }),
             Err(_) => Err(ApiError::Transport(TransportError::Timeout)),
         };
         let error_message = result.as_ref().err().map(telemetry_api_error_message);
@@ -2411,7 +2413,8 @@ impl ResponsesHttpExecutor<'_> {
                 with_default_stream_exclusions(client_setup.api_provider),
                 client_setup.api_auth,
             )
-            .with_telemetry(Some(request_telemetry), Some(sse_telemetry));
+            .with_telemetry(Some(request_telemetry), Some(sse_telemetry))
+            .with_strict_output(self.client.state.provider.info().has_validated_route());
             options.tool_results = self.client.sampling_result_bodies(
                 responses_metadata,
                 result_body_destination.as_ref(),
@@ -2429,11 +2432,7 @@ impl ResponsesHttpExecutor<'_> {
             // The SSE idle timer starts after headers. Bound the opening wait
             // separately on Skel routes, leaving retries and tracing to Core.
             let provider = self.client.state.provider.info();
-            let stream_result = if provider
-                .capabilities
-                .and_then(|caps| caps.validated_route)
-                .is_some()
-            {
+            let stream_result = if provider.has_validated_route() {
                 tokio::time::timeout(provider.stream_idle_timeout(), opening)
                     .await
                     .unwrap_or(Err(ApiError::Transport(TransportError::Timeout)))

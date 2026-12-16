@@ -18,6 +18,7 @@ use crate::tools::registry::RegisteredTool;
 use crate::tools::registry::ToolArgumentDiffConsumer;
 use crate::tools::registry::ToolExposure;
 use crate::tools::registry::ToolRegistry;
+use crate::tools::registry::unsupported_tool_call_message;
 #[cfg(test)]
 use crate::tools::spec_plan::finalize_tool_router;
 use crate::tools::spec_plan::is_hidden_by_code_mode_only;
@@ -393,6 +394,31 @@ impl ToolRouter {
             })),
             _ => Ok(None),
         }
+    }
+
+    /// Check one call of a group before any of them starts. It must name a tool
+    /// offered to the model and parse as its handler would parse it.
+    pub(crate) fn check_call(
+        &self,
+        session: &Session,
+        step: &StepContext,
+        call: &ToolCall,
+    ) -> Result<(), FunctionCallError> {
+        let Some(tool) = self
+            .registered_tool(&call.tool_name)
+            .filter(|_| self.exposes_tool(&call.tool_name))
+        else {
+            return Err(FunctionCallError::RespondToModel(
+                unsupported_tool_call_message(&call.payload, &call.tool_name),
+            ));
+        };
+        if !tool.runtime.matches_kind(&call.payload) {
+            return Err(FunctionCallError::RespondToModel(format!(
+                "tool {} invoked with incompatible payload",
+                call.tool_name
+            )));
+        }
+        tool.runtime.check_call(session, step, &call.payload)
     }
 
     #[allow(dead_code)]

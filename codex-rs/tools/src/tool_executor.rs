@@ -153,6 +153,13 @@ pub trait ToolExecutor<Input: ToolInput = BorrowedToolCall>: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Parse the arguments as [`ToolExecutor::handle`] would, without side effects.
+    /// A host that admits several calls together runs none of them if one is
+    /// rejected here. Leave anything that depends on files or processes to the call.
+    fn check_arguments(&self, _payload: &crate::ToolPayload) -> Result<(), FunctionCallError> {
+        Ok(())
+    }
+
     /// Handles one invocation without retaining capabilities borrowed by the host.
     fn handle<'a>(&'a self, invocation: Input::Call<'a>) -> ToolExecutorFuture<'a>;
 }

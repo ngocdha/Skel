@@ -23,6 +23,7 @@ use crate::context_manager::rejected_audio;
 use crate::cyber_access_program;
 use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::feedback_tags;
+use crate::function_tool::FunctionCallError;
 use crate::hook_runtime::drain_async_hook_results;
 use crate::hook_runtime::inspect_pending_input;
 use crate::hook_runtime::legacy_notify_input_messages;
@@ -3406,6 +3407,8 @@ async fn run_journaled_group(
         calls.iter().map(|(_, item, _)| item),
     )
     .map_err(fatal)?;
+    let mut refusals =
+        group_refusals(sess, step, calls.iter().map(|(_, _, call)| call))?.map(Vec::into_iter);
     let intents = calls
         .iter()
         .zip(&entries)
@@ -3424,7 +3427,13 @@ async fn run_journaled_group(
     // command advertised as parallel can mutate the checkout. Wait for its
     // durable result before admitting the next call, including on interrupt.
     for ((ctx, item, call), entry) in calls.into_iter().zip(entries) {
-        let future = crate::stream_events_utils::dispatch_journaled_call(&ctx, &item, call).await;
+        let future = crate::stream_events_utils::dispatch_journaled_call(
+            &ctx,
+            &item,
+            call,
+            refusals.as_mut().and_then(Iterator::next),
+        )
+        .await;
         let mut envelope = future
             .await
             .map_err(|err| fatal(&format!("tool outcome uncertain: {err}")))?;
@@ -3441,6 +3450,36 @@ async fn run_journaled_group(
     }
     pending.0.store(false, Ordering::Release);
     Ok(())
+}
+
+/// Resolve and parse every call before the first one starts. If any is invalid,
+/// run none of them and tell the model why, so it can send a corrected group.
+fn group_refusals<'a>(
+    sess: &Session,
+    step: &StepContext,
+    calls: impl Iterator<Item = &'a crate::tools::router::ToolCall>,
+) -> CodexResult<Option<Vec<String>>> {
+    let mut invalid = false;
+    let mut reasons = Vec::new();
+    for call in calls {
+        reasons.push(match step.tool_router.check_call(sess, step, call) {
+            Ok(()) => "not run because another call in this group is invalid".to_owned(),
+            Err(FunctionCallError::Fatal(message)) => return Err(CodexErr::Fatal(message)),
+            Err(error) => {
+                invalid = true;
+                error.to_string()
+            }
+        });
+    }
+    if !invalid {
+        return Ok(None);
+    }
+    if reasons.len() > 1 {
+        for reason in &mut reasons {
+            reason.push_str("\nNo call in this group ran. Correct the invalid call and resend.");
+        }
+    }
+    Ok(Some(reasons))
 }
 
 #[instrument(level = "trace", skip_all)]

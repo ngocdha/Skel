@@ -49,6 +49,29 @@ class Recorder(Fixture):
         return 200, reply(False, index)
 
 
+# Terminal events that do not complete the response they end.
+ENDINGS = {
+    "interrupted": (
+        "response.incomplete",
+        {"status": "incomplete", "incomplete_details": {"reason": "interrupted"}},
+    ),
+    "unfinished-response": ("response.completed", {"status": "incomplete"}),
+    "changed-id": ("response.completed", {"id": "resp_other"}),
+}
+BATCH_FAULTS = (
+    "disconnect",
+    "duplicate",
+    "malformed",
+    "retry",
+    *ENDINGS,
+    *(
+        f"{fault}@{place}"
+        for fault in ("bad-frame", "bad-item", "missing-id", "unfinished-call")
+        for place in ("first", "last")
+    ),
+)
+
+
 class BrokenBatch(Recorder):
     def respond(self, request, index):
         if index > 1:
@@ -58,13 +81,31 @@ class BrokenBatch(Recorder):
         ).split(b"\n\n")
         if self.server.fault in ("disconnect", "retry"):
             return 200, b"\n\n".join(events[:2]) + b"\n\n"
-        # Deliver a valid first call followed by an inadmissible second one.
+        fault, _, place = self.server.fault.partition("@")
+        end = json.loads(events[2].removeprefix(b"data: "))
+        if fault in ENDINGS:
+            kind, changes = ENDINGS[fault]
+            end["type"] = kind
+            end["response"].update(changes)
+            events[2] = b"data: " + json.dumps(end).encode()
+            return 200, b"\n\n".join(events)
+        # Deliver a valid call next to an inadmissible one.
         other = json.loads(events[1].removeprefix(b"data: "))
         other["item"]["id"] = "fc_other"
-        if self.server.fault == "malformed":
+        if fault != "duplicate":
             other["item"]["call_id"] = "other"
+        if fault == "malformed":
             other["item"]["arguments"] = "{"
-        events.insert(2, b"data: " + json.dumps(other).encode())
+        elif fault == "bad-item":
+            other["item"]["name"] = None
+        elif fault == "missing-id":
+            del other["item"]["call_id"]
+        elif fault == "unfinished-call":
+            other["item"]["status"] = "incomplete"
+        frame = json.dumps(other).encode()
+        if fault == "bad-frame":
+            frame = frame[:60]
+        events.insert(1 if place == "first" else 2, b"data: " + frame)
         return 200, b"\n\n".join(events)
 
 
@@ -435,7 +476,7 @@ def check_broken_batches(cli):
         home = root / "home"
         config = fixture_config(server, "fixture-model", "workspace-write")
         (home / "freehand.config.toml").write_text("")
-        for fault in ("disconnect", "duplicate", "malformed", "retry"):
+        for fault in BATCH_FAULTS:
             retry = fault == "retry"
             (home / "config.toml").write_text(
                 config.replace("max_retries = 0", "max_retries = 1")
@@ -466,7 +507,9 @@ def check_broken_batches(cli):
             )
 
         paths = list((home / "sessions").rglob("*.jsonl"))
-        require(len(paths) == 4, "missing batch rollout", str(paths))
+        require(
+            len(paths) == len(BATCH_FAULTS), "missing batch rollout", str(len(paths))
+        )
         for path in paths:
             check_no_calls(path)
 

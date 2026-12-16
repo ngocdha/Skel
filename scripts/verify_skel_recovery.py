@@ -106,9 +106,31 @@ CASES = (
     "repeated",
     "summary-overflow",
     "invalid-summary",
+    "interrupted-summary",
+    "refused-groups",
     "interrupt",
     *APPROVALS,
 )
+WRITE = {"cmd": "printf x >> sentinel", "login": False}
+# Each group pairs a valid write with a call its handler cannot parse. The
+# Chat schema accepts these numbers, so only the handler's own parser objects.
+REFUSED = [
+    [("w1", "exec_command", WRITE), ("r1", "read", {"path": "a", "offset": -1})],
+    [("r2", "read", {"path": "a", "limit": 0}), ("w2", "exec_command", WRITE)],
+    [
+        ("w3", "exec_command", WRITE),
+        ("s3", "write_stdin", {"session_id": 1, "yield_time_ms": -5}),
+    ],
+    [
+        ("w4", "exec_command", WRITE),
+        ("e4", "exec_command", {**WRITE, "yield_time_ms": -5}),
+    ],
+]
+# Chat stops the turn for calls outside its catalog or schema.
+REFUSED_RESPONSES = [
+    [("w5", "exec_command", WRITE), ("r5", "read", {"path": None})],
+    [("w6", "exec_command", WRITE), ("u6", "not_a_tool", {})],
+]
 
 
 def output(
@@ -206,11 +228,24 @@ def step(chat, index, text, tools, tokens=100, *, remote_summary=False, complete
     return b"".join(b"data: " + encode(event) + b"\n\n" for event in events)
 
 
+def interrupted(payload):
+    """End an otherwise valid Responses answer as an interrupted generation."""
+    *frames, last = payload.strip().split(b"\n\n")
+    event = json.loads(last.removeprefix(b"data: "))
+    event["type"] = "response.incomplete"
+    event["response"].update(
+        status="incomplete", incomplete_details={"reason": "interrupted"}
+    )
+    return b"\n\n".join([*frames, b"data: " + encode(event)]) + b"\n\n"
+
+
 def at_threshold(server):
     # Only stateless routes compact on a context error. Trigger native
     # compaction via usage to test failures of the summary request itself.
     return server.case == "threshold" or (
-        server.remote and server.case in ("invalid-summary", "summary-overflow")
+        server.remote
+        and server.case
+        in ("invalid-summary", "interrupted-summary", "summary-overflow")
     )
 
 
@@ -221,6 +256,14 @@ def is_summary(server, request):
     return any(
         item["type"] == "compaction_trigger" for item in request.get("input", [])
     )
+
+
+def first_summary(server):
+    return sum(is_summary(server, r) for r in server.requests) == 1
+
+
+def refused_groups(server):
+    return REFUSED if server.chat else REFUSED + REFUSED_RESPONSES
 
 
 def poll_step(server, request, index):
@@ -269,6 +312,15 @@ class RecoveryFixture(ChatFixture):
                 payload = OVERFLOW
             else:
                 payload = output(False, index, "", remote_summary=True)
+                if case == "interrupted-summary" and first_summary(server):
+                    payload = interrupted(payload)
+        elif case == "refused-groups":
+            groups = refused_groups(server)
+            payload = (
+                step(server.chat, index, "", groups[index - 1])
+                if index <= len(groups)
+                else output(server.chat, index, "OK")
+            )
         elif case == "poll-resume":
             payload = poll_step(server, request, index)
         elif case in JOURNAL_CASES:
@@ -338,6 +390,8 @@ class RecoveryFixture(ChatFixture):
                 payload = output(server.chat, index, "", PREPARE)
             else:
                 payload = output(server.chat, index, SUMMARY)
+                if case == "interrupted-summary" and first_summary(server):
+                    payload = interrupted(payload)
         else:
             payload = output(server.chat, index, "OK")
         self.send_response(status)
@@ -882,6 +936,57 @@ def check_poll_resume(cli, server, root, env, cwd):
     )
 
 
+def check_refused_groups(cli, server, root, env, cwd):
+    before = snapshot(cwd.parent)
+    groups = refused_groups(server)
+
+    def run(prompt, thread=None):
+        proc = subprocess.run(
+            cli.args(prompt, resume=thread),
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=25,
+            check=False,
+        )
+        require(
+            proc.returncode == 0
+            and "command.started" not in proc.stdout
+            and snapshot(cwd.parent) == before,
+            "refused group ran",
+            proc.stderr[-500:] + proc.stdout[-800:],
+        )
+        return json.loads(proc.stdout.splitlines()[0])["data"]["thread_id"]
+
+    thread = run("Check the groups.")
+    results = results_for(server.requests[-1])
+    require(
+        len(server.requests) == len(groups) + 1
+        and [key for key, _ in results] == [key for g in groups for key, _, _ in g]
+        and all("No call in this group ran" in text for _, text in results)
+        and all(("another call" in text) == (key[0] == "w") for key, text in results),
+        "refused group results",
+        str(results)[-1500:],
+    )
+    (path,) = (root / "home/sessions").rglob("*.jsonl")
+    records = list(map(json.loads, path.read_text().splitlines()))
+    require(
+        sum("tool_journal" in r.get("metadata", {}) for r in records)
+        == 2 * len(results),
+        "refused group journal",
+        server.case,
+    )
+    require(
+        run("Confirm what happened.", thread) == thread
+        and len(server.requests) == len(groups) + 2
+        and results_for(server.requests[-1]) == results,
+        "refused group replay",
+        server.case,
+    )
+
+
 def check(cli, server, case, root):
     server.case = case
     server.requests.clear()
@@ -893,6 +998,8 @@ def check(cli, server, case, root):
         return check_poll_resume(cli, server, root, env, cwd)
     if case in JOURNAL_CASES:
         return check_journal(cli, server, root, env, cwd)
+    if case == "refused-groups":
+        return check_refused_groups(cli, server, root, env, cwd)
     expected = snapshot(cwd.parent)
     if case not in APPROVALS:
         expected["nested/counter.py"] += (MARKER + "\n").encode()
@@ -982,6 +1089,7 @@ def check(cli, server, case, root):
         "repeated",
         "summary-overflow",
         "invalid-summary",
+        "interrupted-summary",
     )
     require(run(LATE, thread, failure) == thread, "resume", case)
     requests = server.requests
@@ -1012,7 +1120,7 @@ def check(cli, server, case, root):
         evidence(requests[-1], server.chat)
         return
     summary_index = 3 if at_threshold(server) else 4
-    rejected = case in ("summary-overflow", "invalid-summary")
+    rejected = case in ("summary-overflow", "invalid-summary", "interrupted-summary")
     require(
         len(requests) == summary_index + (1 if rejected else 2)
         and [i for i, r in enumerate(requests) if is_summary(server, r)]
@@ -1033,6 +1141,20 @@ def check(cli, server, case, root):
         "checkpoint",
         case,
     )
+    if case == "interrupted-summary":
+        count = len(requests)
+        require(run("Confirm the findings.", thread) == thread, "cold resume", case)
+        require(
+            len(requests) > count
+            and SUMMARY not in str(requests[count])
+            and all(
+                s in str(requests[count]) for s in [TASK, LATE, "Earlier observation."]
+            )
+            and evidence(requests[count], server.chat) == group,
+            "history after a rejected summary",
+            case,
+        )
+        return
     if not failure:
         require(
             run("Confirm the findings.", thread) == thread
@@ -1137,7 +1259,8 @@ def run_suite(cli, args, parser):
         remote = route == "hosted-responses"
         cases = CASES
         if route.endswith("-chat"):
-            cases = (*CASES, "estimate")
+            # Chat has no interrupted status. Its own suite covers finish reasons.
+            cases = (*(c for c in CASES if c != "interrupted-summary"), "estimate")
         elif remote:
             # Hosted overflow is terminal. The built-in provider has a fixed
             # idle timeout, so its delayed headers are covered in Core tests.

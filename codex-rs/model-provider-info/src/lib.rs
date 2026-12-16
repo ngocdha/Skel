@@ -321,6 +321,12 @@ fn default_aws_auth_refresh_timeout_ms() -> NonZeroU64 {
 }
 
 impl ModelProviderInfo {
+    /// Skel marks the routes it validated at startup.
+    pub fn has_validated_route(&self) -> bool {
+        self.capabilities
+            .is_some_and(|caps| caps.validated_route.is_some())
+    }
+
     pub fn is_device(&self) -> bool {
         self.capabilities.and_then(|caps| caps.validated_route) == Some(ValidatedRoute::Device)
     }

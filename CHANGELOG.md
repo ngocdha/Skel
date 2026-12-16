@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fixed [code audit](docs/skel/code-audit.md) findings 1–3. Skel
+  [no longer acts on a damaged Responses answer](docs/skel/README.md#check-a-response-before-acting-on-it),
+  over SSE or WebSocket. An interrupted, unfinished, inconsistent or unreadable
+  response fails the turn before any command runs or summary is saved. On both
+  APIs, one unparseable call now stops its whole group and the model is told why.
+
 - Made the [model-free verifiers](docs/skel/README.md#verify-without-a-model)
   pass on Linux. The denied-write cases grant only the working directory and
   judge a denial by its exit status, files and Git index instead of macOS

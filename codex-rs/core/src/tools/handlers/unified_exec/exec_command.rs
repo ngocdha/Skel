@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::function_tool::FunctionCallError;
 use crate::maybe_emit_implicit_skill_invocation;
 use crate::session::session::Session;
+use crate::session::step_context::StepContext;
 use crate::tools::context::AbortedToolOutput;
 use crate::tools::context::ExecCommandToolOutput;
 use crate::tools::context::ToolEnvironments;
@@ -410,6 +411,24 @@ impl CoreToolRuntime for ExecCommandHandler {
         invocation: &ToolInvocation,
     ) -> Result<ToolEnvironments, FunctionCallError> {
         function_tool_environment(invocation, |args: ToolEnvironmentArgs| args.environment_id)
+    }
+
+    fn check_call(
+        &self,
+        session: &Session,
+        step: &StepContext,
+        payload: &ToolPayload,
+    ) -> Result<(), FunctionCallError> {
+        let ToolPayload::Function { arguments } = payload else {
+            return Err(FunctionCallError::Fatal(
+                "expected exec_command arguments".to_string(),
+            ));
+        };
+        let selected: ToolEnvironmentArgs = parse_arguments(arguments)?;
+        let environment = step
+            .environments
+            .resolve_env(selected.environment_id.as_deref())?;
+        ParsedExecCommand::parse(arguments, session, step, environment).map(drop)
     }
 
     fn matches_kind(&self, payload: &ToolPayload) -> bool {

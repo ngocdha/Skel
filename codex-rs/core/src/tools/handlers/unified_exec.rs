@@ -27,15 +27,15 @@ pub use exec_command::ExecCommandHandler;
 pub(crate) use exec_command::ExecCommandHandlerOptions;
 pub use write_stdin::WriteStdinHandler;
 
+#[derive(Deserialize)]
+struct TerminalSessionArgs {
+    session_id: i32,
+}
+
 /// Terminal tools expose the unified-exec process ID as `session_id`.
 pub(crate) fn terminal_session_for_input(
     invocation: &ToolInvocation,
 ) -> BoxFuture<'_, Result<ToolEnvironments, FunctionCallError>> {
-    #[derive(Deserialize)]
-    struct TerminalSessionArgs {
-        session_id: i32,
-    }
-
     Box::pin(async move {
         let ToolPayload::Function { arguments } = &invocation.payload else {
             return Err(FunctionCallError::Fatal(

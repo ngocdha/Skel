@@ -13,6 +13,7 @@ use crate::hook_runtime::run_pre_tool_use_hooks;
 use crate::memory_usage::emit_metric_for_tool_read;
 use crate::memory_usage::shell_script_for_invocation;
 use crate::session::session::Session;
+use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
 use crate::tools::context::AbortedToolOutput;
 use crate::tools::context::FunctionToolOutput;
@@ -123,6 +124,17 @@ pub(crate) trait CoreToolRuntime: ToolExecutor<ToolInvocation> {
         _invocation: &ToolInvocation,
     ) -> Result<ToolEnvironments, FunctionCallError> {
         Ok(ToolEnvironments::All)
+    }
+
+    /// Parse a call's arguments as execution would, without side effects.
+    /// See [`ToolExecutor::check_arguments`].
+    fn check_call(
+        &self,
+        _session: &Session,
+        _step: &StepContext,
+        payload: &ToolPayload,
+    ) -> Result<(), FunctionCallError> {
+        self.check_arguments(payload)
     }
 
     /// Select a shared resolver when the environment belongs to a live resource.
@@ -1388,7 +1400,7 @@ fn function_hook_tool_input(arguments: &str) -> Value {
     serde_json::from_str(arguments).unwrap_or_else(|_| Value::String(arguments.to_string()))
 }
 
-fn unsupported_tool_call_message(payload: &ToolPayload, tool_name: &ToolName) -> String {
+pub(crate) fn unsupported_tool_call_message(payload: &ToolPayload, tool_name: &ToolName) -> String {
     match payload {
         ToolPayload::Custom { .. } => format!("unsupported custom tool call: {tool_name}"),
         _ => format!("unsupported call: {tool_name}"),

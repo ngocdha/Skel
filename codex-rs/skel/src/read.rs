@@ -12,6 +12,7 @@ use codex_tools::ResponsesApiTool;
 use codex_tools::ToolCall;
 use codex_tools::ToolExecutor;
 use codex_tools::ToolName;
+use codex_tools::ToolPayload;
 use codex_tools::ToolSpec;
 use futures::AsyncBufReadExt;
 use futures::AsyncRead;
@@ -86,6 +87,13 @@ impl ToolExecutor for ReadTool {
 
     fn uses_only_default_environment(&self) -> bool {
         true
+    }
+
+    fn check_arguments(&self, payload: &ToolPayload) -> Result<(), FunctionCallError> {
+        let ToolPayload::Function { arguments } = payload else {
+            return Err(RespondToModel("read: expected function arguments".into()));
+        };
+        ReadArgs::parse(arguments).map(drop)
     }
 
     fn handle<'a>(&'a self, call: ToolCall<'a>) -> codex_tools::ToolExecutorFuture<'a> {

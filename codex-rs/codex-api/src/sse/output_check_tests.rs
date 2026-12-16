@@ -1,0 +1,210 @@
+use super::*;
+use crate::error::ApiError;
+use codex_protocol::error::ResponseIncompleteError;
+use pretty_assertions::assert_eq;
+use serde_json::json;
+
+fn call(id: &str) -> Value {
+    json!({"type": "response.output_item.done", "item": {
+        "type": "function_call", "name": "read", "call_id": id, "arguments": "{}",
+    }})
+}
+
+fn created() -> Value {
+    json!({"type": "response.created", "response": {"id": "resp_1"}})
+}
+
+fn ended(kind: &str, extra: Value) -> Value {
+    let mut response = json!({"id": "resp_1", "usage": {
+        "input_tokens": 3, "output_tokens": 2, "total_tokens": 5,
+    }});
+    response
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    json!({"type": kind, "response": response})
+}
+
+/// Returns the number of items released and the outcome of the stream.
+fn run(
+    strict: bool,
+    frames: &[String],
+) -> (
+    usize,
+    Option<Result<ResponseEvent, ResponseIncompleteError>>,
+) {
+    let mut check = OutputCheck::new(strict);
+    let mut items = 0;
+    for frame in frames {
+        let Ok(event) = serde_json::from_str(frame) else {
+            check.undecodable(frame);
+            continue;
+        };
+        match check.process(event) {
+            Ok(Some(ResponseEvent::OutputItemDone(_))) => items += 1,
+            Ok(Some(event @ ResponseEvent::Completed { .. })) => return (items, Some(Ok(event))),
+            Ok(_) => {}
+            Err(error) => match error.into_api_error() {
+                ApiError::ResponseIncomplete(error) => return (items, Some(Err(*error))),
+                error => panic!("unexpected error: {error}"),
+            },
+        }
+    }
+    (items, None)
+}
+
+fn frames(events: &[Value]) -> Vec<String> {
+    events.iter().map(Value::to_string).collect()
+}
+
+#[test]
+fn strict_output_rejects_unfinished_or_inconsistent_responses_and_keeps_usage() {
+    let completed = || ended("response.completed", json!({"status": "completed"}));
+    let with_item = |change: Value| {
+        let mut event = call("a");
+        event["item"]
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        event
+    };
+    let mut missing_id = call("a");
+    missing_id["item"]
+        .as_object_mut()
+        .unwrap()
+        .remove("call_id");
+    let opened = json!({"type": "response.output_item.added", "item": call("b")["item"]});
+    for (reason, events) in [
+        (
+            "interrupted",
+            vec![
+                call("a"),
+                ended(
+                    "response.incomplete",
+                    json!({"incomplete_details": {"reason": "interrupted"}}),
+                ),
+            ],
+        ),
+        (
+            "unfinished response",
+            vec![
+                call("a"),
+                ended("response.completed", json!({"status": "incomplete"})),
+            ],
+        ),
+        (
+            "response ID changed",
+            vec![
+                call("a"),
+                ended("response.completed", json!({"id": "other"})),
+            ],
+        ),
+        ("unfinished tool call", vec![call("a"), opened, completed()]),
+        (
+            "unfinished output item",
+            vec![with_item(json!({"status": "incomplete"})), completed()],
+        ),
+        (
+            "unfinished output item",
+            vec![with_item(json!({"status": "in_progress"})), completed()],
+        ),
+        (
+            "unreadable output item",
+            vec![with_item(json!({"name": null})), completed()],
+        ),
+        (
+            "unreadable output item",
+            vec![missing_id.clone(), completed()],
+        ),
+        (
+            "unreadable output item",
+            vec![json!({"type": "response.output_item.done"}), completed()],
+        ),
+        (
+            "unrecognized provider error",
+            vec![
+                json!({"type": "error", "error": {"code": "surprise"}}),
+                completed(),
+            ],
+        ),
+    ] {
+        let mut events = events;
+        events.insert(0, created());
+        let (_, outcome) = run(true, &frames(&events));
+        let error = outcome.expect("terminal event").expect_err(reason);
+        assert_eq!(error.reason, reason);
+        assert_eq!(error.token_usage.unwrap().total_tokens, 5, "{reason}");
+    }
+}
+
+#[test]
+fn strict_output_withholds_items_that_follow_a_fault() {
+    let completed = ended("response.completed", json!({})).to_string();
+    let broken = r#"{"type":"response.output_item.done","item":"#.to_owned();
+    for (released, body) in [
+        (0, [broken.clone(), call("a").to_string()]),
+        (1, [call("a").to_string(), broken]),
+    ] {
+        let mut frames = vec![created().to_string()];
+        frames.extend(body);
+        frames.push(completed.clone());
+        let (items, outcome) = run(true, &frames);
+        assert_eq!(items, released);
+        assert_eq!(
+            outcome.unwrap().unwrap_err().reason,
+            "unreadable stream event"
+        );
+    }
+}
+
+#[test]
+fn strict_output_accepts_omitted_fields_continuations_and_unknown_metadata() {
+    let opened = json!({"type": "response.output_item.added", "item": call("a")["item"]});
+    for (created, end) in [
+        (created(), json!({"status": "completed"})),
+        (
+            json!({"type": "response.created", "response": {}}),
+            json!({}),
+        ),
+        (created(), json!({"status": null, "end_turn": false})),
+    ] {
+        let continues = end.get("end_turn").and_then(Value::as_bool);
+        let events = [
+            created,
+            json!({"type": "vendor.notice", "delta": {"not": "text"}}),
+            json!({"type": "response.output_text.delta", "delta": 7}),
+            opened.clone(),
+            call("a"),
+            call("b"),
+            ended("response.completed", end),
+        ];
+        let (items, outcome) = run(true, &frames(&events));
+        assert_eq!(items, 2);
+        assert!(matches!(
+            outcome,
+            Some(Ok(ResponseEvent::Completed { end_turn, .. })) if end_turn == continues
+        ));
+    }
+}
+
+#[test]
+fn inherited_decoding_stays_lenient_without_the_check() {
+    let events = [
+        created(),
+        json!({"type": "response.output_item.done", "item": {"type": "function_call"}}),
+        call("a"),
+        ended(
+            "response.incomplete",
+            json!({"incomplete_details": {"reason": "interrupted"}}),
+        ),
+    ];
+    let (items, outcome) = run(false, &frames(&events));
+    assert_eq!(items, 1);
+    assert!(matches!(
+        outcome,
+        Some(Ok(ResponseEvent::Completed {
+            end_turn: Some(false),
+            ..
+        }))
+    ));
+}

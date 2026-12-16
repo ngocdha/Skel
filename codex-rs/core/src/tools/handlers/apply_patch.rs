@@ -286,6 +286,19 @@ fn apply_patch_payload_command(payload: &ToolPayload) -> Option<String> {
     }
 }
 
+fn parse_patch_payload(
+    payload: &ToolPayload,
+) -> Result<codex_apply_patch::ApplyPatchArgs, FunctionCallError> {
+    let ToolPayload::Custom { input } = payload else {
+        return Err(FunctionCallError::Fatal(
+            "expected apply_patch input".to_string(),
+        ));
+    };
+    codex_apply_patch::parse_patch(input).map_err(|err| {
+        FunctionCallError::RespondToModel(format!("apply_patch verification failed: {err}"))
+    })
+}
+
 impl ToolExecutor<ToolInvocation> for ApplyPatchHandler {
     fn tool_name(&self) -> ToolName {
         ToolName::plain("apply_patch")
@@ -293,6 +306,10 @@ impl ToolExecutor<ToolInvocation> for ApplyPatchHandler {
 
     fn spec(&self) -> ToolSpec {
         create_apply_patch_freeform_tool(self.multi_environment)
+    }
+
+    fn check_arguments(&self, payload: &ToolPayload) -> Result<(), FunctionCallError> {
+        parse_patch_payload(payload).map(drop)
     }
 
     fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
@@ -341,14 +358,7 @@ impl CoreToolRuntime for ApplyPatchHandler {
         &self,
         invocation: &ToolInvocation,
     ) -> Result<ToolEnvironments, FunctionCallError> {
-        let ToolPayload::Custom { input } = &invocation.payload else {
-            return Err(FunctionCallError::Fatal(
-                "expected apply_patch input".to_string(),
-            ));
-        };
-        let args = codex_apply_patch::parse_patch(input).map_err(|err| {
-            FunctionCallError::RespondToModel(format!("apply_patch verification failed: {err}"))
-        })?;
+        let args = parse_patch_payload(&invocation.payload)?;
         let environment = invocation
             .step_context
             .environments

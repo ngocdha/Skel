@@ -17,8 +17,8 @@ use crate::provider::Provider;
 use crate::rate_limits::parse_rate_limit_event;
 use crate::responses_headers::json_headers_to_http_headers;
 use crate::safety_buffering::treatment_from_headers;
+use crate::sse::OutputCheck;
 use crate::sse::ResponsesStreamEvent;
-use crate::sse::process_responses_event;
 use crate::telemetry::WebsocketTelemetry;
 use bytes::Bytes;
 use codex_client::TransportError;
@@ -472,6 +472,7 @@ pub struct ResponsesWebsocketConnection {
     server_model: Option<String>,
     uses_url_host: bool,
     telemetry: Option<Arc<dyn WebsocketTelemetry>>,
+    strict_output: bool,
 }
 
 impl std::fmt::Debug for ResponsesWebsocketConnection {
@@ -504,6 +505,16 @@ impl ResponsesWebsocketConnection {
             uses_url_host,
             telemetry,
             routing_affinity,
+            strict_output: false,
+        }
+    }
+
+    /// Fail a response whose output is unreadable, unfinished or inconsistent
+    /// instead of completing it with the items that could be decoded.
+    pub fn with_strict_output(self, strict_output: bool) -> Self {
+        Self {
+            strict_output,
+            ..self
         }
     }
 
@@ -552,6 +563,7 @@ impl ResponsesWebsocketConnection {
         let server_reasoning_included = self.server_reasoning_included;
         let server_model = self.server_model.clone();
         let telemetry = self.telemetry.clone();
+        let strict_output = self.strict_output;
         let request_text = serialize_websocket_request(&request)?;
         let ResponsesWsRequest::ResponseCreate(ws_request) = &request;
         let client_metadata = ws_request.client_metadata.as_ref();
@@ -660,6 +672,7 @@ impl ResponsesWebsocketConnection {
                         turn_state.as_deref(),
                         &timing_log_context,
                         interrupt.clone(),
+                        OutputCheck::new(strict_output),
                         &mut completion,
                     );
                     tokio::pin!(response);
@@ -1095,6 +1108,7 @@ async fn run_websocket_response_stream(
     turn_state: Option<&OnceLock<String>>,
     timing_log_context: &ResponsesWebsocketTimingLogContext,
     interrupt: impl Future<Output = ResponseInterrupt> + Clone + Unpin,
+    mut output_check: OutputCheck,
     completion: &mut Option<ResponseEvent>,
 ) -> Result<(), ApiError> {
     let mut last_server_model: Option<String> = None;
@@ -1195,6 +1209,7 @@ async fn run_websocket_response_stream(
                     Ok(event) => event,
                     Err(err) => {
                         debug!("failed to parse websocket event: {err}, data: {text}");
+                        output_check.undecodable(&text);
                         continue;
                     }
                 };
@@ -1265,7 +1280,7 @@ async fn run_websocket_response_stream(
                 }
                 let model = event.response_model();
                 // Preserve terminal usage before any accompanying notification can block.
-                let event = match process_responses_event(event) {
+                let event = match output_check.process(event) {
                     Ok(Some(mut event)) => {
                         if let ResponseEvent::Completed {
                             response_id,

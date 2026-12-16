@@ -532,9 +532,10 @@ pilot disagreements only if a tighter claim is needed.
   start and at resume, intersected with managed policy. Dormant Codex
   features stay compiled in after pruning, and this bug came from one, so
   the list is what keeps them out of a session.
-- Fix [code audit](docs/skel/code-audit.md) findings 1–3, so no command
-  starts after an interrupted response, a broken item or an unparsed batch.
-  Both stages run unattended repairs.
+- **Done, 16 December 2026.** Fix [code audit](docs/skel/code-audit.md)
+  findings 1–3, so no command starts after an interrupted response, a broken
+  item or an unparsed batch. Both stages run unattended repairs, and the
+  Phase 4 control will include the fix.
 - Report reads, token usage, compactions and stop reasons in JSONL as
   content-free counters, so runs can be compared without raw session logs.
 - Skel does not know this model. It gets the general prompt, a

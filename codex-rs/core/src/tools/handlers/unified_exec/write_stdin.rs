@@ -69,6 +69,14 @@ impl ToolExecutor<ToolInvocation> for WriteStdinHandler {
         true
     }
 
+    fn check_arguments(&self, payload: &ToolPayload) -> Result<(), FunctionCallError> {
+        WriteStdinArgs::parse(payload)?;
+        let ToolPayload::Function { arguments } = payload else {
+            return Ok(());
+        };
+        parse_arguments::<super::TerminalSessionArgs>(arguments).map(drop)
+    }
+
     fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
         Box::pin(self.handle_call(invocation))
     }

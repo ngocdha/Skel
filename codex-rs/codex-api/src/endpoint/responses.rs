@@ -30,6 +30,7 @@ use tracing::instrument;
 pub struct ResponsesClient<T: HttpTransport> {
     session: EndpointSession<T>,
     sse_telemetry: Option<Arc<dyn SseTelemetry>>,
+    strict_output: bool,
 }
 
 #[derive(Default)]
@@ -48,6 +49,7 @@ impl<T: HttpTransport> ResponsesClient<T> {
         Self {
             session: EndpointSession::new(transport, provider, auth),
             sse_telemetry: None,
+            strict_output: false,
         }
     }
 
@@ -59,6 +61,16 @@ impl<T: HttpTransport> ResponsesClient<T> {
         Self {
             session: self.session.with_request_telemetry(request),
             sse_telemetry: sse,
+            ..self
+        }
+    }
+
+    /// Fail a response whose output is unreadable, unfinished or inconsistent
+    /// instead of completing it with the items that could be decoded.
+    pub fn with_strict_output(self, strict_output: bool) -> Self {
+        Self {
+            strict_output,
+            ..self
         }
     }
 
@@ -196,6 +208,7 @@ impl<T: HttpTransport> ResponsesClient<T> {
             self.session.provider().stream_idle_timeout,
             self.sse_telemetry.clone(),
             turn_state,
+            self.strict_output,
         ))
     }
 }

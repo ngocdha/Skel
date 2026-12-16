@@ -1,3 +1,4 @@
+use super::output_check::OutputCheck;
 use super::responses_error::parse_error_event;
 use super::responses_error::parse_failed_response;
 use crate::common::ReasoningRemovalReason;
@@ -43,6 +44,7 @@ pub fn spawn_response_stream(
     idle_timeout: Duration,
     telemetry: Option<Arc<dyn SseTelemetry>>,
     turn_state: Option<Arc<OnceLock<String>>>,
+    strict_output: bool,
 ) -> ResponseStream {
     let rate_limit_snapshots = parse_all_rate_limits(&stream_response.headers);
     let models_etag = stream_response
@@ -94,6 +96,7 @@ pub fn spawn_response_stream(
             idle_timeout,
             telemetry,
             safety_buffering_treatment,
+            OutputCheck::new(strict_output),
         )
         .await;
     });
@@ -165,10 +168,10 @@ pub struct ResponsesStreamEvent {
     pub(crate) headers: Option<Value>,
     metadata: Option<Value>,
     timing_metrics: Option<Value>,
-    response: Option<Value>,
+    pub(super) response: Option<Value>,
     response_id: Option<Value>,
     error: Option<Value>,
-    item: Option<Value>,
+    pub(super) item: Option<Value>,
     item_id: Option<String>,
     call_id: Option<String>,
     delta: Option<String>,
@@ -411,6 +414,29 @@ fn reasoning_removals(response: &Value) -> Option<BTreeMap<ReasoningRemovalReaso
     Some(counts)
 }
 
+pub(super) fn incomplete_error(response: Option<&Value>, reason: &str) -> ApiError {
+    let response_id = response
+        .and_then(|response| response.get("id"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let token_usage = response
+        .and_then(|response| response.get("usage"))
+        .and_then(|usage| serde_json::from_value::<ResponseCompletedUsage>(usage.clone()).ok())
+        .map(Into::into);
+    ApiError::ResponseIncomplete(Box::new(ResponseIncompleteError {
+        partial_output: response
+            .and_then(|r| r.get("output")?.as_array())
+            .into_iter()
+            .flatten()
+            .filter(|item| item.get("status").and_then(Value::as_str) == Some("incomplete"))
+            .cloned()
+            .collect(),
+        reason: reason.to_string(),
+        response_id,
+        token_usage,
+    }))
+}
+
 pub fn process_responses_event(
     event: ResponsesStreamEvent,
 ) -> std::result::Result<Option<ResponseEvent>, ResponsesEventError> {
@@ -499,32 +525,9 @@ pub fn process_responses_event(
                     return Err(ResponsesEventError::Api(ApiError::ContentFilter));
                 }
                 if reason != "interrupted" {
-                    let response = event.response.as_ref();
-                    let response_id = response
-                        .and_then(|response| response.get("id"))
-                        .and_then(Value::as_str)
-                        .map(str::to_owned);
-                    let token_usage = response
-                        .and_then(|response| response.get("usage"))
-                        .and_then(|usage| {
-                            serde_json::from_value::<ResponseCompletedUsage>(usage.clone()).ok()
-                        })
-                        .map(Into::into);
-                    return Err(ResponsesEventError::Api(ApiError::ResponseIncomplete(
-                        Box::new(ResponseIncompleteError {
-                            partial_output: response
-                                .and_then(|r| r.get("output")?.as_array())
-                                .into_iter()
-                                .flatten()
-                                .filter(|item| {
-                                    item.get("status").and_then(Value::as_str) == Some("incomplete")
-                                })
-                                .cloned()
-                                .collect(),
-                            reason: reason.to_string(),
-                            response_id,
-                            token_usage,
-                        }),
+                    return Err(ResponsesEventError::Api(incomplete_error(
+                        event.response.as_ref(),
+                        reason,
                     )));
                 }
             }
@@ -615,6 +618,7 @@ pub async fn process_sse(
         idle_timeout,
         telemetry,
         SafetyBufferingTreatment::default(),
+        OutputCheck::default(),
     )
     .await;
 }
@@ -625,6 +629,7 @@ async fn process_sse_with_treatment(
     idle_timeout: Duration,
     telemetry: Option<Arc<dyn SseTelemetry>>,
     safety_buffering_treatment: SafetyBufferingTreatment,
+    mut output_check: OutputCheck,
 ) {
     let mut stream = stream.eventsource();
     let mut last_server_model: Option<String> = None;
@@ -677,6 +682,7 @@ async fn process_sse_with_treatment(
                     payload_bytes = sse.data.len(),
                     "Failed to parse SSE event"
                 );
+                output_check.undecodable(&sse.data);
                 continue;
             }
         };
@@ -701,7 +707,7 @@ async fn process_sse_with_treatment(
             }
         }
 
-        match process_responses_event(event) {
+        match output_check.process(event) {
             Ok(Some(event)) => {
                 let is_completed = matches!(event, ResponseEvent::Completed { .. });
                 if tx_event.send(Ok(event)).await.is_err() {
@@ -1677,6 +1683,7 @@ mod tests {
             idle_timeout(),
             /*telemetry*/ None,
             /*turn_state*/ None,
+            /*strict_output*/ false,
         );
         assert_eq!(stream.upstream_request_id.as_deref(), Some("req-1"));
         let event = stream
@@ -1717,6 +1724,7 @@ mod tests {
             idle_timeout(),
             /*telemetry*/ None,
             /*turn_state*/ None,
+            /*strict_output*/ false,
         );
         let mut events = Vec::new();
         while let Some(event) = stream.rx_event.recv().await {
