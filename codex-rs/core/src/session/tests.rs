@@ -3999,6 +3999,95 @@ async fn record_initial_history_reconstructs_forked_transcript() {
     );
 }
 
+#[tokio::test]
+async fn context_replacement_keeps_the_latest_journal_group_or_changes_nothing() {
+    let (session, turn_context) = make_session_and_context().await;
+    let call: ResponseItem = serde_json::from_value(json!({
+        "type": "function_call", "call_id": "a", "name": "read", "arguments": "{}"
+    }))
+    .unwrap();
+    let output: ResponseItem = serde_json::from_value(json!({
+        "type": "function_call_output", "call_id": "a", "output": "diff"
+    }))
+    .unwrap();
+    let intent = codex_history::ToolJournalEntry::group("turn", "step", [&call].into_iter())
+        .unwrap()
+        .remove(0);
+    let outcome = intent.clone().into_outcome(&output).unwrap();
+    let mut items: Vec<ResponseItemEnvelope> = vec![
+        user_message("original task").into(),
+        assistant_message("old discussion").into(),
+        call.into(),
+        output.into(),
+    ];
+    items[2].metadata.get_or_insert_default().tool_journal = Some(Box::new(intent));
+    items[3].metadata.get_or_insert_default().tool_journal = Some(Box::new(outcome));
+    session.state.lock().await.replace_annotated_history(
+        items,
+        /*reference_context_item*/ None,
+        crate::context_manager::HistoryReplacement::Reset,
+    );
+    let before = session.clone_history().await;
+
+    // A checkpoint without the group would be refused on resume.
+    let (window_number, window_ids) = session.advance_auto_compact_window().await;
+    let error = session
+        .replace_compacted_history(
+            vec![ResponseItemEnvelope::new(user_message("summary"))],
+            turn_context.to_turn_context_item(),
+            WorldStateSnapshot::default(),
+            /*rejected_audio_file_ids*/ Default::default(),
+            CompactedHistoryMetadata {
+                input_goal_ids: Default::default(),
+                message: "summary".to_string(),
+                window_number,
+                window_ids,
+                compaction_response_id: None,
+                compaction_model_hash: None,
+                reviewer_compaction_hash: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("missing the latest tool journal group")
+    );
+    assert_eq!(
+        session.clone_history().await.annotated_items(),
+        before.annotated_items()
+    );
+
+    let session = Arc::new(session);
+    let step_context = session
+        .capture_step_context(Arc::new(turn_context), &CancellationToken::new())
+        .await
+        .unwrap();
+    let world_state = Arc::new(
+        session
+            .build_world_state_for_step(&step_context, /*new_window*/ true)
+            .await
+            .unwrap(),
+    );
+    session
+        .start_new_context_window(
+            &step_context,
+            world_state,
+            &codex_rollout_trace::CompactionTraceContext::disabled(),
+        )
+        .await
+        .unwrap();
+    let after = session.clone_history().await;
+    codex_history::ToolJournalScan::check_replacement(
+        before.annotated_items(),
+        after.annotated_items(),
+    )
+    .unwrap();
+    let text = serde_json::to_string(&after.raw_items().collect::<Vec<_>>()).unwrap();
+    assert!(text.contains("original task") && !text.contains("old discussion"));
+}
+
 #[test_case::test_case(false; "replacement")]
 #[test_case::test_case(true; "cleared")]
 #[tokio::test]
@@ -4070,7 +4159,8 @@ async fn start_new_context_window_persists_checkpoint_state(clear_tools: bool) {
             world_state,
             &codex_rollout_trace::CompactionTraceContext::disabled(),
         )
-        .await;
+        .await
+        .unwrap();
 
     let live_history = session.clone_history().await;
     assert_eq!(
@@ -6047,7 +6137,7 @@ async fn settings_checkpoint_waits_for_accepted_settings_persistence() {
     assert_ne!(committed, restored);
     drop(refresh_guard);
     update.await.expect("accepted settings update");
-    checkpoint.await;
+    checkpoint.await.unwrap();
     settings_checkpoint
         .await
         .expect("checkpoint current settings");
@@ -6289,7 +6379,8 @@ async fn compaction_persists_resume_metadata_and_companion_records() {
                 Some((&trace, &input)),
             ),
         )
-        .await;
+        .await
+        .unwrap();
     let live_history = session.clone_history().await.annotated_items().to_vec();
     assert_eq!(&live_history[1..], &[accepted_goal]);
 

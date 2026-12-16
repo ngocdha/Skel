@@ -14,7 +14,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from probe_agent_profile import Cli, encode, fixture_config, fixture_env
+from probe_agent_profile import CATALOG, Cli, encode, fixture_config, fixture_env
 from qualify_skel_deepseek import ENDPOINT, KEY_NAME, MODEL
 from verify_agent_routes import listener
 from verify_skel import (
@@ -111,6 +111,7 @@ CASES = (
     "interrupted-summary",
     "refused-groups",
     "ordered-text",
+    "context-reset",
     "interrupt",
     *APPROVALS,
 )
@@ -361,6 +362,16 @@ class RecoveryFixture(ChatFixture):
             payload = (
                 step(server.chat, index, "", groups[index - 1])
                 if index <= len(groups)
+                else output(server.chat, index, "OK")
+            )
+        elif case == "context-reset":
+            # Chat stops the turn for a tool outside the request's catalog.
+            tool = ("read", {"path": "notes.txt"})
+            if not server.chat:
+                tool = ("new_context", {})
+            payload = (
+                step(server.chat, index, "", [("reset", *tool)])
+                if index == 1
                 else output(server.chat, index, "OK")
             )
         elif case == "poll-resume":
@@ -1037,6 +1048,98 @@ def check_refused_groups(cli, server, root, env, cwd):
     )
 
 
+def check_context_reset(cli, server, root, env, cwd):
+    """Neither the model catalog nor a profile can turn on context resets."""
+    home = root / "home"
+    config = home / "config.toml"
+    models = json.loads(CATALOG.read_text())["models"]
+    model = next(m for m in models if not m.get("tool_mode"))
+    model.update(
+        slug=MODEL if server.custom else "fixture-model",
+        shell_type="unified_exec",
+        experimental_supported_tools=["clock", "send_message_to_user_async"],
+    )
+    model.setdefault("model_messages", {})["token_budget"] = {
+        "enabled": True,
+        "reminder_threshold_tokens": 6144,
+        "reminder_message_template": "{n_remaining} tokens left",
+        "guidance_message": "Reset the context when needed.",
+        "auto_compact_fallback_prompt": "Reset now.",
+        "auto_compact_fallback_buffer_tokens": 1024,
+    }
+    catalog = home / "models.json"
+    catalog.write_text(json.dumps({"models": [model]}))
+    config.write_text(
+        f"model_catalog_json = {json.dumps(str(catalog))}\n" + config.read_text()
+    )
+    before = snapshot(cwd.parent)
+
+    def run(prompt, thread=None):
+        return subprocess.run(
+            cli.args(prompt, resume=thread),
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=25,
+            check=False,
+        )
+
+    first = run("Check the notes.")
+    require(first.returncode == 0, "context reset", first.stderr[-500:])
+    thread = json.loads(first.stdout.splitlines()[0])["data"]["thread_id"]
+    names = {
+        (t.get("function") or t).get("name", t["type"])
+        for request in server.requests
+        for t in request["tools"]
+    }
+    require(
+        {"exec_command", "write_stdin", "read"}
+        <= names
+        <= {"exec_command", "write_stdin", "read", "apply_patch"},
+        "advertised tools",
+        str(sorted(names)),
+    )
+    results = results_for(server.requests[-1])
+    require(
+        [key for key, _ in results] == ["reset"]
+        and (server.chat or "unsupported call" in results[0][1]),
+        "context reset result",
+        str(results)[-500:],
+    )
+    (path,) = (home / "sessions").rglob("*.jsonl")
+    require(
+        not any(
+            json.loads(r)["type"] == "compacted" for r in path.read_text().splitlines()
+        ),
+        "context reset",
+        "installed a checkpoint",
+    )
+    # Turning the feature on later must fail before a request, without
+    # damaging the session.
+    profile, count = home / "freehand.config.toml", len(server.requests)
+    profile.write_text("[features]\ntoken_budget = true\n")
+    refused = run("Confirm.", thread)
+    require(
+        refused.returncode == 1
+        and len(server.requests) == count
+        and "does not support features.token_budget" in refused.stderr,
+        "context feature on resume",
+        refused.stderr[-500:],
+    )
+    profile.write_text("")
+    resumed = run("Confirm.", thread)
+    require(
+        resumed.returncode == 0
+        and len(server.requests) == count + 1
+        and results_for(server.requests[-1]) == results
+        and snapshot(cwd.parent) == before,
+        "cold resume",
+        resumed.stderr[-500:],
+    )
+
+
 def check_ordered_text(cli, server, root, env, cwd):
     def run(prompt, thread=None):
         proc = subprocess.run(
@@ -1116,6 +1219,8 @@ def check(cli, server, case, root):
         return check_journal(cli, server, root, env, cwd)
     if case == "refused-groups":
         return check_refused_groups(cli, server, root, env, cwd)
+    if case == "context-reset":
+        return check_context_reset(cli, server, root, env, cwd)
     if case == "ordered-text":
         return check_ordered_text(cli, server, root, env, cwd)
     expected = snapshot(cwd.parent)

@@ -4,6 +4,7 @@ mod config;
 mod read;
 mod route;
 mod terminal;
+mod tools;
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -317,7 +318,7 @@ async fn start(
         CodexAppsToolsCache::default(),
         SessionSource::Exec,
         environments,
-        Arc::new(extensions.build()),
+        Arc::new(extensions.build_with_tool_policy(Some(tools::policy()))),
         Arc::new(CodexHomeUserInstructionsProvider::new(
             config.codex_home.clone(),
         )),

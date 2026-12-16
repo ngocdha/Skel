@@ -166,6 +166,22 @@ Hosted Chat does not send the option yet and still relies on the estimate.
 An oversized summary request, an invalid summary or a second overflow
 stops recovery. Skel does not retry by dropping one call at a time.
 
+Skel checks every checkpoint against the resume rules before installing it.
+If one would not survive a restart, the turn fails and the earlier history
+stays in place.
+
+### Features and tools
+
+A profile can turn on stock default features and the six listed as
+`OPTIONAL` in [config.rs](../../codex-rs/skel/src/config.rs). Skel refuses
+any other feature at startup and on resume, including `token_budget` and
+`context_management`, whether it comes from a profile, a project or managed
+policy. A model catalog cannot turn on context resets either.
+
+Skel offers at most `exec_command`, `write_stdin`, `apply_patch`, `read` and
+`request_permissions`. The [list](../../codex-rs/skel/src/tools.rs) applies to
+every request on new and resumed threads. A catalog entry cannot add to it.
+
 ## Choose a route
 
 Each named profile selects a model and provider. Put the provider definition in
@@ -832,6 +848,29 @@ The 28 approval and interrupt cases passed again after moving their launch
 directory outside the project. These runs used loopback fixtures only.
 The standalone checks still need a native x86-64 GNU/Linux run.
 
+On 16 December, the working tree based on `9f7dfb35f0`, including the context
+reset fix, ran `python3 scripts/test_skel.py --offline` on Linux ARM64. All
+eight fixture scripts passed, including Claude Code and `context-reset` on all
+five routes. The Core library tests and every other listed crate passed,
+except two `codex-linux-sandbox` integration tests:
+`unsupported_system_bwrap_falls_back_to_bundled_bwrap` and
+`root_metadata_symlinks_cannot_reopen_approved_denials`. Both use the system
+bubblewrap as a stand-in for the bundled one and need its `--argv0` option,
+added in 0.9.0. Debian 12 ships 0.8.0. Both passed with
+[the repository's bubblewrap](../../codex-rs/bwrap/build.rs), the second only
+as root in the container, since it skips itself for an unprivileged user.
+Skel handles 0.8.0 through its own compatibility path.
+
+That run used Debian 12, Rust 1.100.1 and glibc 2.36 on Docker Desktop's Linux
+7.0.14-linuxkit, as an unprivileged user with no capabilities or network.
+Bubblewrap needs two Docker options there: `--security-opt seccomp=unconfined`
+for user namespaces and `--security-opt systempaths=unconfined` to mount
+`/proc`. Add `--device /dev/net/tun`, or three transparent TCP tests skip
+themselves and still count as passed. They passed with it. With 7.7 GB of
+memory, set `CARGO_BUILD_JOBS=1` and link Core's test binary with the
+toolchain's `rust-lld`. GNU ld ran out of memory. This run doesn't replace the
+native x86-64 check.
+
 The earlier device build based on `f8a7083f72` also passed the route
 checks, 19 Responses cases, 51 Chat cases including two inspection controls, 38 recovery cases and two
 macOS [network checks](../../scripts/verify_skel_device_network.py).
@@ -903,6 +942,10 @@ The suite checks the following behaviors.
 - `ordered-text` puts Responses text before, between and after two writes. The
   order and IDs hold in the next request, on disk, after resume and up to
   compaction. Each write runs once.
+- `context-reset` uses a model catalog that asks for context resets and extra
+  tools. Neither appears, and a `new_context` call runs nothing. Turning on
+  `token_budget` before a resume fails without a request, and the session
+  still resumes once it is off.
 - `interrupted-summary` ends a Responses summary as interrupted. No checkpoint
   is installed and cold resume still has the full history.
 - A context error allows one retry on the four stateless routes. Built-in OpenAI

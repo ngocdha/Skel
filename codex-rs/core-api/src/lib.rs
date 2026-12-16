@@ -115,6 +115,7 @@ pub use codex_extension_api::UserInstructionsProvider;
 pub use codex_extension_api::empty_extension_registry;
 pub use codex_features::Feature;
 pub use codex_features::Features;
+pub use codex_features::feature_for_key;
 pub use codex_history::InitialHistory;
 pub use codex_history::latest_dynamic_tools;
 pub use codex_home::CodexHomeUserInstructionsProvider;

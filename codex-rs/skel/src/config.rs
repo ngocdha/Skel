@@ -26,6 +26,7 @@ use codex_core_api::OPENAI_PROVIDER_ID;
 use codex_core_api::ThreadStoreConfig;
 use codex_core_api::WebSearchMode;
 use codex_core_api::bootstrap_auth_config;
+use codex_core_api::feature_for_key;
 use codex_core_api::load_config_toml_with_layer_stack;
 
 use codex_http_client::DestinationPolicy;
@@ -55,7 +56,21 @@ const STATELESS_DISABLED: &[Feature] = &[
     Feature::RuntimeAgentInstances,
     Feature::ImageGeneration,
 ];
+/// Features a profile may turn on beyond the stock defaults. Anything else is
+/// refused, since dormant Codex features can change the tools or the history.
+const OPTIONAL: &[Feature] = &[
+    Feature::ExecPermissionApprovals,
+    Feature::RequestPermissionsTool,
+    Feature::ShellSnapshotV2,
+    Feature::NetworkProxy,
+    Feature::RespectSystemProxy,
+    Feature::UseLegacyLandlock,
+];
 const DEVICE_DISABLED: &[Feature] = &[Feature::SystemProxyFallback, Feature::RespectSystemProxy];
+
+fn supported(feature: Feature) -> bool {
+    feature.default_enabled() || OPTIONAL.contains(&feature)
+}
 
 // Same application-level host allowlist as stock exec, independent of the
 // tool sandbox. These sessions have a single account and no policy reload UI.
@@ -347,6 +362,12 @@ impl Route {
                 features.get(feature.key()) != Some(&true),
                 "skel requires direct tools, disable features.{}",
                 feature.key()
+            );
+        }
+        for (key, _) in features.iter().filter(|(_, enabled)| **enabled) {
+            ensure!(
+                feature_for_key(key).is_some_and(supported),
+                "skel does not support features.{key}"
             );
         }
         if self != Self::OpenAi {
@@ -777,6 +798,14 @@ pub async fn load(
     ] {
         config.features.set_enabled(feature, false)?;
     }
+    // Managed policy can pin a feature on without an entry in the profile.
+    for feature in config.features.get().enabled_features() {
+        ensure!(
+            supported(feature),
+            "managed features.{} is unsupported",
+            feature.key()
+        );
+    }
     Ok(config)
 }
 
@@ -995,6 +1024,32 @@ stream_max_retries = 4
         let url = "https://api.deepseek.com";
         assert!(select(url, "OPENAI_API_KEY", WireApi::Responses).is_err());
         assert!(select(url, key, WireApi::Chat).is_err());
+    }
+
+    #[test]
+    fn a_profile_can_enable_only_stock_defaults_and_listed_features() {
+        let check = |feature: &str| {
+            let features = serde_json::json!({ "features": { feature: true } });
+            let config = serde_json::from_value(features).unwrap();
+            Route::Device(WireApi::Responses).validate_settings(&config)
+        };
+        for feature in [
+            "shell_tool",
+            "request_permissions_tool",
+            "shell_snapshot_v2",
+        ] {
+            check(feature).unwrap();
+        }
+        for feature in [
+            "token_budget",
+            "context_management",
+            "async_compaction",
+            "current_time_reminder",
+            "memories",
+        ] {
+            let error = check(feature).unwrap_err().to_string();
+            assert!(error.contains(feature), "{error}");
+        }
     }
 
     #[tokio::test]

@@ -49,6 +49,13 @@ successful action.
 
 ### An inherited context control can strand a completed session
 
+> **Fixed on 16 December 2026.** Skel refuses unsupported features and tools
+> at start and on resume. Core keeps the latest tool group across a reset and
+> checks every checkpoint before installing it. A model catalog alone could
+> also turn the reset on, which the experiments below did not cover. Skel does
+> not yet record the tool names with the route. See
+> [Features and tools](README.md#features-and-tools).
+
 I ran persistent device Responses sessions against a scripted loopback
 server. All used the same fallback model and a read-only workspace.
 

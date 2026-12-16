@@ -162,28 +162,48 @@ impl ToolJournalScan {
         match item {
             RolloutItem::ResponseItem(envelope) => self.observe_item(envelope),
             RolloutItem::Compacted(checkpoint) => {
-                // Verify each replayed group against its original durable
-                // intents. A checkpoint cannot establish a missing outcome.
-                self.finish()?;
-                let mut replay = Self::default();
-                for envelope in checkpoint.replacement_history.iter().flatten() {
-                    replay.observe_item(envelope)?;
-                }
-                for (key, digest) in &replay.steps {
-                    if self.steps.get(key) != Some(digest) {
-                        return Err("compacted tool group differs from the original journal");
-                    }
-                }
-                replay.finish()?;
-                // A checkpoint with no tags is legacy only before the first
-                // journaled step. An older valid group cannot stand in for it.
-                if replay.latest_step != self.latest_step {
-                    return Err("compaction checkpoint is missing the latest tool journal group");
-                }
-                Ok(())
+                self.check_checkpoint(checkpoint.replacement_history.iter().flatten())
             }
             _ => Ok(()),
         }
+    }
+
+    /// Apply the cold-resume rules before `replacement` is installed over
+    /// `current`, so a session never writes a checkpoint it cannot resume.
+    pub fn check_replacement(
+        current: &[ResponseItemEnvelope],
+        replacement: &[ResponseItemEnvelope],
+    ) -> Result<(), &'static str> {
+        let mut scan = Self::default();
+        for envelope in current {
+            scan.observe_item(envelope)?;
+        }
+        scan.check_checkpoint(replacement)
+    }
+
+    fn check_checkpoint<'a>(
+        &self,
+        replacement: impl IntoIterator<Item = &'a ResponseItemEnvelope>,
+    ) -> Result<(), &'static str> {
+        // Verify each replayed group against its original durable
+        // intents. A checkpoint cannot establish a missing outcome.
+        self.finish()?;
+        let mut replay = Self::default();
+        for envelope in replacement {
+            replay.observe_item(envelope)?;
+        }
+        for (key, digest) in &replay.steps {
+            if self.steps.get(key) != Some(digest) {
+                return Err("compacted tool group differs from the original journal");
+            }
+        }
+        replay.finish()?;
+        // A checkpoint with no tags is legacy only before the first
+        // journaled step. An older valid group cannot stand in for it.
+        if replay.latest_step != self.latest_step {
+            return Err("compaction checkpoint is missing the latest tool journal group");
+        }
+        Ok(())
     }
 
     fn observe_item(&mut self, envelope: &ResponseItemEnvelope) -> Result<(), &'static str> {
@@ -406,6 +426,26 @@ mod tests {
                 Err("compaction checkpoint is missing the latest tool journal group")
             );
         }
+    }
+
+    #[test]
+    fn a_replacement_is_checked_by_the_resume_rules_before_it_is_installed() {
+        let first = envelopes(&pair("{}", "first"));
+        let second = envelopes(&pair("{}", "second"));
+        let both = [first.clone(), second.clone()].concat();
+        let check = ToolJournalScan::check_replacement;
+        check(&[], &[]).unwrap();
+        check(&both, &both).unwrap();
+        check(&both, &second).unwrap();
+        for missing in [&[][..], &first] {
+            assert_eq!(
+                check(&both, missing),
+                Err("compaction checkpoint is missing the latest tool journal group")
+            );
+        }
+        // Neither side may hide a call that has no recorded outcome.
+        assert!(check(&both[..3], &first).is_err());
+        assert!(check(&both, &both[..3]).is_err());
     }
 
     #[test]

@@ -705,6 +705,21 @@ def check_routes(cli, server, proxy):
             (base.replace("fixture-model", "fixture:cloud"), "", "", "cloud"),
             (base, "[features]\nincremental_tools = true", "", "incremental_tools"),
             (base, "[features]\ncode_mode = true", "", "code_mode"),
+            *[
+                (config, *layers, "does not support features.token_budget")
+                for config in (base, chat, hosted)
+                for layers in [
+                    ("[features]\ntoken_budget = true", ""),
+                    ("[features.token_budget]\nenabled = true", ""),
+                    ("", "[features]\ntoken_budget = true"),
+                ]
+            ],
+            (
+                base,
+                "[features]\ncontext_management = true",
+                "",
+                "does not support features.context_management",
+            ),
             (base, "model_context_window = 0", "", "model_context_window"),
             (
                 base,

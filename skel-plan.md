@@ -557,13 +557,16 @@ pilot disagreements only if a tighter claim is needed.
 
 **Before either stage**, complete the shared setup.
 
-- Fix the [context reset that strands a session](docs/skel/design-critique.md#an-inherited-context-control-can-strand-a-completed-session).
-  Validate every candidate checkpoint against the cold-resume rules before
-  installing it, and keep the previous history when validation fails.
-- Accept only a listed set of features and tools. Reject anything else at
-  start and at resume, intersected with managed policy. Dormant Codex
-  features stay compiled in after pruning, and this bug came from one, so
-  the list is what keeps them out of a session.
+- **Done, 16 December 2026, ahead of the Phase 4 freeze.** Fix the
+  [context reset that strands a session](docs/skel/design-critique.md#an-inherited-context-control-can-strand-a-completed-session).
+  Every candidate checkpoint is checked against the cold-resume rules before
+  it is installed, and the previous history stays when the check fails.
+- **Done, 16 December 2026.** Accept only a
+  [listed set of features and tools](docs/skel/README.md#features-and-tools).
+  Anything else is refused at start and at resume, intersected with managed
+  policy. Dormant Codex features stay compiled in after pruning, and this bug
+  came from one, so the list is what keeps them out of a session. Stage B
+  must add its checkpoint tool to the list.
 - **Done, 16 December 2026.** Fix [code audit](docs/skel/code-audit.md)
   findings 1–4, 7–9 and 11. No command starts after an interrupted response,
   a broken item or an unparsed batch. History keeps the model's order, and an

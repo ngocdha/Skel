@@ -1041,12 +1041,16 @@ impl Session {
                 .prepare_token_budget_for_startup()
                 .map_err(|err| CodexErr::InvalidRequest(err.to_string()))?;
             // Resolve activation for this runtime, including when resuming saved history.
-            token_budget::apply_experimental_context(
-                Arc::make_mut(&mut config),
-                auth.as_ref(),
-                &model_info,
-            )?;
-            token_budget::apply_model_defaults(Arc::make_mut(&mut config), &model_info);
+            // Skel chooses its own context settings. A catalog entry or an
+            // eligible account cannot turn on a mode it has not qualified.
+            if !config.model_provider.has_validated_route() {
+                token_budget::apply_experimental_context(
+                    Arc::make_mut(&mut config),
+                    auth.as_ref(),
+                    &model_info,
+                )?;
+                token_budget::apply_model_defaults(Arc::make_mut(&mut config), &model_info);
+            }
         }
         let configured_config = Arc::clone(&config);
         let inherited =
@@ -5438,7 +5442,7 @@ impl Session {
         world_state_baseline: WorldStateSnapshot,
         rejected_audio_file_ids: std::collections::BTreeSet<String>,
         installation: impl Into<CompactedHistoryInstallation<'a>>,
-    ) -> bool {
+    ) -> CodexResult<bool> {
         let installation = installation.into();
         let (compaction_model_hash, trace) = match &installation {
             CompactedHistoryInstallation::Complete(metadata, trace) => {
@@ -5481,7 +5485,7 @@ impl Session {
                     started_item,
                 } => {
                     if !state.history.same_audio_input(snapshot) {
-                        return false;
+                        return Ok(false);
                     }
                     let (window_number, window_ids) = state.advance_auto_compact_window();
                     CompactedHistoryReplacement {
@@ -5518,7 +5522,7 @@ impl Session {
                         world_state_baseline,
                         self.services.model_client.auth_owner(),
                     ) else {
-                        return false;
+                        return Ok(false);
                     };
                     replacement
                 }
@@ -5529,6 +5533,15 @@ impl Session {
                 metadata,
                 started_item,
             } = replacement;
+            // Refuse a checkpoint that a fresh process could not resume while
+            // the existing history is still in place.
+            codex_history::ToolJournalScan::check_replacement(
+                state.history.annotated_items(),
+                &items,
+            )
+            .map_err(|reason| {
+                CodexErr::Fatal(format!("cannot safely replace tool journal: {reason}"))
+            })?;
             // History assigns sequences on append and on legacy replay. Only newly
             // rendered context in this replacement should receive a prefix ID.
             let fresh = items.iter_mut().filter(|entry| {
@@ -5629,7 +5642,7 @@ impl Session {
             let mut state = self.state.lock().await;
             state.queue_pending_session_start_source(codex_hooks::SessionStartSource::Compact);
         }
-        true
+        Ok(true)
     }
 
     fn preserve_parent_tool_declarations(&self) -> bool {
@@ -6121,7 +6134,7 @@ impl Session {
         step_context: &StepContext,
         world_state: Arc<WorldState>,
         trace: &CompactionTraceContext,
-    ) {
+    ) -> CodexResult<()> {
         let turn_context = step_context.turn.as_ref();
         let history = self.clone_history().await;
         let input_goal_ids = crate::context::UserGoalUpdate::message_ids(history.raw_items());
@@ -6133,6 +6146,7 @@ impl Session {
         );
         crate::context::world_state::ActiveInputContext::from_history(&history)
             .retain(history.annotated_items(), &mut retained_client_items);
+        compact::retain_latest_tool_group(history.annotated_items(), &mut retained_client_items)?;
         // Resolve the roster before allocating a new context window.
         let rendered = world_state.render_full_with_host_roster().await;
         let (window_number, window_ids) = self.state.lock().await.start_new_context_window();
@@ -6163,8 +6177,9 @@ impl Session {
                 Some((trace, &history)),
             ),
         )
-        .await;
+        .await?;
         self.recompute_token_usage(turn_context).await;
+        Ok(())
     }
 
     pub(crate) async fn reference_context_item(&self) -> Option<TurnContextItem> {
