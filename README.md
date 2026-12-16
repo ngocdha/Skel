@@ -53,9 +53,9 @@ patch verification, sandbox, approvals and session history across providers.
   locally. Phase 4 will test end-to-end isolation through outages and resume.
 - **Frontier models.** The goal is more verified repairs per hour or lower
   cost per verified repair while preserving correctness. Runtime-managed
-  context is the default. Phase 8 will add hybrid working memory for long
-  tasks. The model writes bounded session notes and the runtime restores
-  them after compaction or restart.
+  context is the default. Phase 5 will test model-managed context for long
+  tasks. The model chooses when to replace old working context or writes
+  bounded session notes, and the runtime restores either after restart.
 - **Local models.** Compatibility means completing a verified edit, handling
   interruption and resuming safely within the device’s memory budget. The
   [Apple Silicon comparison](docs/skel/baseline/nanbeige.md) demonstrates
@@ -72,22 +72,23 @@ patch verification, sandbox, approvals and session history across providers.
 | 3 | Complete | Both Chat routes pass deterministic tool, patch, failure and replay checks. The Responses fixtures still pass. |
 | 3.5 | Complete | Claude Code proposes one action per step. Skel validates proposals and owns execution, approvals and resume. |
 | 4 | In progress | [Local checks](docs/skel/README.md#phase-4-qualification) cover the four original routes and custom hosted Responses. Device pressure and write-isolation checks passed. [DeepSeek Flash](docs/skel/README.md#verify-deepseek-responses) passed live repair, compaction and cold resume. The built-in OpenAI API check, the device egress audit, subscription checks and native Linux remain open. |
-| 5 | Planned | Pair the Freehand-inspired minimal prompt with the Pi-inspired [four-tool set](docs/skel/minimal-tools-research.md) and qualify both against Phase 4. The tools are `exec_command`, `write_stdin`, `apply_patch` where supported, and `read`. |
+| 5 | Planned | Stage A pairs the Freehand-inspired minimal prompt with the Pi-inspired [four-tool set](docs/skel/minimal-tools-research.md): `exec_command`, `write_stdin`, `apply_patch` where supported, and `read`. Stage B tests [model-managed context](skel-plan.md#stage-b-model-managed-context), comparing model-chosen checkpoints, session notes and runtime compaction. Both are tested on DeepSeek V4.1 Flash only and pass before pruning. |
 | 6 | Planned | Remove unused applications in reversible steps. Repeat Linux smoke tests after each step. |
 | 7 | Planned | Simplify the remaining repository and require Linux builds and smoke tests in CI. |
-| 8 | Planned | Develop [hybrid working memory](skel-plan.md#phase-8-develop-hybrid-working-memory). Verify session isolation and recovery, then compare against the Phase 7 baseline. |
+| 8 | Planned | [Repeat the context checks](skel-plan.md#phase-8-requalify-context-management-after-pruning) on the pruned build. |
 | 9 | Planned | Benchmark against frozen controls, publish compatibility results, test installed builds and verify rollback on macOS and Linux. |
 
 **Stock Codex stays intact until Phase 4 passes.** Pruning starts only after
-the [combined Phase 5 profile](skel-plan.md#phase-5-minimal-prompt-and-minimal-toolset)
-passes compatibility and safety checks. Preserve the Phase 4 baseline for
+both stages of [Phase 5](skel-plan.md#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context)
+pass compatibility and safety checks. Preserve the Phase 4 baseline for
 comparison and rollback.
 
-**Phases 5 and 8 are committed work.** The combined profile and hybrid
-memory each stay opt-in until they qualify as frontier defaults.
-Promotion requires at least 15% higher verified throughput or 20% lower
-measured spend per verified pass at the lower 95% confidence bound,
-alongside the quality, latency and safety checks.
+**Phase 5 is committed work.** The combined profile and model-managed
+context each become the default when they pass the safety checks, lose no
+task against the control and cost less per verified pass. Until
+then they stay opt-in. Publishing a speed or cost advantage still requires
+15% higher verified throughput or 20% lower spend per verified pass at the
+lower 95% confidence bound.
 
 The [implementation plan](skel-plan.md) details recovery, duplicate-write
 prevention, device isolation and the Linux compatibility requirements for all

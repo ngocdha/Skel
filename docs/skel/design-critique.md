@@ -12,7 +12,7 @@ without ever answering it.
 
 Phase 5 changes the prompt and tools while preserving automatic compaction.
 Phases 6 and 7 delete applications and simplify the build.
-[Phase 8](../../skel-plan.md#phase-8-develop-hybrid-working-memory) adds
+[Phase 8](../../skel-plan.md#stage-b-model-managed-context) adds
 a 1,024-token note while explicitly deferring model-triggered compaction and
 history pruning. A note can help recall. It can also duplicate the runtime
 summary and consume another 12.5% of an 8,192-token window. **What can the
@@ -207,7 +207,7 @@ beats runtime-only compaction, drop both.
 editing and creation distinct operations. Skel spends two slots on a shell
 and its live process. The fallback prompt directs edits through a shell
 command. Counting names obscures the difference. Here is how I would narrow
-the [Phase 5 proposals](../../skel-plan.md#phase-5-minimal-prompt-and-minimal-toolset).
+the [Phase 5 proposals](../../skel-plan.md#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context).
 
 | Proposal | Decision |
 | --- | --- |

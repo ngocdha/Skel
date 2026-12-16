@@ -69,7 +69,7 @@ model corrected it. Each resume recalled the ticket without another tool call.
 The default prompt leaves about 1,000 tokens for work before compaction
 in an 8,192-token window. It also describes an `update_plan` tool that
 Skel does not offer and never mentions the `read` tool.
-[Phase 5](../../skel-plan.md#phase-5-minimal-prompt-and-minimal-toolset)
+[Phase 5](../../skel-plan.md#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context)
 replaces it.
 
 ### Write-enabled inspection
@@ -87,8 +87,8 @@ The unrequested edits follow the model. Read-only permissions remain the
 right choice for inspection, since a different model or request could
 behave like Nanbeige. Qwen's rate is already zero, so this control cannot
 show whether a prompt change reduces overreach.
-[Phase 5](../../skel-plan.md#phase-5-minimal-prompt-and-minimal-toolset)
-uses Nanbeige for that.
+[Phase 5](../../skel-plan.md#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context)
+no longer measures that. It is tested on DeepSeek V4.1 Flash only.
 
 ### Network check
 
