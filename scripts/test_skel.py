@@ -1,0 +1,177 @@
+"""Run the tests that cover Skel: changed crates, the Core library and local fixtures.
+
+Every check runs even if an earlier one fails. The exit code is 1 if any did.
+Nothing here contacts a model or an account. Cargo may download locked crates.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKSPACE = ROOT / "codex-rs"
+PROFILE = "dev-small"
+# Crates whose sources differ from stock Codex. Core is tested separately.
+CRATES = [
+    "skel",
+    "codex-api",
+    "codex-arg0",
+    "codex-claude-code",
+    "codex-config",
+    "codex-extension-api",
+    "codex-history",
+    "codex-model-provider",
+    "codex-model-provider-info",
+    "codex-models-manager",
+    "codex-protocol",
+    "codex-rollout",
+    "codex-sandboxing",
+    "codex-state",
+    "codex-thread-store",
+    "codex-tools",
+]
+# These start the stock Code Mode host, a separate binary that Skel never runs.
+CORE_SKIP = "code_mode_host::"
+VERIFIERS = [
+    ("verify_skel.py", "--cli", "skel"),
+    ("verify_agent_routes.py",),
+    ("verify_skel_chat.py",),
+    ("verify_skel_hosted_responses.py",),
+    ("verify_skel_custom_responses.py",),
+    ("verify_skel_chatgpt.py",),
+    ("verify_skel_recovery.py",),
+]
+MAC_VERIFIERS = [("verify_skel_device_network.py",)]
+CLAUDE_VERIFIER = ("verify_skel_claude.py",)
+
+
+class Suite:
+    def __init__(self):
+        self.results = []
+
+    def run(self, name, command, **options):
+        print(f"\n== {name}", flush=True)
+        start = time.monotonic()
+        code = subprocess.run(command, check=False, **options).returncode
+        self.results.append((name, code, time.monotonic() - start))
+        return code == 0
+
+    def report(self):
+        print("\n== Summary")
+        for name, code, seconds in self.results:
+            status = "passed" if code == 0 else f"FAILED ({code})"
+            print(f"{status:12} {seconds:6.0f} s  {name}")
+        failed = sum(code != 0 for _, code, _ in self.results)
+        print(f"{len(self.results) - failed} passed, {failed} failed")
+        return int(failed > 0)
+
+
+def cargo_env():
+    # Some Core tests overflow the default 2 MiB thread stack. Keep in step
+    # with rust_min_stack in the justfile.
+    return {"RUST_MIN_STACK": str(8 * 1024 * 1024), **os.environ}
+
+
+def rust_tests(suite, cargo):
+    packages = list(CRATES)
+    if sys.platform == "linux":
+        packages.append("codex-linux-sandbox")
+    test = ["cargo", "test", *cargo, "--no-fail-fast"]
+    selected = [flag for name in packages for flag in ("-p", name)]
+    suite.run("changed crates", [*test, *selected], cwd=WORKSPACE, env=cargo_env())
+    suite.run(
+        "core library",
+        [*test, "-p", "codex-core", "--lib", "--", "--skip", CORE_SKIP],
+        cwd=WORKSPACE,
+        env=cargo_env(),
+    )
+
+
+def build(suite, cargo, target, *features):
+    """Build Skel and copy it, since the next build replaces the same file."""
+    name = "build skel" + "".join(f" with {f}" for f in features)
+    command = ["cargo", "build", *cargo, "-p", "skel"]
+    command += [flag for f in features for flag in ("--features", f)]
+    print(f"\n== {name}", flush=True)
+    start = time.monotonic()
+    proc = subprocess.run(
+        [*command, "--message-format", "json-render-diagnostics"],
+        cwd=WORKSPACE,
+        stdout=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    suite.results.append((name, proc.returncode, time.monotonic() - start))
+    if proc.returncode:
+        return None
+    built = [
+        message["executable"]
+        for message in map(json.loads, proc.stdout.splitlines())
+        if message.get("executable") and message["target"]["name"] == "skel"
+    ]
+    return shutil.copy2(built[-1], target)
+
+
+def fixtures(suite, binary, claude_binary):
+    verifiers = VERIFIERS + (MAC_VERIFIERS if sys.platform == "darwin" else [])
+    runs = [(binary, v) for v in verifiers]
+    if claude_binary:
+        runs.append((claude_binary, CLAUDE_VERIFIER))
+    for path, (script, *args) in runs:
+        suite.run(
+            script,
+            [sys.executable, ROOT / "scripts" / script, *args, "--binary", path],
+            cwd=ROOT,
+        )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    only = parser.add_mutually_exclusive_group()
+    only.add_argument("--rust", action="store_true", help="run only the Rust tests")
+    only.add_argument(
+        "--fixtures", action="store_true", help="run only the fixture scripts"
+    )
+    parser.add_argument(
+        "--binary",
+        type=Path,
+        help="check this Skel build with the fixtures. Skips the Rust tests and Claude",
+    )
+    parser.add_argument(
+        "--offline", action="store_true", help="do not let Cargo download crates"
+    )
+    args = parser.parse_args()
+    if args.binary and args.rust:
+        parser.error("--binary only applies to the fixtures")
+    if args.binary and not args.binary.is_file():
+        parser.error(f"no such file: {args.binary}")
+
+    cargo = ["--locked", "--profile", PROFILE]
+    if args.offline:
+        cargo.append("--offline")
+    suite = Suite()
+    with tempfile.TemporaryDirectory() as tmp:
+        if args.binary:
+            print("Skipping Claude Code. Its offline checks need a fixture build.")
+            fixtures(suite, args.binary.resolve(), None)
+            return suite.report()
+        if not args.rust:
+            # The fixture build cannot start the real Claude CLI. Build it first
+            # so the target directory is left with the ordinary binary.
+            claude = build(suite, cargo, Path(tmp) / "skel-claude", "claude-fixtures")
+            binary = build(suite, cargo, Path(tmp) / "skel")
+            if binary:
+                fixtures(suite, binary, claude)
+        if not args.fixtures:
+            rust_tests(suite, cargo)
+    return suite.report()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

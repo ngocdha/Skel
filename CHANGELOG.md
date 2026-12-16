@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added [`scripts/test_skel.py`](docs/skel/README.md#verify-without-a-model),
+  also `just test-skel`, to run the Rust tests and local fixtures that cover
+  Skel without the inherited TUI and app server suites.
+
 - Fixed [code audit](docs/skel/code-audit.md) findings 1–3. Skel
   [no longer acts on a damaged Responses answer](docs/skel/README.md#check-a-response-before-acting-on-it),
   over SSE or WebSocket. An interrupted, unfinished, inconsistent or unreadable

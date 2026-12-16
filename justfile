@@ -91,6 +91,12 @@ test *args:
 test *args:
     $env:RUST_MIN_STACK = "{{ rust_min_stack }}"; $env:NEXTEST_PROFILE = "local"; cargo nextest run --no-fail-fast @($args | Select-Object -Skip 1)
 
+# Run only the tests that cover Skel. Needs neither nextest nor a model.
+[no-cd]
+[unix]
+test-skel *args:
+    {{ python }} {{ justfile_directory() }}/scripts/test_skel.py "$@"
+
 # Run from the repository root so scripts that resolve paths from `cwd` see
 # the same layout they use in GitHub Actions.
 [no-cd]

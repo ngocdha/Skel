@@ -641,6 +641,21 @@ the read, repair and restart checks, including a stock timeout and retry.
 
 ## Verify without a model
 
+Run the offline checks that cover Skel from the repository root with
+
+```sh
+python3 scripts/test_skel.py
+```
+
+It builds Skel, runs the fixture scripts below, then tests the changed crates
+and the Core library. `just test-skel` does the same. Later checks still run
+after a failure, and the exit code is 1 if any failed. Use `--fixtures` or
+`--rust` for one half, or `--binary "$agent"` to check an existing build with
+the fixtures. No check contacts a model or an account. Cargo may download
+locked crates unless you pass `--offline`. On an M4 Mac it takes about
+15 minutes, mostly compilation and the recovery suite. It leaves out the
+stock comparison, timing probes, live trials and Core's integration tests.
+
 The tests use Python 3.11+, Git, a POSIX shell, a PTY and a loopback listener.
 The hosted Responses, Chat and recovery verifiers also need the OpenSSL CLI with `req -addext` support.
 The recovery verifier compiles a test-only shared library with `cc`. On Linux,
