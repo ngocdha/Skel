@@ -421,7 +421,22 @@ pub struct ModelClientSession {
     /// keep sending it unchanged between turn requests (e.g., for retries, incremental
     /// appends, or continuation requests), and must not send it between different turns.
     /// An auth ownership change clears it so the new owner gets fresh routing state.
-    turn_state: Arc<OnceLock<String>>,
+    turn_state: ResponsesTurnState,
+}
+
+/// A turn's routing token and the auth owner it was issued to.
+pub(crate) struct ResponsesTurnState {
+    owner: Option<AuthOwner>,
+    token: Arc<OnceLock<String>>,
+}
+
+impl ResponsesTurnState {
+    pub(crate) fn new(owner: Option<AuthOwner>, token: Option<String>) -> Self {
+        Self {
+            owner,
+            token: Arc::new(token.map(OnceLock::from).unwrap_or_default()),
+        }
+    }
 }
 
 /// Executes HTTP Responses requests without owning a turn's WebSocket state.
@@ -896,9 +911,12 @@ impl ModelClient {
         }
         ModelClientSession {
             client: self.clone(),
+            turn_state: ResponsesTurnState::new(
+                websocket_session.auth_owner.clone(),
+                /*token*/ None,
+            ),
             websocket_session,
             websocket_generation,
-            turn_state: Arc::new(OnceLock::new()),
         }
     }
 
@@ -1936,11 +1954,11 @@ impl<'a> ResponsesHttpExecutor<'a> {
 
 impl ModelClientSession {
     pub(crate) fn turn_state_with_auth_owner(&self) -> (Option<String>, Option<AuthOwner>) {
-        let owner = self.websocket_session.auth_owner.clone();
+        let owner = self.turn_state.owner.clone();
         let turn_state = owner
             .as_ref()
             .is_none_or(AuthOwner::is_current)
-            .then(|| self.turn_state.get().cloned())
+            .then(|| self.turn_state.token.get().cloned())
             .flatten();
         (turn_state, owner)
     }
@@ -2154,10 +2172,11 @@ impl ModelClientSession {
         };
         let needs_new = self.websocket_session.connection.is_none() || reset_reason.is_some();
         // Resolving an external auth provider can change ownership during client setup.
-        let owner_changed = self.websocket_session.auth_owner != auth_owner
-            || auth_owner.as_ref().is_some_and(|owner| !owner.is_current());
-        if owner_changed {
-            self.turn_state = Arc::new(OnceLock::new());
+        let stale_owner = auth_owner.as_ref().is_some_and(|owner| !owner.is_current());
+        let owner_changed = self.websocket_session.auth_owner != auth_owner || stale_owner;
+        // HTTP fallback may already have installed the new owner's routing token.
+        if self.turn_state.owner != auth_owner || stale_owner {
+            self.turn_state = ResponsesTurnState::new(auth_owner.clone(), /*token*/ None);
         }
 
         if needs_new || owner_changed {
@@ -2261,7 +2280,7 @@ impl ResponsesHttpExecutor<'_> {
     )]
     pub(crate) async fn stream_responses_http(
         &self,
-        turn_state: &Arc<OnceLock<String>>,
+        turn_state: &mut ResponsesTurnState,
         expected_auth_owner: Option<AuthOwner>,
         event_sender: Option<&Sender<ProtocolEvent>>,
         prompt: &Arc<Prompt>,
@@ -2286,6 +2305,11 @@ impl ResponsesHttpExecutor<'_> {
                 Some(owner) != client_setup.auth_owner.as_ref() || !owner.is_current()
             }) {
                 return Err(CodexErr::TurnAborted);
+            }
+            // Never send one owner's routing token with another owner's credentials.
+            if turn_state.owner != client_setup.auth_owner {
+                *turn_state =
+                    ResponsesTurnState::new(client_setup.auth_owner.clone(), /*token*/ None);
             }
             let include_internal = self
                 .client
@@ -2319,7 +2343,7 @@ impl ResponsesHttpExecutor<'_> {
             let compression = self.responses_request_compression(client_setup.auth.as_ref());
             let mut options = self
                 .build_responses_options(
-                    turn_state,
+                    &turn_state.token,
                     responses_metadata,
                     compression,
                     model_info.use_responses_lite,
@@ -2678,7 +2702,7 @@ impl ModelClientSession {
                 model_info.use_responses_lite,
                 session_attribution_route_allowed,
             );
-            if let Some(turn_state) = self.turn_state.get() {
+            if let Some(turn_state) = self.turn_state.token.get() {
                 client_metadata.insert(X_CODEX_TURN_STATE_HEADER.to_string(), turn_state.clone());
             }
             let (continuation, mode, reason, previous_item_type, current_item_type) =
@@ -2843,7 +2867,7 @@ impl ModelClientSession {
                 .stream_request_with_observer(
                     ws_request,
                     self.websocket_session.connection_reused(),
-                    Some(Arc::clone(&self.turn_state)),
+                    Some(Arc::clone(&self.turn_state.token)),
                     |wire| {
                         inference_trace_attempt.record_started(
                             wire.clone(),
@@ -3092,7 +3116,7 @@ impl ModelClientSession {
 
                 ResponsesHttpExecutor::new(&self.client)
                     .stream_responses_http(
-                        &self.turn_state,
+                        &mut self.turn_state,
                         /*expected_auth_owner*/ None,
                         self.client.event_sender.as_ref(),
                         prompt,

@@ -411,6 +411,13 @@ fn ignored_credential_match(
     start: usize,
     credential: &str,
 ) -> bool {
+    // Only a digest starting before the minimum token length can be a path artifact.
+    // Keep this lookup bounded even if a candidate contains many different digest segments.
+    const HEX_DIGEST_LEN: usize = 64;
+    let search_end = credential
+        .len()
+        .min(provider.minimum_credential_len + HEX_DIGEST_LEN - 1);
+    let digest_prefix = &credential.as_bytes()[..search_end];
     provider
         .ignored_credential_prefixes
         .iter()
@@ -423,11 +430,11 @@ fn ignored_credential_match(
                 .credential_watermark
                 .is_none_or(|watermark| !credential.contains(watermark))
             && credential[3..].split(['-', '_']).any(|segment| {
-                segment.len() == 64
+                segment.len() == HEX_DIGEST_LEN
                     && segment.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    && credential
-                        .find(segment)
-                        .is_some_and(|offset| offset < provider.minimum_credential_len)
+                    && digest_prefix
+                        .windows(HEX_DIGEST_LEN)
+                        .any(|window| window == segment.as_bytes())
             })
             && text[..start]
                 .rsplit(|character: char| {
@@ -537,5 +544,33 @@ pub(super) fn builtin_credential_candidate<'a>(
         candidate.trim_end_matches(['_', '-'])
     } else {
         candidate
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_digest_before_the_minimum_length_marks_a_path_artifact() {
+        let provider = providers::credential_providers()
+            .find(|provider| provider.credential_prefixes.contains(&"sk-"))
+            .expect("a provider with sk- credentials");
+        let text = "target/disk-";
+        let start = text.len() - "sk-".len();
+        let digest = "a1".repeat(32);
+        // Later digests must not change the answer for the first one.
+        let tail = format!("-{}", "b2".repeat(32)).repeat(50);
+        let last_ignored = provider.minimum_credential_len - 1;
+        for (offset, ignored) in [(last_ignored, true), (last_ignored + 1, false)] {
+            let padding = "x".repeat(offset - "sk--".len());
+            let credential = format!("sk-{padding}-{digest}{tail}");
+            assert_eq!(credential.find(&digest), Some(offset));
+            assert_eq!(
+                ignored_credential_match(provider, text, start, &credential),
+                ignored,
+                "digest at {offset}"
+            );
+        }
     }
 }

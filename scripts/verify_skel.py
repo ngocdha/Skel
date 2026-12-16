@@ -760,7 +760,12 @@ def blocked_prompt(cli, server, cwd, env):
     require(
         0 <= running < failed
         and "../outside.txt" in screen[running:failed]
-        and "outside.txt" in screen[failed:].splitlines()[0]
+        # Core hides the output of a command blocked at once, since it can hold
+        # secrets. One that takes longer to exit still shows its last line.
+        and any(
+            reason in screen[failed:].splitlines()[0]
+            for reason in ("Command denied by sandbox", "outside.txt")
+        )
         and not (cwd.parent / "outside.txt").exists(),
         "command",
         f"blocked command not shown: {screen[-400:]!r}",

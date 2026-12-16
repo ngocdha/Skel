@@ -61,8 +61,11 @@ cover one command or patch, or the requested permissions for one turn.
 Ctrl-C interrupts the current turn, closes background terminals and allows
 up to three seconds to drain events before the ten-second shutdown timeout.
 The prompt prints each command as it starts. If one fails, it prints the exit
-code and the last line of output. Declining a request ends the session once
-the turn finishes. Continue with `skel resume`.
+code and the last line of output. A command that the sandbox stops at once
+prints `Command denied by sandbox` instead, and secrets in the command are
+redacted, because either could expose a credential. The model still receives
+the output. Declining a request ends the session once the turn finishes.
+Continue with `skel resume`.
 
 `exec`, `--json` and piped stdin select one unattended turn. Batch stdout
 carries JSONL objects with `version` equal to 1, a `type` and a `data` object.
@@ -76,6 +79,10 @@ type and sets `denied` to true. Do not retry such a turn automatically.
 A command that the sandbox stops emits `command.started` and then
 `command.finished` with status `failed`. It is not an approval denial, so it
 does not set `denied`.
+A project marked untrusted without its own `approval_policy`, or a granular
+policy that allows sandbox approvals, is different. There Skel asks again
+before running a blocked command without the sandbox, even if you approved the
+first run. Declining that request, or running unattended, counts as a denial.
 An unattended turn that ends without any answer text fails. The
 interactive prompt reports the empty answer and stays open.
 
