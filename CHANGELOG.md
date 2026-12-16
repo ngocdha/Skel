@@ -26,7 +26,9 @@
 
 - Extended the [macOS device network checks](docs/skel/device-nanbeige.md#device-network-checks)
   to cover IPv4 and IPv6 shell denials and live Nanbeige reads and cold
-  resume on both APIs with restricted outbound connections.
+  resume on both APIs with restricted outbound connections. The
+  [Qwen repair check](docs/skel/device-qwen.md#network-check-during-repair)
+  samples Skel connections and tests shell network denials during a live fix.
 
 - Switched the [ChatGPT profile](docs/skel/README.md#check-a-chatgpt-subscription)
   to OpenAI’s open-source browser sign-in. Skel now has its own registration,

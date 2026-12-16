@@ -243,10 +243,11 @@ slot and loopback HTTP SSE without authentication.
 
 These policies apply to the tests. macOS prevents Skel from installing
 its normal shell sandbox inside the outer Seatbelt profile, so the shell
-cases use the native tool sandbox separately. The live test covers reads
-and resume. A combined audit of a live repair with model-selected shell
-commands remains open, as do indirect network access through system
-services and native Linux qualification.
+cases use the native tool sandbox separately. The later
+[Qwen repair check](device-qwen.md#network-check-during-repair) samples
+host connections while the model runs a sandboxed test. Continuous host
+enforcement during repairs, indirect network access through system services
+and native Linux qualification remain open.
 
 Run these from the repository root with the local files described below.
 The second command manages its own server and needs no running listener.

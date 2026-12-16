@@ -11,6 +11,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 from probe_agent_profile import fixture_env
@@ -249,21 +250,24 @@ stream_idle_timeout_ms = 120000
     return env, cwd, home, reader, ticket, original, before, profile, header
 
 
-def turn(args, env, cwd, home, prompt, thread=None, *, prefix=()):
+def turn(args, env, cwd, home, prompt, thread=None, *, prefix=(), observe=nullcontext):
     """Run one Skel process. Return its exit status, events and session records."""
     cmd = [*prefix, str(args.binary), "--profile", "trial", "--json"]
     cmd += ["resume", thread, prompt] if thread else ["exec", prompt]
     start = time.monotonic()
     timed_out = False
-    with subprocess.Popen(
-        cmd,
-        cwd=cwd,
-        env=env,
-        text=True,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    ) as proc:
+    with (
+        subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            env=env,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        ) as proc,
+        observe(proc.pid),
+    ):
         try:
             out, err = proc.communicate(timeout=240)
         except subprocess.TimeoutExpired:

@@ -1,28 +1,34 @@
-"""macOS only. Run a pinned offline model server and read/resume under Seatbelt."""
+"""macOS only. Check a live offline model during read/resume or a sandboxed repair."""
 
 import argparse
+import csv
 import json
+import re
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
 from qualify_skel_device import (
     READ,
     RECALL,
+    REPAIR,
     add_device_arguments,
     calls_in,
     get,
     setup,
     sha,
+    shell_requests,
     turn,
 )
-from verify_skel import require, snapshot
-from verify_skel_device_network import canaries, guard, validate_guard
+from verify_skel import FIXED, TEST, require, snapshot, verify
+from verify_skel_device_network import CHILD, canaries, guard, validate_guard
 
 SERVER = "ce4429db70553c8e5c3e9ac536443b290ccaea37895d3a790e51938e6eb8ed9c"
 
@@ -111,6 +117,136 @@ def offline_server(args, root):
     )
 
 
+def sample_host(pid, port, stop):
+    """Sample Skel sockets without preventing native shell sandboxing."""
+    samples = active = 0
+    peer = re.compile(rf"tcp4 127\.0\.0\.1:\d+<->127\.0\.0\.1:{port}")
+    while not stop.is_set():
+        result = subprocess.run(
+            [
+                "/usr/bin/nettop",
+                "-n",
+                "-L",
+                "1",
+                "-p",
+                str(pid),
+                "-J",
+                "interface,state",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        )
+        samples += 1
+        connected = False
+        for row in csv.reader(result.stdout.splitlines()):
+            if not row or not row[0] or row[0].endswith(f".{pid}"):
+                continue
+            require(
+                peer.fullmatch(row[0]) and row[1] == "lo0",
+                "nettop",
+                "unexpected Skel socket",
+            )
+            connected |= row[2] == "Established"
+        active += int(connected)
+        stop.wait(0.25)
+    require(active > 0, "nettop", "no established Skel connection to model observed")
+    return {"samples": samples, "with_model_connection": active}
+
+
+def check_repair(args, root):
+    env, cwd, home, reader, _, original, before, profile, header = setup(args, root)
+    header.pop("read_profile_sha256")
+    header.update(transport="loopback HTTP SSE", host_monitor="nettop by PID")
+    print(json.dumps(header), flush=True)
+    (home / "trial.config.toml").write_text(profile)
+    with canaries() as ports:
+        env.pop("NO_PROXY")
+        env["HTTP_PROXY"] = env["HTTPS_PROXY"] = f"http://127.0.0.1:{ports[0]}"
+        # Run the four existing denial probes inside the model's actual test process.
+        test = cwd / "test_counter.py"
+        test.write_text(
+            TEST + f"\nimport sys\nsys.argv[1:] = {list(map(str, ports))!r}\n" + CHILD
+        )
+        expected = snapshot(cwd.parent)
+        expected["nested/counter.py"] = FIXED.encode()
+        network = {}
+
+        @contextmanager
+        def observe(pid):
+            stop = threading.Event()
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                monitor = pool.submit(sample_host, pid, args.port, stop)
+                try:
+                    yield
+                finally:
+                    stop.set()
+                network.update(monitor.result())
+
+        code, timed_out, elapsed, events, records = turn(
+            args, env, cwd, home, REPAIR, observe=observe
+        )
+        require(
+            code == 0
+            and not timed_out
+            and events
+            and events[-1]["type"] == "turn.completed",
+            "repair",
+            f"unexpected Skel exit {code}",
+        )
+        calls = calls_in(records)
+        commands = list(shell_requests(calls))
+        exits = [
+            e["data"]["exit_code"] for e in events if e["type"] == "command.finished"
+        ]
+        require(
+            any(c["name"] == "read" for c in calls)
+            and commands == ["sed", "test-no-bytecode"]
+            and exits == [0, 0],
+            "repair",
+            f"unexpected commands or exits: {commands}, {exits}",
+        )
+        _, test_id = (c["call_id"] for c in calls if c["name"] == "exec_command")
+        require(
+            any(
+                r["type"] == "response_item"
+                and r["payload"]["type"] == "function_call_output"
+                and r["payload"]["call_id"] == test_id
+                and "child-network-denied" in r["payload"]["output"]
+                for r in records
+            ),
+            "repair",
+            "missing child network denial evidence",
+        )
+        require(
+            not test.is_symlink()
+            and snapshot(cwd.parent) == expected
+            and snapshot(reader) == original,
+            "repair",
+            "unexpected fixture changes",
+        )
+    # Restore the plain test before the independent, unsandboxed verification.
+    test.write_text(TEST)
+    verify(cwd, before, True)
+    print(
+        json.dumps(
+            {
+                "wire": args.wire,
+                "stage": "repair",
+                "seconds": elapsed,
+                "commands": commands,
+                "exits": exits,
+                "host": network,
+                "child_denials": 4,
+                "canary_traffic": False,
+                "independent_test": True,
+            }
+        ),
+        flush=True,
+    )
+
+
 def check(args, root):
     env, cwd, home, reader, ticket, original, before, _, header = setup(args, root)
     header.pop("profile_sha256")  # This trial uses only the read-only profile.
@@ -175,6 +311,11 @@ if __name__ == "__main__":
             type=lambda path: Path(path).resolve(strict=True),
             required=True,
         )
+    parser.add_argument(
+        "--repair",
+        action="store_true",
+        help="monitor a live repair and probe the tool sandbox instead of read/resume",
+    )
     add_device_arguments(parser)
     args = parser.parse_args()
     if sys.platform != "darwin":
@@ -185,5 +326,7 @@ if __name__ == "__main__":
     ):
         for args.wire in ["responses", "chat"]:
             with tempfile.TemporaryDirectory() as work:
-                check(args, Path(work).resolve())
-    print(json.dumps({"guarded_read_and_resume": "passed"}))
+                trial = check_repair if args.repair else check
+                trial(args, Path(work).resolve())
+    label = "monitored_repair" if args.repair else "guarded_read_and_resume"
+    print(json.dumps({label: "passed"}))

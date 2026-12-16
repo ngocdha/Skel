@@ -247,8 +247,11 @@ one opening system message. Later instructions stay in order. The host waits
 for a complete device response before processing tool calls. Leave `responses.process_mode`
 unset for Chat. Device Responses also accepts `"after_complete_response"`.
 The [macOS network checks](device-nanbeige.md#device-network-checks) cover
-the host and local server during live reads and resume. Separate shell
-fixtures check both tool sandboxes. This build makes no air-gap guarantee.
+the host and local server during live reads and resume. The
+[live repair check](device-qwen.md#network-check-during-repair) samples
+Skel connections and probes the native shell sandbox while the model
+runs the test. Separate fixtures check both tool sandboxes. This build
+makes no air-gap guarantee.
 
 Skel runs every model with direct tools. It ignores catalog entries that select
 Code Mode, Responses Lite or extra model-specific tools, and replaces prompt
@@ -272,6 +275,7 @@ Skel's default prompt leaves little room in an 8,192-token window.
 ```sh
 python3 scripts/verify_skel_device_network.py --binary "$agent"
 python3 scripts/verify_skel_device_live_network.py --binary "$agent" --server "$server" --model "$model"
+python3 scripts/verify_skel_device_live_network.py --binary "$agent" --server "$server" --model "$model" --repair --temperature 0
 ```
 
 ## Set the Responses temperature
@@ -856,7 +860,7 @@ The listener receives only the smaller summarization request and the
 compacted continuation for that turn.
 
 The remaining [failure matrix](../../skel-plan.md#qualification-matrix),
-a live built-in OpenAI API repair, a combined network audit during live device repairs,
+a live built-in OpenAI API repair, continuous host network enforcement during repairs,
 memory measurements on a quiet machine, subscription checks and
 native x86-64 GNU/Linux qualification remain open.
 Stock Codex remains the control.

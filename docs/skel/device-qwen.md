@@ -102,6 +102,31 @@ it from a new process with one cumulative `read`.
 | Responses | 5.55 s | 1.11 s |
 | Chat Completions | 5.51 s | 1.20 s |
 
+#### Network check during repair
+
+On 15 December 2026, the [live repair check](device-repair-network.jsonl)
+passed on both APIs with the `dev-small` build at `1d19a36f5a`. The offline
+server ran under a Seatbelt policy denying outbound IP. Skel used its
+normal workspace-write shell sandbox. Each repair changed only the
+arithmetic in `counter.py` and passed the original test independently.
+
+| API | Repair | Samples showing model TCP | Other sockets observed | Child probes denied |
+| --- | ---: | ---: | ---: | ---: |
+| Responses | 13.23 s | 48 of 50 | 0 | 4 of 4 |
+| Chat Completions | 13.05 s | 49 of 50 | 0 | 4 of 4 |
+
+The test command selected by Qwen ran four extra probes after the arithmetic
+assertion. TCP and UDP over IPv4 and IPv6 loopback each returned a permission
+error. The verifier checked the denial marker in the tool result. No test
+listener received traffic.
+
+An outer Seatbelt policy would prevent Skel from installing its shell
+sandbox. During repairs the verifier instead samples the Skel PID with
+`nettop -n`, waiting 250 ms between samples. It requires an established
+connection to the model on loopback and rejects any other observed socket.
+Sampling can miss brief connections and does not cover other processes
+or indirect access through system services.
+
 ## Limits
 
 - The repair is a one-line fix. The request names the edit method and the
@@ -163,6 +188,7 @@ write-enabled inspection. The network check starts its own server.
 
 ```sh
 python3 scripts/verify_skel_device_live_network.py --binary "$agent" --server "$server" --model "$model"
+python3 scripts/verify_skel_device_live_network.py --binary "$agent" --server "$server" --model "$model" --repair --temperature 0
 ```
 
 ### Responses temperature probes
