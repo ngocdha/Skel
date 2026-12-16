@@ -285,9 +285,10 @@ makes no air-gap guarantee.
 Skel runs every model with direct tools. It ignores catalog entries that select
 Code Mode, Responses Lite or extra model-specific tools, and replaces prompt
 lines that name `functions.exec`. Enabling a Code Mode feature in the
-configuration is still an error. These models have passed local fixtures only.
-Their quality with direct tools, and whether the hosted API accepts them this
-way, still need a live run.
+configuration is still an error. `gpt-5.6-luna`, one of these models, passed
+[live repairs](#phase-4-qualification) this way through the ChatGPT route on
+macOS. The others have passed local fixtures only, and their quality with direct
+tools still needs a live run.
 
 Remote execution, automatic approval review and required unsupported
 integrations fail closed.

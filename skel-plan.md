@@ -4,9 +4,9 @@ Plan for Codex `e783d554bf` · 13 December 2026 · independent fork · macOS arm
 
 **Build one local CLI around `ThreadManager`.** Keep Codex's turn loop, shell,
 patch verification, sandbox, approval machinery and session store. Replace the
-front end, add a native Chat Completions client alongside Responses, then remove
-the unused applications in small, reversible changes. We will own this fork
-without merging upstream.
+front end, add a native Chat Completions client alongside Responses, then delete
+the applications around Core and [leave Core whole](#keep-core-whole). We will
+own this fork without merging upstream.
 
 **The first milestone** lets a terminal user repair a failing test through the
 new host on Responses. **Release requires** the same workflow on hosted and
@@ -53,7 +53,7 @@ features. Phase 3.5 added one workspace crate and no external macOS packages. Ke
 | `codex-cli` | 163 | 170 | Freeze as the control before removing the application. |
 | `codex-exec` | 147 | 156 | Capture its behavior and fixtures. It [starts the app server in process](codex-rs/exec/src/lib.rs#L1149). |
 | `codex-thread-manager-sample` | 114 | 133 | Use its startup and shutdown sequence as the host template. |
-| `codex-core` | 108 | 131 | Keep the engine. Removing 60 of its 78 direct workspace edges individually saves zero packages. |
+| `codex-core` | 108 | 131 | Keep the engine [whole](#keep-core-whole). Removing 60 of its 78 direct workspace edges individually saves zero packages. |
 
 The `skel` Cargo package builds the `skel` binary.
 Use a separate configuration and state directory during development and release.
@@ -80,6 +80,27 @@ the effective model, managed policy and registry. Preserve trusted instructions,
 permission guidance and user changes. Keep one foreground thread and serial
 mutations. Defer a plugin API, multi-agent scheduler, repository index, editable
 transcript, automatic model routing and full-screen UI.
+
+### Keep Core whole
+
+**Decided on 16 December 2026.** Delete the applications around `codex-core`
+and stop there. Keep Core and every crate it needs, including features Skel
+never uses. This replaces the option of trimming Core's subsystems in Phase 7.
+
+- **Why.** Removing 60 of Core's 78 direct workspace dependencies one at a
+  time saves no packages. Deeper cuts mean rewriting Core, and upstream fixes
+  are easier to port into a Core that stays close to the original.
+- **Edits are still allowed.** Change Core to fix a bug or to do something an
+  extension can't, such as replacing history at a checkpoint. Put new tools in
+  `codex-rs/skel` and register them the way [`read`](codex-rs/skel/src/read.rs)
+  is. List each Core edit in the changelog.
+- **Core already differs from stock.** At `1961ac9ba0` Skel has added 1,635
+  lines and removed 179 across 35 Core source files, not counting test files.
+  These include Chat and the recovery fixes, and they stay.
+- **The cost.** About 310,000 lines of Core remain, tests included. Some are
+  features that could affect a session. The
+  [list of accepted features and tools](docs/skel/README.md#features-and-tools)
+  keeps those switched off, so keep that list strict.
 
 ## Development sequence
 
@@ -115,12 +136,16 @@ days** to the first thin Responses host and **13.5–23** through Phase 4,
 including the Phase 2.6 prototype. If Phase 3.5 proceeds, add **2–4 days**
 and re-estimate qualification work from the prototype results.
 
-**Phase 5 is committed work and gates only the pruning that depends on
-it.** The pruning analysis runs alongside Phase 5, and the outer
-applications go once Phase 4 passes and a stock control binary is frozen.
-Code Mode, the plugin hosts and the model catalog wait for Phase 5. On
-16 December 2026 model-managed context moved ahead of Phases 6 and 7 and
-became the second stage of Phase 5, following the
+**The remaining phases run in the order 4, 6, 5, 7, 8, 9.** On 16 December
+2026 the deletions in Phase 6 moved ahead of Phase 5. The numbers stay the
+same so that existing links and records still make sense. A trial left Skel's
+Linux dependency tree identical, so deleting first does not disturb the
+Phase 5 comparison, and Phase 5 is then built on the repository that ships.
+The Phase 5 task set, runner and pilot touch no crate. Build them alongside
+Phase 6 so the deletions do not hold them up.
+
+**Phase 5 is committed work.** On 16 December 2026 model-managed context
+became its second stage, following the
 [design critique](docs/skel/design-critique.md). Deleting applications
 cannot show whether a model can manage its own context, and that answer
 decides how much of the fork is worth keeping. The **21.5–38 day**
@@ -130,6 +155,7 @@ Stage B against the Stage A build. Include implementation, cross-platform verifi
 both estimates before publishing a release date. Budget model provisioning,
 unattended trials and optional optimizations separately. Revisit estimates
 after the first two live traces and the first clean build of the reduced workspace.
+The Phase 6 estimate predates the trial and has not been revised.
 
 | Phase | Days | Deliverable and condition for moving on |
 | --- | ---: | --- |
@@ -142,10 +168,10 @@ after the first two live traces and the first clean build of the reduced workspa
 | [3. Implement Chat Completions](#phase-3-implement-chat-completions) | 4–7 | Complete streamed tool round trip and correct replay in deterministic tests |
 | [3.5. Integrate the Claude CLI adapter](#phase-35-integrate-the-claude-cli-adapter) | 2–4 | Conditional on Phase 2.6 passing and Phase 3 completion |
 | [4. Qualify both protocols](#phase-4-qualify-both-protocols) | 3–5 | Qualify both Responses routes, keep the Chat fixtures passing, and qualify any enabled Claude adapter. The ChatGPT subscription route is experimental and does not gate this phase. Pass the native Linux build and smoke suite before pruning. |
-| [5. Minimal prompt, minimal toolset and model-managed context](#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context) | Scope after Phase 4 | Stage A qualifies the combined prompt and tools. Stage B compares model-chosen checkpoints, notes and runtime-managed context. Both are tested on DeepSeek V4.1 Flash and pass before the Phase 6 steps that depend on them. |
-| [6. Remove unused applications](#phase-6-remove-unused-applications) | 3–6 | Analysis runs alongside Phase 5. The outer applications go after Phase 4 and a frozen stock control. Optional runtimes and the catalog go after Phase 5. Clean release build and retained tests without the old front ends |
-| [7. Simplify the remaining repository](#phase-7-simplify-the-remaining-repository) | 2–4 | Product-only build, install and CI. Further core cuts require evidence. |
-| [8. Requalify context management after pruning](#phase-8-requalify-context-management-after-pruning) | 1–2 | The Phase 5 Stage B fixtures and paired comparison give the same results on the pruned build. |
+| [6. Remove unused applications](#phase-6-remove-unused-applications) | 3–6 | Runs before Phase 5. The outer applications go first, then the optional runtimes, in two commits. Core stays whole. Skel's dependency tree is unchanged, the Linux suite passes and Core's own tests are accounted for. |
+| [5. Minimal prompt, minimal toolset and model-managed context](#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context) | Scope after Phase 4 | Stage A qualifies the combined prompt and tools. Stage B compares model-chosen checkpoints, notes and runtime-managed context. Both are tested on DeepSeek V4.1 Flash, on the repository Phase 6 leaves. |
+| [7. Simplify the remaining repository](#phase-7-simplify-the-remaining-repository) | 2–4 | Product-only build, install and CI. The model catalog is trimmed once Phase 5 has settled the prompt. No further Core cuts. |
+| [8. Requalify context management after pruning](#phase-8-requalify-context-management-after-pruning) | Up to 2 | The Phase 5 Stage B fixtures pass on the Phase 7 build. The paired comparison is repeated only if Phase 7 changed what Skel sends. |
 | [9. Benchmark and release](#phase-9-benchmark-and-release) | 3–5 | Paired results, compatibility record and tested rollback |
 
 ### Phase 0. Freeze the control
@@ -437,8 +463,8 @@ but Qwen repeated blocked commands without end.
    accepted explicit zero. Before the freeze, probe each remaining server and
    record its model, requested value or server default, and result.
 6. Freeze the qualified build, fixtures, dependency graph, startup and memory
-   measurements as the control for Phase 5. Phase 5 will freeze a separate
-   build to measure the effects of pruning.
+   measurements as the control for Phases 6 and 5. Tag the commit. The tag is
+   the rollback point for every deletion.
 
 #### Subscription-only qualification
 
@@ -505,9 +531,105 @@ Require passing Claude checks on both platforms if that profile is
 enabled. The ChatGPT checks are not required. Require a passing native Linux build and smoke record
 before removing any stock Codex component. Block removal until its replacement passes its fixtures.
 
+### Phase 6. Remove unused applications
+
+**Runs after Phase 4 and before Phase 5.** This was decided on 16 December
+2026. It replaces the split that held the optional runtimes until after
+Phase 5. [Core stays whole](#keep-core-whole). Delete in two commits, so that
+either one can be reverted.
+
+| Commit | What goes |
+| --- | --- |
+| 1. Outer applications | 37 crates, including the CLI, exec, TUI, app server with its client, daemon and transport, the cloud client, the migration tool, the Ollama and LM Studio launch helpers, the ThreadManager sample and extensions Skel does not register |
+| 2. Optional runtimes | 7 crates: `code-mode-host`, `code-mode-runtime`, `v8-poc`, `plugin-host`, `voice-host`, `realtime-webrtc` and `otel-trace-websocket` |
+
+**A trial supports this.** On 16 December 2026 all 44 crates were deleted at
+once from a throwaway copy of `1961ac9ba0`. The 137 crates referenced from `skel`,
+`codex-config-schema` and `codex-bwrap` stayed.
+
+| Check | Result |
+| --- | --- |
+| Rust lines | 1.09 million of 2.65 million removed |
+| Locked packages | 1,533 down to 1,228, with none added and V8 gone |
+| `cargo tree` with features for `skel` and `codex-core`, x86-64 Linux | Identical before and after |
+| `cargo check --tests` for `skel` and `codex-core`, x86-64 Linux | Passed |
+| macOS, the two commits separately, the other crates' tests, running any test | Not checked |
+
+Expect a smaller repository and fewer dependency updates. Do not expect a
+change in Skel's requests, token use or speed.
+
+1. **Save the stock control.** Build stock Codex at `e783d554bf` on the machine
+   that will run the Phase 5 comparison. Start it once, record its hash and keep
+   it outside the repository. The [baseline build](docs/skel/baseline/README.md)
+   is for macOS and has no Code Mode host. The binary no longer has to run
+   against DeepSeek before anything is deleted, because Git can always restore
+   the source. Capture the [stock exec event mapping](#measurements-and-release-rule)
+   while that crate is still here.
+2. **Record Core's test results first.** Run Core's integration tests with the
+   old binaries built and save the results. Seven already fail on macOS for
+   reasons [nobody has investigated](https://github.com/ngocdha/Skel/pull/9).
+   Without this record, an old failure looks like one the deletion caused.
+3. **Establish the retained set.** Run
+   `python3 scripts/agent_dependency_graph.py --members skel codex-config-schema codex-bwrap`.
+   Use `skel` as the product root. The [schema generator](codex-rs/config-schema/src/main.rs#L21)
+   is a development root and [bubblewrap](codex-rs/bwrap/build.rs#L14) is a shipped
+   helper. Add roots for any other helper or retained test. The
+   [script](scripts/agent_dependency_graph.py) lists the full manifest union
+   and marks production membership separately for each target. Earlier
+   [reduced workspaces](codex-dependency-assessment.md#current-pruning-inventory)
+   reproduced the macOS Skel dependency tree. Recompute on the tagged commit.
+4. **Find dependencies Cargo cannot see.** Inventory `build.rs`, `include_*`,
+   generated schemas, migrations, model catalog, prompts, shell assets, helper
+   aliases, installed resources, test fixtures and package scripts. Search for
+   `cargo_bin`, `CARGO_BIN_EXE_`, `Command::new` and hard-coded paths. Run with
+   the old binaries absent from `PATH` and an empty build directory.
+5. **Account for Core's tests.** 29 of Core's integration test files refer to the old
+   `codex` or `codex-code-mode-host` binary. They hold 685 of its 4,192 tests, so
+   at most that many are affected. CI runs only Core's library tests and would
+   stay green. Move the tests that cover behavior Skel relies on to a small
+   helper binary, starting with the [shared test setup](codex-rs/core/tests/common/test_codex.rs#L1080).
+   List the rest as retired, each with a reason.
+6. **Delete the outer applications.** Retire the sample once its checks are covered by Skel.
+   Remove the crates in the first commit along with their benches, packaging,
+   `justfile` recipes and launch scripts. Preserve
+   `app-server-protocol`, [`app-server/tests/common`](codex-rs/app-server/tests/common/Cargo.toml)
+   and other referenced test descendants. Core tests still reach
+   [`codex-app-server-remote-client`](codex-rs/message-board-mcp/Cargo.toml#L25)
+   through `codex-message-board-mcp`. Remove an unneeded parent manifest
+   independently of a retained child directory.
+7. **Delete the optional runtimes.** Skel refuses the Code Mode features and
+   [gives every catalog model direct tools](docs/skel/README.md). This step used to
+   wait for a live repair on a Code Mode model. The
+   [ChatGPT suite](docs/skel/README.md#phase-4-qualification) did that on
+   15 December with `gpt-5.6-luna`, which the catalog marks `code_mode_only`.
+   Remove the [V8 patch](codex-rs/Cargo.toml#L716) and the unused `crossterm`
+   patch. Retain `exec-server`, the sandbox helpers, networking policy, the editor,
+   and the `code-mode` and `code-mode-protocol` crates that Core needs.
+8. **Reconcile each deletion with Cargo.** Update workspace members, inherited
+   dependency paths, patches and default build targets together. Permit only
+   explained lockfile changes. Compare name, version and source before and after.
+   Run locked metadata and trees for both targets. Build from an empty target
+   directory and exercise the installed binary outside the checkout. A successful
+   `cargo check` alone cannot prove the retained resources are complete.
+   Point links into deleted crates at the base revision. Leave Bazel, `sdk`,
+   `codex-cli` and `third_party` for Phase 7. Skel's CI does not use Bazel.
+
+Repeat the Phase 4 Linux build and smoke suite after each commit. If a test,
+helper or install check fails, revert that commit and find the missing
+dependency before continuing.
+
+**Exit check.** The ordinary product build reaches none of `codex-tui`,
+`codex-app-server`, `codex-app-server-client`, `codex-exec`, `codex-cli` or
+`codex-code-mode-host`. Skel's dependency tree matches the Phase 4 tag on both
+targets. The release binary, both protocol suites, helper execution and retained tests pass
+on Apple Silicon and the Linux smoke worker. Core's integration results match
+step 2, apart from the tests listed as retired. Compare behavior to the frozen
+Phase 4 build with the same fixtures. Explain every remaining app-server-related package by its path.
+
 ### Phase 5. Minimal prompt, minimal toolset and model-managed context
 
-**One phase, two stages, one gate before the last pruning steps.** Stage A pairs a
+**One phase, two stages, after the deletions.** Changes to Rust code start once
+[Phase 6](#phase-6-remove-unused-applications) has passed. Stage A pairs a
 Freehand-inspired minimal prompt with a Pi-inspired minimal toolset. Stage B
 finds out whether a model can decide what to forget. On 16 December 2026
 the context work moved here from Phase 8, following the
@@ -516,7 +638,8 @@ because they share a model, a workload and their prerequisites.
 
 **Keep the two measurements separate.** Stage A changes the prompt and
 tools against the frozen Phase 4 build, with runtime context management
-unchanged. Stage B changes only context management against the frozen
+unchanged. Phase 6 must leave Skel's dependency tree as it was, so that build
+is still the right control. Stage B changes only context management against the frozen
 Stage A build. The short prompt alters how much of the window is free, so
 Stage B starts after Stage A's prompt and tools are settled. Land each
 change as its own commit behind its own opt-in setting.
@@ -546,7 +669,7 @@ control and candidate at the same reasoning effort.
   that a stock configuration file reproduces weakens the case for the fork.
   Use a frozen binary built at the fork's base revision, kept outside the
   repository as Phase 0 requires. The comparison must not depend on the old
-  targets still building here, because Phase 6 removes them early.
+  targets still building here, because Phase 6 has removed them.
 - **Sampling is not fixed.** DeepSeek ignores temperature while thinking.
   Repeat each task enough to see the spread before comparing arms.
 - **The result is for this model.** In the Freehand paper an earlier Flash
@@ -594,8 +717,7 @@ pilot disagreements only if a tighter claim is needed.
   public repositories.
 - Run the frozen stock Codex binary against the same endpoint once, to
   confirm the second control works before the comparison depends on it.
-  Record its hash. This run also releases
-  [Phase 6 step 4](#phase-6-remove-unused-applications).
+  Phase 6 saves this binary and no longer waits for this run.
 - Build the [matched workload](#workload-and-controls) and its runner once
   for both stages. No task set exists yet, and this is the longest piece
   of setup. Build the 12 development tasks now. The 24-task holdout is optional
@@ -655,7 +777,9 @@ pilot disagreements only if a tighter claim is needed.
      source check, and reuse the same diff, permission and approval path.
      Offer each model one editor.
 
-   Apply these to Skel only while stock Codex is the control. Check the
+   The shell and patch handlers live in Core, so these are allowed
+   [Core edits](#keep-core-whole). Apply each one to Skel only, behind a
+   setting, so Core's own tests keep passing. Check the
    serialized catalog, pagination and replay on both wires.
 3. **Integrate before Stage B.** Land the two changes separately for review
    and rollback, then exercise them together. Estimate implementation,
@@ -688,7 +812,8 @@ and the arm would repeat the runtime-only result.
 1. **Add one checkpoint operation.** On an opt-in profile, expose a single
    `checkpoint(summary)` tool that replaces older exchanges with the
    model's working summary. Accept it only as a standalone step with no
-   unresolved tool work. Keep the Stage A coding tools unchanged and count
+   unresolved tool work. Declare the tool in Skel and limit the Core edit to
+   replacing the history. Keep the Stage A coding tools unchanged and count
    the extra declaration and step.
    - Show a one-line meter after each step with the tokens in use and the
      window size, as Freehand does. A model cannot time a checkpoint it
@@ -725,96 +850,13 @@ instructions, invalid checkpoints and notes, and session isolation. Verify
 that earlier constraints survive, superseded instructions stay superseded
 and side effects occur once. Disabling either feature restores runtime-only
 behavior without losing history. Document rollback and publish the paired
-results. Freeze this build as the control for the remaining pruning.
+results. Freeze this build as the control for Phases 7 and 8.
 
 Make the winning arm the default when it meets the adoption rule at the
 top of this phase. Prefer the note if it does as well as replacement. Drop
 both if neither matches runtime-only compaction on quality with fewer
 tokens. Smaller models retain runtime-managed context by default. Defer
 selective removal of single exchanges and cross-session memory.
-
-### Phase 6. Remove unused applications
-
-Pruning is split by what each step depends on, so that only the steps
-that need Phase 5 results wait for them.
-
-| Steps | When | Control for the deletion |
-| --- | --- | --- |
-| 1 to 3, analysis only | Alongside Phase 5, starting now | None, they change nothing in the tree |
-| 4, outer applications | After the Phase 4 exit check, including native Linux, and after the frozen stock Codex binary has run against the Phase 5 endpoint. Before the Stage A tool redesign. | The frozen Phase 4 build |
-| 5 and 6, optional runtimes and the model catalog | After the Phase 5 exit check | The frozen Phase 5 build |
-
-Step 7 applies to every deletion. Step 4 rewrites workspace manifests and
-tests while Phase 5 edits core, so alternate the two. Finish step 4 and
-rerun the Phase 4 fixtures before starting the tool redesign, and rebase
-any open Phase 5 branch onto the result. If step 4 is not finished when
-Stage A is ready, start Stage A and resume step 4 at the Stage A check.
-Repeat the Phase 4 Linux build and smoke suite after each pruning step.
-Land each numbered step as a separate reversible commit. Keep a green build at
-each boundary. If a test, helper or install check fails, restore the last affected
-group and locate the missing dependency before continuing.
-
-1. **Establish the retained set.** Run
-   `python3 scripts/agent_dependency_graph.py --members skel codex-config-schema`.
-   Use `skel` as the product root and `codex-config-schema` as a development
-   root. Add explicit roots for shipped helpers and retained tests. The
-   [script](scripts/agent_dependency_graph.py) lists the full manifest union
-   and marks production membership separately for each target. Compare the
-   paths, locked package identities and enabled features before and after pruning.
-2. **Test a projected workspace.** Copy the retained packages and required assets
-   into a temporary clean tree. At `702726d802`, Skel needs **134** local
-   manifests, **135** with the [schema generator](codex-rs/config-schema/src/main.rs#L21)
-   and **136** if shipping [bubblewrap](codex-rs/bwrap/build.rs#L14) as well.
-   Both [reduced workspaces](codex-dependency-assessment.md#current-pruning-inventory)
-   reproduced the macOS Skel dependency tree. Recompute after each dependency
-   change and verify vendored sources, Linux builds and tests separately.
-3. **Find dependencies Cargo cannot see.** Inventory `build.rs`, `include_*`,
-   generated schemas, migrations, model catalog, prompts, shell assets, helper
-   aliases, installed resources, test fixtures and package scripts. Search for
-   `cargo_bin`, `CARGO_BIN_EXE_`, `Command::new` and hard-coded paths. Migrate
-   [tests that discover old executables](codex-rs/core/tests/common/test_codex.rs#L1080)
-   to the new binary or a dedicated fixture. Retire application-only tests only
-   after covering the product behaviors they protected. Run with the old binaries
-   absent from `PATH` and an empty build directory.
-4. **Remove the outer applications.** Retire the sample once its checks are covered by Skel.
-   Remove the old CLI, exec and TUI targets, their private clients, benches and
-   packaging once the retained set excludes them. Then remove app-server,
-   daemon, transport, cloud and migration packages outside that set. Preserve
-   `app-server-protocol`, [`app-server/tests/common`](codex-rs/app-server/tests/common/Cargo.toml)
-   and other referenced test descendants. Core tests still reach
-   [`codex-app-server-remote-client`](codex-rs/message-board-mcp/Cargo.toml#L25)
-   through `codex-message-board-mcp`. Remove an unneeded parent manifest
-   independently of a retained child directory.
-5. **Resolve optional runtimes explicitly.** Exclude the V8 proof of concept,
-   code-mode host/runtime, unused plugin and voice hosts, and their unique
-   dependencies only after verifying direct tools on the supported models.
-   Remove the [V8 patch](codex-rs/Cargo.toml#L716) when its last consumer is gone.
-   Skel [overrides Code Mode entries](docs/skel/README.md) to use direct tools.
-   Complete a live repair on one of those models before removing the host. Keep
-   the stock Code Mode run in the control suite. Remove provider launch helpers
-   such as Ollama and LM Studio only when direct HTTP to already-running servers
-   and the profile tests cover their replacement. Retain `exec-server`, the
-   sandbox helpers, networking policy and the editor.
-6. **Trim the model catalog.** Start once Skel's own prompt has passed Phase 5
-   and stock Codex no longer needs the bundled text. Of the 739 KB in
-   [models.json](codex-rs/models-manager/models.json), about 302 KB is prompts,
-   380 KB is other model messages and 40 KB is metadata. Remove the prompts and
-   the messages Skel does not use. Keep context windows, output limits, patch
-   and image support and reasoning levels. Without them every model gets the
-   272,000-token and 10,000-byte fallbacks and no patch tool. Check whether the
-   older `*_prompt.md` files in [core](codex-rs/core/) still have any users.
-7. **Reconcile each deletion with Cargo.** Update workspace members, inherited
-   dependency paths, patches and default build targets together. Permit only
-   explained lockfile changes. Compare name, version and source before and after.
-   Run locked metadata and trees for both targets. Build from an empty target
-   directory and exercise the installed binary outside the checkout. A successful
-   `cargo check` alone cannot prove the retained resources are complete.
-
-**Exit check.** The ordinary product build reaches none of `codex-tui`,
-`codex-app-server`, `codex-app-server-client`, `codex-exec` or `codex-cli`.
-The release binary, both protocol suites, helper execution and retained tests pass
-on Apple Silicon and the Linux smoke worker. Compare behavior to the deletion control with the
-same fixtures. Explain every remaining app-server-related package by its path.
 
 ### Phase 7. Simplify the remaining repository
 
@@ -835,14 +877,20 @@ same fixtures. Explain every remaining app-server-related package by its path.
   The Phase 5 list of accepted features and tools is the first line of
   defense for whatever stays compiled in.
   Preserve managed controls. If mandatory policy requires an unavailable service,
-  refuse the incompatible session with a clear reason.
-- Stop routine stripping at the application boundary. For an expensive remaining
-  subsystem, list **all** incoming edges with `cargo tree -i` and the graph
-  script, measure the relevant cost, then attempt one change. For example, MCP
-  also arrives through [core-plugins](codex-rs/core-plugins/Cargo.toml#L30) and
-  [the extension API](codex-rs/ext/extension-api/Cargo.toml#L26). Remove a
-  registration, retest behavior, then remove unreachable code and dependencies.
-  Keep the change only if the measured benefit justifies the new code and tests.
+  refuse the incompatible session with a clear reason. Make these changes from
+  Skel's configuration and registrations where possible.
+- **Trim the model catalog** once Skel's own prompt has passed Phase 5. The
+  catalog sits outside Core, and the saved stock binary carries its own copy. Of the 739 KB in
+  [models.json](codex-rs/models-manager/models.json), about 302 KB is prompts,
+  380 KB is other model messages and 40 KB is metadata. Remove the prompts and
+  the messages Skel does not use. Keep context windows, output limits, patch
+  and image support and reasoning levels. Without them every model gets the
+  272,000-token and 10,000-byte fallbacks and no patch tool. Leave the
+  `*_prompt.md` files in [core](codex-rs/core/) alone.
+- Do not cut further into Core or the crates it needs. Reopen
+  [that decision](#keep-core-whole) only if one subsystem has a measured cost in
+  build time, startup or maintenance that matters to a user. List **all** of its
+  incoming edges with `cargo tree -i` and the graph script before proposing a cut.
   Preserve [Linux helper pinning](codex-rs/sandboxing/src/linux.rs#L254) and the
   [Linux integration tests](codex-rs/linux-sandbox/Cargo.toml#L45).
 
@@ -854,18 +902,24 @@ performance claim.
 
 ### Phase 8. Requalify context management after pruning
 
-[Stage B of Phase 5](#stage-b-model-managed-context) built and measured
-model-managed context before pruning finished. Repeat its fixtures and its paired
-comparison on the Phase 7 build, with the same model, tasks and settings.
+Phase 6 now runs first, so [Stage B of Phase 5](#stage-b-model-managed-context)
+is already measured without the old applications. Only Phase 7 can still change
+what the model sees, through the catalog trim and the startup changes. Compare
+the serialized requests of the Stage B and Phase 7 builds on both release routes.
 
-**Exit check.** The pruned build matches the Stage B results on macOS
-and Linux. Explain any difference before release.
+- **If they match**, run the Stage B fixtures on the Phase 7 build.
+- **If they differ**, also repeat the paired comparison with the same model,
+  tasks and settings.
+
+**Exit check.** The Stage B fixtures pass on the Phase 7 build on macOS and
+Linux. Every change in the requests is explained, and the comparison is repeated
+if there was one.
 
 ### Phase 9. Benchmark and release
 
 1. Run the [evaluation](#how-to-choose-a-default). Compare frozen stock with
-   the thin host on Responses, then compare the qualified pre-pruning host before and after
-   pruning on each release route. Use DeepSeek Flash for the hosted runs. Use runtime management for these comparisons. Evaluate
+   the thin host on Responses, then compare the Phase 5 and Phase 7 builds on
+   each release route. Use DeepSeek Flash for the hosted runs. Use runtime management for these comparisons. Evaluate
    Phase 5 Stage B context management separately against the same build with it disabled.
    Compare protocols only where the same model, server,
    tool surface and task can be held fixed. Report remaining differences.
@@ -1208,7 +1262,7 @@ For hosted runs interleave variants to reduce service-load bias.
 | Resource cost | Total measured spend across all attempts divided by passes, or unavailable when billing is opaque. Record peak CLI and server memory, system pressure, swap change and loaded context. A missing counter is unknown. Zero passes means no finite cost per pass. |
 
 Use the new host's JSONL events and an external clock. Capture a mapping to
-[stock exec events](codex-rs/exec/src/exec_events.rs#L50) before Phase 6 step 4 removes that crate. Turn
+[stock exec events](codex-rs/exec/src/exec_events.rs#L50) before Phase 6 removes that crate. Turn
 totals cannot explain each request. Use [tool lifecycle observations](codex-rs/core/tests/suite/tool_observation_tests.rs#L20)
 and [inference attempts](codex-rs/rollout-trace/src/inference.rs#L22) for missing timings.
 Do not add reasoning tokens to output a second time. Use the pinned provider's rate table
