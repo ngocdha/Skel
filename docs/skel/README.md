@@ -740,6 +740,29 @@ It never puts the verifier or reference solution in the test checkout.
 The PTY case answers three scripted, fixture-specific approvals. Only run
 the harness against binaries you trust.
 
+### Linux CI
+
+The [Linux workflow](../../.github/workflows/skel-linux.yml) runs on GitHub's
+x86-64 Ubuntu 24.04 runner. Every pull request and push to `main` runs the
+suite above, unless only docs changed. It then runs
+[check_linux_sandbox.py](../../scripts/check_linux_sandbox.py), which fails if
+a sandbox test skipped itself. Tests for Windows Subsystem for Linux may skip.
+One test needs root, so the script runs it again with sudo.
+
+Starting the workflow by hand also builds the release binary, records its
+SHA-256, runs the fixtures against it and runs Skel's release tests. That is
+the build Phase 4 qualifies. The run summary lists the commit, distribution,
+kernel, toolchain and bubblewrap version.
+
+```sh
+gh workflow run skel-linux.yml --repo ngocdha/Skel
+```
+
+The [setup action](../../.github/actions/setup-skel-linux/action.yml) lifts
+Ubuntu's AppArmor limit on user namespaces, which bubblewrap needs, and opens
+`/dev/net/tun`. Claude runs against its fixture only. No job has a secret or
+contacts a model.
+
 ## Phase 4 qualification
 
 The initial 14 December 2026 offline checks used isolated homes, synthetic credentials
@@ -870,6 +893,11 @@ themselves and still count as passed. They passed with it. With 7.7 GB of
 memory, set `CARGO_BUILD_JOBS=1` and link Core's test binary with the
 toolchain's `rust-lld`. GNU ld ran out of memory. This run doesn't replace the
 native x86-64 check.
+
+A rehearsal of the [Linux CI](#linux-ci) suite job passed the same day in an
+Ubuntu 24.04 ARM64 container with bubblewrap 0.9.0 and an empty build folder.
+All 12 steps of `test_skel.py` passed, including the two tests above, and no
+sandbox test skipped except one for WSL. The release job has not run anywhere.
 
 The earlier device build based on `f8a7083f72` also passed the route
 checks, 19 Responses cases, 51 Chat cases including two inspection controls, 38 recovery cases and two
