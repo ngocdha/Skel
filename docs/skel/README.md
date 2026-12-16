@@ -199,7 +199,7 @@ show how to select the protocol independently of where the model runs.
 | --- | --- | --- |
 | Built-in `openai` | Responses | Experimental, fixtures only since 16 December 2026. Uses the configured credential store in the isolated home, HTTP and eligible WebSockets. |
 | `chatgpt` | Responses | Experimental, fixtures only since 16 December 2026. [ChatGPT subscription](#run-with-chatgpt) with a per-launch spending confirmation and the public OpenAI endpoint. |
-| `claude_code` | Hosted subprocess | [Claude Code](#use-claude-code) returns a single validated proposal using an explicitly verified Team seat. |
+| `claude_code` | Hosted subprocess | Experimental, fixtures only since 16 December 2026. [Claude Code](#use-claude-code) returns a single validated proposal using an explicitly verified Team seat. |
 | `hosted_chat` | Chat | Streams over HTTPS to a pinned domain with a `/v1` base and `env_key = "HOSTED_CHAT_API_KEY"`. |
 | `hosted_responses` | Responses | Sends full history over HTTPS to one pinned address with `env_key = "HOSTED_RESPONSES_API_KEY"`. See [Use DeepSeek](#use-deepseek). |
 | Custom loopback provider such as `device_chat` | Chat | Streams text and direct function calls over HTTP without a hosted key. |
@@ -598,6 +598,10 @@ sessions and consumes included usage. It never overwrites an existing profile.
 
 ## Use Claude Code
 
+**Experimental since 16 December 2026.** No more live runs are planned, and
+this route is not supported in a release. Its offline fixtures still run. The
+steps below describe how it worked when it passed on macOS.
+
 This opt-in hosted route sends instructions, transcript, tool schemas and tool
 results to Claude via the official CLI. Only use it with projects approved for
 hosted processing. It requires the native Claude Code 2.1.346 installation,
@@ -804,7 +808,7 @@ tree based on `420c4962bb`. Its SHA-256 was
 | Hosted Chat | 13 recovery cases passed over loopback TLS. Partial groups and a changed host stopped before a proxy connection. | Pending |
 | Hosted Responses | Five [loopback TLS cases](../../scripts/verify_skel_hosted_responses.py) passed, including HTTP fallback after a rejected upgrade, repair and cold resume with a rotated synthetic key. | Pending |
 | Custom hosted Responses | Seven [loopback TLS cases](../../scripts/verify_skel_custom_responses.py), four verifier cases and 23 [recovery cases](../../scripts/verify_skel_recovery.py) passed, including interrupted writes and a torn checkpoint. | [DeepSeek Flash](#verify-deepseek-responses) passed default and zero-temperature probes, a verified repair, [post-turn compaction and cold resume](#check-compaction-and-resume), and [again](#repeat-on-the-phase-4-code) on the Phase 4 code. Crash tests used loopback only. |
-| Claude Code Team | 26 [fixture cases](../../scripts/verify_skel_claude.py) passed, including rejected credentials, policy change, duplicate proposals, quota recovery, denial and child cancellation. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64. Native Linux remains open. |
+| Claude Code Team | 26 [fixture cases](../../scripts/verify_skel_claude.py) passed, including rejected credentials, policy change, duplicate proposals, quota recovery, denial and child cancellation. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64. Never run live on Linux. [No more live runs are planned](../../skel-plan.md#subscription-only-qualification). |
 | ChatGPT subscription | [Browser callback](../../codex-rs/skel/src/chatgpt/browser.rs), [signed-token and refresh tests](../../codex-rs/skel/src/chatgpt_tests.rs) and [credential isolation](../../scripts/verify_agent_routes.py) passed on macOS arm64. | Open-source sign-in and public catalog access passed. [Automated browser spending check](#check-spending-controls-on-a-personal-plan) passed on macOS for one Plus account. Batch and interactive repairs, cold resume, denial and interruption passed on macOS arm64. Direct CLI access to billing settings, live refresh and sign-out qualification, and native Linux checks remain open. |
 
 On 15 December, Skel registered with OpenAI’s open-source browser flow

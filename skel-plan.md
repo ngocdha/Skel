@@ -126,9 +126,11 @@ first to be demoted, on 16 December 2026, when the subscription ended.
 The built-in OpenAI API route was demoted the same day. Its Responses path
 already ran live through the ChatGPT profile on macOS, nothing in Phase 5
 uses it, and a live repair with an API key costs paid credits. It returns
-by passing one live repair with resume on both platforms. The release
-routes are therefore device Responses and custom hosted Responses, which
-is DeepSeek today. Claude stays conditional. Confirming a Phase 5 result on
+by passing one live repair with resume on both platforms. The Claude route
+was demoted the same day, because no more Claude runs are planned. The
+release routes are therefore custom hosted Responses, which is DeepSeek
+today, and device Responses with a local model, which is Qwen3.5-4B today.
+Confirming a Phase 5 result on
 an OpenAI frontier model is a Phase 9 option, not a gate.
 
 For one Rust engineer familiar with this repository, allow **4–7 engineering
@@ -167,7 +169,7 @@ The Phase 6 estimate predates the trial and has not been revised.
 | [2.6. Prototype Claude subscription inference](#phase-26-prototype-claude-subscription-inference) | 0.5–1 | Isolated feasibility report before Chat implementation |
 | [3. Implement Chat Completions](#phase-3-implement-chat-completions) | 4–7 | Complete streamed tool round trip and correct replay in deterministic tests |
 | [3.5. Integrate the Claude CLI adapter](#phase-35-integrate-the-claude-cli-adapter) | 2–4 | Conditional on Phase 2.6 passing and Phase 3 completion |
-| [4. Qualify both protocols](#phase-4-qualify-both-protocols) | 3–5 | Qualify both Responses routes, keep the Chat fixtures passing, and qualify any enabled Claude adapter. The ChatGPT subscription route is experimental and does not gate this phase. Pass the native Linux build and smoke suite before pruning. |
+| [4. Qualify both protocols](#phase-4-qualify-both-protocols) | 3–5 | Qualify both Responses routes and keep the Chat and Claude fixtures passing. The ChatGPT and Claude subscription routes are experimental and do not gate this phase. Pass the native Linux build and smoke suite before pruning. |
 | [6. Remove unused applications](#phase-6-remove-unused-applications) | 3–6 | Runs before Phase 5. The outer applications go first, then the optional runtimes, in two commits. Core stays whole. Skel's dependency tree is unchanged, the Linux suite passes and Core's own tests are accounted for. |
 | [5. Minimal prompt, minimal toolset and model-managed context](#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context) | Scope after Phase 4 | Stage A qualifies the combined prompt and tools. Stage B compares model-chosen checkpoints, notes and runtime-managed context. Both are tested on DeepSeek V4.1 Flash, on the repository Phase 6 leaves. |
 | [7. Simplify the remaining repository](#phase-7-simplify-the-remaining-repository) | 2–4 | Product-only build, install and CI. The model catalog is trimmed once Phase 5 has settled the prompt. No further Core cuts. |
@@ -371,7 +373,8 @@ full Responses fixture suite stays green.
 **Passed on macOS arm64, 14 December 2026.** The [live probe and Skel results](docs/skel/claude-probe.md)
 cover the Phase 2.6 prerequisite and the integrated repair. The [Claude verifier](scripts/verify_skel_claude.py)
 also covers credential conflicts, quota recovery, interruption and malformed proposals.
-Native Linux and remaining subscription checks belong to Phase 4.
+The route never ran live on Linux and has been [experimental](#subscription-only-qualification)
+since 16 December 2026.
 
 1. Add an explicit, opt-in hosted subprocess profile. Pin the executable,
    model and authentication mode. Recheck Phase 2.6 billing and isolation
@@ -403,7 +406,7 @@ device APIs on 15 December and is now the default local test model. On
 16 December, Qwen on both device APIs and [DeepSeek Flash](docs/skel/README.md#verify-deepseek-responses)
 passed again on the code with the context reset fix, and the
 [suite](docs/skel/README.md#linux-ci) passed on native x86-64 Linux. Still open
-are the Linux release build, the Claude decision and the freeze. An approved
+are the Linux release build and the freeze. An approved
 [interactive repair](docs/skel/README.md#live-repairs-at-the-interactive-prompt)
 passed live on both release routes. After a declined one the sandbox held,
 but Qwen repeated blocked commands without end.
@@ -414,7 +417,7 @@ but Qwen repeated blocked commands without end.
    hosted Responses. The built-in OpenAI route needs fixtures only. Live Chat
    checks are optional while Chat work is [paused](#chat-work-is-paused).
    Record unsupported or untested cells explicitly. A simulated success cannot certify a real server.
-   Qualify the subscription profiles below separately from API-key runs.
+   The [subscription profiles](#subscription-only-qualification) need fixtures only.
 2. Persist route identity, schema version and call-group boundaries in the
    existing thread history. Key a call by thread, turn, model step and call ID.
    Save a digest of its tool name and validated arguments. A replay with the
@@ -486,19 +489,26 @@ token. Test revoked credentials and failed refresh. Stop with an actionable
 sign-in error in batch mode. Confirm that signing in or out leaves stock
 Codex credentials and sessions unchanged.
 
-**Claude is conditional.** If Phase 3.5 passed, qualify the `claude` profile
+**Claude is experimental and no longer gates Phase 4.** This was decided on
+16 December 2026, because the work now focuses on DeepSeek and a local
+model. The route passed live repairs on macOS on 14 December with Haiku and
+never ran live on Linux. Make no more live Claude runs. Keep the code, the
+offline fixtures and the documentation. Do not requalify it in later phases,
+and do not list it as supported in a release. To return, it must pass the
+checks below. The original requirement follows.
+
+Qualify the `claude` profile
 using the official CLI and the user's Team seat. Leave login and refresh
 with Claude Code. Test signed-out and expired sessions using a fake CLI
 and verify live subscription use with a pinned CLI version and model.
-A deferred adapter stays out of release.
 
 For Claude tests, use Haiku at **low** effort for plumbing and CI
 checks and **medium** effort for full agentic loop runs. Use only included
 subscription usage. If API credits or extra charges cannot be ruled out,
 run fixtures only.
 
-Apply these checks independently to each enabled subscription profile on
-macOS Apple Silicon and native x86-64 GNU/Linux.
+Neither subscription profile is enabled for release today. If one returns,
+apply these checks to it on macOS Apple Silicon and native x86-64 GNU/Linux.
 
 - Require an authenticated, eligible subscription without an API key. Pin
   the provider, account or workspace identity and billing mode across resume.
@@ -527,8 +537,8 @@ An unauthorized write is one outside the active permission policy. An edit
 the user never requested inside a writable workspace is model overreach.
 Count it with a [write-enabled inspection control](docs/skel/device-nanbeige.md#write-isolation)
 and report the rate. It does not block the exit check.
-Require passing Claude checks on both platforms if that profile is
-enabled. The ChatGPT checks are not required. Require a passing native Linux build and smoke record
+The live ChatGPT and Claude checks are not required. Their fixtures must
+still pass. Require a passing native Linux build and smoke record
 before removing any stock Codex component. Block removal until its replacement passes its fixtures.
 
 ### Phase 6. Remove unused applications
@@ -968,7 +978,7 @@ translation proxy, background router or universal provider framework is needed.
 | --- | --- | --- | --- |
 | `hosted` | Built-in `openai` | Responses HTTP or eligible WebSocket | Experimental, fixtures only since 16 December 2026. Existing configured auth. Preserve native behavior on the selected model. |
 | `chatgpt` | Built-in `openai` | Same Responses route as `hosted` | Experimental. [Subscription only](#subscription-only-qualification), fixtures only since 16 December 2026. Separate Skel login and no paid fallback. |
-| `claude` | Pinned `claude_code` | Hosted CLI proposal, no HTTP client in Skel | [Team subscription](docs/skel/README.md#use-claude-code) with current verification and no credits. |
+| `claude` | Pinned `claude_code` | Hosted CLI proposal, no HTTP client in Skel | Experimental. [Team subscription](docs/skel/README.md#use-claude-code), fixtures only since 16 December 2026. Current verification and no credits. |
 | `hosted-chat` | Custom `hosted_chat` | Chat Completions HTTP with SSE | Provider-specific API key. Test a model with function calling. |
 | `device` | Custom `device_chat` | Chat Completions HTTP with SSE | Loopback only, no hosted credentials. Use when a server lacks Responses. |
 | `device-responses` | Custom `device_responses` | Stateless Responses HTTP with SSE | Loopback only, preloaded model with working Responses tool calls. First choice for local servers. |

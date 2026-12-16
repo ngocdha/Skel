@@ -19,7 +19,8 @@ inspection. Hosted Chat remains unverified against a live provider, and new
 Chat work is [paused](skel-plan.md#chat-work-is-paused).
 The opt-in [Claude Code profile](docs/skel/README.md#use-claude-code)
 passed live Haiku Medium repairs in terminal and batch modes on macOS arm64.
-It requires a verified Team seat with usage credits and paid overage disabled.
+It is now experimental, with fixtures only. Skel focuses on DeepSeek and a
+local model.
 
 ## Try Skel
 
@@ -73,7 +74,7 @@ patch verification, sandbox, approvals and session history across providers.
 | 2.6 | Complete | The [Team probe](docs/skel/claude-probe.md) passed Haiku Low plumbing and repeated Haiku Medium repair and replay checks. |
 | 3 | Complete | Both Chat routes pass deterministic tool, patch, failure and replay checks. The Responses fixtures still pass. |
 | 3.5 | Complete | Claude Code proposes one action per step. Skel validates proposals and owns execution, approvals and resume. |
-| 4 | In progress | [Local checks](docs/skel/README.md#phase-4-qualification) cover the four original routes and custom hosted Responses. Device pressure and write-isolation checks passed. [DeepSeek Flash](docs/skel/README.md#verify-deepseek-responses) passed live repair, compaction and cold resume. The device egress audit and native Linux remain open. The built-in OpenAI API route is experimental, with fixtures only, and its live check is no longer required. The ChatGPT subscription route passed on macOS, is now experimental and no longer gates this phase. |
+| 4 | In progress | [Local checks](docs/skel/README.md#phase-4-qualification) cover the four original routes and custom hosted Responses. Device pressure and write-isolation checks passed. [DeepSeek Flash](docs/skel/README.md#verify-deepseek-responses) passed live repair, compaction and cold resume. The device egress audit and native Linux remain open. The built-in OpenAI API route is experimental, with fixtures only, and its live check is no longer required. The ChatGPT and Claude subscription routes passed on macOS, are now experimental and no longer gate this phase. |
 | 6 | Planned, before 5 | [Delete the old applications](skel-plan.md#phase-6-remove-unused-applications), then the Code Mode, V8 and voice crates, in two commits. [Core stays whole](skel-plan.md#keep-core-whole). Repeat the Linux suite after each. |
 | 5 | Planned | Stage A pairs the Freehand-inspired minimal prompt with the Pi-inspired [four-tool set](docs/skel/minimal-tools-research.md): `exec_command`, `write_stdin`, `apply_patch` where supported, and `read`. Stage B tests [model-managed context](skel-plan.md#stage-b-model-managed-context), comparing model-chosen checkpoints, session notes and runtime compaction. Both are tested on DeepSeek V4.1 Flash only. |
 | 7 | Planned | Simplify the remaining repository, trim the model catalog and require Linux builds and smoke tests in CI. |
