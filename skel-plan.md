@@ -533,9 +533,11 @@ pilot disagreements only if a tighter claim is needed.
   features stay compiled in after pruning, and this bug came from one, so
   the list is what keeps them out of a session.
 - **Done, 16 December 2026.** Fix [code audit](docs/skel/code-audit.md)
-  findings 1–3, so no command starts after an interrupted response, a broken
-  item or an unparsed batch. Both stages run unattended repairs, and the
-  Phase 4 control will include the fix.
+  findings 1–3, 7–9 and 11. No command starts after an interrupted response,
+  a broken item or an unparsed batch. An empty answer or a denial
+  cannot pass as success. Both stages run unattended
+  repairs, and the Phase 4 control will include the fixes. Finding 4 is next. Finding 5 waits for
+  Chat work, 6 is extra protection and 10 belongs with the live sign-out check.
 - Report reads, token usage, compactions and stop reasons in JSONL as
   content-free counters, so runs can be compared without raw session logs.
 - Skel does not know this model. It gets the general prompt, a

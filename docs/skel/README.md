@@ -67,13 +67,19 @@ Read the ID from `thread.started.data.thread_id`. The final record is
 `turn.completed`, `turn.failed`, `turn.denied` or `turn.cancelled`. Startup
 errors can exit before emitting any events. Diagnostics go to stderr.
 
+A declined approval emits `approval.denied` at once, with its `kind` and
+`call_id`. If the turn then fails or is cancelled, the final record keeps that
+type and sets `denied` to true. Do not retry such a turn automatically.
+An unattended turn that ends without any answer text fails. The
+interactive prompt reports the empty answer and stays open.
+
 | Exit | Meaning |
 | ---: | --- |
 | 0 | Turn completed. Verify the work separately. |
 | 1 | Configuration, runtime, model or unsupported request error |
 | 2 | Argument parsing error |
-| 3 | A requested approval was denied |
-| 130 | Cancelled |
+| 3 | A requested approval was denied, even if the turn failed afterwards |
+| 130 | Cancelled, including after a denial |
 
 ## Resume safely
 
@@ -702,7 +708,8 @@ The verifier creates fresh repositories with root and nested instructions, a
 tracked dirty file, a failing Python test and an optional unwanted MCP server.
 The scripted model sends the patch through the shell tool. Core intercepts
 and verifies it. The external verifier compares the complete worktree outside
-`.git` against the expected bytes before executing the test independently.
+`.git` against the expected bytes, file types, link targets and executable
+bits before executing the test independently. It does not follow links.
 It checks the exit status, tool results, restored history and child PID.
 It never puts the verifier or reference solution in the test checkout.
 The PTY case answers three scripted, fixture-specific approvals. Only run

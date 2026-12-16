@@ -189,6 +189,23 @@ def check_identity(cli):
                 f"unexpected result for SKEL_HOME={invalid}: {result.stderr}",
             )
         require(not any(stock.iterdir()), "startup", "stock home modified")
+        # A rejected home must not be created, even when no stock home exists.
+        stock.rmdir()
+        alias = root / "alias"
+        alias.symlink_to(root, target_is_directory=True)
+        for invalid in [
+            stock / "child",
+            root / ".CODEX" / "child",
+            alias / ".codex" / "child",
+        ]:
+            result = help_with(SKEL_HOME=str(invalid))
+            require(
+                result.returncode == 1
+                and "outside ~/.codex" in result.stderr
+                and not invalid.parent.exists(),
+                "startup",
+                f"created a rejected home {invalid}: {result.stderr}",
+            )
 
 
 def check_chatgpt(cli, proxy):

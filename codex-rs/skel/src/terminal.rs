@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use anyhow::bail;
+use anyhow::ensure;
 use codex_core_api::CodexThread;
 use codex_core_api::EventMsg;
 use codex_core_api::Op;
@@ -87,7 +88,27 @@ impl Terminal {
         Ok(())
     }
 
-    async fn approve(&self, kind: &str, details: Value) -> anyhow::Result<bool> {
+    /// Ask for an approval. Remember and report a denial at once, because the
+    /// turn can still fail or be cancelled before it ends.
+    async fn approve(
+        &self,
+        kind: &str,
+        call_id: &str,
+        details: Option<Value>,
+        denied: &mut bool,
+    ) -> anyhow::Result<bool> {
+        let allow = match details {
+            Some(details) => self.ask(kind, details).await?,
+            None => false,
+        };
+        if !allow {
+            *denied = true;
+            self.emit("approval.denied", json!({"kind":kind,"call_id":call_id}))?;
+        }
+        Ok(allow)
+    }
+
+    async fn ask(&self, kind: &str, details: Value) -> anyhow::Result<bool> {
         if self.batch || !std::io::stderr().is_terminal() {
             eprintln!("Denied unattended {kind} request");
             return Ok(false);
@@ -115,8 +136,9 @@ impl Terminal {
             eprintln!("Thread {id}");
         }
         loop {
+            let mut denied = false;
             let result = tokio::select! {
-                result = self.turn(thread, prompt) => result,
+                result = self.turn(thread, prompt, &mut denied) => result,
                 signal = tokio::signal::ctrl_c() => {
                     signal?;
                     Err(Outcome::Cancelled.into())
@@ -131,8 +153,14 @@ impl Terminal {
                     Some(Outcome::Cancelled) => "turn.cancelled",
                     None => "turn.failed",
                 };
-                self.emit(kind, json!({"message":err.to_string()}))?;
-                return Err(err);
+                self.emit(kind, json!({"message":err.to_string(),"denied":denied}))?;
+                // A caller must not retry a declined request because the turn
+                // failed later. Keep the failure as the cause of the denial.
+                return Err(if denied && kind == "turn.failed" {
+                    err.context(Outcome::Denied)
+                } else {
+                    err
+                });
             }
             if self.batch {
                 return Ok(());
@@ -147,7 +175,12 @@ impl Terminal {
         }
     }
 
-    async fn turn(&self, thread: &Arc<CodexThread>, prompt: String) -> anyhow::Result<()> {
+    async fn turn(
+        &self,
+        thread: &Arc<CodexThread>,
+        prompt: String,
+        denied: &mut bool,
+    ) -> anyhow::Result<()> {
         let submission = thread
             .start_turn_if_idle(TurnInputRequest::user_input(vec![UserInput::Text {
                 text: prompt,
@@ -157,7 +190,6 @@ impl Terminal {
         if let StartIfIdleSubmission::NotSubmitted { reason } = submission {
             bail!("turn was not submitted: {reason:?}");
         }
-        let mut denied = false;
         loop {
             match thread.next_event().await.context("read thread event")?.msg {
                 EventMsg::TurnStarted(e) => {
@@ -173,25 +205,26 @@ impl Terminal {
                     )?;
                 }
                 EventMsg::ExecCommandEnd(e) => {
-                    denied |= matches!(e.status, ExecCommandStatus::Declined);
+                    *denied |= matches!(e.status, ExecCommandStatus::Declined);
                     self.emit(
                         "command.finished",
                         json!({"call_id":e.call_id,"status":e.status,"exit_code":e.exit_code}),
                     )?;
                 }
                 EventMsg::PatchApplyEnd(e) => {
-                    denied |= matches!(e.status, PatchApplyStatus::Declined);
+                    *denied |= matches!(e.status, PatchApplyStatus::Declined);
                     if !self.batch {
                         eprintln!("Patch {:?} {:?}", e.status, e.changes.keys());
                     }
                     self.emit("patch.finished", json!({"call_id":e.call_id,"status":e.status,"files":e.changes.keys().collect::<Vec<_>>()}))?;
                 }
                 EventMsg::ExecApprovalRequest(e) => {
-                    let allow = e
+                    // Without an approve option there is nothing to ask.
+                    let details = e
                         .effective_available_decisions()
                         .contains(&ReviewDecision::Approved)
-                        && self.approve("command", json!(e)).await?;
-                    denied |= !allow;
+                        .then(|| json!(e));
+                    let allow = self.approve("command", &e.call_id, details, denied).await?;
                     thread
                         .submit(Op::ExecApproval {
                             id: e.effective_approval_id(),
@@ -201,8 +234,9 @@ impl Terminal {
                         .await?;
                 }
                 EventMsg::ApplyPatchApprovalRequest(e) => {
-                    let allow = self.approve("patch", json!(e)).await?;
-                    denied |= !allow;
+                    let allow = self
+                        .approve("patch", &e.call_id, Some(json!(e)), denied)
+                        .await?;
                     thread
                         .submit(Op::PatchApproval {
                             id: e.call_id,
@@ -214,8 +248,10 @@ impl Terminal {
                     let Some(reply) = thread.permissions_reply(&e).await else {
                         continue;
                     };
-                    let allow = self.approve("permissions for this turn", json!(e)).await?;
-                    denied |= !allow;
+                    let kind = "permissions for this turn";
+                    let allow = self
+                        .approve(kind, &e.call_id, Some(json!(e)), denied)
+                        .await?;
                     reply
                         .send(RequestPermissionsResponse {
                             permissions: if allow {
@@ -239,14 +275,21 @@ impl Terminal {
                     if let Some(error) = e.error {
                         bail!("{}", error.message);
                     }
-                    if let Some(message) = e.last_agent_message {
+                    let answer = e.last_agent_message.filter(|m| !m.trim().is_empty());
+                    if let Some(message) = &answer {
                         if !self.batch {
                             println!("{message}");
                         }
                         self.emit("message", json!({"text":message}))?;
                     }
-                    if denied {
+                    if *denied {
                         return Err(Outcome::Denied.into());
+                    }
+                    if answer.is_none() {
+                        // Someone at the prompt can ask again. A script cannot
+                        // tell this from a finished task unless the turn fails.
+                        ensure!(!self.batch, "the model returned an empty answer");
+                        eprintln!("The model returned an empty answer");
                     }
                     return self.emit("turn.completed", json!({"turn_id":e.turn_id}));
                 }

@@ -95,13 +95,17 @@ fn main() -> ExitCode {
     // Let the runtime and the arg0 alias guard drop before returning the status.
     match arg0_dispatch_with_setup(config::isolate_home, run) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(err) if matches!(err.downcast_ref::<Outcome>(), Some(Outcome::Denied)) => {
-            ExitCode::from(3)
-        }
-        Err(err) if err.is::<Outcome>() => ExitCode::from(130),
         Err(err) => {
-            eprintln!("skel: {err:#}");
-            ExitCode::FAILURE
+            let outcome = err.downcast_ref::<Outcome>();
+            // A bare outcome was already reported. A denial can carry a failure.
+            if outcome.is_none() || err.source().is_some() {
+                eprintln!("skel: {err:#}");
+            }
+            match outcome {
+                Some(Outcome::Denied) => ExitCode::from(3),
+                Some(Outcome::Cancelled) => ExitCode::from(130),
+                None => ExitCode::FAILURE,
+            }
         }
     }
 }

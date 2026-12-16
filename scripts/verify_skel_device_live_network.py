@@ -27,7 +27,7 @@ from qualify_skel_device import (
     shell_requests,
     turn,
 )
-from verify_skel import FIXED, TEST, require, snapshot, verify
+from verify_skel import FIXED, TEST, regular, require, snapshot, verify
 from verify_skel_device_network import CHILD, canaries, guard, validate_guard
 
 SERVER = "ce4429db70553c8e5c3e9ac536443b290ccaea37895d3a790e51938e6eb8ed9c"
@@ -170,7 +170,7 @@ def check_repair(args, root):
             TEST + f"\nimport sys\nsys.argv[1:] = {list(map(str, ports))!r}\n" + CHILD
         )
         expected = snapshot(cwd.parent)
-        expected["nested/counter.py"] = FIXED.encode()
+        expected["nested/counter.py"] = regular(FIXED.encode())
         network = {}
 
         @contextmanager

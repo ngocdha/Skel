@@ -19,6 +19,7 @@ from verify_skel import (
     PROMPT,
     WORKSPACE_ONLY,
     checkout,
+    regular,
     require,
     snapshot,
     verify,
@@ -615,7 +616,7 @@ def check(cli, server, case, root):
 
     thread = run()
     if case == "wide-batch":
-        before["nested/order.txt"] = WIDE_LETTERS.encode()
+        before["nested/order.txt"] = regular(WIDE_LETTERS.encode())
     verify(cwd, before, fixed)
     if case == "wide-batch-invalid":
         require(

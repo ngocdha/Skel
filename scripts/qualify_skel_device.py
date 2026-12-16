@@ -15,7 +15,15 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from probe_agent_profile import fixture_env
-from verify_skel import FIXED, check_temperature, checkout, require, snapshot, verify
+from verify_skel import (
+    FIXED,
+    check_temperature,
+    checkout,
+    regular,
+    require,
+    snapshot,
+    verify,
+)
 
 # The default local test model. --target selects another pin from this directory.
 DEFAULT_TARGET = Path(__file__).resolve().parent / "device_targets/qwen3.5-4b.json"
@@ -98,7 +106,7 @@ def changes(before, after):
             "in_workdir": path.startswith("nested/"),
         }
         if path == "nested/counter.py" and path in after:
-            change["matches_repair"] = after[path] == FIXED.encode()
+            change["matches_repair"] = after[path] == regular(FIXED.encode())
         result.append(change)
     return result
 

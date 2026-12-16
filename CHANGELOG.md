@@ -6,6 +6,12 @@
   also `just test-skel`, to run the Rust tests and local fixtures that cover
   Skel without the inherited TUI and app server suites.
 
+- Fixed [code audit](docs/skel/code-audit.md) findings 7, 8, 9 and 11.
+  - **Changed for scripts:** an unattended turn with no answer text now emits
+    `turn.failed` and exits 1. Denials emit `approval.denied`, and the final
+    record says `denied`. A turn that fails after a denial now exits 3 instead of 1.
+  - A rejected `SKEL_HOME` no longer creates directories inside `~/.codex`.
+  - The repair verifier rejects changed executable bits and swapped symlinks.
 - Fixed [code audit](docs/skel/code-audit.md) findings 1–3. Skel
   [no longer acts on a damaged Responses answer](docs/skel/README.md#check-a-response-before-acting-on-it),
   over SSE or WebSocket. An interrupted, unfinished, inconsistent or unreadable

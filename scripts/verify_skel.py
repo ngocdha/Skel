@@ -6,6 +6,7 @@ import os
 import pty
 import select
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,10 @@ CHECK = "python3 -B test_counter.py && printf test_passed"
 STUDIO_KEY = "UNSLOTH_STUDIO_AUTH_TOKEN"
 STUDIO_TOKEN = "fixture-studio-token"
 STUDIO_PROFILE = Path(__file__).resolve().parents[1] / "docs/skel/studio.config.toml"
+# Answers with nothing to show. The last one follows a tool call and its preamble.
+EMPTY = ("empty", "blank", "empty-after-tool")
+# The turn fails or is cancelled after the approval was already declined.
+DENIED = ("denied", "denied-disconnect", "denied-cancel")
 STUDIO_FAILURES = ("studio-missing", "studio-wrong-key", "studio-redirect")
 # Writes a workspace-write policy must refuse, with a marker from each denial.
 OUTSIDE = {
@@ -108,18 +113,35 @@ def checkout(root, env):
     return cwd
 
 
+def regular(content, executable=False):
+    return ("file", executable, content)
+
+
+def file_entry(path):
+    mode = path.lstat().st_mode
+    if stat.S_ISLNK(mode):
+        return ("link", os.readlink(path))
+    if stat.S_ISREG(mode):
+        return regular(path.read_bytes(), bool(mode & 0o111))
+    return ("other", stat.S_IFMT(mode))
+
+
 def snapshot(repo):
+    """Record each file's type, executable bit and content, or a link's target.
+
+    Links are never followed. Plain directories count only through their files.
+    """
     return {
-        p.relative_to(repo).as_posix(): p.read_bytes()
+        p.relative_to(repo).as_posix(): file_entry(p)
         for p in repo.rglob("*")
-        if ".git" not in p.parts and p.is_file()
+        if ".git" not in p.parts and not (p.is_dir() and not p.is_symlink())
     }
 
 
 def verify(cwd, before, fixed):
     expected = dict(before)
     if fixed:
-        expected["nested/counter.py"] = FIXED.encode()
+        expected["nested/counter.py"] = regular(FIXED.encode())
     require(snapshot(cwd.parent) == expected, "verifier", "unexpected final worktree")
     # Run only after checking the exact source and test, outside the agent process.
     proc = subprocess.run(
@@ -139,6 +161,14 @@ def verify(cwd, before, fixed):
 
 
 class Scenario(Fixture):
+    def do_POST(self):
+        try:
+            super().do_POST()
+        except (BrokenPipeError, ConnectionResetError):
+            # The client left while its answer was held back.
+            if self.server.case != "denied-cancel":
+                raise
+
     def respond(self, request, index):
         case = self.server.case
         if case == "studio-unauthorized" or (
@@ -161,7 +191,10 @@ class Scenario(Fixture):
                     }
                 }
             )
-        if case == "disconnect":
+        if case == "denied-cancel" and index == 2:
+            self.server.arrived.set()
+            self.server.release.wait(timeout=20)
+        if case == "disconnect" or (case == "denied-disconnect" and index == 2):
             return 200, b'data: {"type":"response.created","response":{"id":"cut"}}\n\n'
         if case == "code-mode-model" and index == 1:
             return 200, reply(True, index, patch=DIRECT_PATCH)
@@ -210,13 +243,15 @@ class Scenario(Fixture):
             ],
             "interactive": [PATCH],
             "repair": [PATCH, CHECK],
-            "denied": [PATCH],
+            **{key: [PATCH] for key in DENIED},
+            "empty-after-tool": ["true"],
             "interrupt": ["echo $$ > child.pid; exec sleep 45"],
             "temporary": [TEMPORARY],
             **{case: [ALLOWED + command] for case, (command, _) in OUTSIDE.items()},
         }.get(case, [])
+        created, message, completed = reply(False, index).split(b"\n\n")[:3]
         if index <= len(commands):
-            return 200, reply(
+            call = reply(
                 True,
                 index,
                 call_id=f"call_{index}",
@@ -226,7 +261,14 @@ class Scenario(Fixture):
                     "yield_time_ms": 30000,
                 },
             )
-        return 200, reply(False, index)
+            if case == "empty-after-tool":
+                call = call.replace(created, created + b"\n\n" + message, 1)
+            return 200, call
+        answer = reply(False, index)
+        if case in EMPTY:
+            message = message.replace(b'"OK"', b'" \\n"') if case != "empty" else b""
+            answer = b"\n\n".join(filter(None, (created, message, completed))) + b"\n\n"
+        return 200, answer
 
 
 def trace(request):
@@ -306,7 +348,7 @@ def launch(cli, server, cwd, env, case, resume=None):
     server.case = case
     server.requests, server.arrivals = [], []
     measure = case in ("cold", "warm")
-    if measure:
+    if measure or case == "denied-cancel":
         server.arrived, server.release = threading.Event(), threading.Event()
     metrics = {}
     prompt = "Confirm the previous result." if resume else PROMPT
@@ -336,10 +378,16 @@ def launch(cli, server, cwd, env, case, resume=None):
             pids = []
             if case == "interrupt":
                 pids = wait_for_children(proc, cwd / "child.pid")
+            if case == "denied-cancel":
+                require(server.arrived.wait(timeout=15), "protocol", "no second step")
+                proc.send_signal(signal.SIGINT)
             out, err = proc.communicate(prompt if case == "text" else None, timeout=25)
         except BaseException:
             proc.kill()
             raise
+        finally:
+            if case == "denied-cancel":
+                server.release.set()
     for pid in pids:
         check_stopped(pid)
     try:
@@ -384,7 +432,10 @@ def launch(cli, server, cwd, env, case, resume=None):
             **dict.fromkeys(STUDIO_FAILURES, 1),
             "studio-unauthorized": 1,
             "redirect": 1,
+            **dict.fromkeys(EMPTY, 1),
             "denied": 3,
+            "denied-disconnect": 3,
+            "denied-cancel": 130,
             "interrupt": 130,
             "invalid": 1,
             "overflow": 1,
@@ -434,7 +485,7 @@ def launch(cli, server, cwd, env, case, resume=None):
         # Offer escalation only when someone can approve it.
         require(
             ("sandbox_permissions" in shell["parameters"]["properties"])
-            == (case in ("denied", "interactive", "studio"))
+            == (case in (*DENIED, "interactive", "studio"))
             and "in a PTY" not in shell["description"],
             "protocol",
             "misleading shell tool",
@@ -447,7 +498,35 @@ def launch(cli, server, cwd, env, case, resume=None):
         )
     for marker in ("ROOT_FIXTURE", "NESTED_FIXTURE"):
         require(marker in str(first["input"]), "protocol", f"missing {marker}")
-    if case == "denied":
+    if case in EMPTY:
+        require(
+            kinds[-1] == "turn.failed"
+            and "empty answer" in events[-1]["data"]["message"]
+            and "message" not in kinds,
+            case,
+            f"empty answer not reported: {out[-400:]}",
+        )
+        return
+    if case in DENIED:
+        if cli.kind == "skel":
+            final = {
+                "denied": "turn.denied",
+                "denied-disconnect": "turn.failed",
+                "denied-cancel": "turn.cancelled",
+            }
+            require(
+                kinds[-1] == final[case]
+                and events[-1]["data"]["denied"] is True
+                and [e["data"] for e in events if e["type"] == "approval.denied"]
+                == [{"kind": "patch", "call_id": "call_1"}],
+                case,
+                f"denial not reported: {out[-400:]}",
+            )
+            require(
+                ("skel:" in err) == (case == "denied-disconnect"),
+                case,
+                f"later failure hidden or invented: {err[-400:]}",
+            )
         require(
             len(requests) == 2 and "function_call_output" in str(requests[1]["input"]),
             "protocol",
@@ -662,9 +741,9 @@ def run_case(cli, server, case):
                 server,
                 CODE_MODE_MODEL if case == "code-mode-model" else "fixture-model",
                 "read-only"
-                if case in ("denied", "interactive", "read", "read-pages")
+                if case in (*DENIED, "interactive", "read", "read-pages")
                 else "workspace-write",
-                "on-request" if case in ("denied", "interactive") else "never",
+                "on-request" if case in (*DENIED, "interactive") else "never",
             )
             if case in OUTSIDE:
                 config += WORKSPACE_ONLY
@@ -732,6 +811,33 @@ def run_case(cli, server, case):
             )
 
 
+def check_verifier():
+    """The verifier must notice a change of mode or type that keeps the bytes."""
+
+    def executable(notes):
+        notes.chmod(0o755)
+
+    def link_to_same_bytes(notes):
+        saved = notes.parents[2] / "saved"
+        notes.rename(saved)
+        notes.symlink_to(saved)
+
+    def extra_directory_link(notes):
+        (notes.parent / "alias").symlink_to(notes.parent, target_is_directory=True)
+
+    for change in (executable, link_to_same_bytes, extra_directory_link):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            cwd = checkout(root, fixture_env(root))
+            before = snapshot(cwd.parent)
+            change(cwd / "notes.txt")
+            try:
+                verify(cwd, before, False)
+            except RuntimeError:
+                continue
+            raise RuntimeError(f"verifier: accepted {change.__name__}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     add_cli_options(parser)
@@ -751,7 +857,8 @@ def main():
             "interactive",
             "text",
             "repair",
-            "denied",
+            *DENIED,
+            *EMPTY,
             "invalid",
             "overflow",
             "disconnect",
@@ -762,6 +869,7 @@ def main():
     )
     args = parser.parse_args()
     cli = select_cli(parser, args)
+    check_verifier()
     cases = args.case or [
         "invalid",
         "text",
@@ -779,6 +887,8 @@ def main():
                 "read",
                 "read-pages",
                 "code-mode-model",
+                *DENIED[1:],
+                *EMPTY,
                 "temporary",
                 *OUTSIDE,
                 "redirect",

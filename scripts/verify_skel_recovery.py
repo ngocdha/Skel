@@ -25,6 +25,8 @@ from verify_skel import (
     check_stopped,
     check_temperature,
     checkout,
+    file_entry,
+    regular,
     require,
     snapshot,
     verify,
@@ -574,7 +576,7 @@ def interrupt(cli, server, env, cwd, expected):
     for pid in pids:
         check_stopped(pid)
     for name in ("child.pid", "grandchild.pid"):
-        expected["nested/" + name] = (cwd / name).read_bytes()
+        expected["nested/" + name] = file_entry(cwd / name)
     return events[0]["data"]["thread_id"]
 
 
@@ -593,9 +595,12 @@ def approval(cli, server, env, cwd, case):
             timeout=20,
             check=False,
         )
+        events = [json.loads(line) for line in proc.stdout.splitlines()]
         require(
             proc.returncode == 3
-            and json.loads(proc.stdout.splitlines()[-1])["type"] == "turn.denied",
+            and events[-1]["type"] == "turn.denied"
+            and [e["data"]["kind"] for e in events if e["type"] == "approval.denied"]
+            == ["patch"],
             "unattended approval",
             proc.stderr[-500:],
         )
@@ -1002,20 +1007,14 @@ def check(cli, server, case, root):
         return check_refused_groups(cli, server, root, env, cwd)
     expected = snapshot(cwd.parent)
     if case not in APPROVALS:
-        expected["nested/counter.py"] += (MARKER + "\n").encode()
+        expected["nested/counter.py"] = regular((BROKEN + MARKER + "\n").encode())
     if case == "stale":
-        expected["nested/counter.py"] = EDITED.encode()
+        expected["nested/counter.py"] = regular(EDITED.encode())
     if case == "symlink":
-        expected["other.py"] = BROKEN.encode()
+        expected["other.py"] = regular(BROKEN.encode())
+        expected["nested/counter.py"] = ("link", str(cwd.parent / "other.py"))
 
     def verify_checkout():
-        if case == "symlink":
-            target = cwd / "counter.py"
-            require(
-                target.is_symlink() and target.readlink() == cwd.parent / "other.py",
-                "patch replaced symlink",
-                case,
-            )
         verify(cwd, expected, case == "approve")
 
     def run(prompt, thread=None, failure=False):

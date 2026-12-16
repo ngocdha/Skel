@@ -1,7 +1,10 @@
 use std::net::SocketAddr;
+use std::path::Component;
+use std::path::Path;
 use std::path::PathBuf;
 
 use anyhow::Context;
+use anyhow::bail;
 use anyhow::ensure;
 use codex_cloud_config::managed_config_bundle_loader_for_storage;
 use codex_config::ApplicationRequirementsToml;
@@ -79,6 +82,60 @@ pub(crate) fn network_policy(
     Ok(policy)
 }
 
+/// Resolve a path that may not exist yet through its nearest existing ancestor.
+fn resolve_missing(path: &Path) -> anyhow::Result<PathBuf> {
+    for ancestor in path.ancestors() {
+        let mut resolved = match ancestor.canonicalize() {
+            Ok(resolved) => resolved,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                // Creating a directory here would follow a dangling link.
+                ensure!(
+                    !ancestor.is_symlink(),
+                    "{} is a broken link",
+                    ancestor.display()
+                );
+                continue;
+            }
+            Err(err) => return Err(err).context(format!("resolve {}", ancestor.display())),
+        };
+        for part in path.strip_prefix(ancestor)?.components() {
+            ensure!(
+                matches!(part, Component::Normal(_)),
+                "{} has .. after a missing directory",
+                path.display()
+            );
+            resolved.push(part);
+        }
+        return Ok(resolved);
+    }
+    bail!("cannot resolve {}", path.display())
+}
+
+/// Create Skel's home. Reject one inside the stock home before touching it.
+fn create_home(home: &Path, stock: &Path) -> anyhow::Result<PathBuf> {
+    let check = |home: &Path| {
+        // A missing stock home has no spelling on disk to resolve to, and macOS
+        // ignores case by default. Treat every spelling as the stock home.
+        let stock = resolve_missing(stock)?;
+        let mut parts = home.components();
+        let inside = stock.components().all(|part| {
+            parts
+                .next()
+                .is_some_and(|p| p.as_os_str().eq_ignore_ascii_case(part.as_os_str()))
+        });
+        ensure!(!inside, "choose a home outside ~/.codex");
+        ensure!(home.to_str().is_some(), "SKEL_HOME must be UTF-8");
+        Ok(())
+    };
+    let home = resolve_missing(home)?;
+    check(&home)?;
+    std::fs::create_dir_all(&home)?;
+    // The path can change between the check and the creation.
+    let home = home.canonicalize()?;
+    check(&home)?;
+    Ok(home)
+}
+
 /// Select the host home after arg0 dispatches helpers and before it loads
 /// dotenv or creates aliases.
 pub fn isolate_home() -> anyhow::Result<()> {
@@ -87,14 +144,7 @@ pub fn isolate_home() -> anyhow::Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| user.join(".skel"));
     ensure!(home.is_absolute(), "SKEL_HOME must be absolute");
-    std::fs::create_dir_all(&home)?;
-    let home = home.canonicalize()?;
-    let stock = user.join(".codex");
-    ensure!(
-        !home.starts_with(stock.canonicalize().unwrap_or(stock)),
-        "choose a home outside ~/.codex"
-    );
-    ensure!(home.to_str().is_some(), "SKEL_HOME must be UTF-8");
+    let home = create_home(&home, &user.join(".codex"))?;
     // SAFETY: main is still single-threaded. Child helpers inherit both paths.
     unsafe {
         std::env::set_var("CODEX_HOME", &home);
@@ -733,6 +783,7 @@ pub async fn load(
 #[cfg(test)]
 mod tests {
     use super::Route;
+    use super::create_home;
     use super::load;
     use super::loopback;
     use super::network_policy;
@@ -746,6 +797,48 @@ mod tests {
     use codex_model_provider_info::ModelProviderInfo;
     use codex_model_provider_info::ValidatedRoute;
     use codex_model_provider_info::WireApi;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rejected_home_leaves_the_stock_home_alone() -> anyhow::Result<()> {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let stock = root.join(".codex");
+        symlink(root, root.join("user"))?;
+        symlink(stock.join("child"), root.join("dangling"))?;
+        // The stock home is missing first, then present and reached by a link.
+        for exists in [false, true] {
+            if exists {
+                std::fs::create_dir(&stock)?;
+                symlink(&stock, root.join("link"))?;
+            }
+            for home in [
+                ".codex",
+                ".codex/child",
+                ".CODEX/child",
+                "user/.codex/child",
+                "link/child",
+                "dangling",
+                "dangling/child",
+                "missing/../.codex/child",
+            ] {
+                if home.starts_with("link") && !exists {
+                    continue;
+                }
+                assert!(create_home(&root.join(home), &stock).is_err(), "{home}");
+                assert!(!root.join("missing").exists(), "{home}");
+                assert_eq!(stock.exists(), exists, "{home}");
+                assert!(exists || !root.join(".CODEX").exists(), "{home}");
+            }
+            let home = create_home(&root.join("user/new/home"), &stock)?;
+            assert_eq!(home, root.canonicalize()?.join("new/home"));
+            assert!(home.is_dir());
+        }
+        assert_eq!(std::fs::read_dir(&stock)?.count(), 0);
+        Ok(())
+    }
 
     #[test]
     fn route_selection_keeps_location_and_wire_independent() -> anyhow::Result<()> {
