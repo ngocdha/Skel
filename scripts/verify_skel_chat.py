@@ -392,6 +392,11 @@ def check_compaction(cli, server, root):
         "usage was not requested",
         detail,
     )
+    require(
+        all(PROMPT in str(request["messages"]) for request in server.requests),
+        "task lost",
+        detail,
+    )
     summaries = [i for i, (_, tools) in enumerate(reported) if not tools]
     require(summaries, "no compaction", detail)
     require(peak + 20 < WINDOW, "window filled before compaction", detail)

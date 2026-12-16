@@ -182,6 +182,12 @@ pub async fn resolve_request(
                 }
                 None => (api_provider, ClientRedirectPolicy::Default),
             };
+            // A redirect would carry the transcript to a host that Skel never approved.
+            let redirect_policy = if provider.info().has_validated_route() {
+                ClientRedirectPolicy::Reject
+            } else {
+                redirect_policy
+            };
             resolved_auth.validate_headers(&api_provider.headers)?;
             let runtime_state = resolved_auth
                 .runtime

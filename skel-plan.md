@@ -405,7 +405,8 @@ time. [Qwen3.5-4B](docs/skel/device-qwen.md) passed the same trial on both
 device APIs on 15 December and is now the default local test model. On
 16 December, Qwen on both device APIs and [DeepSeek Flash](docs/skel/README.md#verify-deepseek-responses)
 passed again on the code with the context reset fix, and the
-[suite](docs/skel/README.md#linux-ci) passed on native x86-64 Linux. Still open
+[suite](docs/skel/README.md#linux-ci) passed on native x86-64 Linux. The
+[failure matrix](docs/skel/README.md#failure-matrix) is closed with fixtures. Still open
 are the Linux release build and the freeze. An approved
 [interactive repair](docs/skel/README.md#live-repairs-at-the-interactive-prompt)
 passed live on both release routes. After a declined one the sandbox held,

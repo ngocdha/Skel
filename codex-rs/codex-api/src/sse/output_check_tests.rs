@@ -99,7 +99,14 @@ fn strict_output_rejects_unfinished_or_inconsistent_responses_and_keeps_usage() 
                 ended("response.completed", json!({"id": "other"})),
             ],
         ),
-        ("unfinished tool call", vec![call("a"), opened, completed()]),
+        (
+            "unfinished tool call",
+            vec![call("a"), opened.clone(), completed()],
+        ),
+        (
+            "unfinished tool call",
+            vec![opened.clone(), opened, call("b"), completed()],
+        ),
         (
             "unfinished output item",
             vec![with_item(json!({"status": "incomplete"})), completed()],

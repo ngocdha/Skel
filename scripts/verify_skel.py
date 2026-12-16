@@ -429,6 +429,14 @@ def launch(cli, server, cwd, env, case, resume=None):
                 "command",
                 "missing or replayed patch",
             )
+            for event in events:
+                if event["type"] == "patch.finished":
+                    require(
+                        event["data"]["files"] == [str(cwd / "counter.py")]
+                        and event["data"]["status"] == "completed",
+                        "command",
+                        f"wrong patch report: {event['data']}",
+                    )
         expected = {
             **dict.fromkeys(STUDIO_FAILURES, 1),
             "studio-unauthorized": 1,
@@ -668,6 +676,29 @@ def wait_for_terminal(proc, master, until, expected, timeout=12):
     )
 
     return buf
+
+
+def patch_prompt(data, target):
+    """Check that an approval prompt names one file and shows its exact change."""
+    request = json.loads(data.rsplit(b"Allow patch?", 1)[1].split(b"[y/N]")[0])
+    require(
+        list(request["changes"]) == [str(target)] and not request.get("grant_root"),
+        "approval",
+        "unexpected approval scope",
+    )
+    edit = request["changes"][str(target)]
+    diff = [
+        line
+        for line in edit["unified_diff"].splitlines()
+        if line.startswith(("+", "-"))
+    ]
+    require(
+        edit["type"] == "update"
+        and not edit.get("move_path")
+        and diff == ["-    return n - 1", "+    return n + 1"],
+        "approval",
+        diff,
+    )
 
 
 def interactive(cli, server, cwd, env):

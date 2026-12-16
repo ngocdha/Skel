@@ -25,6 +25,9 @@ TOKEN = "synthetic-responses-only"
 OTHER = "synthetic-claude-only"
 
 
+STATUS = {"unauthorized": 401, "bad-request": 400, "outage": 503, "redirect": 307}
+
+
 class HostedResponses(ChatFixture):
     # The CONNECT listener never resolves this name or forwards connections.
     host = "api.openai.com"
@@ -43,10 +46,10 @@ class HostedResponses(ChatFixture):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         server.requests.append(request)
         index = len(server.requests)
-        if server.case in ("unauthorized", "bad-request", "outage"):
-            self.send_response(
-                {"unauthorized": 401, "bad-request": 400, "outage": 503}[server.case]
-            )
+        if server.case in STATUS:
+            self.send_response(STATUS[server.case])
+            if server.case == "redirect":
+                self.send_header("Location", "https://other.invalid/v1/responses")
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(b'{"error":{"message":"fixture error"}}')
@@ -109,6 +112,10 @@ def check(binary, server, root, case):
         f"responses.temperature = {temperature}" if temperature is not None else ""
     )
     auth = home / "auth.json"
+    if case == "missing-key":
+        auth.unlink()
+        # Keys for the other routes must not be used instead.
+        env.update(HOSTED_RESPONSES_API_KEY=OTHER, HOSTED_CHAT_API_KEY=OTHER)
     server.case = case
     server.rejected_tls = False
     server.requests, server.attempts = [], []
@@ -167,6 +174,8 @@ def check(binary, server, root, case):
             case,
             "route or secrets",
         )
+    elif case == "missing-key":
+        require(not server.attempts, case, "connected without a key")
     elif case == "untrusted-ca":
         require(
             server.rejected_tls and not server.requests,
@@ -176,8 +185,8 @@ def check(binary, server, root, case):
     else:
         require(
             (
-                2 <= len(server.requests) <= 5
-                if case == "outage"
+                2 <= len(server.requests) <= 6
+                if case in ("outage", "redirect")
                 else len(server.requests) == 1
             )
             and events[-1]["type"] == "turn.failed",
@@ -237,6 +246,6 @@ if __name__ == "__main__":
         server.hosted = True
         server.tls = fixture_tls(Path(certs), host=HostedResponses.host)
         server.ca = Path(certs) / "ca.pem"
-        for case in ["repair", "unauthorized", "bad-request", "outage", "untrusted-ca"]:
+        for case in ["repair", *STATUS, "untrusted-ca", "missing-key"]:
             with tempfile.TemporaryDirectory() as temp:
                 check(args.binary.resolve(), server, Path(temp).resolve(), case)

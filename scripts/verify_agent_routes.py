@@ -3,6 +3,7 @@
 import argparse
 import fcntl
 import json
+import socket
 import subprocess
 import tempfile
 import threading
@@ -57,56 +58,87 @@ ENDINGS = {
     ),
     "unfinished-response": ("response.completed", {"status": "incomplete"}),
     "changed-id": ("response.completed", {"id": "resp_other"}),
-}
-BATCH_FAULTS = (
-    "disconnect",
-    "duplicate",
-    "malformed",
-    "retry",
-    *ENDINGS,
-    *(
-        f"{fault}@{place}"
-        for fault in ("bad-frame", "bad-item", "missing-id", "unfinished-call")
-        for place in ("first", "last")
+    "length": (
+        "response.incomplete",
+        {
+            "status": "incomplete",
+            "incomplete_details": {"reason": "max_output_tokens"},
+        },
     ),
-)
+}
+# The reason each damaged answer must report. "@" places the damage before or
+# after a valid call.
+DAMAGED = {
+    "duplicate": "duplicate tool call ID",
+    "malformed": "invalid JSON tool arguments",
+    "interrupted": "interrupted",
+    "unfinished-response": "unfinished response",
+    "changed-id": "response ID changed",
+    "length": "max_output_tokens",
+    **{
+        f"{fault}@{place}": reason
+        for fault, reason in (
+            ("bad-frame", "unreadable stream event"),
+            ("bad-item", "unreadable output item"),
+            ("missing-id", "unreadable output item"),
+            ("refusal", "unreadable output item"),
+            ("unfinished-call", "unfinished output item"),
+        )
+        for place in ("first", "last")
+    },
+}
+
+
+def damaged_reply(fault, index):
+    """A complete answer whose valid call must not run because of one fault."""
+    events = reply(
+        True, index, arguments={"cmd": "printf x >> sentinel", "login": False}
+    ).split(b"\n\n")
+    fault, _, place = fault.partition("@")
+    end = json.loads(events[2].removeprefix(b"data: "))
+    if fault in ENDINGS:
+        kind, changes = ENDINGS[fault]
+        end["type"] = kind
+        end["response"].update(changes)
+        events[2] = b"data: " + json.dumps(end).encode()
+        return b"\n\n".join(events)
+    # Deliver a valid call next to an inadmissible one.
+    other = json.loads(events[1].removeprefix(b"data: "))
+    other["item"]["id"] = "fc_other"
+    if fault != "duplicate":
+        other["item"]["call_id"] = "other"
+    if fault == "malformed":
+        other["item"]["arguments"] = "{"
+    elif fault == "bad-item":
+        other["item"]["name"] = None
+    elif fault == "missing-id":
+        del other["item"]["call_id"]
+    elif fault == "unfinished-call":
+        other["item"]["status"] = "incomplete"
+    elif fault == "refusal":
+        other["item"] = {
+            "type": "message",
+            "id": "msg_other",
+            "role": "assistant",
+            "content": [{"type": "refusal", "refusal": "no"}],
+        }
+    frame = json.dumps(other).encode()
+    if fault == "bad-frame":
+        frame = frame[:60]
+    events.insert(1 if place == "first" else 2, b"data: " + frame)
+    return b"\n\n".join(events)
 
 
 class BrokenBatch(Recorder):
+    """Close the stream after a valid call, before the terminal event."""
+
     def respond(self, request, index):
         if index > 1:
             return 200, reply(False, index)
         events = reply(
             True, index, arguments={"cmd": "printf x >> sentinel", "login": False}
         ).split(b"\n\n")
-        if self.server.fault in ("disconnect", "retry"):
-            return 200, b"\n\n".join(events[:2]) + b"\n\n"
-        fault, _, place = self.server.fault.partition("@")
-        end = json.loads(events[2].removeprefix(b"data: "))
-        if fault in ENDINGS:
-            kind, changes = ENDINGS[fault]
-            end["type"] = kind
-            end["response"].update(changes)
-            events[2] = b"data: " + json.dumps(end).encode()
-            return 200, b"\n\n".join(events)
-        # Deliver a valid call next to an inadmissible one.
-        other = json.loads(events[1].removeprefix(b"data: "))
-        other["item"]["id"] = "fc_other"
-        if fault != "duplicate":
-            other["item"]["call_id"] = "other"
-        if fault == "malformed":
-            other["item"]["arguments"] = "{"
-        elif fault == "bad-item":
-            other["item"]["name"] = None
-        elif fault == "missing-id":
-            del other["item"]["call_id"]
-        elif fault == "unfinished-call":
-            other["item"]["status"] = "incomplete"
-        frame = json.dumps(other).encode()
-        if fault == "bad-frame":
-            frame = frame[:60]
-        events.insert(1 if place == "first" else 2, b"data: " + frame)
-        return 200, b"\n\n".join(events)
+        return 200, b"\n\n".join(events[:2]) + b"\n\n"
 
 
 class CrashRecorder(Recorder):
@@ -493,14 +525,13 @@ def check_broken_batches(cli):
         home = root / "home"
         config = fixture_config(server, "fixture-model", "workspace-write")
         (home / "freehand.config.toml").write_text("")
-        for fault in BATCH_FAULTS:
-            retry = fault == "retry"
+        # verify_skel_recovery.py covers answers that end but are damaged.
+        for retry in (False, True):
             (home / "config.toml").write_text(
                 config.replace("max_retries = 0", "max_retries = 1")
                 if retry
                 else config
             )
-            server.fault = fault
             server.requests.clear()
             result = subprocess.run(
                 cli.args("Check batch."),
@@ -520,13 +551,11 @@ def check_broken_batches(cli):
                 and "command.started" not in result.stdout
                 and not (cwd / "sentinel").exists(),
                 "unsafe Responses batch",
-                f"{fault}: {result.stderr[-300:]} {result.stdout[-500:]}",
+                f"{retry}: {result.stderr[-300:]} {result.stdout[-500:]}",
             )
 
         paths = list((home / "sessions").rglob("*.jsonl"))
-        require(
-            len(paths) == len(BATCH_FAULTS), "missing batch rollout", str(len(paths))
-        )
+        require(len(paths) == 2, "missing batch rollout", str(len(paths)))
         for path in paths:
             check_no_calls(path)
 
@@ -812,6 +841,19 @@ def check_routes(cli, server, proxy):
             f"unexpected Chat redirect behavior: {result.stderr[-500:]} {server.attempts}",
         )
         server.redirect = None
+        # A server that is not running fails the turn without another destination.
+        with socket.socket() as closed:
+            closed.bind(("127.0.0.1", 0))
+            down = f"http://127.0.0.1:{closed.getsockname()[1]}/v1"
+            for config in (base, chat):
+                result = run(config.replace(endpoint, down))
+                require(
+                    result.returncode == 1
+                    and "turn.failed" in result.stdout
+                    and not server.attempts,
+                    "protocol",
+                    f"unavailable server: {result.stdout[-400:]} {server.attempts}",
+                )
         env["HOSTED_CHAT_API_KEY"] = "fixture-only"
         env["CODEX_ACCESS_TOKEN"] = "synthetic-only"
         for config in [base, base.replace('wire_api = "responses"', "")]:
@@ -847,6 +889,7 @@ def check_routes(cli, server, proxy):
                     },
                     {"type": "function_call_output", "call_id": "call_probe"},
                 ]
+                and "printf profile_smoke" in second["input"][-2]["arguments"]
                 and "profile_smoke" in str(second["input"][-1]["output"]),
                 "protocol",
                 "invalid full-history Responses tool round trip",

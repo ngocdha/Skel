@@ -1664,6 +1664,117 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn strict_stream_survives_any_split_and_interleaved_calls() {
+        let call = |id: &str, arguments: &str| {
+            json!({"type": "function_call", "id": format!("fc_{id}"), "call_id": id,
+                "name": "read", "arguments": arguments})
+        };
+        let usage = json!({"input_tokens": 8, "output_tokens": 5, "total_tokens": 13});
+        for (end, tokens) in [
+            (json!({"id": "resp_1", "usage": usage}), Some(13)),
+            (json!({"id": "resp_1"}), None),
+        ] {
+            let mut body = String::from(": ping\r\n\r\n");
+            for event in [
+                json!({"type": "response.created", "response": {"id": "resp_1"}}),
+                json!({"type": "response.output_text.delta", "delta": "héllo 🦀"}),
+                json!({"type": "response.output_item.added", "item": call("a", "")}),
+                json!({"type": "response.output_item.added", "item": call("b", "")}),
+                json!({"type": "response.function_call_arguments.delta", "item_id": "fc_b", "delta": "{\"b\":"}),
+                json!({"type": "response.function_call_arguments.delta", "item_id": "fc_a", "delta": "{\"a\":"}),
+                json!({"type": "response.function_call_arguments.delta", "item_id": "fc_b", "delta": "2}"}),
+                json!({"type": "response.function_call_arguments.delta", "item_id": "fc_a", "delta": "1}"}),
+                json!({"type": "response.output_item.done", "item": call("a", "{\"a\":1}")}),
+                json!({"type": "response.output_item.done", "item": call("b", "{\"b\":2}")}),
+                json!({"type": "response.completed", "response": end}),
+            ] {
+                body.push_str(&format!("data: {event}\r\n\r\n"));
+            }
+            let mut whole = None;
+            for width in [body.len(), 7, 2, 1] {
+                let chunks = body
+                    .as_bytes()
+                    .chunks(width)
+                    .map(|chunk| Ok(Bytes::copy_from_slice(chunk)))
+                    .collect::<Vec<Result<Bytes, TransportError>>>();
+                let mut stream = spawn_response_stream(
+                    StreamResponse {
+                        status: StatusCode::OK,
+                        headers: HeaderMap::new(),
+                        bytes: Box::pin(stream::iter(chunks)),
+                    },
+                    idle_timeout(),
+                    /*telemetry*/ None,
+                    /*turn_state*/ None,
+                    /*strict_output*/ true,
+                );
+                let mut events = Vec::new();
+                while let Some(event) = stream.rx_event.recv().await {
+                    events.push(event);
+                }
+                let calls = events
+                    .iter()
+                    .filter_map(|event| match event {
+                        Ok(ResponseEvent::OutputItemDone(ResponseItem::FunctionCall {
+                            call_id,
+                            arguments,
+                            ..
+                        })) => Some((call_id.as_str(), arguments.as_str())),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(calls, [("a", "{\"a\":1}"), ("b", "{\"b\":2}")]);
+                assert!(events.iter().any(
+                    |event| matches!(event, Ok(ResponseEvent::OutputTextDelta(text)) if text == "héllo 🦀")
+                ));
+                let completed = events
+                    .iter()
+                    .filter_map(|event| match event {
+                        Ok(ResponseEvent::Completed { token_usage, .. }) => {
+                            Some(token_usage.as_ref().map(|usage| usage.total_tokens))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(completed, [tokens]);
+                assert_matches!(events.last(), Some(Ok(ResponseEvent::Completed { .. })));
+                let events = format!("{events:?}");
+                assert_eq!(
+                    &events,
+                    whole.get_or_insert(events.clone()),
+                    "width {width}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silent_stream_times_out() {
+        let mut stream = spawn_response_stream(
+            StreamResponse {
+                status: StatusCode::OK,
+                headers: HeaderMap::new(),
+                bytes: Box::pin(stream::pending()),
+            },
+            Duration::from_secs(60),
+            /*telemetry*/ None,
+            /*turn_state*/ None,
+            /*strict_output*/ true,
+        );
+        // Only header metadata may come before the timeout.
+        let event = loop {
+            match stream.rx_event.recv().await {
+                Some(Ok(ResponseEvent::RateLimits(_))) => {}
+                event => break event,
+            }
+        };
+        assert_matches!(
+            event,
+            Some(Err(ApiError::Stream(message))) if message == "idle timeout waiting for SSE"
+        );
+    }
+
+    #[tokio::test]
     async fn spawn_response_stream_emits_header_events() {
         let mut headers = HeaderMap::new();
         headers.insert("x-request-id", HeaderValue::from_static("req-1"));

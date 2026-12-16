@@ -3403,6 +3403,8 @@ async fn run_journaled_group(
         Ok(admitted) => admitted,
         Err(err) => {
             record_without_calls(sess, step, &mut items).await;
+            // The answer was billed even though none of its calls can run.
+            sess.send_token_count_event(&step.turn).await;
             return Err(err);
         }
     };

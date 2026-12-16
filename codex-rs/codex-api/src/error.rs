@@ -136,6 +136,12 @@ pub(crate) fn parse_terminal_provider_error(
     status: Option<StatusCode>,
 ) -> Option<ApiError> {
     let error = error?;
+    // llama.cpp names this error in `type` and repeats the HTTP status in `code`.
+    if error.get("type").and_then(Value::as_str) == Some("exceed_context_size_error")
+        && matches!(status, None | Some(StatusCode::BAD_REQUEST))
+    {
+        return Some(ApiError::ContextWindowExceeded);
+    }
     let code = error.get("code")?.as_str()?;
     let message = error
         .get("message")
