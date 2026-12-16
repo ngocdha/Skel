@@ -51,7 +51,7 @@ async fn journal_owner_drop_during_intent_recording_blocks_a_second_group() {
             ),
             cancellation_token: cancel.child_token(),
         };
-        vec![(ctx, item, call)]
+        vec![(ctx, DeferredItem::Call(item, call))]
     };
     // Block the intent before history publication and drop the owning future.
     let state = session.state.lock().await;

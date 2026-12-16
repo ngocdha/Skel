@@ -60,8 +60,10 @@ use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
 use crate::skills::emit_explicit_skill_invocations;
 use crate::stream_events_utils::AssistantText;
+use crate::stream_events_utils::DeferredItem;
 use crate::stream_events_utils::HandleOutputCtx;
 use crate::stream_events_utils::TurnItemContributorPolicy;
+use crate::stream_events_utils::after_completed_item;
 use crate::stream_events_utils::finalize_non_tool_response_item;
 use crate::stream_events_utils::handle_non_tool_response_item;
 use crate::stream_events_utils::handle_output_item_done;
@@ -3393,40 +3395,49 @@ async fn run_journaled_group(
     sess: &Arc<Session>,
     step: &StepContext,
     pending: &PendingToolGroup,
-    calls: Vec<(
-        HandleOutputCtx,
-        ResponseItem,
-        crate::tools::router::ToolCall,
-    )>,
+    mut items: Vec<(HandleOutputCtx, DeferredItem)>,
     cancellation: &CancellationToken,
 ) -> CodexResult<()> {
     let fatal = |message: &str| CodexErr::Fatal(message.to_owned());
-    let entries = codex_history::ToolJournalEntry::group(
-        &step.turn.sub_id,
-        &uuid::Uuid::new_v4().to_string(),
-        calls.iter().map(|(_, item, _)| item),
-    )
-    .map_err(fatal)?;
-    let mut refusals =
-        group_refusals(sess, step, calls.iter().map(|(_, _, call)| call))?.map(Vec::into_iter);
-    let intents = calls
+    let (entries, refusals) = match admit_group(sess, step, pending, &items) {
+        Ok(admitted) => admitted,
+        Err(err) => {
+            record_without_calls(sess, step, &mut items).await;
+            return Err(err);
+        }
+    };
+    // Write the whole step in model order. Text can explain the call before it.
+    let mut intents = entries.iter();
+    let records = items
         .iter()
-        .zip(&entries)
-        .map(|((_, item, _), entry)| {
+        .map(|(_, deferred)| {
+            let (DeferredItem::Call(item, _) | DeferredItem::Other(item, _)) = deferred;
             let mut envelope = crate::stream_events_utils::completed_envelope(sess, step, item);
-            envelope.metadata.get_or_insert_default().tool_journal = Some(Box::new(entry.clone()));
+            if matches!(deferred, DeferredItem::Call(..)) {
+                envelope.metadata.get_or_insert_default().tool_journal =
+                    intents.next().cloned().map(Box::new);
+            }
             envelope
         })
         .collect();
-    if pending.0.swap(true, Ordering::AcqRel) {
-        return Err(fatal("unresolved tool group; inspect the working tree"));
-    }
-    sess.record_journal_items(step, intents, super::HistorySource::Internal)
+    sess.record_journal_items(step, records, super::HistorySource::Internal)
         .await?;
     // Constructing a tool future can already start its task. Even a shell
     // command advertised as parallel can mutate the checkout. Wait for its
     // durable result before admitting the next call, including on interrupt.
-    for ((ctx, item, call), entry) in calls.into_iter().zip(entries) {
+    let mut entries = entries.into_iter();
+    let mut refusals = refusals.map(Vec::into_iter);
+    for (ctx, deferred) in items {
+        let (item, call) = match deferred {
+            DeferredItem::Call(item, call) => (item, call),
+            DeferredItem::Other(item, facts) => {
+                after_completed_item(sess, step, &item, facts.as_ref()).await;
+                continue;
+            }
+        };
+        let entry = entries
+            .next()
+            .ok_or_else(|| fatal("missing tool journal entry"))?;
         let future = crate::stream_events_utils::dispatch_journaled_call(
             &ctx,
             &item,
@@ -3450,6 +3461,52 @@ async fn run_journaled_group(
     }
     pending.0.store(false, Ordering::Release);
     Ok(())
+}
+
+fn is_deferred_call((_, item): &(HandleOutputCtx, DeferredItem)) -> bool {
+    matches!(item, DeferredItem::Call(..))
+}
+
+/// Record the other items of a step whose calls will not run.
+async fn record_without_calls(
+    sess: &Session,
+    step: &StepContext,
+    items: &mut Vec<(HandleOutputCtx, DeferredItem)>,
+) {
+    for (_, item) in items.drain(..) {
+        if let DeferredItem::Other(item, facts) = item {
+            record_completed_response_item_with_finalized_facts(sess, step, &item, facts.as_ref())
+                .await;
+        }
+    }
+}
+
+/// Validate a group and claim the thread for it without recording anything.
+fn admit_group(
+    sess: &Session,
+    step: &StepContext,
+    pending: &PendingToolGroup,
+    items: &[(HandleOutputCtx, DeferredItem)],
+) -> CodexResult<(Vec<codex_history::ToolJournalEntry>, Option<Vec<String>>)> {
+    let fatal = |message: &str| CodexErr::Fatal(message.to_owned());
+    let calls = items
+        .iter()
+        .filter_map(|(_, item)| match item {
+            DeferredItem::Call(item, call) => Some((item, call)),
+            DeferredItem::Other(..) => None,
+        })
+        .collect::<Vec<_>>();
+    let entries = codex_history::ToolJournalEntry::group(
+        &step.turn.sub_id,
+        &uuid::Uuid::new_v4().to_string(),
+        calls.iter().map(|(item, _)| *item),
+    )
+    .map_err(fatal)?;
+    let refusals = group_refusals(sess, step, calls.iter().map(|(_, call)| *call))?;
+    if pending.0.swap(true, Ordering::AcqRel) {
+        return Err(fatal("unresolved tool group; inspect the working tree"));
+    }
+    Ok((entries, refusals))
 }
 
 /// Resolve and parse every call before the first one starts. If any is invalid,
@@ -3550,7 +3607,8 @@ async fn try_run_sampling_request(
             "unresolved tool group; inspect the working tree and restart".into(),
         ));
     }
-    let mut deferred_calls = Vec::new();
+    // From the first call onward, hold every item so history keeps model order.
+    let mut deferred_items = Vec::new();
     let turn_context = Arc::clone(&step_context.turn);
     #[expect(deprecated, reason = "Classify feedback using the initial turn cwd.")]
     let diagnostic_cwd = &turn_context.cwd;
@@ -3991,9 +4049,11 @@ async fn try_run_sampling_request(
                     Ok(output_result) => output_result,
                     Err(err) => break Err(err),
                 };
-                if let Some(deferred) = output_result.deferred_tool {
-                    let (item, call) = *deferred;
-                    deferred_calls.push((ctx, item, call));
+                if let Some(deferred) = output_result.deferred {
+                    deferred_items.push((ctx, *deferred));
+                    if !deferred_items.iter().any(is_deferred_call) {
+                        record_without_calls(&sess, &step_context, &mut deferred_items).await;
+                    }
                 }
                 if let Some(tool) = output_result.tool_future {
                     in_flight.push_back(tool);
@@ -4282,7 +4342,7 @@ async fn try_run_sampling_request(
                     });
                 }
                 if let Some(prompt) = retry_prompt {
-                    deferred_calls.clear();
+                    deferred_items.retain(|item| !is_deferred_call(item));
                     sampling_timing_guard.mark_resampled();
                     response_completed = false;
                     response_id_for_assessment = None;
@@ -4463,7 +4523,7 @@ async fn try_run_sampling_request(
     }
 
     if let Some(pending) = journal
-        && !deferred_calls.is_empty()
+        && deferred_items.iter().any(is_deferred_call)
         && outcome.is_ok()
         && response_completed
     {
@@ -4474,10 +4534,12 @@ async fn try_run_sampling_request(
             &sess,
             &step_context,
             &pending,
-            deferred_calls,
+            deferred_items,
             tool_cancellation,
         )
         .await?;
+    } else {
+        record_without_calls(&sess, &step_context, &mut deferred_items).await;
     }
     if !in_flight.is_empty() || !completed_tools.is_empty() {
         let _tool_blocking_timing_guard = turn_context

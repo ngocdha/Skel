@@ -306,6 +306,11 @@ run. Each call gets a recorded result, the invalid one with its error, so the
 model can send a corrected group. Missing files, permissions and command
 failures are still reported by the call itself.
 
+Skel saves the whole step in the order the model sent it before the first
+call starts. Text between two calls stays between them in later requests, on
+disk and after resume. Compaction keeps the latest group's calls and results
+without the text between them.
+
 ## Set the Responses temperature
 
 To hold the requested temperature fixed across prompt trials, add this to
@@ -891,6 +896,9 @@ The suite checks the following behaviors.
   saved checkpoint blocks resume before a request.
 - `refused-groups` pairs valid writes with calls their handlers cannot parse.
   No write runs, each call keeps one result, and a fresh process replays them.
+- `ordered-text` puts Responses text before, between and after two writes. The
+  order and IDs hold in the next request, on disk, after resume and up to
+  compaction. Each write runs once.
 - `interrupted-summary` ends a Responses summary as interrupted. No checkpoint
   is installed and cold resume still has the full history.
 - A context error allows one retry on the four stateless routes. Built-in OpenAI

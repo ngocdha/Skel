@@ -346,10 +346,21 @@ impl Session {
         let (items, images) = self
             .prepare_history_media(&step.turn, model, items, source)
             .await;
-        if items.is_empty()
-            || items
-                .iter()
-                .any(|e| e.metadata.as_ref().is_none_or(|m| m.tool_journal.is_none()))
+        // Text and reasoning can sit between calls, but every call needs an
+        // entry. One entry makes the store sync the whole batch.
+        let journaled = |e: &ResponseItemEnvelope| {
+            e.metadata
+                .as_ref()
+                .is_some_and(|m| m.tool_journal.is_some())
+        };
+        if !items.iter().any(journaled)
+            || items.iter().any(|e| {
+                let call = matches!(
+                    e.item,
+                    ResponseItem::FunctionCall { .. } | ResponseItem::CustomToolCall { .. }
+                );
+                call && !journaled(e)
+            })
         {
             return Err(CodexErr::Fatal("missing tool journal metadata".into()));
         }

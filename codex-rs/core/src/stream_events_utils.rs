@@ -128,7 +128,7 @@ pub(crate) fn completed_envelope(
     }
 }
 
-async fn after_completed_item(
+pub(crate) async fn after_completed_item(
     sess: &Session,
     step_context: &StepContext,
     item: &ResponseItem,
@@ -255,12 +255,19 @@ pub(crate) struct AssistantText {
     pub(crate) is_final_answer: bool,
 }
 
+/// A completed item whose recording waits for the rest of its model step.
+pub(crate) enum DeferredItem {
+    Call(ResponseItem, ToolCall),
+    Other(ResponseItem, Option<FinalizedTurnItemFacts>),
+}
+
 #[derive(Default)]
 pub(crate) struct OutputItemResult {
     pub last_agent_message: Option<AssistantText>,
     pub needs_follow_up: bool,
     pub tool_future: Option<InFlightFuture<'static>>,
-    pub deferred_tool: Option<Box<(ResponseItem, ToolCall)>>,
+    /// Set on route-bound threads, where the caller records items in model order.
+    pub deferred: Option<Box<DeferredItem>>,
 }
 
 pub(crate) struct HandleOutputCtx {
@@ -373,6 +380,11 @@ pub(crate) fn apply_answer_moderation(
     }
 }
 
+fn requires_tool_journal(sess: &Session) -> bool {
+    sess.live_thread()
+        .is_some_and(codex_thread_store::LiveThread::requires_tool_journal)
+}
+
 #[instrument(level = "trace", skip_all)]
 pub(crate) async fn handle_output_item_done(
     ctx: &mut HandleOutputCtx,
@@ -406,12 +418,8 @@ pub(crate) async fn handle_output_item_done(
                 call.tool_name,
             );
 
-            if ctx
-                .sess
-                .live_thread()
-                .is_some_and(|thread| thread.requires_tool_journal())
-            {
-                output.deferred_tool = Some(Box::new((item, call)));
+            if requires_tool_journal(&ctx.sess) {
+                output.deferred = Some(Box::new(DeferredItem::Call(item, call)));
             } else {
                 record_completed_response_item(&ctx.sess, &ctx.step_context, &item).await;
                 output.tool_future = Some(dispatch_call(ctx, call).await);
@@ -454,15 +462,20 @@ pub(crate) async fn handle_output_item_done(
                     )
                     .await;
             }
-            record_completed_response_item_with_finalized_facts(
-                ctx.sess.as_ref(),
-                ctx.step_context.as_ref(),
-                &item,
-                finalized_facts.as_ref(),
-            )
-            .await;
-
-            output.last_agent_message = finalized_facts.and_then(|facts| facts.last_agent_message);
+            output.last_agent_message = finalized_facts
+                .as_ref()
+                .and_then(|facts| facts.last_agent_message.clone());
+            if requires_tool_journal(&ctx.sess) {
+                output.deferred = Some(Box::new(DeferredItem::Other(item, finalized_facts)));
+            } else {
+                record_completed_response_item_with_finalized_facts(
+                    ctx.sess.as_ref(),
+                    ctx.step_context.as_ref(),
+                    &item,
+                    finalized_facts.as_ref(),
+                )
+                .await;
+            }
         }
         // The tool request should be answered directly (or was denied); push that response into the transcript.
         Err(

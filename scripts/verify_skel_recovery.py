@@ -110,6 +110,7 @@ CASES = (
     "invalid-summary",
     "interrupted-summary",
     "refused-groups",
+    "ordered-text",
     "interrupt",
     *APPROVALS,
 )
@@ -264,6 +265,45 @@ def first_summary(server):
     return sum(is_summary(server, r) for r in server.requests) == 1
 
 
+def ordered_step(index, tokens=100):
+    """Put text before, between and after two writes."""
+    calls = [
+        (f"{name}_{index}", f"printf {index} >> sentinel; printf {name}")
+        for name in ("a", "b")
+    ]
+    payload = output(False, index, "Before.", calls, tokens)
+    created, before, first, second, completed = payload.strip().split(b"\n\n")
+    between, after = (
+        before.replace(b"Before.", text).replace(b"msg_", b"msg_" + text[:1])
+        for text in (b"Between.", b"After.")
+    )
+    frames = (created, before, first, between, second, after, completed)
+    return b"\n\n".join(frames) + b"\n\n"
+
+
+def transcript(items):
+    """List assistant messages, calls and results in order, without instructions."""
+    return [
+        (item["content"][0]["text"], item.get("id"))
+        if item["type"] == "message"
+        else (f"{item['type']} {item['call_id']}", item.get("id"))
+        for item in items
+        if "call_id" in item or item.get("role") == "assistant"
+    ]
+
+
+def ordered_transcript(index):
+    return [
+        ("Before.", f"msg_{index}"),
+        (f"function_call a_{index}", f"fc_a_{index}"),
+        ("Between.", f"msg_B{index}"),
+        (f"function_call b_{index}", f"fc_b_{index}"),
+        ("After.", f"msg_A{index}"),
+        (f"function_call_output a_{index}", None),
+        (f"function_call_output b_{index}", None),
+    ]
+
+
 def refused_groups(server):
     return REFUSED if server.chat else REFUSED + REFUSED_RESPONSES
 
@@ -325,6 +365,11 @@ class RecoveryFixture(ChatFixture):
             )
         elif case == "poll-resume":
             payload = poll_step(server, request, index)
+        elif case == "ordered-text" and index in (1, 3):
+            # The second group also fills the window, so compaction keeps it.
+            payload = ordered_step(index, 100 if index == 1 else 12500)
+        elif case == "ordered-text":
+            payload = output(False, index, "OK" if request.get("tools") else SUMMARY)
         elif case in JOURNAL_CASES:
             if index == 1:
                 tokens = 12500 if case == "crash-compaction" else 100
@@ -992,6 +1037,72 @@ def check_refused_groups(cli, server, root, env, cwd):
     )
 
 
+def check_ordered_text(cli, server, root, env, cwd):
+    def run(prompt, thread=None):
+        proc = subprocess.run(
+            cli.args(prompt, resume=thread),
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=25,
+            check=False,
+        )
+        require(proc.returncode == 0, "ordered step", proc.stderr[-800:])
+        return json.loads(proc.stdout.splitlines()[0])["data"]["thread_id"]
+
+    def same(found, expected):
+        # Results get a local ID. Some routes omit every ID from the request.
+        return [text for text, _ in found] == [text for text, _ in expected] and all(
+            actual in (None, wanted)
+            for (_, actual), (_, wanted) in zip(found, expected, strict=True)
+            if wanted
+        )
+
+    thread = run("Run both steps.")
+    live = transcript(server.requests[1]["input"])
+    require(same(live, ordered_transcript(1)), "live order", str(live))
+    (path,) = (root / "home/sessions").rglob("*.jsonl")
+
+    def saved():
+        records = map(json.loads, path.read_text().splitlines())
+        return transcript(r["payload"] for r in records if r["type"] == "response_item")
+
+    stored = saved()[: len(live)]
+    require(
+        same(stored, ordered_transcript(1)) and all(key for _, key in stored),
+        "saved order",
+        str(stored),
+    )
+    # Resume from disk, then compact a second step that also mixes text and calls.
+    run("Run two more.", thread)
+    resumed = transcript(server.requests[2]["input"])[: len(live)]
+    require(resumed == live, "resumed order", str(resumed))
+    require(is_summary(server, server.requests[3]), "compaction", "no summary request")
+    require(
+        same(
+            transcript(server.requests[3]["input"])[-7:],
+            ordered_transcript(3),
+        ),
+        "order before compaction",
+        str(transcript(server.requests[3]["input"])),
+    )
+    run("Confirm what happened.", thread)
+    for request in server.requests[4:]:
+        kept = [text for text, _ in transcript(request["input"]) if text.endswith("_3")]
+        require(
+            kept == [t for t, _ in ordered_transcript(3) if t.endswith("_3")],
+            "group after compaction",
+            str(kept),
+        )
+    require(
+        len(server.requests) == 6 and (cwd / "sentinel").read_bytes() == b"1133",
+        "replayed step",
+        f"{len(server.requests)} requests",
+    )
+
+
 def check(cli, server, case, root):
     server.case = case
     server.requests.clear()
@@ -1005,6 +1116,8 @@ def check(cli, server, case, root):
         return check_journal(cli, server, root, env, cwd)
     if case == "refused-groups":
         return check_refused_groups(cli, server, root, env, cwd)
+    if case == "ordered-text":
+        return check_ordered_text(cli, server, root, env, cwd)
     expected = snapshot(cwd.parent)
     if case not in APPROVALS:
         expected["nested/counter.py"] = regular((BROKEN + MARKER + "\n").encode())
@@ -1259,7 +1372,9 @@ def run_suite(cli, args, parser):
         cases = CASES
         if route.endswith("-chat"):
             # Chat has no interrupted status. Its own suite covers finish reasons.
-            cases = (*(c for c in CASES if c != "interrupted-summary"), "estimate")
+            # A Chat message always carries its text ahead of its calls.
+            responses_only = ("interrupted-summary", "ordered-text")
+            cases = (*(c for c in CASES if c not in responses_only), "estimate")
         elif remote:
             # Hosted overflow is terminal. The built-in provider has a fixed
             # idle timeout, so its delayed headers are covered in Core tests.
