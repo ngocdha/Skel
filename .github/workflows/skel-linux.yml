@@ -1,0 +1,71 @@
+name: Skel Linux x86-64
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "**/*.md"]
+  pull_request:
+    paths-ignore: ["docs/**", "**/*.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+
+jobs:
+  suite:
+    name: Full suite
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - id: setup
+        uses: ./.github/actions/setup-skel-linux
+      - name: Run the Skel suite
+        run: python3 scripts/test_skel.py --offline
+      - name: Check that no sandbox test was skipped
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: python3 scripts/check_linux_sandbox.py --offline
+
+  # The optimized build that Phase 4 qualifies. Start it by hand from the
+  # Actions tab, since it roughly doubles the minutes a run uses.
+  release:
+    name: Release build
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-skel-linux
+      - name: Build the release binary
+        working-directory: codex-rs
+        run: cargo build --release --locked --offline -p skel
+      - name: Record the binary
+        run: |
+          {
+            echo '### Release binary'
+            echo '```'
+            sha256sum codex-rs/target/release/skel
+            file codex-rs/target/release/skel
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      # Cargo may replace the binary while it builds the tests.
+      - name: Keep the recorded binary
+        run: cp codex-rs/target/release/skel "$RUNNER_TEMP/skel"
+      - name: Run the fixtures against it
+        run: python3 scripts/test_skel.py --binary "$RUNNER_TEMP/skel"
+      - name: Run Skel's release tests
+        if: ${{ !cancelled() }}
+        working-directory: codex-rs
+        run: cargo test --release --locked --offline -p skel

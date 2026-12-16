@@ -107,4 +107,5 @@ Skel is an independent project derived from [OpenAI Codex](https://github.com/op
 at revision `e783d554bf`. The [upstream README](CODEX-README.md), [Apache 2.0
 license](LICENSE) and [notices](NOTICE) are preserved. Upstream GitHub Actions
 are archived under `.github/upstream-workflows` pending review for Skel.
+Skel's own [Linux workflow](.github/workflows/skel-linux.yml) is the only active one.
 Upstream issue forms and ownership rules are archived in [.github/upstream](.github/upstream).

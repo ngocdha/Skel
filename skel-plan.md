@@ -419,6 +419,9 @@ the egress, hosted, subscription, Linux and release checks open.
    homes. Record the commit, distribution, kernel, toolchain, sandbox
    prerequisites, binary checksum and results. Cross-compilation alone
    cannot verify runtime behavior.
+   The [Linux workflow](docs/skel/README.md#linux-ci) does this on GitHub's
+   runner when started by hand. It was added on 16 December 2026 and has not
+   run yet.
 5. [Responses temperature](docs/skel/README.md#set-the-responses-temperature)
    is implemented for Phase 5 prompt comparisons. Fixtures cover omission,
    explicit zero, retries and visible rejection without dropping the field.
@@ -810,6 +813,9 @@ same fixtures. Explain every remaining app-server-related package by its path.
 
 - Make the Phase 4 native Linux build and smoke suite a required CI check on
   every pull request and release candidate. Treat missing tests as failures.
+  The [workflow](.github/workflows/skel-linux.yml) already runs on every pull
+  request that changes code. GitHub can only require it once the repository is
+  public or on a paid plan.
 - Make Cargo the release path. Provide build, schema, test, package and install
   commands before retiring unrelated Bazel, JS, SDK, release and CI jobs. Keep
   tooling needed to generate a retained asset until a replacement produces the

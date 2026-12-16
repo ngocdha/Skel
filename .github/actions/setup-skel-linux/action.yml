@@ -1,0 +1,92 @@
+name: setup-skel-linux
+description: Prepare a GitHub-hosted Ubuntu runner to build Skel and test its sandbox.
+
+runs:
+  using: composite
+  steps:
+    - name: Free disk space
+      shell: bash
+      run: |
+        # The build and the crate sources need more than the runner leaves free.
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+        df -h /
+
+    - name: Install build and sandbox packages
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+          build-essential bubblewrap clang cmake libcap-dev libssl-dev pkg-config ripgrep zsh
+
+    - name: Allow the sandbox to run
+      shell: bash
+      run: |
+        # Ubuntu blocks unprivileged user namespaces through AppArmor.
+        for key in kernel.unprivileged_userns_clone=1 kernel.apparmor_restrict_unprivileged_userns=0; do
+          if [[ -e "/proc/sys/$(tr . / <<<"${key%%=*}")" ]]; then
+            sudo sysctl -w "$key"
+          fi
+        done
+        sudo modprobe tun
+        sudo chmod 0666 /dev/net/tun
+        test "$(id -u)" -ne 0
+        bwrap --unshare-user --unshare-pid --unshare-net --ro-bind / / --dev /dev --proc /proc true
+        bwrap --help | grep -q -- --argv0
+
+    - name: Install the pinned Rust toolchain
+      shell: bash
+      working-directory: codex-rs
+      run: |
+        rustup toolchain install
+        rustc --version --verbose
+
+    - name: Restore downloaded crates
+      id: crates
+      uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      with:
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+        key: skel-crates-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('codex-rs/Cargo.lock') }}
+        restore-keys: |
+          skel-crates-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Download locked crates
+      shell: bash
+      working-directory: codex-rs
+      env:
+        CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      run: |
+        cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+
+    # Save now so that a failing test does not force the next run to download
+    # V8's sources again.
+    - name: Save downloaded crates
+      if: steps.crates.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      with:
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+        key: ${{ steps.crates.outputs.cache-primary-key }}
+
+    - name: Record the environment
+      shell: bash
+      working-directory: codex-rs
+      run: |
+        {
+          echo "### ${GITHUB_JOB} environment"
+          echo '```'
+          echo "commit $(git rev-parse HEAD)"
+          . /etc/os-release && echo "$PRETTY_NAME"
+          uname -srm
+          ldd --version | head -1
+          rustc --version
+          python3 --version
+          bwrap --version
+          echo "$(nproc) CPUs, $(free -h | awk '/^Mem:/ {print $2}') memory"
+          echo '```'
+        } | tee -a "$GITHUB_STEP_SUMMARY"
