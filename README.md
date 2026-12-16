@@ -63,8 +63,9 @@ patch verification, sandbox, approvals and session history across providers.
   interruption and resuming safely within the device’s memory budget. The
   [Apple Silicon comparison](docs/skel/baseline/nanbeige.md) demonstrates
   a repair and restart on one setup. It establishes no speed advantage.
-  Two models have passed on llama.cpp. Ollama, LM Studio and native Linux
-  are untested.
+  Two models have passed on llama.cpp. On native Linux, a third has passed
+  only a [read test](docs/skel/README.md#read-test-on-linux) through Unsloth
+  Studio. Ollama and LM Studio are untested.
 
 ## Roadmap
 

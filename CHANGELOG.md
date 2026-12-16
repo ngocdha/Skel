@@ -42,6 +42,10 @@
   live network scripts accept other models with `--target`. The trial script
   tests Skel's default prompt with `--bundled-prompt`.
 
+- Recorded the first local model result on native Linux, a
+  [read test](docs/skel/README.md#read-test-on-linux) with Qwen4-35B-A3B
+  through Unsloth Studio. Repair and resume are untested there.
+
 - Extended the [macOS device network checks](docs/skel/device-nanbeige.md#device-network-checks)
   to cover IPv4 and IPv6 shell denials and live Nanbeige reads and cold
   resume on both APIs with restricted outbound connections. The
