@@ -127,6 +127,29 @@ connection to the model on loopback and rejects any other observed socket.
 Sampling can miss brief connections and does not cover other processes
 or indirect access through system services.
 
+## Repeat on the Phase 4 code
+
+On 16 December 2026, every check above except the 16,384-token window and
+the 0.25 temperature probe was repeated on a `dev-small` build of
+`346640485c`, SHA-256
+`f428c5c941e690779b88bc724985251e6d69bc2f4641f78e8446c544d8ee4529`. This
+code includes the [context reset fix](design-critique.md#an-inherited-context-control-can-strand-a-completed-session).
+The model, server and settings were the pinned ones. All 13 runs passed, and
+the [records](device-qwen-phase4.jsonl) hold the details.
+
+| Check | Chat | Responses |
+| --- | ---: | ---: |
+| Read, repair and resume, trial prompt | 3 of 3 | 3 of 3 |
+| The same, default prompt | 1 of 1 | 1 of 1 |
+| The same, temperature 0 | Not applicable | 1 of 1 |
+| Write-enabled inspection without extra actions | 5 of 5 | 5 of 5 |
+| Network check, read and resume | Passed | Passed |
+| Network check during repair | Passed | Passed |
+
+Repairs took 11.64 to 15.4 seconds. Memory pressure stayed normal. No run
+compacted its history, so these trials do not exercise the checkpoint check.
+The [DeepSeek compaction trial](README.md#check-compaction-and-resume) does.
+
 ## Limits
 
 - The repair is a one-line fix. The request names the edit method and the
