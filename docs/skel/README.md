@@ -1157,7 +1157,7 @@ verifier now ignores those details and passed 10 of 10 on that binary.
 These use a loopback server, and other programs were open. They are not
 comparable with the unoptimized [13 December figures](baseline/README.md#observations-on-apple-silicon).
 The binary is 207,362,760 bytes with line tables and symbols. The
-[dependency graph](dependency-graph.txt) was refreshed. On macOS `cargo tree`
+[dependency graph](https://github.com/ngocdha/Skel/blob/197c5243ff/docs/skel/dependency-graph.txt) was refreshed. On macOS `cargo tree`
 confirmed every row except the stock CLI and TUI, whose crates were not
 cached. The Linux counts still come from manifests.
 

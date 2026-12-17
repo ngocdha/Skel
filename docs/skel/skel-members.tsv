@@ -1,5 +1,4 @@
 package	macOS	Linux	manifest
-app_test_support	0	0	app-server/tests/common/Cargo.toml
 codex-agent-graph-store	1	1	agent-graph-store/Cargo.toml
 codex-agent-identity	1	1	agent-identity/Cargo.toml
 codex-agent-message-board-client	0	0	agent-message-board-client/Cargo.toml

@@ -1,33 +1,25 @@
-183 packages, 1158 macOS workspace edges
+136 packages, 735 macOS workspace edges
 root                    mac  linux  manifests  mac external  mac src lines
-cli                     163    163        170             -      1,286,553
-tui                     155    156        164             -      1,242,508
-exec                    147    148        156           845        870,863
-core                    108    110        131           825        703,087
-core-api                113    114        132           825        713,269
-thread-manager-sample   114    115        133           825        713,807
+core                    108    110        130           825        703,087
+core-api                113    114        131           825        713,269
 protocol                 15     15         16           268         45,786
 api                      18     18         19           283         63,647
-sandboxing               24     62        131           438        119,125
+sandboxing               24     62        130           438        119,125
 execpolicy                3      3          3           190          3,215
-exec-server              44     72        131           557        228,722
-apply-patch              45     73        131           557        233,335
-skel                    116    117        135           826        720,076
-skel+schema             117    118        136           826        720,119
-skel+schema+bwrap       118    119        137           826        720,164
+exec-server              44     72        130           557        228,722
+apply-patch              45     73        130           557        233,335
+skel                    116    117        134           826        720,076
+skel+schema             117    118        135           826        720,119
+skel+schema+bwrap       118    119        136           826        720,164
 utilities                 5      5          6            82          7,233
-base                     30     64        131           533        139,305
-kit                      48     75        131           639        235,654
-kit-policy-removed       47     74        131           562        234,537
-kit+dispatch             50     76        131           640        244,304
-kit+provider             70     75        131           767        320,449
-then store+tools         78     83        131           798        390,440
-then extension-api       85     90        131           802        443,526
+base                     30     64        130           533        139,305
+kit                      48     75        130           639        235,654
+kit-policy-removed       47     74        130           562        234,537
+kit+dispatch             50     76        130           640        244,304
+kit+provider             70     75        130           767        320,449
+then store+tools         78     83        130           798        390,440
+then extension-api       85     90        130           802        443,526
 skel single-edge cuts (packages saved -> edge count) {0: 12, 1: 2, 5: 1}
-codex-cli single-edge cuts (packages saved -> edge count) {0: 44, 1: 3, 2: 2, 9: 1}
-codex-exec single-edge cuts (packages saved -> edge count) {0: 19, 1: 2, 3: 1, 29: 1}
 codex-core single-edge cuts (packages saved -> edge count) {0: 61, 1: 16, 2: 1, 3: 1}
-Without codex-cli -> codex-tui, 154 remain
-Without codex-exec -> codex-app-server-client, 118 remain
 Kit, Linux without gate edge 50
 Kit, manifests without both Linux edges 55

@@ -78,8 +78,9 @@ A second wire format alone no longer justifies a second engine.
 
 ## Current pruning inventory
 
-The [refreshed graph](docs/skel/dependency-graph.txt) has **183 workspace
-packages and 1,158 macOS workspace edges**. Phase 4 route checks use
+The [refreshed graph](docs/skel/dependency-graph.txt) has **136 workspace
+packages and 735 macOS workspace edges** since [Phase 6](docs/skel/phase-6.md),
+down from 183 and 1,158. Phase 4 route checks use
 `codex-model-provider` and `sha2` directly. Both packages were already
 in the Skel build. The [Skel manifest list](docs/skel/skel-members.tsv)
 names each reachable package and its manifest relative to `codex-rs`.
@@ -88,12 +89,12 @@ still matter when copying member manifests unchanged.
 
 | Roots | macOS local | Linux local | All local manifests |
 | --- | ---: | ---: | ---: |
-| ThreadManager sample | 114 | 115 | 133 |
-| Skel | 116 | 117 | 135 |
-| Skel and schema generator | 117 | 118 | 136 |
-| Skel, schema generator and bubblewrap | 118 | 119 | 137 |
+| Skel | 116 | 117 | 134 |
+| Skel and schema generator | 117 | 118 | 135 |
+| Skel, schema generator and bubblewrap | 118 | 119 | 136 |
 
-Replacing the sample with Skel swaps one root and adds
+The last row is the whole workspace. Replacing the sample with Skel swapped
+one root and added
 [`codex-cloud-config`](codex-rs/skel/src/config.rs) for managed policy
 and [`codex-claude-code`](codex-rs/claude-code/) for hosted proposals.
 The latter shares its transport with the standalone probe. The
@@ -101,22 +102,22 @@ schema generator is a development root. Count bubblewrap separately only
 if shipped. Its vendored files are outside the package count.
 
 The CLI, TUI, exec front end, app server and app-server client implementations
-are absent from Skel's production graph. Keep the protocol types. Two paths
-also matter when retaining tests.
+were absent from Skel's production graph and are now deleted. Keep the protocol
+types. Two paths mattered when retaining tests. Only the first remains.
 
 - [Core's dev dependency](codex-rs/core/Cargo.toml#L165) on
   [`codex-message-board-mcp`](codex-rs/message-board-mcp/Cargo.toml#L25)
   retains `codex-app-server-remote-client`.
 - Core reaches analytics and plugin archive verification. The latter's
-  [dev dependency](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/plugin-archive-verification/Cargo.toml#L28) on
-  `app_test_support` retains the nested `app-server/tests/common` package.
+  former [dev dependency](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/plugin-archive-verification/Cargo.toml#L28) on
+  `app_test_support` retained the nested `app-server/tests/common` package.
 
-I copied the 135- and 136-package sets into separate scratch workspaces,
+Before the deletion I copied the 135- and 136-package sets into separate scratch workspaces,
 kept member manifests intact and removed unused workspace paths and V8
 entries from the root manifest. Both resolved offline. After lockfile
 reconciliation, their locked macOS Skel trees matched the current tree
-including features. Cargo flagged an unused `crossterm` patch. Check that
-patch during pruning. These are resolution checks only. Release builds,
+including features. Cargo flagged an unused `crossterm` patch, which
+has since been removed. These are resolution checks only. Release builds,
 test binaries, vendored assets and installed helpers still need verification.
 
 Stock Codex stayed intact through Phase 4. [Phase 6](docs/skel/phase-6.md) then

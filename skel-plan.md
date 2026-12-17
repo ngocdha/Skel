@@ -41,7 +41,8 @@ dependency counts below describe what we retain and build.
 ## What to keep
 
 The [original control](docs/skel/baseline/README.md) had 181 workspace packages.
-The [current graph](docs/skel/dependency-graph.txt) has 183 including Skel and its Claude Code transport.
+The [current graph](docs/skel/dependency-graph.txt) has 136
+since [Phase 6](docs/skel/phase-6.md), down from 183 with Skel and its Claude Code transport.
 [Native Chat](codex-dependency-assessment.md#what-native-chat-costs) added
 no Cargo dependencies. The Responses-only and dual-protocol Skel builds
 reached the same 115 local and 826 external macOS packages with the same
@@ -49,11 +50,13 @@ features. Phase 3.5 added one workspace crate and no external macOS packages. Ke
 
 | Existing entry point | macOS packages reached | Packages referenced across all targets and tests | Decision |
 | --- | ---: | ---: | --- |
-| `skel` | 116 | 135 | Use the [actual host](docs/skel/skel-members.tsv) as the product root. Linux reaches 117 local packages by manifest analysis. |
+| `skel` | 116 | 134 | Use the [actual host](docs/skel/skel-members.tsv) as the product root. Linux reaches 117 local packages by manifest analysis. |
 | `codex-cli` | 163 | 170 | Freeze as the control before removing the application. |
 | `codex-exec` | 147 | 156 | Capture its behavior and fixtures. It [starts the app server in process](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/exec/src/lib.rs#L1149). |
 | `codex-thread-manager-sample` | 114 | 133 | Use its startup and shutdown sequence as the host template. |
-| `codex-core` | 108 | 131 | Keep the engine [whole](#keep-core-whole). Removing 61 of its 79 direct workspace edges individually saves zero packages. |
+| `codex-core` | 108 | 130 | Keep the engine [whole](#keep-core-whole). Removing 61 of its 79 direct workspace edges individually saves zero packages. |
+
+The CLI, exec and sample rows were measured before Phase 6 deleted them.
 
 The `skel` Cargo package builds the `skel` binary.
 Use a separate configuration and state directory during development and release.
@@ -557,7 +560,7 @@ before removing any stock Codex component. Block removal until its replacement p
 
 ### Phase 6. Remove unused applications
 
-**Deleted on 17 December 2026, with the macOS checks still to run.** The
+**Complete on 17 December 2026.** The
 [Phase 6 record](docs/skel/phase-6.md) has the results, the retired tests and
 what is left. It supersedes the steps below where they differ: 73 tests were
 retired without a helper, and `app-server/tests/common` went too.
@@ -1301,8 +1304,8 @@ For hosted runs interleave variants to reduce service-load bias.
 | Tool and context quality | Invalid calls, patch rejects, repeated reads, empty polls, truncations, denied actions, compactions, prefix changes and lost requirements. Record a primary failure reason per loss. |
 | Resource cost | Total measured spend across all attempts divided by passes, or unavailable when billing is opaque. Record peak CLI and server memory, system pressure, swap change and loaded context. A missing counter is unknown. Zero passes means no finite cost per pass. |
 
-Use the new host's JSONL events and an external clock. Capture a mapping to
-[stock exec events](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/exec/src/exec_events.rs#L50) before Phase 6 removes that crate. Turn
+Use the new host's JSONL events and an external clock. [A mapping](docs/skel/phase-6-prep.md#stock-exec-events) to
+[stock exec events](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/exec/src/exec_events.rs#L50) was recorded before Phase 6 removed that crate. Turn
 totals cannot explain each request. Use [tool lifecycle observations](codex-rs/core/tests/suite/tool_observation_tests.rs#L20)
 and [inference attempts](codex-rs/rollout-trace/src/inference.rs#L22) for missing timings.
 Do not add reasoning tokens to output a second time. Use the pinned provider's rate table

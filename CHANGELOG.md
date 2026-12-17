@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Deleted the [old Codex applications and optional runtimes](docs/skel/phase-6.md)
+  that Skel never reaches: 46 crates, including the CLI, exec, TUI, app server,
+  V8 and voice. Skel's source and dependency tree are unchanged. This checkout
+  no longer builds `codex`. Retired 73 inherited tests with them.
+
 - Ported the security fixes made in Codex between `e783d554bf` and `d073668a91`,
   after reviewing all 190 commits. These reach code that Skel can run:
   - Read-only and denied paths stay protected when a symlink leads to them, on

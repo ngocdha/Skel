@@ -2,8 +2,8 @@
 
 17 December 2026 · branch `refactor/phase-6-remove-apps` · base `b5821fcbb3`
 
-**The 46 unused crates are deleted.** Linux passes. The macOS run is
-[still needed](#still-open) before Phase 6 is complete. The
+**Phase 6 is complete.** The 46 unused crates are deleted, and the checks pass on
+[Linux](#linux-results) and [macOS](#macos-results). The
 [preparation](phase-6-prep.md) lists the crates and the rehearsal.
 
 | | Before | Commit 1, applications | Commit 2, runtimes |
@@ -35,6 +35,36 @@ There were 304 then. The other one is retired. The release binary has SHA-256
 `cargo tree` with features is identical to before for `skel`, with and without
 test dependencies, and for `codex-core`. Core's test tree lost one repeated
 `assert_cmd` entry, which its test support no longer needs.
+
+## macOS results
+
+macOS arm64, Apple M4, Rust 1.100.1, from a clean export of commit 2,
+`300c77007d`. Commit 1 was not tested on its own here.
+
+| Check | Commit 2 |
+| --- | --- |
+| Build every kept crate and its tests | Passed, with no new warnings |
+| Kept tests | 15,683, with 295 failures |
+| Tests that passed before and now fail | None |
+| `test_skel.py --offline` | 13 of 13, with 5,848 Rust tests |
+| Release build, then `test_skel.py --binary` | 8 of 8, with 154 recovery cases |
+| Skel's release tests | 23 passed |
+
+All 295 failures also [failed before the deletion](phase-6-prep.md#test-results).
+There were 296 then, and the other one is retired. The Skel suite and release
+counts match the [Phase 4 control](README.md#phase-4-control).
+
+The release binary has SHA-256
+`7d6685cb9b9cb6050f946124664bd1b9905637019186a0d9e49c32cbfba0f28c`. At 207,578,776
+bytes it is 0.1% larger than the control, for a reason nobody has looked into.
+Startup time and memory were not measured. `cargo tree` with features is
+identical to before for `skel` and `codex-core`, without test dependencies.
+
+Two more checks ran on `6e9750ed8f`, which fixed leftovers in the test code:
+
+- `just test -p skel` passed 23 of 23, so Nextest loads its edited configuration.
+- Of 507 tests in `codex-rmcp-client` and Core's `network_approval` group, one
+  fails. It is a Code Mode case that also failed before the deletion.
 
 ## Retired tests
 
@@ -82,13 +112,3 @@ scripts in `.github` and `scripts/codex_package` still refer to deleted crates.
 So do a few ignore and size lists. `scripts/mcp_conformance` and
 `codex-rs/windows-sandbox-rs/sandbox_smoketests.py` test the `codex` program, so
 neither can run here.
-
-## Still open
-
-Phase 6 is complete when these pass on Apple Silicon:
-
-1. `python3 scripts/test_skel.py`, then the fixtures against a release build.
-2. Core's tests, compared with the
-   [macOS record](phase-6-prep.md#test-results). Expect the same failures.
-3. `just test -p skel`, to confirm that Nextest loads its edited configuration. It is
-   not installed on the Linux machine.
