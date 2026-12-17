@@ -79,7 +79,7 @@ A second wire format alone no longer justifies a second engine.
 ## Current pruning inventory
 
 The [refreshed graph](docs/skel/dependency-graph.txt) has **183 workspace
-packages and 1,154 macOS workspace edges**. Phase 4 route checks use
+packages and 1,158 macOS workspace edges**. Phase 4 route checks use
 `codex-model-provider` and `sha2` directly. Both packages were already
 in the Skel build. The [Skel manifest list](docs/skel/skel-members.tsv)
 names each reachable package and its manifest relative to `codex-rs`.
@@ -174,7 +174,7 @@ model throughput or success rate.
   dispatch, the Linux helper package, home discovery and the image extension. It
   retains protocol types without the app-server implementation. Going directly to
   core saves little, especially once helper dispatch is restored.
-- Within [core](codex-rs/core/Cargo.toml#L30), deleting **60 of its 78** direct local
+- Within [core](codex-rs/core/Cargo.toml#L30), deleting **61 of its 79** direct local
   edges individually saves zero packages. Sixteen cuts save one each. The best
   single cut saves three. For example, MCP and hooks also arrive through
   [core-plugins](codex-rs/core-plugins/Cargo.toml#L27), plugins through

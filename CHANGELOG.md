@@ -34,6 +34,9 @@
   - Ctrl-C during a command waits up to two seconds for its group's results to
     be saved. Before, a slow disk could leave a thread that would not resume.
 
+- Tagged `skel-phase4`, the [control](docs/skel/README.md#phase-4-control) for the
+  coming deletions, after the release build passed on Linux and macOS.
+
 - Added [`scripts/test_skel.py`](docs/skel/README.md#verify-without-a-model),
   also `just test-skel`, to run the Rust tests and local fixtures that cover
   Skel without the inherited TUI and app server suites.

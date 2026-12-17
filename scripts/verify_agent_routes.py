@@ -517,6 +517,19 @@ def check_resume(cli, server, other):
         run(base, thread, error="no recorded route")
 
 
+def stable(request):
+    """Serialize a request without the Git details in its metadata.
+
+    Skel collects those in the background, so a fast build can send its first
+    attempt before they are ready and its retry after.
+    """
+    metadata = dict(request["client_metadata"])
+    turn = json.loads(metadata["x-codex-turn-metadata"])
+    turn.pop("workspaces", None)
+    metadata["x-codex-turn-metadata"] = turn
+    return json.dumps({**request, "client_metadata": metadata}, sort_keys=True)
+
+
 def check_broken_batches(cli):
     with listener(BrokenBatch) as server, tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
@@ -546,7 +559,7 @@ def check_broken_batches(cli):
             require(
                 result.returncode == (0 if retry else 1)
                 and len(server.requests) == (2 if retry else 1)
-                and (not retry or server.requests[0] == server.requests[1])
+                and (not retry or len({stable(r) for r in server.requests}) == 1)
                 and ("turn.completed" if retry else "turn.failed") in result.stdout
                 and "command.started" not in result.stdout
                 and not (cwd / "sentinel").exists(),
