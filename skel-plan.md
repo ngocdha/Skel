@@ -53,7 +53,7 @@ features. Phase 3.5 added one workspace crate and no external macOS packages. Ke
 | `codex-cli` | 163 | 170 | Freeze as the control before removing the application. |
 | `codex-exec` | 147 | 156 | Capture its behavior and fixtures. It [starts the app server in process](codex-rs/exec/src/lib.rs#L1149). |
 | `codex-thread-manager-sample` | 114 | 133 | Use its startup and shutdown sequence as the host template. |
-| `codex-core` | 108 | 131 | Keep the engine [whole](#keep-core-whole). Removing 60 of its 78 direct workspace edges individually saves zero packages. |
+| `codex-core` | 108 | 131 | Keep the engine [whole](#keep-core-whole). Removing 61 of its 79 direct workspace edges individually saves zero packages. |
 
 The `skel` Cargo package builds the `skel` binary.
 Use a separate configuration and state directory during development and release.
@@ -394,7 +394,9 @@ repair through Skel. Require unchanged Responses and Chat fixtures.
 
 ### Phase 4. Qualify both protocols
 
-**In progress, 14 December 2026.** The [four local routes](docs/skel/README.md#phase-4-qualification)
+**Frozen, 17 December 2026.** Commit `6c9397f1e2` is tagged `skel-phase4`.
+The [control record](docs/skel/README.md#phase-4-control) has its hashes, results
+and startup measurements. The [four local routes](docs/skel/README.md#phase-4-qualification)
 have fixture coverage. [Nanbeige on llama.cpp](docs/skel/device-nanbeige.md)
 completed a live read, repair and cold resume on both device APIs, then
 repeated it three times under build pressure. A write-enabled inspection
@@ -406,11 +408,15 @@ device APIs on 15 December and is now the default local test model. On
 16 December, Qwen on both device APIs and [DeepSeek Flash](docs/skel/README.md#verify-deepseek-responses)
 passed again on the code with the context reset fix, and the
 [suite](docs/skel/README.md#linux-ci) passed on native x86-64 Linux. The
-[failure matrix](docs/skel/README.md#failure-matrix) is closed with fixtures. Still open
-are the Linux release build and the freeze. An approved
+[failure matrix](docs/skel/README.md#failure-matrix) is closed with fixtures. An approved
 [interactive repair](docs/skel/README.md#live-repairs-at-the-interactive-prompt)
 passed live on both release routes. After a declined one the sandbox held,
 but Qwen repeated blocked commands without end.
+
+The [sandbox review](#development-sequence) due at this phase boundary was put
+off. The last one reached upstream `d073668a91`. Codex had 56 newer commits on
+17 December, three of them in sandbox or network code: `640b7d7031`,
+`5158940af5` and `f0f8af0cac`. The tag does not include them.
 
 1. Run the [failure matrix](#qualification-matrix) on all four routes using
    loopback fixtures. Then test a pinned live provider/model for each advertised
@@ -458,17 +464,17 @@ but Qwen repeated blocked commands without end.
    The [Linux workflow](docs/skel/README.md#linux-ci) does this on GitHub's
    runner when started by hand. Its development-build suite passed on native
    x86-64 on 16 December 2026, in [run 49753413752](https://github.com/ngocdha/Skel/actions/runs/49753413752).
-   The release build has not run. Run it on the commit that will be frozen.
+   The release build passed on 17 December 2026, in [run 49970949982](https://github.com/ngocdha/Skel/actions/runs/49970949982).
 5. [Responses temperature](docs/skel/README.md#set-the-responses-temperature)
    is implemented for Phase 5 prompt comparisons. Fixtures cover omission,
    explicit zero, retries and visible rejection without dropping the field.
    The [Qwen probes](docs/skel/device-qwen.md#responses-temperature-probes)
    passed on llama.cpp. [DeepSeek](docs/skel/README.md#verify-deepseek-responses)
-   accepted explicit zero. Before the freeze, probe each remaining server and
-   record its model, requested value or server default, and result.
+   accepted explicit zero. Those are the release routes. Before advertising another
+   server, probe it and record its model, requested value or server default, and result.
 6. Freeze the qualified build, fixtures, dependency graph, startup and memory
    measurements as the control for Phases 6 and 5. Tag the commit. The tag is
-   the rollback point for every deletion.
+   the rollback point for every deletion. Done as `skel-phase4`.
 
 #### Subscription-only qualification
 

@@ -936,7 +936,8 @@ was `dbdd7446b9577ba705bb3813147609e16ba0d822fdc4c3784bbaab5eda319c0f`.
 The 28 approval and interrupt cases passed again after moving their launch
 directory outside the project. These runs used loopback fixtures only.
 The [closing run](#failure-matrix) repeated them on native x86-64 GNU/Linux
-with a development build. The release build still needs them.
+with a development build, and the [Phase 4 control](#phase-4-control) with a
+release build.
 
 On 16 December, the working tree based on `9f7dfb35f0`, including the context
 reset fix, ran `python3 scripts/test_skel.py --offline` on Linux ARM64. All
@@ -972,7 +973,7 @@ All 12 steps passed, including 131 recovery cases and 3,246 Core tests, and
 only the WSL sandbox test skipped. The runner had Ubuntu 24.04.5, Linux
 7.0.0-1020-azure, glibc 2.39, Rust 1.100.1, bubblewrap 0.9.0, 2 CPUs and 7.7 GB
 of memory. This was a development build without `--standalone`. The release
-job has not run.
+job first ran for the [Phase 4 control](#phase-4-control).
 
 The earlier device build based on `f8a7083f72` also passed the route
 checks, 19 Responses cases, 51 Chat cases including two inspection controls, 38 recovery cases and two
@@ -1075,9 +1076,8 @@ Both Chat fixtures also fill the local request estimate with earlier text.
 The listener receives only the smaller summarization request and the
 compacted continuation for that turn.
 
-Continuous host network enforcement during repairs,
-memory measurements on a quiet machine and
-the native x86-64 GNU/Linux release build remain open.
+Continuous host network enforcement during repairs and memory measurements
+with a live model on a quiet machine remain open.
 
 #### Failure matrix
 
@@ -1097,7 +1097,7 @@ real server.
 | Small context, compaction, resume with late instructions | `threshold`, `overflow`, `repeated` and the summary cases | Passed. Device routes now use llama.cpp's real overflow error. DeepSeek's is unknown. Only device Chat has a long loop that compacts repeatedly. |
 | Phase 5 checkpoints and notes | None | Not applicable until Phase 5. |
 | Project override, server down, redirect, missing key, changed profile | `poll-resume`, the route verifier and the two hosted Responses verifiers | Passed. On Linux a direct connection that ignores the proxy would go unseen. The [macOS network check](../../scripts/verify_skel_device_network.py) covers that. |
-| Clean install without old binaries | The suite runs the recovery cases with `--standalone` | Passed on native x86-64 Linux with a development build. The Linux release build and the new cases on macOS have not run. |
+| Clean install without old binaries | The suite runs the recovery cases with `--standalone` | Passed on native x86-64 Linux and macOS arm64, with development and [release builds](#phase-4-control). |
 
 The new checks found four faults, all fixed:
 
@@ -1118,6 +1118,45 @@ All 154 recovery cases passed with `--standalone`: 32 on each release route and
 In the Rust half 6,053 tests passed and one failed:
 `shell::tests::test_current_shell_detects_zsh`, which also fails without
 these changes on that machine.
+
+#### Phase 4 control
+
+On 17 December 2026 commit `6c9397f1e2` was tagged `skel-phase4`. It is the
+rollback point for the Phase 6 deletions and the control for Phase 5.
+
+| | Linux x86-64 | macOS arm64 |
+| --- | --- | --- |
+| Built from | `6c9397f1e2` in [run 49970949982](https://github.com/ngocdha/Skel/actions/runs/49970949982) | `ff84c93830`, which has the same `codex-rs` |
+| Machine | Ubuntu 24.04.5, Linux 7.0.0-1020-azure, glibc 2.39, bubblewrap 0.9.0, 2 CPUs, 7.7 GB | macOS 27.2.1, Apple M4, 16 GB |
+| SHA-256 | `02856989fc18a280f09e16324301ada5a8f9255145a34d2bf68a77a4328b4e5d` | `f0ae55a03fce2757d0be27b4cd8ee9927b8b858c9e7e6de39d1ed2809464ab7d` |
+| Fixture scripts on the release build | 7 of 7 | 8 of 8, see below |
+| Recovery cases, `--standalone` | 154 of 154 | 154 of 154 |
+| Skel's release tests | 25 passed | Not run |
+| Full suite, development build | 12 of 12 steps, 6,144 Rust tests | 13 of 13 steps, 5,848 Rust tests |
+
+Both used Rust 1.100.1 and the locked `release` profile. `Cargo.lock` had SHA-256
+`e416bd636e98f3da3116f12131f432e70004fe32054182ecb2dcfde013e182f1`.
+GitHub does not keep the Linux binary. The macOS one is in the ignored
+`.local-control/phase4-freeze/` directory with the logs and dependency lists.
+The only Linux test that did not run needs Windows Subsystem for Linux.
+
+On macOS the route verifier first failed on the release build in 7 of 8 runs.
+A background task adds Git details to a request's metadata, and this build
+sent its first attempt before they were ready. The retry then differed. The
+verifier now ignores those details and passed 10 of 10 on that binary.
+
+| macOS release build, five fresh processes each | New home | Same home again |
+| --- | ---: | ---: |
+| Start to first request, median ms | 65.3 | 51.9 |
+| Range, ms | 62.4–71.9 | 46.3–53.3 |
+| Memory while waiting for the model, KiB | 65,248–66,384 | 64,976–65,312 |
+
+These use a loopback server, and other programs were open. They are not
+comparable with the unoptimized [13 December figures](baseline/README.md#observations-on-apple-silicon).
+The binary is 207,362,760 bytes with line tables and symbols. The
+[dependency graph](dependency-graph.txt) was refreshed. On macOS `cargo tree`
+confirmed every row except the stock CLI and TUI, whose crates were not
+cached. The Linux counts still come from manifests.
 
 #### Live repairs at the interactive prompt
 
