@@ -31,6 +31,8 @@
   - Built-in OpenAI Responses no longer follows redirects, and stops at startup
     when it has no key.
   - Token usage from a rejected group of calls is saved.
+  - Ctrl-C during a command waits up to two seconds for its group's results to
+    be saved. Before, a slow disk could leave a thread that would not resume.
 
 - Added [`scripts/test_skel.py`](docs/skel/README.md#verify-without-a-model),
   also `just test-skel`, to run the Rust tests and local fixtures that cover

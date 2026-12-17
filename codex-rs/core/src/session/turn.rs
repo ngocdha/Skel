@@ -244,12 +244,7 @@ pub(crate) async fn run_turn(
 ) -> CodexResult<Option<String>> {
     // Even pre-turn compaction sends history to the model. An unresolved
     // command must block it as well as the regular sampling path.
-    if sess
-        .services
-        .thread_extension_data
-        .get::<PendingToolGroup>()
-        .is_some_and(|pending| pending.0.load(Ordering::Acquire))
-    {
+    if has_pending_tool_group(&sess) {
         return Err(CodexErr::Fatal(
             "unresolved tool group; inspect the working tree and restart".into(),
         ));
@@ -3390,6 +3385,23 @@ async fn handle_assistant_item_done_in_plan_mode(
 /// must not continue from the in-memory history after an uncertain write.
 #[derive(Default)]
 struct PendingToolGroup(std::sync::atomic::AtomicBool);
+
+/// Whether a journaled group still lacks a durable result for one of its calls.
+pub(crate) fn has_pending_tool_group(sess: &Session) -> bool {
+    sess.services
+        .thread_extension_data
+        .get::<PendingToolGroup>()
+        .is_some_and(|pending| pending.0.load(Ordering::Acquire))
+}
+
+#[cfg(test)]
+pub(crate) fn set_pending_tool_group(sess: &Session, pending: bool) {
+    sess.services
+        .thread_extension_data
+        .get_or_init(PendingToolGroup::default)
+        .0
+        .store(pending, Ordering::Release);
+}
 
 async fn run_journaled_group(
     sess: &Arc<Session>,

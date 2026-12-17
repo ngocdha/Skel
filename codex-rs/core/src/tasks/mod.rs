@@ -37,6 +37,7 @@ use crate::session::SamplingInterrupt;
 use crate::session::TurnInput;
 use crate::session::session::Session;
 use crate::session::turn::McpStartupRequirements;
+use crate::session::turn::has_pending_tool_group;
 use crate::session::turn::record_delivered_additional_context;
 use crate::session::turn::run_hooks_and_record_input_entries;
 use crate::session::turn_context::NewTurnContextOptions;
@@ -86,6 +87,10 @@ pub(crate) use user_shell::UserShellCommandTask;
 pub(crate) use user_shell::execute_user_shell_command;
 
 pub(crate) const GRACEFULL_INTERRUPTION_TIMEOUT_MS: u64 = 100;
+/// Extra time to sync the results of a journaled tool group. Aborting between
+/// them leaves a thread that cannot be resumed. Skel drains an interrupt for
+/// three seconds, so both waits must fit within that.
+const TOOL_JOURNAL_INTERRUPTION_TIMEOUT: Duration = Duration::from_secs(2);
 const TASK_COMPACT_METRIC: &str = "codex.task.compact";
 static ACTIVE_TURNS: Gauge = Gauge::new("core.turns.active");
 
@@ -1365,7 +1370,11 @@ impl Session {
         tokio::join!(interrupt, publication);
         let mut handle = task.handle;
         let grace = Duration::from_millis(GRACEFULL_INTERRUPTION_TIMEOUT_MS);
-        let joined = match tokio::time::timeout(grace, &mut handle).await {
+        let mut joined = tokio::time::timeout(grace, &mut handle).await;
+        if joined.is_err() && has_pending_tool_group(self) {
+            joined = tokio::time::timeout(TOOL_JOURNAL_INTERRUPTION_TIMEOUT, &mut handle).await;
+        }
+        let joined = match joined {
             Ok(joined) => joined,
             Err(_) => {
                 handle.abort();

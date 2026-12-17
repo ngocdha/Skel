@@ -60,6 +60,8 @@ or EOF closes the session. Only a terminal can grant an approval. Approvals
 cover one command or patch, or the requested permissions for one turn.
 Ctrl-C interrupts the current turn, closes background terminals and allows
 up to three seconds to drain events before the ten-second shutdown timeout.
+About two of those seconds are for saving the results of the current group of
+tool calls, so the thread can be resumed even when the disk is slow.
 The prompt prints each command as it starts. If one fails, it prints the exit
 code and the last line of output. A command that the sandbox stops at once
 prints `Command denied by sandbox` instead, and secrets in the command are
