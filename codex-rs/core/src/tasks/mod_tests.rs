@@ -7,6 +7,8 @@ use super::emit_turn_network_proxy_metric;
 use crate::session::TurnInput;
 use crate::session::session::Session;
 use crate::session::tests::make_session_and_context_with_rx;
+use crate::session::turn::has_pending_tool_group;
+use crate::session::turn::set_pending_tool_group;
 use crate::session::turn_context::TurnContext;
 use crate::state::TaskKind;
 use codex_otel::MetricsClient;
@@ -841,6 +843,70 @@ async fn abort_drops_timing_guards_before_profile_completion(finished_before_wai
             TurnCriticalPath::Incomplete(vec![ForcedTeardown])
         );
     }
+}
+
+/// Takes longer than the normal grace period to record its tool results.
+struct SlowJournalTask {
+    entered: Arc<tokio::sync::Notify>,
+    journaled: bool,
+    write: std::time::Duration,
+}
+
+impl SessionTask for SlowJournalTask {
+    fn kind(&self) -> TaskKind {
+        TaskKind::Regular
+    }
+    fn span_name(&self) -> &'static str {
+        "session_task.slow_journal"
+    }
+    async fn run(
+        self: Arc<Self>,
+        session: Arc<Session>,
+        _context: Arc<TurnContext>,
+        _input: Vec<TurnInput>,
+        cancellation_token: CancellationToken,
+    ) -> SessionTaskResult {
+        set_pending_tool_group(&session, self.journaled);
+        self.entered.notify_one();
+        cancellation_token.cancelled().await;
+        tokio::time::sleep(self.write).await;
+        set_pending_tool_group(&session, /*pending*/ false);
+        Ok(None)
+    }
+}
+
+#[test_case::test_case(true, 400, false, 400..1900; "waits for the journal")]
+#[test_case::test_case(true, 60_000, true, 2000..2900; "stops waiting before the drain ends")]
+#[test_case::test_case(false, 60_000, false, 100..1900; "keeps the short grace without a journal")]
+#[tokio::test]
+async fn interrupt_waits_for_pending_tool_results(
+    journaled: bool,
+    write_ms: u64,
+    left_pending: bool,
+    elapsed_ms: std::ops::Range<u128>,
+) {
+    use codex_protocol::protocol::TurnAbortReason;
+
+    let (session, context, _receiver) = make_session_and_context_with_rx().await;
+    let entered = Arc::new(tokio::sync::Notify::new());
+    session
+        .spawn_task(
+            context,
+            Vec::new(),
+            SlowJournalTask {
+                entered: Arc::clone(&entered),
+                journaled,
+                write: std::time::Duration::from_millis(write_ms),
+            },
+        )
+        .await;
+    entered.notified().await;
+    let started = std::time::Instant::now();
+    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    let elapsed = started.elapsed().as_millis();
+
+    assert_eq!(has_pending_tool_group(&session), left_pending);
+    assert!(elapsed_ms.contains(&elapsed), "took {elapsed} ms");
 }
 
 #[tokio::test]

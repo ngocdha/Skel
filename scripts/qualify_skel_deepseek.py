@@ -67,9 +67,13 @@ model_post_turn_compact_threshold_percent = 20
     return text
 
 
-def check_checkpoint(records, ticket):
+def check_checkpoint(records, ticket, count=None):
     checkpoints = [r["payload"] for r in records if r["type"] == "compacted"]
-    require(checkpoints, "compaction", "no checkpoint after repair")
+    require(
+        len(checkpoints) == count if count else checkpoints,
+        "compaction",
+        f"{len(checkpoints)} checkpoints",
+    )
     checkpoint = checkpoints[-1]
     items = checkpoint["replacement_history"]
     metadata = checkpoint["replacement_history_metadata"]
@@ -210,7 +214,9 @@ def run(
         calls = calls_in(records)
         verify(cwd, before, repair)
         if compact:
-            check_checkpoint(records, ticket)
+            # The fixture crosses the threshold in both stages. A live run may not.
+            expected = {"repair": 1}.get(stage, 2) if fixture else None
+            check_checkpoint(records, ticket, expected)
         if stage == "repair":
             require(calls, stage, "missing repair tools")
             require(

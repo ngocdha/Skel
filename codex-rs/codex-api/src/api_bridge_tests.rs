@@ -169,6 +169,33 @@ async fn http_retry_deadline_survives_mapping_and_respects_terminal_errors() {
 }
 
 #[test]
+fn map_http_error_recognizes_llama_cpp_context_overflow() {
+    for (status, overflow) in [(400, true), (500, false)] {
+        let error = map_api_error(ApiError::Transport(TransportError::Http {
+            status: http::StatusCode::from_u16(status).unwrap(),
+            url: None,
+            headers: None,
+            body: Some(
+                serde_json::json!({"error": {
+                    "code": status,
+                    "message": "request (9009 tokens) exceeds the available context size (4096 tokens), try increasing it",
+                    "type": "exceed_context_size_error",
+                    "n_prompt_tokens": 9009,
+                    "n_ctx": 4096,
+                }})
+                .to_string(),
+            ),
+            retry_after: None,
+        }));
+        assert_eq!(
+            matches!(error.details(), CodexErrorDetails::ContextWindowExceeded),
+            overflow,
+            "{status}"
+        );
+    }
+}
+
+#[test]
 fn map_http_error_classifies_provider_codes() {
     use CodexErrorInfo::ModelNotFound;
 

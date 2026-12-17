@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 from probe_agent_profile import encode, fixture_env
+from qualify_skel_deepseek import MODEL
 from qualify_skel_deepseek import run as run_trial
 from verify_agent_routes import listener
 from verify_skel import (
@@ -129,6 +130,44 @@ class DeepSeek(ChatFixture):
         self.wfile.write(payload)
 
 
+def check_changed_profile(binary, server, env, cwd, home, thread):
+    """A saved conversation keeps its provider address, model and profile."""
+    profile = home / "deepseek.config.toml"
+    original = profile.read_text()
+    (history,) = (home / "sessions").rglob("*.jsonl")
+    before = history.read_bytes()
+    attempts = len(server.attempts)
+    for name, text in (
+        ("deepseek", original.replace("api.deepseek.com", "other.invalid")),
+        ("deepseek", original.replace(MODEL, "other-model")),
+        ("renamed", original),
+    ):
+        path = home / f"{name}.config.toml"
+        require(name == "renamed" or text != original, name, "profile not changed")
+        path.write_text(text)
+        proc = subprocess.run(
+            [binary, "--profile", name, "--json", "resume", thread, "Continue."],
+            env=env,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        profile.write_text(original)
+        require(
+            proc.returncode == 1
+            and not proc.stdout
+            and "original" in proc.stderr
+            and TOKEN not in proc.stderr
+            and len(server.attempts) == attempts
+            and history.read_bytes() == before,
+            "changed profile",
+            (name, proc.stderr[-500:]),
+        )
+
+
 def check(binary, server, root, case, save):
     env = fixture_env(root)
     env.update(
@@ -182,6 +221,7 @@ def check(binary, server, root, case, save):
         run("resume", thread, "Confirm without changing files.")
         verify(cwd, before, True)
         require(len(server.requests) == 4, case, "unexpected resume count")
+        check_changed_profile(binary, server, env, cwd, home, thread)
         for number, request in enumerate(server.requests):
             items = request["input"]
             # No stored state: every request carries the whole history,
@@ -197,6 +237,16 @@ def check(binary, server, root, case, save):
                 case,
                 ("thinking not returned", number, thoughts),
             )
+            # Thinking stays directly before the call it led to.
+            steps = [
+                item["type"]
+                for item in items
+                if item["type"].startswith(("reasoning", "function_call"))
+            ]
+            group = ["reasoning", "function_call", "function_call_output"]
+            expected = group * min(number, len(COMMANDS))
+            expected += ["reasoning"] * max(0, number - len(COMMANDS))
+            require(steps == expected, case, ("history order", number, steps))
             require(
                 request["store"] is False
                 and "previous_response_id" not in request
@@ -226,7 +276,15 @@ def check(binary, server, root, case, save):
     elif case == "missing-key":
         require(not server.attempts, case, "connected without a key")
     elif case == "untrusted-ca":
-        require(server.rejected_tls and not server.requests, case, "TLS")
+        require(
+            server.rejected_tls
+            and not server.requests
+            and events[-1]["type"] == "turn.failed"
+            # Opening and the one stream retry. Neither may try another address.
+            and len(server.attempts) == 2,
+            case,
+            ("TLS", len(server.attempts)),
+        )
     else:
         count = len(server.requests)
         # One retry for an outage. A redirect retries the same address and is

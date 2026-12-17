@@ -11,7 +11,14 @@ import time
 from pathlib import Path
 
 from probe_agent_profile import fixture_env
-from verify_skel import checkout, require, snapshot, verify, wait_for_terminal
+from verify_skel import (
+    checkout,
+    patch_prompt,
+    require,
+    snapshot,
+    verify,
+    wait_for_terminal,
+)
 
 PROFILE = Path(__file__).resolve().parents[1] / "docs/skel/claude.config.toml"
 MODEL = "claude-haiku-5-5"
@@ -103,29 +110,7 @@ def interactive_repair(args, env, cwd, case):
                 data = wait_for_terminal(
                     proc, master, b"[y/N]", b"Allow patch?", timeout=120
                 )
-                request = json.loads(
-                    data.rsplit(b"Allow patch?", 1)[1].split(b"[y/N]")[0]
-                )
-                changes = request["changes"]
-                target = str(cwd / "counter.py")
-                require(
-                    list(changes) == [target] and not request.get("grant_root"),
-                    case,
-                    "unexpected approval scope",
-                )
-                edit = changes[target]
-                diff = [
-                    line
-                    for line in edit["unified_diff"].splitlines()
-                    if line.startswith(("+", "-"))
-                ]
-                require(
-                    edit["type"] == "update"
-                    and not edit.get("move_path")
-                    and diff == ["-    return n - 1", "+    return n + 1"],
-                    case,
-                    diff,
-                )
+                patch_prompt(data, cwd / "counter.py")
                 if case == "cancel-approval":
                     proc.send_signal(signal.SIGINT)
                 elif case == "deny":

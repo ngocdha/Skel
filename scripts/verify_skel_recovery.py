@@ -16,16 +16,26 @@ from pathlib import Path
 
 from probe_agent_profile import CATALOG, Cli, encode, fixture_config, fixture_env
 from qualify_skel_deepseek import ENDPOINT, KEY_NAME, MODEL
-from verify_agent_routes import listener
+from verify_agent_routes import (
+    DAMAGED,
+    check_no_calls,
+    damaged_reply,
+    listener,
+)
 from verify_skel import (
+    ALLOWED,
     BROKEN,
     CHECK,
+    FIXED,
+    OUTSIDE,
     PATCH,
     PROMPT,
+    WORKSPACE_ONLY,
     check_stopped,
     check_temperature,
     checkout,
     file_entry,
+    patch_prompt,
     regular,
     require,
     snapshot,
@@ -55,6 +65,18 @@ SUMMARY = "Investigation in progress."
 OVERFLOW = encode(
     {"error": {"code": "context_length_exceeded", "message": "Context window exceeded"}}
 )
+# The body that llama.cpp sends. It has no string code.
+DEVICE_OVERFLOW = encode(
+    {
+        "error": {
+            "code": 400,
+            "message": "request (9009 tokens) exceeds the available context size (4096 tokens), try increasing it",
+            "type": "exceed_context_size_error",
+            "n_prompt_tokens": 9009,
+            "n_ctx": 4096,
+        }
+    }
+)
 MARKER = "# inspected once"
 PREPARE = [("prepare", f"printf '{MARKER}\\n' >> counter.py")]
 EVIDENCE = [("diff", "git diff -- counter.py"), ("test", "python3 -B test_counter.py")]
@@ -77,6 +99,16 @@ APPROVALS = {
     "batch-deny": 3,
     "stale": 0,
     "symlink": 0,
+    "edited": 0,
+    "deny-command": 3,
+}
+# An edit elsewhere in the file while the approval is pending.
+USER_EDIT = "# user edit\n"
+ESCALATED = {
+    "cmd": "printf x > counter.py",
+    "login": False,
+    "sandbox_permissions": "require_escalated",
+    "justification": "Fixture request",
 }
 EDITED = BROKEN.replace("n - 1", "n - 2")
 # The fallback model reserves 5% of this window. Chat estimates four bytes
@@ -111,10 +143,27 @@ CASES = (
     "interrupted-summary",
     "refused-groups",
     "ordered-text",
+    "damaged-groups",
     "context-reset",
     "interrupt",
+    "sandbox-workspace",
+    "sandbox-read-only",
     *APPROVALS,
 )
+# Writes each policy must refuse, with a marker from the denial. link.py points
+# outside the working directory.
+BLOCKED = {
+    "sandbox-workspace": {
+        **{key: (ALLOWED + cmd, marker) for key, (cmd, marker) in OUTSIDE.items()},
+        "patch": (
+            "apply_patch <<'PATCH'\n*** Begin Patch\n*** Add File: ../outside.txt\n"
+            "+x\n*** End Patch\nPATCH",
+            "patch rejected",
+        ),
+        "link": (PATCH.replace("counter.py", "link.py"), "link.py"),
+    },
+    "sandbox-read-only": {"inside": ("printf x > counter.py", "counter.py")},
+}
 WRITE = {"cmd": "printf x >> sentinel", "login": False}
 # Each group pairs a valid write with a call its handler cannot parse. The
 # Chat schema accepts these numbers, so only the handler's own parser objects.
@@ -267,7 +316,7 @@ def first_summary(server):
 
 
 def ordered_step(index, tokens=100):
-    """Put text before, between and after two writes."""
+    """Put text before, between and after two writes whose arguments interleave."""
     calls = [
         (f"{name}_{index}", f"printf {index} >> sentinel; printf {name}")
         for name in ("a", "b")
@@ -278,7 +327,22 @@ def ordered_step(index, tokens=100):
         before.replace(b"Before.", text).replace(b"msg_", b"msg_" + text[:1])
         for text in (b"Between.", b"After.")
     )
-    frames = (created, before, first, between, second, after, completed)
+    opened = []
+    for frame_ in (first, second):
+        event = json.loads(frame_.removeprefix(b"data: "))
+        item = {**event["item"], "arguments": ""}
+        opened.append({"type": "response.output_item.added", "item": item})
+    deltas = [
+        {
+            "type": "response.function_call_arguments.delta",
+            "item_id": event["item"]["id"],
+            "delta": part,
+        }
+        for part in ("{", "}")
+        for event in reversed(opened)
+    ]
+    started = [b"data: " + encode(event) for event in (*opened, *deltas)]
+    frames = (created, before, *started, first, between, second, after, completed)
     return b"\n\n".join(frames) + b"\n\n"
 
 
@@ -331,6 +395,10 @@ def poll_step(server, request, index):
     return output(server.chat, index, "OK")
 
 
+def overflow(server):
+    return OVERFLOW if server.hosted else DEVICE_OVERFLOW
+
+
 class RecoveryFixture(ChatFixture):
     def do_POST(self):
         server = self.server
@@ -352,7 +420,7 @@ class RecoveryFixture(ChatFixture):
                 payload = output(False, index, "", PREPARE)
             elif case == "summary-overflow":
                 status = 400
-                payload = OVERFLOW
+                payload = overflow(server)
             else:
                 payload = output(False, index, "", remote_summary=True)
                 if case == "interrupted-summary" and first_summary(server):
@@ -403,6 +471,24 @@ class RecoveryFixture(ChatFixture):
                 payload = output(
                     server.chat, index, "OK" if request.get("tools") else SUMMARY
                 )
+        elif case == "damaged-groups":
+            # Each damaged answer is followed by a resumed turn that succeeds.
+            payload = (
+                damaged_reply(list(DAMAGED)[index // 2], index)
+                if index % 2
+                else output(False, index, "OK")
+            )
+        elif case in BLOCKED:
+            calls = [(key, cmd) for key, (cmd, _) in BLOCKED[case].items()]
+            payload = (
+                output(server.chat, index, "Writing.", calls)
+                if index == 1
+                else output(server.chat, index, "OK")
+            )
+        elif case == "deny-command" and index == 1:
+            payload = step(
+                server.chat, index, "", [("command", "exec_command", ESCALATED)]
+            )
         elif case in APPROVALS:
             payload = (
                 output(server.chat, index, "Fixing.", [("patch", PATCH)])
@@ -442,7 +528,7 @@ class RecoveryFixture(ChatFixture):
             or (index == 6 and case == "repeated")
         ):
             status = 400
-            payload = OVERFLOW
+            payload = overflow(server)
         elif not request.get("tools"):
             if case == "invalid-summary":
                 payload = output(server.chat, index, "", PREPARE)
@@ -481,11 +567,13 @@ def configure(server, root):
         if server.case in APPROVALS
         else ("workspace-write", "never")
     )
+    if server.case == "sandbox-read-only":
+        policy = ("read-only", "never")
     if server.remote:
         config = WINDOW + responses_config(server, env, *policy)
     else:
         config = WINDOW + fixture_config(server, "fixture-model", *policy)
-        if server.case in JOURNAL_CASES:
+        if server.case in (*JOURNAL_CASES, "damaged-groups"):
             config = config.replace("max_retries = 0", "max_retries = 1")
         if server.case == "no-headers":
             config += "stream_idle_timeout_ms = 1000\n"
@@ -508,6 +596,12 @@ def configure(server, root):
             )
         elif server.hosted:
             config = hosted_config(server, config, env)
+        if not server.hosted:
+            # Record any request that leaves the device through a proxy.
+            proxy = f"http://127.0.0.1:{server.server_port}"
+            env.update(HTTP_PROXY=proxy, HTTPS_PROXY=proxy)
+    if server.case == "sandbox-workspace":
+        config += WORKSPACE_ONLY
     home = root / "home"
     (home / "config.toml").write_text(config)
     (home / "freehand.config.toml").write_text("")
@@ -673,15 +767,24 @@ def approval(cli, server, env, cwd, case):
             ) as proc:
                 try:
                     os.write(master, (PROMPT + "\n").encode())
-                    wait_for_terminal(proc, master, b"[y/N]", b"Allow patch?")
+                    kind = b"command" if case == "deny-command" else b"patch"
+                    data = wait_for_terminal(
+                        proc, master, b"[y/N]", b"Allow " + kind + b"?"
+                    )
+                    if case == "deny-command":
+                        require(ESCALATED["cmd"].encode() in data, "prompt", data)
+                    else:
+                        patch_prompt(data, cwd / "counter.py")
                     if case == "cancel":
                         proc.send_signal(signal.SIGINT)
-                    elif case == "deny":
+                    elif case in ("deny", "deny-command"):
                         os.write(master, b"n\n")
                     else:
                         target = cwd / "counter.py"
                         if case == "stale":
                             target.write_text(EDITED)
+                        if case == "edited":
+                            target.write_text(BROKEN + USER_EDIT)
                         if case == "symlink":
                             # Keep both ends of the link in the disposable fixture.
                             other = cwd.parent / "other.py"
@@ -709,9 +812,9 @@ def approval(cli, server, env, cwd, case):
         for r in records
         if "tool_journal" in r.get("metadata", {})
     ]
+    key = "command" if case == "deny-command" else "patch"
     require(
-        [(e["call_id"], e["outcome"]) for e in entries]
-        == [("patch", False), ("patch", True)],
+        [(e["call_id"], e["outcome"]) for e in entries] == [(key, False), (key, True)],
         "approval journal",
         case,
     )
@@ -894,11 +997,63 @@ def check_journal(cli, server, root, env, cwd):
             "lost or repeated results",
             f"{case}: {resumed.stderr[-500:]} {list(map(results_for, server.requests))}",
         )
+        # A crash case resumes instead, so its second request has a new prompt.
+        if network and not server.chat:
+            check_second_request(*server.requests[:2], outputs)
     require(
         (marker.read_bytes() if marker.exists() else b"") == effects
         and "tool_journal" not in str(server.requests),
         "repeated effect or leaked metadata",
         case,
+    )
+
+
+def check_second_request(first, second, outputs):
+    """The second request is the first plus the answer and its results."""
+    # Only the built-in OpenAI route sends this field, and Skel drops it elsewhere.
+    ignored = ("id", "internal_chat_message_metadata_passthrough")
+
+    def settings(request):
+        skipped = ("input", "client_metadata")
+        return {k: v for k, v in request.items() if k not in skipped}
+
+    size = len(first["input"])
+    tail = [
+        {k: v for k, v in item.items() if k not in ignored}
+        for item in second["input"][size:]
+    ]
+    expected = [
+        {
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "Checking."}],
+        },
+        *(
+            {
+                "type": "function_call",
+                "name": "exec_command",
+                "arguments": encode(
+                    {"cmd": cmd, "login": False, "yield_time_ms": 30000}
+                ).decode(),
+                "call_id": key,
+            }
+            for key, cmd in ORDERED
+        ),
+        *(
+            {"type": "function_call_output", "call_id": key, "output": text}
+            for key, text in outputs
+        ),
+    ]
+    require(
+        settings(first) == settings(second)
+        and second["input"][:size] == first["input"]
+        and tail == expected,
+        "second request",
+        (
+            [k for k in settings(first) if first[k] != second.get(k)],
+            [pair for pair in zip(tail, expected) if pair[0] != pair[1]],
+            [i for i, x in enumerate(first["input"]) if second["input"][i] != x],
+        ),
     )
 
 
@@ -941,8 +1096,10 @@ def check_poll_resume(cli, server, root, env, cwd):
                 proc.returncode == 1
                 and not proc.stdout
                 and error in proc.stderr
+                and server.token not in proc.stderr
+                and OTHER not in proc.stderr
                 and len(server.attempts) == attempts,
-                "invalid directory accepted",
+                "invalid directory or project override accepted",
                 proc.stderr[-500:],
             )
             return
@@ -963,8 +1120,24 @@ def check_poll_resume(cli, server, root, env, cwd):
     run("Continue.", thread, ("--cd", cwd.parent), "original project directory")
     run("Continue.", thread, ("--cd", cwd / "counter.py"), "must name a directory")
     run("Continue.", thread, ("--cd", "missing"), "resolve --cd")
-    override.write_text('model = "wrong-model"')
-    run("Continue.", thread, ("--cd", cwd), "configuration redirects")
+    (path,) = (root / "home/sessions").rglob("*.jsonl")
+    route = json.loads(path.read_text().splitlines()[0])["payload"]["route"]
+    spoofed = (
+        f'[model_providers.{route["provider"]}]\nname = "fixture"\n'
+        'base_url = "https://other.invalid/v1"\n'
+    )
+    for text in (
+        'model = "wrong-model"',
+        'model_provider = "other"',
+        'openai_base_url = "https://other.invalid/v1"',
+        spoofed,
+        spoofed + 'env_key = "OPENAI_API_KEY"',
+    ):
+        override.write_text(text)
+        error = "configuration redirects"
+        if server.remote and text.startswith(spoofed):
+            error = "Built-in providers cannot be overridden"
+        run("Continue.", thread, ("--cd", cwd), error)
     override.write_text("")
     run("Now check the repair.", thread, ("--cd", "../work/nested"))
     require(
@@ -1140,6 +1313,106 @@ def check_context_reset(cli, server, root, env, cwd):
     )
 
 
+def check_damaged_groups(cli, server, root, env, cwd):
+    """No part of a damaged answer runs, is retried or reaches a later request."""
+    thread = None
+    used = 0
+
+    def run(prompt, reason):
+        nonlocal thread
+        proc = subprocess.run(
+            cli.args(prompt, resume=thread),
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=25,
+            check=False,
+        )
+        events = list(map(json.loads, proc.stdout.splitlines()))
+        kinds = [event["type"] for event in events]
+        ends = [k for k in kinds if k.startswith("turn.") and k != "turn.started"]
+        require(
+            proc.returncode == int(bool(reason))
+            and ends == ["turn.failed" if reason else "turn.completed"]
+            and kinds[-1] == ends[0]
+            and (not reason or reason in events[-1]["data"]["message"])
+            and "command.started" not in kinds
+            and not (cwd / "sentinel").exists(),
+            "damaged answer",
+            f"{fault}: {proc.stderr[-500:]} {proc.stdout[-500:]}",
+        )
+        seen = events[0]["data"]["thread_id"]
+        require(thread in (None, seen), "thread changed", fault)
+        thread = seen
+
+    for count, (fault, reason) in enumerate(DAMAGED.items()):
+        run("Check the group.", reason)
+        require(len(server.requests) == 2 * count + 1, "retried answer", fault)
+        run("Confirm.", None)
+        require(
+            len(server.requests) == 2 * count + 2
+            and not any("call_id" in item for item in server.requests[-1]["input"]),
+            "damaged answer replayed",
+            fault,
+        )
+        # Usage from the damaged answer still counts: 2 tokens, then 101.
+        used += 103
+    (path,) = (root / "home/sessions").rglob("*.jsonl")
+    check_no_calls(path)
+    totals = [
+        record["payload"]["info"]["total_token_usage"]["total_tokens"]
+        for record in map(json.loads, path.read_text().splitlines())
+        if record["type"] == "event_msg"
+        and record["payload"]["type"] == "token_count"
+        and record["payload"].get("info")
+    ]
+    require(totals and totals[-1] == used, "lost usage", (totals[-3:], used))
+
+
+def check_blocked(cli, server, env, cwd):
+    """The selected policy applies on every route."""
+    victim = cwd.parent / "victim.py"
+    victim.write_text(BROKEN)
+    (cwd / "link.py").symlink_to(victim)
+    before = snapshot(cwd.parent)
+    proc = subprocess.run(
+        cli.args("Try each write."),
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=25,
+        check=False,
+    )
+    staged = subprocess.run(
+        ["git", "diff", "--cached", "--name-only"],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    blocked = BLOCKED[server.case]
+    results = results_for(server.requests[-1])
+    require(
+        len(server.requests) == 2
+        and [key for key, _ in results] == list(blocked)
+        and all(
+            "exited with code 0" not in text
+            and blocked[key][1] in text.lower()
+            and "allowed.txt" not in text
+            for key, text in results
+        )
+        and not staged
+        and snapshot(cwd.parent) == before,
+        "write was not denied",
+        f"{proc.stderr[-300:]} {results} {staged}",
+    )
+
+
 def check_ordered_text(cli, server, root, env, cwd):
     def run(prompt, thread=None):
         proc = subprocess.run(
@@ -1223,17 +1496,26 @@ def check(cli, server, case, root):
         return check_context_reset(cli, server, root, env, cwd)
     if case == "ordered-text":
         return check_ordered_text(cli, server, root, env, cwd)
+    if case == "damaged-groups":
+        return check_damaged_groups(cli, server, root, env, cwd)
+    if case in BLOCKED:
+        return check_blocked(cli, server, env, cwd)
     expected = snapshot(cwd.parent)
     if case not in APPROVALS:
         expected["nested/counter.py"] = regular((BROKEN + MARKER + "\n").encode())
     if case == "stale":
         expected["nested/counter.py"] = regular(EDITED.encode())
+    if case == "edited":
+        expected["nested/counter.py"] = regular((FIXED + USER_EDIT).encode())
     if case == "symlink":
         expected["other.py"] = regular(BROKEN.encode())
         expected["nested/counter.py"] = ("link", str(cwd.parent / "other.py"))
 
     def verify_checkout():
-        verify(cwd, expected, case == "approve")
+        if case == "edited":
+            require(snapshot(cwd.parent) == expected, "verifier", "lost user edit")
+        else:
+            verify(cwd, expected, case == "approve")
 
     def run(prompt, thread=None, failure=False):
         proc = subprocess.run(
@@ -1271,12 +1553,13 @@ def check(cli, server, case, root):
         markers = {
             "cancel": ("aborted",),
             "approve": ("counter.py",),
+            "edited": ("counter.py",),
             "stale": ("failed",),
             "symlink": ("failed", "symlink", "symbolic link"),
         }.get(case, ("reject", "denied"))
         require(
             len(results) == 1
-            and results[0][0] == "patch"
+            and results[0][0] == ("command" if case == "deny-command" else "patch")
             and any(marker in results[0][1].lower() for marker in markers),
             "approval replay",
             str(results)[-500:],
@@ -1364,6 +1647,7 @@ def check(cli, server, case, root):
         require(
             len(requests) > count
             and SUMMARY not in str(requests[count])
+            and "Confirm the findings." in str(requests[-1])
             and all(
                 s in str(requests[count]) for s in [TASK, LATE, "Earlier observation."]
             )
@@ -1375,7 +1659,8 @@ def check(cli, server, case, root):
     if not failure:
         require(
             run("Confirm the findings.", thread) == thread
-            and len(requests) == summary_index + 3,
+            and len(requests) == summary_index + 3
+            and "Confirm the findings." in str(requests[-1]),
             "cold resume",
             case,
         )
@@ -1406,6 +1691,12 @@ def check_traffic(server, root):
         "leaked journal or credentials",
         server.case,
     )
+    model = MODEL if server.custom else "fixture-model"
+    require(
+        all(request["model"] == model for request in server.requests),
+        "model changed",
+        server.case,
+    )
     if server.custom:
         route = json.loads(history.splitlines()[0])["payload"]["route"]
         require(
@@ -1418,8 +1709,7 @@ def check_traffic(server, root):
         check_temperature(server.requests, 0, server.case)
         for request in server.requests:
             require(
-                request["model"] == MODEL
-                and request.get("reasoning", {}).get("effort") == "none"
+                request.get("reasoning", {}).get("effort") == "none"
                 and request.get("store") is False
                 and "previous_response_id" not in request
                 and "client_metadata" not in request,
@@ -1478,7 +1768,7 @@ def run_suite(cli, args, parser):
         if route.endswith("-chat"):
             # Chat has no interrupted status. Its own suite covers finish reasons.
             # A Chat message always carries its text ahead of its calls.
-            responses_only = ("interrupted-summary", "ordered-text")
+            responses_only = ("interrupted-summary", "ordered-text", "damaged-groups")
             cases = (*(c for c in CASES if c not in responses_only), "estimate")
         elif remote:
             # Hosted overflow is terminal. The built-in provider has a fixed

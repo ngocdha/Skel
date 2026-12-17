@@ -230,6 +230,11 @@ async fn start(
     } else {
         AuthManager::shared_from_config_with_auth_modes(&config, false, Vec::new()).await?
     };
+    ensure!(
+        config.model_provider_id != codex_core_api::OPENAI_PROVIDER_ID
+            || auth.auth_cached().is_some(),
+        "no OpenAI credential found; the openai provider needs auth.json in the Skel home"
+    );
     let startup = build_startup_models(
         &config,
         Arc::clone(&auth),

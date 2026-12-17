@@ -45,7 +45,8 @@ VERIFIERS = [
     ("verify_skel_hosted_responses.py",),
     ("verify_skel_custom_responses.py",),
     ("verify_skel_chatgpt.py",),
-    ("verify_skel_recovery.py",),
+    # Copies only Skel and hides other installed tools, like a clean install.
+    ("verify_skel_recovery.py", "--standalone"),
 ]
 MAC_VERIFIERS = [("verify_skel_device_network.py",)]
 CLAUDE_VERIFIER = ("verify_skel_claude.py",)

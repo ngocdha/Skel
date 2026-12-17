@@ -24,6 +24,16 @@
   [#68372](https://github.com/openai/codex/pull/68372) and
   [#68384](https://github.com/openai/codex/pull/68384).
 
+- Closed the Phase 4 [failure matrix](docs/skel/README.md#failure-matrix) with
+  local fixtures and fixed what it found:
+  - Skel now compacts and retries when llama.cpp or Unsloth Studio reports a full
+    context window. Before, the turn failed.
+  - Built-in OpenAI Responses no longer follows redirects, and stops at startup
+    when it has no key.
+  - Token usage from a rejected group of calls is saved.
+  - Ctrl-C during a command waits up to two seconds for its group's results to
+    be saved. Before, a slow disk could leave a thread that would not resume.
+
 - Added [`scripts/test_skel.py`](docs/skel/README.md#verify-without-a-model),
   also `just test-skel`, to run the Rust tests and local fixtures that cover
   Skel without the inherited TUI and app server suites.

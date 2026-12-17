@@ -60,6 +60,8 @@ or EOF closes the session. Only a terminal can grant an approval. Approvals
 cover one command or patch, or the requested permissions for one turn.
 Ctrl-C interrupts the current turn, closes background terminals and allows
 up to three seconds to drain events before the ten-second shutdown timeout.
+About two of those seconds are for saving the results of the current group of
+tool calls, so the thread can be resumed even when the disk is slow.
 The prompt prints each command as it starts. If one fails, it prints the exit
 code and the last line of output. A command that the sandbox stops at once
 prints `Command denied by sandbox` instead, and secrets in the command are
@@ -165,7 +167,9 @@ IDs or argument digests differ. This does not authenticate a modified rollout.
 
 On device Responses, custom hosted Responses and both Chat routes, Skel can
 compact and retry a model step once if the provider reports context overflow
-before accepted output and there is previous model work. Built-in OpenAI
+before accepted output and there is previous model work. It recognizes the
+`context_length_exceeded` code and llama.cpp's `exceed_context_size_error`.
+DeepSeek's overflow error has not been observed. Built-in OpenAI
 Responses can compact at the usage
 threshold, but a context error ends the turn. If the remote compaction request
 is too large, Skel leaves the journaled results intact and stops the turn.
@@ -931,7 +935,8 @@ The locked Rust 1.100.1 debug build used `CARGO_PROFILE_DEV_DEBUG=0`. Its SHA-25
 was `dbdd7446b9577ba705bb3813147609e16ba0d822fdc4c3784bbaab5eda319c0f`.
 The 28 approval and interrupt cases passed again after moving their launch
 directory outside the project. These runs used loopback fixtures only.
-The standalone checks still need a native x86-64 GNU/Linux run.
+The [closing run](#failure-matrix) repeated them on native x86-64 GNU/Linux
+with a development build. The release build still needs them.
 
 On 16 December, the working tree based on `9f7dfb35f0`, including the context
 reset fix, ran `python3 scripts/test_skel.py --offline` on Linux ARM64. All
@@ -988,8 +993,8 @@ keeps its original retry settings.
 
 The [route verifier](../../scripts/verify_agent_routes.py) also checks a
 changed argument digest, a torn record, an unfinished call hidden by a
-synthetic compaction checkpoint and interrupted, unfinished, inconsistent
-or malformed Responses batches, with the broken item first and last. The recorder test forces a directory sync failure and verifies
+synthetic compaction checkpoint, a Responses stream that closes after a call
+and a local server that is not running. The recorder test forces a directory sync failure and verifies
 that the writer reports the error before acknowledging an intent.
 
 The [recovery verifier](../../scripts/verify_skel_recovery.py) exercises
@@ -1022,8 +1027,8 @@ The suite checks the following behaviors.
   verifies the fix independently. A fresh process resumes from outside the
   project, runs the test and polls its session ID with `write_stdin`. Another
   process checks the three saved results. A missing or incorrect directory,
-  a file in place of the directory and a changed project model each stop
-  before the listener sees a request.
+  a file in place of the directory and a project file that changes the model,
+  provider, address or key each stop before the listener sees a request.
 - Three injected write failures and three abrupt exits check dispatch order,
   restart after the final result and rejection of a torn checkpoint. See
   the [journal review](tool-journal-review.md#verification) for Linux and macOS results.
@@ -1037,6 +1042,14 @@ The suite checks the following behaviors.
   saved checkpoint blocks resume before a request.
 - `refused-groups` pairs valid writes with calls their handlers cannot parse.
   No write runs, each call keeps one result, and a fresh process replays them.
+- `damaged-groups` sends sixteen damaged Responses answers on one thread, such as
+  a duplicate or missing call ID, invalid JSON, a refusal or the length limit,
+  with the fault before and after a valid call. Each fails once with its own
+  reason, runs nothing and still counts its tokens. The next turn never
+  sends a rejected call.
+- `sandbox-workspace` and `sandbox-read-only` try writes that the policy must
+  refuse: above the working directory, into the Git index, through a symlink
+  and with the patch tool. Nothing changes on disk.
 - `ordered-text` puts Responses text before, between and after two writes. The
   order and IDs hold in the next request, on disk, after resume and up to
   compaction. Each write runs once.
@@ -1053,17 +1066,58 @@ The suite checks the following behaviors.
   write and preserves all three outcomes for the next process.
 - Terminal approval permits an independently verified repair. Denial,
   cancellation during approval and unattended denial leave the tree
-  unchanged. Replacing the target with a symlink or changing the line being
-  patched while approval is pending preserves those edits.
+  unchanged, and so does declining a command. The prompt must show the exact
+  file and lines. Replacing the target with a symlink or changing the line being
+  patched while approval is pending preserves those edits. An edit elsewhere
+  in the file survives the approved patch.
 
 Both Chat fixtures also fill the local request estimate with earlier text.
 The listener receives only the smaller summarization request and the
 compacted continuation for that turn.
 
-The remaining [failure matrix](../../skel-plan.md#qualification-matrix),
-continuous host network enforcement during repairs,
+Continuous host network enforcement during repairs,
 memory measurements on a quiet machine and
 the native x86-64 GNU/Linux release build remain open.
+
+#### Failure matrix
+
+On 16 December 2026 each row of the [failure matrix](../../skel-plan.md#qualification-matrix)
+was compared with the tests that run in [the suite](#verify-without-a-model).
+Missing checks on the two release routes, device Responses and custom hosted
+Responses, were added. All rows use local fixtures. They do not certify a
+real server.
+
+| Row | Checked by | Result and limits |
+| --- | --- | --- |
+| Text, one and two tool calls | `retry-results`, `ordered-text`, the route verifier and the DeepSeek verifier | Passed. The second request must equal the first plus the answer, its calls and their results. |
+| Split frames, interleaved tools, usage | [Stream tests](../../codex-rs/codex-api/src/sse/responses.rs) for Responses and [Chat](../../codex-rs/codex-api/src/sse/chat_tests.rs) | Passed at widths of 1, 2 and 7 bytes and whole, with and without usage. |
+| Bad IDs or arguments, unknown tool, early end, refusal, length limit | `damaged-groups`, `refused-groups`, `disconnect-results` and the Chat verifier | Passed. |
+| Patch, denied write, symlink, stale file, cancelled approval | The approval and `sandbox-*` cases | Passed on all five routes. |
+| Timeout, disconnect, crash, interrupt | The journal cases and `interrupt` | Passed. The built-in OpenAI timeout is fixed, so only Core tests cover it. |
+| Small context, compaction, resume with late instructions | `threshold`, `overflow`, `repeated` and the summary cases | Passed. Device routes now use llama.cpp's real overflow error. DeepSeek's is unknown. Only device Chat has a long loop that compacts repeatedly. |
+| Phase 5 checkpoints and notes | None | Not applicable until Phase 5. |
+| Project override, server down, redirect, missing key, changed profile | `poll-resume`, the route verifier and the two hosted Responses verifiers | Passed. On Linux a direct connection that ignores the proxy would go unseen. The [macOS network check](../../scripts/verify_skel_device_network.py) covers that. |
+| Clean install without old binaries | The suite runs the recovery cases with `--standalone` | Passed on native x86-64 Linux with a development build. The Linux release build and the new cases on macOS have not run. |
+
+The new checks found four faults, all fixed:
+
+- Device routes did not recognize llama.cpp's overflow error, so a full window
+  ended the turn instead of compacting. The old fixture sent OpenAI's error.
+- Built-in OpenAI Responses followed a redirect to another host with the
+  transcript. The key was not sent.
+- Built-in OpenAI Responses without a key sent the prompt to OpenAI unsigned.
+  It now stops before connecting.
+- Token usage from an answer with a duplicate ID or invalid arguments was
+  missing after a restart.
+
+The closing run used CachyOS on x86-64 with Linux 7.3.9 and Rust 1.100.1.
+All 154 recovery cases passed with `--standalone`: 32 on each release route and
+30 on each of the others. The other seven fixture scripts passed. The
+`dev-small` build had SHA-256
+`e229c9a3463cef348c28d3a5badd1ea9662363840cae1a24f87fdd18fe903372`.
+In the Rust half 6,053 tests passed and one failed:
+`shell::tests::test_current_shell_detects_zsh`, which also fails without
+these changes on that machine.
 
 #### Live repairs at the interactive prompt
 
