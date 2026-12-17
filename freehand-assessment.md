@@ -55,7 +55,7 @@ From the paper's ablations with GPT-6-astra:
 | Model edits its own context | Auto-compacts at 90% of the window; config can only lower that ([openai_models.rs:609](codex-rs/protocol/src/openai_models.rs:609)) | See [Context management](#context-management) | Large, ~1–2 weeks |
 | Meter after each turn | The model sees none of it by default; no dollar cost found | Append a one-line note per step from `TokenUsageInfo`; under ChatGPT sign-in, show plan usage % instead of dollars | Small |
 | Full output saved to a file | 1 MiB head/tail buffer ([mod.rs:76](codex-rs/core/src/unified_exec/mod.rs:76)), 10k-token default; nothing found that saves the dropped middle | Save full output to a session file and name it in the cut-off note | Small |
-| MCP reached from bash | MCP tools sit behind `tool_search`; `codex mcp` has no `tools` or `call` ([mcp_cmd.rs:75](codex-rs/cli/src/mcp_cmd.rs:75)) | Add those two subcommands | Medium, optional |
+| MCP reached from bash | MCP tools sit behind `tool_search`; `codex mcp` has no `tools` or `call` ([mcp_cmd.rs:75](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/cli/src/mcp_cmd.rs#L75)) | Add those two subcommands | Medium, optional |
 
 Effort figures are estimates.
 

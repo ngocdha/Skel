@@ -7,18 +7,12 @@ JSON-RPC server for spawning and controlling subprocesses through
 
 It provides:
 
-- CLI entrypoints: `codex exec-server` and `codex-exec-server`
 - a Rust client: `ExecServerClient`
 - a small protocol module with shared request/response types
 
-This crate owns the transport, protocol, and filesystem/process handlers. The
-`codex-exec-server-cli` crate shares startup between the two executables. Both
-use `codex-arg0` for hidden filesystem, process, and platform sandbox dispatch.
-The standalone executable accepts the same executor arguments and `-c` config
-overrides, including `--listen stdio`. Build it with
-`cargo build -p codex-exec-server-cli --bin codex-exec-server`.
-Canonical packages place it in `bin/` beside the entrypoint, with platform
-sandbox resources in `codex-resources/`.
+This crate owns the transport, protocol, and filesystem/process handlers. Skel
+links it as a library. It does not keep the `codex exec-server` and
+`codex-exec-server` programs that Codex builds from it.
 
 ## Command metadata
 

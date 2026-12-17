@@ -160,15 +160,15 @@ model throughput or success rate.
 
 ### Why the front end is the right first cut
 
-- [The main CLI](codex-rs/cli/Cargo.toml#L36) has 50 direct workspace dependencies.
+- [The main CLI](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/cli/Cargo.toml#L36) has 50 direct workspace dependencies.
   Removing only its TUI edge leaves **154** of 163 packages. Large source savings
   can come from a handful of packages, especially the TUI.
-- [Headless exec](codex-rs/exec/Cargo.toml#L28) depends on
-  [app-server-client](codex-rs/app-server-client/Cargo.toml#L18), which depends on
-  the app server. [Exec starts it in process](codex-rs/exec/src/lib.rs#L1149).
+- [Headless exec](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/exec/Cargo.toml#L28) depends on
+  [app-server-client](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/app-server-client/Cargo.toml#L18), which depends on
+  the app server. [Exec starts it in process](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/exec/src/lib.rs#L1149).
   Removing that edge in the graph saves 29 packages, but the session code needs a
   replacement. The sample already demonstrates that replacement.
-- [The sample](codex-rs/thread-manager-sample/Cargo.toml#L13) has one direct Codex
+- [The sample](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/thread-manager-sample/Cargo.toml#L13) has one direct Codex
   dependency. [Core API](codex-rs/core-api/src/lib.rs#L66) exposes the thread manager,
   events and store. Its five packages beyond core are the facade itself, helper
   dispatch, the Linux helper package, home discovery and the image extension. It
