@@ -394,7 +394,7 @@ repair through Skel. Require unchanged Responses and Chat fixtures.
 
 ### Phase 4. Qualify both protocols
 
-**Frozen, 17 December 2026.** Commit `6c9397f1e2` is tagged `skel-phase4`.
+**Done, 17 December 2026.** Commit `6c9397f1e2` is tagged `skel-phase4`.
 The [control record](docs/skel/README.md#phase-4-control) has its hashes, results
 and startup measurements. The [four local routes](docs/skel/README.md#phase-4-qualification)
 have fixture coverage. [Nanbeige on llama.cpp](docs/skel/device-nanbeige.md)
@@ -417,6 +417,13 @@ The [sandbox review](#development-sequence) due at this phase boundary was put
 off. The last one reached upstream `d073668a91`. Codex had 56 newer commits on
 17 December, three of them in sandbox or network code: `640b7d7031`,
 `5158940af5` and `f0f8af0cac`. The tag does not include them.
+
+The exit check passed with these limits. Live repairs on both release routes
+ran on macOS only. Linux has the release build, the fixtures and the sandbox
+tests. [Device network checks](docs/skel/device-nanbeige.md#device-network-checks)
+block every other connection during startup, reads, an outage and resume on
+macOS. During live repairs connections were [sampled](docs/skel/device-qwen.md#network-check-during-repair),
+so a brief one could be missed.
 
 1. Run the [failure matrix](#qualification-matrix) on all four routes using
    loopback fixtures. Then test a pinned live provider/model for each advertised
