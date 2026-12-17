@@ -564,11 +564,11 @@ either one can be reverted.
 
 | Commit | What goes |
 | --- | --- |
-| 1. Outer applications | 37 crates, including the CLI, exec, TUI, app server with its client, daemon and transport, the cloud client, the migration tool, the Ollama and LM Studio launch helpers, the ThreadManager sample and extensions Skel does not register |
+| 1. Outer applications | 39 crates, including the CLI, exec, TUI, app server with its client, daemon and transport, the cloud client, the migration tool, the Ollama and LM Studio launch helpers, the ThreadManager sample and extensions Skel does not register |
 | 2. Optional runtimes | 7 crates: `code-mode-host`, `code-mode-runtime`, `v8-poc`, `plugin-host`, `voice-host`, `realtime-webrtc` and `otel-trace-websocket` |
 
-**A trial supports this.** On 16 December 2026 all 44 crates were deleted at
-once from a throwaway copy of `1961ac9ba0`. The 137 crates referenced from `skel`,
+**A trial supports this.** On 16 December 2026 the 44 crates named in the
+workspace `members` list were deleted at once from a throwaway copy of `1961ac9ba0`. The 137 crates referenced from `skel`,
 `codex-config-schema` and `codex-bwrap` stayed.
 
 | Check | Result |
@@ -582,6 +582,12 @@ once from a throwaway copy of `1961ac9ba0`. The 137 crates referenced from `skel
 Expect a smaller repository and fewer dependency updates. Do not expect a
 change in Skel's requests, token use or speed.
 
+**Rehearsed on macOS and Linux on 17 December 2026.** The [record](docs/skel/phase-6-prep.md)
+lists all 46 crates, the test results and what is still open. It adds three
+things to the steps below. `codex-chatgpt` and `codex-message-history` go too,
+commit 1 must also fix the Nextest configuration, and three crates besides Core
+have tests that stop passing.
+
 1. **Save the stock control.** Build stock Codex at `e783d554bf` on the machine
    that will run the Phase 5 comparison. Start it once, record its hash and keep
    it outside the repository. The [baseline build](docs/skel/baseline/README.md)
@@ -590,9 +596,12 @@ change in Skel's requests, token use or speed.
    the source. Capture the [stock exec event mapping](#measurements-and-release-rule)
    while that crate is still here.
 2. **Record Core's test results first.** Run Core's integration tests with the
-   old binaries built and save the results. Seven already fail on macOS for
-   reasons [nobody has investigated](https://github.com/ngocdha/Skel/pull/9).
-   Without this record, an old failure looks like one the deletion caused.
+   old binaries built and save the results. Without this record, an old failure
+   looks like one the deletion caused. Done on [macOS](docs/skel/phase-6-prep.md#test-results)
+   and [Linux](docs/skel/phase-6-prep.md#linux-results). 296 of 15,763 tests already
+   fail on macOS and 304 of 15,975 on Linux, mostly because the Code Mode host was
+   not built. An [earlier check](https://github.com/ngocdha/Skel/pull/9) had
+   reported seven.
 3. **Establish the retained set.** Run
    `python3 scripts/agent_dependency_graph.py --members skel codex-config-schema codex-bwrap`.
    Use `skel` as the product root. The [schema generator](codex-rs/config-schema/src/main.rs#L21)
@@ -609,7 +618,9 @@ change in Skel's requests, token use or speed.
    the old binaries absent from `PATH` and an empty build directory.
 5. **Account for Core's tests.** 29 of Core's integration test files refer to the old
    `codex` or `codex-code-mode-host` binary. They hold 685 of its 4,192 tests, so
-   at most that many are affected. CI runs only Core's library tests and would
+   at most that many are affected. On both systems [63 of them and nine tests in other
+   crates](docs/skel/phase-6-prep.md#tests-the-deletion-breaks) stop passing, not
+   counting Code Mode. CI runs only Core's library tests and would
    stay green. Move the tests that cover behavior Skel relies on to a small
    helper binary, starting with the [shared test setup](codex-rs/core/tests/common/test_codex.rs#L1080).
    List the rest as retired, each with a reason.
@@ -626,8 +637,8 @@ change in Skel's requests, token use or speed.
    wait for a live repair on a Code Mode model. The
    [ChatGPT suite](docs/skel/README.md#phase-4-qualification) did that on
    15 December with `gpt-5.6-luna`, which the catalog marks `code_mode_only`.
-   Remove the [V8 patch](codex-rs/Cargo.toml#L716) and the unused `crossterm`
-   patch. Retain `exec-server`, the sandbox helpers, networking policy, the editor,
+   Remove the [V8 patch](codex-rs/Cargo.toml#L716). The `crossterm` patch is
+   already unused after the first commit, so remove it there. Retain `exec-server`, the sandbox helpers, networking policy, the editor,
    and the `code-mode` and `code-mode-protocol` crates that Core needs.
 8. **Reconcile each deletion with Cargo.** Update workspace members, inherited
    dependency paths, patches and default build targets together. Permit only
