@@ -157,7 +157,7 @@ Stage B against the Stage A build. Include implementation, cross-platform verifi
 both estimates before publishing a release date. Budget model provisioning,
 unattended trials and optional optimizations separately. Revisit estimates
 after the first two live traces and the first clean build of the reduced workspace.
-The Phase 6 estimate predates the trial and has not been revised.
+The Phase 6 estimate was never revised after the trial.
 
 | Phase | Days | Deliverable and condition for moving on |
 | --- | ---: | --- |
@@ -556,6 +556,11 @@ still pass. Require a passing native Linux build and smoke record
 before removing any stock Codex component. Block removal until its replacement passes its fixtures.
 
 ### Phase 6. Remove unused applications
+
+**Deleted on 17 December 2026, with the macOS checks still to run.** The
+[Phase 6 record](docs/skel/phase-6.md) has the results, the retired tests and
+what is left. It supersedes the steps below where they differ: 73 tests were
+retired without a helper, and `app-server/tests/common` went too.
 
 **Runs after Phase 4 and before Phase 5.** This was decided on 16 December
 2026. It replaces the split that held the optional runtimes until after
