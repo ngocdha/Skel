@@ -4,13 +4,14 @@
 `skel-phase4` tag. **Nothing has been deleted.**
 
 This covers steps 1–5 of [Phase 6](../../skel-plan.md#phase-6-remove-unused-applications).
-The deletion was rehearsed on macOS arm64 in throwaway copies under the ignored
-`.local-control/phase6-prep/` directory.
+The deletion was rehearsed on macOS arm64 and then on
+[x86-64 Linux](#linux-results), in throwaway copies under the ignored
+`.local-control` directory.
 
 | Step | State |
 | --- | --- |
 | 1. Save the stock control | Done, [without link-time optimization](#stock-control). The [event mapping](#stock-exec-events) is recorded. |
-| 2. Record Core's test results | Done on macOS, for every kept crate. [Code Mode tests](#test-results) could not be judged. |
+| 2. Record Core's test results | Done on macOS and Linux, for every kept crate. [Code Mode tests](#test-results) could not be judged. |
 | 3. Establish the retained set | Done. 137 crates stay, identical to the Phase 4 freeze. |
 | 4. Find dependencies Cargo cannot see | Done. The reduced copy builds and its tests confirm the search. |
 | 5. Account for Core's tests | The [72 affected tests](#tests-the-deletion-breaks) are known. The helper is tried out but not written. |
@@ -52,9 +53,9 @@ Paths are relative to `codex-rs`. `app-server` goes except for `tests/common`.
 | Lockfile | 305 packages removed, none added |
 | `cargo tree` with features for `skel` and `codex-core`, macOS | Identical after commit 1 and after both |
 | Local crates reached on macOS and Linux, from manifests | Identical after both |
-| `cargo tree` for Linux | Not checked. Linux-only crates are not cached on this Mac. The earlier trial passed it with 44 crates. |
-| Build every kept crate and its tests in the reduced copy, macOS | Passed |
-| Tests before and after | 72 of 15,763 change, all because an old program is gone |
+| `cargo tree` with features for `skel` and `codex-core`, Linux | Identical after commit 1 and after both, with and without test dependencies |
+| Build every kept crate and its tests in the reduced copy, macOS and Linux | Passed |
+| Tests before and after | 72 change on each system, of 15,763 on macOS and 15,975 on Linux, all because an old program is gone |
 
 ## What breaks that Cargo does not report
 
@@ -108,6 +109,39 @@ offline. Six optional crates were left out: `code-mode-host`,
 `voice-host`. The old applications lost their test-only dependencies. The
 dependency tree of all 137 kept crates, tests included, stayed identical to the
 repository's.
+
+## Linux results
+
+Run on 17 December 2026 on CachyOS x86-64 with Rust 1.100.1 and `dev-small`
+builds. **The deletion breaks 72 tests here too**, with the same count in every
+group of the [table below](#tests-the-deletion-breaks).
+
+| | Old programs built | 46 crates deleted |
+| --- | ---: | ---: |
+| Passed | 15,671 | 15,599 |
+| Failed | 304 | 376 |
+
+- **None starts passing.** In two repeats of those 72, all passed with the old
+  programs and all failed without them.
+- **304 fail in both runs.** 256 mention Code Mode in their name or error, and
+  its host was not built. The other 48 are unexplained. 42 are Core integration
+  tests.
+- **The other six also fail when run directly through Cargo.** Four are shell
+  snapshot tests in `codex-exec-server`. One is
+  `path_search_stops_at_invalid_candidates` in `codex-utils-pty`. One is a schema
+  fixture test in `codex-app-server-protocol`.
+- **The stand-in helper gives the same split.** It restores 37 of the 72. The
+  four that copy the program into a package folder still fail.
+- **The Skel suite passes with all 46 crates gone.** `test_skel.py --offline`
+  passed all 12 checks with no old program on `PATH`.
+
+These runs did not use Nextest, which was not installed. A script ran each test
+in its own process with one retry, a 60-second limit (240 for `rmcp_client`) and
+12 tests at a time. It set `CARGO_BIN_EXE_<name>` as described above. Totals
+count distinct names. 143 names appear twice in their test binary.
+
+The Nextest configuration was edited but not loaded here. The state after commit
+1 alone was not built or tested, only its dependency trees were compared.
 
 ## Tests the deletion breaks
 
@@ -188,7 +222,6 @@ Code Mode host.
 
 1. Write the helper and decide about the 18 `codex sandbox` tests.
 2. Decide whether to drop `app-server/tests/common`.
-3. Run the same before and after comparison on Linux. Only macOS was tested.
-4. Build stock Codex on the Phase 5 machine if that is not this Mac.
-5. Building the Code Mode host needs `bindgen` and a prebuilt V8 archive, which
+3. Build stock Codex on the Phase 5 machine if that is not this Mac.
+4. Building the Code Mode host needs `bindgen` and a prebuilt V8 archive, which
    are not cached. It matters only if the Code Mode tests must be judged.

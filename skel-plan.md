@@ -582,7 +582,7 @@ workspace `members` list were deleted at once from a throwaway copy of `1961ac9b
 Expect a smaller repository and fewer dependency updates. Do not expect a
 change in Skel's requests, token use or speed.
 
-**Rehearsed on macOS on 17 December 2026.** The [record](docs/skel/phase-6-prep.md)
+**Rehearsed on macOS and Linux on 17 December 2026.** The [record](docs/skel/phase-6-prep.md)
 lists all 46 crates, the test results and what is still open. It adds three
 things to the steps below. `codex-chatgpt` and `codex-message-history` go too,
 commit 1 must also fix the Nextest configuration, and three crates besides Core
@@ -597,8 +597,9 @@ have tests that stop passing.
    while that crate is still here.
 2. **Record Core's test results first.** Run Core's integration tests with the
    old binaries built and save the results. Without this record, an old failure
-   looks like one the deletion caused. [Done on macOS](docs/skel/phase-6-prep.md#test-results).
-   296 of 15,763 tests already fail there, mostly because the Code Mode host was
+   looks like one the deletion caused. Done on [macOS](docs/skel/phase-6-prep.md#test-results)
+   and [Linux](docs/skel/phase-6-prep.md#linux-results). 296 of 15,763 tests already
+   fail on macOS and 304 of 15,975 on Linux, mostly because the Code Mode host was
    not built. An [earlier check](https://github.com/ngocdha/Skel/pull/9) had
    reported seven.
 3. **Establish the retained set.** Run
@@ -617,7 +618,7 @@ have tests that stop passing.
    the old binaries absent from `PATH` and an empty build directory.
 5. **Account for Core's tests.** 29 of Core's integration test files refer to the old
    `codex` or `codex-code-mode-host` binary. They hold 685 of its 4,192 tests, so
-   at most that many are affected. On macOS [63 of them and nine tests in other
+   at most that many are affected. On both systems [63 of them and nine tests in other
    crates](docs/skel/phase-6-prep.md#tests-the-deletion-breaks) stop passing, not
    counting Code Mode. CI runs only Core's library tests and would
    stay green. Move the tests that cover behavior Skel relies on to a small
