@@ -22,10 +22,7 @@ members = [
     "install-context",
     "codex-backend-openapi-models",
     "code-mode",
-    "code-mode-host",
     "code-mode-protocol",
-    "code-mode-runtime",
-    "plugin-host",
     "codex-home",
     "claude-code",
     "cloud-config",
@@ -81,8 +78,6 @@ members = [
     "network-policy-types",
     "network-proxy",
     "process-hardening",
-    "realtime-webrtc",
-    "voice-host",
     "protocol",
     "protocol/tests/support",
     "prompts",
@@ -93,12 +88,10 @@ members = [
     "response-debug-context",
     "sandboxing",
     "otel",
-    "otel-trace-websocket",
     "turn-milestones",
     "user-input",
     "tool-call-id",
     "tools",
-    "v8-poc",
     "websocket-auth",
     "websocket-client",
     "windows-sandbox-rs/tests/support",
@@ -155,7 +148,6 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 # Internal
-codex-realtime-webrtc = { path = "realtime-webrtc" }
 codex-analytics = { path = "analytics" }
 codex-agent-graph-store = { path = "agent-graph-store" }
 codex-agent-identity = { path = "agent-identity" }
@@ -177,8 +169,6 @@ codex-claude-code = { path = "claude-code" }
 codex-cloud-config = { path = "cloud-config" }
 codex-code-mode = { path = "code-mode" }
 codex-code-mode-protocol = { path = "code-mode-protocol" }
-codex-code-mode-runtime = { path = "code-mode-runtime" }
-codex-plugin-host = { path = "plugin-host" }
 codex-home = { path = "codex-home" }
 codex-http-client = { path = "http-client" }
 codex-http-headers-helper = { path = "http-headers-helper" }
@@ -234,7 +224,6 @@ codex-mxc-sandbox = { path = "mxc-sandbox" }
 codex-network-policy-types = { path = "network-policy-types" }
 codex-network-proxy = { path = "network-proxy" }
 codex-otel = { path = "otel" }
-codex-otel-trace-websocket = { path = "otel-trace-websocket" }
 codex-plugin = { path = "plugin" }
 codex-plugin-archive-verification = { path = "plugin-archive-verification" }
 codex-plugin-materialization = { path = "plugin-materialization" }
@@ -329,7 +318,6 @@ constant_time_eq = "0.3.1"
 crossbeam-channel = "0.5.15"
 crypto_box = { version = "0.9.1", features = ["seal"] }
 ctor = "0.6.3"
-deno_core_icudata = "0.78.0"
 derive_more = "2"
 dirs = "6"
 divan = "0.1.21"
@@ -498,7 +486,6 @@ unicode-segmentation = "1.12.0"
 url = "2"
 urlencoding = "2.1"
 uuid = "1"
-v8 = "=152.2.0"
 walkdir = "2.5.0"
 webbrowser = "1.2.2"
 which = "8"
@@ -615,7 +602,6 @@ sqlx-core = { git = "https://github.com/transact-rs/sqlx", rev = "10462fa4414c6c
 sqlx-sqlite = { git = "https://github.com/transact-rs/sqlx", rev = "10462fa4414c6c7f1ed1d39bb31678e3b726878c" }
 tokio-tungstenite = { git = "https://github.com/openai-oss-forks/tokio-tungstenite", rev = "7a920470d62138955446b64220c7609e46ad770e" }
 tungstenite = { git = "https://github.com/openai-oss-forks/tungstenite-rs", rev = "e19950ef7828cb311e6d51a6bedcebf0192e055c" }
-v8 = { git = "https://github.com/openai-oss-forks/rusty_v8.git", rev = "90a65f887a0c0f048f3784afbcb320b373c8a2e0" }
 
 # Uncomment to debug local changes.
 # rmcp = { path = "../../rust-sdk/crates/rmcp" }
