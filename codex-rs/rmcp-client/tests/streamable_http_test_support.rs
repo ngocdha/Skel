@@ -1,8 +1,7 @@
 //! Shared helpers for Streamable HTTP RMCP integration tests.
 //!
-//! This support module starts the test HTTP server, launches a real
-//! `exec-server` when remote coverage is needed, and provides small helpers for
-//! creating RMCP clients and asserting round-trip behavior.
+//! This support module starts the test HTTP server and provides small helpers
+//! for creating RMCP clients and asserting round-trip behavior.
 //! HTTP server startup uses the address published by the child that owns the listener.
 
 // This support module is included by multiple integration-test crates. Each
@@ -21,7 +20,6 @@ use anyhow::Context as _;
 use codex_config::types::AuthKeyringBackendKind;
 use codex_config::types::OAuthCredentialsStoreMode;
 use codex_exec_server::Environment;
-use codex_exec_server::ExecServerClient;
 use codex_exec_server::HttpClient;
 use codex_rmcp_client::ElicitationAction;
 use codex_rmcp_client::ElicitationResponse;
@@ -37,7 +35,6 @@ use rmcp::model::Implementation;
 use rmcp::model::InitializeRequestParams;
 use rmcp::model::ProtocolVersion;
 use serde_json::json;
-use tempfile::TempDir;
 use tokio::process::Child;
 use tokio::process::Command;
 use tokio::time::sleep;
@@ -283,20 +280,6 @@ pub(crate) async fn spawn_streamable_http_server() -> anyhow::Result<(Child, Str
     )
     .await?;
     Ok((child, format!("http://{address}")))
-}
-
-/// Owns the exec-server process used by the remote-client integration test.
-pub(crate) struct ExecServerProcess {
-    _codex_home: TempDir,
-    child: Child,
-    pub(crate) client: ExecServerClient,
-}
-
-impl Drop for ExecServerProcess {
-    /// Stops the local exec-server process best-effort when the test exits.
-    fn drop(&mut self) {
-        let _ = self.child.start_kill();
-    }
 }
 
 async fn wait_for_streamable_http_server(

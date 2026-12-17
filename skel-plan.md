@@ -627,7 +627,7 @@ have tests that stop passing.
    crates](docs/skel/phase-6-prep.md#tests-the-deletion-breaks) stop passing, not
    counting Code Mode. CI runs only Core's library tests and would
    stay green. Move the tests that cover behavior Skel relies on to a small
-   helper binary, starting with the [shared test setup](codex-rs/core/tests/common/test_codex.rs#L1080).
+   helper binary, starting with the [shared test setup](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/core/tests/common/test_codex.rs#L1080).
    List the rest as retired, each with a reason.
 6. **Delete the outer applications.** Retire the sample once its checks are covered by Skel.
    Remove the crates in the first commit along with their benches, packaging,
@@ -642,7 +642,7 @@ have tests that stop passing.
    wait for a live repair on a Code Mode model. The
    [ChatGPT suite](docs/skel/README.md#phase-4-qualification) did that on
    15 December with `gpt-5.6-luna`, which the catalog marks `code_mode_only`.
-   Remove the [V8 patch](codex-rs/Cargo.toml#L716). The `crossterm` patch is
+   Remove the [V8 patch](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/Cargo.toml#L716). The `crossterm` patch is
    already unused after the first commit, so remove it there. Retain `exec-server`, the sandbox helpers, networking policy, the editor,
    and the `code-mode` and `code-mode-protocol` crates that Core needs.
 8. **Reconcile each deletion with Cargo.** Update workspace members, inherited

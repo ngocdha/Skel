@@ -79,7 +79,9 @@ the V8 version is also gone.
 
 Bazel files, `sdk`, `codex-cli`, `third_party`, the npm workspace, the release
 scripts in `.github` and `scripts/codex_package` still refer to deleted crates.
-So do a few ignore and size lists.
+So do a few ignore and size lists. `scripts/mcp_conformance` and
+`codex-rs/windows-sandbox-rs/sandbox_smoketests.py` test the `codex` program, so
+neither can run here.
 
 ## Still open
 

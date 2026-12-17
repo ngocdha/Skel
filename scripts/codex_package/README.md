@@ -4,9 +4,14 @@ This package contains the implementation behind `scripts/build_codex_package.py`
 The top-level script is the stable executable entry point; these modules keep the
 package-building logic split by responsibility.
 
-Run the builder directly:
+**It cannot build a package in Skel.** Phase 6 deleted the Codex programs it
+packages, and Phase 7 decides what happens to it. The notes below describe how
+it works in Codex.
+
+Run the builder from the repository root:
 
 ```bash
+export CODEX_REPO_ROOT="$PWD"
 python3 scripts/build_codex_package.py --help
 python3 scripts/build_codex_package.py --variant codex-app-server
 python3 scripts/build_codex_package.py --target x86_64-unknown-linux-gnu

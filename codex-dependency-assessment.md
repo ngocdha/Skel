@@ -108,7 +108,7 @@ also matter when retaining tests.
   [`codex-message-board-mcp`](codex-rs/message-board-mcp/Cargo.toml#L25)
   retains `codex-app-server-remote-client`.
 - Core reaches analytics and plugin archive verification. The latter's
-  [dev dependency](codex-rs/plugin-archive-verification/Cargo.toml#L28) on
+  [dev dependency](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/plugin-archive-verification/Cargo.toml#L28) on
   `app_test_support` retains the nested `app-server/tests/common` package.
 
 I copied the 135- and 136-package sets into separate scratch workspaces,
@@ -285,8 +285,8 @@ names. The source estimate sums `src/**/*.rs`, excluding `tests/`, `tests.rs`,
 `*_test.rs` and `*_tests.rs`. It includes inline tests, comments and platform
 code. Use the same roots for each revision.
 
-For external counts, use a populated Cargo cache. The full workspace
-depends on a [V8 patch](codex-rs/Cargo.toml#L716) with an unavailable
+For external counts, use a populated Cargo cache. Before Phase 6, the full
+workspace depended on a [V8 patch](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/Cargo.toml#L716) with an unavailable
 Chromium submodule. I used the [direct-tool projection](docs/skel/baseline/README.md#reproduce-the-build)
 in disposable archives. Only the root entries for `v8-poc`, `code-mode-host`,
 `code-mode-runtime` and V8 were removed. The new projected locks kept 1,503
