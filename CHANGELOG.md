@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Ported the security fixes made in Codex between `e783d554bf` and `d073668a91`,
+  after reviewing all 190 commits. These reach code that Skel can run:
+  - Read-only and denied paths stay protected when a symlink leads to them, on
+    Linux and macOS ([#68036](https://github.com/openai/codex/pull/68036)).
+  - On Linux, a denied file whose name is not valid UTF-8 is now blocked
+    ([#68293](https://github.com/openai/codex/pull/68293)).
+  - Approving a sandboxed command no longer approves running it again without
+    the sandbox ([#67933](https://github.com/openai/codex/pull/67933)). A command
+    blocked at once now shows `Command denied by sandbox` in place of its output.
+  - A routing token is dropped when the signed-in account changes during a turn
+    (part of [#68026](https://github.com/openai/codex/pull/68026), without its
+    connection pool).
+  - Credential matching in the optional network proxy is bounded (part of
+    [#68094](https://github.com/openai/codex/pull/68094)).
+- Ported fixes to linked Codex code that Skel does not currently reach:
+  [#68024](https://github.com/openai/codex/pull/68024),
+  [#68111](https://github.com/openai/codex/pull/68111),
+  [#68346](https://github.com/openai/codex/pull/68346),
+  [#68393](https://github.com/openai/codex/pull/68393), and parts of
+  [#68372](https://github.com/openai/codex/pull/68372) and
+  [#68384](https://github.com/openai/codex/pull/68384).
+
 - Added [`scripts/test_skel.py`](docs/skel/README.md#verify-without-a-model),
   also `just test-skel`, to run the Rust tests and local fixtures that cover
   Skel without the inherited TUI and app server suites.
@@ -41,6 +63,10 @@
   tests and the Studio example, replacing Nanbeige4.3-3B. The device trial and
   live network scripts accept other models with `--target`. The trial script
   tests Skel's default prompt with `--bundled-prompt`.
+
+- Recorded the first local model result on native Linux, a
+  [read test](docs/skel/README.md#read-test-on-linux) with Qwen4-35B-A3B
+  through Unsloth Studio. Repair and resume are untested there.
 
 - Extended the [macOS device network checks](docs/skel/device-nanbeige.md#device-network-checks)
   to cover IPv4 and IPv6 shell denials and live Nanbeige reads and cold

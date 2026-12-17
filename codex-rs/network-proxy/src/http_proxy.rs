@@ -401,11 +401,10 @@ async fn http_connect_proxy(upgraded: Upgraded) -> Result<(), Infallible> {
         .get::<NetworkMode>()
         .copied()
         .unwrap_or(NetworkMode::Full);
-    let connect_mitm_mode = upgraded
-        .extensions()
-        .get::<ConnectMitmMode>()
-        .copied()
-        .unwrap_or(ConnectMitmMode::Disabled);
+    let Some(connect_mitm_mode) = upgraded.extensions().get::<ConnectMitmMode>().copied() else {
+        warn!("CONNECT missing interception policy");
+        return Ok(());
+    };
     let result: Result<(), OpaqueError> = match connect_mitm_mode {
         ConnectMitmMode::Disabled => forward_connect_tunnel(upgraded).await,
         ConnectMitmMode::Enabled => mitm_connect_tunnel(upgraded).await,

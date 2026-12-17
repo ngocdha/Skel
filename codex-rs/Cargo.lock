@@ -3143,6 +3143,7 @@ dependencies = [
  "codex-rollout-trace",
  "codex-runtime-agent-instance",
  "codex-sandboxing",
+ "codex-secrets",
  "codex-shell-command",
  "codex-skills",
  "codex-skills-extension",
@@ -3269,6 +3270,7 @@ name = "codex-core-plugin-common"
 version = "0.0.0"
 dependencies = [
  "codex-utils-absolute-path",
+ "codex-utils-path",
  "semver",
  "serde",
  "serde_json",
@@ -3458,6 +3460,7 @@ dependencies = [
  "codex-utils-absolute-path",
  "codex-utils-cargo-bin",
  "codex-utils-home-dir",
+ "codex-utils-path",
  "codex-utils-path-uri",
  "codex-utils-process",
  "codex-utils-pty",
@@ -5677,9 +5680,12 @@ name = "codex-user-input"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "codex-file-system",
  "codex-protocol",
  "codex-utils-image",
+ "codex-utils-path-uri",
  "derive_more 2.1.1",
+ "futures",
  "pretty_assertions",
  "serde",
  "serde_json",
@@ -5898,6 +5904,7 @@ version = "0.0.0"
 dependencies = [
  "codex-utils-absolute-path",
  "dunce",
+ "libc",
  "pretty_assertions",
  "tempfile",
  "windows-sys 0.61.2",

@@ -61,8 +61,11 @@ cover one command or patch, or the requested permissions for one turn.
 Ctrl-C interrupts the current turn, closes background terminals and allows
 up to three seconds to drain events before the ten-second shutdown timeout.
 The prompt prints each command as it starts. If one fails, it prints the exit
-code and the last line of output. Declining a request ends the session once
-the turn finishes. Continue with `skel resume`.
+code and the last line of output. A command that the sandbox stops at once
+prints `Command denied by sandbox` instead, and secrets in the command are
+redacted, because either could expose a credential. The model still receives
+the output. Declining a request ends the session once the turn finishes.
+Continue with `skel resume`.
 
 `exec`, `--json` and piped stdin select one unattended turn. Batch stdout
 carries JSONL objects with `version` equal to 1, a `type` and a `data` object.
@@ -76,6 +79,10 @@ type and sets `denied` to true. Do not retry such a turn automatically.
 A command that the sandbox stops emits `command.started` and then
 `command.finished` with status `failed`. It is not an approval denial, so it
 does not set `denied`.
+A project marked untrusted without its own `approval_policy`, or a granular
+policy that allows sandbox approvals, is different. There Skel asks again
+before running a blocked command without the sandbox, even if you approved the
+first run. Declining that request, or running unattended, counts as a denial.
 An unattended turn that ends without any answer text fails. The
 interactive prompt reports the empty answer and stays open.
 
@@ -694,9 +701,34 @@ The host accepts `UNSLOTH_STUDIO_AUTH_TOKEN` only for `unsloth_api` and
 excludes it from shell tool environments. A missing key stops startup.
 If Studio returns HTTP 401, check the key and the selected Studio instance.
 The verifier tests this profile with a simulated endpoint and synthetic key.
-Qwen has passed on llama.cpp but has not yet run through Studio. The
+Qwen3.5-4B has passed on llama.cpp but has not yet run through Studio. The
 [live Studio results](baseline/nanbeige.md#results) used Nanbeige and cover
 the read, repair and restart checks, including a stock timeout and retry.
+
+### Read test on Linux
+
+On 16 December 2026, Qwen4-35B-A3B passed the read-only test above through
+Studio on native x86-64 Linux. In a separate interactive session, it used
+shell commands to answer two questions about this repository. The main points
+of both answers matched the files.
+
+| Item | Value |
+| --- | --- |
+| Machine | CachyOS, Linux 7.3.9-1-cachyos, Ryzen 9 9950X3D2, 30 GiB of memory, Radeon RX 7900 XTX with 24 GB |
+| Skel | `dev-small` build made after `b7675d4add`, the last Rust change, SHA-256 `b947e1ee3676de783606063ade7a35692e54b156114415f775f97dc3ab5112c5` |
+| Server | Unsloth 2026.12.9 with its ROCm build of llama.cpp, `b13171-cf15641df` |
+| Model | [Qwen4-35B-A3B at UD-IQ3_XXS](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-IQ3_XXS), 28,735,222,048 bytes in two files, plus a 15,360,344,256-byte engram file |
+| Studio settings | 96,000-token context shared by four slots, reasoning on |
+| Profile | The [example](studio.config.toml) with this model's ID, a 65,536-token window and compaction at 49,152 |
+
+The SHA-256 of each model file matched its download ID. All 42 layers ran on
+the GPU, using about 21 of its 24 GB, and the engram file stayed in system
+memory. Skel warned that it had no metadata for the model and used its
+fallback settings.
+
+This covers reading only. Repair, resume, compaction and the
+[pinned device trial](device-qwen.md#reproduce) have not run with this model
+or through Studio on Linux. No JSONL record was saved.
 
 ## Verify without a model
 

@@ -68,7 +68,8 @@ fn decision(allow: bool) -> ReviewDecision {
 }
 
 /// Say why a command failed, such as a write the sandbox blocked. The last
-/// line of output is usually the reason. Debug escapes control characters.
+/// line of output is usually the reason. Core replaces the output of a command
+/// blocked at once with a fixed message. Debug escapes control characters.
 fn failure(exit_code: i32, output: &str) -> String {
     let reason: String = output
         .lines()

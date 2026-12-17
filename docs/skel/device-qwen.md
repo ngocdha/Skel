@@ -158,8 +158,9 @@ The [DeepSeek compaction trial](README.md#check-compaction-and-resume) does.
 - Each default prompt result is a single trial.
 - Do not compare the two models' times. The Nanbeige runs overlapped the
   Qwen download, and memory pressure varied between normal and warning.
-- Qwen has not run through Unsloth Studio, and Ollama, LM Studio and native
-  Linux remain untested with any model.
+- Qwen3.5-4B has not run through Unsloth Studio or on native Linux. The only
+  local model result there is a [Qwen4 read test](README.md#read-test-on-linux).
+  Ollama and LM Studio remain untested with any model.
 
 ## Reproduce
 
