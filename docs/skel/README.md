@@ -274,7 +274,8 @@ Neither Chat route falls back to Responses. The smaller of
 opens. Skel waits for completion before releasing a tool batch.
 Remote thread configuration remains Responses-only. The retired
 `ollama-chat` alias stays invalid. Use a fresh thread for each route.
-Crash recovery and live provider compatibility still need Phase 4 qualification.
+Both Chat routes passed [crash recovery fixtures](#phase-4-qualification). Hosted
+Chat has not run against a live provider.
 
 Device inference requires a numeric loopback address, an explicit port and
 the HTTP path `/v1`. Requests bypass inherited proxies and reject redirects.
@@ -1131,7 +1132,7 @@ rollback point for the Phase 6 deletions and the control for Phase 5.
 | SHA-256 | `02856989fc18a280f09e16324301ada5a8f9255145a34d2bf68a77a4328b4e5d` | `f0ae55a03fce2757d0be27b4cd8ee9927b8b858c9e7e6de39d1ed2809464ab7d` |
 | Fixture scripts on the release build | 7 of 7 | 8 of 8, see below |
 | Recovery cases, `--standalone` | 154 of 154 | 154 of 154 |
-| Skel's release tests | 25 passed | Not run |
+| Skel's release tests | 25 passed | 23 passed |
 | Full suite, development build | 12 of 12 steps, 6,144 Rust tests | 13 of 13 steps, 5,848 Rust tests |
 
 Both used Rust 1.100.1 and the locked `release` profile. `Cargo.lock` had SHA-256
@@ -1139,6 +1140,8 @@ Both used Rust 1.100.1 and the locked `release` profile. `Cargo.lock` had SHA-25
 GitHub does not keep the Linux binary. The macOS one is in the ignored
 `.local-control/phase4-freeze/` directory with the logs and dependency lists.
 The only Linux test that did not run needs Windows Subsystem for Linux.
+Skel's macOS release tests ran later that day on `197c5243ff`, which has the
+same `codex-rs`. The other two tests are Linux only.
 
 On macOS the route verifier first failed on the release build in 7 of 8 runs.
 A background task adds Git details to a request's metadata, and this build
