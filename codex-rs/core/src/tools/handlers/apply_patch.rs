@@ -723,7 +723,119 @@ async fn execute_prepared_patch(
         &tool_ctx.call_id,
         tracker,
     );
-    emitter.finish(event_ctx, result, delta.as_ref()).await
+    let mut content = emitter.finish(event_ctx, result, delta.as_ref()).await?;
+    if tool_ctx
+        .step_context
+        .turn
+        .config
+        .features
+        .enabled(Feature::SkelPatch)
+        && let Some(changed) = changed_lines_for_model(
+            request.changes.as_ref(),
+            &request.action.cwd.to_path_buf(),
+            CHANGED_LINES_MAX_CHARS,
+        )
+    {
+        if !content.ends_with('\n') {
+            content.push('\n');
+        }
+        content.push('\n');
+        content.push_str(&changed);
+    }
+    Ok(content)
+}
+
+/// Keeps the changed-lines section well inside the exec output limit that
+/// re-truncates the shell form's result.
+const CHANGED_LINES_MAX_CHARS: usize = 3_000;
+
+/// Renders the lines a patch added or removed, numbering added lines as they
+/// appear in the new file. Uses the diff already computed for approval, so the
+/// numbers match the files as verified. Deleted files are left to the file
+/// list. Returns `None` when nothing remains to show.
+fn changed_lines_for_model(
+    changes: &HashMap<PathBuf, FileChange>,
+    cwd: &Path,
+    max_chars: usize,
+) -> Option<String> {
+    let display = |path: &Path| path.strip_prefix(cwd).unwrap_or(path).display().to_string();
+    let mut paths: Vec<&PathBuf> = changes.keys().collect();
+    paths.sort();
+    let mut rows = Vec::new();
+    for path in paths {
+        match &changes[path] {
+            FileChange::Add { content } => {
+                rows.push(format!("A {}", display(path)));
+                rows.extend(
+                    content
+                        .lines()
+                        .enumerate()
+                        .map(|(index, text)| format!("{}: {text}", index + 1)),
+                );
+            }
+            FileChange::Delete { .. } => {}
+            FileChange::Update {
+                unified_diff,
+                move_path,
+            } => {
+                rows.push(match move_path {
+                    Some(dest) => format!("M {} -> {}", display(path), display(dest)),
+                    None => format!("M {}", display(path)),
+                });
+                rows.extend(changed_update_lines(unified_diff));
+            }
+        }
+    }
+    if rows.is_empty() {
+        return None;
+    }
+
+    let mut out = String::from("Changed lines (numbered as in the new files):\n");
+    let budget = out.len() + max_chars;
+    for (shown, row) in rows.iter().enumerate() {
+        if out.len() + row.len() + 1 > budget {
+            let hidden = rows.len() - shown;
+            out.push_str(&format!(
+                "[{hidden} more lines not shown: output capped at {max_chars} characters. \
+                 Read the files to see the rest.]\n"
+            ));
+            break;
+        }
+        out.push_str(row);
+        out.push('\n');
+    }
+    Some(out)
+}
+
+/// Turns a unified diff into `N: text` rows for added lines and `- text` rows
+/// for removed ones. Context lines only advance the new-file line number.
+fn changed_update_lines(unified_diff: &str) -> Vec<String> {
+    let mut rows = Vec::new();
+    let mut next_line: Option<usize> = None;
+    for line in unified_diff.lines() {
+        if let Some(header) = line.strip_prefix("@@ ") {
+            next_line = header
+                .split_whitespace()
+                .find_map(|range| range.strip_prefix('+'))
+                .and_then(|range| range.split(',').next())
+                .and_then(|start| start.parse().ok());
+            continue;
+        }
+        // Skip any file header before the first hunk.
+        let Some(number) = next_line.as_mut() else {
+            continue;
+        };
+        if let Some(text) = line.strip_prefix('+') {
+            rows.push(format!("{number}: {text}"));
+            *number += 1;
+        } else if let Some(text) = line.strip_prefix('-') {
+            rows.push(format!("- {text}"));
+        } else if line.starts_with(' ') {
+            *number += 1;
+        }
+        // `\ No newline at end of file` neither shows nor advances.
+    }
+    rows
 }
 
 #[cfg(test)]

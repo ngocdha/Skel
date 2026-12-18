@@ -11,4 +11,6 @@ pub struct ModelsManagerConfig {
     pub model_catalog: Option<ModelsResponse>,
     /// Run every model with direct tool calls, whatever its catalog entry selects.
     pub direct_tools: bool,
+    /// Declare the patch tool for models whose catalog entry declares none.
+    pub declare_apply_patch: bool,
 }

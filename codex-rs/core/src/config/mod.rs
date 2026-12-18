@@ -1979,6 +1979,7 @@ impl Config {
             personality: self.personality,
             model_catalog: self.model_catalog.clone(),
             direct_tools: self.direct_tools,
+            declare_apply_patch: self.features.enabled(Feature::SkelPatch),
         }
     }
 
