@@ -11809,6 +11809,7 @@ dependencies = [
  "codex-thread-store",
  "codex-tools",
  "codex-utils-audio",
+ "codex-utils-image",
  "codex-utils-output-truncation",
  "dirs",
  "futures",
