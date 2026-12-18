@@ -80,19 +80,28 @@ command and the turn. The model gets the command's exit code and a session
 ID, polls the server's output with `wait_command` and ends it with `stop`.
 Ctrl-C, exiting Skel, SIGTERM and SIGHUP stop it too, and so does eviction
 when 64 commands are kept. This covers commands that run without a sandbox,
-such as approved escalations, and the macOS sandbox. The Linux sandbox still
-ends a server when its command exits, and with network restricted it cannot
-bind a port at all. A `tty` command does not keep its background processes.
+such as approved escalations, and both the macOS and Linux sandboxes.
+
+Under the Linux sandbox the namespace's first process reports the command's
+exit and then stays until the server ends. A stop asks that process to send
+the server SIGTERM, so it gets the same short time to clean up as outside
+the sandbox. With network restricted the sandbox still refuses `bind`, so
+only a profile that allows network can serve a port. A `tty` command keeps its background processes too: a small
+process leads the terminal session in place of the shell, so the terminal
+does not hang the server up when the shell exits.
 
 For an unattended run whose results are checked after Skel exits,
 `--background detached` leaves such servers running instead. Skel then starts
 one small process that reads their output and discards it, so a server
 neither blocks nor dies of SIGPIPE, and it exits once the servers close their
 output. Commands that are still running, servers stopped with `wait_command`
-(even if Skel exits before the stop finishes), and servers whose turn failed
-or was cancelled are still stopped. SIGTERM or SIGHUP ends Skel the same way
-as the end of the turn, so it leaves them running too. Skel refuses the flag
-in an interactive session. Stop the servers yourself when the checks finish.
+(even if Skel exits before the stop finishes), and servers under the Linux
+sandbox, whose namespace ends with Skel, are still stopped. So are all
+servers on Ctrl-C: a run aborted by hand has nothing left to check them. A
+turn that fails or that Skel aborts for another reason leaves the servers
+running like a turn that completes, and so do SIGTERM and SIGHUP, which is
+what a harness sends on a timeout. Skel refuses the flag in an interactive
+session. Stop the servers yourself when the checks finish.
 
 A declined approval emits `approval.denied` at once, with its `kind` and
 `call_id`. If the turn then fails or is cancelled, the final record keeps that

@@ -219,7 +219,10 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         None => None,
     };
     let temperature = config.responses_temperature;
-    let ui = Terminal { batch };
+    let ui = Terminal {
+        batch,
+        keep_background: background == BackgroundLifetime::Detached,
+    };
     let prompt = match prompt {
         Some(text) => text,
         None => ui.read_prompt().await?.context("no prompt on stdin")?,

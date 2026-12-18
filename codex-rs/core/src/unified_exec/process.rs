@@ -261,6 +261,15 @@ impl UnifiedExecProcess {
         }
     }
 
+    /// True when the launched process outlives its command and reports the
+    /// command's exit early (see `codex_sandboxing::Linger`).
+    pub(super) fn reports_exit_early(&self) -> bool {
+        match &self.process_handle {
+            ProcessHandle::Local(handle) => handle.reports_exit_early(),
+            ProcessHandle::ExecServer(_) => false,
+        }
+    }
+
     pub(super) fn retains_background(&self) -> bool {
         self.retain_background.load(Ordering::Acquire)
     }

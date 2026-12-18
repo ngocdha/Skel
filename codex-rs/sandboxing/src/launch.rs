@@ -195,6 +195,7 @@ impl WrappedSandboxCommand {
             tty: options.tty,
             stdin_open: options.stdin_open,
             inherited_fds,
+            linger: None,
         })
         .await
     }
