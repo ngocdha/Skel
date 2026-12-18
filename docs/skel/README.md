@@ -88,6 +88,36 @@ first run. Declining that request, or running unattended, counts as a denial.
 An unattended turn that ends without any answer text fails. The
 interactive prompt reports the empty answer and stays open.
 
+The final record also carries `data.counters` for that turn alone. They hold
+counts, tool names, error codes and argument names, never message text, paths,
+commands or file contents.
+
+- `tool_calls`: calls by tool, as `exec_command`, `write_stdin`,
+  `wait_command`, `read`, `apply_patch` and `other`. A patch typed as a shell
+  command counts under `exec_command`.
+- `reads`: `read_tool` counts `read` calls and `shell` counts files read by
+  shell commands, as Core parses them. `reads_after_patch` counts the first
+  read of a file after a patch changed it.
+- `model_requests` and `tokens` (`input`, `cached_input`, `output`,
+  `reasoning`, `total`): the responses of this turn and the usage they
+  reported, compaction requests included.
+- `prompt_tokens_upper_bound`: the input tokens of the turn's first request,
+  or null. It bounds the size of the prompt plus tool declarations from above,
+  since it also holds the history and the user's message.
+- `compactions`: context compactions during the turn.
+- `cut_outputs`: tool results that Core shortened, found by the marker it
+  writes into the text.
+- `failed_patches`: patches refused for their `grammar`, because their
+  `context` lines did not match, that failed while being applied (`apply`), or
+  for another reason (`other`). A shell patch whose heredoc quoting breaks
+  runs as an ordinary command and is not counted here.
+- `rejected_arguments`: `count` of argument names a tool does not declare,
+  their `names` when they look like identifiers, and `parse_errors`, the
+  results that start with `failed to parse function arguments`.
+- `stop_reason`: `completed`, `failed`, `denied`, `cancelled` or
+  `empty_answer`. A failure or cancellation with a known cause appends its
+  code, as in `failed:context_window_exceeded` or `cancelled:interrupted`.
+
 | Exit | Meaning |
 | ---: | --- |
 | 0 | Turn completed. Verify the work separately. |

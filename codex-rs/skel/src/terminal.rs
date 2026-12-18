@@ -25,6 +25,8 @@ use serde_json::json;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
+use crate::counters::Counters;
+
 #[derive(Debug)]
 pub enum Outcome {
     Denied,
@@ -154,10 +156,12 @@ impl Terminal {
         if !self.batch {
             eprintln!("Thread {id}");
         }
+        let cwd = thread.config_snapshot().await.cwd().to_path_buf();
         loop {
             let mut denied = false;
+            let mut counters = Counters::new(cwd.clone());
             let result = tokio::select! {
-                result = self.turn(thread, prompt, &mut denied) => result,
+                result = self.turn(thread, prompt, &mut denied, &mut counters) => result,
                 signal = tokio::signal::ctrl_c() => {
                     signal?;
                     Err(Outcome::Cancelled.into())
@@ -172,7 +176,10 @@ impl Terminal {
                     Some(Outcome::Cancelled) => "turn.cancelled",
                     None => "turn.failed",
                 };
-                self.emit(kind, json!({"message":err.to_string(),"denied":denied}))?;
+                self.emit(
+                    kind,
+                    json!({"message":err.to_string(),"denied":denied,"counters":counters.to_json(kind)}),
+                )?;
                 // A caller must not retry a declined request because the turn
                 // failed later. Keep the failure as the cause of the denial.
                 return Err(if denied && kind == "turn.failed" {
@@ -199,6 +206,7 @@ impl Terminal {
         thread: &Arc<CodexThread>,
         prompt: String,
         denied: &mut bool,
+        counters: &mut Counters,
     ) -> anyhow::Result<()> {
         let submission = thread
             .start_turn_if_idle(TurnInputRequest::user_input(vec![UserInput::Text {
@@ -210,7 +218,9 @@ impl Terminal {
             bail!("turn was not submitted: {reason:?}");
         }
         loop {
-            match thread.next_event().await.context("read thread event")?.msg {
+            let msg = thread.next_event().await.context("read thread event")?.msg;
+            counters.observe(&msg);
+            match msg {
                 EventMsg::TurnStarted(e) => {
                     self.emit("turn.started", json!({"turn_id":e.turn_id}))?
                 }
@@ -313,7 +323,11 @@ impl Terminal {
                         ensure!(!self.batch, "the model returned an empty answer");
                         eprintln!("The model returned an empty answer");
                     }
-                    return self.emit("turn.completed", json!({"turn_id":e.turn_id}));
+                    let kind = "turn.completed";
+                    return self.emit(
+                        kind,
+                        json!({"turn_id":e.turn_id,"counters":counters.to_json(kind)}),
+                    );
                 }
                 _ => {}
             }

@@ -217,6 +217,13 @@ def run(
             # The fixture crosses the threshold in both stages. A live run may not.
             expected = {"repair": 1}.get(stage, 2) if fixture else None
             check_checkpoint(records, ticket, expected)
+            # The final record counts this turn's compactions only.
+            compactions = events[-1]["data"]["counters"]["compactions"]
+            require(
+                not fixture or compactions == 1,
+                stage,
+                f"{compactions} compactions counted",
+            )
         if stage == "repair":
             require(calls, stage, "missing repair tools")
             require(

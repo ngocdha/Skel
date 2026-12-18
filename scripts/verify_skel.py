@@ -437,6 +437,25 @@ def launch(cli, server, cwd, env, case, resume=None):
                         "command",
                         f"wrong patch report: {event['data']}",
                     )
+            # Counters for this turn only: a resume replays no tool calls.
+            counters = events[-1]["data"].get("counters", {})
+            steps = 3 if case == "repair" else 1
+            require(
+                events[-1]["type"] == "turn.completed"
+                and counters.get("stop_reason") == "completed"
+                and counters["tool_calls"]["exec_command"] == steps - 1
+                and sum(counters["tool_calls"].values()) == steps - 1
+                and counters["model_requests"] == steps
+                and counters["tokens"]["total"] == 2 * steps
+                and counters["prompt_tokens_upper_bound"] == 1
+                and not any(counters["failed_patches"].values())
+                and counters["rejected_arguments"]
+                == {"count": 0, "names": [], "parse_errors": 0}
+                and counters["cut_outputs"] == counters["compactions"] == 0
+                and "counter" not in json.dumps(counters),
+                "protocol",
+                f"wrong counters: {counters}",
+            )
         expected = {
             **dict.fromkeys(STUDIO_FAILURES, 1),
             "studio-unauthorized": 1,

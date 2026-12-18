@@ -1,6 +1,7 @@
 mod chatgpt;
 mod claude;
 mod config;
+mod counters;
 mod read;
 mod route;
 mod terminal;
