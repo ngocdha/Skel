@@ -3804,7 +3804,7 @@ async fn skel_tools_cuts_exec_output_on_lines_and_collapses_progress() -> Result
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn skel_tools_collapses_progress_in_write_stdin_output() -> Result<()> {
+async fn skel_tools_collapses_progress_in_wait_command_output() -> Result<()> {
     skip_if_target_windows!(Ok(()), "uses a POSIX-only command fixture");
     skip_if_no_network!(Ok(()));
     skip_if_sandbox!(Ok(()));
@@ -3826,9 +3826,8 @@ async fn skel_tools_collapses_progress_in_write_stdin_output() -> Result<()> {
     });
     let poll_call_id = "uexec-skel-progress-poll";
     let poll_args = serde_json::json!({
-        "chars": "",
         "session_id": 1000,
-        "yield_time_ms": 2_000,
+        "wait": 2_000,
     });
 
     let responses = vec![
@@ -3845,7 +3844,7 @@ async fn skel_tools_collapses_progress_in_write_stdin_output() -> Result<()> {
             ev_response_created("resp-2"),
             ev_function_call(
                 poll_call_id,
-                "write_stdin",
+                "wait_command",
                 &serde_json::to_string(&poll_args)?,
             ),
             ev_completed("resp-2"),
@@ -3952,9 +3951,8 @@ async fn skel_tools_empty_poll_after_earlier_output_names_no_new_output() -> Res
     });
     let poll_call_id = "uexec-skel-empty-poll";
     let poll_args = serde_json::json!({
-        "chars": "",
         "session_id": 1000,
-        "yield_time_ms": 5_000,
+        "wait": 5_000,
     });
 
     let responses = vec![
@@ -3971,7 +3969,7 @@ async fn skel_tools_empty_poll_after_earlier_output_names_no_new_output() -> Res
             ev_response_created("resp-2"),
             ev_function_call(
                 poll_call_id,
-                "write_stdin",
+                "wait_command",
                 &serde_json::to_string(&poll_args)?,
             ),
             ev_completed("resp-2"),

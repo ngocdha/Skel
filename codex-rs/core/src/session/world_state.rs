@@ -256,12 +256,12 @@ impl Session {
                 crate::unified_exec::command_sessions_state(&self.services.unified_exec_manager)
                     .await;
             // Skel's `skel_tools` setting exposes the same poller as `wait_command`.
-            sessions.polling_unavailable = ![
-                crate::tools::handlers::shell_spec::WRITE_STDIN_TOOL_NAME,
-                crate::tools::handlers::shell_spec::WAIT_COMMAND_TOOL_NAME,
-            ]
-            .into_iter()
-            .any(|name| {
+            let poller = if turn_context.config.features.enabled(Feature::SkelTools) {
+                crate::tools::handlers::shell_spec::WAIT_COMMAND_TOOL_NAME
+            } else {
+                crate::tools::handlers::shell_spec::WRITE_STDIN_TOOL_NAME
+            };
+            sessions.polling_unavailable = ![poller].into_iter().any(|name| {
                 step_context
                     .tool_router
                     .exposes_tool(&ToolName::plain(name))

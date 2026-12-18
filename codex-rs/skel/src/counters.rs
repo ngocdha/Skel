@@ -64,7 +64,13 @@ fn declared(tool: &str) -> Option<&'static [&'static str]> {
 }
 
 /// Markers Core writes into an output it shortened.
-const CUT_MARKERS: [&str; 3] = ["tokens truncated", "chars truncated", "bytes omitted"];
+const CUT_MARKERS: [&str; 4] = [
+    "tokens truncated",
+    "chars truncated",
+    "bytes omitted",
+    // The cap on the changed lines that `skel_patch` adds to a patch result.
+    "Output capped at",
+];
 
 #[derive(Default)]
 struct Tokens {
@@ -97,6 +103,8 @@ struct FailedPatches {
 #[derive(Default)]
 pub struct Counters {
     cwd: PathBuf,
+    /// Under `skel_tools`, `exec_command` no longer declares `shell` or `login`.
+    skel_tools: bool,
     /// The limit Core applies when it records a tool output in history. The
     /// output in the event is the full one, before that cut.
     history_limit: Option<TruncationPolicy>,
@@ -173,9 +181,10 @@ fn normalize(path: &Path) -> PathBuf {
 impl Counters {
     /// `policy` is the model's tool output policy, which Core also uses for
     /// history. Without it only cuts made by the tool itself are counted.
-    pub fn new(cwd: PathBuf, policy: Option<TruncationPolicy>) -> Self {
+    pub fn new(cwd: PathBuf, policy: Option<TruncationPolicy>, skel_tools: bool) -> Self {
         Self {
             cwd,
+            skel_tools,
             // Core records the policy with this allowance as a token limit.
             history_limit: policy.map(|policy| {
                 TruncationPolicy::Tokens(with_serialization_allowance(policy).token_budget())
@@ -343,7 +352,11 @@ impl Counters {
         {
             self.read(Path::new(path));
         }
-        for key in args.keys().filter(|key| !params.contains(&key.as_str())) {
+        let trimmed = self.skel_tools && name == "exec_command";
+        for key in args.keys().filter(|key| {
+            !params.contains(&key.as_str())
+                || (trimmed && matches!(key.as_str(), "shell" | "login"))
+        }) {
             self.rejected += 1;
             if identifier(key) {
                 self.rejected_names.insert(key.clone());
@@ -517,7 +530,7 @@ mod tests {
     }
 
     fn feed(events: &[EventMsg]) -> Counters {
-        let mut counters = Counters::new(PathBuf::from("/w"), None);
+        let mut counters = Counters::new(PathBuf::from("/w"), None, false);
         for msg in events {
             counters.observe(msg);
         }
@@ -646,12 +659,35 @@ mod tests {
     }
 
     #[test]
+    fn skel_tools_rejects_shell_and_login_on_exec_command() {
+        let events = [call(
+            "e",
+            "exec_command",
+            json!({"cmd":"ls","login":false,"shell":"bash"}),
+        )];
+        assert_eq!(feed(&events).rejected, 0);
+        let mut counters = Counters::new(PathBuf::from("/w"), None, true);
+        for msg in &events {
+            counters.observe(msg);
+        }
+        assert_eq!(counters.rejected, 2);
+        assert_eq!(
+            counters.rejected_names.iter().collect::<Vec<_>>(),
+            ["login", "shell"]
+        );
+    }
+
+    #[test]
     fn cut_outputs_are_found_by_their_markers() {
         for (text, cut) in [
             ("a\n…120 tokens truncated…\nb", true),
             ("…5 chars truncated…", true),
             ("[300 bytes omitted]", true),
             ("[lines 41-80 of 200 omitted; full output in /tmp/x]", true),
+            (
+                "[Not shown: 9 more lines. Output capped at 3000 characters.]",
+                true,
+            ),
             ("lines 41- of 200 omitted", false),
             ("lines 1-2 of 3", false),
             ("all lines shown", false),
@@ -674,8 +710,11 @@ mod tests {
             output("s", "short"),
         ];
         // Core turns a 10 000 byte policy into about 3 000 tokens for history.
-        let mut counters =
-            Counters::new(PathBuf::from("/w"), Some(TruncationPolicy::Bytes(10_000)));
+        let mut counters = Counters::new(
+            PathBuf::from("/w"),
+            Some(TruncationPolicy::Bytes(10_000)),
+            false,
+        );
         for msg in &events {
             counters.observe(msg);
         }

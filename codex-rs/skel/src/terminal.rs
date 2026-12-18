@@ -149,6 +149,7 @@ impl Terminal {
         mut prompt: String,
         temperature: Option<f64>,
         truncation: TruncationPolicy,
+        skel_tools: bool,
     ) -> anyhow::Result<()> {
         let mut data = json!({"thread_id": id});
         if let Some(value) = temperature {
@@ -161,7 +162,7 @@ impl Terminal {
         let cwd = thread.config_snapshot().await.cwd().to_path_buf();
         loop {
             let mut denied = false;
-            let mut counters = Counters::new(cwd.clone(), Some(truncation));
+            let mut counters = Counters::new(cwd.clone(), Some(truncation), skel_tools);
             let result = tokio::select! {
                 result = self.turn(thread, prompt, &mut denied, &mut counters) => result,
                 signal = tokio::signal::ctrl_c() => {

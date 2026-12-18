@@ -186,6 +186,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         None => ui.read_prompt().await?.context("no prompt on stdin")?,
     };
     ensure!(!prompt.trim().is_empty(), "empty prompt");
+    let skel_tools = config.features.enabled(Feature::SkelTools);
     for warning in &config.startup_warnings {
         eprintln!("warning: {warning}");
     }
@@ -197,7 +198,14 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         truncation,
     ) = start(config, &profile, resume, confirm_legacy_route, subscription).await?;
     let result = ui
-        .session(&thread, thread_id, prompt, temperature, truncation)
+        .session(
+            &thread,
+            thread_id,
+            prompt,
+            temperature,
+            truncation,
+            skel_tools,
+        )
         .await;
     let shutdown = timeout(Duration::from_secs(10), async {
         let result = thread.shutdown_and_wait().await;
