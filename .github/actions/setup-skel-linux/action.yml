@@ -61,7 +61,7 @@ runs:
         cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
 
     # Save now so that a failing test does not force the next run to download
-    # V8's sources again.
+    # them again.
     - name: Save downloaded crates
       if: steps.crates.outputs.cache-hit != 'true'
       continue-on-error: true

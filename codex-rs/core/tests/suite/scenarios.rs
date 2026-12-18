@@ -21,9 +21,6 @@ async fn executor_discovery_v2_prepares_inventory_while_sampling(
 #[path = "scenarios_turn_input_agent_message.rs"]
 mod turn_input_agent_message;
 
-#[path = "scenarios_multi_environment_mcp.rs"]
-mod multi_environment_mcp;
-
 use super::executor_discovery_v2::DiscoveryFailure;
 use super::image_rollout::RecordingFileAttachmentStore;
 use super::permissions_messages::PermissionPathScenario;
@@ -79,7 +76,6 @@ use codex_protocol::models::ContentItem;
 use codex_protocol::models::ImageDetail;
 use codex_protocol::models::ImageReference;
 use codex_protocol::models::PermissionProfile;
-use codex_protocol::models::PermissionProfileSnapshot;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::CodeModeToolMessages;
 use codex_protocol::openai_models::InputModality;
@@ -94,12 +90,8 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadSettingsOverrides;
-use codex_protocol::protocol::TurnEnvironmentSelection;
-use codex_protocol::protocol::TurnEnvironmentSelections;
 use codex_protocol::protocol::TurnSettingsUpdate;
 use codex_protocol::protocol::TurnSettingsUpdateOutcome;
-use codex_protocol::request_user_input::RequestUserInputAnswer;
-use codex_protocol::request_user_input::RequestUserInputResponse;
 use codex_protocol::user_input::UserInput;
 use codex_skills_extension::ExecutorSkillProvider;
 use codex_skills_extension::SkillProviders;
@@ -107,11 +99,9 @@ use codex_skills_extension::SkillsExtensionConfig;
 use codex_skills_extension::install;
 use codex_skills_extension::install_with_providers;
 use codex_utils_path_uri::PathUri;
-use core_test_support::AnswerPrompt;
 use core_test_support::context_snapshot;
 use core_test_support::context_snapshot::ContextSnapshotOptions;
 use core_test_support::context_snapshot::SnapshotEntry;
-use core_test_support::exec_server::ExecServerProcess;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_completed_with_tokens;
@@ -281,10 +271,6 @@ mod preparation;
 #[path = "scenarios_content_filter.rs"]
 mod content_filter;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[path = "scenarios_credential_masking.rs"]
-mod credential_masking;
-
 #[path = "scenarios_provider_capabilities.rs"]
 mod provider_capabilities;
 
@@ -302,9 +288,6 @@ mod tools_namespace_budget;
 
 #[path = "scenarios_skill_catalog_dedup.rs"]
 mod skill_catalog_dedup;
-
-#[path = "scenarios_frozen_cloud_skills.rs"]
-mod frozen_cloud_skills;
 
 #[path = "scenarios_compaction_tests.rs"]
 mod compaction;
@@ -1539,193 +1522,6 @@ async fn astra_asks_an_async_question_and_receives_the_answer_while_working() ->
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn astra_switches_environments_for_the_rest_of_the_active_turn() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    let server = start_mock_server().await;
-    let mock = mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![
-                ev_function_call_with_namespace(
-                    "pause-for-switch",
-                    "functions",
-                    "request_user_input",
-                    &json!({"questions": [{
-                        "id": "continue", "header": "Continue", "question": "Continue in the other workspace?",
-                        "options": [
-                            {"label": "Yes", "description": "Continue working."},
-                            {"label": "No", "description": "Stop working."}
-                        ]
-                    }]}).to_string(),
-                ),
-                ev_completed("first-step"),
-            ]),
-            sse(vec![
-                ev_assistant_message("active-turn", "I continued in the other workspace."),
-                ev_completed("second-step"),
-            ]),
-            sse(vec![
-                ev_assistant_message("next-turn", "I am back in the original workspace."),
-                ev_completed("next-turn"),
-            ]),
-            sse(vec![ev_completed("reordered")]),
-        ],
-    )
-    .await;
-    let test = test_codex()
-        .with_model("gpt-6-astra")
-        .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
-        .with_config(|config| {
-            configure_scenario_catalog(config);
-            config.workspace_roots = vec![config.cwd.clone()];
-            config
-                .features
-                .enable(Feature::DefaultModeRequestUserInput)
-                .expect("enable request_user_input");
-            config
-                .features
-                .enable(Feature::PerEnvironmentContext)
-                .expect("enable per-environment context");
-        })
-        .build_with_auto_env(&server)
-        .await?;
-    let executor = ExecServerProcess::start().await?;
-    let first_workspace = TempDir::new()?;
-    test.thread_manager
-        .environment_manager()
-        .upsert_environment(
-            "environment-a".to_string(),
-            executor.websocket_url.clone(),
-            /*connect_timeout*/ None,
-        )?;
-    let mut first = test.executor_environment().selection().clone();
-    first.environment_id = "environment-a".to_string();
-    first.cwd = PathUri::from_host_native_path(first_workspace.path())?;
-    first.workspace_roots = vec![first.cwd.clone()];
-    let mut first_config = environment_config_for_selection(&test.config, &first);
-    first_config.permission_profile =
-        PermissionProfileSnapshot::legacy(PermissionProfile::read_only());
-    first.config = EnvironmentConfigState::Ready(first_config);
-
-    let mut original = test.executor_environment().selection().clone();
-    let mut original_config = environment_config_for_selection(&test.config, &original);
-    original_config.permission_profile =
-        PermissionProfileSnapshot::legacy(PermissionProfile::workspace_write_with(
-            &[],
-            NetworkSandboxPolicy::Enabled,
-            /*exclude_tmpdir_env_var*/ true,
-            /*exclude_slash_tmp*/ true,
-        ));
-    original.config = EnvironmentConfigState::Ready(original_config);
-    let mut other = original.clone();
-    other.cwd = original.cwd.join("other-workspace")?;
-    other.workspace_roots = vec![other.cwd.clone()];
-    let mut other_config = environment_config_for_selection(&test.config, &other);
-    other_config.permission_profile =
-        PermissionProfileSnapshot::legacy(PermissionProfile::read_only());
-    other.config = EnvironmentConfigState::Ready(other_config);
-    test.fs()
-        .create_directory(
-            &other.cwd,
-            CreateDirectoryOptions {
-                recursive: false,
-                follow_symlinks: true,
-            },
-            /*sandbox*/ None,
-        )
-        .await?;
-
-    test.codex
-        .start_or_steer_turn(
-            TurnInputRequest::user_input(vec![text(
-                "Ask before continuing in the other workspace.",
-            )])
-            .with_thread_settings(ThreadSettingsOverrides {
-                environments: Some(
-                    TurnEnvironmentSelections::new(
-                        test.config.cwd.clone(),
-                        vec![first.clone(), original.clone()],
-                    )
-                    .into_requests(),
-                ),
-                ..Default::default()
-            }),
-        )
-        .await?;
-    let request = wait_for_event_match(&test.codex, |event| match event {
-        EventMsg::RequestUserInput(request) => Some(request.clone()),
-        _ => None,
-    })
-    .await;
-    let (reply, outcome) = oneshot::channel();
-    test.codex
-        .submit(Op::TurnSettings {
-            turn_id: request.turn_id.clone(),
-            update: TurnSettingsUpdate {
-                environments: Some(vec![first.clone().into_request(), other.into_request()]),
-                ..Default::default()
-            },
-            reply,
-        })
-        .await?;
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(/*secs*/ 10), outcome).await??,
-        TurnSettingsUpdateOutcome::Applied
-    );
-    test.codex
-        .answer_question(
-            &request,
-            RequestUserInputResponse {
-                answers: HashMap::from([(
-                    "continue".to_string(),
-                    RequestUserInputAnswer {
-                        answers: vec!["Yes".to_string()],
-                    },
-                )]),
-            },
-        )
-        .await?;
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
-    test.submit_text_turn("Which workspace are you using now?")
-        .await?;
-
-    test.codex
-        .start_or_steer_turn(
-            TurnInputRequest::user_input(vec![text("Check the same workspaces again.")])
-                .with_thread_settings(ThreadSettingsOverrides {
-                    environments: Some(
-                        TurnEnvironmentSelections::new(
-                            test.config.cwd.clone(),
-                            vec![original, first],
-                        )
-                        .into_requests(),
-                    ),
-                    ..Default::default()
-                }),
-        )
-        .await?;
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
-    let requests = mock.requests();
-    assert!(requests[3].input().starts_with(&requests[2].input()));
-    let snapshot = context_snapshot::format_request_history_snapshot(
-        "Astra sees two environments with different permissions. One workspace changes for a step. Reordering the restored selection keeps its context and tool definitions.",
-        &requests,
-        &ContextSnapshotOptions::default(),
-    )
-    .replace(r#"<environment id="local""#, r#"<environment id="environment-b""#)
-    .replace(r#"<environment id="remote""#, r#"<environment id="environment-b""#);
-    insta::assert_snapshot!("astra_active_environment_selection", snapshot);
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn astra_kickoff_with_skills_plugins_and_remote_compaction() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -2431,263 +2227,6 @@ async fn child_completion_wakes_parent_after_final_answer() -> Result<()> {
     test.thread_manager
         .shutdown_all_threads_bounded(Duration::from_secs(5))
         .await;
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn skill_read_recovers_omitted_installation_and_reads_selected_environment() -> Result<()> {
-    use codex_skills_extension::SkillProvider;
-    use codex_skills_extension::catalog::SkillAuthority;
-    use codex_skills_extension::catalog::SkillCatalog;
-    use codex_skills_extension::catalog::SkillCatalogEntry;
-    use codex_skills_extension::catalog::SkillPackageId;
-    use codex_skills_extension::catalog::SkillReadResult;
-    use codex_skills_extension::catalog::SkillResourceId;
-    use codex_skills_extension::catalog::SkillSearchResult;
-    use codex_skills_extension::catalog::SkillSourceKind;
-    use codex_skills_extension::catalog::SkillSourceLocation;
-    use codex_skills_extension::provider::SkillListQuery;
-    use codex_skills_extension::provider::SkillProviderFuture;
-    use codex_skills_extension::provider::SkillReadRequest;
-    use codex_skills_extension::provider::SkillSearchRequest;
-
-    skip_if_no_network!(Ok(()));
-
-    // Supply already-reconciled catalog fixtures; exercise production preparation and reads.
-    struct InstallationSkills(SkillCatalog);
-    impl SkillProvider for InstallationSkills {
-        fn list<'a>(&'a self, _query: SkillListQuery<'a>) -> SkillProviderFuture<'a, SkillCatalog> {
-            Box::pin(async { Ok(self.0.clone()) })
-        }
-
-        fn read<'a>(
-            &'a self,
-            request: SkillReadRequest<'a>,
-        ) -> SkillProviderFuture<'a, SkillReadResult> {
-            Box::pin(async move {
-                assert!(
-                    self.0
-                        .entries
-                        .iter()
-                        .any(|entry| entry.id == request.package)
-                );
-                Ok(SkillReadResult {
-                    resource: request.resource,
-                    contents: "# Deployment\nRun scripts/check.py from an available installation."
-                        .to_string(),
-                })
-            })
-        }
-
-        fn search(
-            &self,
-            _request: SkillSearchRequest,
-        ) -> SkillProviderFuture<'_, SkillSearchResult> {
-            Box::pin(async { Ok(SkillSearchResult::default()) })
-        }
-    }
-
-    let executor =
-        core_test_support::exec_server::ExecServerProcess::start_with_version("0.164.0").await?;
-    // Keep byte-budget decisions stable across host temporary-directory lengths.
-    let temp_root = fs::canonicalize(std::env::temp_dir())?;
-    let workspace = tempfile::Builder::new()
-        .rand_bytes(185_usize.saturating_sub(temp_root.to_string_lossy().len()))
-        .tempdir_in(temp_root)?;
-    let workspace_path = fs::canonicalize(workspace.path())?;
-    let deployment_root = workspace_path.join("skills/deploy");
-    fs::create_dir_all(&deployment_root)?;
-    let deployment_path = PathUri::from_host_native_path(&deployment_root)?;
-    let executor_contents = "# Deployment in env-04\nRun scripts/check.py from this installation.";
-    fs::write(deployment_root.join("SKILL.md"), executor_contents)?;
-
-    let mut catalog = SkillCatalog::default();
-    for (name, installation_count) in [("review", 2), ("deploy", 5)] {
-        let package = format!("skill://deployment/{name}");
-        let mut entry = SkillCatalogEntry::new(
-            SkillPackageId(package.clone()),
-            SkillAuthority::new(SkillSourceKind::Cloud, "codex_apps"),
-            name,
-            "Check an installed deployment before proceeding.",
-            SkillResourceId::new(format!("{package}/SKILL.md")),
-        );
-        for index in 0..installation_count {
-            let environment_id = format!("env-{index:02}");
-            let package = format!("skill://executor-{index:02}/{name}");
-            entry.sources.push(SkillSourceLocation {
-                authority: SkillAuthority::new(
-                    SkillSourceKind::Executor,
-                    format!("executor-{index:02}"),
-                ),
-                package: SkillPackageId(package.clone()),
-                main_prompt: SkillResourceId::environment(
-                    format!("{package}/SKILL.md"),
-                    environment_id,
-                    if name == "deploy" && index == 4 {
-                        PathUri::from_host_native_path(deployment_root.join("SKILL.md"))?
-                    } else {
-                        PathUri::parse(&format!("file:///opt/skills/{name}/SKILL.md"))?
-                    },
-                ),
-                display_path: None,
-                plugin_id: None,
-                enabled: true,
-                alias_root: None,
-                prompt_visible: true,
-            });
-        }
-        catalog.entries.push(entry);
-    }
-    let mut extensions = ExtensionRegistryBuilder::<Config>::new();
-    install_with_providers(
-        &mut extensions,
-        SkillProviders::new()
-            .with_cloud_provider(Arc::new(InstallationSkills(catalog)))
-            .with_executor_provider(Arc::new(
-                ExecutorSkillProvider::new_with_restriction_product(
-                    /*restriction_product*/ None,
-                ),
-            )),
-        |config: &Config| SkillsExtensionConfig {
-            include_instructions: config.include_skill_instructions,
-            catalog_layout: config.skill_catalog_layout,
-            catalog_deltas_enabled: config.features.enabled(Feature::SkillCatalogDeltas),
-            omit_descriptions: config
-                .features
-                .enabled(codex_features::Feature::OmitSkillDescriptions),
-            max_context_tokens: config.skill_max_context_tokens,
-            bundled_skills_enabled: false,
-            cloud_skill_enabled: true,
-        },
-    );
-    let server = start_mock_server().await;
-    let mock = mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![
-                ev_function_call_with_namespace(
-                    "read-review",
-                    "skills",
-                    "read",
-                    r#"{"package":"skill://executor-00/review","source":{"kind":"cloud"}}"#,
-                ),
-                ev_completed("review-response"),
-            ]),
-            sse(vec![
-                ev_function_call_with_namespace(
-                    "read-deploy",
-                    "skills",
-                    "read",
-                    r#"{"package":"skill://deployment/deploy"}"#,
-                ),
-                ev_completed("deploy-response"),
-            ]),
-            sse(vec![
-                ev_function_call_with_namespace(
-                    "find-deploy",
-                    "skills",
-                    "installations",
-                    r#"{"package":"skill://deployment/deploy"}"#,
-                ),
-                ev_completed("installation-response"),
-            ]),
-            sse(vec![
-                ev_function_call_with_namespace(
-                    "read-env-04",
-                    "skills",
-                    "read",
-                    r#"{"package":"skill://deployment/deploy","source":{"kind":"executor","environment_id":"env-04"}}"#,
-                ),
-                ev_completed("executor-response"),
-            ]),
-            sse(vec![
-                ev_assistant_message(
-                    "done",
-                    "I found the omitted env-04 installation and read its deployment instructions.",
-                ),
-                ev_completed("done-response"),
-            ]),
-        ],
-    )
-    .await;
-    let test = test_codex()
-        .with_model("gpt-6-astra")
-        .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
-        // Start without a local attachment so Cloud skills remain available.
-        .with_exec_server_url("none")
-        .with_extensions(Arc::new(extensions.build()))
-        .with_config(|config| {
-            configure_scenario_catalog(config);
-            config.cloud_skill_enabled = true;
-            config
-                .features
-                .enable(Feature::ExecutorCapabilityDiscoveryV2)
-                .expect("enable discovery V2");
-        })
-        .with_model_info_override("gpt-6-astra", |model| {
-            model.truncation_policy =
-                codex_protocol::openai_models::TruncationPolicyConfig::bytes(/*limit*/ 1200);
-        })
-        // The named executor runs on this host and reads the temporary workspace above.
-        .build(&server)
-        .await?;
-    test.thread_manager
-        .environment_manager()
-        .upsert_environment(
-            "env-04".to_string(),
-            executor.websocket_url.clone(),
-            /*connect_timeout*/ None,
-        )?;
-    let cwd = PathUri::from_host_native_path(&workspace_path)?;
-    test.submit_turn_with_environments(
-        "Follow [$deploy](skill://executor-04/deploy/SKILL.md). Read the review and deployment instructions, find all deployment installations, then read the instructions from env-04.",
-        Some(vec![TurnEnvironmentSelection {
-            selected_capability_roots: Default::default(),
-            environment_id: "env-04".to_string(),
-            cwd: cwd.clone(),
-            workspace_roots: vec![cwd],
-            config: EnvironmentConfigState::FromThread,
-        }]),
-    )
-    .await?;
-    let requests = mock.requests();
-    assert_eq!(requests.len(), 5);
-    let recovered: serde_json::Value = serde_json::from_str(
-        &mock
-            .function_call_output_text("read-env-04")
-            .expect("executor read output"),
-    )?;
-    assert_eq!(recovered["contents"], executor_contents);
-    assert_eq!(recovered["resource"], "skill://executor-04/deploy/SKILL.md");
-    // Canonicalize JSON only in snapshot copies (Cargo/Bazel differ in map ordering).
-    // Pretty printing keeps installation fields visible rather than hashing one long line.
-    let mut bodies = requests
-        .iter()
-        .map(core_test_support::responses::ResponsesRequest::body_json)
-        .collect::<Vec<_>>();
-    for body in &mut bodies {
-        for item in body["input"].as_array_mut().expect("request input") {
-            if item["type"] == "function_call_output" {
-                let mut output: serde_json::Value =
-                    serde_json::from_str(item["output"].as_str().expect("tool output"))?;
-                for location in output["installations"].as_array_mut().into_iter().flatten() {
-                    if location["skill_root"] == deployment_path.inferred_native_path_string() {
-                        location["skill_root"] = json!("<ENV_04_SKILL_ROOT>");
-                    }
-                }
-                output.sort_all_objects();
-                item["output"] = json!(serde_json::to_string_pretty(&output)?);
-            }
-        }
-    }
-    insta::assert_snapshot!(
-        "skill_read_installation_recovery_request_history",
-        context_snapshot::format_context_snapshot(
-            "Astra loads the explicitly selected env-04 skill, reads Cloud instructions, discovers an omitted installation, and reads env-04 again.",
-            &bodies.iter().map(SnapshotEntry::body).collect::<Vec<_>>(),
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
-    );
     Ok(())
 }
 

@@ -2087,32 +2087,17 @@ async fn start_or_steer_turn_requires_matching_active_output_schema() {
     server.shutdown().await;
 }
 
-#[test_case(Vec::new(), "local"; "automatic")]
-#[test_case(vec![UserInput::Text { text: "Do the work".into(), text_elements: Vec::new() }], "local"; "user")]
-#[cfg_attr(unix, test_case(Vec::new(), "remote"; "remote_stays_idle"))]
+#[test_case(Vec::new(); "automatic")]
+#[test_case(vec![UserInput::Text { text: "Do the work".into(), text_elements: Vec::new() }]; "user")]
 #[tokio::test]
-async fn sampling_is_ready_for_daemon_recovery(
-    input: Vec<UserInput>,
-    executor: &str,
-) -> anyhow::Result<()> {
+async fn sampling_is_ready_for_daemon_recovery(input: Vec<UserInput>) -> anyhow::Result<()> {
     let (release, gate) = oneshot::channel();
     let (server, _completions) = start_streaming_sse_server(vec![vec![StreamingSseChunk {
         gate: Some(gate),
         body: responses::sse_completed("automatic"),
     }]])
     .await;
-    #[cfg(unix)]
-    let remote = if executor == "remote" {
-        Some(core_test_support::exec_server::ExecServerProcess::start().await?)
-    } else {
-        None
-    };
-    let mut builder = test_codex();
-    #[cfg(unix)]
-    if let Some(remote) = &remote {
-        builder = builder.with_exec_server_url(&remote.websocket_url);
-    }
-    let test = builder.build_with_streaming_server(&server).await?;
+    let test = test_codex().build_with_streaming_server(&server).await?;
     let client_turn_id = "caller:daemon-turn/01";
     let StartIfIdleSubmission::Started { turn_id, .. } = test
         .codex
@@ -2134,7 +2119,7 @@ async fn sampling_is_ready_for_daemon_recovery(
     let active = test.codex.interrupted_turn().await;
     assert_eq!(
         active.map(|(id, options, _)| (id, options.client_turn_id)),
-        (executor == "local").then_some((turn_id, Some(client_turn_id.to_owned())))
+        Some((turn_id, Some(client_turn_id.to_owned())))
     );
     release.send(()).expect("sampling is waiting");
     wait_for_event(&test.codex, |event| {

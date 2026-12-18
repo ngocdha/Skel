@@ -1,7 +1,9 @@
 # Phase 6 preparation
 
 17 December 2026 · source `e434de07e2`, whose `codex-rs` matches the
-`skel-phase4` tag. **Nothing has been deleted.**
+`skel-phase4` tag. This is the rehearsal. The
+[Phase 6 record](phase-6.md) covers the deletion itself and replaces the
+suggestions below where they differ.
 
 This covers steps 1–5 of [Phase 6](../../skel-plan.md#phase-6-remove-unused-applications).
 The deletion was rehearsed on macOS arm64 and then on
@@ -218,7 +220,10 @@ link-time optimization. That link reached a 30 GB footprint on this 16 GB Mac
 and was stopped. Tokens, spend and pass rate are still comparable. It has no
 Code Mode host.
 
-## Still open
+## Still open at the time
+
+The [Phase 6 record](phase-6.md) settles the first two. No helper was written,
+and `app-server/tests/common` is gone.
 
 1. Write the helper and decide about the 18 `codex sandbox` tests.
 2. Decide whether to drop `app-server/tests/common`.

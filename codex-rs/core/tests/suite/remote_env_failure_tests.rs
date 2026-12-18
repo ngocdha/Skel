@@ -2,11 +2,8 @@
 use super::*;
 use codex_protocol::protocol::TurnEnvironmentRequest;
 use codex_protocol::protocol::TurnEnvironmentRequests;
-use core_test_support::exec_server::ExecServerProcess;
 use pretty_assertions::assert_eq;
-use std::sync::atomic::AtomicBool;
 use test_case::test_case;
-use tokio::task::JoinSet;
 use tracing::Subscriber;
 use tracing::span::Attributes;
 use tracing::span::Id;
@@ -174,120 +171,5 @@ async fn provisioning_failure_reaches_model_and_turn_continues(
         provider.calls.load(Ordering::Relaxed),
         usize::from(!fail_before_turn)
     );
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn unchanged_next_turn_recovers_from_transient_environment_startup_failure() -> Result<()> {
-    const FIRST_CALL_ID: &str = "exec-before-recovery";
-    const SECOND_CALL_ID: &str = "exec-after-recovery";
-    const MARKER: &str = "recovered.txt";
-
-    let exec_server = ExecServerProcess::start().await?;
-    let upstream_address = url::Url::parse(&exec_server.websocket_url)?
-        .socket_addrs(|| None)?
-        .into_iter()
-        .next()
-        .context("exec-server should have a loopback address")?;
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let websocket_url = format!("ws://{}", listener.local_addr()?);
-    let available = Arc::new(AtomicBool::new(false));
-    let proxy_available = Arc::clone(&available);
-    let mut proxy_tasks = JoinSet::new();
-    proxy_tasks.spawn(async move {
-        while let Ok((mut incoming, _)) = listener.accept().await {
-            if !proxy_available.load(Ordering::SeqCst) {
-                // Fail the handshake until the executor becomes available between turns.
-                continue;
-            }
-            let mut outgoing = TcpStream::connect(upstream_address).await?;
-            let _ = tokio::io::copy_bidirectional(&mut incoming, &mut outgoing).await;
-        }
-        Ok::<_, std::io::Error>(())
-    });
-
-    let server = start_mock_server().await;
-    let arguments = json!({
-        "cmd": format!("echo recovered > {MARKER}"),
-        "login": false,
-        "yield_time_ms": 10_000,
-        "environment_id": REMOTE_ENVIRONMENT_ID,
-    })
-    .to_string();
-    let response_mock = mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![
-                ev_function_call(FIRST_CALL_ID, "exec_command", &arguments),
-                ev_completed("resp-1"),
-            ]),
-            sse(vec![
-                ev_assistant_message("msg-1", "The environment is unavailable."),
-                ev_completed("resp-2"),
-            ]),
-            sse(vec![
-                ev_function_call(SECOND_CALL_ID, "exec_command", &arguments),
-                ev_completed("resp-3"),
-            ]),
-            sse(vec![
-                ev_assistant_message("msg-2", "The command succeeded."),
-                ev_completed("resp-4"),
-            ]),
-        ],
-    )
-    .await;
-    let mut builder = test_codex().with_config(|config| {
-        assert!(config.features.disable(Feature::DeferredExecutor).is_ok());
-    });
-    let test = builder.build(&server).await?;
-    let manager = test.thread_manager.environment_manager();
-    manager.upsert_environment(
-        REMOTE_ENVIRONMENT_ID.to_string(),
-        websocket_url,
-        /*connect_timeout*/ None,
-    )?;
-    let environment = manager
-        .get_environment(REMOTE_ENVIRONMENT_ID)
-        .context("remote environment should be registered")?;
-    let selection = TurnEnvironmentSelection {
-        environment_id: REMOTE_ENVIRONMENT_ID.to_string(),
-        cwd: PathUri::from_abs_path(&test.config.cwd),
-        workspace_roots: vec![PathUri::from_abs_path(&test.config.cwd)],
-        config: EnvironmentConfigState::FromThread,
-        selected_capability_roots: Default::default(),
-    };
-    test.submit_turn_with_environments("write the marker", Some(vec![selection]))
-        .await?;
-    let selections = test.codex.environment_selections().await;
-    let marker_path = test.config.cwd.join(MARKER);
-    let first_output = response_mock
-        .function_call_output_text(FIRST_CALL_ID)
-        .context("model should receive the initial tool failure")?;
-    assert!(
-        first_output.contains("Selected environment `remote` is unavailable."),
-        "{first_output}"
-    );
-    assert!(!marker_path.as_path().exists());
-
-    // Restore only endpoint availability. The next turn keeps the same environment and
-    // workspace, without refreshing the transport or resubmitting environment settings.
-    available.store(true, Ordering::SeqCst);
-    test.submit_text_turn("try writing the marker again")
-        .await?;
-    let second_output = response_mock
-        .function_call_output_text(SECOND_CALL_ID)
-        .context("model should receive the recovered command result")?;
-    assert!(
-        second_output.contains("Process exited with code 0"),
-        "the unchanged next turn should execute successfully: {second_output}"
-    );
-    assert!(fs::metadata(marker_path)?.len() > 0);
-    assert_eq!(test.codex.environment_selections().await, selections);
-    assert!(Arc::ptr_eq(
-        &environment,
-        &manager
-            .get_environment(REMOTE_ENVIRONMENT_ID)
-            .context("remote environment should remain registered")?,
-    ));
     Ok(())
 }

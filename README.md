@@ -4,7 +4,7 @@ Skel is a terminal coding agent built on the Codex Rust engine. It can inspect
 a checkout, run commands, apply patches and resume a session. Use it interactively
 or run a single task with JSONL output for automation.
 
-**Development preview · Phase 4 complete.** Skel checks the saved
+**Development preview · Phases 4 and 6 complete.** Skel checks the saved
 [route and tool policy](docs/skel/README.md#resume-safely) before replaying
 a thread. Persistent runs [record tool calls and results](docs/skel/README.md#after-an-interrupted-command)
 and stop on resume if a result is missing. Device and hosted Chat Completions
@@ -77,14 +77,14 @@ patch verification, sandbox, approvals and session history across providers.
 | 3 | Complete | Both Chat routes pass deterministic tool, patch, failure and replay checks. The Responses fixtures still pass. |
 | 3.5 | Complete | Claude Code proposes one action per step. Skel validates proposals and owns execution, approvals and resume. |
 | 4 | Complete | Both release routes passed live repairs and cold resume on macOS: device Responses with [Qwen3.5-4B](docs/skel/device-qwen.md) and custom hosted Responses with [DeepSeek Flash](docs/skel/README.md#verify-deepseek-responses). [Local checks](docs/skel/README.md#phase-4-qualification) cover every route. The [tagged build](docs/skel/README.md#phase-4-control) passed on macOS and native Linux, where no live repair has run. The built-in OpenAI, ChatGPT, Claude and Chat routes are experimental. |
-| 6 | Planned, before 5 | [Delete the old applications](skel-plan.md#phase-6-remove-unused-applications), then the Code Mode, V8 and voice crates, in two commits. [Core stays whole](skel-plan.md#keep-core-whole). Repeat the Linux suite after each. |
+| 6 | Complete | [46 unused crates are deleted](docs/skel/phase-6.md), including the old applications and the Code Mode, V8 and voice crates. [Core stays whole](skel-plan.md#keep-core-whole). No kept test newly fails on [Linux](docs/skel/phase-6.md#linux-results) or [macOS](docs/skel/phase-6.md#macos-results), and both release builds pass. |
 | 5 | Planned | Stage A pairs the Freehand-inspired minimal prompt with the Pi-inspired [four-tool set](docs/skel/minimal-tools-research.md): `exec_command`, `write_stdin`, `apply_patch` where supported, and `read`. Stage B tests [model-managed context](skel-plan.md#stage-b-model-managed-context), comparing model-chosen checkpoints, session notes and runtime compaction. Both are tested on DeepSeek V4.1 Flash only. |
 | 7 | Planned | Simplify the remaining repository, trim the model catalog and require Linux builds and smoke tests in CI. |
 | 8 | Planned | [Repeat the context checks](skel-plan.md#phase-8-requalify-context-management-after-pruning) if Phase 7 changes what Skel sends. Otherwise rerun the fixtures only. |
 | 9 | Planned | Benchmark against frozen controls, publish compatibility results, test installed builds and verify rollback on macOS and Linux. |
 
-**Stock Codex stays intact until a stock binary is saved outside the
-repository.** Phase 6 then deletes the old applications. It runs before
+**The old Codex applications are gone from this repository.** A stock binary
+is saved outside it for comparison. Phase 6 runs before
 [Phase 5](skel-plan.md#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context),
 so the new prompt, tools and context work are measured on the repository that
 ships. Preserve the Phase 4 baseline for comparison and rollback.

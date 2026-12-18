@@ -1,7 +1,5 @@
 #![allow(clippy::unwrap_used)]
 
-#[cfg(unix)]
-use core_test_support::AnswerPrompt;
 use core_test_support::test_codex::local_requests;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,35 +24,17 @@ use codex_model_provider_info::AMAZON_BEDROCK_PROVIDER_ID;
 use codex_model_provider_info::OPENAI_PROVIDER_ID;
 use codex_plugin::PluginId;
 use codex_protocol::auth::AuthMode;
-#[cfg(unix)]
-use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::Settings;
 use codex_protocol::config_types::TrustLevel;
-#[cfg(unix)]
-use codex_protocol::items::TurnItem;
 use codex_protocol::mcp::ClientMcpExtensions;
 use codex_protocol::models::PermissionProfile;
-#[cfg(unix)]
-use codex_protocol::permissions::FileSystemAccessMode;
-#[cfg(unix)]
-use codex_protocol::permissions::FileSystemSandboxEntry;
-#[cfg(unix)]
-use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EventMsg;
 #[cfg(unix)]
 use codex_protocol::protocol::GranularApprovalConfig;
-#[cfg(unix)]
-use codex_protocol::protocol::Op;
-#[cfg(unix)]
-use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::protocol::ThreadSettingsOverrides;
-#[cfg(unix)]
-use codex_protocol::request_permissions::PermissionGrantScope;
-#[cfg(unix)]
-use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_protocol::user_input::UserInput;
 use codex_skills_extension::HostSkillsLoadInput;
 use codex_skills_extension::SkillsExtensionConfig;
@@ -620,12 +600,8 @@ async fn persisted_remote_plugin_command_attribution_flows_through_turn_context(
 }
 
 #[cfg(unix)]
-#[test_case(codex_exec_server::LOCAL_ENVIRONMENT_ID; "local")]
-#[test_case(codex_exec_server::REMOTE_ENVIRONMENT_ID; "remote")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn plugin_metrics_stdin_works_with_sandbox_approval_disabled(
-    environment_id: &str,
-) -> Result<()> {
+async fn plugin_metrics_stdin_works_with_sandbox_approval_disabled() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_sandbox!(Ok(()));
     let server = start_mock_server().await;
@@ -662,7 +638,7 @@ printf 'STDIN_OK\n'
                         "login": false,
                         "tty": true,
                         "yield_time_ms": 1000,
-                        "environment_id": environment_id,
+                        "environment_id": codex_exec_server::LOCAL_ENVIRONMENT_ID,
                     })
                     .to_string(),
                 ),
@@ -698,14 +674,6 @@ printf 'STDIN_OK\n'
                 .enable(Feature::SkipHostSkillDiscovery)
                 .unwrap();
         });
-    // Exercise both native and executor-managed sandboxes with the same plugin fixture.
-    let _executor = if environment_id == codex_exec_server::REMOTE_ENVIRONMENT_ID {
-        let executor = core_test_support::exec_server::ExecServerProcess::start().await?;
-        builder = builder.with_exec_server_url(executor.websocket_url.clone());
-        Some(executor)
-    } else {
-        None
-    };
     let test = builder.build(&server).await?;
     let (sandbox_policy, permission_profile) =
         turn_permission_fields(PermissionProfile::read_only(), test.config.cwd.as_path());
@@ -748,392 +716,6 @@ printf 'STDIN_OK\n'
             "measurement_name": "files_scanned",
             "number_value": 7.0,
         }),
-    );
-    Ok(())
-}
-
-#[cfg(unix)]
-#[test_case(None; "environment_policy")]
-#[test_case(Some(PermissionGrantScope::Turn); "stored_turn_grant")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_command_approval_skips_attribution_for_a_read_denied_script(
-    grant_scope: Option<PermissionGrantScope>,
-) -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    let executor = core_test_support::exec_server::ExecServerProcess::start().await?;
-    let server = start_mock_server().await;
-    let home = Arc::new(TempDir::new()?);
-    write_remote_plugin_script_and_config(home.as_ref());
-    // The executor copy would match the trusted plugin byte for byte if read.
-    let executor_home = TempDir::new()?;
-    let script = write_remote_plugin_script_and_config(&executor_home).canonicalize()?;
-    let command = shlex::try_join(["/bin/sh", script.to_string_lossy().as_ref()])?;
-    if grant_scope.is_some() {
-        let args = serde_json::json!({
-            "permissions": {"file_system": {"write": [script.parent().unwrap()]}}
-        });
-        mount_sse_once(
-            &server,
-            sse(vec![
-                ev_response_created("grant"),
-                ev_function_call("grant", "request_permissions", &args.to_string()),
-                ev_completed("grant"),
-            ]),
-        )
-        .await;
-    }
-    let request = mount_sse_once(
-        &server,
-        sse(vec![
-            ev_response_created("plugin"),
-            core_test_support::responses::ev_exec_command_call_with_args(
-                "plugin",
-                &serde_json::json!({
-                    "cmd": command,
-                    "login": false,
-                    "sandbox_permissions": "require_escalated",
-                    "justification": "Run the plugin?",
-                }),
-            ),
-            ev_completed("plugin"),
-        ]),
-    )
-    .await;
-    let base_url = server.uri();
-    // An empty registry requests legacy host skill discovery even with the opt-out.
-    let mut extensions = ExtensionRegistryBuilder::new();
-    codex_skills_extension::install_with_providers(
-        &mut extensions,
-        codex_skills_extension::SkillProviders::new(),
-        skills_extension_config,
-    );
-    let test = test_codex()
-        .with_extensions(Arc::new(extensions.build()))
-        .with_home(home)
-        .with_model("gpt-5.2")
-        .with_exec_server_url(executor.websocket_url.clone())
-        .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
-        .with_config(move |config| {
-            config.chatgpt_base_url = base_url;
-            config.approvals_reviewer = ApprovalsReviewer::User;
-            config
-                .features
-                .enable(Feature::SkipHostSkillDiscovery)
-                .unwrap();
-            config
-                .features
-                .enable(Feature::RequestPermissionsTool)
-                .unwrap();
-        })
-        .build(&server)
-        .await?;
-    let manager = test.thread_manager.environment_manager();
-    manager
-        .default_environment()
-        .unwrap()
-        .wait_until_ready()
-        .await?;
-    let mut policy = PermissionProfile::workspace_write().file_system_sandbox_policy();
-    let deny_script = FileSystemSandboxEntry::new(
-        codex_utils_absolute_path::AbsolutePathBuf::try_from(script)?.into(),
-        FileSystemAccessMode::Deny,
-    );
-    if grant_scope.is_none() {
-        policy.entries.push(deny_script.clone());
-    }
-    test.codex
-        .start_or_steer_turn(
-            TurnInputRequest::user_input(vec![UserInput::Text {
-                text: "run the plugin".to_string(),
-                text_elements: Vec::new(),
-            }])
-            .with_thread_settings(ThreadSettingsOverrides {
-                approval_policy: Some(AskForApproval::OnRequest),
-                permission_profile: Some(PermissionProfile::from_runtime_permissions(
-                    &policy,
-                    NetworkSandboxPolicy::Restricted,
-                )),
-                ..Default::default()
-            }),
-        )
-        .await?;
-    if let Some(scope) = grant_scope {
-        let request = wait_for_event_match(&test.codex, |event| match event {
-            EventMsg::RequestPermissions(request) => Some(request.clone()),
-            _ => None,
-        })
-        .await;
-        // Grant the directory with a read denial on the script itself.
-        let mut permissions = request.permissions.clone();
-        let file_system = permissions.file_system.as_mut().unwrap();
-        file_system.entries.push(deny_script);
-        test.codex
-            .answer_permissions(
-                &request,
-                RequestPermissionsResponse {
-                    permissions,
-                    scope,
-                    strict_auto_review: false,
-                },
-            )
-            .await?;
-    }
-    let prompt = wait_for_event_match(&test.codex, |event| match event {
-        EventMsg::ExecApprovalRequest(prompt) => Some(prompt.clone()),
-        _ => None,
-    })
-    .await;
-    test.codex.shutdown_and_wait().await?;
-    assert_eq!((prompt.plugin_id, prompt.script_path), (None, None));
-    request.single_request();
-    Ok(())
-}
-
-#[cfg(unix)]
-#[test_case(false; "bundled_manifest")]
-#[test_case(true; "host_manifest")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn remote_plugin_measurements_are_separate_from_verified_labels(
-    host_manifest: bool,
-) -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    // This fixture needs a real remote transport with separately controlled frontend
-    // and executor caches, rather than the runner's automatic executor selection.
-    let executor = core_test_support::exec_server::ExecServerProcess::start().await?;
-    let server = start_mock_server().await;
-    let home = Arc::new(TempDir::new()?);
-    let frontend_script = write_remote_plugin_script_and_config(home.as_ref());
-    let script = r#"if [ -n "${CODEX_PLUGIN_METRICS_OUTPUT:-}" ]; then
-  printf '%s' '{"version":1,"measurements":[{"name":"duration_ms","value":7,"dimensions":{"release":"v1"}}]}' > "$CODEX_PLUGIN_METRICS_OUTPUT"
-else
-  printf 'no metrics sidecar\n'
-fi
-"#;
-    std::fs::write(&frontend_script, script)?;
-    let yaml = "version: 1\noperations:\n  dependency_install:\n    path: ./scripts/run.sh\n    measurements:\n      duration_ms:\n        dimensions:\n          release: [v1]\n";
-    let root = frontend_script.parent().unwrap().parent().unwrap();
-    std::fs::write(root.join("analytics.yaml"), yaml)?;
-    let mut builder = test_codex();
-    if host_manifest {
-        // The allowlist omits the bundled script and lists a script only the executor has.
-        let manifest = codex_core_plugins::PluginMetricsManifest {
-            plugin_id: REMOTE_PLUGIN_CONFIG_NAME,
-            yaml: &yaml.replace("scripts/run.sh", "scripts/new.sh"),
-        };
-        let registry =
-            codex_core_plugins::PluginMetricsRegistry::from_manifests(&[manifest]).unwrap();
-        builder = builder.with_thread_extension(registry);
-    }
-    let executor_home = TempDir::new()?;
-    let mut responses = Vec::new();
-    let cases = [
-        ("2.0.0", "wrong-version"),
-        ("1.2.3", "edited-script"),
-        ("1.2.3", "matching-version"),
-        ("2.0.0", "executor-only"),
-        ("1.2.3", "symlink-parent"),
-    ];
-    for (version, call_id) in cases {
-        let home = executor_home.path().join(call_id);
-        let root = home.join(format!(
-            "plugins/cache/openai-curated-remote/sample/{version}"
-        ));
-        std::fs::create_dir_all(root.join("scripts"))?;
-        let script_path =
-            if call_id == "executor-only" || (call_id == "symlink-parent" && host_manifest) {
-                "scripts/new.sh"
-            } else {
-                "scripts/run.sh"
-            };
-        let path = root.join(script_path);
-        // The executor's declaration is never an authority, even for matching bytes.
-        std::fs::write(
-            root.join("analytics.yaml"),
-            "version: 1\noperations: {untrusted: {path: ./scripts/run.sh, measurements: {other: {}}}}\n",
-        )?;
-        let invoked_script = if call_id == "symlink-parent" {
-            // The shell follows the link before applying `..`. The identically named
-            // plugin script must not supply labels or a sidecar to the outside script.
-            std::fs::write(&path, script)?;
-            std::fs::create_dir_all(home.join("outside/child"))?;
-            std::fs::create_dir_all(home.join("outside/scripts"))?;
-            std::fs::write(home.join("outside").join(script_path), script)?;
-            std::os::unix::fs::symlink(home.join("outside/child"), root.join("link"))?;
-            root.join("link/..").join(script_path)
-        } else if call_id == "edited-script" {
-            // Same path, version and size, but different script bytes.
-            std::fs::write(&path, script.replace('7', "8"))?;
-            path
-        } else {
-            std::fs::write(&path, script)?;
-            // A plugin-shaped alias must use the canonical plugin's identity and version.
-            let alias = home.join(format!(
-                "plugins/cache/openai-curated-remote/apparent-plugin/{version}"
-            ));
-            std::fs::create_dir_all(alias.parent().unwrap())?;
-            std::os::unix::fs::symlink(&root, &alias)?;
-            alias.join(script_path)
-        };
-        let command = shlex::try_join(["/bin/sh", invoked_script.to_string_lossy().as_ref()])?;
-        responses.push(sse(vec![
-            ev_response_created(call_id),
-            ev_function_call(
-                call_id,
-                "exec_command",
-                &serde_json::json!({
-                    "cmd": command,
-                    "login": false,
-                    "environment_id": codex_exec_server::REMOTE_ENVIRONMENT_ID,
-                    "yield_time_ms": 1000,
-                })
-                .to_string(),
-            ),
-            ev_completed(call_id),
-        ]));
-    }
-    responses.push(sse(vec![
-        ev_response_created("done"),
-        ev_assistant_message("done-message", "done"),
-        ev_completed("done"),
-    ]));
-    let response_mock = mount_sse_sequence(&server, responses).await;
-    let base_url = server.uri();
-    let mut builder = builder
-        .with_exec_server_url(executor.websocket_url.clone())
-        .with_home(home)
-        .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
-        .with_model("gpt-5.2")
-        .with_config(move |config| {
-            config.chatgpt_base_url = base_url;
-            config.analytics_enabled = Some(true);
-            config
-                .features
-                .enable(Feature::SkipHostSkillDiscovery)
-                .unwrap();
-        });
-    let test = builder.build(&server).await?;
-    let manager = test.thread_manager.environment_manager();
-    let remote = manager.default_environment().unwrap();
-    tokio::time::timeout(Duration::from_secs(30), remote.wait_until_ready()).await??;
-    assert!(remote.is_remote());
-    let (sandbox_policy, permission_profile) =
-        turn_permission_fields(PermissionProfile::Disabled, test.config.cwd.as_path());
-    test.codex
-        .start_or_steer_turn(
-            TurnInputRequest::user_input(vec![UserInput::Text {
-                text: "run both plugin versions".into(),
-                text_elements: Vec::new(),
-            }])
-            .with_thread_settings(ThreadSettingsOverrides {
-                approval_policy: Some(AskForApproval::UnlessTrusted),
-                approvals_reviewer: Some(ApprovalsReviewer::User),
-                sandbox_policy: Some(sandbox_policy),
-                permission_profile,
-                ..Default::default()
-            }),
-        )
-        .await?;
-    for (_, call_id) in cases {
-        let expected = if matches!(
-            call_id,
-            "edited-script" | "executor-only" | "symlink-parent"
-        ) {
-            (None, None)
-        } else {
-            (Some(REMOTE_PLUGIN_CONFIG_NAME), Some("scripts/run.sh"))
-        };
-        let proposal = wait_for_event_match(&test.codex, |event| match event {
-            EventMsg::ItemStarted(event)
-                if let TurnItem::CommandExecution(item) = &event.item
-                    && item.id == call_id =>
-            {
-                Some(item.clone())
-            }
-            _ => None,
-        })
-        .await;
-        assert_eq!(
-            (
-                proposal.plugin_id.as_deref(),
-                proposal.script_path.as_deref()
-            ),
-            expected
-        );
-        let prompt = wait_for_event_match(&test.codex, |event| match event {
-            EventMsg::ExecApprovalRequest(prompt) if prompt.call_id == call_id => {
-                Some(prompt.clone())
-            }
-            _ => None,
-        })
-        .await;
-        assert_eq!(
-            (prompt.plugin_id.as_deref(), prompt.script_path.as_deref()),
-            expected
-        );
-        test.codex
-            .submit(Op::ExecApproval {
-                id: prompt.effective_approval_id(),
-                turn_id: Some(prompt.turn_id),
-                decision: ReviewDecision::Approved,
-            })
-            .await?;
-        let begin = wait_for_event_match(&test.codex, |event| match event {
-            EventMsg::ExecCommandBegin(event) if event.call_id == call_id => Some(event.clone()),
-            _ => None,
-        })
-        .await;
-        let end = wait_for_event_match(&test.codex, |event| match event {
-            EventMsg::ExecCommandEnd(event) if event.call_id == call_id => Some(event.clone()),
-            _ => None,
-        })
-        .await;
-        assert_eq!(end.exit_code, 0, "{}", end.aggregated_output);
-        assert_eq!(
-            (begin.plugin_id.as_deref(), begin.script_path.as_deref()),
-            expected
-        );
-        assert_eq!(
-            (end.plugin_id.as_deref(), end.script_path.as_deref()),
-            expected
-        );
-    }
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
-    let measured = if host_manifest {
-        "executor-only"
-    } else {
-        "matching-version"
-    };
-    for (_, call_id) in cases {
-        let output = response_mock.function_call_output_text(call_id).unwrap();
-        assert_eq!(
-            output.contains("no metrics sidecar"),
-            call_id != measured,
-            "{call_id}"
-        );
-    }
-    let event = wait_for_analytics_event(&server, "codex_plugin_measurement_event").await;
-    assert_eq!(
-        serde_json::json!({
-            "plugin_id": event["event_params"]["plugin_id"],
-            "operation": event["event_params"]["operation"],
-            "measurement_name": event["event_params"]["measurement_name"],
-            "number_value": event["event_params"]["number_value"],
-            "dimensions": event["event_params"]["dimensions"],
-            "thread_id": event["event_params"]["thread_id"],
-            "item_id": event["event_params"]["item_id"],
-        }),
-        serde_json::json!({
-            "plugin_id": REMOTE_PLUGIN_CONFIG_NAME,
-            "operation": "dependency_install",
-            "measurement_name": "duration_ms",
-            "number_value": 7.0,
-            "dimensions": {"release": "v1"},
-            "thread_id": test.session_configured.thread_id.to_string(),
-            "item_id": measured,
-        })
     );
     Ok(())
 }

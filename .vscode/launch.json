@@ -7,14 +7,14 @@
       "name": "Cargo launch",
       "cargo": {
         "cwd": "${workspaceFolder}/codex-rs",
-        "args": ["build", "--bin=codex-tui"]
+        "args": ["build", "--bin=skel"]
       },
       "args": []
     },
     {
       "type": "lldb",
       "request": "attach",
-      "name": "Attach to running codex CLI",
+      "name": "Attach to a running process",
       "pid": "${command:pickProcess}",
       "sourceLanguages": ["rust"]
     }

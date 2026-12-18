@@ -36,8 +36,6 @@ enum AccessCase {
     InstalledStdio,
     UndeclaredDaybreakName,
     ExternalTokens,
-    #[cfg(unix)]
-    RemoteStdio,
     UnownedStdio,
     InstalledHttp,
     MutableStdio,
@@ -48,7 +46,6 @@ enum AccessCase {
 #[test_case(AccessCase::InstalledStdio; "installed local plugin")]
 #[test_case(AccessCase::UndeclaredDaybreakName; "undeclared Daybreak tool name")]
 #[test_case(AccessCase::ExternalTokens; "external ChatGPT tokens")]
-#[cfg_attr(unix, test_case(AccessCase::RemoteStdio; "installed remote stdio plugin"))]
 #[test_case(AccessCase::UnownedStdio; "unowned local server")]
 #[test_case(AccessCase::InstalledHttp; "HTTP plugin in default environment")]
 #[test_case(AccessCase::MutableStdio; "mutable plugin tool")]
@@ -57,16 +54,6 @@ enum AccessCase {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn daybreak_metadata_follows_the_actual_plugin_call(case: AccessCase) -> Result<()> {
     skip_if_no_network!(Ok(()));
-    #[cfg(unix)]
-    let remote = if matches!(case, AccessCase::RemoteStdio) {
-        Some(core_test_support::exec_server::ExecServerProcess::start().await?)
-    } else {
-        None
-    };
-    #[cfg(unix)]
-    let remote_url = remote.as_ref().map(|remote| remote.websocket_url.clone());
-    #[cfg(not(unix))]
-    let remote_url: Option<String> = None;
     let tool_name = if matches!(
         case,
         AccessCase::UndeclaredDaybreakName | AccessCase::InstalledHttp
@@ -125,7 +112,7 @@ async fn daybreak_metadata_follows_the_actual_plugin_call(case: AccessCase) -> R
         json!({
             "command":stdio_server_bin()?,
             "cwd":plugin_root,
-            "environment_id": if remote_url.is_some() { "remote" } else { "local" },
+            "environment_id": "local",
             "default_tools_approval_mode":"approve",
             "env":{"MCP_TEST_DAYBREAK_READ_ONLY":
                 if matches!(case, AccessCase::MutableStdio) { "false" } else { "true" }}
@@ -160,24 +147,7 @@ async fn daybreak_metadata_follows_the_actual_plugin_call(case: AccessCase) -> R
         .with_home(home)
         .with_auth(auth)
         .with_config(move |config| config.chatgpt_base_url = base_url);
-    if let Some(remote_url) = &remote_url {
-        builder = builder.with_exec_server_url(remote_url.clone());
-    }
     let test = builder.build_with_remote_and_local_env(&server).await?;
-    if remote_url.is_some() {
-        assert!(
-            test.thread_manager
-                .environment_manager()
-                .get_environment("remote")
-                .expect("remote executor")
-                .is_remote()
-        );
-        let (config, _) = test.codex.current_mcp_config_and_runtime_context().await;
-        assert_eq!(
-            config.mcp_server_catalog.configured_servers()["sample"].environment_id,
-            "remote"
-        );
-    }
     wait_for_mcp_server(&test.codex, "sample").await?;
     let mock = responses::mount_sse_sequence(
         &server,
@@ -233,8 +203,6 @@ async fn daybreak_metadata_follows_the_actual_plugin_call(case: AccessCase) -> R
                 ],"stale":false}
             }}))
         }
-        #[cfg(unix)]
-        AccessCase::RemoteStdio => None,
         AccessCase::UndeclaredDaybreakName
         | AccessCase::UnownedStdio
         | AccessCase::InstalledHttp

@@ -1,5 +1,8 @@
 # MCP client conformance
 
+**This gate cannot run in Skel.** It tests the `codex` program, which Phase 6
+deleted. Phase 7 decides whether to keep it.
+
 This directory tests the actual Codex executable against the official Model
 Context Protocol client conformance suite. It exercises the shipping legacy,
 intermediate `2025-11-25`, and modern `2026-07-28` protocols, localhost HTTP,

@@ -38,10 +38,8 @@ pub mod apps_test_server;
 #[cfg(unix)]
 pub mod code_mode_host;
 pub mod context_snapshot;
-pub mod exec_server;
 pub mod guardian;
 pub mod hooks;
-pub mod network_policy_mcp;
 pub mod oauth;
 pub mod process;
 pub mod responses;
@@ -49,7 +47,6 @@ pub mod runtime_auth;
 pub mod startup;
 pub mod streaming_sse;
 pub mod test_codex;
-pub mod test_codex_exec;
 mod test_environment;
 pub mod tracing;
 

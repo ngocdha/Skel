@@ -41,7 +41,8 @@ dependency counts below describe what we retain and build.
 ## What to keep
 
 The [original control](docs/skel/baseline/README.md) had 181 workspace packages.
-The [current graph](docs/skel/dependency-graph.txt) has 183 including Skel and its Claude Code transport.
+The [current graph](docs/skel/dependency-graph.txt) has 136
+since [Phase 6](docs/skel/phase-6.md), down from 183 with Skel and its Claude Code transport.
 [Native Chat](codex-dependency-assessment.md#what-native-chat-costs) added
 no Cargo dependencies. The Responses-only and dual-protocol Skel builds
 reached the same 115 local and 826 external macOS packages with the same
@@ -49,11 +50,13 @@ features. Phase 3.5 added one workspace crate and no external macOS packages. Ke
 
 | Existing entry point | macOS packages reached | Packages referenced across all targets and tests | Decision |
 | --- | ---: | ---: | --- |
-| `skel` | 116 | 135 | Use the [actual host](docs/skel/skel-members.tsv) as the product root. Linux reaches 117 local packages by manifest analysis. |
+| `skel` | 116 | 134 | Use the [actual host](docs/skel/skel-members.tsv) as the product root. Linux reaches 117 local packages by manifest analysis. |
 | `codex-cli` | 163 | 170 | Freeze as the control before removing the application. |
-| `codex-exec` | 147 | 156 | Capture its behavior and fixtures. It [starts the app server in process](codex-rs/exec/src/lib.rs#L1149). |
+| `codex-exec` | 147 | 156 | Capture its behavior and fixtures. It [starts the app server in process](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/exec/src/lib.rs#L1149). |
 | `codex-thread-manager-sample` | 114 | 133 | Use its startup and shutdown sequence as the host template. |
-| `codex-core` | 108 | 131 | Keep the engine [whole](#keep-core-whole). Removing 61 of its 79 direct workspace edges individually saves zero packages. |
+| `codex-core` | 108 | 130 | Keep the engine [whole](#keep-core-whole). Removing 61 of its 79 direct workspace edges individually saves zero packages. |
+
+The CLI, exec and sample rows were measured before Phase 6 deleted them.
 
 The `skel` Cargo package builds the `skel` binary.
 Use a separate configuration and state directory during development and release.
@@ -157,7 +160,7 @@ Stage B against the Stage A build. Include implementation, cross-platform verifi
 both estimates before publishing a release date. Budget model provisioning,
 unattended trials and optional optimizations separately. Revisit estimates
 after the first two live traces and the first clean build of the reduced workspace.
-The Phase 6 estimate predates the trial and has not been revised.
+The Phase 6 estimate was never revised after the trial.
 
 | Phase | Days | Deliverable and condition for moving on |
 | --- | ---: | --- |
@@ -201,18 +204,18 @@ The Phase 6 estimate predates the trial and has not been revised.
 ### Phase 1. Replace the front end
 
 1. Create `codex-rs/skel` as a workspace member. Keep the stock CLI buildable.
-   Port the [sample initialization](codex-rs/thread-manager-sample/src/main.rs#L123)
+   Port the [sample initialization](https://github.com/ngocdha/Skel/blob/b5821fcbb3b86b250e1ee0419966e48f5b439ef9/codex-rs/thread-manager-sample/src/main.rs#L123)
    and shutdown, including `arg0_dispatch_or_else`, both executable paths, local
    environments, state DB, thread store and project instructions. Start with no
    optional extension registrations. Preserve required managed policy.
-2. Replace the [hard-coded provider and read-only configuration](codex-rs/thread-manager-sample/src/main.rs#L235)
-   with [profile selection](codex-rs/exec/src/lib.rs#L431), `LoaderOverrides`,
+2. Replace the [hard-coded provider and read-only configuration](https://github.com/ngocdha/Skel/blob/b5821fcbb3b86b250e1ee0419966e48f5b439ef9/codex-rs/thread-manager-sample/src/main.rs#L235)
+   with [profile selection](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/exec/src/lib.rs#L431), `LoaderOverrides`,
    [ConfigBuilder](codex-rs/core/src/config/mod.rs#L1619) and `ConfigOverrides`.
-   Test the [auth bootstrap difference](codex-rs/thread-manager-sample/src/main.rs#L194)
+   Test the [auth bootstrap difference](https://github.com/ngocdha/Skel/blob/b5821fcbb3b86b250e1ee0419966e48f5b439ef9/codex-rs/thread-manager-sample/src/main.rs#L194)
    between development and installed builds. Respect the credential store and
    trust decision. Validate the final destination before starting integrations.
 3. Read stdin or a terminal prompt, start one thread and consume `next_event`.
-   Replace the [sample's abort-on-request behavior](codex-rs/thread-manager-sample/src/main.rs#L518)
+   Replace the [sample's abort-on-request behavior](https://github.com/ngocdha/Skel/blob/b5821fcbb3b86b250e1ee0419966e48f5b439ef9/codex-rs/thread-manager-sample/src/main.rs#L518)
    with prompts for command, patch and permission requests. Reply using the
    [matching IDs and decision types](codex-rs/protocol/src/protocol.rs#L823).
    Deny unattended escalation, handle closed stdin and reject unsupported
@@ -557,6 +560,11 @@ before removing any stock Codex component. Block removal until its replacement p
 
 ### Phase 6. Remove unused applications
 
+**Complete on 17 December 2026.** The
+[Phase 6 record](docs/skel/phase-6.md) has the results, the retired tests and
+what is left. It supersedes the steps below where they differ: 73 tests were
+retired without a helper, and `app-server/tests/common` went too.
+
 **Runs after Phase 4 and before Phase 5.** This was decided on 16 December
 2026. It replaces the split that held the optional runtimes until after
 Phase 5. [Core stays whole](#keep-core-whole). Delete in two commits, so that
@@ -622,12 +630,12 @@ have tests that stop passing.
    crates](docs/skel/phase-6-prep.md#tests-the-deletion-breaks) stop passing, not
    counting Code Mode. CI runs only Core's library tests and would
    stay green. Move the tests that cover behavior Skel relies on to a small
-   helper binary, starting with the [shared test setup](codex-rs/core/tests/common/test_codex.rs#L1080).
+   helper binary, starting with the [shared test setup](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/core/tests/common/test_codex.rs#L1080).
    List the rest as retired, each with a reason.
 6. **Delete the outer applications.** Retire the sample once its checks are covered by Skel.
    Remove the crates in the first commit along with their benches, packaging,
    `justfile` recipes and launch scripts. Preserve
-   `app-server-protocol`, [`app-server/tests/common`](codex-rs/app-server/tests/common/Cargo.toml)
+   `app-server-protocol`, [`app-server/tests/common`](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/app-server/tests/common/Cargo.toml)
    and other referenced test descendants. Core tests still reach
    [`codex-app-server-remote-client`](codex-rs/message-board-mcp/Cargo.toml#L25)
    through `codex-message-board-mcp`. Remove an unneeded parent manifest
@@ -637,7 +645,7 @@ have tests that stop passing.
    wait for a live repair on a Code Mode model. The
    [ChatGPT suite](docs/skel/README.md#phase-4-qualification) did that on
    15 December with `gpt-5.6-luna`, which the catalog marks `code_mode_only`.
-   Remove the [V8 patch](codex-rs/Cargo.toml#L716). The `crossterm` patch is
+   Remove the [V8 patch](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/Cargo.toml#L716). The `crossterm` patch is
    already unused after the first commit, so remove it there. Retain `exec-server`, the sandbox helpers, networking policy, the editor,
    and the `code-mode` and `code-mode-protocol` crates that Core needs.
 8. **Reconcile each deletion with Cargo.** Update workspace members, inherited
@@ -1296,8 +1304,8 @@ For hosted runs interleave variants to reduce service-load bias.
 | Tool and context quality | Invalid calls, patch rejects, repeated reads, empty polls, truncations, denied actions, compactions, prefix changes and lost requirements. Record a primary failure reason per loss. |
 | Resource cost | Total measured spend across all attempts divided by passes, or unavailable when billing is opaque. Record peak CLI and server memory, system pressure, swap change and loaded context. A missing counter is unknown. Zero passes means no finite cost per pass. |
 
-Use the new host's JSONL events and an external clock. Capture a mapping to
-[stock exec events](codex-rs/exec/src/exec_events.rs#L50) before Phase 6 removes that crate. Turn
+Use the new host's JSONL events and an external clock. [A mapping](docs/skel/phase-6-prep.md#stock-exec-events) to
+[stock exec events](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/exec/src/exec_events.rs#L50) was recorded before Phase 6 removed that crate. Turn
 totals cannot explain each request. Use [tool lifecycle observations](codex-rs/core/tests/suite/tool_observation_tests.rs#L20)
 and [inference attempts](codex-rs/rollout-trace/src/inference.rs#L22) for missing timings.
 Do not add reasoning tokens to output a second time. Use the pinned provider's rate table
@@ -1463,7 +1471,7 @@ a regression on the hard ones.
 | Save full output after truncation | [Two bounded buffers](codex-rs/core/src/unified_exec/process.rs#L47) can already have lost the middle. [Direct and nested output](codex-rs/core/src/tools/context.rs#L549) take different paths. Logs may contain secrets. | First use targeted output and a measured cap. If recovery matters, capture before loss with a quota and expiry. |
 | Turn off the 90% rule | [Total scope](codex-rs/protocol/src/openai_models.rs#L609) caps the normal threshold at 90%. [Body-after-prefix scope](codex-rs/core/src/session/context_window.rs#L64) has separate accounting and a full-window guard. [Token budget](codex-rs/core/src/session/token_budget.rs#L165) already has threshold reminders and fallback behavior. | Size the device window first. Keep automatic recovery. Test long sessions before changing thresholds. |
 | Allow JSON history rewrites and revert on API rejection | A syntactically valid edit can silently erase a user constraint, substitute evidence or split a call from its result. [History installation](codex-rs/core/src/session/mod.rs#L5418) also tracks model hashes, world state and persistence. A rollback cannot undo an executed command. | Preserve the session record. Compact a derived view at explicit boundaries. Never load shell-written messages as trusted history. |
-| Add a meter to every step | [Exec usage](codex-rs/exec/src/exec_events.rs#L50) already exposes turn counts. A subscription percentage cannot price a task. Per-step text consumes context and changing earlier text can invalidate a cached prefix. | Measure outside the prompt. Only test a one-time low-budget hint if runs repeatedly hit a limit. |
+| Add a meter to every step | [Exec usage](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/exec/src/exec_events.rs#L50) already exposes turn counts. A subscription percentage cannot price a task. Per-step text consumes context and changing earlier text can invalidate a cached prefix. | Measure outside the prompt. Only test a one-time low-budget hint if runs repeatedly hit a limit. |
 
 ## What I reproduced
 
