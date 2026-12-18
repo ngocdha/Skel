@@ -44,6 +44,7 @@ use codex_core_api::resolve_installation_id;
 use codex_core_api::set_default_originator;
 use codex_history::ResumedHistory;
 use codex_protocol::openai_models::ToolMode;
+use codex_protocol::protocol::TruncationPolicy;
 use codex_thread_store::LoadThreadHistoryParams;
 use codex_thread_store::ReadThreadParams;
 use terminal::Outcome;
@@ -192,8 +193,11 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         NewThread {
             thread_id, thread, ..
         },
+        truncation,
     ) = start(config, &profile, resume, confirm_legacy_route, subscription).await?;
-    let result = ui.session(&thread, thread_id, prompt, temperature).await;
+    let result = ui
+        .session(&thread, thread_id, prompt, temperature, truncation)
+        .await;
     let shutdown = timeout(Duration::from_secs(10), async {
         let result = thread.shutdown_and_wait().await;
         manager.remove_thread(&thread_id).await;
@@ -211,7 +215,7 @@ async fn start(
     resume: Option<ThreadId>,
     confirm_legacy_route: bool,
     subscription: Option<String>,
-) -> anyhow::Result<(ThreadManager, NewThread)> {
+) -> anyhow::Result<(ThreadManager, NewThread, TruncationPolicy)> {
     ensure!(
         !config.codex_home.join("environments.toml").exists(),
         "configured remote environments are unsupported"
@@ -347,5 +351,5 @@ async fn start(
                 .await?
         }
     };
-    Ok((manager, thread))
+    Ok((manager, thread, info.truncation_policy.into()))
 }

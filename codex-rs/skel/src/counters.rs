@@ -24,6 +24,10 @@ use codex_protocol::protocol::ExecCommandSource;
 use codex_protocol::protocol::FileChange;
 use codex_protocol::protocol::PatchApplyStatus;
 use codex_protocol::protocol::TokenUsage;
+use codex_protocol::protocol::TruncationPolicy;
+use codex_utils_audio::estimate_tool_audio_tokens_without_cache;
+use codex_utils_output_truncation::truncate_function_output_payload;
+use codex_utils_output_truncation::with_serialization_allowance;
 use serde_json::Value;
 use serde_json::json;
 
@@ -93,6 +97,9 @@ struct FailedPatches {
 #[derive(Default)]
 pub struct Counters {
     cwd: PathBuf,
+    /// The limit Core applies when it records a tool output in history. The
+    /// output in the event is the full one, before that cut.
+    history_limit: Option<TruncationPolicy>,
     calls: BTreeMap<&'static str, u64>,
     /// Tool name by call ID, to classify outputs.
     names: HashMap<String, &'static str>,
@@ -103,6 +110,7 @@ pub struct Counters {
     reads_after_patch: u64,
     model_requests: u64,
     tokens: Tokens,
+    first_request_seen: bool,
     first_request_input: Option<i64>,
     compacting: bool,
     compactions: u64,
@@ -163,9 +171,15 @@ fn normalize(path: &Path) -> PathBuf {
 }
 
 impl Counters {
-    pub fn new(cwd: PathBuf) -> Self {
+    /// `policy` is the model's tool output policy, which Core also uses for
+    /// history. Without it only cuts made by the tool itself are counted.
+    pub fn new(cwd: PathBuf, policy: Option<TruncationPolicy>) -> Self {
         Self {
             cwd,
+            // Core records the policy with this allowance as a token limit.
+            history_limit: policy.map(|policy| {
+                TruncationPolicy::Tokens(with_serialization_allowance(policy).token_budget())
+            }),
             ..Self::default()
         }
     }
@@ -177,10 +191,13 @@ impl Counters {
                 self.model_requests += 1;
                 if let Some(usage) = &e.token_usage {
                     self.tokens.add(usage);
-                    // A compaction request carries its own prompt, not the turn's.
-                    if !self.compacting {
-                        self.first_request_input.get_or_insert(usage.input_tokens);
-                    }
+                }
+                // A compaction request carries its own prompt, not the turn's.
+                // Later requests also hold tool outputs, so only the first
+                // counts, and it stays null when it reports no usage.
+                if !self.compacting && !self.first_request_seen {
+                    self.first_request_seen = true;
+                    self.first_request_input = e.token_usage.as_ref().map(|u| u.input_tokens);
                 }
             }
             EventMsg::ItemStarted(e) if matches!(e.item, TurnItem::ContextCompaction(_)) => {
@@ -341,7 +358,7 @@ impl Counters {
         if text.starts_with("failed to parse function arguments") {
             self.parse_errors += 1;
         }
-        if is_cut(&text) {
+        if is_cut(&text) || self.cut_in_history(output) {
             self.cut_outputs += 1;
         }
         // A patch reaches verification as its own tool or through the shell.
@@ -355,6 +372,20 @@ impl Counters {
                 PatchFailure::Other => failed.other += 1,
             }
         }
+    }
+
+    /// Whether Core shortens this output when it records it for the model.
+    fn cut_in_history(&self, output: &FunctionCallOutputPayload) -> bool {
+        let Some(policy) = self.history_limit else {
+            return false;
+        };
+        let mut cut = output.clone();
+        truncate_function_output_payload(
+            &mut cut,
+            policy,
+            estimate_tool_audio_tokens_without_cache,
+        );
+        cut.body != output.body
     }
 
     pub fn stop_reason(&self, kind: &str) -> String {
@@ -429,7 +460,8 @@ fn verification_failure(text: &str) -> Option<PatchFailure> {
     if text.starts_with("failed to parse apply_patch") {
         return Some(PatchFailure::Grammar);
     }
-    if !text.contains("apply_patch verification failed") {
+    // Core's message starts the output. Text a command printed is not a patch.
+    if !text.starts_with("apply_patch verification failed") {
         return None;
     }
     Some(patch_failure(text).unwrap_or(PatchFailure::Other))
@@ -485,7 +517,7 @@ mod tests {
     }
 
     fn feed(events: &[EventMsg]) -> Counters {
-        let mut counters = Counters::new(PathBuf::from("/w"));
+        let mut counters = Counters::new(PathBuf::from("/w"), None);
         for msg in events {
             counters.observe(msg);
         }
@@ -567,6 +599,12 @@ mod tests {
             ),
             call("c2", "exec_command", json!({"cmd":"x"})),
             output("c2", "apply_patch verification failed: something else"),
+            // A command that prints the phrase, such as a grep over Core.
+            call("c4", "exec_command", json!({"cmd":"grep"})),
+            output(
+                "c4",
+                "Exit code: 0\nx.rs: \"apply_patch verification failed: {err}\" invalid patch",
+            ),
             // Text a shell command printed is not a patch result of another tool.
             call("c3", "read", json!({"path":"log"})),
             output("c3", "apply_patch verification failed: invalid patch: y"),
@@ -628,6 +666,25 @@ mod tests {
     }
 
     #[test]
+    fn outputs_cut_only_in_history_are_counted() {
+        let events = [
+            call("r", "read", json!({"path":"a"})),
+            output("r", &"line of text\n".repeat(2_000)),
+            call("s", "read", json!({"path":"b"})),
+            output("s", "short"),
+        ];
+        // Core turns a 10 000 byte policy into about 3 000 tokens for history.
+        let mut counters =
+            Counters::new(PathBuf::from("/w"), Some(TruncationPolicy::Bytes(10_000)));
+        for msg in &events {
+            counters.observe(msg);
+        }
+        assert_eq!(counters.cut_outputs, 1);
+        // Without the policy only the tool's own markers count.
+        assert_eq!(feed(&events).cut_outputs, 0);
+    }
+
+    #[test]
     fn a_compaction_is_counted_once_and_its_request_is_not_the_prompt() {
         let counters = feed(&[
             compaction("item_started"),
@@ -639,6 +696,19 @@ mod tests {
         assert_eq!(counters.compactions, 1);
         assert_eq!(counters.model_requests, 2);
         assert_eq!(counters.first_request_input, Some(300));
+    }
+
+    #[test]
+    fn the_prompt_bound_comes_only_from_the_first_request() {
+        let no_usage = event(json!({"type":"raw_response_completed","response_id":"r",
+            "token_usage":null,"usage_metadata":null}));
+        let counters = feed(&[no_usage, response(900, 10)]);
+        assert_eq!(counters.model_requests, 2);
+        assert_eq!(counters.first_request_input, None);
+        assert_eq!(
+            counters.to_json("turn.completed")["prompt_tokens_upper_bound"],
+            Value::Null
+        );
     }
 
     #[test]

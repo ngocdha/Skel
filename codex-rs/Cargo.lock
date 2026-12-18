@@ -11808,6 +11808,8 @@ dependencies = [
  "codex-protocol",
  "codex-thread-store",
  "codex-tools",
+ "codex-utils-audio",
+ "codex-utils-output-truncation",
  "dirs",
  "futures",
  "jsonwebtoken",

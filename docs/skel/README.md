@@ -101,12 +101,14 @@ commands or file contents.
 - `model_requests` and `tokens` (`input`, `cached_input`, `output`,
   `reasoning`, `total`): the responses of this turn and the usage they
   reported, compaction requests included.
-- `prompt_tokens_upper_bound`: the input tokens of the turn's first request,
-  or null. It bounds the size of the prompt plus tool declarations from above,
-  since it also holds the history and the user's message.
+- `prompt_tokens_upper_bound`: the input tokens of the turn's first
+  non-compaction request, or null when that request reports no usage. It
+  bounds the size of the prompt plus tool declarations from above, since it
+  also holds the history and the user's message.
 - `compactions`: context compactions during the turn.
-- `cut_outputs`: tool results that Core shortened, found by the marker it
-  writes into the text.
+- `cut_outputs`: tool results the model sees shortened, either by the tool
+  itself, found by the marker it writes into the text, or by the model's
+  tool output limit when Core records the result in history.
 - `failed_patches`: patches refused for their `grammar`, because their
   `context` lines did not match, that failed while being applied (`apply`), or
   for another reason (`other`). A shell patch whose heredoc quoting breaks
