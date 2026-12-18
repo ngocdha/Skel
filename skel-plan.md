@@ -76,7 +76,7 @@ skel resume --profile device THREAD_ID
 | [Model client](codex-rs/core/src/client.rs#L3016) and [codex-api](codex-rs/codex-api/src/endpoint/session.rs#L19) | Choose one wire API per session. Keep both HTTP clients in process and reuse transport, authentication and cancellation. |
 | [Tool orchestrator](codex-rs/core/src/tools/orchestrator.rs#L44), executor and [helper dispatch](codex-rs/arg0/src/lib.rs#L110) | Authorize, sandbox, execute and capture results once for either protocol. Keep validated patches and resumable commands. |
 
-Use `exec_command`, `write_stdin`, `apply_patch` and `read` as the
+Use `exec_command`, `wait_command` (today `write_stdin`), `apply_patch` and `read` as the
 [shared toolset](docs/skel/minimal-tools-research.md) where supported.
 Require the advertised tools to agree with
 the effective model, managed policy and registry. Preserve trusted instructions,
@@ -751,6 +751,10 @@ pilot disagreements only if a tighter claim is needed.
   Chat work, 6 is extra protection and 10 belongs with the live sign-out check.
 - Report reads, token usage, compactions and stop reasons in JSONL as
   content-free counters, so runs can be compared without raw session logs.
+  Add the counters the [oppi findings](#design-precedents) need: reads of a
+  file just after it was patched, cut outputs, failed patches by cause
+  (grammar, quoting or context mismatch), rejected argument names, and the
+  size of the prompt plus tool declarations in tokens.
 - Skel does not know this model. It gets the general prompt, a
   272,000-token window and `apply_patch` as a shell command. Set the
   window and output limit DeepSeek documents for the pinned revision
@@ -786,20 +790,41 @@ pilot disagreements only if a tighter claim is needed.
      selectable until the new prompt meets the quality gate.
    - Then remove the rewrites of `functions.exec` and `apply_patch` guidance in
      [model_info.rs](codex-rs/models-manager/src/model_info.rs).
-2. **Redesign the four tools.** Keep the set small: a shell, a way to wait on
-   it, an editor and [`read`](codex-rs/skel/src/read.rs). Keep search, builds
-   and tests in the shell. Every route already exposes this set, so the work is
-   in how the tools behave. Land and measure each change separately:
+   - Name exactly the four tools below and no others. Add one line telling
+     the model to prefer the task's own facts, such as dates, versions and
+     paths, over its assumptions. On unattended runs only, add that no one
+     will answer questions, so the model should finish, verify and summarize.
+   - Record the size of the prompt plus tool declarations with every result.
+     oppi's comes to about 820 tokens. Treat that as a reference, not a gate.
+2. **Redesign the four tools.** Skel ships `exec_command`, `wait_command`,
+   [`read`](codex-rs/skel/src/read.rs) and `apply_patch`, as decided on
+   18 December 2026. Keep search, builds and tests in the shell. Every route
+   already exposes this set, so the work is in how the tools behave. Several
+   changes below come from [oppi](#design-precedents), whose numbers are from
+   other harnesses and models. Treat each as a hypothesis for DeepSeek Flash.
    - **Long shell output.** Save the full text to a file when a result is cut,
      and return its path. Decide who can read the file and when it is deleted.
      Move this into Phase 4 if cut output makes live runs fail.
-   - **`read`.** Open images on models and routes that accept them. Match the
+     - Test a split of one third head and two thirds tail against the current
+       one. On the leaderboard the last error sat in the tail of 66% of long
+       outputs and the first error in the head of 33%.
+     - Cut on line boundaries. Have the marker give the omitted line range
+       and the saved path.
+   - **Progress bars.** Keep only the text after the last carriage return on
+     each line, before the output limit applies.
+   - **Argument errors.** When an argument is missing or unknown, name every
+     parameter the tool takes. Do not accept aliases such as `file_path` for
+     `path`. Add one only if the rejected-name counter shows it recurring.
+   - **`read`.** Open images on models and routes that accept them, and name
+     the image file in the result. Match the
      shell's output limit, drop the 200-line cap and return plain text with a
      continuation note. Tell the model to use it, and replace prompt advice
      that favors `cat` and `sed`. Count its use in live runs.
    - **`write_stdin`.** Rename it `wait_command`, since most commands have
      closed input. Give it a session ID and optional wait, input and stop
      fields. Keep resume working for threads that recorded the old name.
+     Add a fixture that starts a server in the background with no redirect,
+     and check that it survives the call returning and the turn ending.
    - **`exec_command`.** Remove `shell` and `login` from the schema.
    - **Repeated commands.** Stop a model that keeps running the same command
      and getting the same result. On 15 December, Qwen3.5-4B on Kapitsa fixed
@@ -813,12 +838,36 @@ pilot disagreements only if a tighter claim is needed.
        thread resumable. Choose both limits from recorded runs.
      - Do not count polling with `wait_command`, a command whose result
        changed or a rerun after an edit. Test each case on both wires.
-   - **Editor format.** Test an exact `edit(path, old, new)` as a full arm
-     beside the shell form of `apply_patch`, the only editor DeepSeek has
-     today. Pi edits this way, and a model not trained on the patch grammar
-     may lose edits to it. Require a unique match and a fresh
-     source check, and reuse the same diff, permission and approval path.
-     Offer each model one editor.
+   - **`apply_patch`.** This is Skel's one editor. Leave the patch grammar,
+     the parser and the way a patch is applied unchanged.
+     - Declare it as a tool on the release routes, as decided on
+       18 December 2026. DeepSeek has no patch declaration today and runs
+       `apply_patch` as a shell command, which adds heredoc quoting to what
+       the model must get right. Probe DeepSeek once with the freeform
+       declaration. Build the
+       [function form](#request-and-history-mapping) if the route does not
+       take it. The shell form is no longer described in the prompt. Keep
+       its interception, so a model that still types the command and a
+       thread that recorded one both go through patch verification.
+     - Return the changed lines with their new line numbers, capped at a few
+       thousand characters. Today the result is a bare list of files. On the
+       leaderboard, harnesses that answered an edit with a bare success saw
+       re-reads after 15–27% of edits, against 9–12% for those that returned
+       a diff. Add this in Skel's handler, from the diff it already computes
+       for approvals, and leave the `apply-patch` crate alone.
+     - Rewrite the failure messages only if the failed-patch counter shows
+       the model does not recover from them.
+     - The exact `edit(path, old, new)` arm approved on 16 December is no
+       longer part of this stage. It remains an
+       [optional experiment](#optional-experiments-after-profiling), run only
+       if patches keep failing once the tool is declared.
+
+   **Measure in three groups** to limit the number of paid runs. Each change
+   still lands as its own commit behind its own setting.
+   - The declared `apply_patch` with its diff result.
+   - The head and tail split.
+   - Result shaping: line-boundary cuts and the marker, progress bars,
+     argument errors and the image name.
 
    The shell and patch handlers live in Core, so these are allowed
    [Core edits](#keep-core-whole). Apply each one to Skel only, behind a
@@ -1361,14 +1410,16 @@ is a useful precedent for distinguishing full output from a failed save.
 
 ## Design precedents
 
-Only the Freehand prompt and Pi toolset enter Phase 5. Other ideas are
-background references or existing correctness requirements.
+Only the Freehand prompt, the Pi toolset and oppi's tool-result findings
+enter Phase 5. Other ideas are background references or existing
+correctness requirements.
 
 | Design choice | Implementation and trade-off |
 | --- | --- |
 | Freehand's short runtime description | Test a concise prompt with stable permission and project context. Keep an explicit obligation to preserve user work and report verification. Measure whether guidance prevents failed edits or excessive retries. [Freehand v0.1.5](https://github.com/microsoft/FreeHand/blob/v0.1.5/README.md) |
 | DeepSeek Harness's separation of persistent events and live streaming | Freeze model, policy, schema order and context for each step. Reuse the existing rollout and tool IDs across retries. Commit results once. Leave the plugin framework out. [DeepSeek architecture](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/architecture.md) |
 | Pi's small tool set and incomplete-call handling | Compare the minimal shell and supported editor set against the existing tools. If device edits fail, test one JSON edit operation. Treat incomplete arguments as invalid. [Pi tools](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/index.ts) and [loop](https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts) |
+| oppi's tool results, drawn from Harness Leaderboard trajectories | Return the changed lines after a patch, weight cut output toward the tail, drop progress-bar frames, name every parameter in an argument error and keep the prompt to the tools that exist. oppi is Pi 1.2.0 with its tools and prompt replaced, and it keeps Pi's compaction, so it informs Stage A only. Its numbers come from other harnesses and models, and oppi has no published score of its own. The repository has no license, so take the ideas and none of the code. [oppi at 0448f03](https://github.com/huggingface/oppi/blob/0448f034eb/README.md) |
 | OpenCode's bounded observations and recovery | Page reads, require unique matches for replacements, preserve recent exchanges and allow one bounded overflow recovery. Skip speculative background summaries on a single local model. [Tools](https://opencode.ai/docs/tools/) and [compaction](https://opencode.ai/docs/compaction/) |
 | Aider's model-specific edit format | Select the working edit format in a tested profile. Avoid runtime model routing or maintaining a large compatibility table. Defer a repository map until failed localization dominates. [Edit formats](https://aider.chat/docs/more/edit-formats.html) and [repository map](https://aider.chat/docs/repomap.html) |
 
