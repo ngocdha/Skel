@@ -57,9 +57,11 @@ patch verification, sandbox, approvals and session history across providers.
   the model its hosted release route serves. The goal is lower cost per
   verified repair or more verified repairs per hour while preserving
   correctness. Results are not claimed for other models. Runtime-managed
-  context is the default. Phase 5 will test model-managed context for long
-  tasks. The model chooses when to replace old working context or writes
-  bounded session notes, and the runtime restores either after restart.
+  context is the default today. Phase 5 adopts model-managed context for
+  long tasks. The model sees how full its window is and chooses when to
+  replace old working context with its own summary. The runtime validates
+  each replacement and restores it after restart.
+  Phase 9 measures the result.
 - **Local models.** Compatibility means completing a verified edit, handling
   interruption and resuming safely within the device’s memory budget. The
   [Apple Silicon comparison](docs/skel/baseline/nanbeige.md) demonstrates
@@ -78,7 +80,7 @@ patch verification, sandbox, approvals and session history across providers.
 | 3.5 | Complete | Claude Code proposes one action per step. Skel validates proposals and owns execution, approvals and resume. |
 | 4 | Complete | Both release routes passed live repairs and cold resume on macOS: device Responses with [Qwen3.5-4B](docs/skel/device-qwen.md) and custom hosted Responses with [DeepSeek Flash](docs/skel/README.md#verify-deepseek-responses). [Local checks](docs/skel/README.md#phase-4-qualification) cover every route. The [tagged build](docs/skel/README.md#phase-4-control) passed on macOS and native Linux, where no live repair has run. The built-in OpenAI, ChatGPT, Claude and Chat routes are experimental. |
 | 6 | Complete | [46 unused crates are deleted](docs/skel/phase-6.md), including the old applications and the Code Mode, V8 and voice crates. [Core stays whole](skel-plan.md#keep-core-whole). No kept test newly fails on [Linux](docs/skel/phase-6.md#linux-results) or [macOS](docs/skel/phase-6.md#macos-results), and both release builds pass. |
-| 5 | Planned | Stage A pairs the Freehand-inspired minimal prompt with the Pi-inspired [four-tool set](docs/skel/minimal-tools-research.md): `exec_command`, `write_stdin`, `apply_patch` where supported, and `read`. Stage B tests [model-managed context](skel-plan.md#stage-b-model-managed-context), comparing model-chosen checkpoints, session notes and runtime compaction. Both are tested on DeepSeek V4.1 Flash only. |
+| 5 | Planned | Stage A pairs the Freehand-inspired minimal prompt with the Pi-inspired [four-tool set](docs/skel/minimal-tools-research.md): `exec_command`, `wait_command` (today `write_stdin`), `read` and a declared `apply_patch`, with tool results shaped by oppi's findings. Stage B adopts [model-managed context](skel-plan.md#stage-b-model-managed-context): a model-chosen checkpoint with a context meter. Each becomes the default once it works through DeepSeek V4.1 Flash. No performance is measured in this phase. |
 | 7 | Planned | Simplify the remaining repository, trim the model catalog and require Linux builds and smoke tests in CI. |
 | 8 | Planned | [Repeat the context checks](skel-plan.md#phase-8-requalify-context-management-after-pruning) if Phase 7 changes what Skel sends. Otherwise rerun the fixtures only. |
 | 9 | Planned | Benchmark against frozen controls, publish compatibility results, test installed builds and verify rollback on macOS and Linux. |
@@ -86,13 +88,15 @@ patch verification, sandbox, approvals and session history across providers.
 **The old Codex applications are gone from this repository.** A stock binary
 is saved outside it for comparison. Phase 6 runs before
 [Phase 5](skel-plan.md#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context),
-so the new prompt, tools and context work are measured on the repository that
-ships. Preserve the Phase 4 baseline for comparison and rollback.
+so the new prompt, tools and context work are built on the repository that
+ships. Preserve the Phase 4 baseline for rollback and for the Phase 9
+comparison.
 
-**Phase 5 is committed work.** The combined profile and model-managed
-context each become the default when they pass the safety checks, lose no
-task against the control and cost less per verified pass. Until
-then they stay opt-in. Publishing a speed or cost advantage still requires
+**Phase 5 is committed work.** It adopts designs from Pi, Freehand and
+oppi without measuring them. The combined profile and model-managed
+context each become the default when they pass the safety checks and work
+through DeepSeek in live checks. Phase 9 then compares them with the
+Phase 4 control and turns off any that loses. Publishing a speed or cost advantage still requires
 15% higher verified throughput or 20% lower spend per verified pass at the
 lower 95% confidence bound.
 

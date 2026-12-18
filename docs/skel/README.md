@@ -1,7 +1,7 @@
 # Skel development
 
 The `skel` binary runs independently of stock Codex, our comparison control. Nothing installs over `codex` or migrates its sessions. The first
-[phase 0 and 1 fixtures](../../skel-plan.md#phase-0-freeze-the-control)
+[phase 0 and 1 fixtures](../../skel-history.md#phase-0-freeze-the-control)
 use a scripted Responses server. The [live Nanbeige comparison](baseline/nanbeige.md)
 records the same repair and restart checks on Unsloth Studio.
 
@@ -845,7 +845,7 @@ tree based on `420c4962bb`. Its SHA-256 was
 | Hosted Chat | 13 recovery cases passed over loopback TLS. Partial groups and a changed host stopped before a proxy connection. | Pending |
 | Hosted Responses | Five [loopback TLS cases](../../scripts/verify_skel_hosted_responses.py) passed, including HTTP fallback after a rejected upgrade, repair and cold resume with a rotated synthetic key. | Pending |
 | Custom hosted Responses | Seven [loopback TLS cases](../../scripts/verify_skel_custom_responses.py), four verifier cases and 23 [recovery cases](../../scripts/verify_skel_recovery.py) passed, including interrupted writes and a torn checkpoint. | [DeepSeek Flash](#verify-deepseek-responses) passed default and zero-temperature probes, a verified repair, [post-turn compaction and cold resume](#check-compaction-and-resume), and [again](#repeat-on-the-phase-4-code) on the Phase 4 code. Crash tests used loopback only. |
-| Claude Code Team | 26 [fixture cases](../../scripts/verify_skel_claude.py) passed, including rejected credentials, policy change, duplicate proposals, quota recovery, denial and child cancellation. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64. Never run live on Linux. [No more live runs are planned](../../skel-plan.md#subscription-only-qualification). |
+| Claude Code Team | 26 [fixture cases](../../scripts/verify_skel_claude.py) passed, including rejected credentials, policy change, duplicate proposals, quota recovery, denial and child cancellation. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64. Never run live on Linux. [No more live runs are planned](../../skel-history.md#subscription-only-qualification). |
 | ChatGPT subscription | [Browser callback](../../codex-rs/skel/src/chatgpt/browser.rs), [signed-token and refresh tests](../../codex-rs/skel/src/chatgpt_tests.rs) and [credential isolation](../../scripts/verify_agent_routes.py) passed on macOS arm64. | Open-source sign-in and public catalog access passed. [Automated browser spending check](#check-spending-controls-on-a-personal-plan) passed on macOS for one Plus account. Batch and interactive repairs, cold resume, denial and interruption passed on macOS arm64. Direct CLI access to billing settings, live refresh and sign-out qualification, and native Linux checks remain open. |
 
 On 15 December, Skel registered with OpenAI’s open-source browser flow
@@ -1096,7 +1096,7 @@ real server.
 | Patch, denied write, symlink, stale file, cancelled approval | The approval and `sandbox-*` cases | Passed on all five routes. |
 | Timeout, disconnect, crash, interrupt | The journal cases and `interrupt` | Passed. The built-in OpenAI timeout is fixed, so only Core tests cover it. |
 | Small context, compaction, resume with late instructions | `threshold`, `overflow`, `repeated` and the summary cases | Passed. Device routes now use llama.cpp's real overflow error. DeepSeek's is unknown. Only device Chat has a long loop that compacts repeatedly. |
-| Phase 5 checkpoints and notes | None | Not applicable until Phase 5. |
+| Phase 5 checkpoints | None | Not applicable until Phase 5. |
 | Project override, server down, redirect, missing key, changed profile | `poll-resume`, the route verifier and the two hosted Responses verifiers | Passed. On Linux a direct connection that ignores the proxy would go unseen. The [macOS network check](../../scripts/verify_skel_device_network.py) covers that. |
 | Clean install without old binaries | The suite runs the recovery cases with `--standalone` | Passed on native x86-64 Linux and macOS arm64, with development and [release builds](#phase-4-control). |
 
@@ -1123,7 +1123,8 @@ these changes on that machine.
 #### Phase 4 control
 
 On 17 December 2026 commit `6c9397f1e2` was tagged `skel-phase4`. It is the
-rollback point for the Phase 6 deletions and the control for Phase 5.
+rollback point for the Phase 6 deletions, the base for Phase 5 and the
+control for the Phase 9 comparison.
 
 | | Linux x86-64 | macOS arm64 |
 | --- | --- | --- |

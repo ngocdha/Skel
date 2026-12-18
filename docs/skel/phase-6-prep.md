@@ -5,7 +5,7 @@
 [Phase 6 record](phase-6.md) covers the deletion itself and replaces the
 suggestions below where they differ.
 
-This covers steps 1–5 of [Phase 6](../../skel-plan.md#phase-6-remove-unused-applications).
+This covers steps 1–5 of [Phase 6](../../skel-history.md#phase-6-remove-unused-applications).
 The deletion was rehearsed on macOS arm64 and then on
 [x86-64 Linux](#linux-results), in throwaway copies under the ignored
 `.local-control` directory.

@@ -42,7 +42,7 @@ row separates the subsequent `read` change from Chat.
 - **Platform coverage.** Linux counts come from target-specific manifest
   traversal. The offline cache lacked `async-broadcast 0.7.2` for the Linux
   Cargo tree. Native Linux builds, external counts and smoke tests remain
-  [Phase 4 work](skel-plan.md#phase-4-qualify-both-protocols).
+  [Phase 4 work](skel-history.md#phase-4-qualify-both-protocols).
 
 ### How Chat reuses the existing graph
 
