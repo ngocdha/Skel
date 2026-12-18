@@ -5,12 +5,16 @@ use std::sync::Arc;
 
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ToolContributor;
+use codex_model_provider_info::WireApi;
 use codex_protocol::models::DEFAULT_IMAGE_DETAIL;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ImageReference;
 use codex_protocol::models::ResponseInputItem;
+use codex_protocol::openai_models::CatalogModel;
+use codex_protocol::openai_models::InputModality;
+use codex_protocol::openai_models::ModelOrigin;
 use codex_protocol::protocol::TruncationPolicy;
 use codex_tools::FunctionCallError;
 use codex_tools::FunctionCallError::RespondToModel;
@@ -58,8 +62,20 @@ pub(crate) struct ReadTool {
     /// The `skel_tools` setting: plain-text pages sized like shell output, a
     /// continuation note, no line cap, stricter argument errors and images.
     pub(crate) skel_tools: bool,
-    /// The model and the wire accept image input. Used only with `skel_tools`.
+    /// The model and the wire accept image input; see [`accepts_images`].
+    /// Used only with `skel_tools`.
     pub(crate) images: bool,
+}
+
+/// Whether read may return images to this model. Chat requests cannot carry
+/// images in tool output, so only Responses routes qualify. Fallback metadata
+/// for an unknown model lists image input by default, so the model must have a
+/// catalog entry: bundled, from the provider, or from explicit config (Skel's
+/// ChatGPT route builds its entry for GPT models, which accept images).
+pub(crate) fn accepts_images(model: &CatalogModel, wire: WireApi) -> bool {
+    wire == WireApi::Responses
+        && model.origin != ModelOrigin::Synthetic
+        && model.input_modalities.contains(&InputModality::Image)
 }
 
 impl ToolContributor for ReadTool {
@@ -159,7 +175,8 @@ impl ToolExecutor for ReadTool {
         }
         let mut description = "Read a UTF-8 text file as numbered lines. Use this instead of cat, sed, head or tail to view files. A page holds as much as the shell output limit allows and ends with the offset to continue from, or [End of file]. Only the first 8 MiB can be read.".to_string();
         if self.images {
-            description.push_str(" Also opens PNG, JPEG, GIF and WebP images.");
+            description
+                .push_str(" Also opens PNG, JPEG, GIF and WebP images, without offset or limit.");
         }
         ToolSpec::Function(ResponsesApiTool {
             name: "read".into(),
@@ -222,7 +239,7 @@ impl ToolExecutor for ReadTool {
                     &args,
                     &path.inferred_native_path_string(),
                     self.images,
-                    shell_budget(call.truncation_policy),
+                    page_budget(self.skel_tools, &call),
                 )
                 .await?;
                 return Ok(Box::new(output) as Box<dyn ToolOutput>);
@@ -231,7 +248,7 @@ impl ToolExecutor for ReadTool {
                 stream.into_async_read(),
                 args.offset.unwrap_or(1),
                 args.limit.unwrap_or(MAX_LINES),
-                call.response_byte_budget(MAX_RESPONSE),
+                page_budget(self.skel_tools, &call),
             )
             .await?;
             Ok(Box::new(JsonToolOutput::new(page)) as Box<dyn ToolOutput>)
@@ -242,6 +259,16 @@ impl ToolExecutor for ReadTool {
 // Executor errors can contain credentials in connection URLs.
 fn read_error(err: std::io::Error) -> FunctionCallError {
     RespondToModel(format!("read: {}", err.kind()))
+}
+
+/// The page size for a call: shell output's limit with `skel_tools`, else a
+/// 16 KiB JSON page within the model's tool output limit.
+fn page_budget(skel_tools: bool, call: &ToolCall<'_>) -> usize {
+    if skel_tools {
+        shell_budget(call.truncation_policy)
+    } else {
+        call.response_byte_budget(MAX_RESPONSE)
+    }
 }
 
 /// The byte budget the model sees for exec_command output: Core's default
@@ -311,6 +338,12 @@ fn is_image(head: &[u8]) -> bool {
         || (head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP"))
 }
 
+/// UTF-8 without NUL bytes, allowing a character cut at the end of the buffer.
+fn is_text(bytes: &[u8]) -> bool {
+    !bytes.contains(&0)
+        && std::str::from_utf8(bytes).map_or_else(|err| err.error_len().is_none(), |_| true)
+}
+
 /// Read a `skel_tools` result: an image when the file is one, else a text page.
 async fn read_file(
     mut input: impl AsyncRead + Unpin,
@@ -325,41 +358,65 @@ async fn read_file(
         .read_to_end(&mut head)
         .await
         .map_err(read_error)?;
-    let image = is_image(&head);
-    let input = Cursor::new(head).chain(input);
-    if !image {
-        let page = read_text_page(
-            input,
-            args.offset.unwrap_or(1),
-            args.limit.unwrap_or(usize::MAX),
-            budget,
-        )
-        .await?;
-        return Ok(ReadOutput::Text(page));
+    if !is_image(&head) {
+        return text_output(Cursor::new(head).chain(input), args, budget).await;
+    }
+    // Text that starts like an image is still text. Check as much as the text
+    // scan would read.
+    (&mut input)
+        .take((MAX_SCAN + 1 - head.len()) as u64)
+        .read_to_end(&mut head)
+        .await
+        .map_err(read_error)?;
+    if is_text(&head) {
+        return text_output(Cursor::new(head).chain(input), args, budget).await;
     }
     if !images {
         return Err(RespondToModel(format!(
             "read: {name} is an image; images are not supported for this model"
         )));
     }
+    if args.offset.is_some() || args.limit.is_some() {
+        return Err(RespondToModel(format!(
+            "read: {name} is an image; offset and limit apply only to text files"
+        )));
+    }
     // The same limit view_image applies before it decodes an image.
-    let mut bytes = Vec::new();
     input
-        .take(MAX_SANITIZED_IMAGE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
+        .take((MAX_SANITIZED_IMAGE_BYTES + 1).saturating_sub(head.len()) as u64)
+        .read_to_end(&mut head)
         .await
         .map_err(read_error)?;
+    let bytes = head;
     if bytes.len() > MAX_SANITIZED_IMAGE_BYTES {
         return Err(RespondToModel(format!(
             "read: {name} exceeds the {} MiB image limit",
             MAX_SANITIZED_IMAGE_BYTES / (1024 * 1024)
         )));
     }
+    // view_image's check before an image reaches history.
+    image::load_from_memory(&bytes)
+        .map_err(|_| RespondToModel(format!("read: {name} is not a valid image")))?;
     Ok(ReadOutput::Image {
         text: format!("Image: {name} ({} bytes)", bytes.len()),
         // Core's view_image encoding; history checks and resizes the original.
         image_url: data_url_from_bytes("application/octet-stream", &bytes),
     })
+}
+
+async fn text_output(
+    input: impl AsyncRead + Unpin,
+    args: &ReadArgs,
+    budget: usize,
+) -> Result<ReadOutput, FunctionCallError> {
+    let page = read_text_page(
+        input,
+        args.offset.unwrap_or(1),
+        args.limit.unwrap_or(usize::MAX),
+        budget,
+    )
+    .await?;
+    Ok(ReadOutput::Text(page))
 }
 
 /// Fit the page and its continuation note within `budget` bytes. Rows are
@@ -563,12 +620,42 @@ mod tests {
 
     #[test]
     fn the_setting_leaves_the_spec_unchanged_when_off() {
-        let ToolSpec::Function(off) = ReadTool::default().spec() else {
-            panic!("expected a function tool");
-        };
+        // The spec phase-5/stage-a-local sends.
         assert_eq!(
-            off.description,
-            "Read numbered lines of a UTF-8 text file. Continue at next_offset unless null (EOF). Up to 16 KiB per page, within the first 8 MiB."
+            serde_json::to_value(ReadTool::default().spec()).unwrap(),
+            json!({
+                "type": "function",
+                "name": "read",
+                "description": "Read numbered lines of a UTF-8 text file. Continue at next_offset unless null (EOF). Up to 16 KiB per page, within the first 8 MiB.",
+                "strict": false,
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Absolute or working-directory-relative file path.",
+                        },
+                        "offset": {
+                            "type": "integer",
+                            "description": "First line, starting at 1 (default).",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Line count, 1 to 200 (default).",
+                        },
+                    },
+                    "required": ["path"],
+                    "additionalProperties": false,
+                },
+            })
+        );
+        assert_eq!(
+            ReadTool::default().spec(),
+            ReadTool {
+                images: true,
+                ..ReadTool::default()
+            }
+            .spec()
         );
         let tool = ReadTool {
             skel_tools: true,
@@ -751,33 +838,74 @@ mod tests {
         );
     }
 
+    fn encoded(format: image::ImageFormat) -> Vec<u8> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(2, 2)
+            .write_to(&mut bytes, format)
+            .unwrap();
+        bytes.into_inner()
+    }
+
+    fn error(result: Result<ReadOutput, FunctionCallError>) -> String {
+        match result {
+            Err(RespondToModel(message)) => message,
+            other => panic!("expected an error, got {other:?}"),
+        }
+    }
+
     #[tokio::test]
     async fn images_open_only_when_the_model_accepts_them() {
-        let webp = b"RIFF\x10\0\0\0WEBPVP8 ";
-        for image in [PNG, &[0xff, 0xd8, 0xff, 0xe0][..], b"GIF89a\x01\0", webp] {
-            let output = read_file(image, &args(None, None), "/w/pic", true, 10_000)
+        use image::ImageFormat;
+        for format in [
+            ImageFormat::Png,
+            ImageFormat::Jpeg,
+            ImageFormat::Gif,
+            ImageFormat::WebP,
+        ] {
+            let image = encoded(format);
+            assert!(is_image(&image), "{format:?}");
+            let output = read_file(image.as_slice(), &args(None, None), "/w/pic", true, 10_000)
                 .await
                 .unwrap();
             assert_eq!(
                 output,
                 ReadOutput::Image {
                     text: format!("Image: /w/pic ({} bytes)", image.len()),
-                    image_url: data_url_from_bytes("application/octet-stream", image),
+                    image_url: data_url_from_bytes("application/octet-stream", &image),
                 }
             );
-            let Err(RespondToModel(message)) =
-                read_file(image, &args(None, None), "/w/pic", false, 10_000).await
-            else {
-                panic!("expected an error");
-            };
             assert_eq!(
-                message,
+                error(
+                    read_file(image.as_slice(), &args(None, None), "/w/pic", false, 10_000).await
+                ),
                 "read: /w/pic is an image; images are not supported for this model"
             );
+            for (offset, limit) in [(Some(2), None), (None, Some(5))] {
+                assert_eq!(
+                    error(
+                        read_file(
+                            image.as_slice(),
+                            &args(offset, limit),
+                            "/w/pic",
+                            true,
+                            10_000
+                        )
+                        .await
+                    ),
+                    "read: /w/pic is an image; offset and limit apply only to text files"
+                );
+            }
         }
-        let output = read_file(PNG, &args(None, None), "/w/pic.png", true, 10_000)
-            .await
-            .unwrap();
+        let png = encoded(ImageFormat::Png);
+        let output = read_file(
+            png.as_slice(),
+            &args(None, None),
+            "/w/pic.png",
+            true,
+            10_000,
+        )
+        .await
+        .unwrap();
         let ResponseInputItem::FunctionCallOutput { call_id, output } = output.to_response_item(
             "c1",
             &ToolPayload::Function {
@@ -792,11 +920,11 @@ mod tests {
             output.body,
             FunctionCallOutputBody::ContentItems(vec![
                 FunctionCallOutputContentItem::InputText {
-                    text: format!("Image: /w/pic.png ({} bytes)", PNG.len()),
+                    text: format!("Image: /w/pic.png ({} bytes)", png.len()),
                 },
                 FunctionCallOutputContentItem::InputImage {
                     image: ImageReference::Inline {
-                        image_url: data_url_from_bytes("application/octet-stream", PNG),
+                        image_url: data_url_from_bytes("application/octet-stream", &png),
                     },
                     detail: Some(DEFAULT_IMAGE_DETAIL),
                 },
@@ -819,6 +947,137 @@ mod tests {
             FunctionCallOutputBody::Text("1: GIF\n[End of file]".into())
         );
         // With the setting off, an image is still rejected as non-UTF-8 text.
-        assert!(read_page(PNG, 1, MAX_LINES, MAX_RESPONSE).await.is_err());
+        assert!(
+            read_page(png.as_slice(), 1, MAX_LINES, MAX_RESPONSE)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn text_that_starts_like_an_image_reads_as_text() {
+        for images in [true, false] {
+            let gif = "GIF89a is a format\nline 2\n".as_bytes();
+            assert_eq!(
+                text(
+                    read_file(gif, &args(Some(2), None), "f", images, 10_000)
+                        .await
+                        .unwrap()
+                ),
+                "2: line 2\n[End of file]"
+            );
+            let webp = "RIFFabcdWEBP notes\n".as_bytes();
+            assert_eq!(
+                text(
+                    read_file(webp, &args(None, None), "f", images, 10_000)
+                        .await
+                        .unwrap()
+                ),
+                "1: RIFFabcdWEBP notes\n[End of file]"
+            );
+        }
+        // A character cut at the end of the checked prefix is still text.
+        let mut long = b"GIF87a".to_vec();
+        long.resize(MAX_SCAN, b'a');
+        long.extend("é".as_bytes());
+        assert!(is_text(&long[..=MAX_SCAN]));
+        assert!(!is_text(b"GIF87a\0"));
+        assert!(!is_text(b"GIF87a\xff"));
+    }
+
+    #[tokio::test]
+    async fn invalid_images_are_reported() {
+        let mut truncated = encoded(image::ImageFormat::Png);
+        truncated.truncate(truncated.len() / 2);
+        for image in [PNG, truncated.as_slice()] {
+            assert_eq!(
+                error(read_file(image, &args(None, None), "/w/pic.png", true, 10_000).await),
+                "read: /w/pic.png is not a valid image"
+            );
+            assert_eq!(
+                error(read_file(image, &args(None, None), "/w/pic.png", false, 10_000).await),
+                "read: /w/pic.png is an image; images are not supported for this model"
+            );
+        }
+    }
+
+    #[test]
+    fn images_need_known_metadata_and_the_responses_wire() {
+        let model = |origin, modalities: Vec<InputModality>| {
+            let mut info = codex_models_manager::model_info::model_info_from_slug("m");
+            info.input_modalities = modalities;
+            CatalogModel {
+                model: Arc::new(info),
+                origin,
+            }
+        };
+        let both = || vec![InputModality::Text, InputModality::Image];
+        for origin in [
+            ModelOrigin::Bundled,
+            ModelOrigin::Provider,
+            ModelOrigin::ExplicitConfig,
+        ] {
+            assert!(accepts_images(&model(origin, both()), WireApi::Responses));
+            assert!(!accepts_images(&model(origin, both()), WireApi::Chat));
+            assert!(!accepts_images(
+                &model(origin, vec![InputModality::Text]),
+                WireApi::Responses
+            ));
+        }
+        // Fallback metadata for an unknown model claims image input.
+        let unknown = CatalogModel {
+            model: Arc::new(codex_models_manager::model_info::model_info_from_slug("m")),
+            origin: ModelOrigin::Synthetic,
+        };
+        assert!(unknown.input_modalities.contains(&InputModality::Image));
+        assert!(!accepts_images(&unknown, WireApi::Responses));
+    }
+
+    #[test]
+    fn pages_are_sized_by_the_setting() {
+        let call = |truncation_policy, source| ToolCall {
+            turn_id: "t".into(),
+            call_id: "c".into(),
+            tool_name: ToolName::plain("read"),
+            model: "m".into(),
+            codex_turn_metadata: None,
+            truncation_policy,
+            source,
+            conversation_history: Default::default(),
+            turn_item_emitter: Arc::new(codex_tools::NoopTurnItemEmitter),
+            attachment_store: Arc::new(codex_attachment_store::InlineAttachmentStore),
+            ephemeral: false,
+            environments: Vec::new(),
+            payload: ToolPayload::Function {
+                arguments: String::new(),
+            },
+        };
+        let direct = |policy| call(policy, codex_tools::ToolCallSource::Direct);
+        // Off: the 16 KiB JSON page within the tool output limit plus 20%.
+        assert_eq!(
+            page_budget(false, &direct(TruncationPolicy::Bytes(10_000))),
+            12_000
+        );
+        assert_eq!(
+            page_budget(false, &direct(TruncationPolicy::Tokens(10_000))),
+            MAX_RESPONSE
+        );
+        let code_mode = call(
+            TruncationPolicy::Bytes(10_000),
+            codex_tools::ToolCallSource::CodeMode {
+                cell_id: "cell".into(),
+                runtime_tool_call_id: "r".into(),
+            },
+        );
+        assert_eq!(page_budget(false, &code_mode), MAX_RESPONSE);
+        // On: exec_command's output limit.
+        assert_eq!(
+            page_budget(true, &direct(TruncationPolicy::Bytes(10_000))),
+            10_000
+        );
+        assert_eq!(
+            page_budget(true, &direct(TruncationPolicy::Tokens(50_000))),
+            40_000
+        );
     }
 }

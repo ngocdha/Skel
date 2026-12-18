@@ -44,8 +44,6 @@ use codex_core_api::passthrough_image_store;
 use codex_core_api::resolve_installation_id;
 use codex_core_api::set_default_originator;
 use codex_history::ResumedHistory;
-use codex_model_provider_info::WireApi;
-use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ToolMode;
 use codex_protocol::protocol::TruncationPolicy;
 use codex_thread_store::LoadThreadHistoryParams;
@@ -324,12 +322,10 @@ async fn start(
     } else {
         None
     };
-    // The model and its wire are fixed for the session. Chat requests cannot carry
-    // images in tool output, so only Responses routes open them.
+    // The model and its wire are fixed for the session.
     extensions.tool_contributor(Arc::new(read::ReadTool {
         skel_tools: config.features.enabled(Feature::SkelTools),
-        images: info.input_modalities.contains(&InputModality::Image)
-            && config.model_provider.wire_api == WireApi::Responses,
+        images: read::accepts_images(&info, config.model_provider.wire_api),
     }));
     let manager = ThreadManager::new(
         &config,
