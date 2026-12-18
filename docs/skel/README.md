@@ -75,19 +75,24 @@ Read the ID from `thread.started.data.thread_id`. The final record is
 `turn.completed`, `turn.failed`, `turn.denied` or `turn.cancelled`. Startup
 errors can exit before emitting any events. Diagnostics go to stderr.
 
-Under `skel_tools`, a server that a command starts with `&` runs until the
-session ends, and exiting Skel stops it. For an unattended run whose results
-are checked after Skel exits, `--background detached` leaves such servers
-running instead. Skel then starts one small process that reads their output
-and discards it, so a server neither blocks nor dies of SIGPIPE, and it exits
-once the servers close their output. Only servers that run without a sandbox
-or under the macOS sandbox are left running. The Linux sandbox already ends
-them when their command exits. Commands that are still running, servers
-stopped with `wait_command` (even if Skel exits before the stop finishes),
-and servers whose turn failed or was cancelled are still stopped. SIGTERM or
-SIGHUP ends Skel the same way as the end of the turn, so it leaves them
-running too. Skel refuses the flag in an
-interactive session. Stop the servers yourself when the checks finish.
+Under `skel_tools`, a server that a command starts with `&` outlives the
+command and the turn. The model gets the command's exit code and a session
+ID, polls the server's output with `wait_command` and ends it with `stop`.
+Ctrl-C, exiting Skel, SIGTERM and SIGHUP stop it too, and so does eviction
+when 64 commands are kept. This covers commands that run without a sandbox,
+such as approved escalations, and the macOS sandbox. The Linux sandbox still
+ends a server when its command exits, and with network restricted it cannot
+bind a port at all. A `tty` command does not keep its background processes.
+
+For an unattended run whose results are checked after Skel exits,
+`--background detached` leaves such servers running instead. Skel then starts
+one small process that reads their output and discards it, so a server
+neither blocks nor dies of SIGPIPE, and it exits once the servers close their
+output. Commands that are still running, servers stopped with `wait_command`
+(even if Skel exits before the stop finishes), and servers whose turn failed
+or was cancelled are still stopped. SIGTERM or SIGHUP ends Skel the same way
+as the end of the turn, so it leaves them running too. Skel refuses the flag
+in an interactive session. Stop the servers yourself when the checks finish.
 
 A declined approval emits `approval.denied` at once, with its `kind` and
 `call_id`. If the turn then fails or is cancelled, the final record keeps that
