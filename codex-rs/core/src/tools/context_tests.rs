@@ -431,6 +431,7 @@ fn exec_command_tool_output_formats_truncated_response() {
         hook_command: None,
         tool_cwd: None,
         skel_tools: false,
+        complete_output: true,
     };
     assert_eq!(
         output.log_output(),
@@ -488,6 +489,7 @@ fn exec_command_tool_output_reserves_metadata_budget_and_preserves_policy_units(
             hook_command: None,
             tool_cwd: None,
             skel_tools: false,
+            complete_output: true,
         }
         .to_response_item("call-42", &payload);
 
@@ -535,6 +537,7 @@ fn exec_command_tool_output_preserves_omission_metadata_when_truncated() {
         hook_command: None,
         tool_cwd: None,
         skel_tools: false,
+        complete_output: true,
     };
     let expected_header = "Chunk ID: abc123\nWall time: 1.2500 seconds\nProcess exited with code 0\nOriginal token count: 42000\nOutput:\n";
     assert_eq!(
@@ -581,6 +584,7 @@ fn skel_exec_output(
         hook_command: None,
         tool_cwd: None,
         skel_tools,
+        complete_output: true,
     }
 }
 
@@ -737,4 +741,50 @@ fn skel_exec_output_keeps_collection_omission_notice() {
         /*skel_tools*/ true,
     );
     assert!(exec_response_text(&output).ends_with(&format!("Output:\n{marker}\nremaining\n")));
+}
+
+#[test]
+fn skel_exec_output_names_empty_poll_without_claiming_silence() {
+    // A write_stdin poll holds only what arrived since the previous call, so
+    // an empty exit-0 poll must not say the command printed nothing.
+    let mut output = skel_exec_output(
+        "".into(),
+        TruncationPolicy::Tokens(10_000),
+        Some(0),
+        /*skel_tools*/ true,
+    );
+    output.complete_output = false;
+    assert_eq!(
+        exec_response_text(&output),
+        "Chunk ID: abc123\nWall time: 1.2500 seconds\nProcess exited with code 0\nOriginal token count: 7\nOutput: (no new output since the last call)"
+    );
+
+    // Without the setting the poll keeps the bare output line.
+    output.skel_tools = false;
+    assert!(exec_response_text(&output).ends_with("\nOutput:\n"));
+}
+
+#[test]
+fn skel_exec_code_mode_result_collapses_progress_without_a_limit() {
+    let payload = ToolPayload::Function {
+        arguments: "{}".to_string(),
+    };
+    let raw_output = "fetch\r\n 10%\r100%\ndone\n";
+    let code_mode_output = |skel_tools| {
+        skel_exec_output(
+            raw_output.into(),
+            TruncationPolicy::Tokens(10_000),
+            Some(0),
+            skel_tools,
+        )
+        .code_mode_result(&payload)
+        .into_json()["output"]
+            .clone()
+    };
+
+    assert_eq!(
+        code_mode_output(/*skel_tools*/ true),
+        json!("fetch\n100%\ndone\n")
+    );
+    assert_eq!(code_mode_output(/*skel_tools*/ false), json!(raw_output));
 }

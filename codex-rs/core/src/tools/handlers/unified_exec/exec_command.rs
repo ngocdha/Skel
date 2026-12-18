@@ -274,6 +274,7 @@ impl ExecCommandHandler {
                     tool_cwd: Some(output.cwd),
                     // A patch result is not shell output.
                     skel_tools: false,
+                    complete_output: true,
                 },
             }));
         }
@@ -359,6 +360,7 @@ impl ExecCommandHandler {
                         .config
                         .features
                         .enabled(Feature::SkelTools),
+                    complete_output: true,
                 }))
             }
             Err(err) => {

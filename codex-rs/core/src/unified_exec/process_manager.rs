@@ -982,6 +982,7 @@ impl UnifiedExecProcessManager {
             tool_cwd: (!prepared.turn_environment.environment().is_remote())
                 .then(|| prepared.cwd.clone()),
             skel_tools: skel_tools_enabled(context),
+            complete_output: true,
         };
 
         Ok(response)
@@ -1238,6 +1239,8 @@ impl UnifiedExecProcessManager {
             hook_command: Some(hook_command),
             tool_cwd,
             skel_tools: skel_tools_enabled(context),
+            // A poll returns only what arrived since the previous call.
+            complete_output: false,
         };
 
         let should_emit_interaction = has_input || response.process_id.is_some();

@@ -3708,18 +3708,20 @@ async fn skel_tools_cuts_exec_output_on_lines_and_collapses_progress() -> Result
 
     let server = start_mock_server().await;
 
+    // A 100-token (400-byte) model policy and no `max_output_tokens`, so the
+    // serialization allowance in the response text is what binds the cut.
     let mut builder = test_codex().with_config(|config| {
         config
             .features
             .enable(Feature::SkelTools)
             .expect("enable skel tools");
+        config.tool_output_token_limit = Some(100);
     });
     let test = builder.build_with_auto_env(&server).await?;
 
     let call_id = "uexec-skel-large-output";
     let args = serde_json::json!({
         "cmd": "printf 'HEAD\\n 10%%\\r 50%%\\r100%%\\n'; i=1; while [ \"$i\" -le 2000 ]; do printf 'LINE-%04d\\n' \"$i\"; i=$((i + 1)); done; printf 'TAIL\\n'",
-        "max_output_tokens": 100,
         "yield_time_ms": 5_000,
     });
 
@@ -3757,6 +3759,23 @@ async fn skel_tools_cuts_exec_output_on_lines_and_collapses_progress() -> Result
         .into_iter()
         .map(|request| request.body_json())
         .collect::<Vec<_>>();
+    // The whole function_call_output fits the history budget for a 400-byte
+    // policy (`with_serialization_allowance`, 1.2x), so history never cuts it
+    // a second time.
+    let full_output = bodies
+        .iter()
+        .filter_map(|body| body.get("input").and_then(Value::as_array))
+        .flatten()
+        .find(|item| {
+            item.get("type").and_then(Value::as_str) == Some("function_call_output")
+                && item.get("call_id").and_then(Value::as_str) == Some(call_id)
+        })
+        .and_then(extract_output_text)
+        .expect("missing skel function_call_output");
+    assert!(full_output.len() <= 480, "{}", full_output.len());
+    assert_eq!(full_output.matches(" omitted …]").count(), 1);
+    assert!(!full_output.contains("truncated"));
+
     let outputs = collect_tool_outputs(&bodies)?;
     let output = outputs.get(call_id).expect("missing skel output");
     assert_eq!(output.exit_code, Some(0));
@@ -3769,8 +3788,6 @@ async fn skel_tools_cuts_exec_output_on_lines_and_collapses_progress() -> Result
     );
     assert!(output_text.len() <= 400, "{}", output_text.len());
     assert!(!output_text.contains('\r'));
-    // History did not cut the result a second time.
-    assert!(!output_text.contains("truncated"));
 
     // The marker's range matches the lines kept on each side.
     let marker = Regex::new(r"\[… lines (\d+)-(\d+) of 2003 omitted …\]")?;
@@ -3908,6 +3925,92 @@ async fn skel_tools_names_empty_successful_exec_output() -> Result<()> {
         matches!(event, EventMsg::TurnComplete(_))
     })
     .await;
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_empty_poll_after_earlier_output_names_no_new_output() -> Result<()> {
+    skip_if_target_windows!(Ok(()), "uses a POSIX-only command fixture");
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+
+    let server = start_mock_server().await;
+
+    let mut builder = test_codex().with_config(|config| {
+        config
+            .features
+            .enable(Feature::SkelTools)
+            .expect("enable skel tools");
+    });
+    let test = builder.build_with_auto_env(&server).await?;
+
+    let exec_call_id = "uexec-skel-prints-then-yields";
+    let exec_args = serde_json::json!({
+        "cmd": "printf 'building\\n'; sleep 1",
+        "yield_time_ms": 10,
+    });
+    let poll_call_id = "uexec-skel-empty-poll";
+    let poll_args = serde_json::json!({
+        "chars": "",
+        "session_id": 1000,
+        "yield_time_ms": 5_000,
+    });
+
+    let responses = vec![
+        sse(vec![
+            ev_response_created("resp-1"),
+            ev_function_call(
+                exec_call_id,
+                "exec_command",
+                &serde_json::to_string(&exec_args)?,
+            ),
+            ev_completed("resp-1"),
+        ]),
+        sse(vec![
+            ev_response_created("resp-2"),
+            ev_function_call(
+                poll_call_id,
+                "write_stdin",
+                &serde_json::to_string(&poll_args)?,
+            ),
+            ev_completed("resp-2"),
+        ]),
+        sse(vec![
+            ev_assistant_message("msg-1", "done"),
+            ev_completed("resp-3"),
+        ]),
+    ];
+    let request_log = mount_sse_sequence(&server, responses).await;
+
+    submit_unified_exec_turn(
+        &test,
+        "poll a finished command",
+        PermissionProfile::Disabled,
+    )
+    .await?;
+
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+
+    let bodies = request_log
+        .requests()
+        .into_iter()
+        .map(|request| request.body_json())
+        .collect::<Vec<_>>();
+    let outputs = collect_tool_outputs(&bodies)?;
+
+    let exec_output = outputs.get(exec_call_id).expect("missing exec output");
+    assert_eq!(exec_output.exit_code, None);
+    assert_eq!(exec_output.process_id.as_deref(), Some("1000"));
+    assert_eq!(exec_output.output, "building\n");
+
+    // The command did print, so the empty poll must not say it printed nothing.
+    let poll_output = outputs.get(poll_call_id).expect("missing poll output");
+    assert_eq!(poll_output.exit_code, Some(0));
+    assert_eq!(poll_output.output, " (no new output since the last call)");
 
     Ok(())
 }
