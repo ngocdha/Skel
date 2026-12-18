@@ -178,9 +178,9 @@ impl GuardianScope {
             return None;
         }
         match tool.name.as_str() {
-            "shell" | "shell_command" | "exec_command" | "write_stdin" | "execve" => {
-                Some(Self::Shell)
-            }
+            // `wait_command` is `write_stdin` under Skel's `skel_tools` setting.
+            "shell" | "shell_command" | "exec_command" | "write_stdin" | "wait_command"
+            | "execve" => Some(Self::Shell),
             "apply_patch" => Some(Self::FileChanges),
             _ => None,
         }

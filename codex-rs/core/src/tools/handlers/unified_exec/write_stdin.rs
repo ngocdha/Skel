@@ -17,6 +17,7 @@ use crate::unified_exec::WriteStdinInteractionEvent;
 use crate::unified_exec::WriteStdinRequest;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
+use futures::future::BoxFuture;
 use serde::Deserialize;
 
 use super::super::shell_spec::DIRECT_WRITE_STDIN_DESCRIPTION;
@@ -42,27 +43,30 @@ struct WriteStdinArgs {
 }
 
 /// `wait_command` arguments under Skel's `skel_tools` setting. `session_id` is
-/// read by the terminal resolver, like `write_stdin`'s.
+/// read by the terminal resolver, like `write_stdin`'s. Optional fields accept
+/// an explicit null, which some providers send for omitted arguments.
 #[derive(Debug, Deserialize)]
 struct WaitCommandArgs {
     #[serde(default)]
     wait: Option<u64>,
     #[serde(default)]
-    input: String,
+    input: Option<String>,
     #[serde(default)]
-    stop: bool,
+    stop: Option<bool>,
 }
 
 impl WaitCommandArgs {
     fn into_write_stdin(self) -> Result<WriteStdinArgs, FunctionCallError> {
-        let chars = match (self.stop, self.input.is_empty()) {
+        let input = self.input.unwrap_or_default();
+        let stop = self.stop.unwrap_or(false);
+        let chars = match (stop, input.is_empty()) {
             (true, false) => {
                 return Err(FunctionCallError::RespondToModel(format!(
                     "{WAIT_COMMAND_TOOL_NAME}: pass `input` or `stop`, not both"
                 )));
             }
             (true, true) => INTERRUPT.to_string(),
-            (false, _) => self.input,
+            (false, _) => input,
         };
         Ok(WriteStdinArgs {
             chars,
@@ -221,6 +225,9 @@ impl CoreToolRuntime for WriteStdinHandler {
     }
 
     fn live_environment_resolver(&self) -> Option<LiveEnvironmentResolver> {
+        if self.skel_tools {
+            return Some(wait_command_session_for_input);
+        }
         Some(super::terminal_session_for_input)
     }
 
@@ -244,6 +251,19 @@ impl CoreToolRuntime for WriteStdinHandler {
         // `exec_command`; emit that command's matching Bash PostToolUse.
         post_unified_exec_tool_use_payload(invocation, result)
     }
+}
+
+/// Checks `wait_command` arguments before the terminal lookup, which runs
+/// ahead of the handler and would otherwise report a bare serde error.
+fn wait_command_session_for_input(
+    invocation: &ToolInvocation,
+) -> BoxFuture<'_, Result<ToolEnvironments, FunctionCallError>> {
+    if let ToolPayload::Function { arguments } = &invocation.payload
+        && let Err(err) = check_declared_arguments(&create_wait_command_tool(), arguments)
+    {
+        return Box::pin(async move { Err(err) });
+    }
+    super::terminal_session_for_input(invocation)
 }
 
 #[cfg(test)]

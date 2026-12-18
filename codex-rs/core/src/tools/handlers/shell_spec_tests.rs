@@ -286,6 +286,10 @@ fn skel_tools_drop_shell_and_login_and_point_at_wait_command() {
         stock.output_schema,
         Some(unified_exec_output_schema().into())
     );
+    assert_eq!(
+        stock.output_schema.as_ref().unwrap().clone().into_value()["properties"]["session_id"]["description"],
+        "Session identifier to pass to write_stdin when the process is still running."
+    );
 
     let skel = spec(true);
     assert_eq!(skel.description, SKEL_EXEC_COMMAND_DESCRIPTION);
@@ -354,4 +358,42 @@ fn wait_command_tool_matches_expected_spec() {
         tool.output_schema,
         Some(unified_exec_output_schema_for("wait_command").into())
     );
+}
+
+#[test]
+fn skel_tools_one_shot_exec_command_names_no_poller() {
+    use crate::tools::handlers::ExecCommandHandler;
+    use crate::tools::registry::ToolExecutor;
+
+    let description = |skel_tools| {
+        let ToolSpec::Function(tool) = ExecCommandHandler::one_shot(ExecCommandHandlerOptions {
+            skel_tools,
+            ..Default::default()
+        })
+        .spec() else {
+            panic!("expected a function tool")
+        };
+        let properties = tool.parameters.properties.unwrap();
+        assert!(!properties.contains_key("yield_time_ms"));
+        assert!(properties.contains_key("timeout_ms"));
+        tool.description
+    };
+
+    // Off: today's one-shot wording.
+    assert_eq!(
+        description(false),
+        EXEC_COMMAND_DESCRIPTION.replacen(
+            "Runs a command in a PTY, returning output or a session ID for ongoing interaction.",
+            "Runs a command to completion and returns its output. The process is terminated on timeout or cancellation and cannot be resumed.",
+            1,
+        )
+    );
+    let skel = description(true);
+    assert_eq!(
+        skel,
+        "Runs a shell command to completion and returns its output. The process is terminated on timeout or cancellation and cannot be resumed."
+    );
+    for stale in ["wait_command", "write_stdin", "yield_time_ms", "session ID"] {
+        assert!(!skel.contains(stale), "{stale}");
+    }
 }

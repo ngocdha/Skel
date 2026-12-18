@@ -475,7 +475,9 @@ fn parse_dispatch_terminal_request(value: JsonValue) -> Result<Option<ParsedTerm
     if payload.tool_namespace.is_some() {
         return Ok(None);
     }
-    if payload.tool_name != "write_stdin" {
+    // `wait_command` is `write_stdin` under Skel's `skel_tools` setting.
+    let wait_command = payload.tool_name == "wait_command";
+    if payload.tool_name != "write_stdin" && !wait_command {
         bail!(
             "dispatch terminal request is for {}, not write_stdin",
             payload.tool_name
@@ -493,7 +495,14 @@ fn parse_dispatch_terminal_request(value: JsonValue) -> Result<Option<ParsedTerm
         .context("write_stdin dispatch payload omitted function arguments")?;
     // Invalid model arguments are a tool failure, not a corrupt trace. Keep the
     // generic call and its error without inventing a terminal operation.
-    let Ok(args) = serde_json::from_str::<DispatchedWriteStdinArgs>(&arguments) else {
+    let args = if wait_command {
+        serde_json::from_str::<DispatchedWaitCommandArgs>(&arguments)
+            .ok()
+            .and_then(DispatchedWaitCommandArgs::into_write_stdin)
+    } else {
+        serde_json::from_str::<DispatchedWriteStdinArgs>(&arguments).ok()
+    };
+    let Some(args) = args else {
         return Ok(None);
     };
     let Some(process_id) = process_id_from_json(&args.session_id) else {
@@ -665,6 +674,34 @@ struct DispatchedWriteStdinArgs {
     chars: String,
     yield_time_ms: Option<u64>,
     max_output_tokens: Option<usize>,
+}
+
+/// `wait_command` fields, mapped as core maps them: `wait` is `yield_time_ms`,
+/// `input` is `chars`, and `stop` sends Ctrl-C.
+#[derive(Deserialize)]
+struct DispatchedWaitCommandArgs {
+    session_id: JsonValue,
+    wait: Option<u64>,
+    input: Option<String>,
+    stop: Option<bool>,
+}
+
+impl DispatchedWaitCommandArgs {
+    /// Returns None for `input` with `stop`, which core rejects.
+    fn into_write_stdin(self) -> Option<DispatchedWriteStdinArgs> {
+        let input = self.input.unwrap_or_default();
+        let chars = match (self.stop.unwrap_or(false), input.is_empty()) {
+            (true, false) => return None,
+            (true, true) => "\u{3}".to_string(),
+            (false, _) => input,
+        };
+        Some(DispatchedWriteStdinArgs {
+            session_id: self.session_id,
+            chars,
+            yield_time_ms: self.wait,
+            max_output_tokens: None,
+        })
+    }
 }
 
 #[derive(Deserialize)]

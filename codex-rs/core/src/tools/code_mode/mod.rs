@@ -43,6 +43,8 @@ use crate::tools::call_trace;
 use crate::tools::context::FunctionToolOutput;
 use crate::tools::context::SharedTurnDiffTracker;
 use crate::tools::context::ToolPayload;
+use crate::tools::handlers::shell_spec::WAIT_COMMAND_TOOL_NAME;
+use crate::tools::handlers::shell_spec::WRITE_STDIN_TOOL_NAME;
 use crate::tools::parallel::ToolCallRuntime;
 use crate::tools::router::ToolCall;
 use crate::tools::router::ToolCallSource;
@@ -430,8 +432,15 @@ fn submit_nested_tool(
         .config
         .features
         .enabled(Feature::CodeModeMcpResultDedup);
-    let is_write_stdin =
-        call.tool_name.is_default_namespace() && call.tool_name.name == "write_stdin";
+    // Skel's `skel_tools` setting offers the same handler as `wait_command`.
+    let is_write_stdin = call.tool_name.is_default_namespace()
+        && (call.tool_name.name == WRITE_STDIN_TOOL_NAME
+            || (call.tool_name.name == WAIT_COMMAND_TOOL_NAME
+                && step_context
+                    .turn
+                    .config
+                    .features
+                    .enabled(Feature::SkelTools)));
     let result = tool_runtime.handle_tool_call_with_source(
         step_context,
         call,

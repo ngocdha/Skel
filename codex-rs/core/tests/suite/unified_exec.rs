@@ -4627,6 +4627,51 @@ async fn skel_tools_server_outlives_the_turn_and_wait_command_stops_it() -> Resu
     Ok(())
 }
 
+/// Skel's `skel_tools` setting: a malformed `exec_command` or `wait_command`
+/// call sent through a real turn gets an error that names every parameter,
+/// even where the terminal lookup and hooks run before the handler.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_argument_errors_name_every_parameter_in_a_turn() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
+    let exec = json!({"cmd": "echo hi", "file_path": "a.txt"});
+    let wait = json!({"wait": 100});
+    mount_sse_sequence(
+        harness.server(),
+        vec![
+            sse(vec![
+                ev_response_created("resp-1"),
+                ev_function_call("exec", "exec_command", &serde_json::to_string(&exec)?),
+                ev_function_call("wait", "wait_command", &serde_json::to_string(&wait)?),
+                ev_completed("resp-1"),
+            ]),
+            sse(vec![
+                ev_response_created("resp-2"),
+                ev_assistant_message("msg-1", "done"),
+                ev_completed("resp-2"),
+            ]),
+        ],
+    )
+    .await;
+    harness.submit("make two bad calls").await?;
+
+    let exec_output = harness.function_call_stdout("exec").await;
+    assert!(
+        exec_output.starts_with(
+            "exec_command: unknown parameter `file_path`; parameters: cmd (required), workdir"
+        ),
+        "{exec_output}"
+    );
+    assert_eq!(
+        harness.function_call_stdout("wait").await,
+        "wait_command: missing parameter `session_id`; parameters: session_id (required), wait, input, stop"
+    );
+    Ok(())
+}
+
 /// The Stage A fixture: a server started in the background with `&` and no
 /// output redirect should survive the call returning and the turn ending.
 /// Today the call returns at once, but the background child dies with it:

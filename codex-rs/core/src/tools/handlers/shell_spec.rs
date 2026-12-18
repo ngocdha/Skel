@@ -16,7 +16,7 @@ const EXEC_COMMAND_DESCRIPTION: &str =
 const DIRECT_EXEC_COMMAND_DESCRIPTION: &str = "Runs a shell command and returns its output, or a session ID for `write_stdin` if it is still running after `yield_time_ms`. Stdin is closed unless `tty` is true.";
 pub(super) const DIRECT_WRITE_STDIN_DESCRIPTION: &str = "Waits for a running command and returns its new output. Set `chars` to \\u0003 (Ctrl-C) to interrupt it. Other input requires a command started with `tty` true.";
 // Skel's `skel_tools` setting renames `write_stdin` and drops `shell` and `login`.
-const SKEL_EXEC_COMMAND_DESCRIPTION: &str = "Runs a shell command and returns its output, or a session ID for `wait_command` if it is still running after `yield_time_ms`. Stdin is closed unless `tty` is true.";
+pub(super) const SKEL_EXEC_COMMAND_DESCRIPTION: &str = "Runs a shell command and returns its output, or a session ID for `wait_command` if it is still running after `yield_time_ms`. Stdin is closed unless `tty` is true.";
 const SKEL_WAIT_COMMAND_DESCRIPTION: &str = "Waits for a command that is still running and returns its new output. Set `stop` to true to interrupt it. `input` requires a command started with `tty` true.";
 pub(crate) const WRITE_STDIN_TOOL_NAME: &str = "write_stdin";
 pub(crate) const WAIT_COMMAND_TOOL_NAME: &str = "wait_command";

@@ -234,7 +234,8 @@ fn requester_fields(
 fn dispatched_tool_kind(tool_name: &str, _payload: &ToolDispatchPayload) -> ToolCallKind {
     match tool_name {
         "exec_command" | "local_shell" | "shell" | "shell_command" => ToolCallKind::ExecCommand,
-        "write_stdin" => ToolCallKind::WriteStdin,
+        // `wait_command` is `write_stdin` under Skel's `skel_tools` setting.
+        "write_stdin" | "wait_command" => ToolCallKind::WriteStdin,
         "apply_patch" => ToolCallKind::ApplyPatch,
         "web_search" | "web_search_preview" => ToolCallKind::Web,
         "image_generation" | "image_query" | "imagegen" => ToolCallKind::ImageGeneration,
@@ -348,6 +349,19 @@ mod tests {
                 },
             ),
             ToolCallKind::CloseAgent
+        );
+    }
+
+    #[test]
+    fn classifies_wait_command_as_write_stdin() {
+        assert_eq!(
+            dispatched_tool_kind(
+                "wait_command",
+                &ToolDispatchPayload::Function {
+                    arguments: r#"{"session_id":1}"#.to_string(),
+                },
+            ),
+            ToolCallKind::WriteStdin
         );
     }
 

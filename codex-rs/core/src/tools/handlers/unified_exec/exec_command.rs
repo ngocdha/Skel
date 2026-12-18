@@ -45,6 +45,7 @@ use codex_utils_path_uri::PathUri;
 use codex_utils_string::truncate_middle_chars;
 use serde_json::Value;
 
+use super::super::shell_spec::SKEL_EXEC_COMMAND_DESCRIPTION;
 use super::super::shell_spec::ShellToolContext;
 use super::super::shell_spec::create_exec_command_tool;
 use super::ExecCommandArgs;
@@ -155,7 +156,9 @@ impl ExecCommandHandler {
         let spec = create_exec_command_tool(self.options, context);
         let mut spec = match self.lifetime {
             ExecCommandLifetime::Interactive => spec,
-            ExecCommandLifetime::OneShot => one_shot_exec_command_spec(spec),
+            ExecCommandLifetime::OneShot => {
+                one_shot_exec_command_spec(spec, self.options.skel_tools)
+            }
         };
         if !self.options.allow_tty
             && let ToolSpec::Function(spec) = &mut spec
@@ -386,15 +389,28 @@ impl ExecCommandHandler {
     }
 }
 
-fn one_shot_exec_command_spec(spec: ToolSpec) -> ToolSpec {
+/// One-shot wording under Skel's `skel_tools` setting. It names no poller,
+/// since none is registered without unified exec.
+const SKEL_ONE_SHOT_EXEC_COMMAND_DESCRIPTION: &str = "Runs a shell command to completion and returns its output. The process is terminated on timeout or cancellation and cannot be resumed.";
+
+fn one_shot_exec_command_spec(spec: ToolSpec, skel_tools: bool) -> ToolSpec {
     let ToolSpec::Function(mut spec) = spec else {
         unreachable!("exec_command has a function schema");
     };
-    spec.description = spec.description.replacen(
-        "Runs a command in a PTY, returning output or a session ID for ongoing interaction.",
-        "Runs a command to completion and returns its output. The process is terminated on timeout or cancellation and cannot be resumed.",
-        1,
-    );
+    spec.description = if skel_tools {
+        // Keep any Windows guidance that follows the summary.
+        spec.description.replacen(
+            SKEL_EXEC_COMMAND_DESCRIPTION,
+            SKEL_ONE_SHOT_EXEC_COMMAND_DESCRIPTION,
+            1,
+        )
+    } else {
+        spec.description.replacen(
+            "Runs a command in a PTY, returning output or a session ID for ongoing interaction.",
+            "Runs a command to completion and returns its output. The process is terminated on timeout or cancellation and cannot be resumed.",
+            1,
+        )
+    };
     let properties = spec.parameters.properties.get_or_insert_default();
     properties.remove("tty");
     properties.remove("yield_time_ms");
@@ -431,6 +447,11 @@ impl CoreToolRuntime for ExecCommandHandler {
         &self,
         invocation: &ToolInvocation,
     ) -> Result<ToolEnvironments, FunctionCallError> {
+        // This runs before PreToolUse hooks, so a malformed call is rejected
+        // before any hook sees it.
+        if let ToolPayload::Function { arguments } = &invocation.payload {
+            self.check_skel_arguments(arguments)?;
+        }
         function_tool_environment(invocation, |args: ToolEnvironmentArgs| args.environment_id)
     }
 

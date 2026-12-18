@@ -75,6 +75,22 @@ fn wait_command_fields_map_to_the_write_stdin_request() {
 }
 
 #[test]
+fn wait_command_treats_null_optional_fields_as_omitted() {
+    assert_eq!(
+        mapped(serde_json::json!({"session_id": 7, "wait": null, "input": null, "stop": null})),
+        (String::new(), 250)
+    );
+    assert_eq!(
+        mapped(serde_json::json!({"session_id": 7, "input": null, "stop": true})),
+        ("\u{3}".to_string(), 250)
+    );
+    assert_eq!(
+        mapped(serde_json::json!({"session_id": 7, "input": "y\n", "stop": null})),
+        ("y\n".to_string(), 250)
+    );
+}
+
+#[test]
 fn wait_command_names_every_parameter_and_takes_no_aliases() {
     let parameters = "parameters: session_id (required), wait, input, stop";
     assert_eq!(
