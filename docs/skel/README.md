@@ -221,15 +221,32 @@ stays in place.
 
 ### Features and tools
 
-A profile can turn on stock default features and the six listed as
+A profile can turn on stock default features and the eight listed as
 `OPTIONAL` in [config.rs](../../codex-rs/skel/src/config.rs). Skel refuses
 any other feature at startup and on resume, including `token_budget` and
 `context_management`, whether it comes from a profile, a project or managed
 policy. A model catalog cannot turn on context resets either.
 
-Skel offers at most `exec_command`, `write_stdin`, `apply_patch`, `read` and
-`request_permissions`. The [list](../../codex-rs/skel/src/tools.rs) applies to
+Skel offers at most `exec_command`, `write_stdin` (`wait_command` under
+`skel_tools`), `apply_patch`, `read` and `request_permissions`. The [list](../../codex-rs/skel/src/tools.rs) applies to
 every request on new and resumed threads. A catalog entry cannot add to it.
+
+Two of the optional features hold the Phase 5 Stage A changes. Both are off
+until they pass the live checks on DeepSeek.
+
+- `skel_tools` cuts shell output on line boundaries, keeping a third from the
+  head and two thirds from the tail, and drops progress-bar redraws. It renames
+  `write_stdin` to `wait_command` with `session_id`, `wait`, `input` and
+  `stop`, removes `shell` and `login` from `exec_command`, and names every
+  parameter when an argument is missing or unknown. `read` returns plain-text
+  pages sized like shell output, with a continuation note, and images on
+  models that accept them.
+- `skel_patch` declares `apply_patch` as a tool on models whose catalog entry
+  has none, and adds the changed lines with their new line numbers to the
+  result. A model that types `apply_patch` as a shell command still goes
+  through patch verification. Changing `skel_patch` changes the tool policy
+  of a model with no patch declaration, so a thread started before the change
+  does not resume after it. `skel_tools` does not block resume.
 
 ## Choose a route
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added the Phase 5 Stage A changes that need no live model, behind two new
+  settings that are off by default: `skel_tools` for the shell and `read`
+  changes, and `skel_patch` for the declared `apply_patch` with its diff
+  result. See [Features and tools](docs/skel/README.md#features-and-tools).
+  The final JSONL record now carries content-free counters.
+
 - Deleted the [old Codex applications and optional runtimes](docs/skel/phase-6.md)
   that Skel never reaches: 46 crates, including the CLI, exec, TUI, app server,
   V8 and voice. Skel's source and dependency tree are unchanged. This checkout

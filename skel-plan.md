@@ -319,7 +319,7 @@ has already passed live repair, compaction and cold resume.
   empty answer or a denial cannot pass as success. Both stages run unattended
   repairs, and the Phase 4 control will include the fixes. Finding 5 waits for
   Chat work, 6 is extra protection and 10 belongs with the live sign-out check.
-- Report reads, token usage, compactions and stop reasons in JSONL as
+- **Done, 18 December 2026, except quoting.** Report reads, token usage, compactions and stop reasons in JSONL as
   content-free counters. The live checks read them to confirm a tool was
   used, and Phase 9 compares runs with them without raw session logs.
   Add the counters the [oppi findings](#design-precedents) need: reads of a
@@ -334,6 +334,26 @@ has already passed live repair, compaction and cold resume.
   and a multi-step task. Each needs a verifier that fails before the fix.
 
 #### Stage A. Prompt and tools
+
+**Progress on 18 December 2026.** The parts that need no live model are
+built behind `skel_tools` and `skel_patch`, both off by default, and pass the
+local tests. The final JSONL record carries the counters, except failed
+patches caused by quoting, which Skel cannot see without a Core signal. Still
+open:
+
+- the Skel prompt, and the prompt advice that favors `cat` and `sed`;
+- saving cut shell output to a file, until someone decides who can read it
+  and when it is deleted;
+- the background server fixture, which fails because Core kills an exited
+  command's process group and the Linux sandbox runs bwrap with
+  `--unshare-pid`, so a background child dies when its shell exits. The test
+  is written and ignored;
+- the repeated-command guard, whose limits come from recorded runs;
+- the DeepSeek probe of the declared `apply_patch`, and the function form if
+  the probe fails;
+- argument errors on the Chat wire, which still rejects the whole batch;
+- turning `skel_tools` on in the fixtures, which still send `login` and call
+  `write_stdin`.
 
 1. **Use one Skel prompt.** Replace the bundled per-model prompts and the
    [fallback prompt](codex-rs/models-manager/prompt.md) with a single short
