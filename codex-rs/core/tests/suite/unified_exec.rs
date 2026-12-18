@@ -3701,6 +3701,218 @@ PY
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_cuts_exec_output_on_lines_and_collapses_progress() -> Result<()> {
+    skip_if_target_windows!(Ok(()), "uses a POSIX-only command fixture");
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+
+    let server = start_mock_server().await;
+
+    let mut builder = test_codex().with_config(|config| {
+        config
+            .features
+            .enable(Feature::SkelTools)
+            .expect("enable skel tools");
+    });
+    let test = builder.build_with_auto_env(&server).await?;
+
+    let call_id = "uexec-skel-large-output";
+    let args = serde_json::json!({
+        "cmd": "printf 'HEAD\\n 10%%\\r 50%%\\r100%%\\n'; i=1; while [ \"$i\" -le 2000 ]; do printf 'LINE-%04d\\n' \"$i\"; i=$((i + 1)); done; printf 'TAIL\\n'",
+        "max_output_tokens": 100,
+        "yield_time_ms": 5_000,
+    });
+
+    let responses = vec![
+        sse(vec![
+            ev_response_created("resp-1"),
+            ev_function_call(call_id, "exec_command", &serde_json::to_string(&args)?),
+            ev_completed("resp-1"),
+        ]),
+        sse(vec![
+            ev_assistant_message("msg-1", "done"),
+            ev_completed("resp-2"),
+        ]),
+    ];
+    let request_log = mount_sse_sequence(&server, responses).await;
+
+    submit_unified_exec_turn(&test, "cut large output", PermissionProfile::Disabled).await?;
+
+    let end_event = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::ExecCommandEnd(event) if event.call_id == call_id => Some(event.clone()),
+        _ => None,
+    })
+    .await;
+    // The transcript keeps the raw output.
+    assert!(end_event.aggregated_output.contains(" 10%\r 50%\r100%\n"));
+    assert!(end_event.aggregated_output.contains("LINE-1000\n"));
+
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+
+    let bodies = request_log
+        .requests()
+        .into_iter()
+        .map(|request| request.body_json())
+        .collect::<Vec<_>>();
+    let outputs = collect_tool_outputs(&bodies)?;
+    let output = outputs.get(call_id).expect("missing skel output");
+    assert_eq!(output.exit_code, Some(0));
+
+    // 2003 lines: HEAD, the progress line, 2000 numbered lines and TAIL.
+    let output_text = output.output.as_str();
+    assert_regex_match(
+        r"(?s)^HEAD\n100%\nLINE-0001\n(?:LINE-\d{4}\n)*\[… lines (\d+)-(\d+) of 2003 omitted …\]\n(?:LINE-\d{4}\n)+TAIL\n$",
+        output_text,
+    );
+    assert!(output_text.len() <= 400, "{}", output_text.len());
+    assert!(!output_text.contains('\r'));
+    // History did not cut the result a second time.
+    assert!(!output_text.contains("truncated"));
+
+    // The marker's range matches the lines kept on each side.
+    let marker = Regex::new(r"\[… lines (\d+)-(\d+) of 2003 omitted …\]")?;
+    let captures = marker.captures(output_text).expect("marker");
+    let first: usize = captures[1].parse()?;
+    let last: usize = captures[2].parse()?;
+    let (head, tail) = output_text.split_once(&captures[0]).expect("marker split");
+    assert_eq!(first, head.lines().count() + 1);
+    assert_eq!(last, 2003 - tail.trim_start_matches('\n').lines().count());
+    // One third of the budget from the head, two thirds from the tail.
+    assert!(tail.len() > head.len() * 3 / 2, "{head:?} {tail:?}");
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_collapses_progress_in_write_stdin_output() -> Result<()> {
+    skip_if_target_windows!(Ok(()), "uses a POSIX-only command fixture");
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+
+    let server = start_mock_server().await;
+
+    let mut builder = test_codex().with_config(|config| {
+        config
+            .features
+            .enable(Feature::SkelTools)
+            .expect("enable skel tools");
+    });
+    let test = builder.build_with_auto_env(&server).await?;
+
+    let exec_call_id = "uexec-skel-progress";
+    let exec_args = serde_json::json!({
+        "cmd": "sleep 0.5; printf ' 10%%\\r 60%%\\r100%%\\r\\nready\\n'",
+        "yield_time_ms": 10,
+    });
+    let poll_call_id = "uexec-skel-progress-poll";
+    let poll_args = serde_json::json!({
+        "chars": "",
+        "session_id": 1000,
+        "yield_time_ms": 2_000,
+    });
+
+    let responses = vec![
+        sse(vec![
+            ev_response_created("resp-1"),
+            ev_function_call(
+                exec_call_id,
+                "exec_command",
+                &serde_json::to_string(&exec_args)?,
+            ),
+            ev_completed("resp-1"),
+        ]),
+        sse(vec![
+            ev_response_created("resp-2"),
+            ev_function_call(
+                poll_call_id,
+                "write_stdin",
+                &serde_json::to_string(&poll_args)?,
+            ),
+            ev_completed("resp-2"),
+        ]),
+        sse(vec![
+            ev_assistant_message("msg-1", "done"),
+            ev_completed("resp-3"),
+        ]),
+    ];
+    let request_log = mount_sse_sequence(&server, responses).await;
+
+    submit_unified_exec_turn(&test, "poll progress", PermissionProfile::Disabled).await?;
+
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+
+    let bodies = request_log
+        .requests()
+        .into_iter()
+        .map(|request| request.body_json())
+        .collect::<Vec<_>>();
+    let outputs = collect_tool_outputs(&bodies)?;
+    let poll_output = outputs.get(poll_call_id).expect("missing poll output");
+    assert_eq!(poll_output.exit_code, Some(0));
+    assert_eq!(poll_output.output, "100%\nready\n");
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_names_empty_successful_exec_output() -> Result<()> {
+    skip_if_target_windows!(Ok(()), "uses a POSIX-only command fixture");
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+
+    let server = start_mock_server().await;
+
+    let mut builder = test_codex().with_config(|config| {
+        config
+            .features
+            .enable(Feature::SkelTools)
+            .expect("enable skel tools");
+    });
+    let test = builder.build_with_auto_env(&server).await?;
+
+    let call_id = "uexec-skel-empty-output";
+    let args = serde_json::json!({
+        "cmd": "true",
+        "yield_time_ms": 5_000,
+    });
+
+    let responses = vec![
+        sse(vec![
+            ev_response_created("resp-1"),
+            ev_function_call(call_id, "exec_command", &serde_json::to_string(&args)?),
+            ev_completed("resp-1"),
+        ]),
+        sse(vec![
+            ev_assistant_message("msg-1", "done"),
+            ev_completed("resp-2"),
+        ]),
+    ];
+    mount_sse_sequence(&server, responses).await;
+
+    submit_unified_exec_turn(&test, "run a silent command", PermissionProfile::Disabled).await?;
+
+    let output = wait_for_raw_unified_exec_output(&test, call_id).await?;
+    assert_eq!(output.exit_code, Some(0));
+    assert_eq!(
+        output.output,
+        " (none, the command succeeded without printing anything)"
+    );
+
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unified_exec_runs_under_sandbox() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_sandbox!(Ok(()));

@@ -493,7 +493,14 @@ pub struct ExecCommandToolOutput {
     /// Effective execution cwd retained for PostToolUse, independent of the collecting
     /// turn. Hook dispatch retains the host fallback for remote tools' local hooks.
     pub tool_cwd: Option<PathUri>,
+    /// Skel's `skel_tools` setting: collapse progress lines, cut long output on
+    /// line boundaries and name an empty successful result. Logs stay raw.
+    pub skel_tools: bool,
 }
+
+/// Replaces the bare `Output:` line when a command exited 0 and printed nothing.
+const SKEL_EMPTY_SUCCESS_OUTPUT: &str =
+    "Output: (none, the command succeeded without printing anything)";
 
 impl ToolOutput for ExecCommandToolOutput {
     fn log_output(&self) -> String {
@@ -596,6 +603,9 @@ impl ExecCommandToolOutput {
     }
 
     fn truncated_output_with_policy(&self, policy: TruncationPolicy) -> String {
+        if self.skel_tools {
+            return self.raw_output.render_for_skel(policy);
+        }
         self.raw_output
             .render(Some(policy), self.original_token_count)
     }
@@ -648,6 +658,11 @@ impl ExecCommandToolOutput {
                 ),
             };
             output = self.truncated_output_with_policy(policy);
+        }
+
+        if self.skel_tools && self.exit_code == Some(0) && output.trim().is_empty() {
+            let header = header.strip_suffix("Output:").unwrap_or(header.as_str());
+            return format!("{header}{SKEL_EMPTY_SUCCESS_OUTPUT}");
         }
 
         format!("{header}\n{output}")

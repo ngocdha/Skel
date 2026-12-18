@@ -18,6 +18,10 @@ use codex_utils_string::truncate_middle_chars;
 
 pub use codex_protocol::protocol::TruncationPolicy;
 
+mod lines;
+pub use lines::collapse_carriage_returns;
+pub use lines::truncate_lines_head_tail;
+
 /// Bounds error details in a single context fragment or tool result.
 /// Limits apply to the raw UTF-8 text before escaping or adding markup.
 pub struct ErrorContextBudget {

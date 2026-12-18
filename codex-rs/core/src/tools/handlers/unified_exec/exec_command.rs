@@ -272,6 +272,8 @@ impl ExecCommandHandler {
                     original_token_count: None,
                     hook_command: Some(output.patch),
                     tool_cwd: Some(output.cwd),
+                    // A patch result is not shell output.
+                    skel_tools: false,
                 },
             }));
         }
@@ -352,6 +354,11 @@ impl ExecCommandHandler {
                     original_token_count: Some(original_token_count),
                     hook_command: Some(hook_command),
                     tool_cwd,
+                    skel_tools: step_context
+                        .turn
+                        .config
+                        .features
+                        .enabled(Feature::SkelTools),
                 }))
             }
             Err(err) => {

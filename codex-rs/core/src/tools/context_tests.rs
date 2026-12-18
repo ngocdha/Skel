@@ -430,6 +430,7 @@ fn exec_command_tool_output_formats_truncated_response() {
         original_token_count: Some(10),
         hook_command: None,
         tool_cwd: None,
+        skel_tools: false,
     };
     assert_eq!(
         output.log_output(),
@@ -486,6 +487,7 @@ fn exec_command_tool_output_reserves_metadata_budget_and_preserves_policy_units(
             original_token_count: Some(123),
             hook_command: None,
             tool_cwd: None,
+            skel_tools: false,
         }
         .to_response_item("call-42", &payload);
 
@@ -532,6 +534,7 @@ fn exec_command_tool_output_preserves_omission_metadata_when_truncated() {
         original_token_count: Some(42_000),
         hook_command: None,
         tool_cwd: None,
+        skel_tools: false,
     };
     let expected_header = "Chunk ID: abc123\nWall time: 1.2500 seconds\nProcess exited with code 0\nOriginal token count: 42000\nOutput:\n";
     assert_eq!(
@@ -557,4 +560,181 @@ fn exec_command_tool_output_preserves_omission_metadata_when_truncated() {
     assert!(text.contains("Original token count: 42000"));
     assert!(text.contains("Warning: truncated output (original token count: 42000)"));
     assert_eq!(text.matches(&marker).count(), 1);
+}
+
+fn skel_exec_output(
+    raw_output: CapturedStream,
+    truncation_policy: TruncationPolicy,
+    exit_code: Option<i32>,
+    skel_tools: bool,
+) -> ExecCommandToolOutput {
+    ExecCommandToolOutput {
+        event_call_id: "call-skel".to_string(),
+        chunk_id: "abc123".to_string(),
+        wall_time: std::time::Duration::from_millis(/*millis*/ 1250),
+        raw_output,
+        truncation_policy,
+        max_output_tokens: None,
+        process_id: None,
+        exit_code,
+        original_token_count: Some(7),
+        hook_command: None,
+        tool_cwd: None,
+        skel_tools,
+    }
+}
+
+fn exec_response_text(output: &ExecCommandToolOutput) -> String {
+    let payload = ToolPayload::Function {
+        arguments: "{}".to_string(),
+    };
+    let ResponseInputItem::FunctionCallOutput { output, .. } =
+        output.to_response_item("call-skel", &payload)
+    else {
+        panic!("expected FunctionCallOutput");
+    };
+    output
+        .body
+        .to_text()
+        .expect("exec output should serialize as text")
+}
+
+#[test]
+fn skel_exec_output_cuts_on_lines_within_the_serialization_budget() {
+    let raw_output = (1..=400)
+        .map(|line| format!("line {line:03}\n"))
+        .collect::<String>();
+
+    for policy in [TruncationPolicy::Bytes(600), TruncationPolicy::Tokens(150)] {
+        let output = skel_exec_output(
+            raw_output.as_str().into(),
+            policy,
+            Some(1),
+            /*skel_tools*/ true,
+        );
+        let text = exec_response_text(&output);
+
+        assert!(text.len() <= (policy * 1.2).byte_budget());
+        assert!(!text.contains("Warning: truncated output"));
+        assert!(!text.contains("truncated…"));
+        assert_regex_match(
+            r"(?s)^Chunk ID: abc123\nWall time: 1\.2500 seconds\nProcess exited with code 1\nOriginal token count: 7\nOutput:\nline 001\n.*\n\[… lines \d+-\d+ of 400 omitted …\]\n.*line 400\n$",
+            &text,
+        );
+        // Every kept line is whole.
+        for line in text.lines().skip(5) {
+            assert!(
+                line.starts_with("[… lines ") || (line.starts_with("line ") && line.len() == 8),
+                "{line}"
+            );
+        }
+        // The log keeps the raw output.
+        assert_eq!(output.log_output().matches("line ").count(), 400);
+    }
+}
+
+#[test]
+fn skel_exec_output_collapses_progress_lines_but_logs_raw() {
+    let raw_output = "fetch\r\n 10%\r 60%\r100%\ndone\r\n";
+    let output = skel_exec_output(
+        raw_output.into(),
+        TruncationPolicy::Tokens(10_000),
+        Some(0),
+        /*skel_tools*/ true,
+    );
+
+    assert_eq!(
+        exec_response_text(&output),
+        "Chunk ID: abc123\nWall time: 1.2500 seconds\nProcess exited with code 0\nOriginal token count: 7\nOutput:\nfetch\n100%\ndone\n"
+    );
+    assert!(output.log_output().ends_with(raw_output));
+}
+
+#[test]
+fn skel_exec_output_names_empty_successful_output() {
+    let expected = "Chunk ID: abc123\nWall time: 1.2500 seconds\nProcess exited with code 0\nOriginal token count: 7\nOutput: (none, the command succeeded without printing anything)";
+    for raw_output in ["", "\n", "  \r\n"] {
+        let output = skel_exec_output(
+            raw_output.into(),
+            TruncationPolicy::Tokens(10_000),
+            Some(0),
+            /*skel_tools*/ true,
+        );
+        assert_eq!(exec_response_text(&output), expected);
+    }
+
+    // A failed or still-running command keeps the bare output line.
+    for exit_code in [Some(1), None] {
+        let output = skel_exec_output(
+            "".into(),
+            TruncationPolicy::Tokens(10_000),
+            exit_code,
+            /*skel_tools*/ true,
+        );
+        assert!(exec_response_text(&output).ends_with("\nOutput:\n"));
+    }
+}
+
+#[test]
+fn exec_output_without_skel_tools_is_unchanged() {
+    let empty = skel_exec_output(
+        "".into(),
+        TruncationPolicy::Tokens(10_000),
+        Some(0),
+        /*skel_tools*/ false,
+    );
+    assert_eq!(
+        exec_response_text(&empty),
+        "Chunk ID: abc123\nWall time: 1.2500 seconds\nProcess exited with code 0\nOriginal token count: 7\nOutput:\n"
+    );
+
+    let progress = skel_exec_output(
+        "a\rb\r\n".into(),
+        TruncationPolicy::Tokens(10_000),
+        Some(0),
+        /*skel_tools*/ false,
+    );
+    assert!(exec_response_text(&progress).ends_with("\nOutput:\na\rb\r\n"));
+
+    let raw_output = (1..=400)
+        .map(|line| format!("line {line:03}\n"))
+        .collect::<String>();
+    let long = skel_exec_output(
+        raw_output.as_str().into(),
+        TruncationPolicy::Bytes(600),
+        Some(0),
+        /*skel_tools*/ false,
+    );
+    let text = exec_response_text(&long);
+    assert!(text.contains("Warning: truncated output"));
+    assert!(text.contains("chars truncated"));
+    assert!(!text.contains("[… lines "));
+}
+
+#[test]
+fn skel_exec_output_keeps_collection_omission_notice() {
+    let marker = format_output_omission_marker(/*omitted_bytes*/ 123_456);
+    let raw_output = format!("HEAD\n{marker}\nTAIL\n");
+    let output = skel_exec_output(
+        CapturedStream {
+            text: raw_output,
+            omitted_bytes: 123_456,
+        },
+        TruncationPolicy::Tokens(10_000),
+        Some(0),
+        /*skel_tools*/ true,
+    );
+    let text = exec_response_text(&output);
+    assert!(text.ends_with(&format!("Output:\nHEAD\n{marker}\nTAIL\n")));
+
+    let output = skel_exec_output(
+        CapturedStream {
+            text: "remaining\n".to_string(),
+            omitted_bytes: 123_456,
+        },
+        TruncationPolicy::Tokens(10_000),
+        Some(0),
+        /*skel_tools*/ true,
+    );
+    assert!(exec_response_text(&output).ends_with(&format!("Output:\n{marker}\nremaining\n")));
 }
