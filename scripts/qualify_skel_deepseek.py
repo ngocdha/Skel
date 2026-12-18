@@ -21,7 +21,7 @@ ENDPOINT = "https://api.deepseek.com"
 KEY_NAME = "HOSTED_RESPONSES_API_KEY"
 
 
-def profile(repair, temperature, cwd, effort, compact):
+def profile(repair, temperature, cwd, effort, compact, skel_patch=False):
     access = "write" if repair else "read"
     text = f"""model = "{MODEL}"
 model_provider = "hosted_responses"
@@ -64,6 +64,10 @@ model_post_turn_compact_threshold_percent = 20
         )
     if temperature is not None:
         text += f"\n[responses]\ntemperature = {temperature}\n"
+    if skel_patch:
+        # Declares apply_patch as a freeform tool, which DeepSeek has no
+        # catalog entry for. A refused declaration fails the first request.
+        text += "\n[features]\nskel_patch = true\n"
     return text
 
 
@@ -105,6 +109,7 @@ def run(
     effort="high",
     compact=False,
     fixture=None,
+    skel_patch=False,
 ):
     env = fixture_env(root)
     env["PATH"] = f"{Path(sys.executable).parent}:/usr/bin:/bin"
@@ -120,7 +125,7 @@ def run(
             CODEX_CA_CERTIFICATE=str(fixture.ca),
         )
     env[KEY_NAME] = key
-    settings = profile(repair, temperature, cwd, effort, compact)
+    settings = profile(repair, temperature, cwd, effort, compact, skel_patch)
     (home / "trial.config.toml").write_text(settings)
     (home / "config.toml").write_text("")
     report = {
@@ -131,6 +136,7 @@ def run(
         "transport": "HTTPS SSE",
         "reasoning_effort": effort,
         "require_compaction": compact,
+        "skel_patch": skel_patch,
         "temperature": temperature,
         "build_sha256": sha(binary),
         "profile_sha256": hashlib.sha256(settings.encode()).hexdigest(),
@@ -242,6 +248,13 @@ def run(
                 stage,
                 "no successful model test command",
             )
+            if skel_patch:
+                declared = [
+                    c
+                    for c in calls
+                    if c["type"] == "custom_tool_call" and c["name"] == "apply_patch"
+                ]
+                require(declared, stage, "no call to the declared apply_patch")
             prior_calls = calls
         else:
             require(calls == prior_calls, stage, "unexpected tool call")
@@ -259,6 +272,21 @@ def run(
                     "cumulative_tools": [
                         c["name"] if c["name"] in tools else "other" for c in calls
                     ],
+                    # The declared tool arrives as a custom call, the shell form
+                    # as an exec_command whose command starts with apply_patch.
+                    "patch_forms": {
+                        "declared": sum(
+                            c["type"] == "custom_tool_call"
+                            and c["name"] == "apply_patch"
+                            for c in calls
+                        ),
+                        "shell": sum(
+                            c["name"] == "exec_command"
+                            and "apply_patch" in c.get("arguments", "")
+                            for c in calls
+                        ),
+                    },
+                    "counters": events[-1]["data"].get("counters"),
                     "context_window": next(
                         (
                             r["payload"]["info"].get("model_context_window")
@@ -282,7 +310,7 @@ if __name__ == "__main__":
     parser.add_argument("--temperature", type=temperature_value)
     parser.add_argument(
         "--reasoning-effort",
-        choices=("high", "none"),
+        choices=("high", "low", "none"),
         default="high",
         help="use none for temperature control (DeepSeek ignores it while thinking)",
     )
@@ -301,6 +329,11 @@ if __name__ == "__main__":
         action="store_true",
         required=True,
         help="allow billable DeepSeek API usage",
+    )
+    parser.add_argument(
+        "--skel-patch",
+        action="store_true",
+        help="turn on skel_patch, which declares apply_patch as a tool",
     )
     parser.add_argument(
         "--suite",
@@ -335,6 +368,7 @@ if __name__ == "__main__":
                     repair,
                     effort=args.reasoning_effort,
                     compact=args.compact,
+                    skel_patch=args.skel_patch,
                 )
     except subprocess.TimeoutExpired:
         sys.exit("trial timed out")

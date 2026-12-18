@@ -349,8 +349,6 @@ open:
   `--unshare-pid`, so a background child dies when its shell exits. The test
   is written and ignored;
 - the repeated-command guard, whose limits come from recorded runs;
-- the DeepSeek probe of the declared `apply_patch`, and the function form if
-  the probe fails;
 - argument errors on the Chat wire, which still rejects the whole batch;
 - turning `skel_tools` on in the fixtures, which still send `login` and call
   `write_stdin`.
@@ -424,10 +422,13 @@ open:
      - Declare it as a tool on the release routes, as decided on
        18 December 2026. DeepSeek has no patch declaration today and runs
        `apply_patch` as a shell command, which adds heredoc quoting to what
-       the model must get right. Probe DeepSeek once with the freeform
-       declaration. Build the
-       [function form](#request-and-history-mapping) if the route does not
-       take it. The shell form is no longer described in the prompt. Keep
+       the model must get right. **The probe passed on 18 December 2026.**
+       DeepSeek accepted the freeform declaration under `skel_patch`, and
+       DeepSeek Flash at `low` effort patched through it once, passed the
+       test and returned the ticket after a cold resume, with no shell
+       patch. The [function form](#request-and-history-mapping) is not
+       needed for this route. The probe did not record the dated model
+       revision, which the verifier does not read yet. The shell form is no longer described in the prompt. Keep
        its interception, so a model that still types the command and a
        thread that recorded one both go through patch verification.
      - Return the changed lines with their new line numbers, capped at a few
