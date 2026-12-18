@@ -391,6 +391,16 @@ the old prompt for new threads only. Still open:
   macOS path, which lists the process group in place of a child subreaper,
   is untested.
 
+On 18 December 2026 Core's integration suite passed in full on Linux: 3,246
+passed and 561 ignored. Of those, 552 name the removed binary they need;
+the other 9 were ignored before. Its library tests passed too, 3,284 with
+9 ignored. Two fixes got the integration suite there. A command that exits within the 150 ms
+startup grace has no exit watcher, and its `ExecCommandEnd` had waited
+behind any pending approval prompt, which pauses tool results for the whole
+session. Core now emits the end event at once and holds only the tool
+result. One Guardian test's client gave up after 2 s under load, before the
+review was sent; it now waits 10 s.
+
 Also on 18 December 2026 the background server fixture passed. Core had sent
 SIGKILL to an exited command's process group about 50 ms after its shell
 exited. Under `skel_tools` Skel now keeps that group as a session for the
