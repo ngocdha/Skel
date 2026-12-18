@@ -500,9 +500,9 @@ def launch(cli, server, cwd, env, case, resume=None):
         return
     first = requests[0]
     if cli.kind == "skel":
-        tools = ["exec_command", "write_stdin", "read"]
+        # Skel declares apply_patch for every model, catalog entry or not.
+        tools = ["exec_command", "write_stdin", "apply_patch", "read"]
         if case == "code-mode-model":
-            tools.insert(2, "apply_patch")
             require(
                 "functions.exec" not in json.dumps(first),
                 "protocol",

@@ -1,8 +1,7 @@
 """Repair a synthetic checkout through Unsloth Studio with the declared apply_patch.
 
 Each run starts Skel with a temporary home and a copy of the Studio profile,
-turns on skel_patch unless --without-patch is given, and checks that the test
-passes afterwards. It reports how the model patched and the turn's counters.
+and checks that the test passes afterwards. Skel declares apply_patch itself. It reports how the model patched and the turn's counters.
 Nothing leaves this machine. Studio must already be running with a model loaded.
 """
 
@@ -35,12 +34,10 @@ def loaded_models(base_url, key):
         return [m["id"] for m in json.load(response)["data"]]
 
 
-def profile(source, model, skel_patch):
+def profile(source, model):
     settings = tomllib.loads(source.read_text())
     provider = settings["model_providers"]["unsloth_api"]
     features = dict(settings.get("features", {}))
-    if skel_patch:
-        features["skel_patch"] = True
     lines = [
         f"model = {json.dumps(model)}",
         'model_provider = "unsloth_api"',
@@ -59,7 +56,7 @@ def profile(source, model, skel_patch):
     return "\n".join(lines) + "\n"
 
 
-def run(binary, key, model, skel_patch, source, timeout):
+def run(binary, key, model, source, timeout):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         env = fixture_env(root)
@@ -70,7 +67,7 @@ def run(binary, key, model, skel_patch, source, timeout):
         cwd = checkout(root, env)
         before = snapshot(cwd.parent)
         home = root / "home"
-        (home / "trial.config.toml").write_text(profile(source, model, skel_patch))
+        (home / "trial.config.toml").write_text(profile(source, model))
         (home / "config.toml").write_text("")
         prompt = f"{PROMPT} Use python3 -B test_counter.py for the test."
         start = time.monotonic()
@@ -86,7 +83,7 @@ def run(binary, key, model, skel_patch, source, timeout):
                 check=False,
             )
         except subprocess.TimeoutExpired:
-            return {"skel_patch": skel_patch, "passed": False, "reason": "timeout"}
+            return {"passed": False, "reason": "timeout"}
         elapsed = round(time.monotonic() - start, 1)
         events = [json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{")]
         records = []
@@ -99,7 +96,6 @@ def run(binary, key, model, skel_patch, source, timeout):
             and r["payload"]["type"] in ("function_call", "custom_tool_call")
         ]
         result = {
-            "skel_patch": skel_patch,
             "exit": proc.returncode,
             "elapsed_s": elapsed,
             "final": events[-1]["type"] if events else None,
@@ -136,11 +132,6 @@ def main():
     )
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--model", help="the loaded model ID, if Studio lists several")
-    parser.add_argument(
-        "--without-patch",
-        action="store_true",
-        help="also run each repair with skel_patch off, for comparison",
-    )
     parser.add_argument("--timeout", type=int, default=600)
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
@@ -158,29 +149,25 @@ def main():
     print(json.dumps({"studio": base_url, "model": model, "runs": args.runs}), flush=True)
     results = []
     for _ in range(args.runs):
-        for skel_patch in (True, False) if args.without_patch else (True,):
-            result = run(binary, key, model, skel_patch, source, args.timeout)
-            results.append(result)
-            print(json.dumps(result), flush=True)
-    for skel_patch in sorted({r["skel_patch"] for r in results}, reverse=True):
-        group = [r for r in results if r["skel_patch"] == skel_patch]
-        print(
-            json.dumps(
-                {
-                    "summary": "skel_patch on" if skel_patch else "skel_patch off",
-                    "passed": sum(r["passed"] for r in group),
-                    "runs": len(group),
-                    "declared_patches": sum(
-                        r.get("patch_forms", {}).get("declared", 0) for r in group
-                    ),
-                    "shell_patches": sum(
-                        r.get("patch_forms", {}).get("shell", 0) for r in group
-                    ),
-                }
-            ),
-            flush=True,
-        )
-
+        result = run(binary, key, model, source, args.timeout)
+        results.append(result)
+        print(json.dumps(result), flush=True)
+    print(
+        json.dumps(
+            {
+                "summary": "declared apply_patch",
+                "passed": sum(r["passed"] for r in results),
+                "runs": len(results),
+                "declared_patches": sum(
+                    r.get("patch_forms", {}).get("declared", 0) for r in results
+                ),
+                "shell_patches": sum(
+                    r.get("patch_forms", {}).get("shell", 0) for r in results
+                ),
+            }
+        ),
+        flush=True,
+    )
 
 if __name__ == "__main__":
     main()

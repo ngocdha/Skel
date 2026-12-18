@@ -724,12 +724,7 @@ async fn execute_prepared_patch(
         tracker,
     );
     let mut content = emitter.finish(event_ctx, result, delta.as_ref()).await?;
-    if tool_ctx
-        .step_context
-        .turn
-        .config
-        .features
-        .enabled(Feature::SkelPatch)
+    if tool_ctx.step_context.turn.config.declare_apply_patch
         && let Some(changed) = changed_lines_for_model(
             request.changes.as_ref(),
             &request.action.cwd.to_path_buf(),

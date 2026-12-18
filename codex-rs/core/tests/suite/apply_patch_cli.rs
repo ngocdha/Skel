@@ -2725,14 +2725,7 @@ async fn skel_patch_harness(skel_patch: bool) -> Result<TestCodexHarness> {
         builder
             .with_model("gpt-5.5")
             .with_model_info_override("gpt-5.5", |model| model.apply_patch_tool_type = None)
-            .with_config(move |config| {
-                if skel_patch {
-                    config
-                        .features
-                        .enable(Feature::SkelPatch)
-                        .expect("enable skel_patch");
-                }
-            })
+            .with_config(move |config| config.declare_apply_patch = skel_patch)
     })
     .await
 }

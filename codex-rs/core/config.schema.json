@@ -1459,9 +1459,6 @@
             "simplified_selection_hints": {
               "type": "boolean"
             },
-            "skel_patch": {
-              "type": "boolean"
-            },
             "skel_tools": {
               "type": "boolean"
             },
@@ -9159,9 +9156,6 @@
           "type": "boolean"
         },
         "simplified_selection_hints": {
-          "type": "boolean"
-        },
-        "skel_patch": {
           "type": "boolean"
         },
         "skel_tools": {

@@ -68,7 +68,7 @@ const CUT_MARKERS: [&str; 4] = [
     "tokens truncated",
     "chars truncated",
     "bytes omitted",
-    // The cap on the changed lines that `skel_patch` adds to a patch result.
+    // The cap on the changed lines Skel adds to a patch result.
     "Output capped at",
 ];
 

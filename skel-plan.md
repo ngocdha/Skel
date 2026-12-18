@@ -264,13 +264,14 @@ only context management on the Stage A build. The short prompt alters how
 much of the window is free, so Stage B starts after Stage A's prompt and
 tools are settled. Land each change as its own commit.
 
-**Four settings, not one per change.** This was decided on 18 December
+**Three settings, not one per change.** This was decided on 18 December
 2026 to keep Skel lean. One setting selects the Skel prompt, one the tool
-changes as a group, one the declared `apply_patch` with its diff result,
-and one the checkpoint with its meter. These are the units Phase 9
-measures. A tool change that breaks is fixed or reverted by its commit,
-since it has no switch of its own. Phase 9 removes the first three
-settings once it has measured them.
+changes as a group, and one the checkpoint with its meter. These are the
+units Phase 9 measures. A tool change that breaks is fixed or reverted by
+its commit, since it has no switch of its own. Phase 9 removes the first
+two settings once it has measured them. The declared `apply_patch` with its
+diff result had a fourth setting until the same day, when both release
+servers accepted the declaration and it became unconditional in Skel.
 
 **A change works through DeepSeek when all of these hold.**
 
@@ -326,8 +327,9 @@ has already passed live repair, compaction and cold resume.
   file just after it was patched, cut outputs, failed patches by cause
   (grammar, quoting or context mismatch), rejected argument names, and the
   size of the prompt plus tool declarations in tokens.
-- Skel does not know this model. It gets the general prompt, a
-  272,000-token window and `apply_patch` as a shell command. Set the
+- Skel does not know this model. It gets the general prompt and a
+  272,000-token window. `apply_patch` ran as a shell command until Skel
+  began declaring it on 18 December 2026. Set the
   window and output limit DeepSeek documents for the pinned revision
   before any run, since a wrong window puts compaction in the wrong place.
 - Pick the two live-check tasks from public repositories: a one-step repair
@@ -336,8 +338,9 @@ has already passed live repair, compaction and cold resume.
 #### Stage A. Prompt and tools
 
 **Progress on 18 December 2026.** The parts that need no live model are
-built behind `skel_tools` and `skel_patch`, both off by default, and pass the
-local tests. The final JSONL record carries the counters, except failed
+built and pass the local tests. The shell and `read` changes are behind
+`skel_tools`, which is off by default. Skel always declares `apply_patch`
+and returns the changed lines. The final JSONL record carries the counters, except failed
 patches caused by quoting, which Skel cannot see without a Core signal. Still
 open:
 
@@ -423,7 +426,8 @@ open:
        18 December 2026. DeepSeek has no patch declaration today and runs
        `apply_patch` as a shell command, which adds heredoc quoting to what
        the model must get right. **The probe passed on 18 December 2026.**
-       DeepSeek accepted the freeform declaration under `skel_patch`, and
+       DeepSeek accepted the freeform declaration, then behind a
+       `skel_patch` setting, and
        DeepSeek Flash at `low` effort patched through it once, passed the
        test and returned the ticket after a cold resume, with no shell
        patch. The [function form](#request-and-history-mapping) is not
@@ -436,7 +440,11 @@ open:
        patched through the shell twice and once without `apply_patch`. All
        six passed. The declaration added about 500 tokens to the first
        request, 5,482 against about 4,980. Qwen3.5-4B through Studio is still
-       untested. The shell form is no longer described in the prompt. Keep
+       untested. Skel has declared the tool unconditionally since then, for
+       every model whose catalog entry has no patch declaration. This
+       changes the tool policy, so a thread started on DeepSeek or Studio
+       before the change does not resume after it. The shell form is no
+       longer described in the prompt. Keep
        its interception, so a model that still types the command and a
        thread that recorded one both go through patch verification.
      - Return the changed lines with their new line numbers, capped at a few
@@ -454,7 +462,8 @@ open:
 
    The shell and patch handlers live in Core, so these are allowed
    [Core edits](#keep-core-whole). Apply each one to Skel only, behind the
-   tool or patch setting, so Core's own tests keep passing. Check the
+   tool setting or the host flag that declares `apply_patch`, so Core's own
+   tests keep passing. Check the
    serialized catalog, pagination and replay on both wires.
 3. **Integrate before Stage B.** Land the prompt and each tool change
    separately for review and rollback, then exercise them together.
@@ -473,7 +482,8 @@ open:
 
 **Stage A check.** The prompt and tool changes are implemented together,
 protocol and safety checks pass, the live checks pass on DeepSeek Flash,
-and turning the three Stage A settings off restores the Phase 4 behavior. Freeze the
+and turning the two Stage A settings off restores the Phase 4 behavior,
+apart from the declared `apply_patch`. Freeze the
 combined build as the base for Stage B. Retain the original Phase 4 build
 as the control for [Phase 9](#phase-9-benchmark-and-release).
 
@@ -598,9 +608,10 @@ repeated if there was one.
    Score hosted spend per verified pass first, with input, output and cache
    tokens beside it, and wall time second.
    - **Stage A.** Compare the Phase 4 build with the combined prompt and
-     tools. Attribute a gain or loss with the three Stage A settings: the
-     prompt, the tool changes and the declared `apply_patch`. Then remove
-     those settings, keeping what won.
+     tools. Attribute a gain or loss with the two Stage A settings: the
+     prompt and the tool changes. Then remove those settings, keeping what
+     won. The declared `apply_patch` has no setting, so it is measured only
+     as part of the comparison with the Phase 4 build.
    - **Stage B.** Compare the checkpoint with runtime-only compaction on
      tasks that fill the window, plus a short repair for overhead. Keep the
      meter on in both arms, so they differ only in who compacts.

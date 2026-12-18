@@ -221,7 +221,7 @@ stays in place.
 
 ### Features and tools
 
-A profile can turn on stock default features and the eight listed as
+A profile can turn on stock default features and the seven listed as
 `OPTIONAL` in [config.rs](../../codex-rs/skel/src/config.rs). Skel refuses
 any other feature at startup and on resume, including `token_budget` and
 `context_management`, whether it comes from a profile, a project or managed
@@ -231,22 +231,22 @@ Skel offers at most `exec_command`, `write_stdin` (`wait_command` under
 `skel_tools`), `apply_patch`, `read` and `request_permissions`. The [list](../../codex-rs/skel/src/tools.rs) applies to
 every request on new and resumed threads. A catalog entry cannot add to it.
 
-Two of the optional features hold the Phase 5 Stage A changes. Both are off
-until they pass the live checks on DeepSeek.
+`skel_tools` holds the Phase 5 Stage A tool changes. It is off until they
+pass the live checks on DeepSeek. It cuts shell output on line boundaries, keeping a third from the
+head and two thirds from the tail, and drops progress-bar redraws. It renames
+`write_stdin` to `wait_command` with `session_id`, `wait`, `input` and
+`stop`, removes `shell` and `login` from `exec_command`, and names every
+parameter when an argument is missing or unknown. `read` returns plain-text
+pages sized like shell output, with a continuation note, and images on
+models that accept them. Turning it on or off does not block resume.
 
-- `skel_tools` cuts shell output on line boundaries, keeping a third from the
-  head and two thirds from the tail, and drops progress-bar redraws. It renames
-  `write_stdin` to `wait_command` with `session_id`, `wait`, `input` and
-  `stop`, removes `shell` and `login` from `exec_command`, and names every
-  parameter when an argument is missing or unknown. `read` returns plain-text
-  pages sized like shell output, with a continuation note, and images on
-  models that accept them.
-- `skel_patch` declares `apply_patch` as a tool on models whose catalog entry
-  has none, and adds the changed lines with their new line numbers to the
-  result. A model that types `apply_patch` as a shell command still goes
-  through patch verification. Changing `skel_patch` changes the tool policy
-  of a model with no patch declaration, so a thread started before the change
-  does not resume after it. `skel_tools` does not block resume.
+Skel declares `apply_patch` as a tool for every model, including models
+whose catalog entry has none, such as DeepSeek and Studio models. Each
+patch result adds the changed lines with their new line numbers, up to
+3,000 characters. A model that types `apply_patch` as a shell command
+still goes through patch verification. Threads started on DeepSeek or
+Studio with a build from before 18 December 2026 do not resume, since the
+declaration changes their tool policy.
 
 ## Choose a route
 
@@ -285,9 +285,9 @@ paths also work within those permissions.
 Commands run on plain pipes with stdin closed unless `tty` is true.
 `write_stdin` waits for any running command or interrupts it with Ctrl-C, and
 sends other input only to a `tty` command. When the approval policy rejects
-escalation, Skel leaves those options out of `exec_command`. A model without a
-patch binding is told to run `apply_patch` as a shell command. The same patch
-verification and permissions apply.
+escalation, Skel leaves those options out of `exec_command`. Every model gets
+the `apply_patch` tool. A patch typed as a shell command gets the same
+verification and permissions.
 
 The result of `read` contains numbered UTF-8 text in `content` and a `next_offset`
 to use for the next page, or `null` at EOF. The first line is 1. A page
@@ -451,8 +451,9 @@ history, so Skel resends the conversation and its thinking each time. It leaves
 out the installation ID and git details that Codex attaches for OpenAI. The
 prompt still includes the working directory and project instructions.
 
-Skel does not know this model, so it uses the general prompt, a 272,000-token
-window and `apply_patch` as a shell command. `model_reasoning_effort` accepts
+Skel does not know this model, so it uses the general prompt and a
+272,000-token window. It declares `apply_patch` as a tool, which DeepSeek
+accepted in a live repair on 18 December 2026. `model_reasoning_effort` accepts
 `none`, `low`, `high` or `max` on [DeepSeek](https://api-docs.deepseek.com/guides/thinking_mode/).
 
 The same provider name works for another company's Responses API. Change

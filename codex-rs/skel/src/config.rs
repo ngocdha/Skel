@@ -66,7 +66,6 @@ const OPTIONAL: &[Feature] = &[
     Feature::RespectSystemProxy,
     Feature::UseLegacyLandlock,
     Feature::SkelTools,
-    Feature::SkelPatch,
 ];
 const DEVICE_DISABLED: &[Feature] = &[Feature::SystemProxyFallback, Feature::RespectSystemProxy];
 
@@ -780,6 +779,9 @@ pub async fn load(
     config.update_plan_enabled = false;
     // Catalog entries can select Code Mode, which Skel does not run.
     config.direct_tools = true;
+    // Declared rather than typed as a shell command, so the model need not
+    // quote a heredoc. The shell form is still intercepted and verified.
+    config.declare_apply_patch = true;
     config.analytics_enabled = Some(false);
     config.notify = None;
     for feature in [
@@ -1040,7 +1042,6 @@ stream_max_retries = 4
             "request_permissions_tool",
             "shell_snapshot_v2",
             "skel_tools",
-            "skel_patch",
         ] {
             check(feature).unwrap();
         }

@@ -1214,6 +1214,11 @@ pub struct Config {
     /// Host override that runs every model with direct tool calls. Not read from config.toml.
     pub direct_tools: bool,
 
+    /// Host override that declares `apply_patch` for models whose catalog entry
+    /// has no patch declaration, and adds the changed lines to every patch
+    /// result. Skel sets it. Not read from config.toml.
+    pub declare_apply_patch: bool,
+
     /// Policy for collecting and validating tool runtimes.
     pub tool_registry: ToolRegistryConfig,
 
@@ -1981,8 +1986,7 @@ impl Config {
             direct_tools: self.direct_tools,
             // Vertex clears the declaration because it rejects the patch tool;
             // an empty entry there means "forbidden", not "unknown".
-            declare_apply_patch: self.features.enabled(Feature::SkelPatch)
-                && !self.model_provider.is_gcp(),
+            declare_apply_patch: self.declare_apply_patch && !self.model_provider.is_gcp(),
         }
     }
 
@@ -5119,6 +5123,7 @@ impl Config {
             experimental_request_user_input_enabled,
             update_plan_enabled,
             direct_tools: false,
+            declare_apply_patch: false,
             tool_registry,
             response_process_mode,
             responses_temperature,

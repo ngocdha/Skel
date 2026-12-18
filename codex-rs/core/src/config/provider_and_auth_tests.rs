@@ -843,13 +843,10 @@ fn test_resolve_oss_provider_explicit_overrides_global() {
 }
 
 #[tokio::test]
-async fn skel_patch_declares_apply_patch_except_on_vertex() {
+async fn declare_apply_patch_holds_except_on_vertex() {
     let mut config = test_config().await;
     assert!(!config.to_models_manager_config().declare_apply_patch);
-    config
-        .features
-        .enable(Feature::SkelPatch)
-        .expect("enable skel_patch");
+    config.declare_apply_patch = true;
     assert!(config.to_models_manager_config().declare_apply_patch);
     // Vertex clears the declaration on purpose, so it must stay cleared.
     config.model_provider = ModelProviderInfo::create_gcp_provider();
