@@ -3,6 +3,8 @@ use std::io;
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 #[cfg(unix)]
+use std::os::fd::OwnedFd;
+#[cfg(unix)]
 use std::os::fd::RawFd;
 use std::process::ExitStatus;
 use std::sync::Arc;
@@ -125,6 +127,10 @@ impl fmt::Debug for PtyHandles {
 /// there is no local `PtyHandles` instance to resize directly.
 type ResizeFn = Box<dyn FnMut(TerminalSize) -> anyhow::Result<()> + Send>;
 
+/// Asks a pipe reader task to stop reading and send back its read end.
+#[cfg(unix)]
+pub(crate) type OutputHandover = oneshot::Sender<oneshot::Sender<OwnedFd>>;
+
 /// Handle for driving an interactive process (PTY or pipe).
 pub struct ProcessHandle {
     writer_tx: StdMutex<Option<mpsc::Sender<Vec<u8>>>>,
@@ -132,6 +138,9 @@ pub struct ProcessHandle {
     graceful_termination: Semaphore,
     stdout_reader: Option<JoinHandle<()>>,
     stderr_reader: Option<JoinHandle<()>>,
+    /// Pipe readers that can hand back their read ends. Empty for other backends.
+    #[cfg(unix)]
+    output_handovers: StdMutex<Vec<OutputHandover>>,
     writer_handle: StdMutex<Option<JoinHandle<()>>>,
     wait_handle: StdMutex<Option<JoinHandle<()>>>,
     exit_code: Arc<OnceLock<i32>>,
@@ -168,12 +177,20 @@ impl ProcessHandle {
             graceful_termination: Semaphore::new(/*permits*/ 1),
             stdout_reader,
             stderr_reader,
+            #[cfg(unix)]
+            output_handovers: StdMutex::new(Vec::new()),
             writer_handle: StdMutex::new(Some(writer_handle)),
             wait_handle: StdMutex::new(Some(wait_handle)),
             exit_code,
             _pty_handles: StdMutex::new(pty_handles),
             resizer: StdMutex::new(resizer),
         }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn with_output_handovers(mut self, handovers: Vec<OutputHandover>) -> Self {
+        self.output_handovers = StdMutex::new(handovers);
+        self
     }
 
     pub fn stdout_reader(&self) -> Option<AbortHandle> {
@@ -328,6 +345,36 @@ impl ProcessHandle {
         }
         self.terminate();
         self.graceful_termination.close();
+    }
+
+    /// Stop the pipe readers and return their read ends, still open, so the
+    /// caller can keep draining what the group writes. Output read after this
+    /// is not delivered. Return nothing for readers that already ended.
+    #[cfg(unix)]
+    pub async fn hand_over_output(&self) -> Vec<OwnedFd> {
+        let handovers = self
+            .output_handovers
+            .lock()
+            .map(|mut handovers| std::mem::take(&mut *handovers))
+            .unwrap_or_default();
+        let mut read_ends = Vec::with_capacity(handovers.len());
+        for handover in handovers {
+            let (reply_tx, reply_rx) = oneshot::channel();
+            if handover.send(reply_tx).is_ok()
+                && let Ok(read_end) = reply_rx.await
+            {
+                read_ends.push(read_end);
+            }
+        }
+        read_ends
+    }
+
+    /// Drop the group handle without a signal, so neither a later stop nor
+    /// dropping this handle ends the processes still running in the group.
+    pub fn detach(&self) {
+        if let Ok(mut killer) = self.killer.lock() {
+            killer.take();
+        }
     }
 
     /// The leader can exit on TERM. Wait for the final group signal before reporting completion.

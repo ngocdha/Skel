@@ -29,6 +29,8 @@ fn helpers_never_set_up_a_home() -> anyhow::Result<()> {
         // Bubblewrap without --argv0 passes the inner descriptor instead.
         ("/proc/self/fd/9", &["--inner-exe-fd=9", "--help"][..], true),
         ("skel", &["--codex-run-as-fs-helper"][..], true),
+        // With no descriptors to read, the output drain exits at once.
+        ("skel", &["--codex-run-as-output-drain"][..], true),
         ("apply_patch", &["--help"][..], false),
         // Incomplete arguments stop this helper after dispatch.
         ("skel", &["--codex-run-as-process-setup"][..], false),

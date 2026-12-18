@@ -5301,21 +5301,28 @@ async fn skel_tools_tty_command_does_not_retain_background_processes() -> Result
     Ok(())
 }
 
-/// The Linux sandbox's PID namespace still ends background processes when
-/// the command's shell exits, so nothing is retained. If the sandbox learns
-/// to keep them (Stage 4), this fixture must change.
+/// Start a server under the Linux sandbox, optionally shut the session down,
+/// and assert that the server started and then died with its shell. `tag`
+/// keeps each caller's server command line apart from the others'.
 #[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn skel_tools_background_server_dies_in_linux_sandbox() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    skip_if_sandbox!(Ok(()));
-
-    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
+async fn assert_sandboxed_background_server_dies(
+    builder: core_test_support::test_codex::TestCodexBuilder,
+    tag: u8,
+    shutdown: bool,
+) -> Result<()> {
+    let harness = Box::pin(TestCodexHarness::with_builder(builder)).await?;
     // `$$` is a namespace PID, so find the server by a unique command line.
-    let unique = std::process::id();
-    let marker = format!("sleep 3000.{unique}");
+    // The tag is part of the number, so `sleep` still accepts it.
+    let unique = format!("3000.{}{tag}", std::process::id());
+    let pattern = format!(r"sleep {}$", unique.replace('.', r"\."));
+    let started_name = format!("started.{tag}");
+    // The shell waits until the server has written its marker, so the server
+    // is known to have run before the shell exits.
     let start = json!({
-        "cmd": format!("sh -c 'exec {marker}' &"),
+        "cmd": format!(
+            "sh -c 'echo started > {started_name}; exec sleep {unique}' & i=0; \
+             while [ ! -s {started_name} ] && [ $i -lt 40 ]; do sleep 0.05; i=$((i+1)); done"
+        ),
         "yield_time_ms": 1000,
     });
     mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
@@ -5325,11 +5332,16 @@ async fn skel_tools_background_server_dies_in_linux_sandbox() -> Result<()> {
 
     let raw = harness.function_call_stdout("start").await;
     let started = parse_unified_exec_output(&raw)?;
+    let server_ran = harness.cwd().join(&started_name).exists();
+    if shutdown {
+        harness.test().codex.shutdown_and_wait().await?;
+    }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let mut running = true;
     while running && std::time::Instant::now() < deadline {
         running = std::process::Command::new("pgrep")
-            .args(["-f", &marker])
+            .args(["-f", &pattern])
+            .stdout(std::process::Stdio::null())
             .status()?
             .success();
         if running {
@@ -5338,15 +5350,258 @@ async fn skel_tools_background_server_dies_in_linux_sandbox() -> Result<()> {
     }
     if running {
         std::process::Command::new("pkill")
-            .args(["-KILL", "-f", &marker])
+            .args(["-KILL", "-f", &pattern])
             .status()?;
     }
     assert_eq!(
-        (started.exit_code, started.process_id, running),
-        (Some(0), None, false),
+        (started.exit_code, started.process_id, server_ran, running),
+        (Some(0), None, true, false),
         "{raw}"
     );
     Ok(())
+}
+
+/// The Linux sandbox's PID namespace still ends background processes when
+/// the command's shell exits, so nothing is retained. If the sandbox learns
+/// to keep them (Stage 4), this fixture must change.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_background_server_dies_in_linux_sandbox() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+
+    assert_sandboxed_background_server_dies(skel_tools_builder(), 1, /*shutdown*/ false).await
+}
+
+fn skel_tools_detached_builder() -> core_test_support::test_codex::TestCodexBuilder {
+    skel_tools_builder().with_config(|config| {
+        config.background_lifetime = codex_core::config::BackgroundLifetime::Detached;
+    })
+}
+
+/// Kills a process group when dropped, so a server that outlives the session
+/// is stopped even when the test fails.
+struct KillGroupOnDrop(String);
+
+impl Drop for KillGroupOnDrop {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", "--", &format!("-{}", self.0)])
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+fn process_group_is_alive(pgid: &str) -> Result<bool> {
+    let status = std::process::Command::new("kill")
+        .args(["-0", "--", &format!("-{pgid}")])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .context("probe process group with kill -0")?;
+    Ok(status.success())
+}
+
+/// Matches an output drain's command line but not the `pgrep` or `pkill`
+/// command lines that search for it, which other tests may run at once.
+const OUTPUT_DRAIN_PATTERN: &str = "[-]-codex-run-as-output-drain";
+
+/// The PIDs of output drain processes started by this test process. Only one
+/// test starts one.
+fn output_drains() -> Result<Vec<String>> {
+    let output = std::process::Command::new("pgrep")
+        .args([
+            "-P",
+            &std::process::id().to_string(),
+            "-f",
+            OUTPUT_DRAIN_PATTERN,
+        ])
+        .output()?;
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .map(str::to_string)
+        .collect())
+}
+
+fn session_id(pid: &str) -> Result<String> {
+    let output = std::process::Command::new("ps")
+        .args(["-o", "sess=", "-p", pid])
+        .output()?;
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// Wait until this test process has no output drain process left. Return
+/// false, after killing any that remain, if one still runs after five seconds.
+async fn wait_for_no_output_drain() -> Result<bool> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if output_drains()?.is_empty() {
+            return Ok(true);
+        }
+        if std::time::Instant::now() >= deadline {
+            // It has its own session and no parent-death signal, so it would
+            // outlive the test.
+            std::process::Command::new("pkill")
+                .args([
+                    "-KILL",
+                    "-P",
+                    &std::process::id().to_string(),
+                    "-f",
+                    OUTPUT_DRAIN_PATTERN,
+                ])
+                .status()?;
+            return Ok(false);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A writer that records its process group, then writes 8 KiB and bumps a
+/// counter every 50 ms. Without a reader its pipe fills in under half a second.
+fn background_writer_command(
+    pgid_path: &std::path::Path,
+    counter_path: &std::path::Path,
+) -> String {
+    format!(
+        "echo $$ > \"{pgid}\"; i=0; while :; do i=$((i+1)); printf '%8192s\\n' tick; echo $i > \"{counter}\"; sleep 0.05; done &",
+        pgid = pgid_path.display(),
+        counter = counter_path.display(),
+    )
+}
+
+/// What became of a background writer after shutdown.
+#[derive(Debug, PartialEq, Eq)]
+struct WriterAfterShutdown {
+    /// The counter advanced after the unread pipe would have filled.
+    advanced: bool,
+    group_alive: bool,
+    foreground_alive: bool,
+    /// For each output drain right after shutdown: whether it runs in a
+    /// session other than this process's, so it outlives this process's
+    /// session and process group.
+    drains_in_own_session: Vec<bool>,
+}
+
+/// Start the writer and a foreground command, shut the session down, and
+/// report what became of them.
+async fn shutdown_with_background_writer(
+    builder: core_test_support::test_codex::TestCodexBuilder,
+) -> Result<WriterAfterShutdown> {
+    let harness = Box::pin(TestCodexHarness::with_builder(builder)).await?;
+    let temp_dir = tempfile::tempdir()?;
+    let pgid_path = temp_dir.path().join("pgid");
+    let counter_path = temp_dir.path().join("counter");
+    let foreground_pid_path = temp_dir.path().join("foreground_pid");
+    let start = json!({
+        "cmd": background_writer_command(&pgid_path, &counter_path),
+        "yield_time_ms": 1000,
+    });
+    let foreground = json!({
+        "cmd": format!("echo $$ > \"{}\"; exec sleep 3000", foreground_pid_path.display()),
+        "yield_time_ms": 250,
+    });
+    mount_skel_tools_calls(
+        &harness,
+        &[
+            ("start", "exec_command", start),
+            ("foreground", "exec_command", foreground),
+        ],
+    )
+    .await?;
+    // Guard the writer before a failed turn returns: dropping the harness
+    // would detach it.
+    let submitted = harness.submit("start a writer").await;
+    let group = KillGroupOnDrop(wait_for_pid_file(&pgid_path).await?);
+    submitted?;
+    let foreground_pid = wait_for_pid_file(&foreground_pid_path).await?;
+    let _foreground = KillGroupOnDrop(foreground_pid.clone());
+    wait_for_file_text(&counter_path).await?;
+
+    harness.test().codex.shutdown_and_wait().await?;
+    let own_session = session_id(&std::process::id().to_string())?;
+    let drains_in_own_session = output_drains()?
+        .iter()
+        .map(|pid| Ok(session_id(pid)? != own_session))
+        .collect::<Result<Vec<bool>>>()?;
+    let foreground_alive = wait_for_process_exit(&foreground_pid).await.is_err();
+
+    // Unread, the writer's pipe would fill by now and block it.
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let first = fs::read_to_string(&counter_path)?;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let later = fs::read_to_string(&counter_path)?;
+    let group_alive = process_group_is_alive(&group.0)?;
+    Ok(WriterAfterShutdown {
+        advanced: first != later,
+        group_alive,
+        foreground_alive,
+        drains_in_own_session,
+    })
+}
+
+/// With the detached setting, shutdown leaves a retained writer running and
+/// starts one drain process in a session of its own to read its output: the
+/// counter keeps advancing, so the writer neither blocks nor dies of SIGPIPE.
+/// A foreground command still ends, and the drain process exits once the
+/// writer is killed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_detached_background_writer_outlives_shutdown() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let outcome = shutdown_with_background_writer(skel_tools_detached_builder()).await;
+    // The guards inside killed the writer; its drain process then sees EOF.
+    let drain_exited = wait_for_no_output_drain().await?;
+    assert_eq!(
+        outcome?,
+        WriterAfterShutdown {
+            advanced: true,
+            group_alive: true,
+            foreground_alive: false,
+            drains_in_own_session: vec![true],
+        }
+    );
+    assert!(
+        drain_exited,
+        "the drain process should exit with the writer"
+    );
+    Ok(())
+}
+
+/// With the default setting, shutdown still kills the retained writer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_shutdown_kills_background_writer_by_default() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let outcome = shutdown_with_background_writer(skel_tools_builder()).await?;
+    // The detached test, which may run alongside, owns any drain seen here.
+    assert_eq!(
+        (
+            outcome.advanced,
+            outcome.group_alive,
+            outcome.foreground_alive
+        ),
+        (false, false, false)
+    );
+    Ok(())
+}
+
+/// Under the Linux sandbox nothing is retained, so the detached setting
+/// changes nothing: the server still dies with its shell and at shutdown.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_detached_background_server_still_dies_in_linux_sandbox() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+
+    assert_sandboxed_background_server_dies(
+        skel_tools_detached_builder(),
+        2,
+        /*shutdown*/ true,
+    )
+    .await
 }
 
 /// A thread that recorded `write_stdin` resumes on the Responses wire after

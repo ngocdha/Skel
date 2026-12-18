@@ -1882,6 +1882,87 @@ async fn pipe_forget_empty_group_keeps_a_live_group_and_sends_nothing() -> anyho
     Ok(())
 }
 
+/// Kills a process group when dropped, so a failed test leaves nothing running.
+#[cfg(unix)]
+struct KillGroupOnDrop(libc::pid_t);
+
+#[cfg(unix)]
+impl Drop for KillGroupOnDrop {
+    fn drop(&mut self) {
+        // SAFETY: killpg only signals the test's own process group.
+        unsafe { libc::killpg(self.0, libc::SIGKILL) };
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pipe_detach_hands_over_output_and_leaves_the_group_running() -> anyhow::Result<()> {
+    use std::io::Read;
+
+    let env_map: HashMap<String, String> = std::env::vars().collect();
+    let marker = "__codex_bg_pid:";
+    let script = format!("while :; do echo tick; sleep 0.05; done & echo {marker}$!; exit 0");
+    let (program, args) = shell_command(&script);
+    let spawned = spawn_pipe_process(&program, &args, Path::new("."), &env_map, &None, &[]).await?;
+    let (session, mut output_rx, exit_rx) = combine_spawned_output(spawned);
+    let bg_pid = match wait_for_marker_pid(&mut output_rx, marker, /*timeout_ms*/ 2_000).await {
+        Ok(pid) => pid,
+        Err(err) => {
+            session.terminate();
+            return Err(err);
+        }
+    };
+    // SAFETY: getpgid only reads the test's own child.
+    let group_guard = KillGroupOnDrop(unsafe { libc::getpgid(bg_pid) });
+    tokio::time::timeout(tokio::time::Duration::from_secs(5), exit_rx).await??;
+
+    let read_ends = session.hand_over_output().await;
+    session.detach();
+    // The handle no longer owns the group, and detaching sent no signal.
+    let owned = session.process_group_alive();
+    let group_alive = crate::process_group::process_group_exists(group_guard.0 as u32);
+    drop(session);
+    tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
+    let survived = process_exists(bg_pid)?;
+
+    // The stdout read end is still the live pipe.
+    let mut read_ends = read_ends.into_iter();
+    let mut stdout = std::fs::File::from(
+        read_ends
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("no stdout read end"))?,
+    );
+    let mut ticks = String::new();
+    while !ticks.contains("tick\n") {
+        let mut buf = [0u8; 256];
+        let read = tokio::task::block_in_place(|| stdout.read(&mut buf))?;
+        anyhow::ensure!(read > 0, "stdout closed early: {ticks:?}");
+        ticks.push_str(&String::from_utf8_lossy(&buf[..read]));
+    }
+
+    // Draining ends once the group is gone and the pipes reach EOF.
+    let mut rest: Vec<std::os::fd::OwnedFd> = read_ends.collect();
+    rest.push(stdout.into());
+    let handed_over = rest.len();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        crate::output_drain::drain_to_eof(rest);
+        let _ = done_tx.send(());
+    });
+    drop(group_guard);
+    let drained = tokio::task::block_in_place(|| {
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .is_ok()
+    });
+
+    assert_eq!(
+        (handed_over, owned, group_alive, survived, drained),
+        (2, false, true, true, true)
+    );
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 #[path = "spawn_helper_tests.rs"]
 pub(crate) mod spawn_helper_tests;

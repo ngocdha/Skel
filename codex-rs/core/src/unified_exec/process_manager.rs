@@ -2073,6 +2073,66 @@ impl UnifiedExecProcessManager {
         .await;
     }
 
+    /// Let retained background groups outlive the session, for
+    /// `BackgroundLifetime::Detached`. Unsandboxed and seatbelt groups leave
+    /// the store without a signal, and one drain process started from
+    /// `drain_exe` keeps reading their output to EOF. Other processes stay for
+    /// `terminate_all_processes`. If the drain process cannot start, the groups
+    /// are killed instead, since nothing would read their output.
+    pub(crate) async fn detach_background_processes(&self, drain_exe: Option<&std::path::Path>) {
+        let mut entries: Vec<ProcessEntry> = Vec::new();
+        {
+            let mut store = self.process_store.lock().await;
+            let ids: Vec<i32> = store
+                .processes
+                .iter()
+                .filter(|(_, entry)| entry.process.background_detachable())
+                .map(|(id, _)| *id)
+                .collect();
+            for process_id in ids {
+                entries.extend(store.remove(process_id));
+            }
+        }
+        if entries.is_empty() {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            let mut read_ends = Vec::new();
+            for entry in &entries {
+                unregister_network_approval_for_entry(entry);
+                read_ends.extend(entry.process.hand_over_background_output().await);
+            }
+            let drained = match drain_exe {
+                Some(exe) => codex_utils_pty::spawn_output_drain(exe, read_ends),
+                None => Err(std::io::Error::other("no executable to drain output")),
+            };
+            match drained {
+                Ok(()) => {
+                    for entry in &entries {
+                        entry.process.detach_background();
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        "stopping background processes: cannot drain their output: {err}"
+                    );
+                    for entry in &entries {
+                        entry.process.terminate();
+                    }
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = drain_exe;
+            for entry in &entries {
+                unregister_network_approval_for_entry(entry);
+                entry.process.terminate();
+            }
+        }
+    }
+
     pub(crate) async fn resolve_terminal(
         &self,
         process_id: i32,

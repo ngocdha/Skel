@@ -991,6 +991,16 @@ fn pruning_evicts_background_groups_after_finished_and_before_live() {
 
 #[cfg(unix)]
 async fn local_shell_process(script: &str) -> anyhow::Result<Arc<UnifiedExecProcess>> {
+    local_shell_process_in(script, SandboxType::None).await
+}
+
+/// A local shell process recorded as running under `sandbox_type`. Nothing
+/// actually sandboxes it.
+#[cfg(unix)]
+async fn local_shell_process_in(
+    script: &str,
+    sandbox_type: SandboxType,
+) -> anyhow::Result<Arc<UnifiedExecProcess>> {
     let spawned = codex_utils_pty::spawn_pipe_process_no_stdin(
         "/bin/sh",
         &["-c".to_string(), script.to_string()],
@@ -1002,7 +1012,7 @@ async fn local_shell_process(script: &str) -> anyhow::Result<Arc<UnifiedExecProc
     .await?;
     Ok(Arc::new(UnifiedExecProcess::from_spawned(
         spawned,
-        SandboxType::None,
+        sandbox_type,
     )))
 }
 
@@ -1184,6 +1194,145 @@ async fn stopping_a_retained_group_terms_it_and_ends_retention() -> anyhow::Resu
             std::fs::read_to_string(&marker_path).ok(),
         ),
         (true, false, true, true, Some("term\n".to_string()))
+    );
+    Ok(())
+}
+
+/// Start `job` in the background of a shell that records its group ID and
+/// exits, and keep the group. Return the process and its group ID.
+#[cfg(unix)]
+async fn retained_group(
+    dir: &std::path::Path,
+    name: &str,
+    job: &str,
+    sandbox_type: SandboxType,
+) -> anyhow::Result<(Arc<UnifiedExecProcess>, libc::pid_t)> {
+    let group_path = dir.join(name);
+    let process = local_shell_process_in(
+        &format!(
+            "printf %s $$ > '{group}'; {job} & exit 0",
+            group = group_path.display(),
+        ),
+        sandbox_type,
+    )
+    .await?;
+    process.retain_background();
+    process.wait_for_exit().await;
+    let process_group_id = std::fs::read_to_string(&group_path)?.trim().parse()?;
+    Ok((process, process_group_id))
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn detach_leaves_a_group_whose_stop_was_cut_short_to_be_killed() -> anyhow::Result<()> {
+    use futures::FutureExt;
+
+    let (_, turn) = crate::session::tests::make_session_and_context().await;
+    let manager = UnifiedExecProcessManager::default();
+    let dir = tempfile::tempdir()?;
+    // The job ignores TERM, so only the stop's final kill would end it.
+    let (process, process_group_id) = retained_group(
+        dir.path(),
+        "group",
+        "sh -c 'trap \"\" TERM; sleep 30 & wait'",
+        SandboxType::None,
+    )
+    .await?;
+    store_local_process(
+        &mut *manager.process_store.lock().await,
+        &turn,
+        /*process_id*/ 1000,
+        &process,
+    );
+    // Let the job ignore TERM before it is stopped.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let detachable_before = process.background_detachable();
+
+    // The stop sends TERM and is dropped during its grace period, as when
+    // shutdown aborts the turn that asked for it.
+    let cut_short = process.terminate_gracefully().now_or_never().is_none();
+    let after_stop = (
+        process.background_retained(),
+        process.background_detachable(),
+    );
+    manager
+        .detach_background_processes(/*drain_exe*/ None)
+        .await;
+    let kept = manager
+        .process_store
+        .lock()
+        .await
+        .processes
+        .contains_key(&1000);
+    manager.terminate_all_processes(/*graceful*/ false).await;
+    let emptied = wait_for_group_exit(process_group_id).await;
+
+    assert_eq!(
+        (detachable_before, cut_short, after_stop, kept, emptied),
+        (true, true, (true, false), true, true)
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn detach_takes_only_unsandboxed_and_seatbelt_groups() -> anyhow::Result<()> {
+    let (_, turn) = crate::session::tests::make_session_and_context().await;
+    let manager = UnifiedExecProcessManager::default();
+    let dir = tempfile::tempdir()?;
+    let mut groups = Vec::new();
+    let mut states = Vec::new();
+    for (process_id, sandbox_type) in [
+        (1000, SandboxType::None),
+        (1001, SandboxType::MacosSeatbelt),
+        (1002, SandboxType::LinuxSeccomp),
+    ] {
+        let (process, process_group_id) = retained_group(
+            dir.path(),
+            &process_id.to_string(),
+            "sleep 30",
+            sandbox_type,
+        )
+        .await?;
+        store_local_process(
+            &mut *manager.process_store.lock().await,
+            &turn,
+            process_id,
+            &process,
+        );
+        states.push((
+            process.background_retained(),
+            process.background_detachable(),
+        ));
+        groups.push(process_group_id);
+    }
+
+    // Without a drain the detachable groups leave the store and are killed.
+    manager
+        .detach_background_processes(/*drain_exe*/ None)
+        .await;
+    let mut kept: Vec<i32> = manager
+        .process_store
+        .lock()
+        .await
+        .processes
+        .keys()
+        .copied()
+        .collect();
+    kept.sort_unstable();
+    manager.terminate_all_processes(/*graceful*/ false).await;
+    let mut emptied = Vec::new();
+    for process_group_id in groups {
+        emptied.push(wait_for_group_exit(process_group_id).await);
+    }
+
+    assert_eq!(
+        (states, kept, emptied),
+        (
+            vec![(true, true), (true, true), (true, false)],
+            vec![1002],
+            vec![true, true, true],
+        )
     );
     Ok(())
 }

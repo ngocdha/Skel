@@ -18,7 +18,9 @@ use anyhow::Context;
 use anyhow::ensure;
 use clap::Parser;
 use clap::Subcommand;
+use clap::ValueEnum;
 use codex_config::ProfileV2Name;
+use codex_core::config::BackgroundLifetime;
 use codex_core_api::Arg0DispatchPaths;
 use codex_core_api::AuthManager;
 use codex_core_api::CodexAppsToolsCache;
@@ -71,8 +73,41 @@ struct Args {
     /// Write versioned JSON lines. Disables interactive approvals.
     #[arg(long, global = true)]
     json: bool,
+    /// At exit, stop the processes commands left in the background (session),
+    /// or leave unsandboxed ones running (detached, unattended runs only).
+    #[arg(
+        long,
+        global = true,
+        value_enum,
+        default_value_t,
+        value_name = "LIFETIME"
+    )]
+    background: Background,
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+/// What happens at exit to processes that commands left running in the background.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+enum Background {
+    #[default]
+    Session,
+    Detached,
+}
+
+/// Map `--background` to the core setting. Only an unattended run may leave
+/// processes running after Skel exits.
+fn background_lifetime(background: Background, batch: bool) -> anyhow::Result<BackgroundLifetime> {
+    match background {
+        Background::Session => Ok(BackgroundLifetime::Session),
+        Background::Detached => {
+            ensure!(
+                batch,
+                "--background detached needs an unattended run: use exec, --json or piped stdin"
+            );
+            Ok(BackgroundLifetime::Detached)
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -122,6 +157,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     let batch = args.json
         || matches!(args.command, Some(Command::Exec { .. }))
         || !std::io::stdin().is_terminal();
+    let background = background_lifetime(args.background, batch)?;
     let (resume, prompt, ephemeral, confirm_legacy_route) = match args.command {
         Some(Command::Exec { prompt, ephemeral }) => (None, prompt, ephemeral, false),
         Some(Command::Resume {
@@ -171,6 +207,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     )
     .await?;
     prompt::apply(&mut config, batch);
+    config.background_lifetime = background;
     let subscription = match args.verified_chatgpt_account {
         Some(label) => {
             let source = chatgpt::authorize(&mut config, &label).await?;
@@ -392,4 +429,40 @@ async fn start(
         }
     };
     Ok((manager, thread, info.truncation_policy.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detached_background_needs_an_unattended_run() {
+        let err = background_lifetime(Background::Detached, /*batch*/ false)
+            .expect_err("an interactive run must not detach");
+        assert!(
+            err.to_string()
+                .contains("--background detached needs an unattended run"),
+            "{err}"
+        );
+        assert_eq!(
+            background_lifetime(Background::Detached, /*batch*/ true).ok(),
+            Some(BackgroundLifetime::Detached)
+        );
+        for batch in [false, true] {
+            assert_eq!(
+                background_lifetime(Background::Session, batch).ok(),
+                Some(BackgroundLifetime::Session)
+            );
+        }
+    }
+
+    #[test]
+    fn background_parses_after_the_subcommand_and_defaults_to_session() {
+        let args = Args::try_parse_from(["skel", "exec", "--background", "detached", "hi"])
+            .expect("parse");
+        assert_eq!(args.background, Background::Detached);
+        let args = Args::try_parse_from(["skel", "--profile", "p"]).expect("parse");
+        assert_eq!(args.background, Background::Session);
+        assert!(Args::try_parse_from(["skel", "--background", "forever"]).is_err());
+    }
 }

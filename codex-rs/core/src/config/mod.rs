@@ -653,6 +653,18 @@ pub enum ThreadStoreConfig {
     InMemory { id: String },
 }
 
+/// What happens at shutdown to the processes a command left running in the
+/// background. Only groups kept under Skel's `skel_tools` setting read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BackgroundLifetime {
+    /// Stop them when the session shuts down.
+    #[default]
+    Session,
+    /// Leave unsandboxed and seatbelt groups running after shutdown, for
+    /// unattended runs whose results are checked after the host exits.
+    Detached,
+}
+
 /// Provider resolved by the host for Guardian inference on this thread.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GuardianInferenceProvider {
@@ -1227,6 +1239,10 @@ pub struct Config {
 
     /// Explicit sampling temperature for Responses generation requests.
     pub responses_temperature: Option<f64>,
+
+    /// Host override for background processes left by commands at shutdown.
+    /// Skel sets it. Not read from config.toml.
+    pub background_lifetime: BackgroundLifetime,
 
     /// Configuration for the experimental code-mode tool surface.
     pub code_mode: CodeModeConfig,
@@ -5127,6 +5143,7 @@ impl Config {
             tool_registry,
             response_process_mode,
             responses_temperature,
+            background_lifetime: BackgroundLifetime::Session,
             code_mode,
             background_terminal_max_timeout,
             thread_unload_delay,

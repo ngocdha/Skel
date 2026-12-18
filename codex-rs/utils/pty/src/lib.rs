@@ -8,6 +8,14 @@ pub use child_command::ProcessMode;
 pub use child_command::SpawnFallback;
 #[cfg(target_os = "linux")]
 mod linux_fds;
+#[cfg(unix)]
+mod output_drain;
+#[cfg(unix)]
+pub use output_drain::OUTPUT_DRAIN_ARG1;
+#[cfg(unix)]
+pub use output_drain::run_output_drain_main;
+#[cfg(unix)]
+pub use output_drain::spawn_output_drain;
 pub mod pipe;
 mod process;
 pub mod process_group;
