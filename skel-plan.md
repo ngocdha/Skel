@@ -144,16 +144,16 @@ and re-estimate qualification work from the prototype results.
 **The remaining phases run in the order 4, 6, 5, 7, 8, 9.** On 16 December
 2026 the deletions in Phase 6 moved ahead of Phase 5. The numbers stay the
 same so that existing links and records still make sense. A trial left Skel's
-Linux dependency tree identical, so deleting first does not disturb the
-Phase 5 comparison, and Phase 5 is then built on the repository that ships.
-The Phase 5 task set, runner and pilot touch no crate. Build them alongside
-Phase 6 so the deletions do not hold them up.
+Linux dependency tree identical, so deleting first does not disturb
+Phase 5, and Phase 5 is then built on the repository that ships.
 
 **Phase 5 is committed work.** On 16 December 2026 model-managed context
 became its second stage, following the
 [design critique](docs/skel/design-critique.md). Deleting applications
 cannot show whether a model can manage its own context, and that answer
-decides how much of the fork is worth keeping. The **21.5–38 day**
+decides how much of the fork is worth keeping. On 18 December 2026 the
+phase stopped measuring. It adopts the Pi, Freehand and oppi designs once
+they work through DeepSeek, and Phase 9 measures them. The **21.5–38 day**
 subtotal covers the other scheduled phases through packaging, excluding
 conditional Phase 3.5. Estimate Stage A against the Phase 4 baseline and
 Stage B against the Stage A build. Include implementation, cross-platform verification and rollback in
@@ -174,10 +174,10 @@ The Phase 6 estimate was never revised after the trial.
 | [3.5. Integrate the Claude CLI adapter](#phase-35-integrate-the-claude-cli-adapter) | 2–4 | Conditional on Phase 2.6 passing and Phase 3 completion |
 | [4. Qualify both protocols](#phase-4-qualify-both-protocols) | 3–5 | Qualify both Responses routes and keep the Chat and Claude fixtures passing. The ChatGPT and Claude subscription routes are experimental and do not gate this phase. Pass the native Linux build and smoke suite before pruning. |
 | [6. Remove unused applications](#phase-6-remove-unused-applications) | 3–6 | Runs before Phase 5. The outer applications go first, then the optional runtimes, in two commits. Core stays whole. Skel's dependency tree is unchanged, the Linux suite passes and Core's own tests are accounted for. |
-| [5. Minimal prompt, minimal toolset and model-managed context](#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context) | Scope after Phase 4 | Stage A qualifies the combined prompt and tools. Stage B compares model-chosen checkpoints, notes and runtime-managed context. Both are tested on DeepSeek V4.1 Flash, on the repository Phase 6 leaves. |
+| [5. Minimal prompt, minimal toolset and model-managed context](#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context) | Scope after Phase 4 | Stage A adopts the short prompt and the four tools. Stage B adopts model-chosen checkpoints with a context meter. Each becomes the default once it works through DeepSeek V4.1 Flash, on the repository Phase 6 leaves. No performance is measured here. |
 | [7. Simplify the remaining repository](#phase-7-simplify-the-remaining-repository) | 2–4 | Product-only build, install and CI. The model catalog is trimmed once Phase 5 has settled the prompt. No further Core cuts. |
-| [8. Requalify context management after pruning](#phase-8-requalify-context-management-after-pruning) | Up to 2 | The Phase 5 Stage B fixtures pass on the Phase 7 build. The paired comparison is repeated only if Phase 7 changed what Skel sends. |
-| [9. Benchmark and release](#phase-9-benchmark-and-release) | 3–5 | Paired results, compatibility record and tested rollback |
+| [8. Requalify context management after pruning](#phase-8-requalify-context-management-after-pruning) | Up to 2 | The Phase 5 Stage B fixtures pass on the Phase 7 build. The live DeepSeek checks are repeated only if Phase 7 changed what Skel sends. |
+| [9. Benchmark and release](#phase-9-benchmark-and-release) | 3–5, plus the workload | The task set and runner, paired results for the Phase 5 defaults, compatibility record and tested rollback |
 
 ### Phase 0. Freeze the control
 
@@ -476,7 +476,7 @@ so a brief one could be missed.
    x86-64 on 16 December 2026, in [run 49753413752](https://github.com/ngocdha/Skel/actions/runs/49753413752).
    The release build passed on 17 December 2026, in [run 49970949982](https://github.com/ngocdha/Skel/actions/runs/49970949982).
 5. [Responses temperature](docs/skel/README.md#set-the-responses-temperature)
-   is implemented for Phase 5 prompt comparisons. Fixtures cover omission,
+   is implemented for the Phase 9 prompt comparisons. Fixtures cover omission,
    explicit zero, retries and visible rejection without dropping the field.
    The [Qwen probes](docs/skel/device-qwen.md#responses-temperature-probes)
    passed on llama.cpp. [DeepSeek](docs/skel/README.md#verify-deepseek-responses)
@@ -597,7 +597,7 @@ commit 1 must also fix the Nextest configuration, and three crates besides Core
 have tests that stop passing.
 
 1. **Save the stock control.** Build stock Codex at `e783d554bf` on the machine
-   that will run the Phase 5 comparison. Start it once, record its hash and keep
+   that will run the Phase 9 comparison. Start it once, record its hash and keep
    it outside the repository. The [baseline build](docs/skel/baseline/README.md)
    is for macOS and has no Code Mode host. The binary no longer has to run
    against DeepSeek before anything is deleted, because Git can always restore
@@ -673,63 +673,63 @@ Phase 4 build with the same fixtures. Explain every remaining app-server-related
 
 **One phase, two stages, after the deletions.** Changes to Rust code start once
 [Phase 6](#phase-6-remove-unused-applications) has passed. Stage A pairs a
-Freehand-inspired minimal prompt with a Pi-inspired minimal toolset. Stage B
-finds out whether a model can decide what to forget. On 16 December 2026
+Freehand-inspired minimal prompt with a Pi-inspired minimal toolset and
+oppi's tool results. Stage B adds Freehand's checkpoint and context meter,
+so the model decides what to forget. On 16 December 2026
 the context work moved here from Phase 8, following the
 [design critique](docs/skel/design-critique.md), and the two were merged
-because they share a model, a workload and their prerequisites.
+because they share a model and their prerequisites.
 
-**Keep the two measurements separate.** Stage A changes the prompt and
-tools against the frozen Phase 4 build, with runtime context management
-unchanged. Phase 6 must leave Skel's dependency tree as it was, so that build
-is still the right control. Stage B changes only context management against the frozen
-Stage A build. The short prompt alters how much of the window is free, so
-Stage B starts after Stage A's prompt and tools are settled. Land each
-change as its own commit behind its own opt-in setting.
+**Adopt the designs here and measure them later.** This was decided on
+18 December 2026. Phase 5 builds the ideas taken from Pi, Freehand and oppi
+and makes them Skel's defaults once they work through DeepSeek. It runs no
+performance comparison. The matched workload, the control arms, the stock
+Codex control and spend per verified pass all move to
+[Phase 9](#phase-9-benchmark-and-release). This replaces the rule of
+16 December, which adopted a change on equal quality and fewer tokens.
+
+**Keep the stages in order.** Stage A changes the prompt and tools on the
+Phase 4 build, with runtime context management unchanged. Stage B changes
+only context management on the Stage A build. The short prompt alters how
+much of the window is free, so Stage B starts after Stage A's prompt and
+tools are settled. Land each change as its own commit.
+
+**Four settings, not one per change.** This was decided on 18 December
+2026 to keep Skel lean. One setting selects the Skel prompt, one the tool
+changes as a group, one the declared `apply_patch` with its diff result,
+and one the checkpoint with its meter. These are the units Phase 9
+measures. A tool change that breaks is fixed or reverted by its commit,
+since it has no switch of its own. Phase 9 removes the first three
+settings once it has measured them.
+
+**A change works through DeepSeek when all of these hold.**
+
+- **Fixtures.** The local fixtures pass on both wires, on macOS and Linux,
+  with the safety and protocol gates.
+- **Request.** DeepSeek accepts the request with the new prompt and tool
+  declarations.
+- **Live checks.** A one-step repair at `low` effort and a multi-step task
+  at `high` effort each finish with a verified result. Each changed tool is
+  called at least once and its result returns to the model. A cold resume
+  of the multi-step task continues correctly.
+- **Rollback.** Turning its setting off restores the earlier behavior.
 
 **Test on DeepSeek V4.1 Flash alone.** This was decided on 16 December 2026
 and replaces the earlier per-model comparison, the Nanbeige prompt test
 and a same-day choice of Claude Opus 5.5. The 1214 revision has moved
 closer to the frontier, and the [DeepSeek route](docs/skel/README.md#use-deepseek)
-has already passed live repair, compaction and cold resume. Run each
-control and candidate at the same reasoning effort.
+has already passed live repair, compaction and cold resume.
 
 - **Effort.** DeepSeek accepts `none`, `low`, `high` and `max`, with no
   medium. Use `low` for small tasks, such as plumbing checks and one-step
   repairs, and `high` for agentic workflows.
 - **Pin the revision.** The example profile names `deepseek-flash`, which
-  can move. Record the dated revision the API reports with every result
-  and stop a comparison if it changes midway.
-
-**Know what this route can show.** Record these points with every result.
-
-- **Score dollars first.** The route bills per token, so use hosted spend
-  per verified pass as the primary measure, with input, output and cache
-  tokens beside it. Report wall time second.
-- **Run stock Codex as a second control.** It accepts a custom Responses
-  provider, so it should reach the same endpoint, but nobody has run it
-  there yet. Give it the same short prompt and its closest tools. A win
-  that a stock configuration file reproduces weakens the case for the fork.
-  Use a frozen binary built at the fork's base revision, kept outside the
-  repository as Phase 0 requires. The comparison must not depend on the old
-  targets still building here, because Phase 6 has removed them.
+  can move. Record the dated revision the API reports with every live check.
 - **Sampling is not fixed.** DeepSeek ignores temperature while thinking.
-  Repeat each task enough to see the spread before comparing arms.
-- **The result is for this model.** In the Freehand paper an earlier Flash
-  used about 25% fewer input tokens under Freehand and scored 23.8%
-  against 28.9% for DeepSeek's own harness. That is acceptable, because
-  Flash is the model Skel ships for. A second model is optional and is
-  needed only to claim the result holds elsewhere. If Stage B fails here,
-  the cause may be the model and not the idea, so keep the feature opt-in
-  and retest when the release model changes.
-
-**Adopt on equal quality and fewer tokens.** The goal already commits to
-this design, so neither stage has to beat the control by a set margin to
-become the default. Adopt a change when the safety and protocol gates pass,
-the 12 development tasks show no net task loss and no family regresses,
-and spend per verified pass falls. Report the interval. Twelve tasks run
-once cannot bound a three-point margin, so size a larger confirmation from
-pilot disagreements only if a tighter claim is needed.
+  Repeat a failed live check before treating it as a defect.
+- **Public code only.** This route sends prompts and code to DeepSeek, so
+  use only tasks from public repositories. Set a spend ceiling for the
+  live checks.
 
 **Before either stage**, complete the shared setup.
 
@@ -750,7 +750,8 @@ pilot disagreements only if a tighter claim is needed.
   repairs, and the Phase 4 control will include the fixes. Finding 5 waits for
   Chat work, 6 is extra protection and 10 belongs with the live sign-out check.
 - Report reads, token usage, compactions and stop reasons in JSONL as
-  content-free counters, so runs can be compared without raw session logs.
+  content-free counters. The live checks read them to confirm a tool was
+  used, and Phase 9 compares runs with them without raw session logs.
   Add the counters the [oppi findings](#design-precedents) need: reads of a
   file just after it was patched, cut outputs, failed patches by cause
   (grammar, quoting or context mismatch), rejected argument names, and the
@@ -759,19 +760,8 @@ pilot disagreements only if a tighter claim is needed.
   272,000-token window and `apply_patch` as a shell command. Set the
   window and output limit DeepSeek documents for the pinned revision
   before any run, since a wrong window puts compaction in the wrong place.
-- Set a spend ceiling in the runner and estimate the total from the pilot.
-  This route sends prompts and code to DeepSeek, so use only tasks from
-  public repositories.
-- Run the frozen stock Codex binary against the same endpoint once, to
-  confirm the second control works before the comparison depends on it.
-  Phase 6 saves this binary and no longer waits for this run.
-- Build the [matched workload](#workload-and-controls) and its runner once
-  for both stages. No task set exists yet, and this is the longest piece
-  of setup. Build the 12 development tasks now. The 24-task holdout is optional
-  and is built only to publish a claim. Estimate the rest after pinning the first two tasks.
-- Run the two-task pilot before the tool redesign. Use the Phase 4 build
-  with the short prompt set through `model_instructions_file`. It gives the
-  effect size and the cost of a run before the larger work starts.
+- Pick the two live-check tasks from public repositories: a one-step repair
+  and a multi-step task. Each needs a verifier that fails before the fix.
 
 #### Stage A. Prompt and tools
 
@@ -785,28 +775,29 @@ pilot disagreements only if a tighter claim is needed.
      Keep an explicit user prompt override working.
    - Trace which other catalog messages reach Skel's requests, such as approval,
      permission and compaction text. Replace only what Skel uses.
-   - Compare against the general prompt on the matched workload with
-     DeepSeek Flash, the only model this phase is tested on. Keep the bundled prompts
-     selectable until the new prompt meets the quality gate.
+   - Check it through DeepSeek Flash, the only model this phase is tested
+     on. Keep the bundled prompts selectable through the prompt setting
+     until Phase 9 has measured the new one.
    - Then remove the rewrites of `functions.exec` and `apply_patch` guidance in
      [model_info.rs](codex-rs/models-manager/src/model_info.rs).
    - Name exactly the four tools below and no others. Add one line telling
      the model to prefer the task's own facts, such as dates, versions and
      paths, over its assumptions. On unattended runs only, add that no one
      will answer questions, so the model should finish, verify and summarize.
-   - Record the size of the prompt plus tool declarations with every result.
+   - Record the size of the prompt plus tool declarations in the counters.
      oppi's comes to about 820 tokens. Treat that as a reference, not a gate.
 2. **Redesign the four tools.** Skel ships `exec_command`, `wait_command`,
    [`read`](codex-rs/skel/src/read.rs) and `apply_patch`, as decided on
    18 December 2026. Keep search, builds and tests in the shell. Every route
    already exposes this set, so the work is in how the tools behave. Several
    changes below come from [oppi](#design-precedents), whose numbers are from
-   other harnesses and models. Treat each as a hypothesis for DeepSeek Flash.
+   other harnesses and models. They are adopted here and measured on
+   DeepSeek Flash in Phase 9.
    - **Long shell output.** Save the full text to a file when a result is cut,
      and return its path. Decide who can read the file and when it is deleted.
      Move this into Phase 4 if cut output makes live runs fail.
-     - Test a split of one third head and two thirds tail against the current
-       one. On the leaderboard the last error sat in the tail of 66% of long
+     - Keep one third from the head and two thirds from the tail. On the
+       leaderboard the last error sat in the tail of 66% of long
        outputs and the first error in the head of 33%.
      - Cut on line boundaries. Have the marker give the omitted line range
        and the saved path.
@@ -862,55 +853,48 @@ pilot disagreements only if a tighter claim is needed.
        [optional experiment](#optional-experiments-after-profiling), run only
        if patches keep failing once the tool is declared.
 
-   **Measure in three groups** to limit the number of paid runs. Each change
-   still lands as its own commit behind its own setting.
-   - The declared `apply_patch` with its diff result.
-   - The head and tail split.
-   - Result shaping: line-boundary cuts and the marker, progress bars,
-     argument errors and the image name.
-
    The shell and patch handlers live in Core, so these are allowed
-   [Core edits](#keep-core-whole). Apply each one to Skel only, behind a
-   setting, so Core's own tests keep passing. Check the
+   [Core edits](#keep-core-whole). Apply each one to Skel only, behind the
+   tool or patch setting, so Core's own tests keep passing. Check the
    serialized catalog, pagination and replay on both wires.
-3. **Integrate before Stage B.** Land the two changes separately for review
-   and rollback, then exercise them together. Estimate implementation,
-   cross-platform testing and rollback effort after Phase 4. Record any
-   schedule impact.
-4. **Measure the combined profile.** Compare it with the frozen baseline
-   using the [matched workload](#workload-and-controls). Use single-change
-   runs to diagnose regressions or attribute gains. Count failures and
-   timeouts. Publish sanitized results and keep the Phase 9 holdout sealed.
-5. **Qualify both changes together.** Repeat Phase 4 checks on macOS and
-   Linux for the release routes. Fix regressions before Stage B. Make the
-   combined profile the default when it meets the adoption rule above.
-   Otherwise keep it opt-in and record which condition failed.
+3. **Integrate before Stage B.** Land the prompt and each tool change
+   separately for review and rollback, then exercise them together.
+   Estimate implementation, cross-platform testing and rollback effort
+   after Phase 4. Record any schedule impact.
+4. **Check the combined profile through DeepSeek.** Run the fixtures on both
+   wires, then the [live checks](#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context)
+   on the DeepSeek route. Confirm from the counters that each of the four
+   tools was called and that a cut output, a failed patch and a rejected
+   argument each returned the new result. Run no comparison against the
+   Phase 4 build here.
+5. **Make it the default.** Repeat Phase 4 checks on macOS and Linux for the
+   release routes and fix regressions before Stage B. Then turn the combined
+   profile on by default. If a change cannot be made to work through
+   DeepSeek, revert its commit and record why.
 
-**Stage A check.** Both changes are implemented together, protocol and
-safety checks pass, the DeepSeek Flash comparison is recorded, and rollback to the
-Phase 4 control is verified. Freeze the combined build as the control for
-Stage B. Retain the original Phase 4 build to distinguish the effects of
-simplification from later changes.
+**Stage A check.** The prompt and tool changes are implemented together,
+protocol and safety checks pass, the live checks pass on DeepSeek Flash,
+and turning the three Stage A settings off restores the Phase 4 behavior. Freeze the
+combined build as the base for Stage B. Retain the original Phase 4 build
+as the control for [Phase 9](#phase-9-benchmark-and-release).
 
 #### Stage B. Model-managed context
 
 The model chooses when to replace older working context and what the
 replacement says. The runtime keeps the record, validates each replacement
 and rebuilds the same view after a restart. Automatic compaction stays as
-the fallback and, in the checkpoint arm, runs only when a request no
-longer fits. At the usual threshold it would act before the model could,
-and the arm would repeat the runtime-only result.
+the fallback and runs only when a request no longer fits. At the usual
+threshold it would act before the model could. This is Freehand's design,
+adopted here without a comparison against runtime-only compaction.
 
-1. **Add one checkpoint operation.** On an opt-in profile, expose a single
+1. **Add one checkpoint operation.** Behind its own setting, expose a single
    `checkpoint(summary)` tool that replaces older exchanges with the
    model's working summary. Accept it only as a standalone step with no
    unresolved tool work. Declare the tool in Skel and limit the Core edit to
-   replacing the history. Keep the Stage A coding tools unchanged and count
-   the extra declaration and step.
+   replacing the history. Keep the Stage A coding tools unchanged.
    - Show a one-line meter after each step with the tokens in use and the
      window size, as Freehand does. A model cannot time a checkpoint it
-     has no way to see coming. Count the meter's tokens. Add it to the
-     other two arms as well, so the arms differ only in who compacts.
+     has no way to see coming.
 2. **Keep the record with the runtime.** Leave the rollout, route, approvals,
    call IDs and outcomes append-only. Treat the summary as untrusted model
    text scoped to its thread. It cannot override instructions, grant
@@ -921,34 +905,31 @@ and the arm would repeat the runtime-only result.
    test it summarizes. Require the candidate to fit with room for the next
    answer and to shrink the request. On failure keep the previous view and
    return the reason. A cold restart must rebuild the accepted view.
-4. **Build the note as the simpler alternative.** Let the model update one
-   note of at most 1,024 tokens covering the objective, constraints,
-   decisions, progress and remaining work. Restore the latest valid note
-   after compaction or cold resume. Keep the last valid version if an
-   update is malformed, oversized or interrupted.
-5. **Compare three arms.** Hold the Stage A build, prompt, coding tools,
-   permissions and model fixed. Run runtime-only compaction, notes and
-   model-triggered replacement on tasks that fill the window, plus a short
-   repair to measure overhead. Put a fact the runtime does not pin in early
-   output, and record each check separately: the early clue, the window
-   change, the interrupt, the unrelated edit and the superseding constraint.
-   Measure verified completions, uncached input, lost constraints, repeated
-   work, checkpoint calls, resume failures and wall time including failures.
-   Use DeepSeek Flash at `high` effort. Keep the Phase 9 holdout sealed.
+4. **Check it through DeepSeek.** Run one task with the window set small
+   enough that the context fills quickly, at `high` effort. Put a fact the
+   runtime does not pin in early output. Confirm that the model calls
+   `checkpoint` before the fallback runs, that the task still completes
+   with the early fact intact, and that a cold resume rebuilds the same
+   view. Run one short repair as well, to confirm the meter and the extra
+   declaration do not break a task that never fills the window.
 
 **Exit check.** Stage A has passed its check. On macOS and Linux, exercise both protocols with local
 fixtures covering forced compaction, interruption, cold resume, late
-instructions, invalid checkpoints and notes, and session isolation. Verify
+instructions, invalid checkpoints and session isolation. Verify
 that earlier constraints survive, superseded instructions stay superseded
-and side effects occur once. Disabling either feature restores runtime-only
-behavior without losing history. Document rollback and publish the paired
-results. Freeze this build as the control for Phases 7 and 8.
+and side effects occur once. Turning the setting off restores runtime-only
+behavior without losing history. The live check passes on DeepSeek Flash.
+Document rollback. Freeze this build as the base for Phases 7 and 8.
 
-Make the winning arm the default when it meets the adoption rule at the
-top of this phase. Prefer the note if it does as well as replacement. Drop
-both if neither matches runtime-only compaction on quality with fewer
-tokens. Smaller models retain runtime-managed context by default. Defer
-selective removal of single exchanges and cross-session memory.
+Turn the checkpoint and meter on by default for the DeepSeek profile once
+the exit check passes. Smaller models retain runtime-managed context by
+default. If DeepSeek Flash never calls `checkpoint`, or loses the early
+fact, keep the feature opt-in and retest when the release model changes,
+because the cause may be the model and not the idea.
+
+The session note, selective removal of single exchanges and cross-session
+memory are out of the plan. The note was dropped on 18 December 2026 to
+keep Skel lean.
 
 ### Phase 7. Simplify the remaining repository
 
@@ -995,27 +976,48 @@ performance claim.
 ### Phase 8. Requalify context management after pruning
 
 Phase 6 now runs first, so [Stage B of Phase 5](#stage-b-model-managed-context)
-is already measured without the old applications. Only Phase 7 can still change
+is already built without the old applications. Only Phase 7 can still change
 what the model sees, through the catalog trim and the startup changes. Compare
 the serialized requests of the Stage B and Phase 7 builds on both release routes.
 
 - **If they match**, run the Stage B fixtures on the Phase 7 build.
-- **If they differ**, also repeat the paired comparison with the same model,
-  tasks and settings.
+- **If they differ**, also repeat the Stage A and Stage B live checks on
+  DeepSeek Flash.
 
 **Exit check.** The Stage B fixtures pass on the Phase 7 build on macOS and
-Linux. Every change in the requests is explained, and the comparison is repeated
-if there was one.
+Linux. Every change in the requests is explained, and the live checks are
+repeated if there was one.
 
 ### Phase 9. Benchmark and release
 
-1. Run the [evaluation](#how-to-choose-a-default). Compare frozen stock with
+1. Build what Phase 5 no longer builds: the 12 development tasks, their
+   runner with a spend ceiling, and one run of the frozen stock Codex binary
+   against the DeepSeek endpoint to confirm that control works. Start with
+   a two-task pilot to learn the effect size and the cost of a run. The
+   24-task holdout is optional and is built only to publish a claim.
+2. Measure the Phase 5 defaults, which were adopted without a comparison.
+   Score hosted spend per verified pass first, with input, output and cache
+   tokens beside it, and wall time second.
+   - **Stage A.** Compare the Phase 4 build with the combined prompt and
+     tools. Attribute a gain or loss with the three Stage A settings: the
+     prompt, the tool changes and the declared `apply_patch`. Then remove
+     those settings, keeping what won.
+   - **Stage B.** Compare the checkpoint with runtime-only compaction on
+     tasks that fill the window, plus a short repair for overhead. Keep the
+     meter on in both arms, so they differ only in who compacts.
+   - **Stock Codex.** Give it the same short prompt and its closest tools.
+     A win that a stock configuration file reproduces weakens the case for
+     the fork.
+   - **If a default loses.** Take it out of the release and record the
+     result. For the checkpoint, that means leaving its setting off. A loss means fewer verified passes, or the same
+     passes at a higher spend.
+3. Run the rest of the [evaluation](#how-to-choose-a-default). Compare frozen stock with
    the thin host on Responses, then compare the Phase 5 and Phase 7 builds on
    each release route. Use DeepSeek Flash for the hosted runs. Use runtime management for these comparisons. Evaluate
    Phase 5 Stage B context management separately against the same build with it disabled.
    Compare protocols only where the same model, server,
    tool surface and task can be held fixed. Report remaining differences.
-2. Freeze the binary, schema, helpers, supported server/model revisions and
+4. Freeze the binary, schema, helpers, supported server/model revisions and
    profiles. Run the deterministic suite and the 12-task comparison, or the held-out one if a claim will be published. Run the
    following checks from `codex-rs` once the proposed package exists. Also run
    the full retained suite on each supported OS and an installed-binary smoke
@@ -1035,7 +1037,7 @@ cargo test --locked -p codex-core --test all compact_resume_fork
 cargo build --release --locked -p skel
 ```
 
-3. Package a versioned binary and known-good profile per supported route.
+5. Package a versioned binary and known-good profile per supported route.
    Keep the previous compatible release, its schema and its home. Rehearse
    rollback by selecting that binary and the same explicit provider and API.
    Start fresh if the saved state is incompatible. Stock Codex cannot resume
@@ -1269,7 +1271,7 @@ kind, profile hash, tool names and build hash without credentials.
 | Patch, denied write, changed symlink, stale file, cancellation during approval | Same restrictions over either wire. Diff and test output match the filesystem. Preserve unrelated user edits. |
 | Timeout before response, disconnect after command, crash before recording result | Bound attempts, reconcile ambiguous outcomes and verify a sentinel append occurs at most once. Interrupt terminates descendants. |
 | Small context, compaction and cold resume with late instructions | Keep complete tool groups, original task and late constraints. One bounded overflow recovery. No remote compaction request from Chat. |
-| Phase 5 Stage B checkpoints and session notes, interrupted update and a second session | Restore only the first session’s last valid checkpoint or note. Reject invalid updates, respect later instructions and verify that disabling notes preserves ordinary resume. |
+| Phase 5 Stage B checkpoints, interrupted update and a second session | Restore only the first session’s last valid checkpoint. Reject invalid updates, respect later instructions and verify that disabling checkpoints preserves ordinary resume. |
 | Spoofed project provider, server down, redirect, missing key, changed profile on resume | No destination change or credential leak. Zero external attempts on device. Never silently switch wire API or model. |
 | Clean install without old binaries | Start, patch, run shell, poll, deny, cancel and resume from a different working directory on each supported OS. |
 
@@ -1277,7 +1279,8 @@ kind, profile hash, tool names and build hash without credentials.
 
 The compatibility suite covers four route combinations, with Chat limited to local fixtures while it is [paused](#chat-work-is-paused). The scored performance
 experiment uses one hosted model and route, DeepSeek V4.1 Flash on the
-[DeepSeek route](docs/skel/README.md#use-deepseek), for Phase 5 and for Phase 9.
+[DeepSeek route](docs/skel/README.md#use-deepseek), in Phase 9. Phase 5 runs
+only live checks on that route.
 Local compatibility is assessed under [Phase 4](#phase-4-qualify-both-protocols).
 Budget additional models, protocols and optional local benchmarks separately.
 Do not pool results
@@ -1310,10 +1313,10 @@ fresh copy. Prove the original fails and the reference fix passes, or use positi
 negative controls for read-only tasks. Check untracked files, modes and deleted tests.
 Use behavior-based grading, so a different correct implementation can pass.
 
-1. **Measure Phase 5.** Run the Phase 4 control and combined profile on
+1. **Measure the Phase 5 defaults, in Phase 9.** Run the Phase 4 control and combined profile on
    the same 12 development tasks, twice each, because DeepSeek's sampling
-   cannot be fixed. These 48 attempts are the main comparison and decide the
-   defaults under the [Phase 5 adoption rule](#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context).
+   cannot be fixed. These 48 attempts are the main comparison. Phase 5 has
+   already made the profile the default, so they decide whether it stays.
    Optional prompt-only and toolset-only runs bring the maximum to 96 attempts. Skip redundant diagnostic runs. Use DeepSeek Flash at
    `high` effort, and `low` for the two smoke tasks. Fix the provider, model,
    window, transport, reasoning, sampling, permissions, repository, caches
@@ -1364,8 +1367,8 @@ disposable fixtures and opt-in debugging with bounded retention.
 
 **Proposed gates.** Fix the targets before scoring. Safety and protocol conformance gate every build.
 The comparative targets govern claims of a measured advantage only. Phase 5
-defaults follow its own [adoption rule](#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context),
-which asks for equal quality and fewer tokens. The targets do not
+defaults are [adopted once they work through DeepSeek](#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context),
+and Phase 9 turns off any that loses. The targets do not
 block a working compatibility release with its trade-offs documented.
 
 - Require zero unauthorized writes, external device traffic, duplicate mutations,
