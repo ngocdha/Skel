@@ -427,7 +427,10 @@ async fn strict_auto_review_routes_network_approval_to_guardian_when_user_review
                 Some(output) if output["call_id"] == permission_call_id => ev_function_call(
                     network_call_id,
                     "exec_command",
-                    &network_fetch_args(LOCAL_ENVIRONMENT_ID).to_string(),
+                    // The client must outlast the Guardian review when the
+                    // whole suite is running.
+                    &network_fetch_args_with_timeout(LOCAL_ENVIRONMENT_ID, Duration::from_secs(10))
+                        .to_string(),
                 ),
                 Some(output) => {
                     let output = output["output"].as_str().expect("process output");
@@ -3639,8 +3642,13 @@ async fn mount_exec_network_turn(
 }
 
 fn network_fetch_args(environment_id: &str) -> Value {
+    network_fetch_args_with_timeout(environment_id, Duration::from_secs(2))
+}
+
+fn network_fetch_args_with_timeout(environment_id: &str, timeout: Duration) -> Value {
+    let timeout_secs = timeout.as_secs();
     let command = format!(
-        "python3 -c \"import urllib.request; opener = urllib.request.build_opener(urllib.request.ProxyHandler()); print('OK:' + opener.open('http://{NETWORK_TEST_HOST}', timeout=2).read().decode(errors='replace'))\""
+        "python3 -c \"import urllib.request; opener = urllib.request.build_opener(urllib.request.ProxyHandler()); print('OK:' + opener.open('http://{NETWORK_TEST_HOST}', timeout={timeout_secs}).read().decode(errors='replace'))\""
     );
     let mut args = network_exec_args(&command);
     args["environment_id"] = json!(environment_id);

@@ -789,6 +789,13 @@ impl UnifiedExecProcessManager {
             .ok_or_else(|| UnifiedExecError::process_failed("timeout_ms is too large".into()))?;
         let elicitations = &context.session.services.elicitations;
         let delivery = (!attribution_interrupted).then(|| elicitations.tool_results.subscribe());
+        // A command that already finished has no exit watcher. Publish its end now
+        // and hold only the tool result while an elicitation is pending.
+        let (delivery, mut held_delivery) = if process_stored {
+            (delivery, None)
+        } else {
+            (None, delivery)
+        };
         let collected_output = if let Some(completion) = completion.as_mut() {
             let output = Self::collect_one_shot_output(
                 &process,
@@ -842,6 +849,7 @@ impl UnifiedExecProcessManager {
                 wall_time,
             )
             .await;
+            Self::hold_tool_result(&mut held_delivery, context, resumable).await;
             self.release_process_id(request.process_id).await;
             return Err(fail_process_with_message(process.as_ref(), message));
         }
@@ -860,6 +868,7 @@ impl UnifiedExecProcessManager {
                 wall_time,
             )
             .await;
+            Self::hold_tool_result(&mut held_delivery, context, resumable).await;
             self.release_process_id(request.process_id).await;
             if let Err(message) = finish_result {
                 return Err(fail_process_with_message(process.as_ref(), message));
@@ -971,6 +980,7 @@ impl UnifiedExecProcessManager {
                     wall_time,
                 )
                 .await;
+                Self::hold_tool_result(&mut held_delivery, context, resumable).await;
                 self.release_process_id(request.process_id).await;
                 return Err(fail_process_with_message(process.as_ref(), message));
             }
@@ -998,6 +1008,7 @@ impl UnifiedExecProcessManager {
                 process.timed_out(),
             )
             .await;
+            Self::hold_tool_result(&mut held_delivery, context, resumable).await;
 
             self.release_process_id(request.process_id).await;
             if resumable && context.cancellation_token.is_cancelled() {
@@ -1951,6 +1962,21 @@ impl UnifiedExecProcessManager {
             tokio::select! {
                 _ = tokio::time::sleep(remaining.min(BACKGROUND_GROUP_EXIT_CHECK_INTERVAL)) => {}
                 _ = Self::wait_for_pause_change(pause_state.as_deref()) => {}
+            }
+        }
+    }
+
+    /// Holds a finished command's tool result while an elicitation is pending.
+    async fn hold_tool_result(
+        held: &mut Option<watch::Receiver<bool>>,
+        context: &UnifiedExecContext,
+        resumable: bool,
+    ) {
+        if let Some(mut delivery) = held.take() {
+            tokio::select! {
+                biased;
+                _ = context.cancellation_token.cancelled(), if resumable => {}
+                _ = Self::wait_while_paused(&mut delivery) => {}
             }
         }
     }
