@@ -111,6 +111,9 @@ pub(crate) struct UnifiedExecProcess {
     retain_background: AtomicBool,
     /// Set once a poll has reported a retained background group.
     background_reported: AtomicBool,
+    /// Set before a graceful stop sends its first signal, so a stop cut short
+    /// still keeps the group from being detached.
+    stop_requested: AtomicBool,
     // The shell may still need to replay this file after process startup returns.
     pub(crate) _shell_snapshot: Option<Arc<ShellSnapshotFile>>,
 }
@@ -158,6 +161,7 @@ impl UnifiedExecProcess {
             termination_requested: AtomicBool::new(false),
             retain_background: AtomicBool::new(false),
             background_reported: AtomicBool::new(false),
+            stop_requested: AtomicBool::new(false),
             _shell_snapshot: None,
         }
     }
@@ -294,6 +298,36 @@ impl UnifiedExecProcess {
         }
     }
 
+    /// True for a retained background group that may outlive the session:
+    /// one that runs unsandboxed or under the macOS seatbelt and that no stop
+    /// has started on.
+    pub(super) fn background_detachable(&self) -> bool {
+        self.background_retained()
+            && !self.stop_requested.load(Ordering::Acquire)
+            && matches!(
+                self.sandbox_type.unwrap_or(SandboxType::None),
+                SandboxType::None | SandboxType::MacosSeatbelt
+            )
+    }
+
+    /// Stop reading the group's output and return the pipes' read ends, still
+    /// open, so another process can keep draining them.
+    #[cfg(unix)]
+    pub(super) async fn hand_over_background_output(&self) -> Vec<std::os::fd::OwnedFd> {
+        match &self.process_handle {
+            ProcessHandle::Local(handle) => handle.hand_over_output().await,
+            ProcessHandle::ExecServer(_) => Vec::new(),
+        }
+    }
+
+    /// Give up the group without a signal, so dropping this process leaves
+    /// the group running.
+    pub(super) fn detach_background(&self) {
+        if let ProcessHandle::Local(handle) = &self.process_handle {
+            handle.detach();
+        }
+    }
+
     fn finish_termination(&self) {
         self.termination_requested.store(true, Ordering::Release);
         self.output.cancellation_token.cancel();
@@ -303,6 +337,9 @@ impl UnifiedExecProcess {
     }
 
     pub(super) async fn terminate_gracefully(self: &Arc<Self>) {
+        // The stop can be cancelled during its grace period, before the
+        // termination is recorded.
+        self.stop_requested.store(true, Ordering::Release);
         match &self.process_handle {
             ProcessHandle::Local(handle) => {
                 if self.retains_background() {

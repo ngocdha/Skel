@@ -124,6 +124,10 @@ fn dispatch_helper() {
     if argv1 == CODEX_ARG0_EXEC_HELPER_ARG1 {
         codex_exec_server::run_arg0_exec_helper_main();
     }
+    #[cfg(unix)]
+    if argv1 == codex_utils_pty::OUTPUT_DRAIN_ARG1 {
+        codex_utils_pty::run_output_drain_main(args);
+    }
     if argv1 == CODEX_FS_HELPER_ARG1 {
         codex_exec_server::run_fs_helper_main();
     }

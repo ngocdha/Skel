@@ -6,7 +6,7 @@ use codex_protocol::models::BaseInstructionsProvenance;
 
 const TEMPLATE: &str = include_str!("prompt.md");
 const POLLER: &str = "{{POLLER}}";
-const WAIT_COMMAND: &str = "`wait_command` waits for a running command by its session ID. It can also send the command input or stop it.";
+const WAIT_COMMAND: &str = "`wait_command` waits for a running command by its session ID. It can also send the command input or stop it. A command that exits but leaves processes running, such as a server started with `&`, also gives a session ID; stop it with `wait_command` when you no longer need it.";
 const WRITE_STDIN: &str = "`write_stdin` polls a running command by its session ID. It can also send the command input, or interrupt it with `\\u0003` in `chars`.";
 const UNATTENDED: &str = "No one will answer questions during this run. Do not ask; finish the task, verify it and summarize.";
 

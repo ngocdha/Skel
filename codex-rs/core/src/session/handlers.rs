@@ -20,6 +20,7 @@ use crate::session::session::Session;
 use crate::session::thread_settings;
 use crate::session::turn_input;
 
+use crate::config::BackgroundLifetime;
 use crate::config::Config;
 use crate::context::ContextualUserFragment;
 use crate::context::GuardianApprovedAction;
@@ -563,6 +564,17 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
     // Prevent interrupted starts from registering after the last terminal drain.
     let writes = &sess.services.unified_exec_manager.startup_publications;
     writes.close();
+    let config = sess.get_config().await;
+    if config.background_lifetime == BackgroundLifetime::Detached {
+        let drain_exe = config
+            .codex_self_exe
+            .clone()
+            .or_else(|| std::env::current_exe().ok());
+        sess.services
+            .unified_exec_manager
+            .detach_background_processes(drain_exe.as_deref())
+            .await;
+    }
     sess.services
         .unified_exec_manager
         .terminate_all_processes(/*graceful*/ false)

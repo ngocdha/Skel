@@ -379,14 +379,26 @@ the old prompt for new threads only. Still open:
   `model_info.rs`, which go once the prompt is the default;
 - saving cut shell output to a file, until someone decides who can read it
   and when it is deleted;
-- the background server fixture, which fails because Core kills an exited
-  command's process group and the Linux sandbox runs bwrap with
-  `--unshare-pid`, so a background child dies when its shell exits. The test
-  is written and ignored;
 - the repeated-command guard, whose limits come from recorded runs;
 - argument errors on the Chat wire, which still rejects the whole batch;
 - turning `skel_tools` on in the fixtures, which still send `login` and call
-  `write_stdin`.
+  `write_stdin`;
+- background servers under the Linux sandbox. The sandbox's PID 1 exits with
+  the shell, so the namespace ends the server, and restricted network blocks
+  `bind`. A lingering PID 1 is worth building only if a profile enables
+  network, and it must first stop the command from inheriting its status fd;
+- a batch turn that fails or is cancelled still stops its servers under
+  `--background detached`.
+
+Also on 18 December 2026 the background server fixture passed. Core had sent
+SIGKILL to an exited command's process group about 50 ms after its shell
+exited. Under `skel_tools` Skel now keeps that group as a session for the
+life of the Skel session. The model gets the exit code and a session ID,
+polls the server with `wait_command` and ends it with `stop`. Ctrl-C,
+eviction, exit, SIGTERM and SIGHUP end it too. For unattended runs that are
+graded after Skel exits, `--background detached` leaves unsandboxed and
+seatbelt groups running, with one process draining their output. The Skel
+prompt tells the model to stop a background session it no longer needs.
 
 1. **Use one Skel prompt.** Replace the bundled per-model prompts and the
    [fallback prompt](codex-rs/models-manager/prompt.md) with a single short

@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io;
 use std::io::ErrorKind;
+#[cfg(unix)]
+use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -158,14 +160,61 @@ where
     R: AsyncRead + Unpin,
 {
     let mut buf = vec![0u8; 8_192];
+    while forward_output_chunk(&mut reader, &mut buf, &output_tx).await {}
+}
+
+/// Read one chunk and forward it. Return false at EOF or on a read error.
+async fn forward_output_chunk<R>(
+    reader: &mut R,
+    buf: &mut [u8],
+    output_tx: &mpsc::Sender<Vec<u8>>,
+) -> bool
+where
+    R: AsyncRead + Unpin,
+{
+    match reader.read(buf).await {
+        Ok(0) => false,
+        Ok(n) => {
+            let _ = output_tx.send(buf[..n].to_vec()).await;
+            true
+        }
+        Err(ref e) if e.kind() == ErrorKind::Interrupted => true,
+        Err(_) => false,
+    }
+}
+
+/// Like `read_output_stream`, but a handover request stops reading and sends
+/// back the pipe's read end, still open, instead of closing it.
+#[cfg(unix)]
+async fn read_output_stream_until_handover<R>(
+    mut reader: BufReader<R>,
+    output_tx: mpsc::Sender<Vec<u8>>,
+    mut handover: oneshot::Receiver<oneshot::Sender<OwnedFd>>,
+    into_fd: fn(R) -> io::Result<OwnedFd>,
+) where
+    R: AsyncRead + Unpin,
+{
+    let mut buf = vec![0u8; 8_192];
     loop {
-        match reader.read(&mut buf).await {
-            Ok(0) => break,
-            Ok(n) => {
-                let _ = output_tx.send(buf[..n].to_vec()).await;
+        tokio::select! {
+            biased;
+            request = &mut handover => {
+                match request {
+                    Ok(reply) => {
+                        if let Ok(read_end) = into_fd(reader.into_inner()) {
+                            let _ = reply.send(read_end);
+                        }
+                    }
+                    // The handle is gone, so nothing can ask any more.
+                    Err(_) => read_output_stream(reader, output_tx).await,
+                }
+                return;
             }
-            Err(ref e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(_) => break,
+            more = forward_output_chunk(&mut reader, &mut buf, &output_tx) => {
+                if !more {
+                    return;
+                }
+            }
         }
     }
 }
@@ -281,14 +330,40 @@ async fn spawn_process_with_stdin_mode(
         tokio::spawn(async {})
     };
 
+    #[cfg(unix)]
+    let mut output_handovers = Vec::new();
     let stdout_handle = stdout.map(|stdout| {
         let stdout_tx = stdout_tx.clone();
+        #[cfg(unix)]
+        {
+            let (handover_tx, handover_rx) = oneshot::channel();
+            output_handovers.push(handover_tx);
+            tokio::spawn(read_output_stream_until_handover(
+                BufReader::new(stdout),
+                stdout_tx,
+                handover_rx,
+                tokio::process::ChildStdout::into_owned_fd,
+            ))
+        }
+        #[cfg(not(unix))]
         tokio::spawn(async move {
             read_output_stream(BufReader::new(stdout), stdout_tx).await;
         })
     });
     let stderr_handle = stderr.map(|stderr| {
         let stderr_tx = stderr_tx.clone();
+        #[cfg(unix)]
+        {
+            let (handover_tx, handover_rx) = oneshot::channel();
+            output_handovers.push(handover_tx);
+            tokio::spawn(read_output_stream_until_handover(
+                BufReader::new(stderr),
+                stderr_tx,
+                handover_rx,
+                tokio::process::ChildStderr::into_owned_fd,
+            ))
+        }
+        #[cfg(not(unix))]
         tokio::spawn(async move {
             read_output_stream(BufReader::new(stderr), stderr_tx).await;
         })
@@ -339,6 +414,8 @@ async fn spawn_process_with_stdin_mode(
         /*pty_handles*/ None,
         /*resizer*/ None,
     );
+    #[cfg(unix)]
+    let handle = handle.with_output_handovers(output_handovers);
 
     Ok(SpawnedProcess {
         session: handle,
