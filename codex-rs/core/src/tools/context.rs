@@ -636,7 +636,15 @@ impl ExecCommandToolOutput {
         }
 
         if let Some(process_id) = &self.process_id {
-            sections.push(format!("Process running with session ID {process_id}"));
+            // Skel's `skel_tools` setting keeps what an exited command left
+            // running in the background under the same session ID.
+            if self.skel_tools && self.exit_code.is_some() {
+                sections.push(format!(
+                    "Background processes still running with session ID {process_id}"
+                ));
+            } else {
+                sections.push(format!("Process running with session ID {process_id}"));
+            }
         }
 
         if let Some(original_token_count) = self.original_token_count {

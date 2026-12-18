@@ -815,16 +815,16 @@ async fn failed_initial_end_for_unstored_process_uses_fallback_output() {
 fn pruning_prefers_exited_processes_outside_recently_used() {
     let now = Instant::now();
     let meta = vec![
-        (1, now - Duration::from_secs(40), false),
-        (2, now - Duration::from_secs(30), true),
-        (3, now - Duration::from_secs(20), false),
-        (4, now - Duration::from_secs(19), false),
-        (5, now - Duration::from_secs(18), false),
-        (6, now - Duration::from_secs(17), false),
-        (7, now - Duration::from_secs(16), false),
-        (8, now - Duration::from_secs(15), false),
-        (9, now - Duration::from_secs(14), false),
-        (10, now - Duration::from_secs(13), false),
+        (1, now - Duration::from_secs(40), PruneTier::Live),
+        (2, now - Duration::from_secs(30), PruneTier::Finished),
+        (3, now - Duration::from_secs(20), PruneTier::Live),
+        (4, now - Duration::from_secs(19), PruneTier::Live),
+        (5, now - Duration::from_secs(18), PruneTier::Live),
+        (6, now - Duration::from_secs(17), PruneTier::Live),
+        (7, now - Duration::from_secs(16), PruneTier::Live),
+        (8, now - Duration::from_secs(15), PruneTier::Live),
+        (9, now - Duration::from_secs(14), PruneTier::Live),
+        (10, now - Duration::from_secs(13), PruneTier::Live),
     ];
 
     let candidate = UnifiedExecProcessManager::process_id_to_prune_from_meta(&meta);
@@ -836,16 +836,16 @@ fn pruning_prefers_exited_processes_outside_recently_used() {
 fn pruning_falls_back_to_lru_when_no_exited() {
     let now = Instant::now();
     let meta = vec![
-        (1, now - Duration::from_secs(40), false),
-        (2, now - Duration::from_secs(30), false),
-        (3, now - Duration::from_secs(20), false),
-        (4, now - Duration::from_secs(19), false),
-        (5, now - Duration::from_secs(18), false),
-        (6, now - Duration::from_secs(17), false),
-        (7, now - Duration::from_secs(16), false),
-        (8, now - Duration::from_secs(15), false),
-        (9, now - Duration::from_secs(14), false),
-        (10, now - Duration::from_secs(13), false),
+        (1, now - Duration::from_secs(40), PruneTier::Live),
+        (2, now - Duration::from_secs(30), PruneTier::Live),
+        (3, now - Duration::from_secs(20), PruneTier::Live),
+        (4, now - Duration::from_secs(19), PruneTier::Live),
+        (5, now - Duration::from_secs(18), PruneTier::Live),
+        (6, now - Duration::from_secs(17), PruneTier::Live),
+        (7, now - Duration::from_secs(16), PruneTier::Live),
+        (8, now - Duration::from_secs(15), PruneTier::Live),
+        (9, now - Duration::from_secs(14), PruneTier::Live),
+        (10, now - Duration::from_secs(13), PruneTier::Live),
     ];
 
     let candidate = UnifiedExecProcessManager::process_id_to_prune_from_meta(&meta);
@@ -857,16 +857,16 @@ fn pruning_falls_back_to_lru_when_no_exited() {
 fn pruning_protects_recent_processes_even_if_exited() {
     let now = Instant::now();
     let meta = vec![
-        (1, now - Duration::from_secs(40), false),
-        (2, now - Duration::from_secs(30), false),
-        (3, now - Duration::from_secs(20), true),
-        (4, now - Duration::from_secs(19), false),
-        (5, now - Duration::from_secs(18), false),
-        (6, now - Duration::from_secs(17), false),
-        (7, now - Duration::from_secs(16), false),
-        (8, now - Duration::from_secs(15), false),
-        (9, now - Duration::from_secs(14), false),
-        (10, now - Duration::from_secs(13), true),
+        (1, now - Duration::from_secs(40), PruneTier::Live),
+        (2, now - Duration::from_secs(30), PruneTier::Live),
+        (3, now - Duration::from_secs(20), PruneTier::Finished),
+        (4, now - Duration::from_secs(19), PruneTier::Live),
+        (5, now - Duration::from_secs(18), PruneTier::Live),
+        (6, now - Duration::from_secs(17), PruneTier::Live),
+        (7, now - Duration::from_secs(16), PruneTier::Live),
+        (8, now - Duration::from_secs(15), PruneTier::Live),
+        (9, now - Duration::from_secs(14), PruneTier::Live),
+        (10, now - Duration::from_secs(13), PruneTier::Finished),
     ];
 
     let candidate = UnifiedExecProcessManager::process_id_to_prune_from_meta(&meta);
@@ -951,4 +951,263 @@ async fn pruning_does_not_evict_live_process_while_exited_process_is_finalizing(
         (pruned.map(|entry| entry.process_id), store.processes.len()),
         (None, MAX_UNIFIED_EXEC_PROCESSES)
     );
+}
+
+#[test]
+fn pruning_evicts_background_groups_after_finished_and_before_live() {
+    let now = Instant::now();
+    let recent = (5..13).map(|process_id| {
+        (
+            process_id,
+            now - Duration::from_secs(15 - process_id as u64),
+            PruneTier::Finished,
+        )
+    });
+    let with_finished = [
+        (1, now - Duration::from_secs(40), PruneTier::Live),
+        (2, now - Duration::from_secs(30), PruneTier::Background),
+        (3, now - Duration::from_secs(20), PruneTier::Finished),
+    ]
+    .into_iter()
+    .chain(recent.clone())
+    .collect::<Vec<_>>();
+    let without_finished = [
+        (1, now - Duration::from_secs(40), PruneTier::Live),
+        (2, now - Duration::from_secs(30), PruneTier::Background),
+        (3, now - Duration::from_secs(20), PruneTier::Background),
+    ]
+    .into_iter()
+    .chain(recent)
+    .collect::<Vec<_>>();
+
+    assert_eq!(
+        (
+            UnifiedExecProcessManager::process_id_to_prune_from_meta(&with_finished),
+            UnifiedExecProcessManager::process_id_to_prune_from_meta(&without_finished),
+        ),
+        (Some(3), Some(2))
+    );
+}
+
+#[cfg(unix)]
+async fn local_shell_process(script: &str) -> anyhow::Result<Arc<UnifiedExecProcess>> {
+    let spawned = codex_utils_pty::spawn_pipe_process_no_stdin(
+        "/bin/sh",
+        &["-c".to_string(), script.to_string()],
+        std::path::Path::new("."),
+        &HashMap::new(),
+        &None,
+        &[],
+    )
+    .await?;
+    Ok(Arc::new(UnifiedExecProcess::from_spawned(
+        spawned,
+        SandboxType::None,
+    )))
+}
+
+#[cfg(unix)]
+fn store_local_process(
+    store: &mut ProcessStore,
+    turn: &crate::session::turn_context::TurnContext,
+    process_id: i32,
+    process: &Arc<UnifiedExecProcess>,
+) {
+    store.processes.insert(
+        process_id,
+        ProcessEntry {
+            process: Arc::clone(process),
+            plugin_metrics_sidecar: None,
+            call_id: format!("call-{process_id}"),
+            process_id,
+            cwd: PathUri::parse("file:///tmp").expect("test cwd should be valid"),
+            initial_exec_command_active: Arc::new(AtomicBool::new(false)),
+            hook_command: format!("command-{process_id}"),
+            tty: false,
+            environment_id: codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string(),
+            permissions: super::super::TerminalPermissions::for_launch(
+                turn.initial_environments
+                    .resolve_env(/*target*/ None)
+                    .expect("turn environment"),
+                turn,
+                super::super::TerminalSandboxSource::Native,
+                crate::sandboxing::SandboxPermissions::UseDefault,
+                /*additional_permissions*/ None,
+                /*internal_permissions*/ None,
+            ),
+            network_approval: None,
+            session: std::sync::Weak::new(),
+            last_used: Instant::now(),
+        },
+    );
+}
+
+/// The status name, exit code and whether this poll is the first report.
+#[cfg(unix)]
+fn status_summary(status: &ProcessStatus) -> (&'static str, Option<i32>, bool) {
+    match status {
+        ProcessStatus::Alive { .. } => ("alive", None, false),
+        ProcessStatus::Background {
+            exit_code,
+            first_report,
+            ..
+        } => ("background", *exit_code, *first_report),
+        ProcessStatus::Exited { exit_code, .. } => ("exited", *exit_code, false),
+        ProcessStatus::Unknown => ("unknown", None, false),
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refresh_reports_a_retained_group_once_and_only_while_it_runs() -> anyhow::Result<()> {
+    let (_, turn) = crate::session::tests::make_session_and_context().await;
+    let manager = UnifiedExecProcessManager::default();
+    let process = local_shell_process("sleep 0.5 & exit 3").await?;
+    process.retain_background();
+    process.wait_for_exit().await;
+    store_local_process(
+        &mut *manager.process_store.lock().await,
+        &turn,
+        /*process_id*/ 1000,
+        &process,
+    );
+
+    let first = manager
+        .refresh_process_state(1000, &process, OutputRetention::UntilCollected)
+        .await;
+    let second = manager
+        .refresh_process_state(1000, &process, OutputRetention::UntilCollected)
+        .await;
+    let listed = manager.list_processes().await.len();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while process.background_retained() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let after_exit = manager
+        .refresh_process_state(1000, &process, OutputRetention::UntilCollected)
+        .await;
+    let removed = manager
+        .refresh_process_state(1000, &process, OutputRetention::UntilCollected)
+        .await;
+
+    assert_eq!(
+        (
+            status_summary(&first),
+            status_summary(&second),
+            listed,
+            status_summary(&after_exit),
+            status_summary(&removed),
+        ),
+        (
+            ("background", Some(3), true),
+            ("background", Some(3), false),
+            1,
+            ("exited", Some(3), false),
+            ("unknown", None, false),
+        )
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refresh_reports_exit_when_background_is_not_retained() -> anyhow::Result<()> {
+    let (_, turn) = crate::session::tests::make_session_and_context().await;
+    let manager = UnifiedExecProcessManager::default();
+    let process = local_shell_process("sleep 30 & exit 0").await?;
+    process.wait_for_exit().await;
+    store_local_process(
+        &mut *manager.process_store.lock().await,
+        &turn,
+        /*process_id*/ 1000,
+        &process,
+    );
+
+    let status = manager
+        .refresh_process_state(1000, &process, OutputRetention::UntilCollected)
+        .await;
+    let summary = status_summary(&status);
+    // Dropping the removed entry kills the group, as before.
+    drop(status);
+    drop(process);
+
+    assert_eq!(summary, ("exited", Some(0), false));
+    Ok(())
+}
+
+/// Wait until no process is left in the group, killing it if one remains.
+/// Return true if the group emptied on its own.
+#[cfg(unix)]
+async fn wait_for_group_exit(process_group_id: libc::pid_t) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    // SAFETY: kill with signal 0 only probes the test's own group.
+    while unsafe { libc::kill(-process_group_id, 0) } == 0 {
+        if Instant::now() >= deadline {
+            // SAFETY: kill only signals the test's own group.
+            unsafe { libc::kill(-process_group_id, libc::SIGKILL) };
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    true
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_a_retained_group_terms_it_and_ends_retention() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let group_path = dir.path().join("group");
+    let marker_path = dir.path().join("term");
+    // The job waits on its own sleep, so a trapped TERM runs at once.
+    let process = local_shell_process(&format!(
+        "printf %s $$ > '{group}'; sh -c 'trap \"echo term > {marker}; exit 0\" TERM; sleep 30 & wait' & exit 0",
+        group = group_path.display(),
+        marker = marker_path.display(),
+    ))
+    .await?;
+    process.retain_background();
+    process.wait_for_exit().await;
+    let process_group_id: libc::pid_t = std::fs::read_to_string(&group_path)?.trim().parse()?;
+    // Let the job install its trap before it is stopped.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let retained = process.background_retained();
+    process.terminate_gracefully().await;
+    let emptied = wait_for_group_exit(process_group_id).await;
+
+    assert_eq!(
+        (
+            retained,
+            process.background_retained(),
+            process.finished(),
+            emptied,
+            std::fs::read_to_string(&marker_path).ok(),
+        ),
+        (true, false, true, true, Some("term\n".to_string()))
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn background_group_watcher_keeps_the_group_until_it_ends() -> anyhow::Result<()> {
+    let process = local_shell_process("sleep 2 & exit 0").await?;
+    process.retain_background();
+    process.wait_for_exit().await;
+    let watcher = UnifiedExecProcessManager::watch_background_group(&process);
+
+    // Past the first poll interval the group still runs, so the watcher keeps
+    // the group handle and the group stays retained.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let kept = (!watcher.is_finished(), process.background_retained());
+    // The watcher returns only after it drops the handle of the empty group.
+    let forgotten = tokio::time::timeout(Duration::from_secs(5), watcher)
+        .await
+        .is_ok_and(|joined| joined.is_ok());
+
+    assert_eq!(
+        (kept, forgotten, process.background_retained()),
+        ((true, true), true, false)
+    );
+    Ok(())
 }

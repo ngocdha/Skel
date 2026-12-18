@@ -106,6 +106,11 @@ pub(crate) struct UnifiedExecProcess {
     timed_out: AtomicBool,
     /// Explicit termination overrides retention of remote output after exit.
     pub(super) termination_requested: AtomicBool,
+    /// Skel's `skel_tools` setting: keep the process group running after the
+    /// shell exits, so `cmd &` lives for the session. Set only for local processes.
+    retain_background: AtomicBool,
+    /// Set once a poll has reported a retained background group.
+    background_reported: AtomicBool,
     // The shell may still need to replay this file after process startup returns.
     pub(crate) _shell_snapshot: Option<Arc<ShellSnapshotFile>>,
 }
@@ -151,6 +156,8 @@ impl UnifiedExecProcess {
             sandbox_type,
             timed_out: AtomicBool::new(false),
             termination_requested: AtomicBool::new(false),
+            retain_background: AtomicBool::new(false),
+            background_reported: AtomicBool::new(false),
             _shell_snapshot: None,
         }
     }
@@ -242,6 +249,51 @@ impl UnifiedExecProcess {
         self.timed_out.load(Ordering::Acquire)
     }
 
+    /// Keep the process group after the shell exits while it still has members.
+    /// Only local processes can be retained.
+    pub(super) fn retain_background(&self) {
+        if matches!(self.process_handle, ProcessHandle::Local(_)) {
+            self.retain_background.store(true, Ordering::Release);
+        }
+    }
+
+    pub(super) fn retains_background(&self) -> bool {
+        self.retain_background.load(Ordering::Acquire)
+    }
+
+    /// True while the shell has exited but processes it started in the
+    /// background still run in its group and nothing has stopped them.
+    pub(super) fn background_retained(&self) -> bool {
+        let ProcessHandle::Local(handle) = &self.process_handle else {
+            return false;
+        };
+        self.retains_background()
+            && self.exit_reported()
+            && !self.termination_requested.load(Ordering::Acquire)
+            && !self.timed_out()
+            && handle.process_group_alive()
+    }
+
+    /// The process has exited and leaves nothing running.
+    pub(super) fn finished(&self) -> bool {
+        self.has_exited() && !self.background_retained()
+    }
+
+    /// Return true the first time a retained background group is reported.
+    pub(super) fn take_first_background_report(&self) -> bool {
+        !self.background_reported.swap(true, Ordering::AcqRel)
+    }
+
+    /// Drop the group handle once the retained group is empty, so a later
+    /// stop or drop cannot signal a reused group ID. Return true when no
+    /// group remains to watch.
+    pub(super) fn forget_empty_background_group(&self) -> bool {
+        match &self.process_handle {
+            ProcessHandle::Local(handle) => handle.forget_empty_group(),
+            ProcessHandle::ExecServer(_) => true,
+        }
+    }
+
     fn finish_termination(&self) {
         self.termination_requested.store(true, Ordering::Release);
         self.output.cancellation_token.cancel();
@@ -253,7 +305,12 @@ impl UnifiedExecProcess {
     pub(super) async fn terminate_gracefully(self: &Arc<Self>) {
         match &self.process_handle {
             ProcessHandle::Local(handle) => {
-                handle.terminate_gracefully().await;
+                if self.retains_background() {
+                    // The shell may have exited while its background group still runs.
+                    handle.terminate_group_gracefully().await;
+                } else {
+                    handle.terminate_gracefully().await;
+                }
                 self.complete_termination(Ok(()));
             }
             ProcessHandle::ExecServer(handle) => {

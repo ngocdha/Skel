@@ -680,6 +680,29 @@ fn skel_exec_output_names_empty_successful_output() {
 }
 
 #[test]
+fn skel_exec_output_names_retained_background_processes() {
+    let mut output = skel_exec_output(
+        "serving\n".into(),
+        TruncationPolicy::Tokens(10_000),
+        Some(0),
+        /*skel_tools*/ true,
+    );
+    output.process_id = Some(1000);
+    assert_eq!(
+        exec_response_text(&output),
+        "Chunk ID: abc123\nWall time: 1.2500 seconds\nProcess exited with code 0\nBackground processes still running with session ID 1000\nOriginal token count: 7\nOutput:\nserving\n"
+    );
+
+    // A command that is still running keeps the stock wording, and so does
+    // stock Codex.
+    output.exit_code = None;
+    assert!(exec_response_text(&output).contains("\nProcess running with session ID 1000\n"));
+    output.exit_code = Some(0);
+    output.skel_tools = false;
+    assert!(exec_response_text(&output).contains("\nProcess running with session ID 1000\n"));
+}
+
+#[test]
 fn exec_output_without_skel_tools_is_unchanged() {
     let empty = skel_exec_output(
         "".into(),

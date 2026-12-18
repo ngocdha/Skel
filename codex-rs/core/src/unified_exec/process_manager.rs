@@ -106,6 +106,10 @@ const NETWORK_ACCESS_DENIED_MESSAGE: &str =
     "Network access was denied by the Codex sandbox network proxy.";
 const LATE_NETWORK_DENIAL_GRACE_PERIOD: Duration = Duration::from_millis(100);
 const POST_EXIT_CLOSE_WAIT_CAP: Duration = Duration::from_millis(50);
+/// How often a retained background group is checked for remaining members.
+const BACKGROUND_GROUP_POLL_INTERVAL: Duration = Duration::from_secs(1);
+/// How often a poll of a retained group checks whether the group has ended.
+const BACKGROUND_GROUP_EXIT_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_STDIN_APPROVAL_BYTES: usize = 8_000;
 const INTERRUPT: &str = "\u{3}";
 
@@ -693,10 +697,18 @@ impl UnifiedExecProcessManager {
             interaction = &mut begin => (None, interaction),
         };
         let start = Instant::now();
+        // Skel's `skel_tools` setting keeps what the shell left running in the
+        // background for the session. A one-shot command still ends it, and so
+        // does a tty command, whose terminal cannot probe its group.
+        if resumable && !prepared.tty && skel_tools_enabled(context) {
+            process.retain_background();
+        }
         // Persist live sessions and remote output that remains pollable after an early exit.
+        // The background child is forked before the shell exits, so the group probe sees it.
         let process_stored = (!process.has_exited() && process.exit_code().is_none())
             || (process.output_handles().drain_policy == OutputDrainPolicy::WaitForOutputClosure
-                && !process.output_handles().output_closed.is_cancelled());
+                && !process.output_handles().output_closed.is_cancelled())
+            || process.background_retained();
         let mut initial_exec_command_guard = InitialExecCommandGuard {
             active: None,
             metrics_sidecar,
@@ -743,6 +755,9 @@ impl UnifiedExecProcessManager {
             );
             if stopped {
                 return Err(UnifiedExecError::Cancelled);
+            }
+            if process.retains_background() {
+                let _watcher = Self::watch_background_group(&process);
             }
             if resumable && context.cancellation_token.is_cancelled() && process.exit_reported() {
                 // Only replay remains. Release the shared proxy after the normal
@@ -859,6 +874,36 @@ impl UnifiedExecProcessManager {
                 .await
             {
                 ProcessStatus::Alive { process_id, .. } => (Some(process_id), None),
+                ProcessStatus::Background {
+                    process_id,
+                    exit_code,
+                    first_report,
+                    ..
+                } => {
+                    if first_report {
+                        // Do the exit bookkeeping once, as for a command that exited.
+                        if let Err(message) = finish_deferred_network_approval_after_process_exit(
+                            deferred_network_approval.take(),
+                        )
+                        .await
+                        {
+                            self.release_process(process_id, Some(&process)).await;
+                            return Err(fail_process_with_message(process.as_ref(), message));
+                        }
+                        if let Err(err) = process
+                            .check_for_sandbox_denial_with_text(&collected.text)
+                            .await
+                        {
+                            process.terminate();
+                            self.release_process(process_id, Some(&process)).await;
+                            return Err(err.with_output_collection_metadata(
+                                original_token_count,
+                                output_omitted_bytes,
+                            ));
+                        }
+                    }
+                    (Some(process_id), exit_code)
+                }
                 ProcessStatus::Exited { exit_code, entry } => {
                     entry.process.cancellation_token().cancel();
                     if let Err(message) = finish_deferred_network_approval_after_process_exit(
@@ -1141,7 +1186,12 @@ impl UnifiedExecProcessManager {
         let remote_exited =
             process.has_exited() && output.drain_policy == OutputDrainPolicy::WaitForOutputClosure;
         if has_input && !remote_exited {
-            if !tty {
+            if request.input == INTERRUPT && process.background_retained() {
+                // Background jobs ignore SIGINT. Stopping a retained group sends
+                // TERM, waits briefly, then kills it, and ends the session.
+                process.terminate_gracefully().await;
+                self.release_process(process_id, Some(locked_process)).await;
+            } else if !tty {
                 if request.input == INTERRUPT {
                     process.interrupt().await?;
                 } else {
@@ -1169,7 +1219,12 @@ impl UnifiedExecProcessManager {
             }
         };
         let start = Instant::now();
-        let deadline = start + Duration::from_millis(yield_time_ms);
+        let mut deadline = start + Duration::from_millis(yield_time_ms);
+        let mut pause_state = pause_state;
+        if process.background_retained() {
+            deadline =
+                Self::wait_for_background_group(&process, pause_state.as_mut(), deadline).await;
+        }
         let collected_output =
             Self::collect_output_until_deadline(&output, pause_state, deadline).await;
         let wall_time = Instant::now().saturating_duration_since(start);
@@ -1206,6 +1261,22 @@ impl UnifiedExecProcessManager {
                 call_id,
                 process_id,
             } => (Some(process_id), None, call_id),
+            ProcessStatus::Background {
+                call_id,
+                process_id,
+                exit_code,
+                first_report,
+                network_approval,
+            } => {
+                if first_report
+                    && let Err(message) =
+                        finish_deferred_network_approval_after_process_exit(network_approval).await
+                {
+                    self.release_process(process_id, Some(locked_process)).await;
+                    return Err(fail_process_with_message(process.as_ref(), message));
+                }
+                (Some(process_id), exit_code, call_id)
+            }
             ProcessStatus::Exited { exit_code, entry } => {
                 entry.process.cancellation_token().cancel();
                 let call_id = entry.call_id.clone();
@@ -1281,6 +1352,16 @@ impl UnifiedExecProcessManager {
         let process_id = entry.process_id;
 
         if entry.process.has_exited() {
+            // A retained group keeps the session until its last member exits.
+            if entry.process.background_retained() {
+                return ProcessStatus::Background {
+                    call_id: entry.call_id.clone(),
+                    process_id,
+                    exit_code: entry.process.exit_code(),
+                    first_report: entry.process.take_first_background_report(),
+                    network_approval: entry.network_approval.clone(),
+                };
+            }
             let output = entry.process.output_handles();
             // Never wait for output under the shared process-store lock. Retain busy output
             // for another poll; closed, empty output cannot grow again.
@@ -1830,6 +1911,29 @@ impl UnifiedExecProcessManager {
             .await
     }
 
+    /// A retained group's shell has exited, so collecting its output would
+    /// return within 50 ms. Wait out the poll window instead, or until the
+    /// group ends. Return the deadline moved by any pause.
+    async fn wait_for_background_group(
+        process: &UnifiedExecProcess,
+        mut pause_state: Option<&mut watch::Receiver<bool>>,
+        mut deadline: Instant,
+    ) -> Instant {
+        loop {
+            if let Some(receiver) = pause_state.as_deref_mut() {
+                deadline += Self::wait_while_paused(receiver).await;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || !process.background_retained() {
+                return deadline;
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(remaining.min(BACKGROUND_GROUP_EXIT_CHECK_INTERVAL)) => {}
+                _ = Self::wait_for_pause_change(pause_state.as_deref()) => {}
+            }
+        }
+    }
+
     async fn wait_while_paused(receiver: &mut watch::Receiver<bool>) -> Duration {
         if !*receiver.borrow_and_update() {
             return Duration::ZERO;
@@ -1854,10 +1958,10 @@ impl UnifiedExecProcessManager {
             return None;
         }
 
-        let mut meta: Vec<(i32, Instant, bool)> = store
+        let mut meta: Vec<(i32, Instant, PruneTier)> = store
             .processes
             .iter()
-            .map(|(id, entry)| (*id, entry.last_used, entry.process.has_exited()))
+            .map(|(id, entry)| (*id, entry.last_used, PruneTier::of(&entry.process)))
             .collect();
         let mut found_locked_exited_process = false;
 
@@ -1868,7 +1972,7 @@ impl UnifiedExecProcessManager {
                 .map(|entry| Arc::clone(&entry.process));
             let candidate_has_exited = candidate_process
                 .as_ref()
-                .is_some_and(|process| process.has_exited());
+                .is_some_and(|process| process.finished());
             if found_locked_exited_process && !candidate_has_exited {
                 // The store may temporarily exceed its soft cap while an exited
                 // process is publishing its terminal event. Do not evict a live
@@ -1885,8 +1989,8 @@ impl UnifiedExecProcessManager {
             {
                 return store.remove(process_id);
             }
-            found_locked_exited_process |= candidate_has_exited
-                || candidate_process.is_some_and(|process| process.has_exited());
+            found_locked_exited_process |=
+                candidate_has_exited || candidate_process.is_some_and(|process| process.finished());
             meta.retain(|(id, _, _)| *id != process_id);
         }
 
@@ -1894,7 +1998,9 @@ impl UnifiedExecProcessManager {
     }
 
     // Centralized pruning policy so we can easily swap strategies later.
-    fn process_id_to_prune_from_meta(meta: &[(i32, Instant, bool)]) -> Option<i32> {
+    // Evict finished processes first, then retained background groups, then
+    // live processes, least recently used first within each tier.
+    fn process_id_to_prune_from_meta(meta: &[(i32, Instant, PruneTier)]) -> Option<i32> {
         if meta.is_empty() {
             return None;
         }
@@ -1908,18 +2014,34 @@ impl UnifiedExecProcessManager {
             .collect();
 
         let mut lru = meta.to_vec();
-        lru.sort_by_key(|(_, last_used, _)| *last_used);
-
-        if let Some((process_id, _, _)) = lru
-            .iter()
-            .find(|(process_id, _, exited)| !protected.contains(process_id) && *exited)
-        {
-            return Some(*process_id);
-        }
+        lru.sort_by_key(|(_, last_used, tier)| (*tier, *last_used));
 
         lru.into_iter()
             .find(|(process_id, _, _)| !protected.contains(process_id))
             .map(|(process_id, _, _)| process_id)
+    }
+
+    /// Forget a retained group's handle once its last member exits, so later
+    /// cleanup cannot signal a reused group ID. The entry stays in the store:
+    /// the next poll reports the exit and removes it.
+    fn watch_background_group(process: &Arc<UnifiedExecProcess>) -> tokio::task::JoinHandle<()> {
+        let exited = process.cancellation_token();
+        let process = Arc::downgrade(process);
+        tokio::spawn(async move {
+            exited.cancelled().await;
+            loop {
+                let Some(process) = process.upgrade() else {
+                    return;
+                };
+                if process.termination_requested.load(Ordering::Acquire)
+                    || process.forget_empty_background_group()
+                {
+                    return;
+                }
+                drop(process);
+                tokio::time::sleep(BACKGROUND_GROUP_POLL_INTERVAL).await;
+            }
+        })
     }
 
     /// Exited processes can still have output waiting for a later write_stdin.
@@ -1973,7 +2095,7 @@ impl UnifiedExecProcessManager {
         let mut entries = store
             .processes
             .values()
-            .filter(|entry| !entry.process.has_exited())
+            .filter(|entry| !entry.process.finished())
             .collect::<Vec<_>>();
         entries.sort_by_key(|entry| entry.process_id);
         entries
@@ -2036,11 +2158,42 @@ enum ProcessStatus {
         call_id: String,
         process_id: i32,
     },
+    /// The shell exited, but processes it started in the background still run.
+    /// `first_report` is true only for the first poll that sees this, which
+    /// does the exit bookkeeping.
+    Background {
+        call_id: String,
+        process_id: i32,
+        exit_code: Option<i32>,
+        first_report: bool,
+        network_approval: Option<DeferredNetworkApproval>,
+    },
     Exited {
         exit_code: Option<i32>,
         entry: Box<ProcessEntry>,
     },
     Unknown,
+}
+
+/// Eviction order under the process cap, lowest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum PruneTier {
+    Finished,
+    /// Only Skel's `skel_tools` setting produces this tier.
+    Background,
+    Live,
+}
+
+impl PruneTier {
+    fn of(process: &UnifiedExecProcess) -> Self {
+        if process.finished() {
+            Self::Finished
+        } else if process.has_exited() {
+            Self::Background
+        } else {
+            Self::Live
+        }
+    }
 }
 
 /// Whether the turn uses Skel's model-facing exec output (`skel_tools`).

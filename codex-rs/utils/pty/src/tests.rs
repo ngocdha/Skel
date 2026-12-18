@@ -1758,6 +1758,130 @@ async fn pipe_spawn_no_stdin_can_preserve_inherited_fds() -> anyhow::Result<()> 
     Ok(())
 }
 
+/// Spawn a pipe shell that leaves `sleep` running in its group and exits.
+/// Return the handle, the sleep's PID and the shell's exit code.
+#[cfg(unix)]
+async fn spawn_pipe_shell_leaving_background_sleep()
+-> anyhow::Result<(crate::ProcessHandle, i32, i32)> {
+    let env_map: HashMap<String, String> = std::env::vars().collect();
+    let marker = "__codex_bg_pid:";
+    let script = format!("sleep 30 & echo {marker}$!; exit 0");
+    let (program, args) = shell_command(&script);
+    let spawned = spawn_pipe_process(&program, &args, Path::new("."), &env_map, &None, &[]).await?;
+    let (session, mut output_rx, exit_rx) = combine_spawned_output(spawned);
+    let bg_pid = match wait_for_marker_pid(&mut output_rx, marker, /*timeout_ms*/ 2_000).await {
+        Ok(pid) => pid,
+        Err(err) => {
+            session.terminate();
+            return Err(err);
+        }
+    };
+    let exit_code = tokio::time::timeout(tokio::time::Duration::from_secs(5), exit_rx)
+        .await
+        .map_err(|_| anyhow::anyhow!("timed out waiting for the shell to exit"))?
+        .map_err(|_| anyhow::anyhow!("shell waiter was aborted before reaping"))?;
+    Ok((session, bg_pid, exit_code))
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pipe_group_stays_alive_after_its_leader_exits() -> anyhow::Result<()> {
+    let (session, bg_pid, exit_code) = spawn_pipe_shell_leaving_background_sleep().await?;
+
+    let alive = session.process_group_alive();
+    let survived = process_exists(bg_pid)?;
+    session.terminate_group_gracefully().await;
+    let exited = wait_for_process_exit(bg_pid, /*timeout_ms*/ 3_000).await?;
+    if !exited {
+        let _ = unsafe { libc::kill(bg_pid, libc::SIGKILL) };
+    }
+
+    assert_eq!(
+        (
+            exit_code,
+            alive,
+            survived,
+            session.process_group_alive(),
+            exited
+        ),
+        (0, true, true, false, true)
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pipe_group_graceful_stop_sends_term_after_leader_exits() -> anyhow::Result<()> {
+    let env_map: HashMap<String, String> = std::env::vars().collect();
+    let temp_dir = tempfile::tempdir()?;
+    let marker_path = temp_dir.path().join("term");
+    let marker = "__codex_bg_pid:";
+    // A background job ignores INT and QUIT but not TERM. It waits on one
+    // child, because a trapped TERM ends `wait` at once, while a sleep forked
+    // after the TERM would delay the trap past the grace period.
+    let script = format!(
+        "sh -c 'trap \"echo term > {}; exit 0\" TERM; echo {marker}$$; sleep 30 & wait' & exit 0",
+        marker_path.display()
+    );
+    let (program, args) = shell_command(&script);
+    let spawned = spawn_pipe_process(&program, &args, Path::new("."), &env_map, &None, &[]).await?;
+    let (session, mut output_rx, exit_rx) = combine_spawned_output(spawned);
+    let bg_pid = match wait_for_marker_pid(&mut output_rx, marker, /*timeout_ms*/ 2_000).await {
+        Ok(pid) => pid,
+        Err(err) => {
+            session.terminate();
+            return Err(err);
+        }
+    };
+    tokio::time::timeout(tokio::time::Duration::from_secs(5), exit_rx).await??;
+
+    session.terminate_group_gracefully().await;
+    let exited = wait_for_process_exit(bg_pid, /*timeout_ms*/ 3_000).await?;
+    if !exited {
+        let _ = unsafe { libc::kill(bg_pid, libc::SIGKILL) };
+    }
+
+    assert_eq!(
+        (
+            exited,
+            std::fs::read_to_string(&marker_path).unwrap_or_default()
+        ),
+        (true, "term\n".to_string())
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pipe_forget_empty_group_keeps_a_live_group_and_sends_nothing() -> anyhow::Result<()> {
+    let (session, bg_pid, _exit_code) = spawn_pipe_shell_leaving_background_sleep().await?;
+
+    // A live group is kept, and nothing is signalled.
+    let forgot_live = session.forget_empty_group();
+    let survived = process_exists(bg_pid)?;
+
+    let _ = unsafe { libc::kill(bg_pid, libc::SIGKILL) };
+    let exited = wait_for_process_exit(bg_pid, /*timeout_ms*/ 3_000).await?;
+    // Init may reap the killed child a little later.
+    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(3);
+    while session.process_group_alive() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(tokio::time::Duration::from_millis(20)).await;
+    }
+    let forgot_empty = session.forget_empty_group();
+
+    assert_eq!(
+        (
+            forgot_live,
+            survived,
+            exited,
+            forgot_empty,
+            session.process_group_alive()
+        ),
+        (false, true, true, true, false)
+    );
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 #[path = "spawn_helper_tests.rs"]
 pub(crate) mod spawn_helper_tests;

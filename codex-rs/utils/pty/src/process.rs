@@ -64,6 +64,23 @@ pub(crate) trait ChildTerminator: Send + Sync {
     }
 
     fn kill(&mut self) -> io::Result<()>;
+
+    /// Return true while any process remains in the child's group, even after
+    /// the leader exits. Backends that cannot tell report false.
+    fn group_alive(&self) -> bool {
+        false
+    }
+
+    /// Ask the whole group to exit, even after the leader exits.
+    /// Return true if the request was delivered.
+    fn request_group_exit(&self) -> bool {
+        self.request_exit()
+    }
+
+    /// Kill the whole group, even after the leader exits.
+    fn kill_group(&mut self) -> io::Result<()> {
+        self.kill()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -262,6 +279,52 @@ impl ProcessHandle {
                 .is_ok_and(|killer| killer.as_deref().is_some_and(ChildTerminator::request_exit));
         if sent {
             tokio::time::sleep(CANCELLATION_TERMINATION_GRACE_PERIOD).await;
+        }
+        self.terminate();
+        self.graceful_termination.close();
+    }
+
+    /// Return true while the child's process group still has members, even
+    /// after the leader exits. Return false once the group is forgotten or killed.
+    pub fn process_group_alive(&self) -> bool {
+        self.killer
+            .lock()
+            .is_ok_and(|killer| killer.as_deref().is_some_and(ChildTerminator::group_alive))
+    }
+
+    /// Drop the group handle without a signal once the group is empty, so a
+    /// later stop or drop cannot signal a group that reuses its number.
+    /// Return true when no group handle remains.
+    pub fn forget_empty_group(&self) -> bool {
+        let Ok(mut killer) = self.killer.lock() else {
+            return false;
+        };
+        if killer.as_deref().is_some_and(ChildTerminator::group_alive) {
+            return false;
+        }
+        killer.take();
+        true
+    }
+
+    /// Like `terminate_gracefully`, but send TERM to the group even after the
+    /// leader exits, so the processes it left running get time to clean up.
+    /// Then kill the group. It shares the permit with `terminate_gracefully`.
+    pub async fn terminate_group_gracefully(&self) {
+        let Ok(_permit) = self.graceful_termination.acquire().await else {
+            return;
+        };
+        let sent = self.killer.lock().is_ok_and(|killer| {
+            killer
+                .as_deref()
+                .is_some_and(ChildTerminator::request_group_exit)
+        });
+        if sent {
+            tokio::time::sleep(CANCELLATION_TERMINATION_GRACE_PERIOD).await;
+        }
+        if let Ok(mut killer_opt) = self.killer.lock()
+            && let Some(mut killer) = killer_opt.take()
+        {
+            let _ = killer.kill_group();
         }
         self.terminate();
         self.graceful_termination.close();

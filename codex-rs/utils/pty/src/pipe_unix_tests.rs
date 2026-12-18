@@ -135,3 +135,110 @@ async fn descriptor_capture_pressure_falls_back_to_direct_spawn() -> anyhow::Res
     }
     Ok(())
 }
+
+/// The leader's pidfd. Only Linux has one.
+#[cfg(target_os = "linux")]
+type TestPidfd = crate::process_group::PidfdGroup;
+#[cfg(not(target_os = "linux"))]
+type TestPidfd = ();
+
+/// Spawn a group whose leader exits at once and leaves `sleep` behind.
+/// Return the group ID, the leader's pidfd when the kernel supports it, and
+/// the sleep's PID. The leader is reaped before this returns.
+fn reaped_leader_with_background_sleep() -> io::Result<(u32, Option<TestPidfd>, libc::pid_t)> {
+    use std::io::BufRead;
+    use std::os::unix::process::CommandExt;
+
+    let mut leader = std::process::Command::new("/bin/sh")
+        .args(["-c", "sleep 30 & echo $!; exit 0"])
+        .process_group(0)
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    let pid = leader.id();
+    #[cfg(target_os = "linux")]
+    let pidfd = crate::process_group::PidfdGroup::open(pid)
+        .ok()
+        .filter(|group| group.signal(0).is_ok());
+    #[cfg(not(target_os = "linux"))]
+    let pidfd: Option<TestPidfd> = None;
+    let mut line = String::new();
+    let stdout = leader
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("missing stdout"))?;
+    std::io::BufReader::new(stdout).read_line(&mut line)?;
+    leader.wait()?;
+    let sleep_pid = line
+        .trim()
+        .parse()
+        .map_err(|_| io::Error::other(format!("bad sleep pid {line:?}")))?;
+    Ok((pid, pidfd, sleep_pid))
+}
+
+fn wait_for_group(terminator: &super::PipeChildTerminator, alive: bool) -> bool {
+    use crate::process::ChildTerminator;
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while terminator.group_alive() != alive {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    true
+}
+
+#[test]
+fn numeric_group_probe_sees_members_after_the_leader_is_reaped() -> io::Result<()> {
+    use crate::process::ChildTerminator;
+
+    let (process_group_id, _pidfd, sleep_pid) = reaped_leader_with_background_sleep()?;
+    let mut terminator = super::PipeChildTerminator {
+        process_group_id,
+        #[cfg(target_os = "linux")]
+        pidfd: None,
+    };
+
+    let alive = terminator.group_alive();
+    terminator.kill_group()?;
+    let emptied = wait_for_group(&terminator, /*alive*/ false);
+    if !emptied {
+        // SAFETY: kill only signals the test's own child.
+        unsafe { libc::kill(sleep_pid, libc::SIGKILL) };
+    }
+
+    assert_eq!((alive, emptied), (true, true));
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn pidfd_group_probe_sees_members_after_the_leader_is_reaped() -> io::Result<()> {
+    use crate::process::ChildTerminator;
+
+    let (process_group_id, pidfd, sleep_pid) = reaped_leader_with_background_sleep()?;
+    let Some(pidfd) = pidfd else {
+        // SAFETY: kill only signals the test's own child.
+        unsafe { libc::kill(sleep_pid, libc::SIGKILL) };
+        eprintln!("pidfd process-group signaling unavailable");
+        return Ok(());
+    };
+    let terminator = super::PipeChildTerminator {
+        process_group_id,
+        pidfd: Some(pidfd),
+    };
+
+    let alive = terminator.group_alive();
+    let term_sent = terminator.request_group_exit();
+    let emptied = wait_for_group(&terminator, /*alive*/ false);
+    if !emptied {
+        // SAFETY: kill only signals the test's own child.
+        unsafe { libc::kill(sleep_pid, libc::SIGKILL) };
+    }
+
+    assert_eq!(
+        (alive, term_sent, emptied, terminator.request_group_exit()),
+        (true, true, true, false)
+    );
+    Ok(())
+}

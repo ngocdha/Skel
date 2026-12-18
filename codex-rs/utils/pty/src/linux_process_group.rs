@@ -35,25 +35,32 @@ pub fn try_terminate_process_group_via_pidfd(
     Ok(true)
 }
 
-struct PidfdGroup(OwnedFd);
+pub(crate) struct PidfdGroup(OwnedFd);
 
 impl PidfdGroup {
-    /// Probe and signal the group while the caller still owns its unreaped leader.
-    /// Older kernels or restrictive sandboxes can reject either syscall.
-    fn terminate(pid: u32) -> io::Result<Self> {
+    /// Open the leader's pidfd without signalling the group.
+    /// Open it before the leader is reaped, so the descriptor names that group
+    /// and not a later group that reuses the number.
+    pub(crate) fn open(pid: u32) -> io::Result<Self> {
         // SAFETY: pidfd_open takes a PID and flags and returns a new descriptor.
         let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0_u32) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: This is the sole owner of the descriptor just returned by pidfd_open.
-        let group = Self(unsafe { OwnedFd::from_raw_fd(fd as _) });
+        Ok(Self(unsafe { OwnedFd::from_raw_fd(fd as _) }))
+    }
+
+    /// Probe and signal the group while the caller still owns its unreaped leader.
+    /// Older kernels or restrictive sandboxes can reject either syscall.
+    fn terminate(pid: u32) -> io::Result<Self> {
+        let group = Self::open(pid)?;
         group.signal(0)?;
         group.signal(libc::SIGTERM)?;
         Ok(group)
     }
 
-    fn signal(&self, signal: libc::c_int) -> io::Result<()> {
+    pub(crate) fn signal(&self, signal: libc::c_int) -> io::Result<()> {
         // SAFETY: The descriptor is live and a null siginfo asks the kernel to fill it in.
         let result = unsafe {
             libc::syscall(
