@@ -65,6 +65,8 @@ const OPTIONAL: &[Feature] = &[
     Feature::NetworkProxy,
     Feature::RespectSystemProxy,
     Feature::UseLegacyLandlock,
+    Feature::SkelTools,
+    Feature::SkelPatch,
 ];
 const DEVICE_DISABLED: &[Feature] = &[Feature::SystemProxyFallback, Feature::RespectSystemProxy];
 
@@ -1037,6 +1039,8 @@ stream_max_retries = 4
             "shell_tool",
             "request_permissions_tool",
             "shell_snapshot_v2",
+            "skel_tools",
+            "skel_patch",
         ] {
             check(feature).unwrap();
         }

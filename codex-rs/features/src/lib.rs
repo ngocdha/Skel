@@ -225,6 +225,12 @@ pub enum Feature {
     PreferSearchMcp,
     /// Request the legacy Landlock mode of the Linux sandbox.
     UseLegacyLandlock,
+    /// Skel's Phase 5 tool behavior: output limits, argument errors and the
+    /// renamed command polling tool. Only Skel turns it on.
+    SkelTools,
+    /// Skel's Phase 5 patch tool: declared `apply_patch` with a diff result.
+    /// Only Skel turns it on.
+    SkelPatch,
     /// Experimental shell snapshotting.
     ShellSnapshot,
     /// Restore bundled tools to PATH after Codex's login shell starts.
@@ -1760,6 +1766,18 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::UseLegacyLandlock,
         key: "use_legacy_landlock",
         stage: Stage::Deprecated,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::SkelTools,
+        key: "skel_tools",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::SkelPatch,
+        key: "skel_patch",
+        stage: Stage::UnderDevelopment,
         default_enabled: false,
     },
     FeatureSpec {
