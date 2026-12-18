@@ -18,7 +18,8 @@ pub(crate) async fn command_sessions_state(
             .filter(|entry| !entry.initial_exec_command_active.load(Ordering::Acquire))
             .map(|entry| CommandSession {
                 session_id: entry.process_id,
-                status: if entry.process.has_exited() {
+                // A retained background group counts as running until it ends.
+                status: if entry.process.finished() {
                     CommandSessionStatus::Exited
                 } else {
                     CommandSessionStatus::Running

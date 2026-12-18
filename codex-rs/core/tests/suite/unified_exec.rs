@@ -102,7 +102,7 @@ fn parse_unified_exec_output(raw: &str) -> Result<ParsedUnifiedExecOutput> {
             r#"(?:Chunk ID: (?P<chunk_id>[^\n]+)\n)?"#,
             r#"Wall time: (?P<wall_time>-?\d+(?:\.\d+)?) seconds\n"#,
             r#"(?:Process exited with code (?P<exit_code>-?\d+)\n)?"#,
-            r#"(?:Process running with session ID (?P<process_id>-?\d+)\n)?"#,
+            r#"(?:(?:Process|Background processes still) running with session ID (?P<process_id>-?\d+)\n)?"#,
             r#"(?:Original token count: (?P<original_token_count>\d+)\n)?"#,
             r#"Output:\n?(?P<output>.*)$"#,
         ))
@@ -4670,13 +4670,79 @@ async fn skel_tools_argument_errors_name_every_parameter_in_a_turn() -> Result<(
     Ok(())
 }
 
-/// The Stage A fixture: a server started in the background with `&` and no
-/// output redirect should survive the call returning and the turn ending.
-/// Today the call returns at once, but the background child dies with it:
-/// dropping the exited command kills its whole process group, and the Linux
-/// sandbox's PID namespace would end it as well.
+/// Mount one model response per call, each calling one tool, then a final
+/// assistant message. Call IDs must be unique within the test.
+async fn mount_skel_tools_calls(
+    harness: &TestCodexHarness,
+    calls: &[(&str, &str, Value)],
+) -> Result<core_test_support::responses::ResponseMock> {
+    let mut responses = Vec::new();
+    for (call_id, tool, args) in calls {
+        let response_id = format!("resp-{call_id}");
+        responses.push(sse(vec![
+            ev_response_created(&response_id),
+            ev_function_call(call_id, tool, &serde_json::to_string(args)?),
+            ev_completed(&response_id),
+        ]));
+    }
+    let last_call = calls.last().map_or("none", |(call_id, _, _)| call_id);
+    let response_id = format!("resp-after-{last_call}");
+    responses.push(sse(vec![
+        ev_response_created(&response_id),
+        ev_assistant_message(&format!("msg-after-{last_call}"), "done"),
+        ev_completed(&response_id),
+    ]));
+    Ok(mount_sse_sequence(harness.server(), responses).await)
+}
+
+/// A command that starts a server with `&` and exits. The server writes its
+/// PID, and writes `term` to `marker` when it gets SIGTERM. It waits on one
+/// sleep, so a trapped TERM runs at once and not after the next sleep.
+fn background_server_command(pid_path: &std::path::Path, marker_path: &std::path::Path) -> String {
+    format!(
+        "sh -c 'trap \"echo term > \\\"{marker}\\\"; exit 0\" TERM; printf %s $$ > \"{pid}\"; echo serving; sleep 3000 & wait' &",
+        marker = marker_path.display(),
+        pid = pid_path.display(),
+    )
+}
+
+/// Kill a test server that is still running, so a failed test leaves nothing behind.
+async fn kill_if_alive(pid: &str) -> Result<()> {
+    if process_is_alive(pid)? {
+        // A server can wait on a child of its own.
+        std::process::Command::new("pkill")
+            .args(["-KILL", "-P", pid])
+            .status()?;
+        // The server may exit on its own once its child is gone.
+        std::process::Command::new("kill")
+            .args(["-KILL", pid])
+            .stderr(std::process::Stdio::null())
+            .status()?;
+        wait_for_process_exit(pid).await?;
+    }
+    Ok(())
+}
+
+async fn wait_for_file_text(path: &std::path::Path) -> Result<String> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(text) = fs::read_to_string(path)
+                && !text.is_empty()
+            {
+                return text;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .context("timed out waiting for file text")
+}
+
+/// The Stage A fixture: under Skel's `skel_tools` setting, a server started
+/// in the background with `&` and no output redirect survives the call
+/// returning and the turn ending. The call reports the shell's exit code and
+/// keeps a session ID for the background group.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "unified exec kills an exited command's process group, so `server &` dies when the call returns"]
 async fn skel_tools_background_server_outlives_the_call_and_the_turn() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_sandbox!(Ok(()));
@@ -4712,15 +4778,574 @@ async fn skel_tools_background_server_outlives_the_call_and_the_turn() -> Result
     .await;
     harness.submit("start a server").await?;
 
-    let started = parse_unified_exec_output(&harness.function_call_stdout("start").await)?;
-    assert_eq!(started.exit_code, Some(0), "{started:?}");
+    let raw = harness.function_call_stdout("start").await;
+    let started = parse_unified_exec_output(&raw)?;
     let pid = wait_for_pid_file(&pid_path).await?;
     let alive = process_is_alive(&pid)?;
-    if alive {
-        std::process::Command::new("kill").arg(&pid).status()?;
-        wait_for_process_exit(&pid).await?;
-    }
+    kill_if_alive(&pid).await?;
+    assert_eq!(started.exit_code, Some(0), "{started:?}");
+    assert!(started.process_id.is_some(), "{started:?}");
+    assert!(
+        raw.contains("Background processes still running with session ID"),
+        "{raw}"
+    );
     assert!(alive, "the server should outlive the call and the turn");
+    Ok(())
+}
+
+/// Without Skel's `skel_tools` setting, the background child still dies when
+/// its shell exits, as in stock Codex.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn background_server_dies_without_skel_tools() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let harness = Box::pin(TestCodexHarness::with_builder(test_codex())).await?;
+    let temp_dir = tempfile::tempdir()?;
+    let pid_path = temp_dir.path().join("server_pid");
+    let pid_path_str = pid_path.to_string_lossy();
+    let start = json!({
+        "cmd": format!(
+            "sh -c 'printf %s $$ > \"{pid_path_str}\"; echo serving; exec sleep 3000' &"
+        ),
+        "yield_time_ms": 1000,
+    });
+    mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
+    harness.submit("start a server").await?;
+
+    let raw = harness.function_call_stdout("start").await;
+    let started = parse_unified_exec_output(&raw)?;
+    let pid = wait_for_pid_file(&pid_path).await?;
+    let exited = wait_for_process_exit(&pid).await;
+    kill_if_alive(&pid).await?;
+    exited?;
+    assert_eq!(
+        (started.exit_code, started.process_id),
+        (Some(0), None),
+        "{raw}"
+    );
+    Ok(())
+}
+
+/// A server whose output goes to a file is kept as well.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_redirected_background_server_survives() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
+    let temp_dir = tempfile::tempdir()?;
+    let pid_path = temp_dir.path().join("server_pid");
+    let pid_path_str = pid_path.to_string_lossy();
+    let log_path = temp_dir.path().join("server.log");
+    let log_path_str = log_path.to_string_lossy();
+    let start = json!({
+        "cmd": format!(
+            "sh -c 'printf %s $$ > \"{pid_path_str}\"; exec sleep 3000' > \"{log_path_str}\" 2>&1 &"
+        ),
+        "yield_time_ms": 1000,
+    });
+    mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
+    harness.submit("start a server").await?;
+
+    let started = parse_unified_exec_output(&harness.function_call_stdout("start").await)?;
+    let pid = wait_for_pid_file(&pid_path).await?;
+    // Give a kill on call return time to land.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let alive = process_is_alive(&pid)?;
+    kill_if_alive(&pid).await?;
+    assert_eq!(
+        (started.exit_code, started.process_id.is_some(), alive),
+        (Some(0), true, true),
+        "{started:?}"
+    );
+    Ok(())
+}
+
+/// A command still running when the call returns starts a server, then
+/// exits. The poll that sees the exit reports the exit code together with the
+/// session ID, and the server keeps running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_background_server_started_by_a_stored_command_survives() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
+    let temp_dir = tempfile::tempdir()?;
+    let pid_path = temp_dir.path().join("server_pid");
+    let pid_path_str = pid_path.to_string_lossy();
+    let start = json!({
+        "cmd": format!(
+            "sh -c 'printf %s $$ > \"{pid_path_str}\"; exec sleep 3000' & sleep 1"
+        ),
+        "yield_time_ms": 200,
+    });
+    let poll = json!({"session_id": 1000, "wait": 10000});
+    mount_skel_tools_calls(
+        &harness,
+        &[
+            ("start", "exec_command", start),
+            ("poll", "wait_command", poll),
+        ],
+    )
+    .await?;
+    harness.submit("start a server and wait").await?;
+
+    let started = parse_unified_exec_output(&harness.function_call_stdout("start").await)?;
+    let raw_poll = harness.function_call_stdout("poll").await;
+    let polled = parse_unified_exec_output(&raw_poll)?;
+    let pid = wait_for_pid_file(&pid_path).await?;
+    let alive = process_is_alive(&pid)?;
+    kill_if_alive(&pid).await?;
+    assert_eq!(
+        (started.exit_code, started.process_id.as_deref()),
+        (None, Some("1000")),
+        "{started:?}"
+    );
+    assert_eq!(
+        (polled.exit_code, polled.process_id.as_deref(), alive),
+        (Some(0), Some("1000"), true),
+        "{raw_poll}"
+    );
+    assert!(
+        raw_poll.contains("Background processes still running with session ID 1000"),
+        "{raw_poll}"
+    );
+    Ok(())
+}
+
+/// `wait_command` with `stop` on a retained session sends TERM to the group,
+/// then kills it, and ends the session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_wait_command_stop_kills_background_group() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
+    let temp_dir = tempfile::tempdir()?;
+    let pid_path = temp_dir.path().join("server_pid");
+    let marker_path = temp_dir.path().join("term");
+    let start = json!({
+        "cmd": background_server_command(&pid_path, &marker_path),
+        "yield_time_ms": 1000,
+    });
+    mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
+    harness.submit("start a server").await?;
+    let started = parse_unified_exec_output(&harness.function_call_stdout("start").await)?;
+    let pid = wait_for_pid_file(&pid_path).await?;
+
+    let stop = json!({"session_id": 1000, "stop": true, "wait": 1000});
+    let after = json!({"session_id": 1000, "wait": 1000});
+    mount_skel_tools_calls(
+        &harness,
+        &[
+            ("stop", "wait_command", stop),
+            ("after", "wait_command", after),
+        ],
+    )
+    .await?;
+    harness.submit("stop the server").await?;
+
+    let exited = wait_for_process_exit(&pid).await;
+    kill_if_alive(&pid).await?;
+    exited?;
+    let stopped = parse_unified_exec_output(&harness.function_call_stdout("stop").await)?;
+    let after = harness.function_call_stdout("after").await;
+    assert_eq!(
+        (started.exit_code, started.process_id.as_deref()),
+        (Some(0), Some("1000"))
+    );
+    assert_eq!(
+        (stopped.exit_code, stopped.process_id.as_deref()),
+        (Some(0), None),
+        "{stopped:?}"
+    );
+    assert_eq!(fs::read_to_string(&marker_path)?, "term\n");
+    assert!(after.contains("Unknown process id 1000"), "{after}");
+    Ok(())
+}
+
+/// `stop` on a command that is still running keeps sending SIGINT.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_stop_still_interrupts_foreground_command() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
+    let start = json!({
+        "cmd": "trap 'exit 130' INT; while :; do sleep 0.1; done",
+        "yield_time_ms": 500,
+    });
+    let stop = json!({"session_id": 1000, "stop": true, "wait": 5000});
+    mount_skel_tools_calls(
+        &harness,
+        &[
+            ("start", "exec_command", start),
+            ("stop", "wait_command", stop),
+        ],
+    )
+    .await?;
+    harness.submit("start a loop and stop it").await?;
+
+    let started = parse_unified_exec_output(&harness.function_call_stdout("start").await)?;
+    let stopped = parse_unified_exec_output(&harness.function_call_stdout("stop").await)?;
+    assert_eq!(
+        (started.exit_code, started.process_id.as_deref()),
+        (None, Some("1000"))
+    );
+    assert_eq!(
+        (stopped.exit_code, stopped.process_id.as_deref()),
+        (Some(130), None),
+        "{stopped:?}"
+    );
+    Ok(())
+}
+
+/// Cleaning background terminals, as Ctrl-C does, sends TERM to a retained
+/// group and then kills it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_clean_background_terminals_kills_background_server() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
+    let temp_dir = tempfile::tempdir()?;
+    let pid_path = temp_dir.path().join("server_pid");
+    let marker_path = temp_dir.path().join("term");
+    let start = json!({
+        "cmd": background_server_command(&pid_path, &marker_path),
+        "yield_time_ms": 1000,
+    });
+    mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
+    harness.submit("start a server").await?;
+    let pid = wait_for_pid_file(&pid_path).await?;
+    let listed = harness.test().codex.list_background_terminals().await.len();
+
+    harness
+        .test()
+        .codex
+        .submit(Op::CleanBackgroundTerminals)
+        .await?;
+
+    let exited = wait_for_process_exit(&pid).await;
+    kill_if_alive(&pid).await?;
+    exited?;
+    assert_eq!(listed, 1);
+    assert_eq!(wait_for_file_text(&marker_path).await?, "term\n");
+    Ok(())
+}
+
+/// Shutting down the session kills a retained group.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_shutdown_kills_background_server() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
+    let temp_dir = tempfile::tempdir()?;
+    let pid_path = temp_dir.path().join("server_pid");
+    let marker_path = temp_dir.path().join("term");
+    let start = json!({
+        "cmd": background_server_command(&pid_path, &marker_path),
+        "yield_time_ms": 1000,
+    });
+    mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
+    harness.submit("start a server").await?;
+    let pid = wait_for_pid_file(&pid_path).await?;
+    let alive = process_is_alive(&pid)?;
+
+    harness.test().codex.shutdown_and_wait().await?;
+
+    let exited = wait_for_process_exit(&pid).await;
+    kill_if_alive(&pid).await?;
+    exited?;
+    assert!(alive, "the server should run until shutdown");
+    Ok(())
+}
+
+/// Once every background process exits on its own, the session is no longer
+/// listed, and the next poll reports the exit code without a session ID.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_background_group_finishes_on_its_own() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
+    let start = json!({"cmd": "sleep 1 &", "yield_time_ms": 1000});
+    mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
+    harness.submit("start a short job").await?;
+    let started = parse_unified_exec_output(&harness.function_call_stdout("start").await)?;
+
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let listed = harness.test().codex.list_background_terminals().await;
+
+    let poll = json!({"session_id": 1000, "wait": 1000});
+    mount_skel_tools_calls(&harness, &[("poll", "wait_command", poll)]).await?;
+    harness.submit("check the job").await?;
+    let polled = parse_unified_exec_output(&harness.function_call_stdout("poll").await)?;
+
+    assert_eq!(
+        (started.exit_code, started.process_id.as_deref()),
+        (Some(0), Some("1000"))
+    );
+    assert!(listed.is_empty(), "{listed:?}");
+    assert_eq!(
+        (polled.exit_code, polled.process_id.as_deref()),
+        (Some(0), None),
+        "{polled:?}"
+    );
+    Ok(())
+}
+
+/// A retained writer neither blocks the call nor dies of SIGPIPE: the call
+/// returns at once, the writer keeps going after the turn, and a poll shows
+/// its new output.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_background_writer_neither_blocks_nor_sigpipes() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
+    let temp_dir = tempfile::tempdir()?;
+    let heartbeat_path = temp_dir.path().join("hb");
+    let heartbeat_path_str = heartbeat_path.to_string_lossy();
+    let start = json!({
+        "cmd": format!(
+            "i=0; while :; do i=$((i+1)); echo tick; echo $i > \"{heartbeat_path_str}\"; sleep 0.05; done &"
+        ),
+        "yield_time_ms": 10000,
+    });
+    mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
+    harness.submit("start a writer").await?;
+    let started = parse_unified_exec_output(&harness.function_call_stdout("start").await)?;
+
+    let first_beat = wait_for_file_text(&heartbeat_path).await?;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let later_beat = fs::read_to_string(&heartbeat_path)?;
+
+    let poll = json!({"session_id": 1000, "wait": 1000});
+    mount_skel_tools_calls(&harness, &[("poll", "wait_command", poll)]).await?;
+    harness.submit("read the writer").await?;
+    let polled = parse_unified_exec_output(&harness.function_call_stdout("poll").await)?;
+
+    harness
+        .test()
+        .codex
+        .submit(Op::CleanBackgroundTerminals)
+        .await?;
+    // The writer stops once the group is killed.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let stopped_beat = fs::read_to_string(&heartbeat_path)?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let final_beat = fs::read_to_string(&heartbeat_path)?;
+
+    assert!(started.wall_time_seconds < 1.0, "{started:?}");
+    assert_eq!(
+        (started.exit_code, started.process_id.as_deref()),
+        (Some(0), Some("1000"))
+    );
+    assert_ne!(first_beat, later_beat, "the writer should keep running");
+    assert!(polled.output.contains("tick"), "{polled:?}");
+    assert_eq!(polled.process_id.as_deref(), Some("1000"), "{polled:?}");
+    assert_eq!(stopped_beat, final_beat, "the writer should stop on clean");
+    Ok(())
+}
+
+/// The command-session world state shows a retained group as running, not as
+/// an exit waiting to be collected.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_world_state_shows_background_group_as_running() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
+    let temp_dir = tempfile::tempdir()?;
+    let pid_path = temp_dir.path().join("server_pid");
+    let marker_path = temp_dir.path().join("term");
+    let start = json!({
+        "cmd": background_server_command(&pid_path, &marker_path),
+        "yield_time_ms": 1000,
+    });
+    mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
+    harness.submit("start a server").await?;
+    let pid = wait_for_pid_file(&pid_path).await?;
+
+    let next = mount_sse_sequence(
+        harness.server(),
+        vec![sse(vec![
+            ev_response_created("resp-next"),
+            ev_assistant_message("msg-next", "ok"),
+            ev_completed("resp-next"),
+        ])],
+    )
+    .await;
+    harness.submit("anything new?").await?;
+    let sessions = next
+        .requests()
+        .last()
+        .map(|request| request.message_input_texts("developer"))
+        .unwrap_or_default()
+        .into_iter()
+        .rfind(|text| text.contains("<command_sessions>"));
+
+    kill_if_alive(&pid).await?;
+    let sessions = sessions.context("no command session state")?;
+    assert!(
+        sessions.contains("running 1000") && !sessions.contains("exited"),
+        "{sessions}"
+    );
+    Ok(())
+}
+
+/// A poll of a retained group waits for the requested time, as for a live
+/// command, and returns what the group printed meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_poll_of_background_group_waits_for_output() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
+    let temp_dir = tempfile::tempdir()?;
+    let pid_path = temp_dir.path().join("server_pid");
+    let pid_path_str = pid_path.to_string_lossy();
+    let start = json!({
+        "cmd": format!(
+            "sh -c 'printf %s $$ > \"{pid_path_str}\"; sleep 1; echo late; exec sleep 3000' &"
+        ),
+        "yield_time_ms": 1000,
+    });
+    let poll = json!({"session_id": 1000, "wait": 2000});
+    mount_skel_tools_calls(
+        &harness,
+        &[
+            ("start", "exec_command", start),
+            ("poll", "wait_command", poll),
+        ],
+    )
+    .await?;
+    harness.submit("start a server and wait for it").await?;
+
+    let started = parse_unified_exec_output(&harness.function_call_stdout("start").await)?;
+    let raw_poll = harness.function_call_stdout("poll").await;
+    let polled = parse_unified_exec_output(&raw_poll)?;
+    let pid = wait_for_pid_file(&pid_path).await?;
+    kill_if_alive(&pid).await?;
+    assert_eq!(
+        (started.exit_code, started.process_id.as_deref()),
+        (Some(0), Some("1000"))
+    );
+    assert!(
+        polled.wall_time_seconds >= 1.9
+            && polled.output.contains("late")
+            && polled.process_id.as_deref() == Some("1000"),
+        "{raw_poll}"
+    );
+    Ok(())
+}
+
+/// A tty command is not retained: once its shell exits, the poll that sees
+/// the exit ends the session and kills what the shell left running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_tty_command_does_not_retain_background_processes() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
+    let temp_dir = tempfile::tempdir()?;
+    let pid_path = temp_dir.path().join("sleep_pid");
+    let pid_path_str = pid_path.to_string_lossy();
+    let start = json!({
+        "cmd": format!("trap '' HUP; sleep 3000 & echo $! > \"{pid_path_str}\"; sleep 1"),
+        "tty": true,
+        "yield_time_ms": 200,
+    });
+    let poll = json!({"session_id": 1000, "wait": 10000});
+    mount_skel_tools_calls(
+        &harness,
+        &[
+            ("start", "exec_command", start),
+            ("poll", "wait_command", poll),
+        ],
+    )
+    .await?;
+    harness.submit("start a tty command and wait").await?;
+
+    let started = parse_unified_exec_output(&harness.function_call_stdout("start").await)?;
+    let raw_poll = harness.function_call_stdout("poll").await;
+    let polled = parse_unified_exec_output(&raw_poll)?;
+    let pid = wait_for_pid_file(&pid_path).await?;
+    let exited = wait_for_process_exit(&pid).await;
+    kill_if_alive(&pid).await?;
+    exited?;
+    assert_eq!(
+        (started.exit_code, started.process_id.as_deref()),
+        (None, Some("1000"))
+    );
+    assert_eq!(
+        (polled.exit_code, polled.process_id.as_deref()),
+        (Some(0), None),
+        "{raw_poll}"
+    );
+    Ok(())
+}
+
+/// The Linux sandbox's PID namespace still ends background processes when
+/// the command's shell exits, so nothing is retained. If the sandbox learns
+/// to keep them (Stage 4), this fixture must change.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_background_server_dies_in_linux_sandbox() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+
+    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
+    // `$$` is a namespace PID, so find the server by a unique command line.
+    let unique = std::process::id();
+    let marker = format!("sleep 3000.{unique}");
+    let start = json!({
+        "cmd": format!("sh -c 'exec {marker}' &"),
+        "yield_time_ms": 1000,
+    });
+    mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
+    harness
+        .submit_with_permission_profile("start a server", PermissionProfile::workspace_write())
+        .await?;
+
+    let raw = harness.function_call_stdout("start").await;
+    let started = parse_unified_exec_output(&raw)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut running = true;
+    while running && std::time::Instant::now() < deadline {
+        running = std::process::Command::new("pgrep")
+            .args(["-f", &marker])
+            .status()?
+            .success();
+        if running {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    if running {
+        std::process::Command::new("pkill")
+            .args(["-KILL", "-f", &marker])
+            .status()?;
+    }
+    assert_eq!(
+        (started.exit_code, started.process_id, running),
+        (Some(0), None, false),
+        "{raw}"
+    );
     Ok(())
 }
 

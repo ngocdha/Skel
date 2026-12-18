@@ -26,6 +26,8 @@ use tokio::process::Child;
 #[path = "linux_process_group.rs"]
 mod linux;
 #[cfg(target_os = "linux")]
+pub(crate) use linux::PidfdGroup;
+#[cfg(target_os = "linux")]
 pub use linux::try_terminate_process_group_via_pidfd;
 
 pub const CANCELLATION_TERMINATION_GRACE_PERIOD: Duration = Duration::from_millis(50);
@@ -142,6 +144,30 @@ fn signal_process_group_id(pgid: libc::pid_t, signal: libc::c_int) -> io::Result
     }
 
     Ok(true)
+}
+
+#[cfg(unix)]
+/// Report whether a process group ID still has members (best-effort).
+///
+/// This sends signal 0 to the numeric group ID. A group that may not be
+/// signalled still exists. The number can be reused once the group is gone.
+pub fn process_group_exists(process_group_id: u32) -> bool {
+    let Some(process_group_id) = libc::pid_t::try_from(process_group_id)
+        .ok()
+        .filter(|process_group_id| *process_group_id > 0)
+    else {
+        return false;
+    };
+    match signal_process_group_id(process_group_id, /*signal*/ 0) {
+        Ok(exists) => exists,
+        Err(error) => error.raw_os_error() == Some(libc::EPERM),
+    }
+}
+
+#[cfg(not(unix))]
+/// No group exists on non-Unix platforms.
+pub fn process_group_exists(_process_group_id: u32) -> bool {
+    false
 }
 
 #[cfg(target_os = "macos")]

@@ -192,6 +192,10 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     for warning in &config.startup_warnings {
         eprintln!("warning: {warning}");
     }
+    // Closing the terminal or stopping Skel must still shut the thread down,
+    // so the processes its commands left running are stopped too. Listen
+    // before the thread starts, so a signal during startup is not lost.
+    let exit_signal = exit_signal()?;
     let (
         manager,
         NewThread {
@@ -199,16 +203,17 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         },
         truncation,
     ) = start(config, &profile, resume, confirm_legacy_route, subscription).await?;
-    let result = ui
-        .session(
+    let result = tokio::select! {
+        result = ui.session(
             &thread,
             thread_id,
             prompt,
             temperature,
             truncation,
             skel_tools,
-        )
-        .await;
+        ) => result,
+        name = exit_signal => Err(anyhow::anyhow!("stopped by {name}")),
+    };
     let shutdown = timeout(Duration::from_secs(10), async {
         let result = thread.shutdown_and_wait().await;
         manager.remove_thread(&thread_id).await;
@@ -218,6 +223,26 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     .context("thread shutdown timed out")?;
     shutdown.context("shut down thread")?;
     result
+}
+
+/// Resolve on SIGTERM or SIGHUP with the signal's name.
+#[cfg(unix)]
+fn exit_signal() -> anyhow::Result<impl Future<Output = &'static str>> {
+    use tokio::signal::unix::SignalKind;
+    use tokio::signal::unix::signal;
+    let mut terminate = signal(SignalKind::terminate()).context("listen for SIGTERM")?;
+    let mut hangup = signal(SignalKind::hangup()).context("listen for SIGHUP")?;
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => "SIGTERM",
+            _ = hangup.recv() => "SIGHUP",
+        }
+    })
+}
+
+#[cfg(not(unix))]
+fn exit_signal() -> anyhow::Result<impl Future<Output = &'static str>> {
+    Ok(std::future::pending())
 }
 
 async fn start(
