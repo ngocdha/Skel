@@ -228,6 +228,9 @@ pub enum Feature {
     /// Skel's Phase 5 tool behavior: output limits, argument errors and the
     /// renamed command polling tool. Only Skel turns it on.
     SkelTools,
+    /// Skel's Phase 5 prompt: one short prompt for every model. Only Skel
+    /// turns it on.
+    SkelPrompt,
     /// Experimental shell snapshotting.
     ShellSnapshot,
     /// Restore bundled tools to PATH after Codex's login shell starts.
@@ -1768,6 +1771,12 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::SkelTools,
         key: "skel_tools",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::SkelPrompt,
+        key: "skel_prompt",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
     },

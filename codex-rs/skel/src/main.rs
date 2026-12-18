@@ -2,6 +2,7 @@ mod chatgpt;
 mod claude;
 mod config;
 mod counters;
+mod prompt;
 mod read;
 mod route;
 mod terminal;
@@ -169,6 +170,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         args.cd,
     )
     .await?;
+    prompt::apply(&mut config, batch);
     let subscription = match args.verified_chatgpt_account {
         Some(label) => {
             let source = chatgpt::authorize(&mut config, &label).await?;

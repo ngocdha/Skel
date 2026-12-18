@@ -45,7 +45,7 @@ def listing(key):
     }
 
 
-def profile(repair, temperature, cwd, effort, compact, skel_tools=False):
+def profile(repair, temperature, cwd, effort, compact, skel_tools=False, skel_prompt=False):
     access = "write" if repair else "read"
     text = f"""model = "{MODEL}"
 model_provider = "hosted_responses"
@@ -88,8 +88,9 @@ model_post_turn_compact_threshold_percent = 20
         )
     if temperature is not None:
         text += f"\n[responses]\ntemperature = {temperature}\n"
-    if skel_tools:
-        text += "\n[features]\nskel_tools = true\n"
+    features = [name for name, on in (("skel_tools", skel_tools), ("skel_prompt", skel_prompt)) if on]
+    if features:
+        text += "\n[features]\n" + "".join(f"{name} = true\n" for name in features)
     return text
 
 
@@ -132,6 +133,7 @@ def run(
     compact=False,
     fixture=None,
     skel_tools=False,
+    skel_prompt=False,
 ):
     env = fixture_env(root)
     env["PATH"] = f"{Path(sys.executable).parent}:/usr/bin:/bin"
@@ -147,7 +149,7 @@ def run(
             CODEX_CA_CERTIFICATE=str(fixture.ca),
         )
     env[KEY_NAME] = key
-    settings = profile(repair, temperature, cwd, effort, compact, skel_tools)
+    settings = profile(repair, temperature, cwd, effort, compact, skel_tools, skel_prompt)
     (home / "trial.config.toml").write_text(settings)
     (home / "config.toml").write_text("")
     report = {
@@ -159,6 +161,7 @@ def run(
         "reasoning_effort": effort,
         "require_compaction": compact,
         "skel_tools": skel_tools,
+        "skel_prompt": skel_prompt,
         "temperature": temperature,
         "build_sha256": sha(binary),
         "profile_sha256": hashlib.sha256(settings.encode()).hexdigest(),
@@ -230,6 +233,12 @@ def run(
         require(key not in history, stage, "credential in history")
         records = [json.loads(line) for line in history.splitlines()]
         route = records[0]["payload"]["route"]
+        instructions = (records[0]["payload"].get("base_instructions") or {}).get("text", "")
+        require(
+            instructions.startswith("You are Skel,") == skel_prompt,
+            stage,
+            "unexpected base instructions",
+        )
         require(
             route["base_url"] == ENDPOINT
             and route["provider"] == "hosted_responses"
@@ -302,6 +311,7 @@ def run(
                         ),
                     },
                     "counters": events[-1]["data"].get("counters"),
+                    "instructions_bytes": len(instructions.encode()),
                     "context_window": next(
                         (
                             r["payload"]["info"].get("model_context_window")
@@ -351,6 +361,11 @@ if __name__ == "__main__":
         help="turn on skel_tools: line cuts, wait_command, argument errors, new read",
     )
     parser.add_argument(
+        "--skel-prompt",
+        action="store_true",
+        help="turn on skel_prompt, Skel's one short prompt",
+    )
+    parser.add_argument(
         "--suite",
         action="store_true",
         help="probe default and zero, then verify repair and cold resume at zero",
@@ -391,6 +406,7 @@ if __name__ == "__main__":
                     effort=args.reasoning_effort,
                     compact=args.compact,
                     skel_tools=args.skel_tools,
+                    skel_prompt=args.skel_prompt,
                 )
     except subprocess.TimeoutExpired:
         sys.exit("trial timed out")

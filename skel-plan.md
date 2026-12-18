@@ -361,10 +361,22 @@ model used only `exec_command` and the declared `apply_patch`. It read
 files with the shell twice and never called `read` or `wait_command`, and
 no output was cut and no argument rejected. So the request check passed,
 but the changed tools were not exercised. That needs the Skel prompt,
-which still recommends `cat` and `sed`, and the multi-step task. Still
-open:
+which still recommends `cat` and `sed`, and the multi-step task.
 
-- the Skel prompt, and the prompt advice that favors `cat` and `sed`;
+The same day the [Skel prompt](codex-rs/skel/src/prompt.md) landed behind
+`skel_prompt`, off by default. It is about 430 tokens against about 5,190
+for the fallback, names only the four tools and recommends `read`. Batch
+runs get the line that no one will answer. With `skel_prompt` and
+`skel_tools` on, DeepSeek repaired at `low` effort and resumed. The first
+request fell from 5,770 to 2,641 tokens and the repair from 34,280 to
+16,426. The model still read files with the shell twice and never called
+`read`, so the recommendation alone did not change that on this task. The
+prompt is recorded with each thread, so turning the setting off restores
+the old prompt for new threads only. Still open:
+
+- the multi-step task at `high` effort, which should exercise `read`,
+  `wait_command` and cut output, and the per-model rewrites in
+  `model_info.rs`, which go once the prompt is the default;
 - saving cut shell output to a file, until someone decides who can read it
   and when it is deleted;
 - the background server fixture, which fails because Core kills an exited

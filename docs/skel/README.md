@@ -221,7 +221,7 @@ stays in place.
 
 ### Features and tools
 
-A profile can turn on stock default features and the seven listed as
+A profile can turn on stock default features and the eight listed as
 `OPTIONAL` in [config.rs](../../codex-rs/skel/src/config.rs). Skel refuses
 any other feature at startup and on resume, including `token_budget` and
 `context_management`, whether it comes from a profile, a project or managed
@@ -239,6 +239,13 @@ head and two thirds from the tail, and drops progress-bar redraws. It renames
 parameter when an argument is missing or unknown. `read` returns plain-text
 pages sized like shell output, with a continuation note, and images on
 models that accept them. Turning it on or off does not block resume.
+
+`skel_prompt` replaces each model's prompt with
+[Skel's own](../../codex-rs/skel/src/prompt.md), about 430 tokens. It names
+only the four tools Skel offers and tells batch runs that no one will
+answer. It is off until it passes the live checks. Your own
+`model_instructions_file` or `instructions` still wins. A thread records its
+prompt, so turning the setting off restores the old one for new threads only.
 
 Skel declares `apply_patch` as a tool for every model, including models
 whose catalog entry has none, such as DeepSeek and Studio models. Each
