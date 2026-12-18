@@ -428,7 +428,15 @@ open:
        test and returned the ticket after a cold resume, with no shell
        patch. The [function form](#request-and-history-mapping) is not
        needed for this route. The probe did not record the dated model
-       revision, which the verifier does not read yet. The shell form is no longer described in the prompt. Keep
+       revision, which the verifier does not read yet. The same day,
+       [Unsloth Studio](docs/skel/README.md#use-unsloth-studio) on Linux also
+       accepted the declaration, with Qwen4-35B-A3B loaded and not the pinned
+       Qwen3.5-4B. In three paired repairs it patched through the declared
+       tool every time with `skel_patch` on, and with the setting off it
+       patched through the shell twice and once without `apply_patch`. All
+       six passed. The declaration added about 500 tokens to the first
+       request, 5,482 against about 4,980. Qwen3.5-4B through Studio is still
+       untested. The shell form is no longer described in the prompt. Keep
        its interception, so a model that still types the command and a
        thread that recorded one both go through patch verification.
      - Return the changed lines with their new line numbers, capped at a few
