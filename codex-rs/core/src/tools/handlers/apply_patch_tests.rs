@@ -409,11 +409,12 @@ async fn changed_lines_after_patch(
 }
 
 #[tokio::test]
-async fn changed_lines_cover_add_update_move_and_skip_delete() {
+async fn changed_lines_cover_add_delete_update_and_move() {
     let patch = "*** Begin Patch
 *** Add File: nested/new.txt
 +created
 +second
+*** Add File: empty.txt
 *** Delete File: delete.txt
 *** Update File: modify.txt
 @@
@@ -428,7 +429,7 @@ async fn changed_lines_cover_add_update_move_and_skip_delete() {
     let rendered = changed_lines_after_patch(
         &[
             ("modify.txt", "line1\nline2\n"),
-            ("delete.txt", "obsolete\n"),
+            ("delete.txt", "obsolete\nstale\n"),
             ("old.txt", "a\n"),
         ],
         patch,
@@ -439,6 +440,8 @@ async fn changed_lines_cover_add_update_move_and_skip_delete() {
         rendered.as_deref(),
         Some(
             "Changed lines (numbered as in the new files):
+D delete.txt (2 lines removed)
+A empty.txt
 M modify.txt
 - line2
 2: changed
@@ -487,10 +490,13 @@ M f.txt
 }
 
 #[tokio::test]
-async fn changed_lines_omit_a_patch_that_only_deletes() {
+async fn changed_lines_show_a_patch_that_only_deletes() {
     let patch = "*** Begin Patch\n*** Delete File: gone.txt\n*** End Patch";
     let rendered = changed_lines_after_patch(&[("gone.txt", "bye\n")], patch, 3_000).await;
-    assert_eq!(rendered, None);
+    assert_eq!(
+        rendered.as_deref(),
+        Some("Changed lines (numbered as in the new files):\nD gone.txt (1 line removed)\n")
+    );
 }
 
 #[tokio::test]
@@ -508,7 +514,7 @@ async fn changed_lines_are_capped_with_a_note() {
     assert_eq!(
         rendered,
         format!(
-            "{header}{shown}[491 more lines not shown: output capped at 100 characters. \
+            "{header}{shown}[Not shown: 491 more lines. Output capped at 100 characters. \
              Read the files to see the rest.]\n"
         )
     );
@@ -519,5 +525,46 @@ async fn changed_lines_are_capped_with_a_note() {
     let (_, rest) = full.split_once(header).expect("header");
     let (rows, note) = rest.rsplit_once('[').expect("cap note");
     assert!(rows.len() <= CHANGED_LINES_MAX_CHARS);
-    assert!(note.contains("more lines not shown"), "{note}");
+    assert!(note.starts_with("Not shown: "), "{note}");
+}
+
+#[tokio::test]
+async fn changed_lines_count_only_lines_and_skip_headers_that_do_not_fit() {
+    let patch = "*** Begin Patch
+*** Add File: a.txt
++first
+*** Add File: b.txt
++one
++two
+*** Delete File: c.txt
+*** End Patch";
+    let header = "Changed lines (numbered as in the new files):\n";
+    let shown = "A a.txt\n1: first\n";
+    // Room for a.txt and the b.txt header, but not its first line.
+    let cap = shown.len() + "A b.txt\n".len() + 2;
+    let rendered = changed_lines_after_patch(&[("c.txt", "x\ny\n")], patch, cap)
+        .await
+        .expect("changed lines");
+    assert_eq!(
+        rendered,
+        format!(
+            "{header}{shown}[Not shown: 2 more lines and 2 more files. Output capped at {cap} \
+             characters. Read the files to see the rest.]\n"
+        )
+    );
+}
+
+#[tokio::test]
+async fn changed_lines_clip_a_long_line_instead_of_hiding_the_rest() {
+    let long = "é".repeat(1_000);
+    let patch = format!("*** Begin Patch\n*** Add File: min.js\n+{long}\n+short\n*** End Patch");
+    let rendered = changed_lines_after_patch(&[], &patch, CHANGED_LINES_MAX_CHARS)
+        .await
+        .expect("changed lines");
+    let rows: Vec<&str> = rendered.lines().collect();
+    assert_eq!(rows[1], "A min.js");
+    assert!(rows[2].starts_with("1: éé"), "{}", rows[2]);
+    assert!(rows[2].ends_with('…'), "{}", rows[2]);
+    assert!(rows[2].len() <= CHANGED_LINE_MAX_CHARS + '…'.len_utf8());
+    assert_eq!(rows[3..], ["2: short"]);
 }

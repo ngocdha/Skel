@@ -749,68 +749,168 @@ async fn execute_prepared_patch(
 /// re-truncates the shell form's result.
 const CHANGED_LINES_MAX_CHARS: usize = 3_000;
 
+/// Clips each changed line, so one long line cannot use up the whole section.
+const CHANGED_LINE_MAX_CHARS: usize = 300;
+
 /// Renders the lines a patch added or removed, numbering added lines as they
 /// appear in the new file. Uses the diff already computed for approval, so the
-/// numbers match the files as verified. Deleted files are left to the file
-/// list. Returns `None` when nothing remains to show.
+/// numbers match the files as verified. Deleted files show their header and
+/// how many lines they had. Returns `None` when the patch changed no files.
 fn changed_lines_for_model(
     changes: &HashMap<PathBuf, FileChange>,
     cwd: &Path,
     max_chars: usize,
 ) -> Option<String> {
+    if changes.is_empty() {
+        return None;
+    }
     let display = |path: &Path| path.strip_prefix(cwd).unwrap_or(path).display().to_string();
     let mut paths: Vec<&PathBuf> = changes.keys().collect();
     paths.sort();
-    let mut rows = Vec::new();
+    let mut writer = ChangedLinesWriter::new(max_chars);
     for path in paths {
         match &changes[path] {
             FileChange::Add { content } => {
-                rows.push(format!("A {}", display(path)));
-                rows.extend(
-                    content
-                        .lines()
-                        .enumerate()
-                        .map(|(index, text)| format!("{}: {text}", index + 1)),
-                );
+                writer.begin_file(format!("A {}", display(path)));
+                for (index, text) in content.lines().enumerate() {
+                    writer.line(|| format!("{}: {text}", index + 1));
+                }
             }
-            FileChange::Delete { .. } => {}
+            FileChange::Delete { content } => {
+                let count = content.lines().count();
+                let noun = if count == 1 { "line" } else { "lines" };
+                writer.begin_file(format!("D {} ({count} {noun} removed)", display(path)));
+            }
             FileChange::Update {
                 unified_diff,
                 move_path,
             } => {
-                rows.push(match move_path {
+                writer.begin_file(match move_path {
                     Some(dest) => format!("M {} -> {}", display(path), display(dest)),
                     None => format!("M {}", display(path)),
                 });
-                rows.extend(changed_update_lines(unified_diff));
+                write_changed_update_lines(unified_diff, &mut writer);
             }
         }
     }
-    if rows.is_empty() {
-        return None;
-    }
-
-    let mut out = String::from("Changed lines (numbered as in the new files):\n");
-    let budget = out.len() + max_chars;
-    for (shown, row) in rows.iter().enumerate() {
-        if out.len() + row.len() + 1 > budget {
-            let hidden = rows.len() - shown;
-            out.push_str(&format!(
-                "[{hidden} more lines not shown: output capped at {max_chars} characters. \
-                 Read the files to see the rest.]\n"
-            ));
-            break;
-        }
-        out.push_str(row);
-        out.push('\n');
-    }
-    Some(out)
+    Some(writer.finish())
 }
 
-/// Turns a unified diff into `N: text` rows for added lines and `- text` rows
+/// Builds the changed-lines section within its budget. A file header is only
+/// written together with its first line, and once a row does not fit the rest
+/// are counted, not formatted.
+struct ChangedLinesWriter {
+    out: String,
+    budget: usize,
+    max_chars: usize,
+    pending_file: Option<String>,
+    full: bool,
+    /// Changed lines left out.
+    hidden_lines: usize,
+    /// Files whose header was left out.
+    hidden_files: usize,
+}
+
+impl ChangedLinesWriter {
+    const TITLE: &'static str = "Changed lines (numbered as in the new files):\n";
+
+    fn new(max_chars: usize) -> Self {
+        Self {
+            out: Self::TITLE.to_string(),
+            budget: Self::TITLE.len() + max_chars,
+            max_chars,
+            pending_file: None,
+            full: false,
+            hidden_lines: 0,
+            hidden_files: 0,
+        }
+    }
+
+    fn begin_file(&mut self, header: String) {
+        // A file with no changed lines still shows its header.
+        self.flush_pending_file();
+        if self.full {
+            self.hidden_files += 1;
+        } else {
+            self.pending_file = Some(header);
+        }
+    }
+
+    fn line(&mut self, render: impl FnOnce() -> String) {
+        if !self.full {
+            let row = clip_changed_line(render());
+            let header_len = self
+                .pending_file
+                .as_ref()
+                .map_or(0, |header| header.len() + 1);
+            if self.out.len() + header_len + row.len() < self.budget {
+                if let Some(header) = self.pending_file.take() {
+                    self.push_row(&header);
+                }
+                self.push_row(&row);
+                return;
+            }
+            self.full = true;
+            if self.pending_file.take().is_some() {
+                self.hidden_files += 1;
+            }
+        }
+        self.hidden_lines += 1;
+    }
+
+    fn finish(mut self) -> String {
+        self.flush_pending_file();
+        if self.full {
+            let count = |n: usize, noun: &str| match n {
+                1 => format!("1 more {noun}"),
+                n => format!("{n} more {noun}s"),
+            };
+            let what = match (self.hidden_lines, self.hidden_files) {
+                (lines, 0) => count(lines, "line"),
+                (0, files) => count(files, "file"),
+                (lines, files) => format!("{} and {}", count(lines, "line"), count(files, "file")),
+            };
+            self.out.push_str(&format!(
+                "[Not shown: {what}. Output capped at {} characters. \
+                 Read the files to see the rest.]\n",
+                self.max_chars
+            ));
+        }
+        self.out
+    }
+
+    fn flush_pending_file(&mut self) {
+        let Some(header) = self.pending_file.take() else {
+            return;
+        };
+        if self.out.len() + header.len() < self.budget {
+            self.push_row(&header);
+        } else {
+            self.full = true;
+            self.hidden_files += 1;
+        }
+    }
+
+    fn push_row(&mut self, row: &str) {
+        self.out.push_str(row);
+        self.out.push('\n');
+    }
+}
+
+fn clip_changed_line(row: String) -> String {
+    if row.len() <= CHANGED_LINE_MAX_CHARS {
+        return row;
+    }
+    let mut end = CHANGED_LINE_MAX_CHARS;
+    while !row.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &row[..end])
+}
+
+/// Writes a unified diff as `N: text` rows for added lines and `- text` rows
 /// for removed ones. Context lines only advance the new-file line number.
-fn changed_update_lines(unified_diff: &str) -> Vec<String> {
-    let mut rows = Vec::new();
+fn write_changed_update_lines(unified_diff: &str, writer: &mut ChangedLinesWriter) {
     let mut next_line: Option<usize> = None;
     for line in unified_diff.lines() {
         if let Some(header) = line.strip_prefix("@@ ") {
@@ -826,16 +926,16 @@ fn changed_update_lines(unified_diff: &str) -> Vec<String> {
             continue;
         };
         if let Some(text) = line.strip_prefix('+') {
-            rows.push(format!("{number}: {text}"));
+            let shown = *number;
+            writer.line(|| format!("{shown}: {text}"));
             *number += 1;
         } else if let Some(text) = line.strip_prefix('-') {
-            rows.push(format!("- {text}"));
+            writer.line(|| format!("- {text}"));
         } else if line.starts_with(' ') {
             *number += 1;
         }
         // `\ No newline at end of file` neither shows nor advances.
     }
-    rows
 }
 
 #[cfg(test)]

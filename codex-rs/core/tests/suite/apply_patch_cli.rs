@@ -2767,6 +2767,7 @@ M modify.txt
 D delete.txt
 
 Changed lines \(numbered as in the new files\):
+D delete.txt \(1 line removed\)
 M modify.txt
 - line2
 2: changed

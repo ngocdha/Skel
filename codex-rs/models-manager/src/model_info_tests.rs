@@ -404,10 +404,16 @@ fn declare_apply_patch_leaves_declared_models_and_the_default_alone() {
         declare_apply_patch: true,
         ..Default::default()
     };
-    for model in crate::bundled_models_response()
+    let mut models = crate::bundled_models_response()
         .expect("bundled catalog")
-        .models
-    {
+        .models;
+    // Every bundled entry declares the tool, so add one that does not.
+    let mut undeclared = models.first().expect("a bundled model").clone();
+    undeclared.slug = "undeclared".to_string();
+    undeclared.apply_patch_tool_type = None;
+    models.push(undeclared);
+    let mut filled = 0;
+    for model in models {
         assert_eq!(
             with_config_overrides(model.clone(), &ModelsManagerConfig::default()),
             model
@@ -416,6 +422,7 @@ fn declare_apply_patch_leaves_declared_models_and_the_default_alone() {
         if model.apply_patch_tool_type.is_some() {
             assert_eq!(declared, model, "{}", model.slug);
         } else {
+            filled += 1;
             assert_eq!(
                 declared,
                 ModelInfo {
@@ -425,4 +432,5 @@ fn declare_apply_patch_leaves_declared_models_and_the_default_alone() {
             );
         }
     }
+    assert_eq!(filled, 1);
 }
