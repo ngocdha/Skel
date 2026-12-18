@@ -4507,3 +4507,246 @@ fn assert_command(command: &[String], expected_args: &str, expected_cmd: &str) {
     assert_eq!(command[1], expected_args);
     assert_eq!(command[2], expected_cmd);
 }
+
+fn skel_tools_builder() -> core_test_support::test_codex::TestCodexBuilder {
+    test_codex().with_config(|config| {
+        config
+            .features
+            .set_enabled(Feature::SkelTools, true)
+            .expect("enable skel_tools");
+    })
+}
+
+fn tool_names(request: &Value) -> Vec<String> {
+    request["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// Skel's `skel_tools` setting: a server whose output goes to the call keeps
+/// running after the call returns and the turn ends, a later turn still sees
+/// it, and `wait_command` stops it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_server_outlives_the_turn_and_wait_command_stops_it() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
+    let temp_dir = tempfile::tempdir()?;
+    let pid_path = temp_dir.path().join("server_pid");
+    let pid_path_str = pid_path.to_string_lossy();
+    let start = json!({
+        "cmd": format!("printf %s $$ > '{pid_path_str}'; echo serving; exec sleep 3000"),
+        "yield_time_ms": 500,
+    });
+    mount_sse_sequence(
+        harness.server(),
+        vec![
+            sse(vec![
+                ev_response_created("resp-1"),
+                ev_function_call("start", "exec_command", &serde_json::to_string(&start)?),
+                ev_completed("resp-1"),
+            ]),
+            sse(vec![
+                ev_response_created("resp-2"),
+                ev_assistant_message("msg-1", "started"),
+                ev_completed("resp-2"),
+            ]),
+        ],
+    )
+    .await;
+    harness.submit("start a server").await?;
+
+    let started = parse_unified_exec_output(&harness.function_call_stdout("start").await)?;
+    assert_eq!(started.output.trim(), "serving");
+    assert_eq!(started.exit_code, None);
+    let session_id: i32 = started
+        .process_id
+        .as_deref()
+        .expect("the server keeps its session")
+        .parse()?;
+    let pid = wait_for_pid_file(&pid_path).await?;
+    assert!(
+        process_is_alive(&pid)?,
+        "the server should outlive the turn"
+    );
+
+    let request = &harness.request_bodies().await[0];
+    let names = tool_names(request);
+    assert!(names.iter().any(|name| name == "wait_command"), "{names:?}");
+    assert!(!names.iter().any(|name| name == "write_stdin"), "{names:?}");
+    let exec_tool = request["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .find(|tool| tool["name"] == "exec_command")
+        .expect("exec_command should be available");
+    let properties = &exec_tool["parameters"]["properties"];
+    assert!(properties.get("shell").is_none());
+    assert!(properties.get("login").is_none());
+
+    // A later turn still sees the server, then stops it.
+    let check = json!({"cmd": format!("kill -0 {pid} && echo alive")});
+    let stop = json!({"session_id": session_id, "stop": true, "wait": 5000});
+    mount_sse_sequence(
+        harness.server(),
+        vec![
+            sse(vec![
+                ev_response_created("resp-3"),
+                ev_function_call("check", "exec_command", &serde_json::to_string(&check)?),
+                ev_completed("resp-3"),
+            ]),
+            sse(vec![
+                ev_response_created("resp-4"),
+                ev_function_call("stop", "wait_command", &serde_json::to_string(&stop)?),
+                ev_completed("resp-4"),
+            ]),
+            sse(vec![
+                ev_response_created("resp-5"),
+                ev_assistant_message("msg-2", "stopped"),
+                ev_completed("resp-5"),
+            ]),
+        ],
+    )
+    .await;
+    harness.submit("check it, then stop it").await?;
+
+    let checked = parse_unified_exec_output(&harness.function_call_stdout("check").await)?;
+    assert_eq!(
+        (checked.exit_code, checked.output.trim()),
+        (Some(0), "alive")
+    );
+    let stopped = parse_unified_exec_output(&harness.function_call_stdout("stop").await)?;
+    assert!(stopped.exit_code.is_some(), "{stopped:?}");
+    assert_eq!(stopped.process_id, None);
+    wait_for_process_exit(&pid).await?;
+    Ok(())
+}
+
+/// The Stage A fixture: a server started in the background with `&` and no
+/// output redirect should survive the call returning and the turn ending.
+/// Today the call returns at once, but the background child dies with it:
+/// dropping the exited command kills its whole process group, and the Linux
+/// sandbox's PID namespace would end it as well.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "unified exec kills an exited command's process group, so `server &` dies when the call returns"]
+async fn skel_tools_background_server_outlives_the_call_and_the_turn() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
+    let temp_dir = tempfile::tempdir()?;
+    let pid_path = temp_dir.path().join("server_pid");
+    let pid_path_str = pid_path.to_string_lossy();
+    // The child inherits the call's stdout, so the pipe stays open after the
+    // shell that started it exits.
+    let start = json!({
+        "cmd": format!(
+            "sh -c 'printf %s $$ > \"{pid_path_str}\"; echo serving; exec sleep 3000' &"
+        ),
+        "yield_time_ms": 1000,
+    });
+    mount_sse_sequence(
+        harness.server(),
+        vec![
+            sse(vec![
+                ev_response_created("resp-1"),
+                ev_function_call("start", "exec_command", &serde_json::to_string(&start)?),
+                ev_completed("resp-1"),
+            ]),
+            sse(vec![
+                ev_response_created("resp-2"),
+                ev_assistant_message("msg-1", "started"),
+                ev_completed("resp-2"),
+            ]),
+        ],
+    )
+    .await;
+    harness.submit("start a server").await?;
+
+    let started = parse_unified_exec_output(&harness.function_call_stdout("start").await)?;
+    assert_eq!(started.exit_code, Some(0), "{started:?}");
+    let pid = wait_for_pid_file(&pid_path).await?;
+    let alive = process_is_alive(&pid)?;
+    if alive {
+        std::process::Command::new("kill").arg(&pid).status()?;
+        wait_for_process_exit(&pid).await?;
+    }
+    assert!(alive, "the server should outlive the call and the turn");
+    Ok(())
+}
+
+/// A thread that recorded `write_stdin` resumes on the Responses wire after
+/// Skel's `skel_tools` setting renames the tool to `wait_command`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_resume_replays_recorded_write_stdin() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let server = start_mock_server().await;
+    let initial = test_codex().build(&server).await?;
+    let start = json!({"cmd": "sleep 0.5; echo finished", "yield_time_ms": 250});
+    let poll = json!({"session_id": 1000, "yield_time_ms": 5000});
+    mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_response_created("resp-1"),
+                ev_function_call("start", "exec_command", &serde_json::to_string(&start)?),
+                ev_completed("resp-1"),
+            ]),
+            sse(vec![
+                ev_response_created("resp-2"),
+                ev_function_call("poll", "write_stdin", &serde_json::to_string(&poll)?),
+                ev_completed("resp-2"),
+            ]),
+            sse(vec![
+                ev_response_created("resp-3"),
+                ev_assistant_message("msg-1", "done"),
+                ev_completed("resp-3"),
+            ]),
+        ],
+    )
+    .await;
+    Box::pin(initial.submit_turn("run and poll")).await?;
+
+    let resumed = Box::pin(skel_tools_builder().restart(&server, &initial)).await?;
+    let replay = mount_sse_sequence(
+        &server,
+        vec![sse(vec![
+            ev_response_created("resp-4"),
+            ev_assistant_message("msg-2", "resumed"),
+            ev_completed("resp-4"),
+        ])],
+    )
+    .await;
+    Box::pin(resumed.submit_turn("continue")).await?;
+
+    let request = replay.single_request();
+    let input = request.input();
+    let recorded_call = input
+        .iter()
+        .find(|item| item["type"] == "function_call" && item["call_id"] == "poll")
+        .expect("the recorded write_stdin call is replayed");
+    assert_eq!(recorded_call["name"], "write_stdin");
+    let output = request
+        .function_call_output_text("poll")
+        .expect("the recorded write_stdin output is replayed");
+    assert!(output.contains("finished"), "{output}");
+    let body = request.body_json();
+    let names = body["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect::<Vec<_>>();
+    assert!(names.contains(&"wait_command"), "{names:?}");
+    assert!(!names.contains(&"write_stdin"), "{names:?}");
+    Ok(())
+}

@@ -149,3 +149,65 @@ fn only_device_requests_ask_for_usage() {
     assert_eq!(wire(true)["stream_options"], json!({"include_usage": true}));
     assert_eq!(wire(false).get("stream_options"), None);
 }
+
+/// A thread recorded with `write_stdin` must still replay once Skel's
+/// `skel_tools` setting declares the same poller as `wait_command`.
+#[test]
+fn recorded_write_stdin_replays_after_the_rename() {
+    let poller = |name: &str| {
+        ToolSpec::Function(ResponsesApiTool {
+            name: name.into(),
+            description: "Poll a command".into(),
+            parameters: JsonSchema::object(
+                BTreeMap::from([("session_id".into(), JsonSchema::number(None))]),
+                Some(vec!["session_id".into()]),
+                Some(false.into()),
+            ),
+            defer_loading: None,
+            strict: false,
+            output_schema: None,
+        })
+    };
+    let mut recorded = sample();
+    recorded.tools = vec![poller("write_stdin")].into();
+    let (_, catalog) = project(&recorded, "fixture", false).unwrap();
+    let arguments = r#"{"session_id":1000}"#;
+    let calls = vec![ChatCall::new(
+        "poll".into(),
+        "write_stdin".into(),
+        arguments.into(),
+    )];
+    let items = validate_batch(&catalog, calls, "checking").unwrap();
+
+    let mut prompt = sample();
+    prompt.tools = vec![poller("wait_command")].into();
+    prompt.input = vec![item(
+        json!({"type":"message","role":"user","content":[{"type":"input_text","text":"start the server"}]}),
+    )];
+    prompt.input.extend(items);
+    prompt.input.push(item(
+        json!({"type":"function_call_output","call_id":"poll","output":"Process running with session ID 1000"}),
+    ));
+    prompt.input = serde_json::from_value(serde_json::to_value(&prompt.input).unwrap()).unwrap();
+    let (wire, catalog) = project(&prompt, "fixture", false).unwrap();
+    let wire = serde_json::to_value(wire).unwrap();
+    assert_eq!(
+        wire["messages"],
+        json!([
+            {"role":"system","content":"base"},
+            {"role":"user","content":"start the server"},
+            {"role":"assistant","content":null,"tool_calls":[
+                {"type":"function","id":"poll","function":{"name":"write_stdin","arguments":arguments}}
+            ]},
+            {"role":"tool","tool_call_id":"poll","content":"Process running with session ID 1000"}
+        ])
+    );
+    assert_eq!(wire["tools"][0]["function"]["name"], "wait_command");
+    // Only new calls are checked against the current declarations.
+    let renamed = vec![ChatCall::new(
+        "next".into(),
+        "write_stdin".into(),
+        r#"{"session_id":1000}"#.into(),
+    )];
+    assert!(validate_batch(&catalog, renamed, "again").is_err());
+}

@@ -264,6 +264,57 @@ async fn check_call_parses_like_the_handler_and_requires_an_offered_tool() {
 }
 
 #[tokio::test]
+async fn skel_tools_offer_wait_command_and_name_every_parameter() {
+    let (session, mut turn) = make_session_and_context().await;
+    Arc::make_mut(&mut turn.config)
+        .features
+        .set_enabled(codex_features::Feature::SkelTools, true)
+        .expect("enable skel_tools");
+    let step = StepContext::for_test(Arc::new(turn));
+    let router = test_tool_router(&step, Vec::new(), Vec::new(), &[]);
+    assert!(router.exposes_tool(&ToolName::plain("wait_command")));
+    assert!(!router.exposes_tool(&ToolName::plain("write_stdin")));
+    assert!(router.has_terminal_controls());
+
+    let check = |name: &str, arguments: serde_json::Value| {
+        router.check_call(
+            &session,
+            &step,
+            &ToolCall {
+                tool_name: ToolName::plain(name).with_default_namespace(),
+                call_id: "call".into(),
+                payload: ToolPayload::Function {
+                    arguments: arguments.to_string(),
+                },
+                encrypted_function_args: None,
+                native_call: None,
+            },
+        )
+    };
+    let message = |name: &str, arguments: serde_json::Value| match check(name, arguments) {
+        Err(crate::function_tool::FunctionCallError::RespondToModel(message)) => message,
+        other => panic!("expected an argument error, got {other:?}"),
+    };
+    check("exec_command", json!({"cmd": "true", "workdir": "sub"})).expect("valid exec_command");
+    check("wait_command", json!({"session_id": 1, "wait": 1000})).expect("valid wait_command");
+    let exec_parameters = message("exec_command", json!({"cmd": "true", "login": false}));
+    assert!(
+        exec_parameters.starts_with("exec_command: unknown parameter `login`; parameters: cmd (required), workdir, tty, yield_time_ms, max_output_tokens"),
+        "{exec_parameters}"
+    );
+    assert!(!exec_parameters.contains("shell"), "{exec_parameters}");
+    assert!(
+        message("exec_command", json!({"file_path": "a"}))
+            .starts_with("exec_command: missing parameter `cmd`; unknown parameter `file_path`; parameters: cmd (required), workdir,"),
+    );
+    assert_eq!(
+        message("wait_command", json!({"session_id": 1, "chars": "x"})),
+        "wait_command: unknown parameter `chars`; parameters: session_id (required), wait, input, stop"
+    );
+    assert!(check("write_stdin", json!({"session_id": 1})).is_err());
+}
+
+#[tokio::test]
 async fn parallel_support_does_not_match_namespaced_local_tool_names() -> anyhow::Result<()> {
     let (session, turn) = make_session_and_context().await;
     let turn = Arc::new(turn);

@@ -13,6 +13,7 @@ use crate::tools::hook_names::HookToolName;
 use crate::tools::registry::PostToolUsePayload;
 use codex_protocol::models::AdditionalPermissionProfile;
 use codex_shell_command::shell_detect::detect_shell_type;
+use codex_tools::ToolSpec;
 use codex_utils_path_uri::PathUri;
 use futures::future::BoxFuture;
 use serde::Deserialize;
@@ -108,6 +109,110 @@ impl ExecCommandWorkdirArgs {
                 |workdir| environment.cwd().join(workdir),
             )
             .map_err(|err| FunctionCallError::RespondToModel(err.to_string()))
+    }
+}
+
+/// Parameter order for argument errors; any others follow alphabetically.
+const PARAMETER_ORDER: &[&str] = &[
+    "cmd",
+    "session_id",
+    "workdir",
+    "tty",
+    "yield_time_ms",
+    "timeout_ms",
+    "wait",
+    "input",
+    "stop",
+    "max_output_tokens",
+    "environment_id",
+    "sandbox_permissions",
+    "justification",
+    "prefix_rule",
+    "additional_permissions",
+];
+
+/// Under Skel's `skel_tools` setting, reject a missing or unknown argument with
+/// an error that names every parameter the tool's schema declares. No aliases.
+pub(crate) fn check_declared_arguments(
+    spec: &ToolSpec,
+    arguments: &str,
+) -> Result<(), FunctionCallError> {
+    let ToolSpec::Function(tool) = spec else {
+        return Ok(());
+    };
+    let declared = tool.parameters.properties.as_deref();
+    let required = tool.parameters.required.as_deref().unwrap_or_default();
+    let mut names = declared
+        .map(|properties| properties.keys().map(String::as_str).collect::<Vec<_>>())
+        .unwrap_or_default();
+    names.sort_by_key(|name| {
+        (
+            !required.iter().any(|required| required == name),
+            PARAMETER_ORDER
+                .iter()
+                .position(|known| known == name)
+                .unwrap_or(PARAMETER_ORDER.len()),
+        )
+    });
+    let parameters = names
+        .iter()
+        .map(|name| {
+            if required.iter().any(|required| required == name) {
+                format!("{name} (required)")
+            } else {
+                (*name).to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let tool_name = &tool.name;
+    let fail = |problem: String| {
+        FunctionCallError::RespondToModel(format!(
+            "{tool_name}: {problem}; parameters: {parameters}"
+        ))
+    };
+    let arguments = if arguments.trim().is_empty() {
+        "{}"
+    } else {
+        arguments
+    };
+    let value: serde_json::Value = serde_json::from_str(arguments)
+        .map_err(|err| fail(format!("arguments are not valid JSON ({err})")))?;
+    let Some(object) = value.as_object() else {
+        return Err(fail("arguments must be a JSON object".to_string()));
+    };
+    let mut problems = Vec::new();
+    let missing = required
+        .iter()
+        .filter(|name| !object.contains_key(name.as_str()))
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>();
+    if !missing.is_empty() {
+        let noun = if missing.len() == 1 {
+            "parameter"
+        } else {
+            "parameters"
+        };
+        problems.push(format!("missing {noun} {}", missing.join(", ")));
+    }
+    let mut unknown = object
+        .keys()
+        .filter(|key| !names.contains(&key.as_str()))
+        .map(|key| format!("`{key}`"))
+        .collect::<Vec<_>>();
+    unknown.sort();
+    if !unknown.is_empty() {
+        let noun = if unknown.len() == 1 {
+            "parameter"
+        } else {
+            "parameters"
+        };
+        problems.push(format!("unknown {noun} {}", unknown.join(", ")));
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(fail(problems.join("; ")))
     }
 }
 

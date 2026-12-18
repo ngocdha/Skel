@@ -49,6 +49,7 @@ use super::super::shell_spec::ShellToolContext;
 use super::super::shell_spec::create_exec_command_tool;
 use super::ExecCommandArgs;
 use super::ExecCommandWorkdirArgs;
+use super::check_declared_arguments;
 use super::post_unified_exec_tool_use_payload;
 use super::preparation::ExecCommandLifetime;
 use super::preparation::ParsedExecCommand;
@@ -67,6 +68,9 @@ pub(crate) struct ExecCommandHandlerOptions {
     pub(crate) direct_tools: bool,
     /// Omit escalation parameters that the approval policy always rejects.
     pub(crate) hide_escalation: bool,
+    /// Skel's `skel_tools` setting: drop `shell` and `login`, point at
+    /// `wait_command`, and name every parameter in argument errors.
+    pub(crate) skel_tools: bool,
 }
 
 pub struct ExecCommandHandler {
@@ -163,6 +167,13 @@ impl ExecCommandHandler {
         }
         spec
     }
+
+    fn check_skel_arguments(&self, arguments: &str) -> Result<(), FunctionCallError> {
+        if self.options.skel_tools {
+            check_declared_arguments(&self.spec(), arguments)?;
+        }
+        Ok(())
+    }
 }
 
 impl ToolExecutor<ToolInvocation> for ExecCommandHandler {
@@ -209,6 +220,7 @@ impl ExecCommandHandler {
             }
         };
 
+        self.check_skel_arguments(&arguments)?;
         let manager: &UnifiedExecProcessManager = &session.services.unified_exec_manager;
         let context = UnifiedExecContext::new(
             session.clone(),
@@ -433,6 +445,7 @@ impl CoreToolRuntime for ExecCommandHandler {
                 "expected exec_command arguments".to_string(),
             ));
         };
+        self.check_skel_arguments(arguments)?;
         let selected: ToolEnvironmentArgs = parse_arguments(arguments)?;
         let environment = step
             .environments
