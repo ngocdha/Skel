@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn strict_3p_mcp_refresh_preserves_cache_while_exec_tracks_available_tools() -> Result<()> {
     let server = responses::start_mock_server().await;
     let first_mcp = responses::start_mock_server().await;

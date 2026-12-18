@@ -29,6 +29,7 @@ impl ToolLifecycleContributor for PauseCompletedCommand {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn grpc_host_loss_reports_reset_without_replaying_side_effects() -> Result<()> {
     skip_if_no_network!(Ok(()));
 

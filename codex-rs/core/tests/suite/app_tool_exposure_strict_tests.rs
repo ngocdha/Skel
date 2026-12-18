@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[tracing_test::traced_test]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn strict_ignores_app_omissions_but_preserves_app_access() -> anyhow::Result<()> {
     let server = responses::start_mock_server().await;
     let mut tools = vec![];

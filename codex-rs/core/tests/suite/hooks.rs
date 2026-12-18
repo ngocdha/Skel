@@ -4536,6 +4536,7 @@ enum PendingPatchCall {
 #[test_case::test_case(true, PendingPatchCall::Direct; "denied patch")]
 #[test_case::test_case(true, PendingPatchCall::Shell; "denied indirect patch")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn pending_patch_omits_arguments_before_hook_result(
     deny: bool,
     patch_call: PendingPatchCall,
@@ -4729,6 +4730,7 @@ if {deny_flag}:
 }
 
 #[tokio::test]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn pre_tool_use_rewrites_code_mode_nested_exec_command_before_execution() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -4811,6 +4813,7 @@ text(output.output);
 }
 
 #[tokio::test]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn pre_tool_use_block_rejects_code_mode_tool_promise_before_execution() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -4974,6 +4977,7 @@ try {{
 }
 
 #[tokio::test]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn post_tool_use_block_decision_rejects_code_mode_tool_promise() -> Result<()> {
     assert_post_tool_use_blocks_code_mode_tool_result(
         "decision_block",
@@ -4983,6 +4987,7 @@ async fn post_tool_use_block_decision_rejects_code_mode_tool_promise() -> Result
 }
 
 #[tokio::test]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn post_tool_use_exit_two_rejects_code_mode_tool_promise() -> Result<()> {
     assert_post_tool_use_blocks_code_mode_tool_result("exit_2", "blocked nested result by exit two")
         .await

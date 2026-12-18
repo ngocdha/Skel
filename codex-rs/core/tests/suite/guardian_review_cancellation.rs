@@ -38,8 +38,8 @@ enum Cancellation {
 }
 
 #[test_case(Cancellation::DirectTool, false; "direct tool")]
-#[test_case(Cancellation::CodeModeTurn, false; "code mode turn")]
-#[test_case(Cancellation::CodeModeCell, false; "code mode cell")]
+#[test_case(Cancellation::CodeModeTurn, false => ignore["needs the Code Mode host, which Skel removed"]; "code mode turn")]
+#[test_case(Cancellation::CodeModeCell, false => ignore["needs the Code Mode host, which Skel removed"]; "code mode cell")]
 #[test_case(Cancellation::DirectTool, true; "during reconsideration")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_tool_aborts_its_guardian_review(

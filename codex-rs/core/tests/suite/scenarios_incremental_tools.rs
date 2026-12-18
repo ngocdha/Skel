@@ -44,6 +44,7 @@ use super::super::rmcp_client::remote_aware_environment_id;
 use super::super::rmcp_client::remote_aware_stdio_server_bin;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn prediction_fork_keeps_inherited_tools() -> Result<()> {
     skip_if_wine_exec!(
         Ok(()),
@@ -487,6 +488,7 @@ async fn incremental_tools_append_changed_catalog_without_rewriting_history(
 #[test_case(true, true; "catalog_messages")]
 #[test_case(false, false; "responses_api")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn tool_removal_appends_a_standalone_notice_without_rewriting_history(
     catalog_messages: bool,
     use_responses_lite: bool,

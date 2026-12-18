@@ -1143,6 +1143,7 @@ async fn exercise_mcp_uploads() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn daybreak_requests_use_runtime_auth() -> Result<()> {
     use core_test_support::stdio_server_bin;
     skip_if_no_network!(Ok(()));

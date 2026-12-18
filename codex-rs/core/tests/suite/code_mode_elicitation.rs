@@ -148,6 +148,7 @@ async fn submit_turn(test: &TestCodex, permission_profile: PermissionProfile) ->
 
 #[cfg_attr(windows, ignore = "no exec_command on Windows")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_holds_yielded_result_during_command_approval() -> Result<()> {
     skip_if_wine_exec!(
         Ok(()),
@@ -187,6 +188,7 @@ await tools.exec_command({
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_holds_yielded_result_during_patch_approval() -> Result<()> {
     skip_if_no_network!(Ok(()));
 

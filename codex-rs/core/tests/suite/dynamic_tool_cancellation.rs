@@ -173,6 +173,7 @@ async fn interrupt_completes_cancelled_dynamic_call(hook: Option<HookEventName>)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn terminated_cell_persists_failure_and_excludes_late_reply_from_context() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;

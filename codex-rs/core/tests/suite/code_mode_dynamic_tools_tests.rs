@@ -7,6 +7,7 @@ use pretty_assertions::assert_eq;
 #[test_case::test_case(ToolMode::CodeMode; "exec")]
 #[test_case::test_case(ToolMode::CodeModeOnly; "yield_then_wait")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_dynamic_calls_share_one_blocking_stage(mode: ToolMode) -> Result<()> {
     skip_if_no_network!(Ok(()));
 

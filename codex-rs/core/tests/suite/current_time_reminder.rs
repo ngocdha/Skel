@@ -959,6 +959,7 @@ async fn current_time_tool_returns_the_latest_time() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn current_time_tool_is_discoverable_in_code_mode() -> Result<()> {
     skip_if_no_network!(Ok(()));
 

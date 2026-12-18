@@ -2103,6 +2103,7 @@ async fn steers_during_tool_drain_preserve_tool_output_and_each_input() {
 #[test_case(false; "disabled")]
 #[test_case(true; "enabled")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn steers_yield_exec_and_wait_without_stopping_the_cell(instant_interrupt: bool) {
     const EXEC_ID: &str = "exec-call";
     const WAIT_ONE_ID: &str = "wait-one";
@@ -2388,6 +2389,7 @@ async fn steer_during_compaction_is_sent_after_compaction() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn input_preempts_response_and_yields_running_code_mode_call() {
     let (release_second_tx, release_second_rx) = oneshot::channel();
     let (release_final_tx, release_final_rx) = oneshot::channel();

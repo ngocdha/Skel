@@ -31,6 +31,7 @@ use std::sync::Arc;
 use wiremock::matchers::header;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn yielded_code_mode_spawn_preserves_metadata_and_plaintext() -> Result<()> {
     skip_if_no_network!(Ok(()));
 

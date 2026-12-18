@@ -638,8 +638,8 @@ async fn successive_tool_audio_batches_compact_within_one_turn(
 /// The model calls a registered tool directly or via Code Mode. Both persist the store's ID.
 #[test_case(ToolMode::Direct, "function_call_output", ThreadHistoryMode::Legacy; "function")]
 #[test_case(ToolMode::Direct, "function_call_output", ThreadHistoryMode::Paginated; "paginated function")]
-#[test_case(ToolMode::CodeMode, "custom_tool_call_output", ThreadHistoryMode::Legacy; "code_mode")]
-#[test_case(ToolMode::CodeMode, "custom_tool_call_output", ThreadHistoryMode::Paginated; "paginated code_mode")]
+#[test_case(ToolMode::CodeMode, "custom_tool_call_output", ThreadHistoryMode::Legacy => ignore["needs the Code Mode host, which Skel removed"]; "code_mode")]
+#[test_case(ToolMode::CodeMode, "custom_tool_call_output", ThreadHistoryMode::Paginated => ignore["needs the Code Mode host, which Skel removed"]; "paginated code_mode")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tool_audio_store_id_survives_rollout_and_next_request(
     mode: ToolMode,

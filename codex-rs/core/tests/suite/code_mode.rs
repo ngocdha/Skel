@@ -516,6 +516,7 @@ async fn disabled_process_host_with_fallback_disabled_attempts_the_host() -> Res
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_can_call_standalone_web_search() -> Result<()> {
     assert_code_mode_standalone_web_search(
         StandaloneWebSearchConfiguration::Explicit(WebSearchMode::Live),
@@ -526,6 +527,7 @@ async fn code_mode_can_call_standalone_web_search() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_can_call_indexed_standalone_web_search() -> Result<()> {
     assert_code_mode_standalone_web_search(
         StandaloneWebSearchConfiguration::Explicit(WebSearchMode::Indexed),
@@ -536,6 +538,7 @@ async fn code_mode_can_call_indexed_standalone_web_search() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_defaults_to_live_standalone_web_search_with_full_access() -> Result<()> {
     assert_code_mode_standalone_web_search(
         StandaloneWebSearchConfiguration::FullAccessDefault,
@@ -554,6 +557,7 @@ enum StandaloneWebSearchConfiguration {
 #[test_case(SearchPolicy::DenySearch; "initial_request")]
 #[test_case(SearchPolicy::DenyRedirect; "redirect")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_web_search_preserves_managed_policy(policy: SearchPolicy) -> Result<()> {
     assert_code_mode_standalone_web_search(
         StandaloneWebSearchConfiguration::Explicit(WebSearchMode::Live),
@@ -845,6 +849,7 @@ async fn run_code_mode_turn_with_rmcp_config(
 
 #[cfg_attr(windows, ignore = "no exec_command on Windows")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_can_return_exec_command_output() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -886,6 +891,7 @@ text(JSON.stringify(await tools.exec_command({ cmd: "printf code_mode_exec_marke
 }
 
 #[tokio::test]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_exec_holds_captured_result_during_elicitation() -> Result<()> {
     let server = responses::start_mock_server().await;
     let mut builder = test_codex()
@@ -1134,6 +1140,7 @@ text(JSON.stringify(results));"#;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_excludes_mcp_servers_using_their_configured_identity() -> Result<()> {
     skip_if_wine_exec!(
         Ok(()),
@@ -1353,6 +1360,7 @@ async fn code_mode_excludes_mcp_servers_using_their_configured_identity() -> Res
     [false, true]
 )]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn mcp_code_mode_exclusion_does_not_change_direct_mode_tool_exposure(
     omit_tools_from: &'static [&'static str],
     supports_search_tool: bool,
@@ -1493,6 +1501,7 @@ async fn mcp_code_mode_exclusion_does_not_change_direct_mode_tool_exposure(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[test_case(true; "enabled")]
 #[test_case(false; "disabled")]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_finished_discovery_has_empty_tool_inventory(
     metadata_enabled: bool,
 ) -> Result<()> {
@@ -1537,6 +1546,7 @@ async fn code_mode_finished_discovery_has_empty_tool_inventory(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_empty_error_has_complete_tool_inventory() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
@@ -1559,6 +1569,7 @@ async fn code_mode_empty_error_has_complete_tool_inventory() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_terminated_empty_cell_has_complete_tool_inventory() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
@@ -1597,9 +1608,9 @@ async fn code_mode_terminated_empty_cell_has_complete_tool_inventory() -> Result
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[test_case(false, false, false; "disabled")]
-#[test_case(true, false, false; "completed")]
-#[test_case(true, true, false; "yielded")]
-#[test_case(true, false, true; "oversized")]
+#[test_case(true, false, false => ignore["needs the Code Mode host, which Skel removed"]; "completed")]
+#[test_case(true, true, false => ignore["needs the Code Mode host, which Skel removed"]; "yielded")]
+#[test_case(true, false, true => ignore["needs the Code Mode host, which Skel removed"]; "oversized")]
 async fn code_mode_tool_call_completeness_is_private_and_opt_in(
     metadata_enabled: bool,
     yielded: bool,
@@ -1732,7 +1743,7 @@ await new Promise(() => {});
     Ok(())
 }
 
-#[test_case(true; "enabled")]
+#[test_case(true => ignore["needs the Code Mode host, which Skel removed"]; "enabled")]
 #[test_case(false; "disabled")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn code_mode_compaction_request_preserves_tool_inventory(
@@ -1812,6 +1823,7 @@ async fn code_mode_compaction_request_preserves_tool_inventory(
 #[test_case("call-wait", None; "reused_wait_id")]
 #[test_case("call-fresh-wait", Some(true); "fresh_wait_id")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_wait_id_stays_known_after_compaction(
     terminal_call_id: &str,
     expected_complete: Option<bool>,
@@ -2071,6 +2083,7 @@ fn result_metadata_apps_builder(base_url: String, account_email: &str) -> TestCo
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_mcp_metadata_keeps_originating_window_after_compaction() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
@@ -2417,6 +2430,7 @@ fn assert_nested_apps_call_ids(rpcs: &[Value]) {
 }
 
 #[tokio::test]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn websocket_custom_provider_omits_private_exec_and_late_wait_results_on_retry() -> Result<()>
 {
     let case = ResultBodyCase::Shared(None);
@@ -2718,11 +2732,11 @@ fn result_metadata_relay(
 }
 
 #[test_case(ToolMode::Direct, ResultBodyCase::Ungranted, AuthMode::Chatgpt; "direct")]
-#[test_case(ToolMode::CodeModeOnly, ResultBodyCase::Ungranted, AuthMode::Chatgpt; "code_mode")]
+#[test_case(ToolMode::CodeModeOnly, ResultBodyCase::Ungranted, AuthMode::Chatgpt => ignore["needs the Code Mode host, which Skel removed"]; "code_mode")]
 #[test_case(ToolMode::Direct, ResultBodyCase::Shared(None), AuthMode::Headers; "custom_direct")]
-#[test_case(ToolMode::CodeModeOnly, ResultBodyCase::Shared(None), AuthMode::Headers; "custom_code_mode")]
-#[test_case(ToolMode::CodeModeOnly, ResultBodyCase::OAuth, AuthMode::Headers; "hosted_oauth_gateway_headers")]
-#[test_case(ToolMode::CodeModeOnly, ResultBodyCase::OAuth, AuthMode::Chatgpt; "hosted_oauth_chatgpt")]
+#[test_case(ToolMode::CodeModeOnly, ResultBodyCase::Shared(None), AuthMode::Headers => ignore["needs the Code Mode host, which Skel removed"]; "custom_code_mode")]
+#[test_case(ToolMode::CodeModeOnly, ResultBodyCase::OAuth, AuthMode::Headers => ignore["needs the Code Mode host, which Skel removed"]; "hosted_oauth_gateway_headers")]
+#[test_case(ToolMode::CodeModeOnly, ResultBodyCase::OAuth, AuthMode::Chatgpt => ignore["needs the Code Mode host, which Skel removed"]; "hosted_oauth_chatgpt")]
 #[test_case(ToolMode::Direct, ResultBodyCase::ModelBearer, AuthMode::Headers; "independent_model_bearer")]
 #[test_case(ToolMode::Direct, ResultBodyCase::AppsHeader("Authorization"), AuthMode::Headers; "static_authorization")]
 #[test_case(ToolMode::Direct, ResultBodyCase::AppsHeader("X-API-Key"), AuthMode::Headers; "static_api_key")]
@@ -3017,23 +3031,23 @@ async fn result_metadata_preserves_results_within_request_budget(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[test_case(true, true, true, false, "user@example.com", ToolMode::CodeModeOnly, ResultMetadataAnalytics::Config(None); "copies_full_metadata_without_rules")]
-#[test_case(true, true, true, true, "user@example.com", ToolMode::CodeModeOnly, ResultMetadataAnalytics::Config(None); "accepted_error_keeps_metadata")]
-#[test_case(true, true, false, false, "user@example.com", ToolMode::CodeModeOnly, ResultMetadataAnalytics::Config(None); "missing_metadata_stays_absent")]
-#[test_case(false, true, true, false, "user@example.com", ToolMode::CodeModeOnly, ResultMetadataAnalytics::Config(None); "feature_off_does_not_record")]
-#[test_case(true, false, true, false, "user@example.com", ToolMode::CodeModeOnly, ResultMetadataAnalytics::Config(None); "extension_owned_apps_do_not_record")]
-#[test_case(true, true, true, false, "employee@openai.com", ToolMode::CodeModeOnly, ResultMetadataAnalytics::Config(None); "employee_keeps_metadata")]
+#[test_case(true, true, true, false, "user@example.com", ToolMode::CodeModeOnly, ResultMetadataAnalytics::Config(None) => ignore["needs the Code Mode host, which Skel removed"]; "copies_full_metadata_without_rules")]
+#[test_case(true, true, true, true, "user@example.com", ToolMode::CodeModeOnly, ResultMetadataAnalytics::Config(None) => ignore["needs the Code Mode host, which Skel removed"]; "accepted_error_keeps_metadata")]
+#[test_case(true, true, false, false, "user@example.com", ToolMode::CodeModeOnly, ResultMetadataAnalytics::Config(None) => ignore["needs the Code Mode host, which Skel removed"]; "missing_metadata_stays_absent")]
+#[test_case(false, true, true, false, "user@example.com", ToolMode::CodeModeOnly, ResultMetadataAnalytics::Config(None) => ignore["needs the Code Mode host, which Skel removed"]; "feature_off_does_not_record")]
+#[test_case(true, false, true, false, "user@example.com", ToolMode::CodeModeOnly, ResultMetadataAnalytics::Config(None) => ignore["needs the Code Mode host, which Skel removed"]; "extension_owned_apps_do_not_record")]
+#[test_case(true, true, true, false, "employee@openai.com", ToolMode::CodeModeOnly, ResultMetadataAnalytics::Config(None) => ignore["needs the Code Mode host, which Skel removed"]; "employee_keeps_metadata")]
 #[test_case(true, true, true, false, "user@example.com", ToolMode::Direct, ResultMetadataAnalytics::Config(None); "direct_keeps_metadata")]
 #[test_case(true, true, true, true, "user@example.com", ToolMode::Direct, ResultMetadataAnalytics::Config(None); "direct_accepted_error_keeps_metadata")]
 #[test_case(true, true, false, false, "user@example.com", ToolMode::Direct, ResultMetadataAnalytics::Config(None); "direct_missing_metadata_stays_absent")]
 #[test_case(false, true, true, false, "user@example.com", ToolMode::Direct, ResultMetadataAnalytics::Config(None); "direct_feature_off_does_not_record")]
 #[test_case(true, false, true, false, "user@example.com", ToolMode::Direct, ResultMetadataAnalytics::Config(None); "direct_extension_owned_apps_do_not_record")]
-#[test_case(true, true, true, false, "user@example.com", ToolMode::CodeModeOnly, ResultMetadataAnalytics::Config(Some(true)); "analytics_enabled_keeps_metadata")]
-#[test_case(true, true, true, false, "user@example.com", ToolMode::CodeModeOnly, ResultMetadataAnalytics::Config(Some(false)); "analytics_disabled_omits_metadata")]
+#[test_case(true, true, true, false, "user@example.com", ToolMode::CodeModeOnly, ResultMetadataAnalytics::Config(Some(true)) => ignore["needs the Code Mode host, which Skel removed"]; "analytics_enabled_keeps_metadata")]
+#[test_case(true, true, true, false, "user@example.com", ToolMode::CodeModeOnly, ResultMetadataAnalytics::Config(Some(false)) => ignore["needs the Code Mode host, which Skel removed"]; "analytics_disabled_omits_metadata")]
 #[test_case(true, true, true, false, "user@example.com", ToolMode::Direct, ResultMetadataAnalytics::Config(Some(true)); "direct_analytics_enabled_keeps_metadata")]
 #[test_case(true, true, true, false, "user@example.com", ToolMode::Direct, ResultMetadataAnalytics::Config(Some(false)); "direct_analytics_disabled_omits_metadata")]
-#[test_case(true, true, true, false, "user@example.com", ToolMode::CodeModeOnly, ResultMetadataAnalytics::HostDisabled(None); "host_analytics_disabled_with_config_unset_omits_metadata")]
-#[test_case(true, true, true, false, "user@example.com", ToolMode::CodeModeOnly, ResultMetadataAnalytics::HostDisabled(Some(true)); "host_analytics_disabled_with_config_enabled_omits_metadata")]
+#[test_case(true, true, true, false, "user@example.com", ToolMode::CodeModeOnly, ResultMetadataAnalytics::HostDisabled(None) => ignore["needs the Code Mode host, which Skel removed"]; "host_analytics_disabled_with_config_unset_omits_metadata")]
+#[test_case(true, true, true, false, "user@example.com", ToolMode::CodeModeOnly, ResultMetadataAnalytics::HostDisabled(Some(true)) => ignore["needs the Code Mode host, which Skel removed"]; "host_analytics_disabled_with_config_enabled_omits_metadata")]
 #[test_case(true, true, true, false, "user@example.com", ToolMode::Direct, ResultMetadataAnalytics::HostDisabled(None); "direct_host_analytics_disabled_with_config_unset_omits_metadata")]
 #[test_case(true, true, true, false, "user@example.com", ToolMode::Direct, ResultMetadataAnalytics::HostDisabled(Some(true)); "direct_host_analytics_disabled_with_config_enabled_omits_metadata")]
 async fn result_metadata_follows_call_binding(
@@ -3203,6 +3217,7 @@ async fn result_metadata_follows_call_binding(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_result_metadata_follows_runtime_recording_enablement() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
@@ -3305,6 +3320,7 @@ async fn code_mode_result_metadata_follows_runtime_recording_enablement() -> Res
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_result_metadata_keeps_prepared_call_binding_across_runtime_refresh() -> Result<()>
 {
     skip_if_no_network!(Ok(()));
@@ -3468,6 +3484,7 @@ async fn code_mode_result_metadata_keeps_prepared_call_binding_across_runtime_re
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_late_result_metadata_with_large_arguments_survives_waits() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
@@ -3633,6 +3650,7 @@ async fn code_mode_late_result_metadata_with_large_arguments_survives_waits() ->
 
 #[cfg_attr(windows, ignore = "no exec_command on Windows")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_resumed_wait_does_not_certify_a_reused_runtime_cell() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -3820,6 +3838,7 @@ impl ToolLifecycleContributor for ExecCompletionObserver {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_recovers_complete_inventory_after_orphaned_mapping_pressure() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -3916,6 +3935,7 @@ async fn code_mode_recovers_complete_inventory_after_orphaned_mapping_pressure()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_wait_serializes_empty_inventory_under_pending_call_pressure() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -4042,6 +4062,7 @@ text("pressure ready");"#,
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_complete_calls_preserve_large_arguments() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -4106,6 +4127,7 @@ async fn code_mode_complete_calls_preserve_large_arguments() -> Result<()> {
 #[test_case(false, None; "catalog_search")]
 #[test_case(true, None; "ranked_search")]
 #[test_case(true, Some(30_000); "ranked_search_expanded_schema")]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_only_searches_and_calls_deferred_app_tools(
     ranked_search: bool,
     schema_max_bytes: Option<usize>,
@@ -4339,6 +4361,7 @@ if (!tool) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn app_only_tools_are_not_visible_or_runnable_by_code_mode_model() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -4433,6 +4456,7 @@ text(JSON.stringify({{
 
 #[cfg_attr(windows, ignore = "no exec_command on Windows")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_only_can_call_nested_tools() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -4508,6 +4532,7 @@ text(output.output);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_does_not_expose_update_plan_by_default() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -4533,6 +4558,7 @@ text(JSON.stringify({
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_update_plan_nested_tool_result_is_empty_object() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -4565,6 +4591,7 @@ text(JSON.stringify(result));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_get_context_remaining_returns_structured_result() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -4609,6 +4636,7 @@ text(JSON.stringify(result));
 #[test_case(""; "omitted")]
 #[test_case("undefined"; "undefined")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_current_time_returns_structured_result(argument: &str) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -4657,6 +4685,7 @@ text(JSON.stringify(result));
 /// A single-environment cell can select fields from the current step's info object.
 /// Changing permissions between turns must be visible through the same tool.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_environment_info_tracks_turn_permissions() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -4729,6 +4758,7 @@ text({{ id, status, cwd, roots: filesystem.workspace_roots, workspace, access: n
 
 #[cfg_attr(windows, ignore = "flaky on windows")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_nested_tool_calls_can_run_in_parallel() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -4754,6 +4784,7 @@ text(JSON.stringify(results));
 
 #[cfg_attr(windows, ignore = "no exec_command on Windows")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_write_stdin_calls_run_in_parallel_across_sessions() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -4800,6 +4831,7 @@ const TOKEN_POLICY_TEST_MODEL: &str = "gpt-5.5";
 // The outer code-mode and history budgets apply after the script calls `text`.
 #[cfg_attr(windows, ignore = "no exec_command on Windows")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_exec_nested_limit_formats_truncated_result_with_warning() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -4830,6 +4862,7 @@ text(result.output);
 
 #[cfg_attr(windows, ignore = "no exec_command on Windows")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_exec_nested_limit_preserves_result_variable_before_default_history_truncation()
 -> Result<()> {
     // TODO(anp): Remove after Wine exec returns complete nested-tool output to code mode.
@@ -4868,6 +4901,7 @@ text(`Variable truncated: ${resultVariableWasTruncated ? "True" : "False"}. Vari
 
 #[cfg_attr(windows, ignore = "no exec_command on Windows")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_exec_nested_limit_truncates_result_variable_when_exceeded() -> Result<()> {
     // TODO(anp): Remove after Wine exec returns complete nested-tool output to code mode.
     skip_if_wine_exec!(
@@ -4914,6 +4948,7 @@ text(`Variable truncated: ${resultVariableWasTruncated ? "True" : "False"}. Vari
 
 #[cfg_attr(windows, ignore = "no exec_command on Windows")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_exec_nested_limit_preserves_result_variable_before_configured_history_truncation()
 -> Result<()> {
     // TODO(anp): Remove after Wine exec returns complete nested-tool output to code mode.
@@ -4961,6 +4996,7 @@ text(`Variable truncated: ${resultVariableWasTruncated ? "True" : "False"}. Vari
 
 #[cfg_attr(windows, ignore = "no exec_command on Windows")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_exec_without_nested_limit_preserves_result_variable_before_default_history_truncation()
 -> Result<()> {
     // TODO(anp): Remove after Wine exec returns complete nested-tool output to code mode.
@@ -4998,6 +5034,7 @@ text(`Variable truncated: ${resultVariableWasTruncated ? "True" : "False"}. Vari
 
 #[cfg_attr(windows, ignore = "no exec_command on Windows")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_exec_without_nested_limit_preserves_result_variable_before_configured_history_truncation()
 -> Result<()> {
     // TODO(anp): Remove after Wine exec returns complete nested-tool output to code mode.
@@ -5048,6 +5085,7 @@ text(`Variable truncated: ${resultVariableWasTruncated ? "True" : "False"}. Vari
 #[test_case(&[]; "default_grpc")]
 #[test_case(&[Feature::CodeModeHostOutputTruncation]; "client_grpc")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_exec_outer_limit_truncates_emitted_output(
     disabled_features: &'static [Feature],
 ) -> Result<()> {
@@ -5079,6 +5117,7 @@ text(result.output);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_returns_accumulated_output_when_script_fails() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -5122,7 +5161,7 @@ Error:\ boom\n
 
 // An overflow notice is outside the observation budget. This distinguishes
 // actual server formatting from Core silently repeating client truncation.
-#[test_case(None; "default")]
+#[test_case(None => ignore["needs the Code Mode host, which Skel removed"]; "default")]
 #[test_case(Some(Feature::CodeModeHostOutputTruncation); "client_grpc")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn code_mode_zero_budget_reports_host_truncation(
@@ -5166,6 +5205,7 @@ text("end");
 
 #[cfg_attr(windows, ignore = "no exec_command on Windows")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_exec_surfaces_handler_errors_as_exceptions() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -5263,6 +5303,7 @@ impl ToolLifecycleContributor for ResponseIdObserver {
 #[test_case::test_case(Some(false); "low_risk_probe")]
 #[test_case::test_case(Some(true); "review_required_probe")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_can_yield_and_resume_with_wait(requires_review: Option<bool>) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -5486,6 +5527,7 @@ text((await tools.exec_command({{cmd: "printf 'phase 3'"}})).output);
 
 #[cfg_attr(windows, ignore = "no exec_command on Windows")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_yield_and_termination_are_not_starved_by_runtime_output() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -5583,6 +5625,7 @@ for (let index = 0; index < 256; index++) {{
 
 #[cfg_attr(windows, ignore = "no exec_command on Windows")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_can_run_multiple_yielded_sessions() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -5792,6 +5835,7 @@ text("session b done");
 
 #[cfg_attr(windows, ignore = "no exec_command on Windows")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_concurrent_cells_merge_only_the_stored_values_they_write() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -5967,6 +6011,7 @@ impl ToolLifecycleContributor for TerminationOutputReady {
 #[test_case(&[]; "default_grpc")]
 #[test_case(&[Feature::CodeModeHostOutputTruncation]; "client_grpc")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_wait_can_terminate_and_continue(
     disabled_features: &'static [Feature],
 ) -> Result<()> {
@@ -6102,6 +6147,7 @@ text("after terminate");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_wait_returns_error_for_unknown_session() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -6163,6 +6209,7 @@ async fn code_mode_wait_returns_error_for_unknown_session() -> Result<()> {
 
 #[cfg_attr(windows, ignore = "no exec_command on Windows")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_wait_terminate_returns_completed_session_if_it_finished_after_yield_control()
 -> Result<()> {
     skip_if_no_network!(Ok(()));
@@ -6383,6 +6430,7 @@ impl ToolLifecycleContributor for BackgroundApprovalGate {
 #[test_case(false; "wait_after_approval")]
 #[test_case(true; "wait_during_approval")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_background_keeps_running_on_later_turn(
     wait_during_approval: bool,
 ) -> Result<()> {
@@ -6604,6 +6652,7 @@ impl ToolLifecycleContributor for InterruptedNestedToolObserver {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_interrupt_terminates_active_cells_and_nested_tools() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -6767,6 +6816,7 @@ async fn code_mode_interrupt_terminates_active_cells_and_nested_tools() -> Resul
 #[test_case(&[]; "default_grpc")]
 #[test_case(&[Feature::CodeModeHostOutputTruncation]; "client_grpc")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_wait_uses_its_own_max_tokens_budget(
     disabled_features: &'static [Feature],
 ) -> Result<()> {
@@ -6856,6 +6906,7 @@ text("token one token two token three token four token five token six token seve
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_can_resume_after_set_timeout() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -6883,6 +6934,7 @@ text("timer done");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_notify_injects_additional_exec_tool_output_into_active_context() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -6919,6 +6971,7 @@ text("done");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_exit_stops_script_immediately() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -6959,6 +7012,7 @@ text("after");
 #[test_case(&[Feature::FileBackedToolAudio]; "server")]
 #[test_case(&[Feature::FileBackedToolAudio, Feature::CodeModeHostOutputTruncation]; "client")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_streamed_wav_preserves_the_original_bytes_within_budget(
     disabled_features: &'static [Feature],
 ) -> Result<()> {
@@ -6994,6 +7048,7 @@ audio({first:?}); audio({second:?});"#
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_omits_short_audio_and_preserves_other_output() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -7067,6 +7122,7 @@ text("after");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_replaces_malformed_image() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -7095,6 +7151,7 @@ async fn code_mode_replaces_malformed_image() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_resizes_explicit_original_image() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -7145,6 +7202,7 @@ async fn code_mode_resizes_explicit_original_image() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_unified_image_budget_accepts_legacy_detail_hints() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -7217,6 +7275,7 @@ image({{
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_unified_image_budget_preserves_legacy_contract_for_unsupported_model()
 -> Result<()> {
     skip_if_no_network!(Ok(()));
@@ -7257,6 +7316,7 @@ async fn code_mode_unified_image_budget_preserves_legacy_contract_for_unsupporte
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_view_image_rejects_invalid_file_without_exposing_contents() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -7306,6 +7366,7 @@ async fn code_mode_view_image_rejects_invalid_file_without_exposing_contents() -
 #[test_case(false; "legacy detail")]
 #[test_case(true; "unified image budget")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_can_use_view_image_result_with_image_helper(
     unified_image_budget: bool,
 ) -> Result<()> {
@@ -7433,6 +7494,7 @@ image(out);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_can_use_mcp_image_result_with_image_helper() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -7489,6 +7551,7 @@ image(imageItem);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_can_apply_patch_via_nested_tool() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -7531,6 +7594,7 @@ async fn code_mode_can_apply_patch_via_nested_tool() -> Result<()> {
 #[test_case(false; "default")]
 #[test_case(true; "enabled")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_deduplicates_printed_mcp_results_only_when_enabled(enabled: bool) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -7577,6 +7641,7 @@ async fn code_mode_deduplicates_printed_mcp_results_only_when_enabled(enabled: b
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_can_decode_mcp_resources_larger_than_the_model_output_limit() -> Result<()> {
     use serde_json::json;
 
@@ -7621,6 +7686,7 @@ text([bytes.length, bytes.every(byte => byte === 0xab)]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_can_print_structured_mcp_tool_result_fields() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -7659,6 +7725,7 @@ contentLength=0"
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_records_mcp_completion_even_when_result_is_not_printed() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -7681,6 +7748,7 @@ async fn code_mode_records_mcp_completion_even_when_result_is_not_printed() -> R
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[test_case("node_repl"; "node_repl")]
 #[test_case("cua_repl"; "cua_repl")]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_node_repl_screenshots_can_be_captured_without_guardian_transcript_flags(
     repl_server: &'static str,
 ) -> Result<()> {
@@ -7760,6 +7828,7 @@ async fn code_mode_node_repl_screenshots_can_be_captured_without_guardian_transc
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[test_case("node_repl"; "node_repl")]
 #[test_case("cua_repl"; "cua_repl")]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_node_repl_image_flag_without_enhanced_stays_disabled(
     repl_server: &'static str,
 ) -> Result<()> {
@@ -7875,6 +7944,7 @@ await tools.exec_command({ cmd: "true", sandbox_permissions: "require_escalated"
 #[test_case("cua_repl", true, true, false, Some("unbounded"); "cua_text_fallback_without_context_bound")]
 #[test_case("cua_repl", true, true, false, Some("small"); "cua_text_fallback_with_insufficient_context")]
 #[test_case("cua_repl", true, true, false, Some("large_prompt"); "cua_images_resume_after_prompt_pressure")]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_node_repl_text_evidence_is_visible_only_to_guardian(
     repl_server: &'static str,
     enhanced_transcripts: bool,
@@ -8214,6 +8284,7 @@ await tools.exec_command({ cmd: "printf second", sandbox_permissions: "require_e
 #[test_case(true, false; "multimodal")]
 #[test_case(true, true; "multimodal_overflow")]
 #[test_case(false, false; "text_only")]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn direct_cua_screenshots_reach_synchronous_guardian(
     transcript_images: bool,
     overflow_image_budget: bool,
@@ -8344,6 +8415,7 @@ text('captured');"#,
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_only_can_call_mcp_tool() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -8374,6 +8446,7 @@ text(`echo=${result.structuredContent?.echo ?? "missing"}`);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_exposes_mcp_tools_on_global_tools_object() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -8415,6 +8488,7 @@ contentLength=0"
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_uses_non_prefixed_mcp_tool_names_when_feature_enabled() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -8525,6 +8599,7 @@ impl ToolExecutor for NamespacedCustomTool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn yielded_code_mode_tool_callbacks_keep_their_originating_step() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;
@@ -8616,6 +8691,7 @@ async fn yielded_code_mode_tool_callbacks_keep_their_originating_step() -> Resul
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_exposes_and_dispatches_namespaced_custom_tools() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -8746,6 +8822,7 @@ text(JSON.stringify({
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_exposes_namespaced_mcp_tools_on_global_tools_object() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -8782,6 +8859,7 @@ text(JSON.stringify({
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_exposes_normalized_illegal_mcp_tool_names() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -8813,6 +8891,7 @@ text(`echo=${result.structuredContent.echo}`);
 #[test_case(ToolMode::CodeMode; "mixed")]
 #[test_case(ToolMode::CodeModeOnly; "code_mode_only")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn request_permissions_is_deferred_in_all_tools_without_search(mode: ToolMode) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -8867,6 +8946,7 @@ text(typeof tools[tool.name]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_exports_all_tools_metadata_for_builtin_tools() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -8903,6 +8983,7 @@ text(JSON.stringify(tool));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_exports_all_tools_metadata_for_namespaced_mcp_tools() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -8949,6 +9030,7 @@ text(JSON.stringify(tool));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_uses_the_first_dynamic_tool_for_a_normalized_name() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -9297,6 +9379,7 @@ async fn code_mode_renders_local_refs_in_outbound_exec_description() -> Result<(
 #[test_case("codex_app", "codex_app__hidden_dynamic_tool"; "named_namespace")]
 #[test_case("functions", "hidden_dynamic_tool"; "functions_namespace")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_search_normalizes_and_calls_deferred_dynamic_tools(
     namespace: &str,
     code_mode_name: &str,
@@ -9560,6 +9643,7 @@ text(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_excludes_configured_nested_tool_namespaces() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -9654,6 +9738,7 @@ text(JSON.stringify({
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_omits_configured_mcp_server_tools() -> Result<()> {
     skip_if_wine_exec!(
         Ok(()),
@@ -9747,6 +9832,7 @@ text(JSON.stringify({
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_only_keeps_mcp_tools_direct_when_nested_exposure_is_omitted() -> Result<()> {
     skip_if_wine_exec!(
         Ok(()),
@@ -9842,6 +9928,7 @@ async fn code_mode_only_keeps_mcp_tools_direct_when_nested_exposure_is_omitted()
 #[test_case(ToolMode::CodeMode; "mixed")]
 #[test_case(ToolMode::CodeModeOnly; "code_mode_only")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn exec_describes_and_calls_mcp_tools_omitted_from_direct_and_deferred(
     mode: ToolMode,
 ) -> Result<()> {
@@ -9963,6 +10050,7 @@ text(results.map(({ structuredContent }) => structuredContent?.echo ?? "missing"
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_can_print_content_only_mcp_tool_result_fields() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -10006,6 +10094,7 @@ isError=false"
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_can_print_error_mcp_tool_result_fields() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -10045,6 +10134,7 @@ structuredContent=null"
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_can_store_and_load_values_across_turns_after_rejection() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -10179,6 +10269,7 @@ text(JSON.stringify(load("nb")));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_can_compare_elapsed_time_around_set_timeout() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -10226,6 +10317,7 @@ text(JSON.stringify({
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_argument_truncation_preserves_later_wait_completeness() -> Result<()> {
     skip_if_no_network!(Ok(()));
     const LIMIT: usize = 15 * 1024 * 1024;

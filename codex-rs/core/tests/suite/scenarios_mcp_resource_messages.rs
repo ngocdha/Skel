@@ -31,6 +31,7 @@ use test_case::test_case;
 #[test_case(ToolMode::Direct; "direct")]
 #[test_case(ToolMode::CodeModeOnly; "code_mode")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn mcp_resource_messages(tool_mode: ToolMode) -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "requires a Windows test_stdio_server binary");
@@ -213,6 +214,7 @@ async fn mcp_resource_messages(tool_mode: ToolMode) -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn resource_helpers_across_server_changes() -> Result<()> {
     let server = responses::start_mock_server().await;
     let mcp = responses::start_mock_server().await;

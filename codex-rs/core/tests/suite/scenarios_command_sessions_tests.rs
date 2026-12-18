@@ -10,6 +10,7 @@ use pretty_assertions::assert_eq;
 // The watcher does not yield after sending ExecCommandEnd. A single worker lets it
 // drop the interaction guard before this task resumes and captures another snapshot.
 #[tokio::test]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn command_sessions_world_state_tracks_retained_processes() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "PowerShell execution through Wine is unavailable");

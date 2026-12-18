@@ -756,6 +756,7 @@ async fn model_token_budget_defaults_do_not_enable_disabled_feature() -> Result<
 #[test_case(false; "root")]
 #[test_case(true; "cached_subagent")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn token_budget_context_injects_plain_thread_hint_text(cached_subagent: bool) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
