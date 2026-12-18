@@ -332,6 +332,18 @@ has already passed live repair, compaction and cold resume.
   began declaring it on 18 December 2026. Set the
   window and output limit DeepSeek documents for the pinned revision
   before any run, since a wrong window puts compaction in the wrong place.
+  **Partly done, 18 December 2026.** DeepSeek documents 1,048,576 tokens,
+  input and output together, and up to 393,216 output tokens for
+  `deepseek-flash`, served then by DeepSeek-V4.1-Flash-1214. No API field
+  reports that revision: `/models` lists aliases and responses name the
+  alias. The live verifier now records the `/models` entry before any
+  billable request and stops if the window changes. Skel still uses its
+  272,000-token fallback, which is below the real window, so compaction
+  comes early rather than late. It refuses a larger window for a model
+  with no catalog entry, and that entry also carries instructions and
+  output limits, so it belongs with the Skel prompt. Skel sends no output
+  limit, so DeepSeek's default applies. The `/models` entry lists `low`,
+  `high` and `max` as effort levels, without the `none` the guide accepts.
 - Pick the two live-check tasks from public repositories: a one-step repair
   and a multi-step task. Each needs a verifier that fails before the fix.
 
@@ -341,7 +353,15 @@ has already passed live repair, compaction and cold resume.
 built and pass the local tests. The shell and `read` changes are behind
 `skel_tools`, which is off by default. Skel always declares `apply_patch`
 and returns the changed lines. The final JSONL record carries the counters, except failed
-patches caused by quoting, which Skel cannot see without a Core signal. Still
+patches caused by quoting, which Skel cannot see without a Core signal.
+
+On 18 December 2026 DeepSeek accepted the `skel_tools` declarations in a
+live repair at `low` effort, which passed along with its cold resume. The
+model used only `exec_command` and the declared `apply_patch`. It read
+files with the shell twice and never called `read` or `wait_command`, and
+no output was cut and no argument rejected. So the request check passed,
+but the changed tools were not exercised. That needs the Skel prompt,
+which still recommends `cat` and `sed`, and the multi-step task. Still
 open:
 
 - the Skel prompt, and the prompt advice that favors `cat` and `sed`;

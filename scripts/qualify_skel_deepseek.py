@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
 from probe_agent_profile import fixture_env
@@ -19,9 +20,32 @@ from verify_skel import PROMPT, check_temperature, checkout, require, snapshot, 
 MODEL = "deepseek-flash"
 ENDPOINT = "https://api.deepseek.com"
 KEY_NAME = "HOSTED_RESPONSES_API_KEY"
+# Documented for deepseek-flash on 18 December 2026, served then by
+# DeepSeek-V4.1-Flash-1214. It counts input and output together. Skel still
+# runs this unknown model with its 272,000-token fallback window, which is
+# below this. A larger one needs a catalog entry for the model.
+WINDOW = 1_048_576
 
 
-def profile(repair, temperature, cwd, effort, compact, skel_patch=False):
+def listing(key):
+    """Return DeepSeek's own entry for MODEL from GET /models, which is free.
+
+    The API lists aliases only, so this pins what the alias reports, not the
+    dated revision behind it.
+    """
+    request = urllib.request.Request(
+        ENDPOINT + "/models", headers={"Authorization": f"Bearer {key}"}
+    )
+    with urllib.request.urlopen(request, timeout=15) as response:
+        models = json.load(response)["data"]
+    (entry,) = [m for m in models if m.get("id") == MODEL]
+    return {
+        k: entry.get(k)
+        for k in ("id", "display_name", "context_window", "max_output_tokens", "effort")
+    }
+
+
+def profile(repair, temperature, cwd, effort, compact, skel_tools=False):
     access = "write" if repair else "read"
     text = f"""model = "{MODEL}"
 model_provider = "hosted_responses"
@@ -64,10 +88,8 @@ model_post_turn_compact_threshold_percent = 20
         )
     if temperature is not None:
         text += f"\n[responses]\ntemperature = {temperature}\n"
-    if skel_patch:
-        # Declares apply_patch as a freeform tool, which DeepSeek has no
-        # catalog entry for. A refused declaration fails the first request.
-        text += "\n[features]\nskel_patch = true\n"
+    if skel_tools:
+        text += "\n[features]\nskel_tools = true\n"
     return text
 
 
@@ -109,7 +131,7 @@ def run(
     effort="high",
     compact=False,
     fixture=None,
-    skel_patch=False,
+    skel_tools=False,
 ):
     env = fixture_env(root)
     env["PATH"] = f"{Path(sys.executable).parent}:/usr/bin:/bin"
@@ -125,7 +147,7 @@ def run(
             CODEX_CA_CERTIFICATE=str(fixture.ca),
         )
     env[KEY_NAME] = key
-    settings = profile(repair, temperature, cwd, effort, compact, skel_patch)
+    settings = profile(repair, temperature, cwd, effort, compact, skel_tools)
     (home / "trial.config.toml").write_text(settings)
     (home / "config.toml").write_text("")
     report = {
@@ -136,7 +158,7 @@ def run(
         "transport": "HTTPS SSE",
         "reasoning_effort": effort,
         "require_compaction": compact,
-        "skel_patch": skel_patch,
+        "skel_tools": skel_tools,
         "temperature": temperature,
         "build_sha256": sha(binary),
         "profile_sha256": hashlib.sha256(settings.encode()).hexdigest(),
@@ -248,13 +270,6 @@ def run(
                 stage,
                 "no successful model test command",
             )
-            if skel_patch:
-                declared = [
-                    c
-                    for c in calls
-                    if c["type"] == "custom_tool_call" and c["name"] == "apply_patch"
-                ]
-                require(declared, stage, "no call to the declared apply_patch")
             prior_calls = calls
         else:
             require(calls == prior_calls, stage, "unexpected tool call")
@@ -262,7 +277,7 @@ def run(
             require(
                 messages and messages[-1].strip() == ticket, stage, "ticket mismatch"
             )
-        tools = {"read", "apply_patch", "exec_command", "write_stdin"}
+        tools = {"read", "apply_patch", "exec_command", "write_stdin", "wait_command"}
         print(
             json.dumps(
                 {
@@ -331,9 +346,9 @@ if __name__ == "__main__":
         help="allow billable DeepSeek API usage",
     )
     parser.add_argument(
-        "--skel-patch",
+        "--skel-tools",
         action="store_true",
-        help="turn on skel_patch, which declares apply_patch as a tool",
+        help="turn on skel_tools: line cuts, wait_command, argument errors, new read",
     )
     parser.add_argument(
         "--suite",
@@ -353,6 +368,13 @@ if __name__ == "__main__":
     if not key:
         parser.error(f"missing {KEY_NAME}, no request sent")
     try:
+        model = listing(key)
+    except Exception as error:  # Never echo the response, which may hold the key.
+        sys.exit(f"model listing failed ({type(error).__name__}), no request sent")
+    print(json.dumps({"model_listing": model}), flush=True)
+    if model["context_window"] != WINDOW:
+        sys.exit(f"DeepSeek now reports a {model['context_window']}-token window, not {WINDOW}")
+    try:
         cases = (
             [(None, False), (0.0, False), (0.0, True)]
             if args.suite
@@ -368,7 +390,7 @@ if __name__ == "__main__":
                     repair,
                     effort=args.reasoning_effort,
                     compact=args.compact,
-                    skel_patch=args.skel_patch,
+                    skel_tools=args.skel_tools,
                 )
     except subprocess.TimeoutExpired:
         sys.exit("trial timed out")
