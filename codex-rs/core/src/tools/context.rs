@@ -23,6 +23,7 @@ use codex_tools::LoadableToolSpec;
 use codex_tools::ToolName;
 use codex_utils_audio::estimate_tool_audio_tokens;
 use codex_utils_output_truncation::TruncationPolicy;
+use codex_utils_output_truncation::collapse_carriage_returns;
 use codex_utils_output_truncation::truncate_function_output_payload;
 use codex_utils_output_truncation::with_serialization_allowance;
 use codex_utils_path_uri::PathUri;
@@ -493,7 +494,21 @@ pub struct ExecCommandToolOutput {
     /// Effective execution cwd retained for PostToolUse, independent of the collecting
     /// turn. Hook dispatch retains the host fallback for remote tools' local hooks.
     pub tool_cwd: Option<PathUri>,
+    /// Skel's `skel_tools` setting: collapse progress lines, cut long output on
+    /// line boundaries and name an empty successful result. Logs stay raw.
+    pub skel_tools: bool,
+    /// Whether `raw_output` holds everything the command printed (exec_command),
+    /// rather than only what arrived since the last poll (write_stdin).
+    pub complete_output: bool,
 }
+
+/// Replaces the bare `Output:` line when a command exited 0 and printed nothing.
+const SKEL_EMPTY_SUCCESS_OUTPUT: &str =
+    "Output: (none, the command succeeded without printing anything)";
+
+/// Replaces the bare `Output:` line when a poll finds the command exited 0
+/// with nothing new; earlier calls may already have returned output.
+const SKEL_NO_NEW_OUTPUT: &str = "Output: (no new output since the last call)";
 
 impl ToolOutput for ExecCommandToolOutput {
     fn log_output(&self) -> String {
@@ -570,6 +585,9 @@ impl ToolOutput for ExecCommandToolOutput {
             original_token_count: self.original_token_count,
             output: match self.max_output_tokens {
                 Some(max_tokens) => self.truncated_output(max_tokens),
+                None if self.skel_tools => {
+                    collapse_carriage_returns(&self.raw_output.text).into_owned()
+                }
                 None => self.raw_output.text.clone(),
             },
         };
@@ -596,6 +614,9 @@ impl ExecCommandToolOutput {
     }
 
     fn truncated_output_with_policy(&self, policy: TruncationPolicy) -> String {
+        if self.skel_tools {
+            return self.raw_output.render_for_skel(policy);
+        }
         self.raw_output
             .render(Some(policy), self.original_token_count)
     }
@@ -648,6 +669,16 @@ impl ExecCommandToolOutput {
                 ),
             };
             output = self.truncated_output_with_policy(policy);
+        }
+
+        if self.skel_tools && self.exit_code == Some(0) && output.trim().is_empty() {
+            let header = header.strip_suffix("Output:").unwrap_or(header.as_str());
+            let output_line = if self.complete_output {
+                SKEL_EMPTY_SUCCESS_OUTPUT
+            } else {
+                SKEL_NO_NEW_OUTPUT
+            };
+            return format!("{header}{output_line}");
         }
 
         format!("{header}\n{output}")

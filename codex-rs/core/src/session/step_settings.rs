@@ -217,6 +217,7 @@ pub(crate) struct ModelInfoOverrides {
     pub(crate) tool_output_token_limit: Option<usize>,
     pub(crate) base_instructions: Option<String>,
     pub(crate) direct_tools: bool,
+    pub(crate) declare_apply_patch: bool,
 }
 
 impl From<ModelsManagerConfig> for ModelInfoOverrides {
@@ -227,6 +228,7 @@ impl From<ModelsManagerConfig> for ModelInfoOverrides {
             tool_output_token_limit: config.tool_output_token_limit,
             base_instructions: config.base_instructions,
             direct_tools: config.direct_tools,
+            declare_apply_patch: config.declare_apply_patch,
         }
     }
 }
@@ -245,6 +247,7 @@ impl ModelInfoOverrides {
             // The models manager already owns its catalog.
             model_catalog: None,
             direct_tools: self.direct_tools,
+            declare_apply_patch: self.declare_apply_patch,
         }
     }
 }

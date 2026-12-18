@@ -2709,3 +2709,133 @@ async fn apply_patch_change_context_disambiguates_target() -> Result<()> {
     assert_eq!(contents, "fn a\nx=10\ny=2\nfn b\nx=11\ny=20\n");
     Ok(())
 }
+
+fn request_tool_names(body: &serde_json::Value) -> Vec<String> {
+    body.get("tools")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool.get("name").and_then(serde_json::Value::as_str))
+        .map(str::to_string)
+        .collect()
+}
+
+async fn skel_patch_harness(skel_patch: bool) -> Result<TestCodexHarness> {
+    apply_patch_harness_with(|builder| {
+        builder
+            .with_model("gpt-5.5")
+            .with_model_info_override("gpt-5.5", |model| model.apply_patch_tool_type = None)
+            .with_config(move |config| config.declare_apply_patch = skel_patch)
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_patch_declares_apply_patch_and_returns_changed_lines() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let harness = skel_patch_harness(/*skel_patch*/ true).await?;
+    harness.write_file("modify.txt", "line1\nline2\n").await?;
+    harness.write_file("delete.txt", "obsolete\n").await?;
+    let patch = "*** Begin Patch\n*** Add File: nested/new.txt\n+created\n*** Delete File: delete.txt\n*** Update File: modify.txt\n@@\n-line2\n+changed\n*** End Patch";
+    let call_id = "skel-patch-declared";
+    mount_apply_patch(&harness, call_id, patch, "done").await;
+
+    harness.submit("apply the patch").await?;
+
+    let bodies = harness.request_bodies().await;
+    let first = bodies.first().expect("first request");
+    assert!(
+        request_tool_names(first).contains(&"apply_patch".to_string()),
+        "apply_patch should be declared: {:?}",
+        request_tool_names(first)
+    );
+    let out = harness.apply_patch_output(call_id).await;
+    let expected = r"(?s)^Exit code: 0
+Wall time: [0-9]+(?:\.[0-9]+)? seconds
+Output:
+Success. Updated the following files:
+A nested/new.txt
+M modify.txt
+D delete.txt
+
+Changed lines \(numbered as in the new files\):
+D delete.txt \(1 line removed\)
+M modify.txt
+- line2
+2: changed
+A nested/new.txt
+1: created
+$";
+    assert_regex_match(expected, &out);
+    assert_eq!(
+        harness.read_file_text("modify.txt").await?,
+        "line1\nchanged\n"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_patch_off_leaves_apply_patch_undeclared() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let harness = skel_patch_harness(/*skel_patch*/ false).await?;
+    mount_sse_sequence(
+        harness.server(),
+        vec![sse(vec![
+            ev_assistant_message("msg-1", "done"),
+            ev_completed("resp-1"),
+        ])],
+    )
+    .await;
+
+    harness.submit("hello").await?;
+
+    let bodies = harness.request_bodies().await;
+    let first = bodies.first().expect("first request");
+    assert!(
+        !request_tool_names(first).contains(&"apply_patch".to_string()),
+        "apply_patch should stay undeclared: {:?}",
+        request_tool_names(first)
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_patch_returns_changed_lines_for_intercepted_shell_patch() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let harness = skel_patch_harness(/*skel_patch*/ true).await?;
+    harness
+        .write_file("shift.txt", "a\nb\nc\nd\ne\nf\n")
+        .await?;
+    let patch = "*** Begin Patch\n*** Update File: shift.txt\n@@\n a\n+a2\n+a3\n b\n@@\n-e\n+E\n*** End Patch\n";
+    let call_id = "skel-patch-heredoc";
+    mount_apply_patch_model_output(
+        &harness,
+        call_id,
+        patch,
+        "done",
+        ApplyPatchModelOutput::ExecCommandViaHeredoc,
+    )
+    .await;
+
+    harness.submit("apply the patch through the shell").await?;
+
+    let out = harness.function_call_stdout(call_id).await;
+    assert!(
+        out.contains("Success. Updated the following files:\nM shift.txt\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "Changed lines (numbered as in the new files):\nM shift.txt\n2: a2\n3: a3\n- e\n7: E\n"
+        ),
+        "{out}"
+    );
+    assert_eq!(
+        harness.read_file_text("shift.txt").await?,
+        "a\na2\na3\nb\nc\nd\nE\nf\n"
+    );
+    Ok(())
+}

@@ -3701,6 +3701,319 @@ PY
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_cuts_exec_output_on_lines_and_collapses_progress() -> Result<()> {
+    skip_if_target_windows!(Ok(()), "uses a POSIX-only command fixture");
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+
+    let server = start_mock_server().await;
+
+    // A 100-token (400-byte) model policy and no `max_output_tokens`, so the
+    // serialization allowance in the response text is what binds the cut.
+    let mut builder = test_codex().with_config(|config| {
+        config
+            .features
+            .enable(Feature::SkelTools)
+            .expect("enable skel tools");
+        config.tool_output_token_limit = Some(100);
+    });
+    let test = builder.build_with_auto_env(&server).await?;
+
+    let call_id = "uexec-skel-large-output";
+    let args = serde_json::json!({
+        "cmd": "printf 'HEAD\\n 10%%\\r 50%%\\r100%%\\n'; i=1; while [ \"$i\" -le 2000 ]; do printf 'LINE-%04d\\n' \"$i\"; i=$((i + 1)); done; printf 'TAIL\\n'",
+        "yield_time_ms": 5_000,
+    });
+
+    let responses = vec![
+        sse(vec![
+            ev_response_created("resp-1"),
+            ev_function_call(call_id, "exec_command", &serde_json::to_string(&args)?),
+            ev_completed("resp-1"),
+        ]),
+        sse(vec![
+            ev_assistant_message("msg-1", "done"),
+            ev_completed("resp-2"),
+        ]),
+    ];
+    let request_log = mount_sse_sequence(&server, responses).await;
+
+    submit_unified_exec_turn(&test, "cut large output", PermissionProfile::Disabled).await?;
+
+    let end_event = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::ExecCommandEnd(event) if event.call_id == call_id => Some(event.clone()),
+        _ => None,
+    })
+    .await;
+    // The transcript keeps the raw output.
+    assert!(end_event.aggregated_output.contains(" 10%\r 50%\r100%\n"));
+    assert!(end_event.aggregated_output.contains("LINE-1000\n"));
+
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+
+    let bodies = request_log
+        .requests()
+        .into_iter()
+        .map(|request| request.body_json())
+        .collect::<Vec<_>>();
+    // The whole function_call_output fits the history budget for a 400-byte
+    // policy (`with_serialization_allowance`, 1.2x), so history never cuts it
+    // a second time.
+    let full_output = bodies
+        .iter()
+        .filter_map(|body| body.get("input").and_then(Value::as_array))
+        .flatten()
+        .find(|item| {
+            item.get("type").and_then(Value::as_str) == Some("function_call_output")
+                && item.get("call_id").and_then(Value::as_str) == Some(call_id)
+        })
+        .and_then(extract_output_text)
+        .expect("missing skel function_call_output");
+    assert!(full_output.len() <= 480, "{}", full_output.len());
+    assert_eq!(full_output.matches(" omitted …]").count(), 1);
+    assert!(!full_output.contains("truncated"));
+
+    let outputs = collect_tool_outputs(&bodies)?;
+    let output = outputs.get(call_id).expect("missing skel output");
+    assert_eq!(output.exit_code, Some(0));
+
+    // 2003 lines: HEAD, the progress line, 2000 numbered lines and TAIL.
+    let output_text = output.output.as_str();
+    assert_regex_match(
+        r"(?s)^HEAD\n100%\nLINE-0001\n(?:LINE-\d{4}\n)*\[… lines (\d+)-(\d+) of 2003 omitted …\]\n(?:LINE-\d{4}\n)+TAIL\n$",
+        output_text,
+    );
+    assert!(output_text.len() <= 400, "{}", output_text.len());
+    assert!(!output_text.contains('\r'));
+
+    // The marker's range matches the lines kept on each side.
+    let marker = Regex::new(r"\[… lines (\d+)-(\d+) of 2003 omitted …\]")?;
+    let captures = marker.captures(output_text).expect("marker");
+    let first: usize = captures[1].parse()?;
+    let last: usize = captures[2].parse()?;
+    let (head, tail) = output_text.split_once(&captures[0]).expect("marker split");
+    assert_eq!(first, head.lines().count() + 1);
+    assert_eq!(last, 2003 - tail.trim_start_matches('\n').lines().count());
+    // One third of the budget from the head, two thirds from the tail.
+    assert!(tail.len() > head.len() * 3 / 2, "{head:?} {tail:?}");
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_collapses_progress_in_wait_command_output() -> Result<()> {
+    skip_if_target_windows!(Ok(()), "uses a POSIX-only command fixture");
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+
+    let server = start_mock_server().await;
+
+    let mut builder = test_codex().with_config(|config| {
+        config
+            .features
+            .enable(Feature::SkelTools)
+            .expect("enable skel tools");
+    });
+    let test = builder.build_with_auto_env(&server).await?;
+
+    let exec_call_id = "uexec-skel-progress";
+    let exec_args = serde_json::json!({
+        "cmd": "sleep 0.5; printf ' 10%%\\r 60%%\\r100%%\\r\\nready\\n'",
+        "yield_time_ms": 10,
+    });
+    let poll_call_id = "uexec-skel-progress-poll";
+    let poll_args = serde_json::json!({
+        "session_id": 1000,
+        "wait": 2_000,
+    });
+
+    let responses = vec![
+        sse(vec![
+            ev_response_created("resp-1"),
+            ev_function_call(
+                exec_call_id,
+                "exec_command",
+                &serde_json::to_string(&exec_args)?,
+            ),
+            ev_completed("resp-1"),
+        ]),
+        sse(vec![
+            ev_response_created("resp-2"),
+            ev_function_call(
+                poll_call_id,
+                "wait_command",
+                &serde_json::to_string(&poll_args)?,
+            ),
+            ev_completed("resp-2"),
+        ]),
+        sse(vec![
+            ev_assistant_message("msg-1", "done"),
+            ev_completed("resp-3"),
+        ]),
+    ];
+    let request_log = mount_sse_sequence(&server, responses).await;
+
+    submit_unified_exec_turn(&test, "poll progress", PermissionProfile::Disabled).await?;
+
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+
+    let bodies = request_log
+        .requests()
+        .into_iter()
+        .map(|request| request.body_json())
+        .collect::<Vec<_>>();
+    let outputs = collect_tool_outputs(&bodies)?;
+    let poll_output = outputs.get(poll_call_id).expect("missing poll output");
+    assert_eq!(poll_output.exit_code, Some(0));
+    assert_eq!(poll_output.output, "100%\nready\n");
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_names_empty_successful_exec_output() -> Result<()> {
+    skip_if_target_windows!(Ok(()), "uses a POSIX-only command fixture");
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+
+    let server = start_mock_server().await;
+
+    let mut builder = test_codex().with_config(|config| {
+        config
+            .features
+            .enable(Feature::SkelTools)
+            .expect("enable skel tools");
+    });
+    let test = builder.build_with_auto_env(&server).await?;
+
+    let call_id = "uexec-skel-empty-output";
+    let args = serde_json::json!({
+        "cmd": "true",
+        "yield_time_ms": 5_000,
+    });
+
+    let responses = vec![
+        sse(vec![
+            ev_response_created("resp-1"),
+            ev_function_call(call_id, "exec_command", &serde_json::to_string(&args)?),
+            ev_completed("resp-1"),
+        ]),
+        sse(vec![
+            ev_assistant_message("msg-1", "done"),
+            ev_completed("resp-2"),
+        ]),
+    ];
+    mount_sse_sequence(&server, responses).await;
+
+    submit_unified_exec_turn(&test, "run a silent command", PermissionProfile::Disabled).await?;
+
+    let output = wait_for_raw_unified_exec_output(&test, call_id).await?;
+    assert_eq!(output.exit_code, Some(0));
+    assert_eq!(
+        output.output,
+        " (none, the command succeeded without printing anything)"
+    );
+
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_empty_poll_after_earlier_output_names_no_new_output() -> Result<()> {
+    skip_if_target_windows!(Ok(()), "uses a POSIX-only command fixture");
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+
+    let server = start_mock_server().await;
+
+    let mut builder = test_codex().with_config(|config| {
+        config
+            .features
+            .enable(Feature::SkelTools)
+            .expect("enable skel tools");
+    });
+    let test = builder.build_with_auto_env(&server).await?;
+
+    let exec_call_id = "uexec-skel-prints-then-yields";
+    let exec_args = serde_json::json!({
+        "cmd": "printf 'building\\n'; sleep 1",
+        "yield_time_ms": 10,
+    });
+    let poll_call_id = "uexec-skel-empty-poll";
+    let poll_args = serde_json::json!({
+        "session_id": 1000,
+        "wait": 5_000,
+    });
+
+    let responses = vec![
+        sse(vec![
+            ev_response_created("resp-1"),
+            ev_function_call(
+                exec_call_id,
+                "exec_command",
+                &serde_json::to_string(&exec_args)?,
+            ),
+            ev_completed("resp-1"),
+        ]),
+        sse(vec![
+            ev_response_created("resp-2"),
+            ev_function_call(
+                poll_call_id,
+                "wait_command",
+                &serde_json::to_string(&poll_args)?,
+            ),
+            ev_completed("resp-2"),
+        ]),
+        sse(vec![
+            ev_assistant_message("msg-1", "done"),
+            ev_completed("resp-3"),
+        ]),
+    ];
+    let request_log = mount_sse_sequence(&server, responses).await;
+
+    submit_unified_exec_turn(
+        &test,
+        "poll a finished command",
+        PermissionProfile::Disabled,
+    )
+    .await?;
+
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+
+    let bodies = request_log
+        .requests()
+        .into_iter()
+        .map(|request| request.body_json())
+        .collect::<Vec<_>>();
+    let outputs = collect_tool_outputs(&bodies)?;
+
+    let exec_output = outputs.get(exec_call_id).expect("missing exec output");
+    assert_eq!(exec_output.exit_code, None);
+    assert_eq!(exec_output.process_id.as_deref(), Some("1000"));
+    assert_eq!(exec_output.output, "building\n");
+
+    // The command did print, so the empty poll must not say it printed nothing.
+    let poll_output = outputs.get(poll_call_id).expect("missing poll output");
+    assert_eq!(poll_output.exit_code, Some(0));
+    assert_eq!(poll_output.output, " (no new output since the last call)");
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unified_exec_runs_under_sandbox() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_sandbox!(Ok(()));
@@ -4191,4 +4504,292 @@ fn assert_command(command: &[String], expected_args: &str, expected_cmd: &str) {
     );
     assert_eq!(command[1], expected_args);
     assert_eq!(command[2], expected_cmd);
+}
+
+fn skel_tools_builder() -> core_test_support::test_codex::TestCodexBuilder {
+    test_codex().with_config(|config| {
+        config
+            .features
+            .set_enabled(Feature::SkelTools, true)
+            .expect("enable skel_tools");
+    })
+}
+
+fn tool_names(request: &Value) -> Vec<String> {
+    request["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// Skel's `skel_tools` setting: a server whose output goes to the call keeps
+/// running after the call returns and the turn ends, a later turn still sees
+/// it, and `wait_command` stops it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_server_outlives_the_turn_and_wait_command_stops_it() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
+    let temp_dir = tempfile::tempdir()?;
+    let pid_path = temp_dir.path().join("server_pid");
+    let pid_path_str = pid_path.to_string_lossy();
+    let start = json!({
+        "cmd": format!("printf %s $$ > '{pid_path_str}'; echo serving; exec sleep 3000"),
+        "yield_time_ms": 500,
+    });
+    mount_sse_sequence(
+        harness.server(),
+        vec![
+            sse(vec![
+                ev_response_created("resp-1"),
+                ev_function_call("start", "exec_command", &serde_json::to_string(&start)?),
+                ev_completed("resp-1"),
+            ]),
+            sse(vec![
+                ev_response_created("resp-2"),
+                ev_assistant_message("msg-1", "started"),
+                ev_completed("resp-2"),
+            ]),
+        ],
+    )
+    .await;
+    harness.submit("start a server").await?;
+
+    let started = parse_unified_exec_output(&harness.function_call_stdout("start").await)?;
+    assert_eq!(started.output.trim(), "serving");
+    assert_eq!(started.exit_code, None);
+    let session_id: i32 = started
+        .process_id
+        .as_deref()
+        .expect("the server keeps its session")
+        .parse()?;
+    let pid = wait_for_pid_file(&pid_path).await?;
+    assert!(
+        process_is_alive(&pid)?,
+        "the server should outlive the turn"
+    );
+
+    let request = &harness.request_bodies().await[0];
+    let names = tool_names(request);
+    assert!(names.iter().any(|name| name == "wait_command"), "{names:?}");
+    assert!(!names.iter().any(|name| name == "write_stdin"), "{names:?}");
+    let exec_tool = request["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .find(|tool| tool["name"] == "exec_command")
+        .expect("exec_command should be available");
+    let properties = &exec_tool["parameters"]["properties"];
+    assert!(properties.get("shell").is_none());
+    assert!(properties.get("login").is_none());
+
+    // A later turn still sees the server, then stops it.
+    let check = json!({"cmd": format!("kill -0 {pid} && echo alive")});
+    let stop = json!({"session_id": session_id, "stop": true, "wait": 5000});
+    mount_sse_sequence(
+        harness.server(),
+        vec![
+            sse(vec![
+                ev_response_created("resp-3"),
+                ev_function_call("check", "exec_command", &serde_json::to_string(&check)?),
+                ev_completed("resp-3"),
+            ]),
+            sse(vec![
+                ev_response_created("resp-4"),
+                ev_function_call("stop", "wait_command", &serde_json::to_string(&stop)?),
+                ev_completed("resp-4"),
+            ]),
+            sse(vec![
+                ev_response_created("resp-5"),
+                ev_assistant_message("msg-2", "stopped"),
+                ev_completed("resp-5"),
+            ]),
+        ],
+    )
+    .await;
+    harness.submit("check it, then stop it").await?;
+
+    let checked = parse_unified_exec_output(&harness.function_call_stdout("check").await)?;
+    assert_eq!(
+        (checked.exit_code, checked.output.trim()),
+        (Some(0), "alive")
+    );
+    let stopped = parse_unified_exec_output(&harness.function_call_stdout("stop").await)?;
+    assert!(stopped.exit_code.is_some(), "{stopped:?}");
+    assert_eq!(stopped.process_id, None);
+    wait_for_process_exit(&pid).await?;
+    Ok(())
+}
+
+/// Skel's `skel_tools` setting: a malformed `exec_command` or `wait_command`
+/// call sent through a real turn gets an error that names every parameter,
+/// even where the terminal lookup and hooks run before the handler.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_argument_errors_name_every_parameter_in_a_turn() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
+    let exec = json!({"cmd": "echo hi", "file_path": "a.txt"});
+    let wait = json!({"wait": 100});
+    mount_sse_sequence(
+        harness.server(),
+        vec![
+            sse(vec![
+                ev_response_created("resp-1"),
+                ev_function_call("exec", "exec_command", &serde_json::to_string(&exec)?),
+                ev_function_call("wait", "wait_command", &serde_json::to_string(&wait)?),
+                ev_completed("resp-1"),
+            ]),
+            sse(vec![
+                ev_response_created("resp-2"),
+                ev_assistant_message("msg-1", "done"),
+                ev_completed("resp-2"),
+            ]),
+        ],
+    )
+    .await;
+    harness.submit("make two bad calls").await?;
+
+    let exec_output = harness.function_call_stdout("exec").await;
+    assert!(
+        exec_output.starts_with(
+            "exec_command: unknown parameter `file_path`; parameters: cmd (required), workdir"
+        ),
+        "{exec_output}"
+    );
+    assert_eq!(
+        harness.function_call_stdout("wait").await,
+        "wait_command: missing parameter `session_id`; parameters: session_id (required), wait, input, stop"
+    );
+    Ok(())
+}
+
+/// The Stage A fixture: a server started in the background with `&` and no
+/// output redirect should survive the call returning and the turn ending.
+/// Today the call returns at once, but the background child dies with it:
+/// dropping the exited command kills its whole process group, and the Linux
+/// sandbox's PID namespace would end it as well.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "unified exec kills an exited command's process group, so `server &` dies when the call returns"]
+async fn skel_tools_background_server_outlives_the_call_and_the_turn() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
+    let temp_dir = tempfile::tempdir()?;
+    let pid_path = temp_dir.path().join("server_pid");
+    let pid_path_str = pid_path.to_string_lossy();
+    // The child inherits the call's stdout, so the pipe stays open after the
+    // shell that started it exits.
+    let start = json!({
+        "cmd": format!(
+            "sh -c 'printf %s $$ > \"{pid_path_str}\"; echo serving; exec sleep 3000' &"
+        ),
+        "yield_time_ms": 1000,
+    });
+    mount_sse_sequence(
+        harness.server(),
+        vec![
+            sse(vec![
+                ev_response_created("resp-1"),
+                ev_function_call("start", "exec_command", &serde_json::to_string(&start)?),
+                ev_completed("resp-1"),
+            ]),
+            sse(vec![
+                ev_response_created("resp-2"),
+                ev_assistant_message("msg-1", "started"),
+                ev_completed("resp-2"),
+            ]),
+        ],
+    )
+    .await;
+    harness.submit("start a server").await?;
+
+    let started = parse_unified_exec_output(&harness.function_call_stdout("start").await)?;
+    assert_eq!(started.exit_code, Some(0), "{started:?}");
+    let pid = wait_for_pid_file(&pid_path).await?;
+    let alive = process_is_alive(&pid)?;
+    if alive {
+        std::process::Command::new("kill").arg(&pid).status()?;
+        wait_for_process_exit(&pid).await?;
+    }
+    assert!(alive, "the server should outlive the call and the turn");
+    Ok(())
+}
+
+/// A thread that recorded `write_stdin` resumes on the Responses wire after
+/// Skel's `skel_tools` setting renames the tool to `wait_command`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_resume_replays_recorded_write_stdin() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let server = start_mock_server().await;
+    let initial = test_codex().build(&server).await?;
+    let start = json!({"cmd": "sleep 0.5; echo finished", "yield_time_ms": 250});
+    let poll = json!({"session_id": 1000, "yield_time_ms": 5000});
+    mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_response_created("resp-1"),
+                ev_function_call("start", "exec_command", &serde_json::to_string(&start)?),
+                ev_completed("resp-1"),
+            ]),
+            sse(vec![
+                ev_response_created("resp-2"),
+                ev_function_call("poll", "write_stdin", &serde_json::to_string(&poll)?),
+                ev_completed("resp-2"),
+            ]),
+            sse(vec![
+                ev_response_created("resp-3"),
+                ev_assistant_message("msg-1", "done"),
+                ev_completed("resp-3"),
+            ]),
+        ],
+    )
+    .await;
+    Box::pin(initial.submit_turn("run and poll")).await?;
+
+    let resumed = Box::pin(skel_tools_builder().restart(&server, &initial)).await?;
+    let replay = mount_sse_sequence(
+        &server,
+        vec![sse(vec![
+            ev_response_created("resp-4"),
+            ev_assistant_message("msg-2", "resumed"),
+            ev_completed("resp-4"),
+        ])],
+    )
+    .await;
+    Box::pin(resumed.submit_turn("continue")).await?;
+
+    let request = replay.single_request();
+    let input = request.input();
+    let recorded_call = input
+        .iter()
+        .find(|item| item["type"] == "function_call" && item["call_id"] == "poll")
+        .expect("the recorded write_stdin call is replayed");
+    assert_eq!(recorded_call["name"], "write_stdin");
+    let output = request
+        .function_call_output_text("poll")
+        .expect("the recorded write_stdin output is replayed");
+    assert!(output.contains("finished"), "{output}");
+    let body = request.body_json();
+    let names = body["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect::<Vec<_>>();
+    assert!(names.contains(&"wait_command"), "{names:?}");
+    assert!(!names.contains(&"write_stdin"), "{names:?}");
+    Ok(())
 }

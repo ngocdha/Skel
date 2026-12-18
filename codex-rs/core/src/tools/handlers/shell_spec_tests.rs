@@ -245,3 +245,155 @@ fn direct_tools_describe_plain_pipes_and_hide_rejected_escalation() {
     assert_eq!(expected.len() + escalation.len(), keys(&stock).len());
     assert_eq!(keys(&spec(true, true)), expected);
 }
+
+#[test]
+fn skel_tools_drop_shell_and_login_and_point_at_wait_command() {
+    let spec = |skel_tools| {
+        let ToolSpec::Function(tool) = create_exec_command_tool(
+            ExecCommandHandlerOptions {
+                direct_tools: true,
+                hide_escalation: true,
+                skel_tools,
+                ..Default::default()
+            },
+            ShellToolContext::Direct,
+        ) else {
+            panic!("expected a function tool")
+        };
+        tool
+    };
+    let keys = |tool: &ResponsesApiTool| {
+        let properties = tool.parameters.properties.as_ref().unwrap();
+        properties.keys().cloned().collect::<Vec<_>>()
+    };
+
+    // Off: the direct-tools spec is unchanged.
+    let stock = spec(false);
+    assert_eq!(stock.description, DIRECT_EXEC_COMMAND_DESCRIPTION);
+    assert_eq!(
+        keys(&stock),
+        [
+            "cmd",
+            "login",
+            "max_output_tokens",
+            "shell",
+            "tty",
+            "workdir",
+            "yield_time_ms"
+        ]
+    );
+    assert_eq!(
+        stock.output_schema,
+        Some(unified_exec_output_schema().into())
+    );
+    assert_eq!(
+        stock.output_schema.as_ref().unwrap().clone().into_value()["properties"]["session_id"]["description"],
+        "Session identifier to pass to write_stdin when the process is still running."
+    );
+
+    let skel = spec(true);
+    assert_eq!(skel.description, SKEL_EXEC_COMMAND_DESCRIPTION);
+    assert!(skel.description.contains("`wait_command`"));
+    assert!(!skel.description.contains("write_stdin"));
+    assert_eq!(
+        keys(&skel),
+        [
+            "cmd",
+            "max_output_tokens",
+            "tty",
+            "workdir",
+            "yield_time_ms"
+        ]
+    );
+    assert_eq!(skel.parameters.required, stock.parameters.required);
+    let stock_properties = stock.parameters.properties.as_ref().unwrap();
+    for (name, schema) in skel.parameters.properties.as_ref().unwrap().iter() {
+        assert_eq!(Some(schema), stock_properties.get(name), "{name}");
+    }
+    let output = skel.output_schema.unwrap().into_value();
+    assert_eq!(
+        output["properties"]["session_id"]["description"],
+        "Session identifier to pass to wait_command when the process is still running."
+    );
+}
+
+#[test]
+fn wait_command_tool_matches_expected_spec() {
+    let ToolSpec::Function(tool) = create_wait_command_tool() else {
+        panic!("expected a function tool")
+    };
+    assert_eq!(tool.name, "wait_command");
+    assert_eq!(
+        tool.description,
+        "Waits for a command that is still running and returns its new output. Set `stop` to true to interrupt it. `input` requires a command started with `tty` true."
+    );
+    assert!(!tool.strict);
+    assert_eq!(
+        serde_json::to_value(&tool.parameters).unwrap(),
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "session_id": {
+                    "type": "number",
+                    "description": "Session ID that exec_command returned for the running command."
+                },
+                "wait": {
+                    "type": "number",
+                    "description": "Milliseconds to wait for new output. A plain wait defaults to 5000 ms and allows 5000-300000 ms by default; with `input` or `stop` the default is 250 ms and the cap 30000 ms."
+                },
+                "input": {
+                    "type": "string",
+                    "description": "Text to write to the command's stdin. Requires a command started with `tty` true. Omit to only wait."
+                },
+                "stop": {
+                    "type": "boolean",
+                    "description": "True interrupts the command, like Ctrl-C. Cannot be combined with `input`."
+                }
+            },
+            "required": ["session_id"],
+            "additionalProperties": false
+        })
+    );
+    assert_eq!(
+        tool.output_schema,
+        Some(unified_exec_output_schema_for("wait_command").into())
+    );
+}
+
+#[test]
+fn skel_tools_one_shot_exec_command_names_no_poller() {
+    use crate::tools::handlers::ExecCommandHandler;
+    use crate::tools::registry::ToolExecutor;
+
+    let description = |skel_tools| {
+        let ToolSpec::Function(tool) = ExecCommandHandler::one_shot(ExecCommandHandlerOptions {
+            skel_tools,
+            ..Default::default()
+        })
+        .spec() else {
+            panic!("expected a function tool")
+        };
+        let properties = tool.parameters.properties.unwrap();
+        assert!(!properties.contains_key("yield_time_ms"));
+        assert!(properties.contains_key("timeout_ms"));
+        tool.description
+    };
+
+    // Off: today's one-shot wording.
+    assert_eq!(
+        description(false),
+        EXEC_COMMAND_DESCRIPTION.replacen(
+            "Runs a command in a PTY, returning output or a session ID for ongoing interaction.",
+            "Runs a command to completion and returns its output. The process is terminated on timeout or cancellation and cannot be resumed.",
+            1,
+        )
+    );
+    let skel = description(true);
+    assert_eq!(
+        skel,
+        "Runs a shell command to completion and returns its output. The process is terminated on timeout or cancellation and cannot be resumed."
+    );
+    for stale in ["wait_command", "write_stdin", "yield_time_ms", "session ID"] {
+        assert!(!skel.contains(stale), "{stale}");
+    }
+}

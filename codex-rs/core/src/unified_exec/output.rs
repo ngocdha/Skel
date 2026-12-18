@@ -4,7 +4,9 @@ use codex_utils_head_tail_buffer::HeadTailBuffer;
 use codex_utils_head_tail_buffer::format_output_omission_marker;
 use codex_utils_output_truncation::TruncationPolicy;
 use codex_utils_output_truncation::approx_token_count;
+use codex_utils_output_truncation::collapse_carriage_returns;
 use codex_utils_output_truncation::formatted_truncate_text;
+use codex_utils_output_truncation::truncate_lines_head_tail;
 use codex_utils_output_truncation::truncate_text;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -59,5 +61,24 @@ impl CapturedStream {
         }
         let tokens = original_tokens.unwrap_or_else(|| approx_token_count(&self.text));
         format!("Warning: truncated output (original token count: {tokens})\n{notice}\n{truncated}")
+    }
+
+    /// Skel's model-facing view: each line keeps only what follows its last
+    /// carriage return, then long output keeps whole lines, one third from the
+    /// head and two thirds from the tail, within `policy`'s byte budget.
+    pub(crate) fn render_for_skel(&self, policy: TruncationPolicy) -> String {
+        let text = collapse_carriage_returns(&self.text);
+        // The full output is not saved yet, so the marker names no file.
+        let cut =
+            truncate_lines_head_tail(&text, policy.byte_budget(), /*full_output_path*/ None);
+        if self.omitted_bytes == 0 {
+            return cut;
+        }
+        let marker = format_output_omission_marker(self.omitted_bytes);
+        if cut.contains(&marker) {
+            cut
+        } else {
+            format!("{marker}\n{cut}")
+        }
     }
 }

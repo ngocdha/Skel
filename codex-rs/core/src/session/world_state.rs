@@ -255,9 +255,17 @@ impl Session {
             let mut sessions =
                 crate::unified_exec::command_sessions_state(&self.services.unified_exec_manager)
                     .await;
-            sessions.polling_unavailable = !step_context
-                .tool_router
-                .exposes_tool(&ToolName::plain("write_stdin"));
+            // Skel's `skel_tools` setting exposes the same poller as `wait_command`.
+            let poller = if turn_context.config.features.enabled(Feature::SkelTools) {
+                crate::tools::handlers::shell_spec::WAIT_COMMAND_TOOL_NAME
+            } else {
+                crate::tools::handlers::shell_spec::WRITE_STDIN_TOOL_NAME
+            };
+            sessions.polling_unavailable = ![poller].into_iter().any(|name| {
+                step_context
+                    .tool_router
+                    .exposes_tool(&ToolName::plain(name))
+            });
             sessions
         } else {
             // Clear any handles already shown before the feature was disabled.

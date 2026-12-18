@@ -1528,6 +1528,7 @@ fn add_shell_tools(context: &CoreToolPlanContext<'_>, registry: &mut ToolRegistr
     let exec_permission_approvals_enabled = features.enabled(Feature::ExecPermissionApprovals)
         && context.tool_policy.expose_additional_permissions;
     let direct_tools = turn_context.config.direct_tools;
+    let skel_tools = features.enabled(Feature::SkelTools);
     let options = ExecCommandHandlerOptions {
         allow_tty: features.enabled(Feature::UnifiedExecTty),
         exec_permission_approvals_enabled,
@@ -1546,10 +1547,14 @@ fn add_shell_tools(context: &CoreToolPlanContext<'_>, registry: &mut ToolRegistr
                 /*prompt_is_rule*/ false,
             )
             .is_some(),
+        skel_tools,
     };
     if features.enabled(Feature::UnifiedExec) {
         registry.add(ExecCommandHandler::new(options));
-        registry.add(WriteStdinHandler { direct_tools });
+        registry.add(WriteStdinHandler {
+            direct_tools,
+            skel_tools,
+        });
     } else {
         // Managed requirements are the only configuration path that can keep
         // unified exec disabled. Preserve command execution without exposing a

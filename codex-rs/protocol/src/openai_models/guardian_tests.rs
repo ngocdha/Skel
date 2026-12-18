@@ -64,3 +64,17 @@ fn permission_scope_recognizes_current_and_legacy_tool_names() {
         None
     );
 }
+
+#[test]
+fn shell_scope_covers_the_renamed_terminal_poller() {
+    for name in ["exec_command", "write_stdin", "wait_command"] {
+        assert_eq!(
+            GuardianScope::for_tool(&ToolName::plain(name)),
+            Some(GuardianScope::Shell)
+        );
+    }
+    assert_eq!(
+        GuardianScope::for_tool(&ToolName::namespaced("other", "wait_command")),
+        None
+    );
+}

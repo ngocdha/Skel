@@ -76,6 +76,7 @@ use codex_core_plugins::PluginCommandAttribution;
 use codex_core_plugins::PluginMetricsSidecar;
 use codex_core_plugins::strip_output_env;
 use codex_exec_server::ExecStartOptions;
+use codex_features::Feature;
 use codex_network_proxy::NetworkProxy;
 use codex_protocol::config_types::ShellEnvironmentPolicy;
 use codex_protocol::error::CodexErrorDetails;
@@ -980,6 +981,8 @@ impl UnifiedExecProcessManager {
             hook_command: Some(prepared.hook_command.clone()),
             tool_cwd: (!prepared.turn_environment.environment().is_remote())
                 .then(|| prepared.cwd.clone()),
+            skel_tools: skel_tools_enabled(context),
+            complete_output: true,
         };
 
         Ok(response)
@@ -1235,6 +1238,9 @@ impl UnifiedExecProcessManager {
             original_token_count: Some(original_token_count),
             hook_command: Some(hook_command),
             tool_cwd,
+            skel_tools: skel_tools_enabled(context),
+            // A poll returns only what arrived since the previous call.
+            complete_output: false,
         };
 
         let should_emit_interaction = has_input || response.process_id.is_some();
@@ -2035,6 +2041,16 @@ enum ProcessStatus {
         entry: Box<ProcessEntry>,
     },
     Unknown,
+}
+
+/// Whether the turn uses Skel's model-facing exec output (`skel_tools`).
+fn skel_tools_enabled(context: &UnifiedExecContext) -> bool {
+    context
+        .step_context
+        .turn
+        .config
+        .features
+        .enabled(Feature::SkelTools)
 }
 
 #[cfg(test)]

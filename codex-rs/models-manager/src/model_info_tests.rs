@@ -364,3 +364,73 @@ fn direct_tools_describes_apply_patch_as_a_command_without_a_patch_binding() {
         stock
     );
 }
+
+#[test]
+fn declare_apply_patch_declares_the_tool_and_keeps_its_guidance() {
+    let model = model_info_from_slug("fixture");
+    assert_eq!(model.apply_patch_tool_type, None);
+    let stock = render_model_instructions(&model);
+    let off = ModelsManagerConfig {
+        direct_tools: true,
+        ..Default::default()
+    };
+    let on = ModelsManagerConfig {
+        declare_apply_patch: true,
+        ..off.clone()
+    };
+
+    let undeclared = with_config_overrides(model.clone(), &off);
+    assert_eq!(undeclared.apply_patch_tool_type, None);
+    assert_eq!(
+        render_model_instructions(&undeclared),
+        stock.replace(PATCH_TOOL_GUIDANCE, PATCH_COMMAND_GUIDANCE)
+    );
+
+    let declared = with_config_overrides(model.clone(), &on);
+    assert_eq!(
+        declared.apply_patch_tool_type,
+        Some(ApplyPatchToolType::Freeform)
+    );
+    assert_eq!(render_model_instructions(&declared), stock);
+    // The same as a catalog entry that declares the tool itself.
+    let mut catalog_declared = model;
+    catalog_declared.apply_patch_tool_type = Some(ApplyPatchToolType::Freeform);
+    assert_eq!(declared, with_config_overrides(catalog_declared, &off));
+}
+
+#[test]
+fn declare_apply_patch_leaves_declared_models_and_the_default_alone() {
+    let declare = ModelsManagerConfig {
+        declare_apply_patch: true,
+        ..Default::default()
+    };
+    let mut models = crate::bundled_models_response()
+        .expect("bundled catalog")
+        .models;
+    // Every bundled entry declares the tool, so add one that does not.
+    let mut undeclared = models.first().expect("a bundled model").clone();
+    undeclared.slug = "undeclared".to_string();
+    undeclared.apply_patch_tool_type = None;
+    models.push(undeclared);
+    let mut filled = 0;
+    for model in models {
+        assert_eq!(
+            with_config_overrides(model.clone(), &ModelsManagerConfig::default()),
+            model
+        );
+        let declared = with_config_overrides(model.clone(), &declare);
+        if model.apply_patch_tool_type.is_some() {
+            assert_eq!(declared, model, "{}", model.slug);
+        } else {
+            filled += 1;
+            assert_eq!(
+                declared,
+                ModelInfo {
+                    apply_patch_tool_type: Some(ApplyPatchToolType::Freeform),
+                    ..model
+                }
+            );
+        }
+    }
+    assert_eq!(filled, 1);
+}

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
 from probe_agent_profile import fixture_env
@@ -19,9 +20,32 @@ from verify_skel import PROMPT, check_temperature, checkout, require, snapshot, 
 MODEL = "deepseek-flash"
 ENDPOINT = "https://api.deepseek.com"
 KEY_NAME = "HOSTED_RESPONSES_API_KEY"
+# Documented for deepseek-flash on 18 December 2026, served then by
+# DeepSeek-V4.1-Flash-1214. It counts input and output together. Skel still
+# runs this unknown model with its 272,000-token fallback window, which is
+# below this. A larger one needs a catalog entry for the model.
+WINDOW = 1_048_576
 
 
-def profile(repair, temperature, cwd, effort, compact):
+def listing(key):
+    """Return DeepSeek's own entry for MODEL from GET /models, which is free.
+
+    The API lists aliases only, so this pins what the alias reports, not the
+    dated revision behind it.
+    """
+    request = urllib.request.Request(
+        ENDPOINT + "/models", headers={"Authorization": f"Bearer {key}"}
+    )
+    with urllib.request.urlopen(request, timeout=15) as response:
+        models = json.load(response)["data"]
+    (entry,) = [m for m in models if m.get("id") == MODEL]
+    return {
+        k: entry.get(k)
+        for k in ("id", "display_name", "context_window", "max_output_tokens", "effort")
+    }
+
+
+def profile(repair, temperature, cwd, effort, compact, skel_tools=False, skel_prompt=False):
     access = "write" if repair else "read"
     text = f"""model = "{MODEL}"
 model_provider = "hosted_responses"
@@ -64,6 +88,9 @@ model_post_turn_compact_threshold_percent = 20
         )
     if temperature is not None:
         text += f"\n[responses]\ntemperature = {temperature}\n"
+    features = [name for name, on in (("skel_tools", skel_tools), ("skel_prompt", skel_prompt)) if on]
+    if features:
+        text += "\n[features]\n" + "".join(f"{name} = true\n" for name in features)
     return text
 
 
@@ -105,6 +132,8 @@ def run(
     effort="high",
     compact=False,
     fixture=None,
+    skel_tools=False,
+    skel_prompt=False,
 ):
     env = fixture_env(root)
     env["PATH"] = f"{Path(sys.executable).parent}:/usr/bin:/bin"
@@ -120,7 +149,7 @@ def run(
             CODEX_CA_CERTIFICATE=str(fixture.ca),
         )
     env[KEY_NAME] = key
-    settings = profile(repair, temperature, cwd, effort, compact)
+    settings = profile(repair, temperature, cwd, effort, compact, skel_tools, skel_prompt)
     (home / "trial.config.toml").write_text(settings)
     (home / "config.toml").write_text("")
     report = {
@@ -131,6 +160,8 @@ def run(
         "transport": "HTTPS SSE",
         "reasoning_effort": effort,
         "require_compaction": compact,
+        "skel_tools": skel_tools,
+        "skel_prompt": skel_prompt,
         "temperature": temperature,
         "build_sha256": sha(binary),
         "profile_sha256": hashlib.sha256(settings.encode()).hexdigest(),
@@ -202,6 +233,12 @@ def run(
         require(key not in history, stage, "credential in history")
         records = [json.loads(line) for line in history.splitlines()]
         route = records[0]["payload"]["route"]
+        instructions = (records[0]["payload"].get("base_instructions") or {}).get("text", "")
+        require(
+            instructions.startswith("You are Skel,") == skel_prompt,
+            stage,
+            "unexpected base instructions",
+        )
         require(
             route["base_url"] == ENDPOINT
             and route["provider"] == "hosted_responses"
@@ -217,6 +254,13 @@ def run(
             # The fixture crosses the threshold in both stages. A live run may not.
             expected = {"repair": 1}.get(stage, 2) if fixture else None
             check_checkpoint(records, ticket, expected)
+            # The final record counts this turn's compactions only.
+            compactions = events[-1]["data"]["counters"]["compactions"]
+            require(
+                not fixture or compactions == 1,
+                stage,
+                f"{compactions} compactions counted",
+            )
         if stage == "repair":
             require(calls, stage, "missing repair tools")
             require(
@@ -242,7 +286,7 @@ def run(
             require(
                 messages and messages[-1].strip() == ticket, stage, "ticket mismatch"
             )
-        tools = {"read", "apply_patch", "exec_command", "write_stdin"}
+        tools = {"read", "apply_patch", "exec_command", "write_stdin", "wait_command"}
         print(
             json.dumps(
                 {
@@ -252,6 +296,22 @@ def run(
                     "cumulative_tools": [
                         c["name"] if c["name"] in tools else "other" for c in calls
                     ],
+                    # The declared tool arrives as a custom call, the shell form
+                    # as an exec_command whose command starts with apply_patch.
+                    "patch_forms": {
+                        "declared": sum(
+                            c["type"] == "custom_tool_call"
+                            and c["name"] == "apply_patch"
+                            for c in calls
+                        ),
+                        "shell": sum(
+                            c["name"] == "exec_command"
+                            and "apply_patch" in c.get("arguments", "")
+                            for c in calls
+                        ),
+                    },
+                    "counters": events[-1]["data"].get("counters"),
+                    "instructions_bytes": len(instructions.encode()),
                     "context_window": next(
                         (
                             r["payload"]["info"].get("model_context_window")
@@ -275,7 +335,7 @@ if __name__ == "__main__":
     parser.add_argument("--temperature", type=temperature_value)
     parser.add_argument(
         "--reasoning-effort",
-        choices=("high", "none"),
+        choices=("high", "low", "none"),
         default="high",
         help="use none for temperature control (DeepSeek ignores it while thinking)",
     )
@@ -296,6 +356,16 @@ if __name__ == "__main__":
         help="allow billable DeepSeek API usage",
     )
     parser.add_argument(
+        "--skel-tools",
+        action="store_true",
+        help="turn on skel_tools: line cuts, wait_command, argument errors, new read",
+    )
+    parser.add_argument(
+        "--skel-prompt",
+        action="store_true",
+        help="turn on skel_prompt, Skel's one short prompt",
+    )
+    parser.add_argument(
         "--suite",
         action="store_true",
         help="probe default and zero, then verify repair and cold resume at zero",
@@ -313,6 +383,13 @@ if __name__ == "__main__":
     if not key:
         parser.error(f"missing {KEY_NAME}, no request sent")
     try:
+        model = listing(key)
+    except Exception as error:  # Never echo the response, which may hold the key.
+        sys.exit(f"model listing failed ({type(error).__name__}), no request sent")
+    print(json.dumps({"model_listing": model}), flush=True)
+    if model["context_window"] != WINDOW:
+        sys.exit(f"DeepSeek now reports a {model['context_window']}-token window, not {WINDOW}")
+    try:
         cases = (
             [(None, False), (0.0, False), (0.0, True)]
             if args.suite
@@ -328,6 +405,8 @@ if __name__ == "__main__":
                     repair,
                     effort=args.reasoning_effort,
                     compact=args.compact,
+                    skel_tools=args.skel_tools,
+                    skel_prompt=args.skel_prompt,
                 )
     except subprocess.TimeoutExpired:
         sys.exit("trial timed out")

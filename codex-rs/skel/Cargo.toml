@@ -35,8 +35,12 @@ codex-models-manager = { workspace = true }
 codex-protocol = { workspace = true }
 codex-thread-store = { workspace = true }
 codex-tools = { workspace = true }
+codex-utils-audio = { workspace = true }
+codex-utils-image = { workspace = true }
+codex-utils-output-truncation = { workspace = true }
 dirs = { workspace = true }
 futures = { workspace = true }
+image = { workspace = true, features = ["jpeg", "png", "gif", "webp"] }
 jsonwebtoken = { workspace = true }
 rand = { workspace = true }
 serde = { workspace = true }
@@ -51,4 +55,5 @@ webbrowser = { workspace = true }
 
 [dev-dependencies]
 aws-lc-rs = { workspace = true, features = ["ring-io"] }
+codex-attachment-store = { workspace = true }
 wiremock = { workspace = true }

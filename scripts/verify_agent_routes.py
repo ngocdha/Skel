@@ -887,7 +887,8 @@ def check_routes(cli, server, proxy):
                     and "previous_response_id" not in r
                     for r in server.requests
                 )
-                and trace(first)["tools"] == ["exec_command", "write_stdin", "read"]
+                and trace(first)["tools"]
+                == ["exec_command", "write_stdin", "apply_patch", "read"]
                 and first["tools"] == second["tools"]
                 and first.get("instructions") == second.get("instructions")
                 and first["input"][0].get("role") == "developer"

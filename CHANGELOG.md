@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Added the Phase 5 Stage A changes that need no live model. The shell and
+  `read` changes are behind `skel_tools`, which is off by default. See
+  [Features and tools](docs/skel/README.md#features-and-tools). The final
+  JSONL record now carries content-free counters.
+- Added Skel's own short prompt behind `skel_prompt`, which is off by
+  default. It replaces every model's prompt unless you supply your own.
+- Skel now declares `apply_patch` as a tool for every model and returns the
+  changed lines with each patch result. DeepSeek and Unsloth Studio both
+  accepted the declaration in live repairs. Threads started on those routes
+  with an earlier build do not resume.
+
 - Deleted the [old Codex applications and optional runtimes](docs/skel/phase-6.md)
   that Skel never reaches: 46 crates, including the CLI, exec, TUI, app server,
   V8 and voice. Skel's source and dependency tree are unchanged. This checkout

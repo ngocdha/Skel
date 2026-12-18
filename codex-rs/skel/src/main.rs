@@ -1,6 +1,8 @@
 mod chatgpt;
 mod claude;
 mod config;
+mod counters;
+mod prompt;
 mod read;
 mod route;
 mod terminal;
@@ -25,6 +27,7 @@ use codex_core_api::Config;
 use codex_core_api::EnvironmentManager;
 use codex_core_api::ExecServerRuntimeOptions;
 use codex_core_api::ExtensionRegistryBuilder;
+use codex_core_api::Feature;
 use codex_core_api::InitialHistory;
 use codex_core_api::ModelCatalogSettings;
 use codex_core_api::NewThread;
@@ -43,6 +46,7 @@ use codex_core_api::resolve_installation_id;
 use codex_core_api::set_default_originator;
 use codex_history::ResumedHistory;
 use codex_protocol::openai_models::ToolMode;
+use codex_protocol::protocol::TruncationPolicy;
 use codex_thread_store::LoadThreadHistoryParams;
 use codex_thread_store::ReadThreadParams;
 use terminal::Outcome;
@@ -166,6 +170,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         args.cd,
     )
     .await?;
+    prompt::apply(&mut config, batch);
     let subscription = match args.verified_chatgpt_account {
         Some(label) => {
             let source = chatgpt::authorize(&mut config, &label).await?;
@@ -183,6 +188,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         None => ui.read_prompt().await?.context("no prompt on stdin")?,
     };
     ensure!(!prompt.trim().is_empty(), "empty prompt");
+    let skel_tools = config.features.enabled(Feature::SkelTools);
     for warning in &config.startup_warnings {
         eprintln!("warning: {warning}");
     }
@@ -191,8 +197,18 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         NewThread {
             thread_id, thread, ..
         },
+        truncation,
     ) = start(config, &profile, resume, confirm_legacy_route, subscription).await?;
-    let result = ui.session(&thread, thread_id, prompt, temperature).await;
+    let result = ui
+        .session(
+            &thread,
+            thread_id,
+            prompt,
+            temperature,
+            truncation,
+            skel_tools,
+        )
+        .await;
     let shutdown = timeout(Duration::from_secs(10), async {
         let result = thread.shutdown_and_wait().await;
         manager.remove_thread(&thread_id).await;
@@ -210,7 +226,7 @@ async fn start(
     resume: Option<ThreadId>,
     confirm_legacy_route: bool,
     subscription: Option<String>,
-) -> anyhow::Result<(ThreadManager, NewThread)> {
+) -> anyhow::Result<(ThreadManager, NewThread, TruncationPolicy)> {
     ensure!(
         !config.codex_home.join("environments.toml").exists(),
         "configured remote environments are unsupported"
@@ -316,7 +332,11 @@ async fn start(
     } else {
         None
     };
-    extensions.tool_contributor(Arc::new(read::ReadTool));
+    // The model and its wire are fixed for the session.
+    extensions.tool_contributor(Arc::new(read::ReadTool {
+        skel_tools: config.features.enabled(Feature::SkelTools),
+        images: read::accepts_images(&info, config.model_provider.wire_api),
+    }));
     let manager = ThreadManager::new(
         &config,
         startup,
@@ -346,5 +366,5 @@ async fn start(
                 .await?
         }
     };
-    Ok((manager, thread))
+    Ok((manager, thread, info.truncation_policy.into()))
 }

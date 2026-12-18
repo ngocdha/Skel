@@ -17,12 +17,20 @@ use crate::unified_exec::WriteStdinInteractionEvent;
 use crate::unified_exec::WriteStdinRequest;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
+use futures::future::BoxFuture;
 use serde::Deserialize;
 
 use super::super::shell_spec::DIRECT_WRITE_STDIN_DESCRIPTION;
 use super::super::shell_spec::ShellToolContext;
+use super::super::shell_spec::WAIT_COMMAND_TOOL_NAME;
+use super::super::shell_spec::WRITE_STDIN_TOOL_NAME;
+use super::super::shell_spec::create_wait_command_tool;
 use super::super::shell_spec::create_write_stdin_tool;
+use super::check_declared_arguments;
 use super::post_unified_exec_tool_use_payload;
+
+/// The interrupt that `chars: "\u0003"` sends today.
+const INTERRUPT: &str = "\u{3}";
 
 #[derive(Debug, Deserialize)]
 struct WriteStdinArgs {
@@ -34,28 +42,82 @@ struct WriteStdinArgs {
     max_output_tokens: Option<usize>,
 }
 
-impl WriteStdinArgs {
-    fn parse(payload: &ToolPayload) -> Result<Self, FunctionCallError> {
-        let ToolPayload::Function { arguments } = payload else {
-            return Err(FunctionCallError::RespondToModel(
-                "write_stdin handler received unsupported payload".to_string(),
-            ));
+/// `wait_command` arguments under Skel's `skel_tools` setting. `session_id` is
+/// read by the terminal resolver, like `write_stdin`'s. Optional fields accept
+/// an explicit null, which some providers send for omitted arguments.
+#[derive(Debug, Deserialize)]
+struct WaitCommandArgs {
+    #[serde(default)]
+    wait: Option<u64>,
+    #[serde(default)]
+    input: Option<String>,
+    #[serde(default)]
+    stop: Option<bool>,
+}
+
+impl WaitCommandArgs {
+    fn into_write_stdin(self) -> Result<WriteStdinArgs, FunctionCallError> {
+        let input = self.input.unwrap_or_default();
+        let stop = self.stop.unwrap_or(false);
+        let chars = match (stop, input.is_empty()) {
+            (true, false) => {
+                return Err(FunctionCallError::RespondToModel(format!(
+                    "{WAIT_COMMAND_TOOL_NAME}: pass `input` or `stop`, not both"
+                )));
+            }
+            (true, true) => INTERRUPT.to_string(),
+            (false, _) => input,
         };
-        parse_arguments(arguments)
+        Ok(WriteStdinArgs {
+            chars,
+            yield_time_ms: self
+                .wait
+                .unwrap_or_else(super::default_write_stdin_yield_time_ms),
+            max_output_tokens: None,
+        })
     }
 }
 
 #[derive(Default)]
 pub struct WriteStdinHandler {
     pub(crate) direct_tools: bool,
+    /// Skel's `skel_tools` setting: expose this handler as `wait_command`.
+    pub(crate) skel_tools: bool,
+}
+
+impl WriteStdinHandler {
+    fn name(&self) -> &'static str {
+        if self.skel_tools {
+            WAIT_COMMAND_TOOL_NAME
+        } else {
+            WRITE_STDIN_TOOL_NAME
+        }
+    }
+
+    fn parse_args(&self, payload: &ToolPayload) -> Result<WriteStdinArgs, FunctionCallError> {
+        let ToolPayload::Function { arguments } = payload else {
+            return Err(FunctionCallError::RespondToModel(format!(
+                "{} handler received unsupported payload",
+                self.name()
+            )));
+        };
+        if !self.skel_tools {
+            return parse_arguments(arguments);
+        }
+        check_declared_arguments(&self.spec(), arguments)?;
+        parse_arguments::<WaitCommandArgs>(arguments)?.into_write_stdin()
+    }
 }
 
 impl ToolExecutor<ToolInvocation> for WriteStdinHandler {
     fn tool_name(&self) -> ToolName {
-        ToolName::plain("write_stdin")
+        ToolName::plain(self.name())
     }
 
     fn spec(&self) -> ToolSpec {
+        if self.skel_tools {
+            return create_wait_command_tool();
+        }
         let mut spec = create_write_stdin_tool(ShellToolContext::Direct);
         if self.direct_tools
             && let ToolSpec::Function(tool) = &mut spec
@@ -70,7 +132,7 @@ impl ToolExecutor<ToolInvocation> for WriteStdinHandler {
     }
 
     fn check_arguments(&self, payload: &ToolPayload) -> Result<(), FunctionCallError> {
-        WriteStdinArgs::parse(payload)?;
+        self.parse_args(payload)?;
         let ToolPayload::Function { arguments } = payload else {
             return Ok(());
         };
@@ -99,11 +161,12 @@ impl WriteStdinHandler {
         } = invocation;
 
         let ToolEnvironments::Terminal(terminal) = environments else {
-            return Err(FunctionCallError::Fatal(
-                "write_stdin requires a terminal session".to_string(),
-            ));
+            return Err(FunctionCallError::Fatal(format!(
+                "{} requires a terminal session",
+                self.name()
+            )));
         };
-        let args = WriteStdinArgs::parse(&payload)?;
+        let args = self.parse_args(&payload)?;
         let started = std::time::Instant::now();
         let context = UnifiedExecContext::new(
             session.clone(),
@@ -134,6 +197,7 @@ impl WriteStdinHandler {
                 },
             )
             .await;
+        let name = self.name();
         let message = match result {
             Ok(response) => return Ok(boxed_tool_output(response)),
             Err(UnifiedExecError::Cancelled) => {
@@ -141,12 +205,12 @@ impl WriteStdinHandler {
                 return Ok(boxed_tool_output(AbortedToolOutput::user(secs)));
             }
             Err(UnifiedExecError::StdinApproval(ToolError::Rejected(reason))) => {
-                format!("write_stdin rejected: {reason}")
+                format!("{name} rejected: {reason}")
             }
             Err(UnifiedExecError::StdinApproval(ToolError::Codex(err))) => {
-                format!("write_stdin approval failed: {err}")
+                format!("{name} approval failed: {err}")
             }
-            Err(err) => format!("write_stdin failed: {err}"),
+            Err(err) => format!("{name} failed: {err}"),
         };
         Err(FunctionCallError::RespondToModel(message))
     }
@@ -154,10 +218,16 @@ impl WriteStdinHandler {
 
 impl CoreToolRuntime for WriteStdinHandler {
     fn code_mode_spec(&self) -> Option<ToolSpec> {
+        if self.skel_tools {
+            return Some(create_wait_command_tool());
+        }
         Some(create_write_stdin_tool(ShellToolContext::CodeMode))
     }
 
     fn live_environment_resolver(&self) -> Option<LiveEnvironmentResolver> {
+        if self.skel_tools {
+            return Some(wait_command_session_for_input);
+        }
         Some(super::terminal_session_for_input)
     }
 
@@ -182,3 +252,20 @@ impl CoreToolRuntime for WriteStdinHandler {
         post_unified_exec_tool_use_payload(invocation, result)
     }
 }
+
+/// Checks `wait_command` arguments before the terminal lookup, which runs
+/// ahead of the handler and would otherwise report a bare serde error.
+fn wait_command_session_for_input(
+    invocation: &ToolInvocation,
+) -> BoxFuture<'_, Result<ToolEnvironments, FunctionCallError>> {
+    if let ToolPayload::Function { arguments } = &invocation.payload
+        && let Err(err) = check_declared_arguments(&create_wait_command_tool(), arguments)
+    {
+        return Box::pin(async move { Err(err) });
+    }
+    super::terminal_session_for_input(invocation)
+}
+
+#[cfg(test)]
+#[path = "write_stdin_tests.rs"]
+mod tests;

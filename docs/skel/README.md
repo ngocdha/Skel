@@ -88,6 +88,38 @@ first run. Declining that request, or running unattended, counts as a denial.
 An unattended turn that ends without any answer text fails. The
 interactive prompt reports the empty answer and stays open.
 
+The final record also carries `data.counters` for that turn alone. They hold
+counts, tool names, error codes and argument names, never message text, paths,
+commands or file contents.
+
+- `tool_calls`: calls by tool, as `exec_command`, `write_stdin`,
+  `wait_command`, `read`, `apply_patch` and `other`. A patch typed as a shell
+  command counts under `exec_command`.
+- `reads`: `read_tool` counts `read` calls and `shell` counts files read by
+  shell commands, as Core parses them. `reads_after_patch` counts the first
+  read of a file after a patch changed it.
+- `model_requests` and `tokens` (`input`, `cached_input`, `output`,
+  `reasoning`, `total`): the responses of this turn and the usage they
+  reported, compaction requests included.
+- `prompt_tokens_upper_bound`: the input tokens of the turn's first
+  non-compaction request, or null when that request reports no usage. It
+  bounds the size of the prompt plus tool declarations from above, since it
+  also holds the history and the user's message.
+- `compactions`: context compactions during the turn.
+- `cut_outputs`: tool results the model sees shortened, either by the tool
+  itself, found by the marker it writes into the text, or by the model's
+  tool output limit when Core records the result in history.
+- `failed_patches`: patches refused for their `grammar`, because their
+  `context` lines did not match, that failed while being applied (`apply`), or
+  for another reason (`other`). A shell patch whose heredoc quoting breaks
+  runs as an ordinary command and is not counted here.
+- `rejected_arguments`: `count` of argument names a tool does not declare,
+  their `names` when they look like identifiers, and `parse_errors`, the
+  results that start with `failed to parse function arguments`.
+- `stop_reason`: `completed`, `failed`, `denied`, `cancelled` or
+  `empty_answer`. A failure or cancellation with a known cause appends its
+  code, as in `failed:context_window_exceeded` or `cancelled:interrupted`.
+
 | Exit | Meaning |
 | ---: | --- |
 | 0 | Turn completed. Verify the work separately. |
@@ -189,15 +221,39 @@ stays in place.
 
 ### Features and tools
 
-A profile can turn on stock default features and the six listed as
+A profile can turn on stock default features and the eight listed as
 `OPTIONAL` in [config.rs](../../codex-rs/skel/src/config.rs). Skel refuses
 any other feature at startup and on resume, including `token_budget` and
 `context_management`, whether it comes from a profile, a project or managed
 policy. A model catalog cannot turn on context resets either.
 
-Skel offers at most `exec_command`, `write_stdin`, `apply_patch`, `read` and
-`request_permissions`. The [list](../../codex-rs/skel/src/tools.rs) applies to
+Skel offers at most `exec_command`, `write_stdin` (`wait_command` under
+`skel_tools`), `apply_patch`, `read` and `request_permissions`. The [list](../../codex-rs/skel/src/tools.rs) applies to
 every request on new and resumed threads. A catalog entry cannot add to it.
+
+`skel_tools` holds the Phase 5 Stage A tool changes. It is off until they
+pass the live checks on DeepSeek. It cuts shell output on line boundaries, keeping a third from the
+head and two thirds from the tail, and drops progress-bar redraws. It renames
+`write_stdin` to `wait_command` with `session_id`, `wait`, `input` and
+`stop`, removes `shell` and `login` from `exec_command`, and names every
+parameter when an argument is missing or unknown. `read` returns plain-text
+pages sized like shell output, with a continuation note, and images on
+models that accept them. Turning it on or off does not block resume.
+
+`skel_prompt` replaces each model's prompt with
+[Skel's own](../../codex-rs/skel/src/prompt.md), about 430 tokens. It names
+only the four tools Skel offers and tells batch runs that no one will
+answer. It is off until it passes the live checks. Your own
+`model_instructions_file` or `instructions` still wins. A thread records its
+prompt, so turning the setting off restores the old one for new threads only.
+
+Skel declares `apply_patch` as a tool for every model, including models
+whose catalog entry has none, such as DeepSeek and Studio models. Each
+patch result adds the changed lines with their new line numbers, up to
+3,000 characters. A model that types `apply_patch` as a shell command
+still goes through patch verification. Threads started on DeepSeek or
+Studio with a build from before 18 December 2026 do not resume, since the
+declaration changes their tool policy.
 
 ## Choose a route
 
@@ -236,9 +292,9 @@ paths also work within those permissions.
 Commands run on plain pipes with stdin closed unless `tty` is true.
 `write_stdin` waits for any running command or interrupts it with Ctrl-C, and
 sends other input only to a `tty` command. When the approval policy rejects
-escalation, Skel leaves those options out of `exec_command`. A model without a
-patch binding is told to run `apply_patch` as a shell command. The same patch
-verification and permissions apply.
+escalation, Skel leaves those options out of `exec_command`. Every model gets
+the `apply_patch` tool. A patch typed as a shell command gets the same
+verification and permissions.
 
 The result of `read` contains numbered UTF-8 text in `content` and a `next_offset`
 to use for the next page, or `null` at EOF. The first line is 1. A page
@@ -402,8 +458,9 @@ history, so Skel resends the conversation and its thinking each time. It leaves
 out the installation ID and git details that Codex attaches for OpenAI. The
 prompt still includes the working directory and project instructions.
 
-Skel does not know this model, so it uses the general prompt, a 272,000-token
-window and `apply_patch` as a shell command. `model_reasoning_effort` accepts
+Skel does not know this model, so it uses the general prompt and a
+272,000-token window. It declares `apply_patch` as a tool, which DeepSeek
+accepted in a live repair on 18 December 2026. `model_reasoning_effort` accepts
 `none`, `low`, `high` or `max` on [DeepSeek](https://api-docs.deepseek.com/guides/thinking_mode/).
 
 The same provider name works for another company's Responses API. Change

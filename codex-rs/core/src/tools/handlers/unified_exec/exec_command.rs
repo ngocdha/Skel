@@ -45,10 +45,12 @@ use codex_utils_path_uri::PathUri;
 use codex_utils_string::truncate_middle_chars;
 use serde_json::Value;
 
+use super::super::shell_spec::SKEL_EXEC_COMMAND_DESCRIPTION;
 use super::super::shell_spec::ShellToolContext;
 use super::super::shell_spec::create_exec_command_tool;
 use super::ExecCommandArgs;
 use super::ExecCommandWorkdirArgs;
+use super::check_declared_arguments;
 use super::post_unified_exec_tool_use_payload;
 use super::preparation::ExecCommandLifetime;
 use super::preparation::ParsedExecCommand;
@@ -67,6 +69,9 @@ pub(crate) struct ExecCommandHandlerOptions {
     pub(crate) direct_tools: bool,
     /// Omit escalation parameters that the approval policy always rejects.
     pub(crate) hide_escalation: bool,
+    /// Skel's `skel_tools` setting: drop `shell` and `login`, point at
+    /// `wait_command`, and name every parameter in argument errors.
+    pub(crate) skel_tools: bool,
 }
 
 pub struct ExecCommandHandler {
@@ -151,7 +156,9 @@ impl ExecCommandHandler {
         let spec = create_exec_command_tool(self.options, context);
         let mut spec = match self.lifetime {
             ExecCommandLifetime::Interactive => spec,
-            ExecCommandLifetime::OneShot => one_shot_exec_command_spec(spec),
+            ExecCommandLifetime::OneShot => {
+                one_shot_exec_command_spec(spec, self.options.skel_tools)
+            }
         };
         if !self.options.allow_tty
             && let ToolSpec::Function(spec) = &mut spec
@@ -162,6 +169,13 @@ impl ExecCommandHandler {
                 .remove("tty");
         }
         spec
+    }
+
+    fn check_skel_arguments(&self, arguments: &str) -> Result<(), FunctionCallError> {
+        if self.options.skel_tools {
+            check_declared_arguments(&self.spec(), arguments)?;
+        }
+        Ok(())
     }
 }
 
@@ -209,6 +223,7 @@ impl ExecCommandHandler {
             }
         };
 
+        self.check_skel_arguments(&arguments)?;
         let manager: &UnifiedExecProcessManager = &session.services.unified_exec_manager;
         let context = UnifiedExecContext::new(
             session.clone(),
@@ -272,6 +287,9 @@ impl ExecCommandHandler {
                     original_token_count: None,
                     hook_command: Some(output.patch),
                     tool_cwd: Some(output.cwd),
+                    // A patch result is not shell output.
+                    skel_tools: false,
+                    complete_output: true,
                 },
             }));
         }
@@ -352,6 +370,12 @@ impl ExecCommandHandler {
                     original_token_count: Some(original_token_count),
                     hook_command: Some(hook_command),
                     tool_cwd,
+                    skel_tools: step_context
+                        .turn
+                        .config
+                        .features
+                        .enabled(Feature::SkelTools),
+                    complete_output: true,
                 }))
             }
             Err(err) => {
@@ -365,15 +389,28 @@ impl ExecCommandHandler {
     }
 }
 
-fn one_shot_exec_command_spec(spec: ToolSpec) -> ToolSpec {
+/// One-shot wording under Skel's `skel_tools` setting. It names no poller,
+/// since none is registered without unified exec.
+const SKEL_ONE_SHOT_EXEC_COMMAND_DESCRIPTION: &str = "Runs a shell command to completion and returns its output. The process is terminated on timeout or cancellation and cannot be resumed.";
+
+fn one_shot_exec_command_spec(spec: ToolSpec, skel_tools: bool) -> ToolSpec {
     let ToolSpec::Function(mut spec) = spec else {
         unreachable!("exec_command has a function schema");
     };
-    spec.description = spec.description.replacen(
-        "Runs a command in a PTY, returning output or a session ID for ongoing interaction.",
-        "Runs a command to completion and returns its output. The process is terminated on timeout or cancellation and cannot be resumed.",
-        1,
-    );
+    spec.description = if skel_tools {
+        // Keep any Windows guidance that follows the summary.
+        spec.description.replacen(
+            SKEL_EXEC_COMMAND_DESCRIPTION,
+            SKEL_ONE_SHOT_EXEC_COMMAND_DESCRIPTION,
+            1,
+        )
+    } else {
+        spec.description.replacen(
+            "Runs a command in a PTY, returning output or a session ID for ongoing interaction.",
+            "Runs a command to completion and returns its output. The process is terminated on timeout or cancellation and cannot be resumed.",
+            1,
+        )
+    };
     let properties = spec.parameters.properties.get_or_insert_default();
     properties.remove("tty");
     properties.remove("yield_time_ms");
@@ -410,6 +447,11 @@ impl CoreToolRuntime for ExecCommandHandler {
         &self,
         invocation: &ToolInvocation,
     ) -> Result<ToolEnvironments, FunctionCallError> {
+        // This runs before PreToolUse hooks, so a malformed call is rejected
+        // before any hook sees it.
+        if let ToolPayload::Function { arguments } = &invocation.payload {
+            self.check_skel_arguments(arguments)?;
+        }
         function_tool_environment(invocation, |args: ToolEnvironmentArgs| args.environment_id)
     }
 
@@ -424,6 +466,7 @@ impl CoreToolRuntime for ExecCommandHandler {
                 "expected exec_command arguments".to_string(),
             ));
         };
+        self.check_skel_arguments(arguments)?;
         let selected: ToolEnvironmentArgs = parse_arguments(arguments)?;
         let environment = step
             .environments

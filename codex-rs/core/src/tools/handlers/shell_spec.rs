@@ -15,6 +15,11 @@ const EXEC_COMMAND_DESCRIPTION: &str =
 // The stock wording implies an open terminal. Commands get one only with `tty`.
 const DIRECT_EXEC_COMMAND_DESCRIPTION: &str = "Runs a shell command and returns its output, or a session ID for `write_stdin` if it is still running after `yield_time_ms`. Stdin is closed unless `tty` is true.";
 pub(super) const DIRECT_WRITE_STDIN_DESCRIPTION: &str = "Waits for a running command and returns its new output. Set `chars` to \\u0003 (Ctrl-C) to interrupt it. Other input requires a command started with `tty` true.";
+// Skel's `skel_tools` setting renames `write_stdin` and drops `shell` and `login`.
+pub(super) const SKEL_EXEC_COMMAND_DESCRIPTION: &str = "Runs a shell command and returns its output, or a session ID for `wait_command` if it is still running after `yield_time_ms`. Stdin is closed unless `tty` is true.";
+const SKEL_WAIT_COMMAND_DESCRIPTION: &str = "Waits for a command that is still running and returns its new output. Set `stop` to true to interrupt it. `input` requires a command started with `tty` true.";
+pub(crate) const WRITE_STDIN_TOOL_NAME: &str = "write_stdin";
+pub(crate) const WAIT_COMMAND_TOOL_NAME: &str = "wait_command";
 
 pub(super) enum ShellToolContext {
     Direct,
@@ -68,23 +73,25 @@ pub(super) fn create_exec_command_tool(
         ),
         ("max_output_tokens".to_string(), context.max_output_tokens()),
     ]);
-    properties.insert(
-        "shell".to_string(),
-        JsonSchema::string(Some(
-            "Shell binary to launch. Defaults to the user's default shell.".to_string(),
-        )),
-    );
-    properties.insert(
-        "login".to_string(),
-        JsonSchema::boolean(Some(
-            if options.has_powershell {
-                "Login-shell startup. In PowerShell, false skips profiles. Keep them enabled for profile-defined commands, even unattended. Omit to inherit."
-            } else {
-                "Request login-shell startup. Omit to inherit."
-            }
-            .to_string(),
-        )),
-    );
+    if !options.skel_tools {
+        properties.insert(
+            "shell".to_string(),
+            JsonSchema::string(Some(
+                "Shell binary to launch. Defaults to the user's default shell.".to_string(),
+            )),
+        );
+        properties.insert(
+            "login".to_string(),
+            JsonSchema::boolean(Some(
+                if options.has_powershell {
+                    "Login-shell startup. In PowerShell, false skips profiles. Keep them enabled for profile-defined commands, even unattended. Omit to inherit."
+                } else {
+                    "Request login-shell startup. Omit to inherit."
+                }
+                .to_string(),
+            )),
+        );
+    }
     if let Some(description) = options.environment_id_description {
         properties.insert(
             "environment_id".to_string(),
@@ -96,7 +103,9 @@ pub(super) fn create_exec_command_tool(
             options.exec_permission_approvals_enabled,
         ));
     }
-    let description = if options.direct_tools {
+    let description = if options.skel_tools {
+        SKEL_EXEC_COMMAND_DESCRIPTION
+    } else if options.direct_tools {
         DIRECT_EXEC_COMMAND_DESCRIPTION
     } else {
         EXEC_COMMAND_DESCRIPTION
@@ -116,7 +125,14 @@ pub(super) fn create_exec_command_tool(
             Some(vec!["cmd".to_string()]),
             Some(false.into()),
         ),
-        output_schema: Some(unified_exec_output_schema().into()),
+        output_schema: Some(
+            if options.skel_tools {
+                unified_exec_output_schema_for(WAIT_COMMAND_TOOL_NAME)
+            } else {
+                unified_exec_output_schema()
+            }
+            .into(),
+        ),
     })
 }
 
@@ -144,7 +160,7 @@ pub(super) fn create_write_stdin_tool(context: ShellToolContext) -> ToolSpec {
     ]);
 
     ToolSpec::Function(ResponsesApiTool {
-        name: "write_stdin".to_string(),
+        name: WRITE_STDIN_TOOL_NAME.to_string(),
         description:
             "Writes characters to an existing unified exec session and returns recent output."
                 .to_string(),
@@ -156,6 +172,51 @@ pub(super) fn create_write_stdin_tool(context: ShellToolContext) -> ToolSpec {
             Some(false.into()),
         ),
         output_schema: Some(unified_exec_output_schema().into()),
+    })
+}
+
+/// `write_stdin` under Skel's `skel_tools` setting: the same handler with a
+/// name and fields that say what most calls do, which is wait.
+pub(super) fn create_wait_command_tool() -> ToolSpec {
+    let properties = BTreeMap::from([
+        (
+            "session_id".to_string(),
+            JsonSchema::number(Some(
+                "Session ID that exec_command returned for the running command.".to_string(),
+            )),
+        ),
+        (
+            "wait".to_string(),
+            JsonSchema::number(Some(
+                "Milliseconds to wait for new output. A plain wait defaults to 5000 ms and allows 5000-300000 ms by default; with `input` or `stop` the default is 250 ms and the cap 30000 ms.".to_string(),
+            )),
+        ),
+        (
+            "input".to_string(),
+            JsonSchema::string(Some(
+                "Text to write to the command's stdin. Requires a command started with `tty` true. Omit to only wait.".to_string(),
+            )),
+        ),
+        (
+            "stop".to_string(),
+            JsonSchema::boolean(Some(
+                "True interrupts the command, like Ctrl-C. Cannot be combined with `input`."
+                    .to_string(),
+            )),
+        ),
+    ]);
+
+    ToolSpec::Function(ResponsesApiTool {
+        name: WAIT_COMMAND_TOOL_NAME.to_string(),
+        description: SKEL_WAIT_COMMAND_DESCRIPTION.to_string(),
+        strict: false,
+        defer_loading: None,
+        parameters: JsonSchema::object(
+            properties,
+            Some(vec!["session_id".to_string()]),
+            Some(false.into()),
+        ),
+        output_schema: Some(unified_exec_output_schema_for(WAIT_COMMAND_TOOL_NAME).into()),
     })
 }
 
@@ -210,6 +271,10 @@ pub(crate) fn create_request_permissions_tool(per_environment_context: bool) -> 
 }
 
 fn unified_exec_output_schema() -> Value {
+    unified_exec_output_schema_for(WRITE_STDIN_TOOL_NAME)
+}
+
+fn unified_exec_output_schema_for(poll_tool_name: &str) -> Value {
     json!({
         "type": "object",
         "properties": {
@@ -227,7 +292,7 @@ fn unified_exec_output_schema() -> Value {
             },
             "session_id": {
                 "type": "number",
-                "description": "Session identifier to pass to write_stdin when the process is still running."
+                "description": format!("Session identifier to pass to {poll_tool_name} when the process is still running.")
             },
             "original_token_count": {
                 "type": "number",

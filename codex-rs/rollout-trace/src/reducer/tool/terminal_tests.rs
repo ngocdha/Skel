@@ -786,3 +786,34 @@ fn append_followup_with_tool_output(writer: &TraceWriter) -> anyhow::Result<()> 
     append_inference_start(writer, "inference-2", "turn-2", request)?;
     Ok(())
 }
+
+#[test]
+fn dispatch_wait_command_payload_maps_to_a_write_stdin_request() -> anyhow::Result<()> {
+    let parse = |arguments: serde_json::Value| {
+        super::parse_dispatch_terminal_request(json!({
+            "tool_name": "wait_command",
+            "tool_namespace": null,
+            "payload": {"type": "function", "arguments": arguments.to_string()}
+        }))
+        .map(|parsed| parsed.map(|parsed| (parsed.process_id, parsed.request)))
+    };
+    let write_stdin = |stdin: &str, yield_time_ms: Option<u64>| TerminalRequest::WriteStdin {
+        stdin: stdin.to_string(),
+        yield_time_ms,
+        max_output_tokens: None,
+    };
+
+    assert_eq!(
+        parse(json!({"session_id": 7, "wait": 900, "input": "y\n"}))?,
+        Some((Some("7".to_string()), write_stdin("y\n", Some(900))))
+    );
+    assert_eq!(
+        parse(json!({"session_id": 7, "input": null, "stop": true}))?,
+        Some((Some("7".to_string()), write_stdin("\u{3}", None)))
+    );
+    assert_eq!(
+        parse(json!({"session_id": 7, "input": "y", "stop": true}))?,
+        None
+    );
+    Ok(())
+}
