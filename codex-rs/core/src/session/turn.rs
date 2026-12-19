@@ -3515,12 +3515,36 @@ fn admit_group(
         &uuid::Uuid::new_v4().to_string(),
         calls.iter().map(|(item, _)| *item),
     )
-    .map_err(fatal)?;
+    .map_err(|message| {
+        if message == codex_history::ToolJournalEntry::MISSING_OR_DUPLICATE_CALL_ID {
+            malformed_call_ids()
+        } else {
+            fatal(message)
+        }
+    })?;
     let refusals = group_refusals(sess, step, calls.iter().map(|(_, call)| *call))?;
     if pending.0.swap(true, Ordering::AcqRel) {
         return Err(fatal("unresolved tool group; inspect the working tree"));
     }
     Ok((entries, refusals))
+}
+
+/// Results are paired with their calls by ID, so a group with an empty or
+/// repeated ID can be neither run nor answered. Report it like the Chat stream
+/// reports the same defect: a terminal provider response, not a local fault.
+/// Retrying would bill another generation for a server-side defect.
+fn malformed_call_ids() -> CodexErr {
+    CodexErr::new(CodexErrorDetails::ResponseIncomplete(Box::new(
+        codex_protocol::error::ResponseIncompleteError {
+            reason: "the model step has a tool call with a missing or duplicate call ID; \
+                     no tool call ran"
+                .to_owned(),
+            response_id: None,
+            partial_output: Vec::new(),
+            // The completed response already reported its usage.
+            token_usage: None,
+        },
+    )))
 }
 
 /// Resolve and parse every call before the first one starts. If any is invalid,

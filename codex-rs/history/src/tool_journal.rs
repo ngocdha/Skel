@@ -26,6 +26,11 @@ pub struct ToolJournalEntry {
 }
 
 impl ToolJournalEntry {
+    /// The provider assigns call IDs. A step without one unique ID per call is
+    /// a malformed response: its results could not be paired, so no call runs.
+    pub const MISSING_OR_DUPLICATE_CALL_ID: &'static str =
+        "missing or duplicate tool call ID in model step";
+
     /// Find the last complete step in the active window. Do not infer a batch
     /// from adjacent call IDs, which can be reused by a later model step.
     /// Only an unjournaled window has no group. An invalid group must stop compaction.
@@ -64,7 +69,7 @@ impl ToolJournalEntry {
             .map(|(index, item)| {
                 let (call_id, digest) = identity(item)?;
                 if call_id.trim().is_empty() || !ids.insert(call_id) {
-                    return Err("missing or duplicate tool call ID in model step");
+                    return Err(Self::MISSING_OR_DUPLICATE_CALL_ID);
                 }
                 Ok(Self {
                     version: 1,
@@ -109,16 +114,36 @@ fn identity(item: &ResponseItem) -> Result<(&str, String), &'static str> {
             encrypted_function_args,
             ..
         } => {
-            let mut args: serde_json::Value =
-                serde_json::from_str(arguments).map_err(|_| "invalid JSON tool arguments")?;
-            if !args.is_object() {
-                return Err("expected a tool argument object");
+            let args = serde_json::from_str::<serde_json::Value>(arguments)
+                .ok()
+                .filter(serde_json::Value::is_object);
+            match args {
+                Some(mut args) => {
+                    args.sort_all_objects();
+                    (
+                        call_id,
+                        serde_json::to_vec(&(
+                            "function",
+                            namespace,
+                            name,
+                            args,
+                            encrypted_function_args,
+                        )),
+                    )
+                }
+                // Journal the raw text so the group is still recorded. The
+                // group check or the handler then answers the model.
+                None => (
+                    call_id,
+                    serde_json::to_vec(&(
+                        "function_text",
+                        namespace,
+                        name,
+                        arguments,
+                        encrypted_function_args,
+                    )),
+                ),
             }
-            args.sort_all_objects();
-            (
-                call_id,
-                serde_json::to_vec(&("function", namespace, name, args, encrypted_function_args)),
-            )
         }
         ResponseItem::CustomToolCall {
             call_id,
@@ -307,12 +332,47 @@ mod tests {
         let group =
             |item: &ResponseItem| ToolJournalEntry::group("turn", "step", [item].into_iter());
         assert_eq!(group(&first), group(&reordered));
-        assert!(group(&call("a", "null")).is_err());
-        assert!(group(&call("", "{}")).is_err());
-        assert!(ToolJournalEntry::group("turn", "step", [&first, &reordered].into_iter()).is_err());
+        let bad_id = Err(ToolJournalEntry::MISSING_OR_DUPLICATE_CALL_ID);
+        assert_eq!(group(&call("", "{}")), bad_id);
+        assert_eq!(group(&call(" ", "{}")), bad_id);
+        assert_eq!(
+            ToolJournalEntry::group("turn", "step", [&first, &reordered].into_iter()),
+            bad_id
+        );
         let entry = group(&first).unwrap().remove(0);
         let changed = record(call("a", r#"{"cmd":"false"}"#), entry);
         assert!(ToolJournalScan::default().observe(&changed).is_err());
+    }
+
+    #[test]
+    fn invalid_arguments_are_journaled_by_their_text() {
+        // The group must still be recorded so each call can be refused.
+        for arguments in ["", "null", "[]", r#"{"cmd":"tr"#] {
+            let mut records = pair(arguments, "step");
+            let mut scan = ToolJournalScan::default();
+            for item in &records {
+                scan.observe(item).unwrap();
+            }
+            scan.finish().unwrap();
+
+            let RolloutItem::ResponseItem(intent) = &mut records[0] else {
+                unreachable!()
+            };
+            let ResponseItem::FunctionCall { arguments, .. } = &mut intent.item else {
+                unreachable!()
+            };
+            arguments.push(' ');
+            assert_eq!(
+                ToolJournalScan::default().observe(&records[0]),
+                Err("tool call ID or argument digest changed")
+            );
+        }
+        let valid = call("a", "{}");
+        let text = call("a", r#""{}""#);
+        let group = |item: &ResponseItem| {
+            ToolJournalEntry::group("turn", "step", [item].into_iter()).unwrap()
+        };
+        assert_ne!(group(&valid), group(&text));
     }
 
     fn pair(args: &str, step: &str) -> [RolloutItem; 2] {
