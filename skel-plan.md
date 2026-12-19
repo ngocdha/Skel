@@ -414,6 +414,16 @@ session. Core now emits the end event at once and holds only the tool
 result. One Guardian test's client gave up after 2 s under load, before the
 review was sent; it now waits 10 s.
 
+On 19 December 2026 the Stage A branch ran on macOS arm64 for the first
+time. All 14 steps of `test_skel.py` passed, including the saved-output
+fixture. Core's integration suite passed 3,236 and ignored 586 after two
+test fixes, both gaps that Linux runs could not show. A Code Mode test was
+ignored on Linux for another reason and so missed the Phase 6 change; it is
+now ignored for the removed host, like its neighbors. The detached-writer
+test compared session IDs from `ps -o sess=`, which prints 0 for every
+process on macOS, and now reads them with `getsid`. The live DeepSeek
+task has not run on macOS.
+
 Also on 18 December 2026 the background server fixture passed. Core had sent
 SIGKILL to an exited command's process group about 50 ms after its shell
 exited. Under `skel_tools` Skel now keeps that group as a session for the

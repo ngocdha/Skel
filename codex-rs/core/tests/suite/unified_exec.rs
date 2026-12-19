@@ -5680,11 +5680,22 @@ fn output_drains() -> Result<Vec<String>> {
         .collect())
 }
 
-fn session_id(pid: &str) -> Result<String> {
-    let output = std::process::Command::new("ps")
-        .args(["-o", "sess=", "-p", pid])
-        .output()?;
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+/// The process's session ID. `ps -o sess=` prints 0 for every process on macOS,
+/// so ask the kernel instead. Windows has no sessions; the test is skipped there.
+#[cfg(unix)]
+fn session_id(pid: &str) -> Result<i64> {
+    let pid: libc::pid_t = pid.parse()?;
+    // SAFETY: getsid only reads the process table.
+    let sid = unsafe { libc::getsid(pid) };
+    if sid < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(i64::from(sid))
+}
+
+#[cfg(not(unix))]
+fn session_id(_pid: &str) -> Result<i64> {
+    anyhow::bail!("process sessions are Unix-only")
 }
 
 /// Wait until this test process has no output drain process left. Return

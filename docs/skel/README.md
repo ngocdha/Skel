@@ -1186,6 +1186,14 @@ only the WSL sandbox test skipped. The runner had Ubuntu 24.04.5, Linux
 of memory. This was a development build without `--standalone`. The release
 job first ran for the [Phase 4 control](#phase-4-control).
 
+On 19 December the Phase 5 Stage A branch ran `python3 scripts/test_skel.py`
+on macOS 27.2.1 arm64 with Rust 1.100.1. All 14 steps passed, including
+`verify_skel_saved_output.py`, 3,303 Core library tests and a terminal
+launch under the lingering session leader. Core's integration suite
+(`cargo test -p codex-core --test all`, `RUST_MIN_STACK=8388608`) then
+passed 3,236 tests with 586 ignored, after fixing two tests that could only
+fail on macOS. The run peaked at 6.6 GB with three build jobs.
+
 The earlier device build based on `f8a7083f72` also passed the route
 checks, 19 Responses cases, 51 Chat cases including two inspection controls, 38 recovery cases and two
 macOS [network checks](../../scripts/verify_skel_device_network.py).
