@@ -104,13 +104,15 @@ For an unattended run whose results are checked after Skel exits,
 one small process that reads their output and discards it, so a server
 neither blocks nor dies of SIGPIPE, and it exits once the servers close their
 output. Commands that are still running, servers stopped with `wait_command`
-(even if Skel exits before the stop finishes), and servers under the Linux
-sandbox, whose namespace ends with Skel, are still stopped. So are all
-servers on Ctrl-C: a run aborted by hand has nothing left to check them. A
+(even if Skel exits before the stop finishes), servers under the Linux
+sandbox, whose namespace ends with Skel, and servers started by a `tty`
+command, whose terminal hangs up once Skel exits, are still stopped. So are
+all servers on Ctrl-C: a run aborted by hand has nothing left to check them. A
 turn that fails or that Skel aborts for another reason leaves the servers
 running like a turn that completes, and so do SIGTERM and SIGHUP, which is
 what a harness sends on a timeout. Skel refuses the flag in an interactive
-session. Stop the servers yourself when the checks finish.
+session. Stop the servers yourself when the checks finish. A server that
+must outlive Skel has to start from a command without `tty`.
 
 A declined approval emits `approval.denied` at once, with its `kind` and
 `call_id`. If the turn then fails or is cancelled, the final record keeps that

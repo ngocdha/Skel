@@ -146,7 +146,9 @@ pub struct ProcessHandle {
     exit_code: Arc<OnceLock<i32>>,
     /// Set when a launcher that outlives its command reports the command's
     /// exit on a pipe, so `has_exited` can be true while the group still runs.
-    exit_reported_early: std::sync::atomic::AtomicBool,
+    /// It also tells whether the launcher still keeps anything.
+    #[cfg(unix)]
+    launcher_state: StdMutex<Option<watch::Receiver<crate::exit_report::LauncherState>>>,
     /// A launcher that takes stop requests on its exit report channel.
     #[cfg(unix)]
     stop_channel: StdMutex<Option<OwnedFd>>,
@@ -188,7 +190,8 @@ impl ProcessHandle {
             writer_handle: StdMutex::new(Some(writer_handle)),
             wait_handle: StdMutex::new(Some(wait_handle)),
             exit_code,
-            exit_reported_early: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(unix)]
+            launcher_state: StdMutex::new(None),
             #[cfg(unix)]
             stop_channel: StdMutex::new(None),
             _pty_handles: StdMutex::new(pty_handles),
@@ -208,9 +211,59 @@ impl ProcessHandle {
     }
 
     #[cfg(unix)]
-    pub(crate) fn mark_exit_reported_early(&self) {
-        self.exit_reported_early
-            .store(true, std::sync::atomic::Ordering::Release);
+    pub(crate) fn set_launcher_state(
+        &self,
+        state: watch::Receiver<crate::exit_report::LauncherState>,
+    ) {
+        if let Ok(mut launcher_state) = self.launcher_state.lock() {
+            *launcher_state = Some(state);
+        }
+    }
+
+    /// What the launcher last said, for a launcher that reports exit early.
+    #[cfg(unix)]
+    pub(crate) fn launcher_state(&self) -> Option<crate::exit_report::LauncherState> {
+        self.launcher_state
+            .lock()
+            .ok()?
+            .as_ref()
+            .map(|state| *state.borrow())
+    }
+
+    /// For a launcher that reports exit early, a future that completes once
+    /// the launcher no longer vouches for its group: it said nothing is left,
+    /// or it went without saying. `None` for other processes. The future does
+    /// not keep the handle alive.
+    pub fn launcher_settled(
+        &self,
+    ) -> Option<impl std::future::Future<Output = ()> + Send + 'static> {
+        #[cfg(unix)]
+        {
+            let mut state = self.launcher_state.lock().ok()?.as_ref()?.clone();
+            Some(async move {
+                let _ = state
+                    .wait_for(|state| *state != crate::exit_report::LauncherState::Keeping)
+                    .await;
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            None::<std::future::Ready<()>>
+        }
+    }
+
+    /// Whether the group behind `killer` still has members. A launcher that
+    /// reports exit early answers for its group while it runs, so no probe
+    /// can mistake the launcher itself, or a sandbox tearing down, for what
+    /// the command left behind.
+    fn group_alive_with(&self, killer: &dyn ChildTerminator) -> bool {
+        #[cfg(unix)]
+        match self.launcher_state() {
+            Some(crate::exit_report::LauncherState::Keeping) => return true,
+            Some(crate::exit_report::LauncherState::Released) => return false,
+            Some(crate::exit_report::LauncherState::Unknown) | None => {}
+        }
+        killer.group_alive()
     }
 
     #[cfg(unix)]
@@ -236,8 +289,25 @@ impl ProcessHandle {
     /// True when the launched process outlives its command and reports the
     /// command's exit early, so it can keep what the command left running.
     pub fn reports_exit_early(&self) -> bool {
-        self.exit_reported_early
-            .load(std::sync::atomic::Ordering::Acquire)
+        #[cfg(unix)]
+        {
+            self.launcher_state
+                .lock()
+                .is_ok_and(|state| state.is_some())
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    }
+
+    /// True when the process runs on a terminal. Its output has no pipes to
+    /// hand over, and closing the terminal's master end hangs it up.
+    pub fn has_terminal(&self) -> bool {
+        self._pty_handles
+            .lock()
+            .is_ok_and(|handles| handles.is_some())
+            || self.resizer.lock().is_ok_and(|resizer| resizer.is_some())
     }
 
     pub fn stdout_reader(&self) -> Option<AbortHandle> {
@@ -351,9 +421,11 @@ impl ProcessHandle {
     /// Return true while the child's process group still has members, even
     /// after the leader exits. Return false once the group is forgotten or killed.
     pub fn process_group_alive(&self) -> bool {
-        self.killer
-            .lock()
-            .is_ok_and(|killer| killer.as_deref().is_some_and(ChildTerminator::group_alive))
+        self.killer.lock().is_ok_and(|killer| {
+            killer
+                .as_deref()
+                .is_some_and(|killer| self.group_alive_with(killer))
+        })
     }
 
     /// Drop the group handle without a signal once the group is empty, so a
@@ -363,7 +435,10 @@ impl ProcessHandle {
         let Ok(mut killer) = self.killer.lock() else {
             return false;
         };
-        if killer.as_deref().is_some_and(ChildTerminator::group_alive) {
+        if killer
+            .as_deref()
+            .is_some_and(|killer| self.group_alive_with(killer))
+        {
             return false;
         }
         killer.take();

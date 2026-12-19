@@ -1951,6 +1951,9 @@ impl UnifiedExecProcessManager {
         mut pause_state: Option<&mut watch::Receiver<bool>>,
         mut deadline: Instant,
     ) -> Instant {
+        // A lingering launcher says when nothing is left, so check at once.
+        let mut launcher_settled = std::pin::pin!(process.launcher_settled());
+        let mut launcher_settled_seen = false;
         loop {
             if let Some(receiver) = pause_state.as_deref_mut() {
                 deadline += Self::wait_while_paused(receiver).await;
@@ -1962,6 +1965,9 @@ impl UnifiedExecProcessManager {
             tokio::select! {
                 _ = tokio::time::sleep(remaining.min(BACKGROUND_GROUP_EXIT_CHECK_INTERVAL)) => {}
                 _ = Self::wait_for_pause_change(pause_state.as_deref()) => {}
+                _ = &mut launcher_settled, if !launcher_settled_seen => {
+                    launcher_settled_seen = true;
+                }
             }
         }
     }
@@ -2070,11 +2076,15 @@ impl UnifiedExecProcessManager {
 
     /// Forget a retained group's handle once its last member exits, so later
     /// cleanup cannot signal a reused group ID. The entry stays in the store:
-    /// the next poll reports the exit and removes it.
+    /// the next poll reports the exit and removes it. A lingering launcher
+    /// says when nothing is left, so its group is forgotten at once.
     fn watch_background_group(process: &Arc<UnifiedExecProcess>) -> tokio::task::JoinHandle<()> {
         let exited = process.cancellation_token();
+        let launcher_settled = process.launcher_settled();
         let process = Arc::downgrade(process);
         tokio::spawn(async move {
+            let mut launcher_settled = std::pin::pin!(launcher_settled);
+            let mut launcher_settled_seen = false;
             exited.cancelled().await;
             loop {
                 let Some(process) = process.upgrade() else {
@@ -2086,7 +2096,12 @@ impl UnifiedExecProcessManager {
                     return;
                 }
                 drop(process);
-                tokio::time::sleep(BACKGROUND_GROUP_POLL_INTERVAL).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(BACKGROUND_GROUP_POLL_INTERVAL) => {}
+                    _ = &mut launcher_settled, if !launcher_settled_seen => {
+                        launcher_settled_seen = true;
+                    }
+                }
             }
         })
     }
@@ -2121,11 +2136,12 @@ impl UnifiedExecProcessManager {
     }
 
     /// Let retained background groups outlive the session, for
-    /// `BackgroundLifetime::Detached`. Unsandboxed and seatbelt groups leave
-    /// the store without a signal, and one drain process started from
-    /// `drain_exe` keeps reading their output to EOF. Other processes stay for
-    /// `terminate_all_processes`. If the drain process cannot start, the groups
-    /// are killed instead, since nothing would read their output.
+    /// `BackgroundLifetime::Detached`. Unsandboxed and seatbelt groups on
+    /// pipes leave the store without a signal, and one drain process started
+    /// from `drain_exe` keeps reading their output to EOF. Other processes,
+    /// including groups on a terminal, stay for `terminate_all_processes`. If
+    /// the drain process cannot start, the groups are killed instead, since
+    /// nothing would read their output.
     pub(crate) async fn detach_background_processes(&self, drain_exe: Option<&std::path::Path>) {
         let mut entries: Vec<ProcessEntry> = Vec::new();
         {

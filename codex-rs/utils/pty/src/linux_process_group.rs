@@ -88,6 +88,63 @@ impl PidfdGroup {
     }
 }
 
+/// Return true when `/proc` lists members of the group and every one is a
+/// zombie. Return false when any member runs, or when none is listed, for
+/// example because `/proc` hides them, so that the caller's signal probe
+/// decides.
+pub(crate) fn group_has_only_zombies(process_group_id: u32) -> bool {
+    // A leader that still runs, such as a launcher that outlives its command,
+    // settles it without listing every process.
+    if member_state(&process_group_id.to_string(), process_group_id)
+        .is_some_and(|state| !is_zombie(state))
+    {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    let mut found_zombie = false;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .filter(|name| name.bytes().all(|byte| byte.is_ascii_digit()))
+        else {
+            continue;
+        };
+        match member_state(pid, process_group_id) {
+            Some(state) if is_zombie(state) => found_zombie = true,
+            Some(_) => return false,
+            None => {}
+        }
+    }
+    found_zombie
+}
+
+fn is_zombie(state: char) -> bool {
+    matches!(state, 'Z' | 'X')
+}
+
+/// The state of process `pid` if it is in the group. `None` when it is not,
+/// or when it exits before its entry is read.
+fn member_state(pid: &str, process_group_id: u32) -> Option<char> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat_group_and_state(&stat)
+        .filter(|(group, _)| *group == process_group_id)
+        .map(|(_, state)| state)
+}
+
+/// Parse the state and process group from `/proc/<pid>/stat`. The command
+/// name comes first in parentheses and may itself contain them.
+fn stat_group_and_state(stat: &str) -> Option<(u32, char)> {
+    let (_, rest) = stat.rsplit_once(')')?;
+    let mut fields = rest.split_ascii_whitespace();
+    let state = fields.next()?.chars().next()?;
+    let _parent = fields.next()?;
+    let group = fields.next()?.parse().ok()?;
+    Some((group, state))
+}
+
 #[cfg(test)]
 #[path = "linux_process_group_tests.rs"]
 mod tests;

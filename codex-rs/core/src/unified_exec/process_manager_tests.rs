@@ -1337,6 +1337,130 @@ async fn detach_takes_only_unsandboxed_and_seatbelt_groups() -> anyhow::Result<(
     Ok(())
 }
 
+/// A group on a terminal has no pipes to hand to the drain process, and the
+/// terminal hangs it up once Skel exits, so shutdown kills it even when
+/// detached.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn detach_leaves_a_group_on_a_terminal_to_be_killed() -> anyhow::Result<()> {
+    let (_, turn) = crate::session::tests::make_session_and_context().await;
+    let manager = UnifiedExecProcessManager::default();
+    let dir = tempfile::tempdir()?;
+    let group_path = dir.path().join("group");
+    // The job ignores the hangup the shell's exit sends, as under a lingering
+    // session leader nothing hangs it up while Skel runs.
+    let spawned = codex_utils_pty::spawn_pty_process(
+        "/bin/sh",
+        &[
+            "-c".to_string(),
+            format!(
+                "printf %s $$ > '{group}'; trap '' HUP; sleep 30 & exit 0",
+                group = group_path.display(),
+            ),
+        ],
+        std::path::Path::new("."),
+        &HashMap::new(),
+        &None,
+        codex_utils_pty::TerminalSize::default(),
+        codex_utils_pty::ChildFds::Inherited(&[]),
+    )
+    .await?;
+    let process = Arc::new(UnifiedExecProcess::from_spawned(spawned, SandboxType::None));
+    process.retain_background();
+    process.wait_for_exit().await;
+    let process_group_id: libc::pid_t = std::fs::read_to_string(&group_path)?.trim().parse()?;
+    store_local_process(
+        &mut *manager.process_store.lock().await,
+        &turn,
+        /*process_id*/ 1000,
+        &process,
+    );
+    let state = (
+        process.background_retained(),
+        process.background_detachable(),
+    );
+
+    manager
+        .detach_background_processes(/*drain_exe*/ None)
+        .await;
+    let kept = manager
+        .process_store
+        .lock()
+        .await
+        .processes
+        .contains_key(&1000);
+    manager.terminate_all_processes(/*graceful*/ false).await;
+    let emptied = wait_for_group_exit(process_group_id).await;
+
+    assert_eq!((state, kept, emptied), ((true, false), true, true));
+    Ok(())
+}
+
+/// A launcher that reports its command's exit early answers for its group:
+/// the group stays retained while the launcher keeps its report end open,
+/// and ends as soon as the launcher says nothing is left, well inside the
+/// watcher's poll interval. The launcher itself still runs then, so a group
+/// probe would still have counted it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn background_group_of_a_lingering_launcher_ends_on_its_release() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let pid_path = dir.path().join("pid");
+    let go = dir.path().join("go");
+    let report = codex_utils_pty::ExitReportPipe::new()?;
+    let fd = report.child_fd();
+    let script = format!(
+        "printf %s $$ > '{pid}'; printf '\\000\\000\\000\\000' >&{fd}; \
+         while [ ! -e '{go}' ]; do sleep 0.02; done; \
+         printf '\\000' >&{fd}; exec sleep 30",
+        pid = pid_path.display(),
+        go = go.display(),
+    );
+    let spawned = codex_utils_pty::spawn_pipe_process_no_stdin(
+        "/bin/sh",
+        &["-c".to_string(), script],
+        std::path::Path::new("."),
+        &HashMap::new(),
+        &None,
+        &[fd],
+    )
+    .await?;
+    let process = Arc::new(UnifiedExecProcess::from_spawned(
+        report.attach(spawned),
+        SandboxType::LinuxSeccomp,
+    ));
+    process.retain_background();
+    process.wait_for_exit().await;
+    let watcher = UnifiedExecProcessManager::watch_background_group(&process);
+    let kept = (
+        process.reports_exit_early(),
+        process.exit_code(),
+        process.background_retained(),
+    );
+
+    std::fs::write(&go, "")?;
+    let forgotten = tokio::time::timeout(Duration::from_millis(500), watcher)
+        .await
+        .is_ok_and(|joined| joined.is_ok());
+    let launcher: libc::pid_t = std::fs::read_to_string(&pid_path)?.trim().parse()?;
+    // SAFETY: signal 0 only checks that the process exists.
+    let launcher_runs = unsafe { libc::kill(launcher, 0) } == 0;
+    // The group handle is forgotten, so end the launcher here.
+    // SAFETY: the launcher is this test's child and has not been reaped.
+    unsafe { libc::kill(launcher, libc::SIGKILL) };
+
+    assert_eq!(
+        (
+            kept,
+            forgotten,
+            process.background_retained(),
+            launcher_runs
+        ),
+        ((true, Some(0), true), true, false, true)
+    );
+    Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn background_group_watcher_keeps_the_group_until_it_ends() -> anyhow::Result<()> {

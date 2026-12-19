@@ -5303,6 +5303,134 @@ async fn skel_tools_tty_command_keeps_background_processes() -> Result<()> {
     Ok(())
 }
 
+/// A tty command that leaves nothing running ends like any other: the
+/// lingering leader reports no early exit, so the call gets the exit code and
+/// no session ID, however soon the group is probed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_tty_command_without_background_processes_has_no_session() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
+    let start = json!({
+        "cmd": "echo done; exit 3",
+        "tty": true,
+        "yield_time_ms": 5000,
+    });
+    mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
+    harness.submit("run a short tty command").await?;
+
+    let raw = harness.function_call_stdout("start").await;
+    let started = parse_unified_exec_output(&raw)?;
+    assert_eq!(
+        (started.exit_code, started.process_id.as_deref()),
+        (Some(3), None),
+        "{raw}"
+    );
+    assert!(raw.contains("done"), "{raw}");
+    Ok(())
+}
+
+/// Under the Linux sandbox a command that leaves nothing running gets its own
+/// exit code and no session: PID 1 reports no early exit.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_sandboxed_command_without_background_processes_has_no_session() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+
+    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
+    let start = json!({
+        "cmd": "echo done; exit 3",
+        "yield_time_ms": 5000,
+    });
+    mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
+    Box::pin(harness.submit_with_permission_profile(
+        "run a short command",
+        PermissionProfile::workspace_write(),
+    ))
+    .await?;
+
+    let raw = harness.function_call_stdout("start").await;
+    let started = parse_unified_exec_output(&raw)?;
+    assert_eq!(
+        (started.exit_code, started.process_id.as_deref()),
+        (Some(3), None),
+        "{raw}"
+    );
+    assert!(raw.contains("done"), "{raw}");
+    Ok(())
+}
+
+/// Start `sleep 1 &` with `extra` call arguments, let the job end, then list
+/// and poll. Returns the start's exit code and session, whether anything was
+/// still listed, and the poll's exit code and session.
+async fn short_background_job_finishes(
+    extra: serde_json::Value,
+    profile: Option<PermissionProfile>,
+) -> Result<(Option<i32>, Option<String>, bool, Option<i32>, Option<String>)> {
+    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
+    let mut start = json!({"cmd": "sleep 1 &", "yield_time_ms": 1000});
+    if let (Some(start), Some(extra)) = (start.as_object_mut(), extra.as_object()) {
+        start.extend(extra.clone());
+    }
+    mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
+    match profile {
+        Some(profile) => {
+            Box::pin(harness.submit_with_permission_profile("start a short job", profile)).await?
+        }
+        None => harness.submit("start a short job").await?,
+    }
+    let started = parse_unified_exec_output(&harness.function_call_stdout("start").await)?;
+
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let listed = harness.test().codex.list_background_terminals().await;
+
+    let poll = json!({"session_id": 1000, "wait": 1000});
+    mount_skel_tools_calls(&harness, &[("poll", "wait_command", poll)]).await?;
+    harness.submit("check the job").await?;
+    let polled = parse_unified_exec_output(&harness.function_call_stdout("poll").await)?;
+    Ok((
+        started.exit_code,
+        started.process_id,
+        !listed.is_empty(),
+        polled.exit_code,
+        polled.process_id,
+    ))
+}
+
+/// On a terminal the lingering leader says when the job it kept has ended,
+/// and the session ends with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_tty_background_job_finishes_on_its_own() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    assert_eq!(
+        short_background_job_finishes(json!({"tty": true}), None).await?,
+        (Some(0), Some("1000".to_string()), false, Some(0), None)
+    );
+    Ok(())
+}
+
+/// Under the Linux sandbox PID 1 says when the job it kept has ended, and the
+/// session ends with it.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_sandboxed_background_job_finishes_on_its_own() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+
+    assert_eq!(
+        short_background_job_finishes(json!({}), Some(PermissionProfile::workspace_write()))
+            .await?,
+        (Some(0), Some("1000".to_string()), false, Some(0), None)
+    );
+    Ok(())
+}
+
 /// What became of a server started with `&` under the Linux sandbox.
 #[cfg(target_os = "linux")]
 #[derive(Debug, PartialEq, Eq)]
@@ -5748,6 +5876,45 @@ async fn skel_tools_shutdown_kills_background_writer_by_default() -> Result<()> 
             outcome.foreground_alive
         ),
         (false, false, false)
+    );
+    Ok(())
+}
+
+/// A server started from a tty command has no pipes a drain process could
+/// take over, and its terminal closes with Skel. So the detached setting does
+/// not keep it: shutdown kills it. The server ignores SIGHUP, so only that
+/// kill, not the hangup of a dropped terminal, can end it here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_detached_tty_server_still_dies_at_shutdown() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+    skip_if_host_windows!(Ok(()));
+
+    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_detached_builder())).await?;
+    let temp_dir = tempfile::tempdir()?;
+    let pid_path = temp_dir.path().join("server_pid");
+    let start = json!({
+        "cmd": format!(
+            "(trap '' HUP; exec sleep 3000) & echo $! > \"{}\"; exit 0",
+            pid_path.display()
+        ),
+        "tty": true,
+        "yield_time_ms": 1000,
+    });
+    mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
+    let submitted = harness.submit("start a tty server").await;
+    let pid = wait_for_pid_file(&pid_path).await?;
+    submitted?;
+    let alive_after_turn = process_is_alive(&pid)?;
+
+    harness.test().codex.shutdown_and_wait().await?;
+    let exited = wait_for_process_exit(&pid).await;
+    kill_if_alive(&pid).await?;
+
+    assert!(alive_after_turn, "the server should outlive its shell");
+    assert!(
+        exited.is_ok(),
+        "shutdown should kill a tty server even when detached"
     );
     Ok(())
 }

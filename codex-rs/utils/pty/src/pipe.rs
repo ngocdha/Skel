@@ -57,9 +57,7 @@ impl ChildTerminator for PipeChildTerminator {
 
     #[cfg(unix)]
     fn group_alive(&self) -> bool {
-        self.leader
-            .signal_group(/*signal*/ 0)
-            .unwrap_or_else(|| crate::process_group::process_group_exists(self.process_group_id))
+        crate::process_group::group_alive(&self.leader, self.process_group_id)
     }
 
     #[cfg(unix)]

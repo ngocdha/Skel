@@ -199,6 +199,23 @@ impl LeaderPidfd {
     }
 }
 
+/// Report whether the group led by `leader` still has a member that runs.
+/// The signal probe also counts zombies, which stay in the group until their
+/// parent reaps them. An orphan's new parent may never do that, as with a
+/// container's PID 1 that does not reap, so on Linux a group whose members
+/// are all zombies counts as empty.
+#[cfg(unix)]
+pub(crate) fn group_alive(leader: &LeaderPidfd, process_group_id: u32) -> bool {
+    let signalled = leader
+        .signal_group(/*signal*/ 0)
+        .unwrap_or_else(|| process_group_exists(process_group_id));
+    #[cfg(target_os = "linux")]
+    if signalled && linux::group_has_only_zombies(process_group_id) {
+        return false;
+    }
+    signalled
+}
+
 #[cfg(unix)]
 /// Report whether a process group ID still has members (best-effort).
 ///
