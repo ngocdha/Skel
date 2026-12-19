@@ -145,6 +145,13 @@ fn retain(slot: &mut Option<String>, fragment: Option<String>) -> Result<(), Api
     Ok(())
 }
 
+/// A finish reason that ends the turn with an error once the stream is drained.
+#[derive(Clone, Copy)]
+enum CutOff {
+    Length,
+    ContentFilter,
+}
+
 #[derive(Default)]
 struct Answer {
     id: Option<String>,
@@ -152,10 +159,35 @@ struct Answer {
     calls: BTreeMap<usize, Pending>,
     argument_bytes: usize,
     finished: bool,
+    cut_off: Option<CutOff>,
     usage: Option<TokenUsage>,
 }
 
 impl Answer {
+    /// A cut-off answer keeps its finish reason whatever ends the stream, and
+    /// an incomplete answer carries the usage the provider reported.
+    fn fail(&self, error: ApiError, group: &str) -> ApiError {
+        let error = match self.cut_off {
+            Some(CutOff::Length) => incomplete("length"),
+            Some(CutOff::ContentFilter) => return ApiError::ContentFilter,
+            None => error,
+        };
+        match (error, &self.usage) {
+            (ApiError::ResponseIncomplete(mut error), Some(usage)) => {
+                error.token_usage.get_or_insert_with(|| usage.clone());
+                error
+                    .response_id
+                    .get_or_insert_with(|| self.response_id(group));
+                ApiError::ResponseIncomplete(error)
+            }
+            (error, _) => error,
+        }
+    }
+
+    fn response_id(&self, group: &str) -> String {
+        self.id.clone().unwrap_or_else(|| format!("chat_{group}"))
+    }
+
     fn push(&mut self, data: &str) -> Result<Option<String>, ApiError> {
         let chunk: Chunk =
             serde_json::from_str(data).map_err(|_| incomplete("malformed or unsupported chunk"))?;
@@ -230,8 +262,15 @@ impl Answer {
                 self.finished = true
             }
             Some("tool_calls") if !self.calls.is_empty() => self.finished = true,
-            Some("length") => return Err(incomplete("length")),
-            Some("content_filter") => return Err(ApiError::ContentFilter),
+            // Keep reading so the usage chunk that follows is not lost.
+            Some("length") => {
+                self.finished = true;
+                self.cut_off = Some(CutOff::Length);
+            }
+            Some("content_filter") => {
+                self.finished = true;
+                self.cut_off = Some(CutOff::ContentFilter);
+            }
             Some(_) => return Err(incomplete("unsupported or mismatched finish reason")),
         }
         if let Some(usage) = chunk.usage {
@@ -246,6 +285,10 @@ impl Answer {
     fn take_calls(&mut self) -> Result<Vec<ChatCall>, ApiError> {
         if !self.finished {
             return Err(incomplete("missing finish reason"));
+        }
+        if self.cut_off.is_some() {
+            // `fail` reports the finish reason.
+            return Err(incomplete("cut off"));
         }
         let mut ids = HashSet::new();
         let mut calls = Vec::new();
@@ -333,8 +376,8 @@ async fn read_answer(
     idle: Duration,
     tx: &Events,
     group: &str,
-) -> Result<Answer, ApiError> {
-    let mut answer = Answer::default();
+    answer: &mut Answer,
+) -> Result<(), ApiError> {
     let mut frames = Frames::default();
     let mut remaining = MAX_STREAM;
     let mut deadline = Instant::now() + idle;
@@ -356,7 +399,7 @@ async fn read_answer(
                 if bytes[i + 1..].iter().any(|b| !b.is_ascii_whitespace()) {
                     return Err(incomplete("data after [DONE]"));
                 }
-                return Ok(answer);
+                return Ok(());
             }
             let first_text = answer.text.is_empty();
             let text = answer.push(&data)?;
@@ -399,14 +442,15 @@ pub(crate) fn spawn_stream(
     tokio::spawn(async move {
         let group = Uuid::new_v4().to_string();
         let run = async {
-            let mut answer = read_answer(stream, idle, &tx, &group).await?;
-            let items = validate_batch(answer.take_calls()?, &group)?;
+            let mut answer = Answer::default();
+            let read = read_answer(stream, idle, &tx, &group, &mut answer).await;
+            let items = read
+                .and_then(|()| answer.take_calls())
+                .and_then(|calls| validate_batch(calls, &group))
+                .map_err(|error| answer.fail(error, &group))?;
             if !answer.text.is_empty() {
-                send(
-                    &tx,
-                    ResponseEvent::OutputItemDone(message(&group, answer.text)),
-                )
-                .await?;
+                let text = std::mem::take(&mut answer.text);
+                send(&tx, ResponseEvent::OutputItemDone(message(&group, text))).await?;
             }
             for item in items {
                 send(&tx, ResponseEvent::OutputItemAdded(item.clone())).await?;
@@ -415,7 +459,7 @@ pub(crate) fn spawn_stream(
             send(
                 &tx,
                 ResponseEvent::Completed {
-                    response_id: answer.id.unwrap_or_else(|| format!("chat_{group}")),
+                    response_id: answer.response_id(&group),
                     token_usage: answer.usage,
                     engine_timing: None,
                     usage_metadata: None,
