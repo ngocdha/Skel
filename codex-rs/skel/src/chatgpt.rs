@@ -5,8 +5,11 @@ mod oauth;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::IsTerminal;
+use std::num::NonZeroU64;
 use std::path::Path;
 use std::path::PathBuf;
+use std::time::Duration;
+use std::time::Instant;
 
 use anyhow::Context;
 use anyhow::Result;
@@ -20,6 +23,7 @@ use codex_core_api::find_codex_home;
 use codex_core_api::load_config_toml_with_layer_stack;
 use codex_login::AuthCredentialsStoreMode;
 use codex_protocol::config_types::ForcedLoginMethod;
+use codex_protocol::config_types::ModelProviderAuthInfo;
 use oauth::Api;
 use serde::Deserialize;
 use serde::Serialize;
@@ -30,6 +34,15 @@ const ISSUER: &str = "https://auth.openai.com";
 pub(super) const RESOURCE: &str = "https://api.openai.com/v1";
 const DIRECT: &str = "chatgpt.tokens.use.direct";
 const DYNAMIC: &str = "dynamic_agent_client";
+/// How long a session token request waits for another Skel process that holds
+/// the credential lock, for example one that is refreshing the same token.
+const LOCK_WAIT: Duration = Duration::from_secs(40);
+/// The session token command must finish within this time, which leaves room
+/// for the lock wait plus a refresh (signing keys and token exchange).
+const SESSION_TOKEN_TIMEOUT_MS: u64 = 90_000;
+/// A running session asks for its token again after this long, so it picks up
+/// a refreshed token well before the old one expires. Below the refresh floor.
+const SESSION_TOKEN_RECHECK_MS: u64 = 5 * 60 * 1000;
 
 #[derive(Subcommand)]
 pub enum Command {
@@ -48,6 +61,13 @@ pub enum Command {
     Logout {
         #[arg(long)]
         account: Option<String>,
+    },
+    /// Print the access token for a running session, refreshing it when it is
+    /// close to expiry. Run by the session itself, not by people.
+    #[command(hide = true)]
+    SessionToken {
+        #[arg(long)]
+        account: String,
     },
 }
 
@@ -108,7 +128,18 @@ fn label_ok(name: &str) -> bool {
 }
 
 impl Store {
+    /// Open the store, failing at once if another Skel process holds the lock.
     fn open(home: &Path) -> Result<Self> {
+        Self::open_with(home, None)
+    }
+
+    /// Open the store, waiting up to `wait` for another Skel process to
+    /// release the lock. Blocks the calling thread.
+    fn open_waiting(home: &Path, wait: Duration) -> Result<Self> {
+        Self::open_with(home, Some(wait))
+    }
+
+    fn open_with(home: &Path, wait: Option<Duration>) -> Result<Self> {
         let dir = home.join("chatgpt-auth");
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
@@ -159,8 +190,21 @@ impl Store {
             options.mode(0o600);
         }
         let lock = options.open(lock_path)?;
-        lock.try_lock()
-            .context("Another Skel login operation is in progress")?;
+        let deadline = wait.map(|wait| Instant::now() + wait);
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(fs::TryLockError::WouldBlock)
+                    if deadline.is_some_and(|deadline| Instant::now() < deadline) =>
+                {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(error) => {
+                    return Err(std::io::Error::from(error))
+                        .context("Another Skel login operation is in progress");
+                }
+            }
+        }
         let data: Registrations = if path.try_exists()? {
             serde_json::from_reader(fs::File::open(&path)?)
                 .map_err(|_| anyhow::anyhow!("Invalid Skel ChatGPT registration file"))?
@@ -354,7 +398,7 @@ pub async fn authorize(config: &mut codex_core_api::Config, label: &str) -> Resu
         "Selected model is unavailable for this ChatGPT account. Check login verify"
     );
     let account = &store.data.accounts[label];
-    let creds = account.credentials.as_ref().context(SIGN_IN)?;
+    ensure!(account.credentials.is_some(), "{SIGN_IN}");
     let digest = Sha256::digest(serde_json::to_vec(&(
         &account.client_id,
         account.subject.as_deref().context(SIGN_IN)?,
@@ -368,21 +412,86 @@ pub async fn authorize(config: &mut codex_core_api::Config, label: &str) -> Resu
             && provider.env_key.is_none(),
         "Unexpected ChatGPT route"
     );
-    // Runtime-only bearer on the single validated provider. No key environment
-    // or stock AuthManager. Keep the config file and transcript token-free.
-    provider.experimental_bearer_token = Some(creds.access_token.clone().into());
+    ensure!(
+        provider.experimental_bearer_token.is_none() && provider.auth.is_none(),
+        "Unexpected ChatGPT route"
+    );
+    // The session gets its bearer from this executable rather than a fixed
+    // token, so it can refresh it mid-session: before expiry on recheck, and
+    // once after a 401. No key environment or stock AuthManager, and the
+    // config file and transcript stay token-free.
+    let exe = config
+        .codex_self_exe
+        .as_deref()
+        .context("Cannot locate the Skel executable for ChatGPT token refresh")?;
+    provider.auth = Some(session_auth(exe, home, label)?);
+    provider
+        .validate()
+        .map_err(|error| anyhow::anyhow!("Unexpected ChatGPT route: {error}"))?;
     config
         .model_providers
         .insert(config.model_provider_id.clone(), provider.clone());
     Ok(format!("chatgpt:siwc:included:{digest:x}"))
 }
 
+/// Provider auth that runs `skel --profile chatgpt session-token` for the
+/// selected account. Core caches its output, reruns it after the recheck
+/// interval, and reruns it once to retry a request that got a 401.
+fn session_auth(
+    exe: &Path,
+    home: &codex_core_api::AbsolutePathBuf,
+    label: &str,
+) -> Result<ModelProviderAuthInfo> {
+    ensure!(
+        exe.is_absolute(),
+        "Cannot locate the Skel executable for ChatGPT token refresh"
+    );
+    let command = exe
+        .to_str()
+        .context("The Skel executable path must be UTF-8")?
+        .to_owned();
+    Ok(ModelProviderAuthInfo {
+        command,
+        args: ["--profile", "chatgpt", "session-token", "--account", label]
+            .map(|arg| arg.to_owned().into())
+            .into(),
+        timeout_ms: NonZeroU64::new(SESSION_TOKEN_TIMEOUT_MS).context("token timeout")?,
+        refresh_interval_ms: SESSION_TOKEN_RECHECK_MS,
+        cwd: home.clone(),
+    })
+}
+
+/// Print the selected account's access token to stdout, refreshing it under
+/// the credential lock when it is close to expiry. Concurrent callers, in this
+/// or another Skel process, wait for the lock and reuse a completed refresh,
+/// so a single-use refresh token is spent once.
+async fn session_token(home: &codex_core_api::AbsolutePathBuf, label: &str) -> Result<()> {
+    use std::io::Write;
+
+    check_environment()?;
+    let path = home.to_path_buf();
+    let mut store = tokio::task::spawn_blocking(move || Store::open_waiting(&path, LOCK_WAIT))
+        .await
+        .map_err(|_| anyhow::anyhow!("ChatGPT credential lock interrupted"))??;
+    ensure!(
+        label_ok(label) && store.data.active.as_deref() == Some(label),
+        "ChatGPT session account is no longer the active sign-in. {SIGN_IN}"
+    );
+    let token = api(home).await?.session_token(&mut store, label).await?;
+    drop(store);
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(token.as_bytes())?;
+    stdout.flush()?;
+    Ok(())
+}
+
 pub async fn run(command: Command) -> Result<()> {
     let home = find_codex_home()?;
-    let mut store = Store::open(&home)?;
     let selected = match &command {
         Command::Login { account, .. } | Command::Logout { account } => account.clone(),
+        Command::SessionToken { account } => return session_token(&home, account).await,
     };
+    let mut store = Store::open(&home)?;
     let label = selected
         .or_else(|| store.data.active.clone())
         .unwrap_or_else(|| "default".into());

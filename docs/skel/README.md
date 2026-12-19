@@ -691,7 +691,16 @@ Skel checks the model against the selected grant on each launch. It
 streams `POST https://api.openai.com/v1/responses` with `store=false`
 and local history. It disables redirects, automatic retries and key
 fallback. If the plan or app reaches a limit, check Usage before resuming.
-A new process refreshes a near-expiry token. Resume requires the same
+Launch refreshes a token with less than 15 minutes left. During the
+session Skel gets its bearer by rerunning itself as the hidden
+`skel --profile chatgpt session-token --account LABEL` command, which
+prints the saved token, refreshing it first under the credential lock when
+less than 15 minutes are left. The session reruns it every 5 minutes and
+once after a 401, then retries that request once. A second 401 ends the
+turn. Concurrent requests and processes wait for the lock and reuse one
+refresh, so the single-use refresh token is spent once. A 401 for a token
+the server revoked early is not repaired until it nears expiry; sign in
+again. Resume requires the same
 registration, subject, account label, model, working directory and tool
 policy. A legacy thread without a route cannot be resumed here.
 
@@ -716,8 +725,11 @@ Login and refresh stay with Claude Code. The [probe report](claude-probe.md)
 describes the billing and isolation checks.
 
 Place [claude.config.toml](claude.config.toml) in the Skel home as
-`claude.config.toml`. Keep the read-only, on-request defaults for interactive
-approval. The example selects the built-in catalog. Remove any inherited
+`claude.config.toml`. Keep the workspace read-only and on-request defaults for
+interactive approval. Claude Code keeps its login in `~/.claude` and
+`~/.claude.json` on Linux, so Skel rejects a filesystem policy that lets
+tools read them, or `CLAUDE_CONFIG_DIR` when set. Start in a project, not in
+your home directory itself. The example selects the built-in catalog. Remove any inherited
 `model_catalog_json` or Responses-only settings from this profile.
 The `chat` setting selects the ordered text and tool projection. The
 `claude-code://team` marker cannot serve HTTP requests.
@@ -939,7 +951,7 @@ tree based on `420c4962bb`. Its SHA-256 was
 | Hosted Chat | 13 recovery cases passed over loopback TLS. Partial groups and a changed host stopped before a proxy connection. | Pending |
 | Hosted Responses | Five [loopback TLS cases](../../scripts/verify_skel_hosted_responses.py) passed, including HTTP fallback after a rejected upgrade, repair and cold resume with a rotated synthetic key. | Pending |
 | Custom hosted Responses | Seven [loopback TLS cases](../../scripts/verify_skel_custom_responses.py), four verifier cases and 23 [recovery cases](../../scripts/verify_skel_recovery.py) passed, including interrupted writes and a torn checkpoint. | [DeepSeek Flash](#verify-deepseek-responses) passed default and zero-temperature probes, a verified repair, [post-turn compaction and cold resume](#check-compaction-and-resume), and [again](#repeat-on-the-phase-4-code) on the Phase 4 code. Crash tests used loopback only. |
-| Claude Code Team | 26 [fixture cases](../../scripts/verify_skel_claude.py) passed, including rejected credentials, policy change, duplicate proposals, quota recovery, denial and child cancellation. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64. Never run live on Linux. [No more live runs are planned](../../skel-history.md#subscription-only-qualification). |
+| Claude Code Team | 27 [fixture cases](../../scripts/verify_skel_claude.py) passed, including rejected credentials, policy change, duplicate proposals, quota recovery, denial, and child cancellation by Ctrl-C or SIGTERM. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64. Never run live on Linux. [No more live runs are planned](../../skel-history.md#subscription-only-qualification). |
 | ChatGPT subscription | [Browser callback](../../codex-rs/skel/src/chatgpt/browser.rs), [signed-token and refresh tests](../../codex-rs/skel/src/chatgpt_tests.rs) and [credential isolation](../../scripts/verify_agent_routes.py) passed on macOS arm64. | Open-source sign-in and public catalog access passed. [Automated browser spending check](#check-spending-controls-on-a-personal-plan) passed on macOS for one Plus account. Batch and interactive repairs, cold resume, denial and interruption passed on macOS arm64. Direct CLI access to billing settings, live refresh and sign-out qualification, and native Linux checks remain open. |
 
 On 15 December, Skel registered with OpenAI’s open-source browser flow

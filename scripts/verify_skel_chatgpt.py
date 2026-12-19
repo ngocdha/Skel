@@ -50,7 +50,10 @@ class Subscription(ChatFixture):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         server.requests.append(data)
         n = len(server.requests)
-        if server.case != "repair" and n == 1:
+        # A 401 is retried once after the token command reruns, so it is
+        # rejected twice to fail the turn.
+        rejected = 2 if server.case == 401 else 1
+        if server.case != "repair" and n <= rejected:
             code = server.case
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
@@ -199,7 +202,8 @@ def offline(binary, server, root, case):
         events[-1:] if events else "startup failure",
     )
     verify(cwd, before, success)
-    require(len(server.requests) == (3 if success else 1), case, "unexpected retries")
+    expected = 3 if success else 2 if case == 401 else 1
+    require(len(server.requests) == expected, case, "unexpected retries")
     thread = events[0]["data"]["thread_id"]
     (path,) = (home / "sessions").rglob("*.jsonl")
     history = path.read_text()

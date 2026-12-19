@@ -108,6 +108,18 @@ fn validates_signature_issuer_audience_expiry_and_nonce() -> Result<()> {
         bad[name] = value;
         assert!(check(&signed(&pair, bad)?).is_err());
     }
+    // A clock up to a minute off the issuer's still accepts a fresh token.
+    let now = Utc::now().timestamp();
+    for (name, value, ok) in [
+        ("nbf", now + 30, true),
+        ("exp", now - 30, true),
+        ("nbf", now + 600, false),
+        ("exp", now - 600, false),
+    ] {
+        let mut skewed = claims();
+        skewed[name] = json!(value);
+        assert_eq!(check(&signed(&pair, skewed)?).is_ok(), ok, "{name}");
+    }
     Ok(())
 }
 
@@ -363,6 +375,295 @@ async fn refresh_that_loses_plan_permission_stops_before_catalog() -> Result<()>
             .as_ref()
             .context("identity retained")?
             .direct()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn refresh_that_fails_validation_keeps_only_the_rotated_refresh_token() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut store = Store::open(home.path())?;
+    let server = MockServer::start().await;
+    let api = fixture(&server);
+    let pair = mount(&server).await?;
+    token(
+        &server,
+        200,
+        json!({"access_token":"opaque","refresh_token":"first","expires_in":1,
+        "scope":DIRECT,"token_type":"Bearer","id_token":signed(&pair,claims())?}),
+    )
+    .await;
+    api.exchange(&mut store, "work", grant()).await?;
+    // The issuer has spent "first", but the new identity token is not trusted.
+    token(
+        &server,
+        200,
+        json!({"access_token":"untrusted","refresh_token":"second","expires_in":3600,
+        "scope":DIRECT,"token_type":"Bearer","id_token":signed(&keys()?.0,claims())?}),
+    )
+    .await;
+    let error = api
+        .verify(&mut store, "work")
+        .await
+        .err()
+        .context("untrusted identity")?;
+    assert!(error.to_string().contains("identity token"), "{error}");
+    drop(store);
+    let mut store = Store::open(home.path())?;
+    let creds = store.data.accounts["work"]
+        .credentials
+        .as_ref()
+        .context("credentials")?;
+    assert_eq!(creds.refresh_token.as_deref(), Some("second"));
+    assert_eq!(creds.access_token, "opaque");
+    token(
+        &server,
+        200,
+        json!({"access_token":"rotated","refresh_token":"third","expires_in":3600,
+        "token_type":"Bearer"}),
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("authorization", "Bearer rotated"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"models":[{"slug":"example","visibility":"list"}]})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert_eq!(api.visible_models(&mut store, "work").await?, ["example"]);
+    let forms: Vec<BTreeMap<_, _>> = server
+        .received_requests()
+        .await
+        .context("requests")?
+        .iter()
+        .filter(|r| r.method == "POST")
+        .map(|r| url::form_urlencoded::parse(&r.body).into_owned().collect())
+        .collect();
+    assert_eq!(forms[1]["refresh_token"], "first");
+    assert_eq!(forms[2]["refresh_token"], "second");
+    Ok(())
+}
+
+#[tokio::test]
+async fn launch_refreshes_a_token_with_less_than_the_floor_left() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let mut store = Store::open(home.path())?;
+    let server = MockServer::start().await;
+    let api = fixture(&server);
+    let pair = mount(&server).await?;
+    token(
+        &server,
+        200,
+        json!({"access_token":"opaque","refresh_token":"first","expires_in":600,
+        "scope":DIRECT,"token_type":"Bearer","id_token":signed(&pair,claims())?}),
+    )
+    .await;
+    api.exchange(&mut store, "work", grant()).await?;
+    token(
+        &server,
+        200,
+        json!({"access_token":"rotated","refresh_token":"second","expires_in":3600,
+        "token_type":"Bearer"}),
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("authorization", "Bearer rotated"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"models":[{"slug":"example","visibility":"list"}]})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert_eq!(api.visible_models(&mut store, "work").await?, ["example"]);
+    Ok(())
+}
+
+/// Sign in with a token that has `expires_in` seconds left, then release the lock.
+async fn signed_in(server: &MockServer, home: &Path, expires_in: i64) -> Result<()> {
+    let pair = mount(server).await?;
+    let mut store = Store::open(home)?;
+    token(
+        server,
+        200,
+        json!({"access_token":"opaque","refresh_token":"first","expires_in":expires_in,
+        "scope":DIRECT,"token_type":"Bearer","id_token":signed(&pair,claims())?}),
+    )
+    .await;
+    fixture(server).exchange(&mut store, "work", grant()).await
+}
+
+#[tokio::test]
+async fn session_token_reuses_a_token_with_more_than_the_floor_left() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = MockServer::start().await;
+    signed_in(&server, home.path(), 3600).await?;
+    let before = server.received_requests().await.context("requests")?.len();
+    let mut store = Store::open_waiting(home.path(), Duration::from_secs(1))?;
+    assert_eq!(
+        fixture(&server).session_token(&mut store, "work").await?,
+        "opaque"
+    );
+    assert_eq!(
+        server.received_requests().await.context("requests")?.len(),
+        before
+    );
+    Ok(())
+}
+
+// Concurrent 401s, in one Skel process or several, each run the token
+// command. The credential lock makes them spend the refresh token once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_session_token_requests_refresh_once() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let server = MockServer::start().await;
+    signed_in(&server, home.path(), 600).await?;
+    Mock::given(method("POST"))
+        .and(path("/api/accounts/oauth/token"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"access_token":"rotated","refresh_token":"second",
+                "expires_in":3600,"token_type":"Bearer"}))
+                // Keep the lock held while the others queue for it.
+                .set_delay(Duration::from_millis(200)),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let tasks: Vec<_> = (0..4)
+        .map(|_| {
+            let api = fixture(&server);
+            let home = home.path().to_path_buf();
+            tokio::spawn(async move {
+                let mut store = tokio::task::spawn_blocking(move || {
+                    Store::open_waiting(&home, Duration::from_secs(20))
+                })
+                .await??;
+                api.session_token(&mut store, "work").await
+            })
+        })
+        .collect();
+    for task in tasks {
+        assert_eq!(task.await??, "rotated");
+    }
+    let store = Store::open(home.path())?;
+    let creds = store.data.accounts["work"]
+        .credentials
+        .as_ref()
+        .context("credentials")?;
+    assert_eq!(creds.refresh_token.as_deref(), Some("second"));
+    let refreshes: Vec<BTreeMap<_, _>> = server
+        .received_requests()
+        .await
+        .context("requests")?
+        .iter()
+        .filter(|r| r.method == "POST")
+        .map(|r| url::form_urlencoded::parse(&r.body).into_owned().collect())
+        .filter(|f: &BTreeMap<String, String>| f["grant_type"] == "refresh_token")
+        .collect();
+    assert_eq!(refreshes.len(), 1);
+    assert_eq!(refreshes[0]["refresh_token"], "first");
+    Ok(())
+}
+
+#[test]
+fn waiting_open_gives_up_after_the_deadline_and_succeeds_once_released() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let held = Store::open(home.path())?;
+    assert!(Store::open(home.path()).is_err());
+    let error = Store::open_waiting(home.path(), Duration::from_millis(100))
+        .err()
+        .context("lock is held")?;
+    assert!(error.to_string().contains("in progress"), "{error}");
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        drop(held);
+    });
+    Store::open_waiting(home.path(), Duration::from_secs(10))?;
+    release.join().map_err(|_| anyhow!("release thread"))?;
+    Ok(())
+}
+
+#[test]
+fn session_auth_reruns_this_executable_before_the_refresh_floor() -> Result<()> {
+    use codex_model_provider_info::ModelProviderCapabilities;
+    use codex_model_provider_info::ModelProviderInfo;
+    use codex_model_provider_info::ValidatedRoute;
+
+    let home = tempfile::tempdir()?;
+    let home = codex_core_api::AbsolutePathBuf::from_absolute_path(home.path())?;
+    assert!(session_auth(Path::new("skel"), &home, "work").is_err());
+    let auth = session_auth(Path::new("/opt/skel/bin/skel"), &home, "work")?;
+    assert_eq!(auth.command, "/opt/skel/bin/skel");
+    let args: Vec<String> = auth.args.iter().map(|a| a.to_string()).collect();
+    assert_eq!(
+        args,
+        ["--profile", "chatgpt", "session-token", "--account", "work"]
+    );
+    assert_eq!(auth.cwd, home);
+    let recheck = auth.refresh_interval().context("proactive recheck")?;
+    assert!(recheck.as_secs() < oauth::REFRESH_FLOOR as u64 / 2);
+    assert!(auth.timeout() > LOCK_WAIT + Duration::from_secs(45));
+    // The pinned route accepts command auth and stays stateless.
+    let provider = ModelProviderInfo {
+        name: "ChatGPT".into(),
+        base_url: Some(RESOURCE.into()),
+        capabilities: Some(ModelProviderCapabilities {
+            validated_route: Some(ValidatedRoute::ChatGptSubscription),
+            ..Default::default()
+        }),
+        auth: Some(auth),
+        ..Default::default()
+    };
+    provider.validate().map_err(anyhow::Error::msg)?;
+    assert!(provider.is_stateless());
+    assert!(provider.experimental_bearer_token.is_none());
+    Ok(())
+}
+
+/// Core's contract for command auth, which the session token relies on: the
+/// output is cached, a 401 reruns the command once for one retry, and a second
+/// 401 after that refresh gets no further retry.
+#[cfg(unix)]
+#[tokio::test]
+async fn unauthorized_request_reruns_the_token_command_once() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir()?;
+    let count = dir.path().join("count");
+    let script = dir.path().join("skel");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{0}'\nprintf 'token-%s' \"$(wc -l < '{0}' | tr -d ' ')\"\n",
+            count.display()
+        ),
+    )?;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700))?;
+    let home = codex_core_api::AbsolutePathBuf::from_absolute_path(dir.path())?;
+    let manager =
+        codex_login::AuthManager::external_bearer_only(session_auth(&script, &home, "work")?);
+    let bearer =
+        |auth: Option<codex_login::CodexAuth>| auth.and_then(|a| a.api_key().map(str::to_owned));
+    assert_eq!(bearer(manager.auth().await).as_deref(), Some("token-1"));
+    assert_eq!(bearer(manager.auth().await).as_deref(), Some("token-1"));
+    let mut recovery = manager.unauthorized_recovery();
+    assert!(recovery.has_next());
+    recovery
+        .next()
+        .await
+        .map_err(|e| anyhow!("refresh failed: {e}"))?;
+    assert_eq!(bearer(manager.auth_cached()).as_deref(), Some("token-2"));
+    // A second 401 on the retried request ends the turn instead of looping.
+    assert!(!recovery.has_next());
+    let calls = fs::read_to_string(&count)?;
+    assert_eq!(
+        calls.lines().collect::<Vec<_>>(),
+        ["--profile chatgpt session-token --account work"; 2]
     );
     Ok(())
 }

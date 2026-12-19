@@ -50,15 +50,24 @@ def configure(root, live):
 inherit = "none"
 set = {{ HOME = {json.dumps(str(root))}, PATH = "/usr/bin:/bin" }}
 """)
-    (home / "claude.config.toml").write_text(
-        PROFILE.read_text()
-        .replace('"read-only"', '"workspace-write"')
-        .replace('"on-request"', '"never"')
-    )
+    (home / "claude.config.toml").write_text(settings(False, cwd))
     return cwd, env
 
 
-def cancel(cmd, env, cwd, root):
+def settings(approve, cwd):
+    # The checkout's root instructions sit above the nested working directory.
+    text = PROFILE.read_text().replace(
+        "[permissions.project.filesystem]",
+        f'[permissions.project.filesystem]\n{json.dumps(str(cwd.parent))} = "read"',
+    )
+    if not approve:
+        text = text.replace(
+            '":workspace_roots" = "read"', '":workspace_roots" = "write"'
+        ).replace('"on-request"', '"never"')
+    return text
+
+
+def cancel(cmd, env, cwd, root, sig=signal.SIGINT):
     marker = root / "tmp/fixture-child"
     with subprocess.Popen(
         cmd,
@@ -72,11 +81,16 @@ def cancel(cmd, env, cwd, root):
         end = time.monotonic() + 15
         while not marker.is_file() and time.monotonic() < end and proc.poll() is None:
             time.sleep(0.05)
-        proc.send_signal(signal.SIGINT)
+        proc.send_signal(sig)
         out, err = proc.communicate(timeout=12)
+        lines = out.splitlines()
+        last = json.loads(lines[-1]) if lines else {}
+        # SIGTERM is handled as Ctrl-C is: the last record says so, exit 130.
         require(
-            marker.is_file() and "turn.cancelled" in out and proc.returncode != 0,
-            "cancel",
+            marker.is_file()
+            and last.get("type") == "turn.cancelled"
+            and proc.returncode == 130,
+            signal.Signals(sig).name,
             err,
         )
     pid = int(marker.read_text())
@@ -90,7 +104,7 @@ def cancel(cmd, env, cwd, root):
 
 
 def interactive(binary, env, cwd, case):
-    (Path(env["SKEL_HOME"]) / "claude.config.toml").write_text(PROFILE.read_text())
+    (Path(env["SKEL_HOME"]) / "claude.config.toml").write_text(settings(True, cwd))
     interactive_repair([binary, "--profile", "claude", FLAG], env, cwd, case)
 
 
@@ -179,8 +193,11 @@ def run(binary, root, case, live):
         )
         return
     cmd = [*args, "exec", PROMPT]
-    if case == "cancel":
-        cancel(cmd, env, cwd, root)
+    if case in ("cancel", "terminate"):
+        if not live:
+            env["SKEL_FIXTURE_CASE"] = "cancel"
+        sig = signal.SIGTERM if case == "terminate" else signal.SIGINT
+        cancel(cmd, env, cwd, root, sig)
         verify(cwd, before, False)
         return
 
@@ -322,6 +339,7 @@ def main():
             "quota",
             "overage",
             "cancel",
+            "terminate",
         ]
     for case in [args.case] if args.case else cases:
         start = time.monotonic()
