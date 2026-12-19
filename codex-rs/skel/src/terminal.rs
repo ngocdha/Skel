@@ -42,6 +42,73 @@ impl fmt::Display for Outcome {
 
 impl std::error::Error for Outcome {}
 
+/// What stopped the run from outside: Ctrl-C, or SIGTERM or SIGHUP by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    CtrlC,
+    Signal(&'static str),
+}
+
+impl Stop {
+    /// Both cancel. A signal names itself, since no one at the terminal sent it.
+    fn into_error(self) -> anyhow::Error {
+        match self {
+            Stop::CtrlC => Outcome::Cancelled.into(),
+            Stop::Signal(name) => {
+                anyhow::Error::new(Outcome::Cancelled).context(format!("stopped by {name}"))
+            }
+        }
+    }
+}
+
+/// Ctrl-C, SIGTERM and SIGHUP for the rest of the run. A signal that arrives
+/// while nothing waits, such as during startup, is kept for the next wait.
+/// Tokio's `ctrl_c()` sees only the signals sent after each call.
+#[cfg(unix)]
+pub struct Signals {
+    interrupt: tokio::signal::unix::Signal,
+    terminate: tokio::signal::unix::Signal,
+    hangup: tokio::signal::unix::Signal,
+}
+
+#[cfg(unix)]
+impl Signals {
+    pub fn new() -> anyhow::Result<Self> {
+        use tokio::signal::unix::SignalKind;
+        use tokio::signal::unix::signal;
+        Ok(Self {
+            interrupt: signal(SignalKind::interrupt()).context("listen for Ctrl-C")?,
+            terminate: signal(SignalKind::terminate()).context("listen for SIGTERM")?,
+            hangup: signal(SignalKind::hangup()).context("listen for SIGHUP")?,
+        })
+    }
+
+    async fn recv(&mut self) -> Stop {
+        tokio::select! {
+            _ = self.interrupt.recv() => Stop::CtrlC,
+            _ = self.terminate.recv() => Stop::Signal("SIGTERM"),
+            _ = self.hangup.recv() => Stop::Signal("SIGHUP"),
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub struct Signals;
+
+#[cfg(not(unix))]
+impl Signals {
+    pub fn new() -> anyhow::Result<Self> {
+        Ok(Self)
+    }
+
+    async fn recv(&mut self) -> Stop {
+        match tokio::signal::ctrl_c().await {
+            Ok(()) => Stop::CtrlC,
+            Err(_) => std::future::pending().await,
+        }
+    }
+}
+
 pub struct Terminal {
     pub batch: bool,
     /// `--background detached`: a turn that fails or that Core aborts leaves
@@ -65,6 +132,46 @@ async fn read_input(line: bool) -> anyhow::Result<Option<String>> {
         let _ = tx.send(result.map(|size| (size > 0).then_some(text)));
     })?;
     Ok(rx.await??)
+}
+
+/// Drop what was typed before an approval prompt appears, so a line typed
+/// while the model worked cannot answer a request no one has seen.
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+fn discard_typed_ahead() {
+    // `TCIFLUSH` from <termios.h>.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const TCIFLUSH: std::ffi::c_int = 0;
+    #[cfg(target_vendor = "apple")]
+    const TCIFLUSH: std::ffi::c_int = 1;
+    unsafe extern "C" {
+        safe fn tcflush(fd: std::ffi::c_int, queue: std::ffi::c_int) -> std::ffi::c_int;
+    }
+    if std::io::stdin().is_terminal() {
+        tcflush(/*stdin*/ 0, TCIFLUSH);
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+fn discard_typed_ahead() {}
+
+/// Escape what could drive the terminal or hide text: control characters
+/// other than newline and tab, and invisible format characters such as bidi
+/// overrides, zero-width characters and tags. JSON and `Debug` leave the
+/// format characters as they are.
+fn printable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let hidden = matches!(c,
+            '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}');
+        if hidden || (c.is_control() && c != '\n' && c != '\t') {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn decision(allow: bool) -> ReviewDecision {
@@ -95,14 +202,14 @@ fn failure(exit_code: i32, output: &str) -> String {
 }
 
 impl Terminal {
-    pub async fn read_prompt(&self) -> anyhow::Result<Option<String>> {
+    pub async fn read_prompt(&self, signals: &mut Signals) -> anyhow::Result<Option<String>> {
         let tty = std::io::stdin().is_terminal();
         if tty {
             eprint!("> ");
         }
         tokio::select! {
             result = read_input(tty) => result,
-            signal = tokio::signal::ctrl_c() => { signal?; Err(Outcome::Cancelled.into()) }
+            stop = signals.recv() => Err(stop.into_error()),
         }
     }
 
@@ -140,13 +247,19 @@ impl Terminal {
             eprintln!("Denied unattended {kind} request");
             return Ok(false);
         }
-        // JSON escapes control characters in model-supplied commands and diffs.
-        eprint!("Allow {kind}?\n{details:#}\n[y/N] ");
+        // JSON escapes most control characters in model-supplied commands and
+        // diffs, and `printable` the rest and the invisible ones.
+        discard_typed_ahead();
+        eprint!(
+            "Allow {kind}?\n{}\n[y/N] ",
+            printable(&format!("{details:#}"))
+        );
         Ok(read_input(true)
             .await?
             .is_some_and(|s| matches!(s.trim(), "y" | "Y" | "yes")))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn session(
         &self,
         thread: &Arc<CodexThread>,
@@ -155,6 +268,7 @@ impl Terminal {
         temperature: Option<f64>,
         truncation: TruncationPolicy,
         skel_tools: bool,
+        signals: &mut Signals,
     ) -> anyhow::Result<()> {
         let mut data = json!({"thread_id": id});
         if let Some(value) = temperature {
@@ -168,18 +282,22 @@ impl Terminal {
         loop {
             let mut denied = false;
             let mut counters = Counters::new(cwd.clone(), Some(truncation), skel_tools);
-            let mut ctrl_c = false;
+            let mut running = false;
+            let mut stop = None;
+            // A signal kept from startup ends the run before a turn starts.
             let result = tokio::select! {
-                result = self.turn(thread, prompt, &mut denied, &mut counters) => result,
-                signal = tokio::signal::ctrl_c() => {
-                    signal?;
-                    ctrl_c = true;
-                    Err(Outcome::Cancelled.into())
+                biased;
+                received = signals.recv() => {
+                    stop = Some(received);
+                    Err(received.into_error())
                 }
+                result = self.turn(thread, prompt, &mut denied, &mut running, &mut counters) => result,
             };
             if let Err(err) = result {
                 if !matches!(err.downcast_ref::<Outcome>(), Some(Outcome::Denied)) {
-                    interrupt(thread, self.keep_background && !ctrl_c).await;
+                    // SIGTERM and SIGHUP leave detached servers, as a failure does.
+                    let keep = self.keep_background && stop != Some(Stop::CtrlC);
+                    interrupt(thread, running, keep, &mut counters).await;
                 }
                 let kind = match err.downcast_ref::<Outcome>() {
                     Some(Outcome::Denied) => "turn.denied",
@@ -201,7 +319,7 @@ impl Terminal {
             if self.batch {
                 return Ok(());
             }
-            let Some(next) = self.read_prompt().await? else {
+            let Some(next) = self.read_prompt(signals).await? else {
                 return Ok(());
             };
             if next.trim().is_empty() {
@@ -216,6 +334,7 @@ impl Terminal {
         thread: &Arc<CodexThread>,
         prompt: String,
         denied: &mut bool,
+        running: &mut bool,
         counters: &mut Counters,
     ) -> anyhow::Result<()> {
         let submission = thread
@@ -227,9 +346,13 @@ impl Terminal {
         if let StartIfIdleSubmission::NotSubmitted { reason } = submission {
             bail!("turn was not submitted: {reason:?}");
         }
+        *running = true;
         loop {
             let msg = thread.next_event().await.context("read thread event")?.msg;
             counters.observe(&msg);
+            if matches!(msg, EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_)) {
+                *running = false;
+            }
             match msg {
                 EventMsg::TurnStarted(e) => {
                     self.emit("turn.started", json!({"turn_id":e.turn_id}))?
@@ -258,14 +381,23 @@ impl Terminal {
                     if !self.batch {
                         eprintln!("Patch {:?} {:?}", e.status, e.changes.keys());
                     }
-                    self.emit("patch.finished", json!({"call_id":e.call_id,"status":e.status,"files":e.changes.keys().collect::<Vec<_>>()}))?;
+                    // `json!` panics on a path that is not UTF-8.
+                    let files: Vec<_> = e.changes.keys().map(|p| p.to_string_lossy()).collect();
+                    self.emit(
+                        "patch.finished",
+                        json!({"call_id":e.call_id,"status":e.status,"files":files}),
+                    )?;
                 }
                 EventMsg::ExecApprovalRequest(e) => {
                     // Without an approve option there is nothing to ask.
-                    let details = e
+                    let details = if e
                         .effective_available_decisions()
                         .contains(&ReviewDecision::Approved)
-                        .then(|| json!(e));
+                    {
+                        Some(serde_json::to_value(&e)?)
+                    } else {
+                        None
+                    };
                     let allow = self.approve("command", &e.call_id, details, denied).await?;
                     thread
                         .submit(Op::ExecApproval {
@@ -277,7 +409,7 @@ impl Terminal {
                 }
                 EventMsg::ApplyPatchApprovalRequest(e) => {
                     let allow = self
-                        .approve("patch", &e.call_id, Some(json!(e)), denied)
+                        .approve("patch", &e.call_id, Some(serde_json::to_value(&e)?), denied)
                         .await?;
                     thread
                         .submit(Op::PatchApproval {
@@ -292,7 +424,7 @@ impl Terminal {
                     };
                     let kind = "permissions for this turn";
                     let allow = self
-                        .approve(kind, &e.call_id, Some(json!(e)), denied)
+                        .approve(kind, &e.call_id, Some(serde_json::to_value(&e)?), denied)
                         .await?;
                     reply
                         .send(RequestPermissionsResponse {
@@ -306,7 +438,7 @@ impl Terminal {
                         })
                         .await?;
                 }
-                EventMsg::Warning(e) => eprintln!("warning: {}", e.message),
+                EventMsg::Warning(e) => eprintln!("warning: {}", printable(&e.message)),
                 EventMsg::RequestUserInput(_) => bail!("unsupported question tool"),
                 EventMsg::DynamicToolCallRequest(_) => bail!("unsupported dynamic tool"),
                 EventMsg::ElicitationRequest(_) => bail!("unsupported MCP elicitation"),
@@ -320,7 +452,7 @@ impl Terminal {
                     let answer = e.last_agent_message.filter(|m| !m.trim().is_empty());
                     if let Some(message) = &answer {
                         if !self.batch {
-                            println!("{message}");
+                            println!("{}", printable(message));
                         }
                         self.emit("message", json!({"text":message}))?;
                     }
@@ -345,23 +477,39 @@ impl Terminal {
     }
 }
 
-/// Stop the turn. Unless `keep_background` is set, also stop every command
-/// and the servers commands left running. With it set they stay for the
-/// shutdown, which stops running commands and hands the servers over.
-async fn interrupt(thread: &CodexThread, keep_background: bool) {
+/// Stop the turn if it is `running`. Unless `keep_background` is set, also
+/// stop every command and the servers commands left running. With it set they
+/// stay for the shutdown, which stops running commands and hands the servers
+/// over. The turn's last events, such as its usage, still go to `counters`.
+async fn interrupt(
+    thread: &CodexThread,
+    running: bool,
+    keep_background: bool,
+    counters: &mut Counters,
+) {
     let drain = async {
-        thread.submit(Op::Interrupt).await?;
+        // A turn that already ended has nothing to interrupt or drain.
+        if running {
+            thread.submit(Op::Interrupt).await?;
+        }
         if !keep_background {
             thread.submit(Op::CleanBackgroundTerminals).await?;
         }
-        loop {
-            match thread.next_event().await?.msg {
-                EventMsg::TurnAborted(_)
-                | EventMsg::TurnComplete(_)
-                | EventMsg::ShutdownComplete => return Ok::<_, anyhow::Error>(()),
-                _ => {}
+        if running {
+            loop {
+                let msg = thread.next_event().await?.msg;
+                counters.observe(&msg);
+                if matches!(
+                    msg,
+                    EventMsg::TurnAborted(_)
+                        | EventMsg::TurnComplete(_)
+                        | EventMsg::ShutdownComplete
+                ) {
+                    break;
+                }
             }
         }
+        Ok::<_, anyhow::Error>(())
     };
     if !matches!(timeout(Duration::from_secs(3), drain).await, Ok(Ok(()))) {
         eprintln!("interrupt drain incomplete, shutting down thread");
@@ -384,5 +532,34 @@ mod tests {
             r#"Failed with exit code 1: "\u{1b}[2Jgone""#
         );
         assert!(failure(1, &"x".repeat(5_000)).len() < 300);
+    }
+
+    #[test]
+    fn printable_escapes_terminal_controls_and_hidden_characters() {
+        let text = "ok\tline\n\u{1b}]52;c;eA==\u{7}\r\u{9b}rm \u{202e}txt.exe\u{200b}\u{e0041}";
+        assert_eq!(
+            printable(text),
+            "ok\tline\n\\u{1b}]52;c;eA==\\u{7}\\u{d}\\u{9b}rm \\u{202e}txt.exe\\u{200b}\\u{e0041}"
+        );
+        assert_eq!(printable("naïve 日本語 \"q\" \\"), "naïve 日本語 \"q\" \\");
+        // Joiners shape emoji and scripts such as Persian, so they stay.
+        assert_eq!(
+            printable("👩\u{200d}💻 می\u{200c}خواهم"),
+            "👩\u{200d}💻 می\u{200c}خواهم"
+        );
+    }
+
+    #[test]
+    fn a_signal_cancels_and_names_itself() {
+        let err = Stop::Signal("SIGTERM").into_error();
+        assert!(matches!(
+            err.downcast_ref::<Outcome>(),
+            Some(Outcome::Cancelled)
+        ));
+        assert_eq!(err.to_string(), "stopped by SIGTERM");
+        assert!(matches!(
+            Stop::CtrlC.into_error().downcast_ref::<Outcome>(),
+            Some(Outcome::Cancelled)
+        ));
     }
 }

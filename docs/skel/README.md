@@ -58,15 +58,23 @@ printf '%s\n' "Explain the failing test" | "$agent" exec --profile device-respon
 The interactive prompt reads one line per turn. A blank line after a turn
 or EOF closes the session. Only a terminal can grant an approval. Approvals
 cover one command or patch, or the requested permissions for one turn.
+Text typed before an approval prompt appears is discarded, so it cannot
+answer a request you have not seen.
 Ctrl-C interrupts the current turn, closes background terminals and allows
 up to three seconds to drain events before the ten-second shutdown timeout.
 About two of those seconds are for saving the results of the current group of
 tool calls, so the thread can be resumed even when the disk is slow.
+SIGTERM and SIGHUP cancel the turn the same way, except that they leave
+`--background detached` servers running. A signal that arrives while
+the thread starts takes effect once it has started, before any turn.
 The prompt prints each command as it starts. If one fails, it prints the exit
 code and the last line of output. A command that the sandbox stops at once
 prints `Command denied by sandbox` instead, and secrets in the command are
 redacted, because either could expose a credential. The model still receives
-the output. Declining a request ends the session once the turn finishes.
+the output. The answer, warnings and approval requests show control
+characters and invisible format characters, such as bidi overrides and
+zero-width spaces, as `\u{...}` escapes.
+Declining a request ends the session once the turn finishes.
 Continue with `skel resume`.
 
 `exec`, `--json` and piped stdin select one unattended turn. Batch stdout
@@ -155,7 +163,7 @@ commands or file contents.
 | 1 | Configuration, runtime, model or unsupported request error |
 | 2 | Argument parsing error |
 | 3 | A requested approval was denied, even if the turn failed afterwards |
-| 130 | Cancelled, including after a denial |
+| 130 | Cancelled, including by SIGTERM or SIGHUP and after a denial |
 
 ## Resume safely
 
