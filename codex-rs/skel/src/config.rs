@@ -772,6 +772,31 @@ pub async fn load(
             "ChatGPT requires file credential storage"
         );
     }
+    if claude {
+        // Claude Code keeps its login under these paths on Linux.
+        let user = dirs::home_dir().context("cannot resolve home directory")?;
+        let mut paths = vec![
+            user.join(".claude"),
+            user.join(".claude/.credentials.json"),
+            user.join(".claude.json"),
+        ];
+        if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR") {
+            let dir = config.cwd.join(dir).to_path_buf();
+            paths.push(dir.join(".credentials.json"));
+            paths.push(dir);
+        }
+        let policy = config.permissions.file_system_sandbox_policy();
+        for path in paths {
+            // The policy matches lexically. A linked home has two spellings.
+            let resolved = resolve_missing(&path).unwrap_or_else(|_| path.clone());
+            for path in [path, resolved] {
+                ensure!(
+                    !policy.can_read_local_path_with_cwd(path.as_path(), config.cwd.as_path()),
+                    "Claude Code requires a filesystem policy excluding its login in ~/.claude"
+                );
+            }
+        }
+    }
     config.mcp_servers.set(Default::default())?;
     config.web_search_mode.set(WebSearchMode::Disabled)?;
     config.web_search_mode_was_explicit = true;
@@ -1057,6 +1082,43 @@ stream_max_retries = 4
             let error = check(feature).unwrap_err().to_string();
             assert!(error.contains(feature), "{error}");
         }
+    }
+
+    #[tokio::test]
+    async fn claude_requires_a_policy_hiding_its_login() -> anyhow::Result<()> {
+        let sample = include_str!("../../../docs/skel/claude.config.toml");
+        for (profile, allowed) in [
+            (sample.to_owned(), true),
+            (
+                sample.replace(
+                    "default_permissions = \"project\"",
+                    "sandbox_mode = \"read-only\"",
+                ),
+                false,
+            ),
+        ] {
+            let temp = tempfile::tempdir()?;
+            let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+            let cwd = home.join("work");
+            std::fs::create_dir(&cwd)?;
+            std::fs::write(home.join("claude.config.toml"), profile)?;
+            let result = Box::pin(load(
+                home,
+                "claude".parse()?,
+                Arg0DispatchPaths::default(),
+                true,
+                Some(cwd.to_path_buf()),
+            ))
+            .await;
+            match result {
+                Ok(_) => assert!(allowed),
+                Err(error) => {
+                    assert!(!allowed, "{error:#}");
+                    assert!(error.to_string().contains("excluding its login"), "{error}");
+                }
+            }
+        }
+        Ok(())
     }
 
     #[tokio::test]

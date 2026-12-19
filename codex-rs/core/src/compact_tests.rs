@@ -700,10 +700,16 @@ fn journal_pins_task_and_group_or_stops_compaction() {
     };
     let complete = compact(&items).unwrap();
     assert_eq!(&complete[..4], &items);
+    check_tool_journal_compactable(&items).unwrap();
     items.remove(2);
     let error = compact(&items).unwrap_err();
     assert!(matches!(error.details(), CodexErrorDetails::Fatal(_)));
     assert!(error.to_string().contains("uncertain tool outcome"));
+    // Checked before the summary request, so a refusal records no summary.
+    let error = check_tool_journal_compactable(&items).unwrap_err();
+    assert!(matches!(error.details(), CodexErrorDetails::Fatal(_)));
+    assert!(error.to_string().contains("uncertain tool outcome"));
+    check_tool_journal_compactable(&annotated(vec![user_message("unjournaled")])).unwrap();
 }
 
 #[test]

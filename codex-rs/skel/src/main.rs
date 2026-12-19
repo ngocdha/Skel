@@ -52,6 +52,7 @@ use codex_protocol::protocol::TruncationPolicy;
 use codex_thread_store::LoadThreadHistoryParams;
 use codex_thread_store::ReadThreadParams;
 use terminal::Outcome;
+use terminal::Signals;
 use terminal::Terminal;
 use tokio::time::timeout;
 
@@ -223,19 +224,22 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         batch,
         keep_background: background == BackgroundLifetime::Detached,
     };
+    // Closing the terminal or stopping Skel must still shut the thread down,
+    // so the processes its commands left running are stopped too. Listen
+    // before the thread starts, so a signal during startup is not lost.
+    let mut signals = Signals::new()?;
     let prompt = match prompt {
         Some(text) => text,
-        None => ui.read_prompt().await?.context("no prompt on stdin")?,
+        None => ui
+            .read_prompt(&mut signals)
+            .await?
+            .context("no prompt on stdin")?,
     };
     ensure!(!prompt.trim().is_empty(), "empty prompt");
     let skel_tools = config.features.enabled(Feature::SkelTools);
     for warning in &config.startup_warnings {
         eprintln!("warning: {warning}");
     }
-    // Closing the terminal or stopping Skel must still shut the thread down,
-    // so the processes its commands left running are stopped too. Listen
-    // before the thread starts, so a signal during startup is not lost.
-    let exit_signal = exit_signal()?;
     let (
         manager,
         NewThread {
@@ -243,46 +247,38 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         },
         truncation,
     ) = start(config, &profile, resume, confirm_legacy_route, subscription).await?;
-    let result = tokio::select! {
-        result = ui.session(
+    let result = ui
+        .session(
             &thread,
             thread_id,
             prompt,
             temperature,
             truncation,
             skel_tools,
-        ) => result,
-        name = exit_signal => Err(anyhow::anyhow!("stopped by {name}")),
-    };
+            &mut signals,
+        )
+        .await;
     let shutdown = timeout(Duration::from_secs(10), async {
         let result = thread.shutdown_and_wait().await;
         manager.remove_thread(&thread_id).await;
         result
     })
     .await
-    .context("thread shutdown timed out")?;
-    shutdown.context("shut down thread")?;
-    result
+    .context("thread shutdown timed out")
+    .and_then(|result| result.context("shut down thread"));
+    settle(result, shutdown)
 }
 
-/// Resolve on SIGTERM or SIGHUP with the signal's name.
-#[cfg(unix)]
-fn exit_signal() -> anyhow::Result<impl Future<Output = &'static str>> {
-    use tokio::signal::unix::SignalKind;
-    use tokio::signal::unix::signal;
-    let mut terminate = signal(SignalKind::terminate()).context("listen for SIGTERM")?;
-    let mut hangup = signal(SignalKind::hangup()).context("listen for SIGHUP")?;
-    Ok(async move {
-        tokio::select! {
-            _ = terminate.recv() => "SIGTERM",
-            _ = hangup.recv() => "SIGHUP",
+/// The session's result decides the exit status. A shutdown failure after a
+/// failed, denied or cancelled turn is only reported.
+fn settle(result: anyhow::Result<()>, shutdown: anyhow::Result<()>) -> anyhow::Result<()> {
+    match (result, shutdown) {
+        (Err(err), Err(shutdown)) => {
+            eprintln!("skel: {shutdown:#}");
+            Err(err)
         }
-    })
-}
-
-#[cfg(not(unix))]
-fn exit_signal() -> anyhow::Result<impl Future<Output = &'static str>> {
-    Ok(std::future::pending())
+        (result, shutdown) => result.and(shutdown),
+    }
 }
 
 async fn start(
@@ -457,6 +453,23 @@ mod tests {
                 Some(BackgroundLifetime::Session)
             );
         }
+    }
+
+    #[test]
+    fn a_shutdown_failure_keeps_the_turn_outcome() {
+        let denied = settle(
+            Err(Outcome::Denied.into()),
+            Err(anyhow::anyhow!("thread shutdown timed out")),
+        )
+        .expect_err("denied");
+        assert!(matches!(
+            denied.downcast_ref::<Outcome>(),
+            Some(Outcome::Denied)
+        ));
+        let failed = settle(Ok(()), Err(anyhow::anyhow!("shut down thread")))
+            .expect_err("a shutdown failure after a completed turn fails the run");
+        assert_eq!(failed.to_string(), "shut down thread");
+        assert!(settle(Ok(()), Ok(())).is_ok());
     }
 
     #[test]

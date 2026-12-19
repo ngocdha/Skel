@@ -23,6 +23,10 @@ use super::SIGN_IN;
 use super::Store;
 use super::browser::Grant;
 
+/// Seconds of access token lifetime below which a launch or a session
+/// token request refreshes first.
+pub(super) const REFRESH_FLOOR: i64 = 15 * 60;
+
 pub(super) struct Api {
     auth: RouteAwareClientPool,
     catalog: RouteAwareClientPool,
@@ -82,7 +86,8 @@ pub(super) fn identity(
     checks.set_audience(&[client]);
     checks.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
     checks.validate_nbf = true;
-    checks.leeway = 0;
+    // Tolerate a local clock slightly behind or ahead of the issuer.
+    checks.leeway = 60;
     let claims = jsonwebtoken::decode::<Identity>(token, &key, &checks)
         .ok()
         .context(invalid)?
@@ -190,6 +195,18 @@ impl Api {
             .await
             .ok()
             .context("Invalid ChatGPT token response")?;
+        let refresh_token = tokens.refresh_token.filter(|s| !s.trim().is_empty());
+        // The refresh grant is already spent. Keep its replacement even if the
+        // rest of the response fails the checks below, but use nothing else.
+        if login.is_none()
+            && let (Some(new), Some(creds)) = (&refresh_token, account.credentials.as_mut())
+        {
+            creds.refresh_token = Some(new.clone());
+            store.save()?;
+        }
+        let account = store.data.accounts.get_mut(label).context(SIGN_IN)?;
+        let client = &account.client_id;
+        let old = account.credentials.as_ref();
         ensure!(
             tokens.token_type.eq_ignore_ascii_case("bearer")
                 && !tokens.access_token.trim().is_empty()
@@ -221,7 +238,6 @@ impl Api {
             None if login.is_none() => old.context(SIGN_IN)?.scopes.clone(),
             None => Vec::new(),
         };
-        let refresh_token = tokens.refresh_token.filter(|s| !s.trim().is_empty());
         ensure!(
             login.is_some() || refresh_token.is_some(),
             "Missing rotated ChatGPT refresh token. {SIGN_IN}"
@@ -258,7 +274,10 @@ impl Api {
         )
     }
 
-    pub async fn visible_models(&self, store: &mut Store, label: &str) -> Result<Vec<String>> {
+    /// Return the selected account's access token, refreshing it first when
+    /// less than the floor is left. The caller holds the store lock, so
+    /// concurrent callers refresh once and the rest reuse the saved result.
+    pub async fn session_token(&self, store: &mut Store, label: &str) -> Result<String> {
         let creds = store
             .data
             .accounts
@@ -269,7 +288,8 @@ impl Api {
             "ChatGPT plan permission disabled. Run skel --profile chatgpt login --account {label} --consent"
         );
         ensure!(creds.direct(), "{disabled}");
-        if creds.expires_at <= Utc::now().timestamp() + 60 {
+        // Start every request with enough left for a long turn.
+        if creds.expires_at <= Utc::now().timestamp() + REFRESH_FLOOR {
             self.grant(store, label, None).await?;
         }
         let creds = store.data.accounts[label]
@@ -283,10 +303,15 @@ impl Api {
                 && !creds.access_token.trim_start().starts_with("sk-"),
             "Invalid or expired ChatGPT grant. {SIGN_IN}"
         );
+        Ok(creds.access_token.clone())
+    }
+
+    pub async fn visible_models(&self, store: &mut Store, label: &str) -> Result<Vec<String>> {
+        let access_token = self.session_token(store, label).await?;
         let response = self
             .catalog
             .get(format!("{}/models", self.resource))
-            .bearer_auth(&creds.access_token)
+            .bearer_auth(&access_token)
             .timeout(Duration::from_secs(20))
             .send()
             .await

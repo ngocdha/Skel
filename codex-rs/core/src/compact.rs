@@ -281,6 +281,10 @@ async fn run_compact_task_inner_impl(
     let mut request = crate::hook_runtime::sampling::SamplingRequest::new(
         codex_hooks::SamplingKind::ForegroundCompaction,
     );
+    let mut history = sess.clone_history().await;
+    // Pre-turn and mid-turn summaries reach history before the checkpoint is
+    // built. Refuse an uncompactable journal before asking for one.
+    check_tool_journal_compactable(history.annotated_items())?;
     let compaction_item = TurnItem::ContextCompaction(ContextCompactionItem::new());
     let defer_start = sess.defer_compaction_start(&turn_context, compaction_metadata.phase());
     if !defer_start {
@@ -290,7 +294,6 @@ async fn run_compact_task_inner_impl(
     let (initial_input_for_turn, _) =
         ResolvedUserInput::into_message(&input, LocalImagePreparation::Process);
 
-    let mut history = sess.clone_history().await;
     let input_goal_ids = UserGoalUpdate::message_ids(history.raw_items());
     history.record_items(
         &[initial_input_for_turn.into()],
@@ -799,6 +802,16 @@ pub(crate) fn retain_latest_tool_group(
         }
     }
     Ok(())
+}
+
+/// Run the journal checks of [`retain_latest_tool_group`] and
+/// `Session::replace_compacted_history` on the current history alone.
+fn check_tool_journal_compactable(items: &[ResponseItemEnvelope]) -> CodexResult<()> {
+    let mut selected = BTreeMap::new();
+    retain_latest_tool_group(items, &mut selected)?;
+    let retained = selected.into_values().collect::<Vec<_>>();
+    codex_history::ToolJournalScan::check_replacement(items, &retained)
+        .map_err(|reason| CodexErr::Fatal(format!("cannot safely replace tool journal: {reason}")))
 }
 
 fn build_compacted_history_with_limit(

@@ -157,6 +157,66 @@ fn append_repair_terminates_nonempty_rollout_tail() -> std::io::Result<()> {
 }
 
 #[tokio::test]
+async fn append_repair_drops_a_torn_record_before_the_retry() -> std::io::Result<()> {
+    let home = TempDir::new().expect("temp dir");
+    let rollout_path = home.path().join("rollout.jsonl");
+    let long = format!(
+        "{{\"type\":\"response_item\",\"payload\":\"{}",
+        "x".repeat(100_000)
+    );
+    for (torn, kept) in [
+        ("{\"type\":\"resp", ""),
+        (long.as_str(), ""),
+        ("{\"type\":\"resp", "{\"type\":\"event_msg\"}\n"),
+        (long.as_str(), "{\"type\":\"event_msg\"}\n"),
+    ] {
+        fs::write(&rollout_path, format!("{kept}{torn}"))?;
+        drop(open_log_file(&rollout_path)?);
+        assert_eq!(fs::read_to_string(&rollout_path)?, kept);
+
+        fs::write(&rollout_path, format!("{kept}{torn}"))?;
+        drop(open_rollout_for_append(&rollout_path, /*writer_lock*/ None).await);
+        assert_eq!(fs::read_to_string(&rollout_path)?, kept);
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_append_is_removed_only_when_its_bytes_are_provably_its_own() -> std::io::Result<()> {
+    let home = TempDir::new().expect("temp dir");
+    let rollout_path = home.path().join("rollout.jsonl");
+    let kept = "{\"type\":\"event_msg\"}\n";
+    let line = b"{\"type\":\"response_item\",\"payload\":{}}\n";
+    let start = kept.len() as u64;
+    // A fragment, a record missing only its newline, and a whole line whose
+    // flush failed are all removed before the retry writes the item again.
+    for written in [1, line.len() - 1, line.len()] {
+        fs::write(&rollout_path, [kept.as_bytes(), &line[..written]].concat())?;
+        let mut file = File::options()
+            .read(true)
+            .append(true)
+            .open(&rollout_path)?;
+        remove_failed_append(&mut file, start, line)?;
+        assert_eq!(fs::read_to_string(&rollout_path)?, kept);
+    }
+    // Bytes this append did not write stay.
+    for other in [
+        &b"{\"type\":\"other\"}"[..],
+        &[line.as_slice(), b"x"].concat(),
+    ] {
+        let contents = [kept.as_bytes(), other].concat();
+        fs::write(&rollout_path, &contents)?;
+        let mut file = File::options()
+            .read(true)
+            .append(true)
+            .open(&rollout_path)?;
+        remove_failed_append(&mut file, start, line)?;
+        assert_eq!(fs::read(&rollout_path)?, contents);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn opening_existing_rollout_preserves_modified_time() -> std::io::Result<()> {
     let home = TempDir::new().expect("temp dir");
     let rollout_path = home.path().join("rollout.jsonl");

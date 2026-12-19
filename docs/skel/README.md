@@ -58,15 +58,23 @@ printf '%s\n' "Explain the failing test" | "$agent" exec --profile device-respon
 The interactive prompt reads one line per turn. A blank line after a turn
 or EOF closes the session. Only a terminal can grant an approval. Approvals
 cover one command or patch, or the requested permissions for one turn.
+Text typed before an approval prompt appears is discarded, so it cannot
+answer a request you have not seen.
 Ctrl-C interrupts the current turn, closes background terminals and allows
 up to three seconds to drain events before the ten-second shutdown timeout.
 About two of those seconds are for saving the results of the current group of
 tool calls, so the thread can be resumed even when the disk is slow.
+SIGTERM and SIGHUP cancel the turn the same way, except that they leave
+`--background detached` servers running. A signal that arrives while
+the thread starts takes effect once it has started, before any turn.
 The prompt prints each command as it starts. If one fails, it prints the exit
 code and the last line of output. A command that the sandbox stops at once
 prints `Command denied by sandbox` instead, and secrets in the command are
 redacted, because either could expose a credential. The model still receives
-the output. Declining a request ends the session once the turn finishes.
+the output. The answer, warnings and approval requests show control
+characters and invisible format characters, such as bidi overrides and
+zero-width spaces, as `\u{...}` escapes.
+Declining a request ends the session once the turn finishes.
 Continue with `skel resume`.
 
 `exec`, `--json` and piped stdin select one unattended turn. Batch stdout
@@ -96,13 +104,15 @@ For an unattended run whose results are checked after Skel exits,
 one small process that reads their output and discards it, so a server
 neither blocks nor dies of SIGPIPE, and it exits once the servers close their
 output. Commands that are still running, servers stopped with `wait_command`
-(even if Skel exits before the stop finishes), and servers under the Linux
-sandbox, whose namespace ends with Skel, are still stopped. So are all
-servers on Ctrl-C: a run aborted by hand has nothing left to check them. A
+(even if Skel exits before the stop finishes), servers under the Linux
+sandbox, whose namespace ends with Skel, and servers started by a `tty`
+command, whose terminal hangs up once Skel exits, are still stopped. So are
+all servers on Ctrl-C: a run aborted by hand has nothing left to check them. A
 turn that fails or that Skel aborts for another reason leaves the servers
 running like a turn that completes, and so do SIGTERM and SIGHUP, which is
 what a harness sends on a timeout. Skel refuses the flag in an interactive
-session. Stop the servers yourself when the checks finish.
+session. Stop the servers yourself when the checks finish. A server that
+must outlive Skel has to start from a command without `tty`.
 
 A declined approval emits `approval.denied` at once, with its `kind` and
 `call_id`. If the turn then fails or is cancelled, the final record keeps that
@@ -155,7 +165,7 @@ commands or file contents.
 | 1 | Configuration, runtime, model or unsupported request error |
 | 2 | Argument parsing error |
 | 3 | A requested approval was denied, even if the turn failed afterwards |
-| 130 | Cancelled, including after a denial |
+| 130 | Cancelled, including by SIGTERM or SIGHUP and after a denial |
 
 ## Resume safely
 
@@ -316,7 +326,9 @@ and [`read`](../../codex-rs/skel/src/read.rs). Both protocols use the same
 `read` handler. It opens a file under the turn’s filesystem permissions
 without starting a shell. For example, `{"path":"src/main.rs","offset":21,"limit":10}`
 requests lines 21 through 30 relative to the working directory. Absolute
-paths also work within those permissions.
+paths also work within those permissions. A path containing `..` is
+refused, because dropping the segment before it as text can step over a
+symbolic link and open a different file than the shell would.
 
 Commands run on plain pipes with stdin closed unless `tty` is true.
 `write_stdin` waits for any running command or interrupts it with Ctrl-C, and
@@ -683,7 +695,16 @@ Skel checks the model against the selected grant on each launch. It
 streams `POST https://api.openai.com/v1/responses` with `store=false`
 and local history. It disables redirects, automatic retries and key
 fallback. If the plan or app reaches a limit, check Usage before resuming.
-A new process refreshes a near-expiry token. Resume requires the same
+Launch refreshes a token with less than 15 minutes left. During the
+session Skel gets its bearer by rerunning itself as the hidden
+`skel --profile chatgpt session-token --account LABEL` command, which
+prints the saved token, refreshing it first under the credential lock when
+less than 15 minutes are left. The session reruns it every 5 minutes and
+once after a 401, then retries that request once. A second 401 ends the
+turn. Concurrent requests and processes wait for the lock and reuse one
+refresh, so the single-use refresh token is spent once. A 401 for a token
+the server revoked early is not repaired until it nears expiry; sign in
+again. Resume requires the same
 registration, subject, account label, model, working directory and tool
 policy. A legacy thread without a route cannot be resumed here.
 
@@ -708,8 +729,11 @@ Login and refresh stay with Claude Code. The [probe report](claude-probe.md)
 describes the billing and isolation checks.
 
 Place [claude.config.toml](claude.config.toml) in the Skel home as
-`claude.config.toml`. Keep the read-only, on-request defaults for interactive
-approval. The example selects the built-in catalog. Remove any inherited
+`claude.config.toml`. Keep the workspace read-only and on-request defaults for
+interactive approval. Claude Code keeps its login in `~/.claude` and
+`~/.claude.json` on Linux, so Skel rejects a filesystem policy that lets
+tools read them, or `CLAUDE_CONFIG_DIR` when set. Start in a project, not in
+your home directory itself. The example selects the built-in catalog. Remove any inherited
 `model_catalog_json` or Responses-only settings from this profile.
 The `chat` setting selects the ordered text and tool projection. The
 `claude-code://team` marker cannot serve HTTP requests.
@@ -931,7 +955,7 @@ tree based on `420c4962bb`. Its SHA-256 was
 | Hosted Chat | 13 recovery cases passed over loopback TLS. Partial groups and a changed host stopped before a proxy connection. | Pending |
 | Hosted Responses | Five [loopback TLS cases](../../scripts/verify_skel_hosted_responses.py) passed, including HTTP fallback after a rejected upgrade, repair and cold resume with a rotated synthetic key. | Pending |
 | Custom hosted Responses | Seven [loopback TLS cases](../../scripts/verify_skel_custom_responses.py), four verifier cases and 23 [recovery cases](../../scripts/verify_skel_recovery.py) passed, including interrupted writes and a torn checkpoint. | [DeepSeek Flash](#verify-deepseek-responses) passed default and zero-temperature probes, a verified repair, [post-turn compaction and cold resume](#check-compaction-and-resume), and [again](#repeat-on-the-phase-4-code) on the Phase 4 code. Crash tests used loopback only. |
-| Claude Code Team | 26 [fixture cases](../../scripts/verify_skel_claude.py) passed, including rejected credentials, policy change, duplicate proposals, quota recovery, denial and child cancellation. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64. Never run live on Linux. [No more live runs are planned](../../skel-history.md#subscription-only-qualification). |
+| Claude Code Team | 27 [fixture cases](../../scripts/verify_skel_claude.py) passed, including rejected credentials, policy change, duplicate proposals, quota recovery, denial, and child cancellation by Ctrl-C or SIGTERM. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64. Never run live on Linux. [No more live runs are planned](../../skel-history.md#subscription-only-qualification). |
 | ChatGPT subscription | [Browser callback](../../codex-rs/skel/src/chatgpt/browser.rs), [signed-token and refresh tests](../../codex-rs/skel/src/chatgpt_tests.rs) and [credential isolation](../../scripts/verify_agent_routes.py) passed on macOS arm64. | Open-source sign-in and public catalog access passed. [Automated browser spending check](#check-spending-controls-on-a-personal-plan) passed on macOS for one Plus account. Batch and interactive repairs, cold resume, denial and interruption passed on macOS arm64. Direct CLI access to billing settings, live refresh and sign-out qualification, and native Linux checks remain open. |
 
 On 15 December, Skel registered with OpenAI’s open-source browser flow

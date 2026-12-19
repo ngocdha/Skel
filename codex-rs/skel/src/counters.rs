@@ -258,7 +258,7 @@ impl Counters {
             },
             EventMsg::Error(e) => self.error(e.codex_error_info.as_ref()),
             EventMsg::TurnAborted(e) => {
-                self.error_code = Some((&e.reason).into());
+                self.error_code.get_or_insert((&e.reason).into());
             }
             EventMsg::TurnComplete(e) => match &e.error {
                 Some(error) => self.error(error.codex_error_info.as_ref()),
@@ -273,8 +273,10 @@ impl Counters {
         }
     }
 
+    /// Keep the first cause: the abort that follows a failed turn's interrupt
+    /// must not replace the failure's code.
     fn error(&mut self, info: Option<&CodexErrorInfo>) {
-        if let Some(info) = info {
+        if let (None, Some(info)) = (self.error_code, info) {
             self.error_code = Some(info.into());
         }
     }
@@ -764,6 +766,15 @@ mod tests {
         assert_eq!(
             aborted.stop_reason("turn.cancelled"),
             "cancelled:interrupted"
+        );
+        let interrupted = feed(&[
+            event(json!({"type":"error","message":"m",
+                "codex_error_info":"context_window_exceeded"})),
+            event(json!({"type":"turn_aborted","turn_id":"t","reason":"interrupted"})),
+        ]);
+        assert_eq!(
+            interrupted.stop_reason("turn.failed"),
+            "failed:context_window_exceeded"
         );
         let empty = feed(&[complete(Some(" \n"))]);
         assert_eq!(empty.stop_reason("turn.failed"), "empty_answer");

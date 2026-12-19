@@ -123,6 +123,18 @@ impl LingerLaunch {
             inherited_fds,
         })
     }
+
+    /// The launch's descriptors, keeping the kind the request asked for.
+    fn child_fds(&self, requested: codex_utils_pty::ChildFds<'_>) -> codex_utils_pty::ChildFds<'_> {
+        match requested {
+            codex_utils_pty::ChildFds::Inherited(_) => {
+                codex_utils_pty::ChildFds::Inherited(&self.inherited_fds)
+            }
+            codex_utils_pty::ChildFds::Attached(_) => {
+                codex_utils_pty::ChildFds::Attached(&self.inherited_fds)
+            }
+        }
+    }
 }
 
 /// Spawn a process using the backend selected by the prepared sandbox request.
@@ -202,14 +214,7 @@ pub async fn spawn_process(request: SpawnRequest<'_>) -> Result<SpawnedProcess> 
         Some(launch) => (
             launch.program.as_os_str(),
             launch.args.as_slice(),
-            match request.inherited_fds {
-                codex_utils_pty::ChildFds::Inherited(_) => {
-                    codex_utils_pty::ChildFds::Inherited(&launch.inherited_fds)
-                }
-                codex_utils_pty::ChildFds::Attached(_) => {
-                    codex_utils_pty::ChildFds::Attached(&launch.inherited_fds)
-                }
-            },
+            launch.child_fds(request.inherited_fds),
         ),
         None => (request.program, request.args, request.inherited_fds),
     };
@@ -257,3 +262,7 @@ pub async fn spawn_process(request: SpawnRequest<'_>) -> Result<SpawnedProcess> 
     };
     spawned.map(finish_spawn)
 }
+
+#[cfg(all(test, unix))]
+#[path = "spawn_tests.rs"]
+mod tests;

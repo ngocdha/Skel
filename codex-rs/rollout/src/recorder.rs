@@ -2107,19 +2107,47 @@ async fn open_rollout_for_append(
     Ok((path, tokio::fs::File::from_std(file), ordinal_state))
 }
 
+/// A failed append can leave part of a record. Remove that fragment before the
+/// record is written again, so the retry leaves no unreadable line behind. A
+/// final record that only lacks its newline is kept.
 fn ensure_rollout_is_newline_terminated(file: &mut File) -> std::io::Result<()> {
-    if file.metadata()?.len() == 0 {
+    let len = file.metadata()?.len();
+    if len == 0 {
         return Ok(());
     }
 
     file.seek(SeekFrom::End(-1))?;
     let mut final_byte = [0];
     file.read_exact(&mut final_byte)?;
-    if final_byte[0] != b'\n' {
-        file.write_all(b"\n")?;
-        file.flush()?;
+    if final_byte[0] == b'\n' {
+        return Ok(());
     }
-    Ok(())
+    let start = last_line_start(file, len)?;
+    file.seek(SeekFrom::Start(start))?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail)?;
+    if serde_json::from_slice::<Value>(&tail).is_ok() {
+        file.write_all(b"\n")?;
+    } else {
+        file.set_len(start)?;
+    }
+    file.flush()
+}
+
+fn last_line_start(file: &mut File, len: u64) -> std::io::Result<u64> {
+    let mut chunk = vec![0; 64 * 1024];
+    let mut end = len;
+    while end > 0 {
+        let start = end.saturating_sub(chunk.len() as u64);
+        let buf = &mut chunk[..(end - start) as usize];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(buf)?;
+        if let Some(pos) = buf.iter().rposition(|&byte| byte == b'\n') {
+            return Ok(start + pos as u64 + 1);
+        }
+        end = start;
+    }
+    Ok(0)
 }
 
 struct JsonlWriter {
@@ -2158,10 +2186,56 @@ impl JsonlWriter {
     async fn write_line(&mut self, item: &impl serde::Serialize) -> std::io::Result<()> {
         let mut json = serde_json::to_string(item)?;
         json.push('\n');
-        self.file.write_all(json.as_bytes()).await?;
-        self.file.flush().await?;
-        Ok(())
+        let start = self.file.metadata().await?.len();
+        let result = async {
+            self.file.write_all(json.as_bytes()).await?;
+            self.file.flush().await
+        }
+        .await;
+        if result.is_err() {
+            // The caller keeps the item and writes it again. Remove what this
+            // attempt wrote so the retry leaves neither a fragment nor, when
+            // only the newline or the flush failed, a second copy. If this
+            // fails, reopening the file drops a fragment but must keep a
+            // complete record, which resume then reads as a duplicate.
+            let removed = match self.file.try_clone().await {
+                Ok(file) => {
+                    let mut file = file.into_std().await;
+                    tokio::task::spawn_blocking(move || {
+                        remove_failed_append(&mut file, start, json.as_bytes())
+                    })
+                    .await
+                    .map_err(IoError::other)
+                    .and_then(|removed| removed)
+                }
+                Err(err) => Err(err),
+            };
+            if let Err(err) = removed {
+                warn!("failed to remove a failed rollout append: {err}");
+            }
+        }
+        result
     }
+}
+
+/// Truncate `file` back to `start` when everything after it is a prefix of
+/// `line`, the bytes a failed append was writing. Bytes that are not provably
+/// that append's are kept.
+fn remove_failed_append(file: &mut File, start: u64, line: &[u8]) -> std::io::Result<()> {
+    let len = file.metadata()?.len();
+    let Some(written) = len.checked_sub(start).filter(|&n| n > 0) else {
+        return Ok(());
+    };
+    if written > line.len() as u64 {
+        return Ok(());
+    }
+    let mut tail = vec![0; written as usize];
+    file.seek(SeekFrom::Start(start))?;
+    file.read_exact(&mut tail)?;
+    if line.starts_with(&tail) {
+        file.set_len(start)?;
+    }
+    Ok(())
 }
 
 impl From<codex_state::ThreadsPage> for ThreadsPage {

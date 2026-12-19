@@ -1,5 +1,6 @@
 use super::*;
 use crate::tools::handlers::apply_patch_spec::create_apply_patch_freeform_tool;
+use codex_protocol::error::CodexErrorDetails;
 use codex_tools::ResponsesApiTool;
 use pretty_assertions::assert_eq;
 
@@ -210,4 +211,580 @@ fn recorded_write_stdin_replays_after_the_rename() {
         r#"{"session_id":1000}"#.into(),
     )];
     assert!(validate_batch(&catalog, renamed, "again").is_err());
+}
+
+fn call(id: &str, call_id: &str) -> ResponseItem {
+    item(json!({
+        "type":"function_call","id":id,"call_id":call_id,
+        "name":"read","arguments":"{\"path\":\"a\"}"
+    }))
+}
+
+fn reply(call_id: &str, text: &str) -> ResponseItem {
+    item(json!({"type":"function_call_output","call_id":call_id,"output":text}))
+}
+
+fn message(role: &str, id: Option<&str>, text: &str) -> ResponseItem {
+    let kind = if role == "assistant" {
+        "output_text"
+    } else {
+        "input_text"
+    };
+    let mut value = json!({"type":"message","role":role,"content":[{"type":kind,"text":text}]});
+    if let Some(id) = id {
+        value["id"] = json!(id);
+    }
+    item(value)
+}
+
+fn wire_history(input: Vec<ResponseItem>) -> Result<Value> {
+    let mut prompt = sample();
+    prompt.input = input;
+    history(&prompt, false).map(|messages| serde_json::to_value(messages).unwrap())
+}
+
+fn invalid_message(err: &CodexErr) -> String {
+    match err.details() {
+        CodexErrorDetails::InvalidRequest(message) => message.clone(),
+        other => panic!("expected InvalidRequest, got {other:?}"),
+    }
+}
+
+fn history_error(input: Vec<ResponseItem>) -> String {
+    match wire_history(input) {
+        Err(err) => invalid_message(&err),
+        Ok(wire) => panic!("expected an error, got {wire}"),
+    }
+}
+
+fn read_call(id: &str) -> Value {
+    json!({"type":"function","id":id,"function":{"name":"read","arguments":"{\"path\":\"a\"}"}})
+}
+
+#[test]
+fn history_rejects_malformed_tool_groups_and_items() {
+    let cases: Vec<(&str, Vec<ResponseItem>, &str)> = vec![
+        (
+            "group ends before its second call",
+            vec![call("fc_chat_g_0_2", "a"), reply("a", "ok")],
+            "incomplete tool group",
+        ),
+        (
+            "second call has no reply",
+            vec![
+                call("fc_chat_g_0_2", "a"),
+                call("fc_chat_g_1_2", "b"),
+                reply("a", "ok"),
+            ],
+            "incomplete tool group",
+        ),
+        (
+            "same call answered twice inside the group",
+            vec![
+                call("fc_chat_g_0_2", "a"),
+                reply("a", "ok"),
+                reply("a", "again"),
+                call("fc_chat_g_1_2", "b"),
+            ],
+            "duplicate tool reply",
+        ),
+        (
+            "second call carries the wrong index",
+            vec![
+                call("fc_chat_g_0_2", "a"),
+                call("fc_chat_g_0_2", "b"),
+                reply("a", "ok"),
+                reply("b", "ok"),
+            ],
+            "inconsistent tool group",
+        ),
+        (
+            "second call belongs to another group",
+            vec![
+                call("fc_chat_g_0_2", "a"),
+                call("fc_chat_h_1_2", "b"),
+                reply("a", "ok"),
+                reply("b", "ok"),
+            ],
+            "inconsistent tool group",
+        ),
+        (
+            "second call disagrees on the count",
+            vec![
+                call("fc_chat_g_0_2", "a"),
+                call("fc_chat_g_1_3", "b"),
+                reply("a", "ok"),
+                reply("b", "ok"),
+            ],
+            "inconsistent tool group",
+        ),
+        (
+            "reply names a call outside the group",
+            vec![call("fc_chat_g_0_1", "a"), reply("other", "ok")],
+            "unmatched tool call",
+        ),
+        (
+            "two calls, one reply for a stranger",
+            vec![
+                call("fc_chat_g_0_2", "a"),
+                call("fc_chat_g_1_2", "b"),
+                reply("a", "ok"),
+                reply("c", "ok"),
+            ],
+            "unmatched tool call",
+        ),
+        (
+            "reply without a call",
+            vec![reply("a", "ok")],
+            "unsupported history item or orphan tool output",
+        ),
+        (
+            "reply after its group already closed",
+            vec![
+                call("fc_chat_g_0_1", "a"),
+                reply("a", "ok"),
+                reply("a", "again"),
+            ],
+            "unsupported history item or orphan tool output",
+        ),
+        (
+            "image tool output",
+            vec![
+                call("fc_chat_g_0_1", "a"),
+                item(json!({
+                    "type":"function_call_output","call_id":"a",
+                    "output":[{"type":"input_image","image_url":"data:image/png;base64,AA=="}]
+                })),
+            ],
+            "non-text tool output",
+        ),
+        (
+            "encrypted message",
+            vec![item(json!({
+                "type":"message","role":"assistant","encrypted_content":"opaque",
+                "content":[{"type":"output_text","text":"hi"}]
+            }))],
+            "unsupported history item or orphan tool output",
+        ),
+        (
+            "image message",
+            vec![item(json!({
+                "type":"message","role":"user",
+                "content":[{"type":"input_image","image_url":"data:image/png;base64,AA=="}]
+            }))],
+            "only text messages are supported",
+        ),
+        (
+            "unknown role",
+            vec![message("tool", None, "hi")],
+            "unsupported message role",
+        ),
+        (
+            "message interrupts a group",
+            vec![call("fc_chat_g_0_1", "a"), message("user", None, "stop")],
+            "interrupted or unsupported tool group",
+        ),
+        (
+            "custom tool other than apply_patch",
+            vec![item(json!({
+                "type":"custom_tool_call","id":"fc_chat_g_0_1","call_id":"a",
+                "name":"other","input":"x"
+            }))],
+            "interrupted or unsupported tool group",
+        ),
+        (
+            "call outside any Chat group",
+            vec![call("fc_other", "a"), reply("a", "ok")],
+            "missing Chat group boundary",
+        ),
+        (
+            "group opens with a later call",
+            vec![call("fc_chat_g_1_2", "b")],
+            "missing Chat group boundary",
+        ),
+    ];
+    for (case, input, expected) in cases {
+        assert_eq!(
+            history_error(input),
+            format!("Chat Completions: {expected}"),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn history_emits_replies_in_call_order() {
+    let interleaved = vec![
+        call("fc_chat_g_0_2", "a"),
+        reply("a", "first"),
+        call("fc_chat_g_1_2", "b"),
+        reply("b", "second"),
+    ];
+    let reversed = vec![
+        call("fc_chat_g_0_2", "a"),
+        call("fc_chat_g_1_2", "b"),
+        reply("b", "second"),
+        reply("a", "first"),
+    ];
+    // A reply recorded before the next call of its batch.
+    let early = vec![
+        call("fc_chat_g_0_2", "a"),
+        reply("b", "second"),
+        call("fc_chat_g_1_2", "b"),
+        reply("a", "first"),
+    ];
+    let expected = json!([
+        {"role":"system","content":"base"},
+        {"role":"assistant","content":null,"tool_calls":[read_call("a"), read_call("b")]},
+        {"role":"tool","tool_call_id":"a","content":"first"},
+        {"role":"tool","tool_call_id":"b","content":"second"}
+    ]);
+    for (case, input) in [
+        ("interleaved", interleaved),
+        ("reversed", reversed),
+        ("early", early),
+    ] {
+        assert_eq!(wire_history(input).unwrap(), expected, "{case}");
+    }
+}
+
+#[test]
+fn history_merges_assistant_text_only_from_the_same_model_step() {
+    let group = |text: Option<&str>| {
+        vec![
+            json!({"role":"assistant","content":text,"tool_calls":[read_call("a")]}),
+            json!({"role":"tool","tool_call_id":"a","content":"ok"}),
+        ]
+    };
+    let separate = |text: &str| {
+        let mut messages = vec![
+            json!({"role":"system","content":"base"}),
+            json!({"role":"assistant","content":text}),
+        ];
+        messages.extend(group(None));
+        Value::Array(messages)
+    };
+    let tail = || vec![call("fc_chat_g_0_1", "a"), reply("a", "ok")];
+    let with = |prefix: Vec<ResponseItem>| {
+        let mut input = prefix;
+        input.extend(tail());
+        input
+    };
+
+    let mut merged = vec![json!({"role":"system","content":"base"})];
+    merged.extend(group(Some("checking")));
+    assert_eq!(
+        wire_history(with(vec![message(
+            "assistant",
+            Some("msg_chat_g"),
+            "checking"
+        )]))
+        .unwrap(),
+        Value::Array(merged),
+        "same group id"
+    );
+    assert_eq!(
+        wire_history(with(vec![message(
+            "assistant",
+            Some("msg_chat_other"),
+            "checking"
+        )]))
+        .unwrap(),
+        separate("checking"),
+        "other group id"
+    );
+    assert_eq!(
+        wire_history(with(vec![message(
+            "assistant",
+            Some("msg_chat_g_extra"),
+            "checking"
+        )]))
+        .unwrap(),
+        separate("checking"),
+        "group id prefix"
+    );
+    assert_eq!(
+        wire_history(with(vec![message("assistant", None, "checking")])).unwrap(),
+        separate("checking"),
+        "no id"
+    );
+
+    // A matching id that is not adjacent to the group stays separate.
+    let mut expected = vec![
+        json!({"role":"system","content":"base"}),
+        json!({"role":"assistant","content":"checking"}),
+        json!({"role":"user","content":"wait"}),
+    ];
+    expected.extend(group(None));
+    assert_eq!(
+        wire_history(with(vec![
+            message("assistant", Some("msg_chat_g"), "checking"),
+            message("user", None, "wait"),
+        ]))
+        .unwrap(),
+        Value::Array(expected),
+        "not adjacent"
+    );
+
+    // Only assistant text merges, even if a user message carries the id.
+    let mut expected = vec![
+        json!({"role":"system","content":"base"}),
+        json!({"role":"user","content":"checking"}),
+    ];
+    expected.extend(group(None));
+    assert_eq!(
+        wire_history(with(vec![message("user", Some("msg_chat_g"), "checking")])).unwrap(),
+        Value::Array(expected),
+        "user role"
+    );
+}
+
+#[test]
+fn group_start_parses_group_and_count() {
+    let id_of = |id: &str| call(id, "a");
+    for (id, group, count) in [
+        ("fc_chat_g_0_1", "g", 1),
+        ("fc_chat_g_0_64", "g", 64),
+        ("fc_chat_a_0_b_0_2", "a_0_b", 2),
+        ("fc_chat_x_0_0_3", "x_0", 3),
+        ("fc_chat_0_0_1", "0", 1),
+        ("fc_chat__0_1", "", 1),
+    ] {
+        let item = id_of(id);
+        assert_eq!(group_start(&item).unwrap(), (group, count), "{id}");
+    }
+    for (id, expected) in [
+        ("fc_chat_g_0_0", "invalid Chat group size"),
+        ("fc_chat_g_0_65", "invalid Chat group size"),
+        ("fc_chat_g_0_x", "invalid Chat group size"),
+        ("fc_chat_g_0_1_2", "invalid Chat group size"),
+        ("fc_chat_g_0_", "invalid Chat group size"),
+        ("fc_chat_g_1_2", "missing Chat group boundary"),
+        ("fc_g_0_1", "missing Chat group boundary"),
+        ("g_0_1", "missing Chat group boundary"),
+    ] {
+        let item = id_of(id);
+        let Err(err) = group_start(&item) else {
+            panic!("{id} should be rejected");
+        };
+        let message = invalid_message(&err);
+        assert_eq!(message, format!("Chat Completions: {expected}"), "{id}");
+    }
+    let unnamed = item(json!({
+        "type":"function_call","call_id":"a","name":"read","arguments":"{}"
+    }));
+    let Err(err) = group_start(&unnamed) else {
+        panic!("a call without an id should be rejected");
+    };
+    assert_eq!(
+        invalid_message(&err),
+        "Chat Completions: missing Chat group boundary"
+    );
+}
+
+fn schema(value: Value) -> JsonSchema {
+    serde_json::from_value(value).unwrap()
+}
+
+#[test]
+fn accepts_checks_each_supported_keyword() {
+    let cases = [
+        (json!({"type":"string"}), json!("x"), true),
+        (json!({"type":"string"}), json!(1), false),
+        (json!({"type":"boolean"}), json!(false), true),
+        (json!({"type":"boolean"}), json!("false"), false),
+        (json!({"type":"null"}), json!(null), true),
+        (json!({"type":"null"}), json!(0), false),
+        (json!({"type":"number"}), json!(1.5), true),
+        (json!({"type":"number"}), json!(-2), true),
+        (json!({"type":"number"}), json!("1"), false),
+        (json!({"type":"integer"}), json!(1), true),
+        (json!({"type":"integer"}), json!(-1), true),
+        (json!({"type":"integer"}), json!(u64::MAX), true),
+        // Stricter than JSON Schema, which counts 1.0 as an integer.
+        (json!({"type":"integer"}), json!(1.0), false),
+        (json!({"type":"integer"}), json!(1.5), false),
+        (json!({"type":"string","enum":["a","b"]}), json!("b"), true),
+        (json!({"type":"string","enum":["a","b"]}), json!("c"), false),
+        // The enum and the type must both hold.
+        (json!({"type":"string","enum":["a",1]}), json!(1), false),
+        (json!({"enum":["a"]}), json!("a"), false),
+        (json!({"type":"array"}), json!([1, "x"]), true),
+        (json!({"type":"array"}), json!({}), false),
+        (json!({"type":"array","minItems":2}), json!([1, 2]), true),
+        (json!({"type":"array","minItems":2}), json!([1]), false),
+        (json!({"type":"array","minItems":0}), json!([]), true),
+        (
+            json!({"type":"array","items":{"type":"array","items":{"type":"integer"},"minItems":1}}),
+            json!([[1], [2, 3]]),
+            true,
+        ),
+        (
+            json!({"type":"array","items":{"type":"array","items":{"type":"integer"},"minItems":1}}),
+            json!([[1], []]),
+            false,
+        ),
+        (
+            json!({"type":"array","items":{"type":"array","items":{"type":"integer"}}}),
+            json!([[1], ["x"]]),
+            false,
+        ),
+        (json!({"type":"object"}), json!({"any":1}), true),
+        (json!({"type":"object"}), json!([]), false),
+        (
+            json!({"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}),
+            json!({"a":"x"}),
+            true,
+        ),
+        (
+            json!({"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}),
+            json!({}),
+            false,
+        ),
+        (
+            json!({"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}),
+            json!({"a":1}),
+            false,
+        ),
+        // Optional properties are type checked when present.
+        (
+            json!({"type":"object","properties":{"a":{"type":"string"}}}),
+            json!({"a":1}),
+            false,
+        ),
+        // A required key with no property schema only needs to exist.
+        (
+            json!({"type":"object","required":["a"]}),
+            json!({"a":[1]}),
+            true,
+        ),
+        (
+            json!({"type":"object","properties":{"a":{"type":"string"}}}),
+            json!({"a":"x","b":2}),
+            true,
+        ),
+        (
+            json!({"type":"object","properties":{"a":{"type":"string"}},"additionalProperties":true}),
+            json!({"a":"x","b":2}),
+            true,
+        ),
+        (
+            json!({"type":"object","properties":{"a":{"type":"string"}},"additionalProperties":false}),
+            json!({"a":"x","b":2}),
+            false,
+        ),
+        (
+            json!({"type":"object","properties":{"outer":{
+                "type":"object","properties":{"inner":{"type":"integer"}},
+                "required":["inner"],"additionalProperties":false
+            }}}),
+            json!({"outer":{"inner":1},"sibling":true}),
+            true,
+        ),
+        (
+            json!({"type":"object","properties":{"outer":{
+                "type":"object","properties":{"inner":{"type":"integer"}},
+                "required":["inner"],"additionalProperties":false
+            }}}),
+            json!({"outer":{"inner":1,"extra":true}}),
+            false,
+        ),
+        (
+            json!({"type":"object","properties":{"outer":{
+                "type":"object","properties":{"inner":{"type":"integer"}},
+                "required":["inner"],"additionalProperties":false
+            }}}),
+            json!({"outer":{}}),
+            false,
+        ),
+        (
+            json!({"type":"object","properties":{"list":{
+                "type":"array","items":{"type":"object","properties":{"n":{"type":"integer"}},
+                "additionalProperties":false}
+            }}}),
+            json!({"list":[{"n":1},{"n":2}]}),
+            true,
+        ),
+        (
+            json!({"type":"object","properties":{"list":{
+                "type":"array","items":{"type":"object","properties":{"n":{"type":"integer"}},
+                "additionalProperties":false}
+            }}}),
+            json!({"list":[{"n":1},{"m":2}]}),
+            false,
+        ),
+    ];
+    for (schema_value, value, expected) in cases {
+        assert_eq!(
+            accepts(&schema(schema_value.clone()), &value),
+            expected,
+            "schema {schema_value} with value {value}"
+        );
+    }
+}
+
+#[test]
+fn supported_rejects_keywords_the_validator_ignores() {
+    for (value, expected) in [
+        (json!({"type":"string"}), true),
+        (json!({"type":"object","additionalProperties":false}), true),
+        (json!({"type":"object","additionalProperties":true}), true),
+        (
+            json!({"type":"array","items":{"type":"string","enum":["a"]},"minItems":1}),
+            true,
+        ),
+        (json!({}), false),
+        (json!({"type":["string","null"]}), false),
+        (json!({"type":"string","anyOf":[{"type":"string"}]}), false),
+        (json!({"type":"string","oneOf":[{"type":"string"}]}), false),
+        (json!({"type":"string","allOf":[{"type":"string"}]}), false),
+        (json!({"type":"object","$ref":"#/$defs/a"}), false),
+        (
+            json!({"type":"object","$defs":{"a":{"type":"string"}}}),
+            false,
+        ),
+        (
+            json!({"type":"object","definitions":{"a":{"type":"string"}}}),
+            false,
+        ),
+        (json!({"type":"string","encrypted":true}), false),
+        (
+            json!({"type":"object","additionalProperties":{"type":"string"}}),
+            false,
+        ),
+        (
+            json!({"type":"array","items":{"anyOf":[{"type":"string"}]}}),
+            false,
+        ),
+        (
+            json!({"type":"object","properties":{"a":{"type":"object","additionalProperties":{"type":"string"}}}}),
+            false,
+        ),
+        (
+            json!({"type":"object","properties":{"a":{"type":"array","items":{"$ref":"#"}}}}),
+            false,
+        ),
+    ] {
+        assert_eq!(supported(&schema(value.clone())), expected, "{value}");
+    }
+    // A declared tool with an unsupported schema fails at request time.
+    let mut prompt = sample();
+    prompt.tools = vec![ToolSpec::Function(ResponsesApiTool {
+        name: "lookup".into(),
+        description: "Look up".into(),
+        parameters: schema(json!({
+            "type":"object","properties":{"q":{"anyOf":[{"type":"string"},{"type":"null"}]}}
+        })),
+        defer_loading: None,
+        strict: false,
+        output_schema: None,
+    })]
+    .into();
+    let Err(err) = project(&prompt, "fixture", false) else {
+        panic!("an anyOf parameter should be rejected");
+    };
+    assert_eq!(
+        invalid_message(&err),
+        "Chat Completions: unsupported function or schema for lookup"
+    );
 }

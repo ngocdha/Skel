@@ -15,6 +15,8 @@ pub use exit_report::ExitReportPipe;
 #[cfg(unix)]
 pub use exit_report::write_exit_code;
 #[cfg(unix)]
+pub use exit_report::write_release;
+#[cfg(unix)]
 mod linger_leader;
 #[cfg(unix)]
 pub use linger_leader::LINGER_LEADER_ARG1;

@@ -67,6 +67,128 @@ async fn journal_owner_drop_during_intent_recording_blocks_a_second_group() {
     );
 }
 
+#[tokio::test]
+async fn invalid_call_arguments_are_refused_instead_of_ending_the_turn() {
+    let (session, turn) = make_session_and_context().await;
+    let session = Arc::new(session);
+    let step = StepContext::for_test(Arc::new(turn));
+    let pending = PendingToolGroup::default();
+    let cancel = CancellationToken::new();
+    let items = [r#"{"cmd":"tr"#, "[]", r#"{"cmd":"true"}"#]
+        .into_iter()
+        .enumerate()
+        .map(|(index, arguments)| {
+            let item: ResponseItem = serde_json::from_value(serde_json::json!({
+                "type":"function_call", "name":"exec_command",
+                "call_id": format!("call-{index}"), "arguments": arguments
+            }))
+            .unwrap();
+            let call = step
+                .tool_router
+                .build_tool_call(item.clone())
+                .unwrap()
+                .unwrap();
+            let ctx = HandleOutputCtx {
+                sess: Arc::clone(&session),
+                step_context: Arc::clone(&step),
+                turn_store: Arc::new(ExtensionData::new(step.turn.sub_id.clone())),
+                tool_runtime: ToolCallRuntime::new(
+                    Arc::clone(&session),
+                    Arc::clone(&step),
+                    Default::default(),
+                ),
+                cancellation_token: cancel.child_token(),
+            };
+            (ctx, DeferredItem::Call(item, call))
+        })
+        .collect::<Vec<_>>();
+    // Journaling the group used to fail first and end the turn as fatal.
+    let (entries, refusals) = admit_group(&session, &step, &pending, &items).unwrap();
+    assert_eq!(entries.len(), 3);
+    let refusals = refusals.expect("an invalid call refuses the whole group");
+    assert_eq!(refusals.len(), 3);
+    assert!(
+        refusals
+            .iter()
+            .all(|reason| reason.contains("Correct the invalid call and resend.")),
+        "{refusals:?}"
+    );
+    assert!(pending.0.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn missing_or_duplicate_call_ids_end_the_step_as_a_malformed_response() {
+    for ids in [["call-a", "call-a"], ["", "call-b"], [" ", "call-b"]] {
+        let (session, turn) = make_session_and_context().await;
+        let session = Arc::new(session);
+        let step = StepContext::for_test(Arc::new(turn));
+        let pending = PendingToolGroup::default();
+        let cancel = CancellationToken::new();
+        let ctx = || HandleOutputCtx {
+            sess: Arc::clone(&session),
+            step_context: Arc::clone(&step),
+            turn_store: Arc::new(ExtensionData::new(step.turn.sub_id.clone())),
+            tool_runtime: ToolCallRuntime::new(
+                Arc::clone(&session),
+                Arc::clone(&step),
+                Default::default(),
+            ),
+            cancellation_token: cancel.child_token(),
+        };
+        let text: ResponseItem = serde_json::from_value(serde_json::json!({
+            "type":"message", "role":"assistant",
+            "content":[{"type":"output_text", "text":"checking"}]
+        }))
+        .unwrap();
+        let mut items = vec![(ctx(), DeferredItem::Other(text, None))];
+        for id in ids {
+            let item: ResponseItem = serde_json::from_value(serde_json::json!({
+                "type":"function_call", "name":"exec_command",
+                "call_id": id, "arguments": r#"{"cmd":"touch ran"}"#
+            }))
+            .unwrap();
+            let call = step
+                .tool_router
+                .build_tool_call(item.clone())
+                .unwrap()
+                .unwrap();
+            items.push((ctx(), DeferredItem::Call(item, call)));
+        }
+
+        let err = run_journaled_group(&session, &step, &pending, items, &cancel)
+            .await
+            .unwrap_err();
+        // A provider defect, as on the Chat path. Never a local fatal error,
+        // and never retried, since the response was already billed.
+        assert!(
+            matches!(
+                err.details(),
+                CodexErrorDetails::ResponseIncomplete(incomplete)
+                    if incomplete.reason.contains("missing or duplicate call ID")
+                        && incomplete.token_usage.is_none()
+            ),
+            "{ids:?}: {err:?}"
+        );
+        assert!(crate::responses_retry::is_terminal_sampling_outcome(&err));
+        // Nothing was journaled or run, so the thread can take a new group.
+        assert!(!pending.0.load(Ordering::Acquire), "{ids:?}");
+        let history = session.clone_history().await;
+        // The text is kept. Neither call reaches history.
+        let recorded = history.raw_items().collect::<Vec<_>>();
+        assert!(
+            matches!(recorded.as_slice(), [ResponseItem::Message { role, .. }] if role == "assistant"),
+            "{ids:?}: {recorded:?}"
+        );
+        assert!(history.annotated_items().iter().all(|envelope| {
+            envelope
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.tool_journal.as_ref())
+                .is_none()
+        }));
+    }
+}
+
 fn reserve_realtime_handoff(session: &mut Session) -> PreparedRealtimeInput {
     let mut history = RealtimeHistoryState::default();
     history.frame_enrollment = Some(true);

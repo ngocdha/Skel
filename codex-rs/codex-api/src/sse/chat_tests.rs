@@ -360,3 +360,120 @@ fn malformed_counts_and_conflicting_response_ids_are_terminal() {
     answer.push(&finish.to_string()).unwrap();
     assert!(answer.push(&json!({"id":"other","choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}).to_string()).is_err());
 }
+
+fn usage_chunk(id: Option<&str>) -> String {
+    let mut chunk = json!({"choices":[], "usage":{
+        "prompt_tokens":8,"completion_tokens":5,"total_tokens":13
+    }});
+    if let Some(id) = id {
+        chunk["id"] = json!(id);
+    }
+    format!("data: {chunk}\n\n")
+}
+
+async fn final_error(body: &str) -> Vec<Result<ResponseEvent, ApiError>> {
+    let mut events = Vec::new();
+    for width in [1, 7, body.len()] {
+        events = spawn_stream(
+            response(body.as_bytes(), width),
+            Duration::from_secs(2),
+            |_, _| panic!("a cut-off stream reached batch validation"),
+        )
+        .collect::<Vec<_>>()
+        .await;
+        assert!(
+            !events.iter().any(|e| matches!(
+                e,
+                Ok(ResponseEvent::OutputItemDone(_) | ResponseEvent::Completed { .. })
+            )),
+            "{events:?}"
+        );
+    }
+    events
+}
+
+#[tokio::test]
+async fn length_finish_reports_the_usage_that_follows() {
+    let finish = json!({"id":"chatcmpl-1","choices":[{"index":0,
+        "delta":{"content":"partial"},"finish_reason":"length"}]});
+    let body = format!(
+        "data: {finish}\n\n{}{DONE}",
+        usage_chunk(Some("chatcmpl-1"))
+    );
+    let events = final_error(&body).await;
+    assert!(
+        matches!(events.last(), Some(Err(ApiError::ResponseIncomplete(error)))
+            if error.reason == "Chat Completions: length"
+                && error.response_id.as_deref() == Some("chatcmpl-1")
+                && error.token_usage.as_ref().is_some_and(|u| u.total_tokens == 13
+                    && u.input_tokens == 8 && u.output_tokens == 5)),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn length_finish_with_inline_usage_and_no_id_names_the_group() {
+    let finish = json!({"choices":[{"index":0,"delta":{"content":"partial"},
+        "finish_reason":"length"}],
+        "usage":{"prompt_tokens":8,"completion_tokens":5,"total_tokens":13}});
+    let events = final_error(&format!("data: {finish}\n\n{DONE}")).await;
+    assert!(
+        matches!(events.last(), Some(Err(ApiError::ResponseIncomplete(error)))
+            if error.reason == "Chat Completions: length"
+                && error.response_id.as_deref().is_some_and(|id| id.starts_with("chat_"))
+                && error.token_usage.as_ref().is_some_and(|u| u.total_tokens == 13)),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn cut_off_reason_survives_a_broken_tail() {
+    let length = event(json!({"content":"partial"}), Some("length"));
+    let more = event(json!({"content":"more"}), None);
+    for body in [
+        length.clone(),
+        format!("{length}{}", usage_chunk(None)),
+        format!("{length}{more}{DONE}"),
+        format!("{length}data: bad\n\n{DONE}"),
+    ] {
+        let events = final_error(&body).await;
+        assert!(
+            matches!(events.last(), Some(Err(ApiError::ResponseIncomplete(error)))
+                if error.reason == "Chat Completions: length"),
+            "{events:?}"
+        );
+    }
+    let filtered = event(json!({"content":"partial"}), Some("content_filter"));
+    for body in [
+        format!("{filtered}{}{DONE}", usage_chunk(None)),
+        format!("{filtered}{more}{DONE}"),
+        filtered,
+    ] {
+        let events = final_error(&body).await;
+        assert!(
+            matches!(events.last(), Some(Err(ApiError::ContentFilter))),
+            "{events:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn invalid_call_batch_after_done_reports_usage() {
+    let nameless = json!({"index":0,"id":"a","function":{"arguments":"{}"}});
+    let finish = event(json!({"tool_calls":[nameless]}), Some("tool_calls"));
+    let body = format!("{finish}{}{DONE}", usage_chunk(Some("chatcmpl-2")));
+    let events = spawn_stream(
+        response(body.as_bytes(), 13),
+        Duration::from_secs(2),
+        |_, _| panic!("an invalid batch reached batch validation"),
+    )
+    .collect::<Vec<_>>()
+    .await;
+    assert!(
+        matches!(events.last(), Some(Err(ApiError::ResponseIncomplete(error)))
+            if error.reason == "Chat Completions: missing tool name"
+                && error.response_id.as_deref() == Some("chatcmpl-2")
+                && error.token_usage.as_ref().is_some_and(|u| u.total_tokens == 13)),
+        "{events:?}"
+    );
+}

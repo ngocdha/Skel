@@ -11812,6 +11812,7 @@ dependencies = [
  "codex-utils-audio",
  "codex-utils-image",
  "codex-utils-output-truncation",
+ "codex-utils-path-uri",
  "dirs",
  "futures",
  "image",

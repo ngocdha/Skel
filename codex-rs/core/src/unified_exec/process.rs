@@ -270,6 +270,24 @@ impl UnifiedExecProcess {
         }
     }
 
+    /// Completes once a launcher that reports exit early stops answering for
+    /// its group: it said nothing it keeps is left, or it went without saying.
+    /// Never completes for other processes. Holds no reference to `self`.
+    pub(super) fn launcher_settled(
+        &self,
+    ) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let settled = match &self.process_handle {
+            ProcessHandle::Local(handle) => handle.launcher_settled(),
+            ProcessHandle::ExecServer(_) => None,
+        };
+        async move {
+            match settled {
+                Some(settled) => settled.await,
+                None => std::future::pending().await,
+            }
+        }
+    }
+
     pub(super) fn retains_background(&self) -> bool {
         self.retain_background.load(Ordering::Acquire)
     }
@@ -308,11 +326,17 @@ impl UnifiedExecProcess {
     }
 
     /// True for a retained background group that may outlive the session:
-    /// one that runs unsandboxed or under the macOS seatbelt and that no stop
-    /// has started on.
+    /// one that runs unsandboxed or under the macOS seatbelt, on pipes, and
+    /// that no stop has started on. A group on a terminal is left out: only
+    /// pipes can be handed to the drain process, and once Skel exits and
+    /// closes the terminal's master end, the terminal hangs the group up.
     pub(super) fn background_detachable(&self) -> bool {
+        let ProcessHandle::Local(handle) = &self.process_handle else {
+            return false;
+        };
         self.background_retained()
             && !self.stop_requested.load(Ordering::Acquire)
+            && !handle.has_terminal()
             && matches!(
                 self.sandbox_type.unwrap_or(SandboxType::None),
                 SandboxType::None | SandboxType::MacosSeatbelt

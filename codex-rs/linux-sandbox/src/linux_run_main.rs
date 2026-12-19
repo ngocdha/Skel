@@ -999,22 +999,51 @@ fn exit_code_from_wait_status(status: libc::c_int) -> i32 {
     }
 }
 
-/// Tell the caller the command has exited, as four little-endian bytes of its
-/// exit code, then reap the processes it left running until none remain.
-/// PID 1 keeps the namespace alive for them. Stopping this process from
-/// outside, or the launcher's death, still ends them all at once.
+/// If the command left processes running, tell the caller the command has
+/// exited, as four little-endian bytes of its exit code, then reap those
+/// processes until none remain, and then tell the caller so with one more
+/// byte (see `codex_utils_pty::write_release`). PID 1 keeps the namespace
+/// alive for them, and the channel open, which tells the caller they still
+/// run. Stopping this process from outside, or the launcher's death, still
+/// ends them all at once. With nothing left, report nothing: the caller then
+/// takes the launcher's own exit, which follows at once, and never mistakes
+/// the namespace's last moments for processes the command left running.
 fn report_command_status_and_linger(mut report: File, status: libc::c_int) {
     use std::io::Write;
     // The caller may have gone. The wait status still carries the exit code.
-    let _ = report.write_all(&exit_code_from_wait_status(status).to_le_bytes());
-    drop(report);
+    let reported = namespace_has_other_processes()
+        && report
+            .write_all(&exit_code_from_wait_status(status).to_le_bytes())
+            .is_ok();
     loop {
         let mut ignored: libc::c_int = 0;
         if unsafe { libc::waitpid(-1, &mut ignored, 0) } < 0
             && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)
         {
             // ECHILD: the namespace is empty.
-            return;
+            break;
+        }
+    }
+    if reported {
+        // The format `codex_utils_pty::write_release` writes: one byte.
+        let _ = report.write_all(&[0]);
+    }
+}
+
+/// Return true while PID 1 has a child left, reaping those that have exited.
+/// PID 1 adopts every orphan in the namespace, so no child means no process.
+fn namespace_has_other_processes() -> bool {
+    loop {
+        let mut ignored: libc::c_int = 0;
+        match unsafe { libc::waitpid(-1, &mut ignored, libc::WNOHANG) } {
+            0 => return true,
+            -1 => match std::io::Error::last_os_error().raw_os_error() {
+                Some(libc::EINTR) => {}
+                Some(libc::ECHILD) => return false,
+                // Cannot tell: report early, as for a namespace still in use.
+                _ => return true,
+            },
+            _ => {}
         }
     }
 }

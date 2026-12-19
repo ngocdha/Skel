@@ -513,13 +513,70 @@ async fn check_tool_journal(path: &std::path::Path) -> ThreadStoreResult<()> {
     let invalid = |message: &str| ThreadStoreError::InvalidRequest {
         message: format!("cannot safely resume: {message}"),
     };
+    // Like the resume loader, skip unreadable lines, but only those that
+    // cannot hide an acknowledged journal record.
+    let mut previous: Option<String> = None;
     while let Some(line) = reader.next_line().await.map_err(thread_store_io_error)? {
-        let record = codex_rollout::parse_rollout_line(&line).map_err(|_| {
-            invalid("damaged rollout record, inspect the working tree before retrying")
-        })?;
-        scan.observe(&record.item).map_err(invalid)?;
+        match codex_rollout::parse_rollout_line(&line) {
+            Ok(record) => {
+                if previous
+                    .as_deref()
+                    .is_some_and(|prior| is_retried_copy(prior, &line))
+                {
+                    continue;
+                }
+                scan.observe(&record.item).map_err(invalid)?;
+                previous = Some(line);
+            }
+            Err(err) if may_be_durable_journal_record(&line, &err) => {
+                return Err(invalid(
+                    "damaged tool journal record, inspect the working tree before retrying",
+                ));
+            }
+            Err(_) => {}
+        }
     }
     scan.finish().map_err(invalid)
+}
+
+/// Whether an unreadable line may be a tool journal record that was
+/// acknowledged, so that skipping it could hide a call that ran.
+///
+/// The writer acknowledges a journal record, and a call starts, only after the
+/// whole line and its newline are written and synced. Records are only
+/// appended, and repair removes only an unreadable or unacknowledged tail.
+///
+/// - A line that ends inside a JSON value is a torn write. Such a line never
+///   reached its newline, so it was never acknowledged: a torn intent's call
+///   never started. If the write was retried and acknowledged, the full record
+///   follows and the scan checks it. A torn result leaves its group open, so
+///   the scan refuses without it.
+/// - Any other unreadable line was complete when written, so it may be an
+///   acknowledged record damaged later, or one an older or newer version
+///   wrote. Every journal record carries the `tool_journal` key verbatim (JSON
+///   output never escapes ASCII letters or underscores), so a line without
+///   those bytes was not a journal record. Damage that also removed the key is
+///   no more detectable than a deleted line, which no scan can see: the
+///   journal guards against interrupted writes, not against edits.
+fn may_be_durable_journal_record(line: &str, err: &serde_json::Error) -> bool {
+    err.classify() != serde_json::error::Category::Eof && line.contains("tool_journal")
+}
+
+/// Whether `line` is `prior` written again, identical apart from the
+/// timestamp. Older writers ended a record whose newline failed to write and
+/// then wrote the record again. The copy adds no execution: the same journal
+/// step and index cannot be recorded twice, and the scan has seen `prior`.
+fn is_retried_copy(prior: &str, line: &str) -> bool {
+    const HEAD: &[u8] = br#"{"timestamp":""#;
+    // For example 2026-12-19T00:00:00.000Z.
+    const STAMP_LEN: usize = 24;
+    let (prior, line) = (prior.as_bytes(), line.as_bytes());
+    let stamp = HEAD.len()..HEAD.len() + STAMP_LEN;
+    prior.len() == line.len()
+        && line.len() > stamp.end
+        && prior.starts_with(HEAD)
+        && prior[..stamp.start] == line[..stamp.start]
+        && prior[stamp.end..] == line[stamp.end..]
 }
 
 fn thread_store_io_error(err: std::io::Error) -> ThreadStoreError {
@@ -626,3 +683,7 @@ async fn write_and_project(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "live_writer_tests.rs"]
+mod tests;
