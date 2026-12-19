@@ -324,7 +324,9 @@ and [`read`](../../codex-rs/skel/src/read.rs). Both protocols use the same
 `read` handler. It opens a file under the turn’s filesystem permissions
 without starting a shell. For example, `{"path":"src/main.rs","offset":21,"limit":10}`
 requests lines 21 through 30 relative to the working directory. Absolute
-paths also work within those permissions.
+paths also work within those permissions. A path containing `..` is
+refused, because dropping the segment before it as text can step over a
+symbolic link and open a different file than the shell would.
 
 Commands run on plain pipes with stdin closed unless `tty` is true.
 `write_stdin` waits for any running command or interrupts it with Ctrl-C, and

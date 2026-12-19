@@ -38,6 +38,7 @@ codex-tools = { workspace = true }
 codex-utils-audio = { workspace = true }
 codex-utils-image = { workspace = true }
 codex-utils-output-truncation = { workspace = true }
+codex-utils-path-uri = { workspace = true }
 dirs = { workspace = true }
 futures = { workspace = true }
 image = { workspace = true, features = ["jpeg", "png", "gif", "webp"] }

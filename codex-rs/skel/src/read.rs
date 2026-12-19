@@ -29,6 +29,7 @@ use codex_tools::ToolPayload;
 use codex_tools::ToolSpec;
 use codex_utils_image::MAX_SANITIZED_IMAGE_BYTES;
 use codex_utils_image::data_url_from_bytes;
+use codex_utils_path_uri::PathUri;
 use futures::AsyncBufReadExt;
 use futures::AsyncRead;
 use futures::AsyncReadExt;
@@ -228,10 +229,7 @@ impl ToolExecutor for ReadTool {
             let [env] = call.environments.as_slice() else {
                 return Err(RespondToModel("read requires one working directory".into()));
             };
-            let path = env
-                .cwd
-                .join(&args.path)
-                .map_err(|_| RespondToModel("read: invalid path".into()))?;
+            let path = target(&env.cwd, &args.path)?;
             let stream = env.fs().read_file_stream(&path).await.map_err(read_error)?;
             if self.skel_tools {
                 let output = read_file(
@@ -507,9 +505,42 @@ async fn scan_lines(
     Ok((content, None))
 }
 
+/// Resolve `path` against the working directory. Dropping the segment before
+/// `..` as text can pass over a symlink and open a different file than the
+/// shell would, so a path with `..` is refused.
+fn target(cwd: &PathUri, path: &str) -> Result<PathUri, FunctionCallError> {
+    cwd.join(path)
+        .map_err(|_| RespondToModel("read: invalid path".into()))?;
+    cwd.join_native_no_dotdot(path.as_bytes()).map_err(|_| {
+        RespondToModel("read: remove `..` from the path or use an absolute path".into())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_with_parent_segments_are_refused() {
+        let cwd = PathUri::parse("file:///repo").expect("cwd");
+        for (path, expected) in [
+            ("src/main.rs", Some("file:///repo/src/main.rs")),
+            ("/etc/hosts", Some("file:///etc/hosts")),
+            ("notes..md", Some("file:///repo/notes..md")),
+            ("node_modules/foo/../bar/index.js", None),
+            ("../outside.txt", None),
+            ("/repo/link/../secret", None),
+        ] {
+            match (target(&cwd, path), expected) {
+                (Ok(uri), Some(expected)) => assert_eq!(uri.to_string(), expected, "{path}"),
+                (Err(RespondToModel(message)), None) => assert!(
+                    message.contains("remove `..` from the path"),
+                    "{path}: {message}"
+                ),
+                (result, expected) => panic!("{path}: {result:?}, expected {expected:?}"),
+            }
+        }
+    }
 
     #[test]
     fn validates_paths_and_ranges() {
