@@ -454,6 +454,7 @@ async fn request_user_input_round_trip_in_default_mode_with_feature() -> anyhow:
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn request_user_input_is_discoverable_and_callable_from_exec() -> anyhow::Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;

@@ -74,6 +74,7 @@ impl ExposureCase {
 #[test_case::test_case(ToolMode::CodeMode; "code_mode")]
 #[test_case::test_case(ToolMode::CodeModeOnly; "code_mode_only")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn non_deferred_connector_exposure_and_dispatch(mode: ToolMode) -> anyhow::Result<()> {
     connector_exposure_requests(ExposureCase::non_deferred(mode)).await?;
     Ok(())
@@ -83,6 +84,7 @@ async fn non_deferred_connector_exposure_and_dispatch(mode: ToolMode) -> anyhow:
 #[test_case::test_case("omit_tools_from = [\"deferred\"]", &["code_mode"], true, false; "server_excludes_exec")]
 #[test_case::test_case("omit_tools_from = [\"deferred\"]", &["direct"], false, true; "server_excludes_direct")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn connector_omissions_respect_server_restrictions(
     app_config: &'static str,
     server_omissions: &'static [&'static str],
@@ -101,6 +103,7 @@ async fn connector_omissions_respect_server_restrictions(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn connector_omissions_preserve_direct_only_namespace() -> anyhow::Result<()> {
     connector_exposure_requests(ExposureCase {
         direct_only: true,

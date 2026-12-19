@@ -830,6 +830,7 @@ async fn standalone_web_search_marks_thread_memory_mode_polluted_when_configured
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn mcp_call_marks_thread_memory_mode_polluted_when_configured() -> Result<()> {
     skip_if_no_network!(Ok(()));
 

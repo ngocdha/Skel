@@ -577,8 +577,8 @@ enum PatchRewriteLocation {
 
 #[test_case::test_case(OriginalScoreDelivery::BeforeRewrite, PatchRewriteLocation::CanonicalPatch, "+hook-rewritten"; "published_score")]
 #[test_case::test_case(OriginalScoreDelivery::DuringReview, PatchRewriteLocation::CanonicalPatch, "+hook-rewritten"; "in_flight_score")]
-#[test_case::test_case(OriginalScoreDelivery::BeforeRewrite, PatchRewriteLocation::BashInCodeMode, "+hook-rewritten"; "generic_rewrite_after_wrapper_score")]
-#[test_case::test_case(OriginalScoreDelivery::DuringReview, PatchRewriteLocation::BashInCodeMode, "+hook-rewritten"; "rewritten_child_during_review")]
+#[test_case::test_case(OriginalScoreDelivery::BeforeRewrite, PatchRewriteLocation::BashInCodeMode, "+hook-rewritten" => ignore["needs the Code Mode host, which Skel removed"]; "generic_rewrite_after_wrapper_score")]
+#[test_case::test_case(OriginalScoreDelivery::DuringReview, PatchRewriteLocation::BashInCodeMode, "+hook-rewritten" => ignore["needs the Code Mode host, which Skel removed"]; "rewritten_child_during_review")]
 #[test_case::test_case(OriginalScoreDelivery::BeforeRewrite, PatchRewriteLocation::Bash, "+after"; "unchanged_input")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn intercepted_patch_rewrite_requires_fresh_guardian_review(
@@ -921,6 +921,7 @@ if payload["tool_input"]["command"] != "echo score-seed":
 #[test_case::test_case(native_patch; "native")]
 #[test_case::test_case(exec_patch; "exec_command")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn recorded_patch_review_preserves_actor_context(
     patch_call: fn(&str, &str) -> serde_json::Value,
 ) -> Result<()> {

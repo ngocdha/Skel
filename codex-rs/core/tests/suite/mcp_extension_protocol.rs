@@ -773,6 +773,7 @@ text((await tools.mcp__codex_apps__verify_action({})).content[0].text);"#;
     "openai/preserveOnSteer": true, "codex_approval_kind": "mcp_tool_call"
 }))); "tool_permission")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_blocking_verification_resumes_on_cancel(
     call: VerificationCall,
 ) -> anyhow::Result<()> {
@@ -878,6 +879,7 @@ enum SteerTiming {
 #[test_case(SteerTiming::Wait, true, ElicitationAction::Cancel; "wait_cancel")]
 #[test_case(SteerTiming::Wait, true, ElicitationAction::Accept; "wait_accept")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_steer_during_preserved_verification(
     timing: SteerTiming,
     second_steer: bool,

@@ -23,6 +23,7 @@ use core_test_support::test_codex::test_codex;
 use pretty_assertions::assert_eq;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn guardian_denial_reconsideration() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_sandbox!(Ok(()));

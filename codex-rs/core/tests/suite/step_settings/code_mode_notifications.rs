@@ -4,6 +4,7 @@ use super::*;
 use pretty_assertions::assert_eq;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn yielded_notifications_keep_originating_budgets_after_model_switch() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;

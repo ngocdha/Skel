@@ -6,6 +6,7 @@ use codex_protocol::openai_models::ToolMode;
 use pretty_assertions::assert_eq;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn yielded_skill_read_keeps_originating_turn_metadata() -> Result<()> {
     skip_if_no_network!(Ok(()));
 

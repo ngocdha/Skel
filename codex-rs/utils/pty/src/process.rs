@@ -144,6 +144,12 @@ pub struct ProcessHandle {
     writer_handle: StdMutex<Option<JoinHandle<()>>>,
     wait_handle: StdMutex<Option<JoinHandle<()>>>,
     exit_code: Arc<OnceLock<i32>>,
+    /// Set when a launcher that outlives its command reports the command's
+    /// exit on a pipe, so `has_exited` can be true while the group still runs.
+    exit_reported_early: std::sync::atomic::AtomicBool,
+    /// A launcher that takes stop requests on its exit report channel.
+    #[cfg(unix)]
+    stop_channel: StdMutex<Option<OwnedFd>>,
     // PtyHandles must be preserved because the process will receive Control+C if the
     // slave is closed
     _pty_handles: StdMutex<Option<PtyHandles>>,
@@ -182,6 +188,9 @@ impl ProcessHandle {
             writer_handle: StdMutex::new(Some(writer_handle)),
             wait_handle: StdMutex::new(Some(wait_handle)),
             exit_code,
+            exit_reported_early: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(unix)]
+            stop_channel: StdMutex::new(None),
             _pty_handles: StdMutex::new(pty_handles),
             resizer: StdMutex::new(resizer),
         }
@@ -191,6 +200,44 @@ impl ProcessHandle {
     pub(crate) fn with_output_handovers(mut self, handovers: Vec<OutputHandover>) -> Self {
         self.output_handovers = StdMutex::new(handovers);
         self
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn exit_code_cell(&self) -> &Arc<OnceLock<i32>> {
+        &self.exit_code
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn mark_exit_reported_early(&self) {
+        self.exit_reported_early
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn set_stop_channel(&self, stop_channel: OwnedFd) {
+        if let Ok(mut channel) = self.stop_channel.lock() {
+            *channel = Some(stop_channel);
+        }
+    }
+
+    /// Ask a launcher that takes stop requests to send TERM to everything it
+    /// keeps. A signal to such a launcher's group would end it all at once.
+    /// Return false when there is no such launcher to ask.
+    fn request_launcher_stop(&self) -> bool {
+        #[cfg(unix)]
+        if let Ok(channel) = self.stop_channel.lock()
+            && let Some(channel) = channel.as_ref()
+        {
+            return crate::exit_report::request_stop(channel);
+        }
+        false
+    }
+
+    /// True when the launched process outlives its command and reports the
+    /// command's exit early, so it can keep what the command left running.
+    pub fn reports_exit_early(&self) -> bool {
+        self.exit_reported_early
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub fn stdout_reader(&self) -> Option<AbortHandle> {
@@ -330,11 +377,12 @@ impl ProcessHandle {
         let Ok(_permit) = self.graceful_termination.acquire().await else {
             return;
         };
-        let sent = self.killer.lock().is_ok_and(|killer| {
-            killer
-                .as_deref()
-                .is_some_and(ChildTerminator::request_group_exit)
-        });
+        let sent = self.request_launcher_stop()
+            || self.killer.lock().is_ok_and(|killer| {
+                killer
+                    .as_deref()
+                    .is_some_and(ChildTerminator::request_group_exit)
+            });
         if sent {
             tokio::time::sleep(CANCELLATION_TERMINATION_GRACE_PERIOD).await;
         }

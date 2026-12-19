@@ -112,7 +112,7 @@ async fn partial_answers_preserve_phase_across_sampling_continuation() -> Result
 #[test_case(false, false, ThreadHistoryMode::Legacy; "filtered")]
 #[test_case(true, false, ThreadHistoryMode::Legacy; "preserved legacy")]
 #[test_case(true, false, ThreadHistoryMode::Paginated; "preserved paginated")]
-#[test_case(true, true, ThreadHistoryMode::Paginated; "preserved code mode")]
+#[test_case(true, true, ThreadHistoryMode::Paginated => ignore["needs the Code Mode host, which Skel removed"]; "preserved code mode")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn partial_answers_survive_forked_child_requests(
     preserve_fork_prefix: bool,

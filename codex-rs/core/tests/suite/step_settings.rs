@@ -642,6 +642,7 @@ async fn tool_result_history_keeps_originating_model_across_switch_and_replay() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn custom_tool_output_replay_preserves_originating_budget() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -1777,6 +1778,7 @@ async fn captured_model_replans_tools_and_retains_the_issuing_request_router() -
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn captured_model_enables_and_executes_code_mode() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -3257,6 +3259,7 @@ async fn captured_step_settings_and_history_reach_extensions(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn captured_step_controls_mcp_resource_output() -> Result<()> {
     skip_if_no_network!(Ok(()));
     core_test_support::skip_if_wine_exec!(Ok(()), "requires a Windows test_stdio_server binary");

@@ -44,6 +44,11 @@ impl std::error::Error for Outcome {}
 
 pub struct Terminal {
     pub batch: bool,
+    /// `--background detached`: a turn that fails or that Core aborts leaves
+    /// the servers its commands started for the shutdown to hand over, as a
+    /// turn that completes does. Ctrl-C still stops them: a person who aborts
+    /// the run has nothing left to check them.
+    pub keep_background: bool,
 }
 
 // Tokio waits for blocking stdin tasks at runtime shutdown. A detached reader
@@ -163,16 +168,18 @@ impl Terminal {
         loop {
             let mut denied = false;
             let mut counters = Counters::new(cwd.clone(), Some(truncation), skel_tools);
+            let mut ctrl_c = false;
             let result = tokio::select! {
                 result = self.turn(thread, prompt, &mut denied, &mut counters) => result,
                 signal = tokio::signal::ctrl_c() => {
                     signal?;
+                    ctrl_c = true;
                     Err(Outcome::Cancelled.into())
                 }
             };
             if let Err(err) = result {
                 if !matches!(err.downcast_ref::<Outcome>(), Some(Outcome::Denied)) {
-                    interrupt(thread).await;
+                    interrupt(thread, self.keep_background && !ctrl_c).await;
                 }
                 let kind = match err.downcast_ref::<Outcome>() {
                     Some(Outcome::Denied) => "turn.denied",
@@ -338,10 +345,15 @@ impl Terminal {
     }
 }
 
-async fn interrupt(thread: &CodexThread) {
+/// Stop the turn. Unless `keep_background` is set, also stop every command
+/// and the servers commands left running. With it set they stay for the
+/// shutdown, which stops running commands and hands the servers over.
+async fn interrupt(thread: &CodexThread, keep_background: bool) {
     let drain = async {
         thread.submit(Op::Interrupt).await?;
-        thread.submit(Op::CleanBackgroundTerminals).await?;
+        if !keep_background {
+            thread.submit(Op::CleanBackgroundTerminals).await?;
+        }
         loop {
             match thread.next_event().await?.msg {
                 EventMsg::TurnAborted(_)

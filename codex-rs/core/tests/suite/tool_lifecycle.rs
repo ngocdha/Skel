@@ -360,8 +360,8 @@ impl ToolLifecycleContributor for BlockingMcpResultContributor {
 #[test_case(McpCallMode::Direct, McpResultProcessing::Unchanged; "direct_unchanged")]
 #[test_case(McpCallMode::Direct, McpResultProcessing::Replace; "direct_replaced")]
 #[test_case(McpCallMode::Direct, McpResultProcessing::Fail; "direct_error")]
-#[test_case(McpCallMode::CodeMode, McpResultProcessing::Replace; "code_mode_replaced")]
-#[test_case(McpCallMode::CodeMode, McpResultProcessing::Fail; "code_mode_error")]
+#[test_case(McpCallMode::CodeMode, McpResultProcessing::Replace => ignore["needs the Code Mode host, which Skel removed"]; "code_mode_replaced")]
+#[test_case(McpCallMode::CodeMode, McpResultProcessing::Fail => ignore["needs the Code Mode host, which Skel removed"]; "code_mode_error")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mcp_result_processing_precedes_completion(
     mode: McpCallMode,
@@ -545,6 +545,7 @@ async fn mcp_result_processing_precedes_completion(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn tool_start_receives_frozen_host_plugin_root() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "requires a native test_stdio_server");

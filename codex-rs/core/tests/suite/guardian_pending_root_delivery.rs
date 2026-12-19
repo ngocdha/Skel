@@ -15,6 +15,7 @@ use tokio::sync::oneshot;
 #[test_case(GuardianAssessmentOutcome::Allow; "allow after refresh")]
 #[test_case(GuardianAssessmentOutcome::Deny; "deny after refresh")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn confirmed_root_delivery_refreshes_pending_worker_allow(
     refreshed_outcome: GuardianAssessmentOutcome,
 ) -> Result<()> {
@@ -294,6 +295,7 @@ async fn confirmed_root_delivery_refreshes_pending_worker_allow(
 #[test_case(GuardianAssessmentOutcome::Allow; "allow after refresh")]
 #[test_case(GuardianAssessmentOutcome::Deny; "deny after refresh")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn confirmed_delivery_refreshes_pending_local_allow(
     refreshed_outcome: GuardianAssessmentOutcome,
 ) -> Result<()> {

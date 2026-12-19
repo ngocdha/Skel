@@ -128,7 +128,7 @@ async fn start_command_turn(test: &TestCodex) -> Result<()> {
 }
 
 #[test_case(CommandCallMode::Direct; "direct")]
-#[test_case(CommandCallMode::CodeMode; "code_mode")]
+#[test_case(CommandCallMode::CodeMode => ignore["needs the Code Mode host, which Skel removed"]; "code_mode")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn command_start_receives_rewritten_command_and_executor_workdir(
     mode: CommandCallMode,
@@ -259,7 +259,7 @@ impl ToolLifecycleContributor for BlockingCommandContributor {
 }
 
 #[test_case(CommandCallMode::Direct; "direct")]
-#[test_case(CommandCallMode::CodeMode; "code_mode")]
+#[test_case(CommandCallMode::CodeMode => ignore["needs the Code Mode host, which Skel removed"]; "code_mode")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn interrupting_command_preparation_does_not_start_the_command(
     mode: CommandCallMode,

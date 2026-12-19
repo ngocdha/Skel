@@ -141,6 +141,14 @@ pub struct LinuxSandboxCommand {
     #[arg(long = "launcher-statm-fd", hide = true, requires = "apply_seccomp_then_exec", value_parser = clap::value_parser!(i32).range(FIRST_NON_STDIO_FD..))]
     launcher_statm_fds: Vec<i32>,
 
+    /// Report the command's exit code on this descriptor when it exits, then
+    /// stay as PID 1 until every process the command left in the namespace
+    /// has exited. The command does not inherit the descriptor. Paths that
+    /// run the command without a PID 1 of their own close it unused, and the
+    /// caller then reads the exit code from the wait status as usual.
+    #[arg(long = "command-status-fd", hide = true, value_parser = clap::value_parser!(i32).range(FIRST_NON_STDIO_FD..))]
+    command_status_fd: Option<i32>,
+
     /// Effective managed-network policy prepared for this command launch.
     #[arg(
         long,
@@ -218,6 +226,7 @@ pub fn run_main() -> ! {
         use_legacy_landlock,
         apply_seccomp_then_exec,
         launcher_statm_fds,
+        command_status_fd,
         managed_network,
         proxy_route_spec,
         transparent_tcp,
@@ -244,6 +253,12 @@ pub fn run_main() -> ! {
     if let Some(fd) = inner_exe_fd {
         close_fd_or_panic(fd, "close inner sandbox executable");
     }
+    // Claiming the descriptor marks it close-on-exec, so the command never
+    // inherits it. Only the bubblewrap launch passes it on, to the inner stage.
+    let command_status = command_status_fd.map(|fd| {
+        crate::fd_mount::take_attachment(fd)
+            .unwrap_or_else(|err| panic!("invalid command status descriptor: {err}"))
+    });
     // Check the directory we actually entered, both on helper startup and
     // after bubblewrap switches mounts. A rename can keep the inode but
     // change where ".." leads, while a replacement can keep the same name.
@@ -481,6 +496,13 @@ pub fn run_main() -> ! {
                 .serve()
                 .unwrap_or_else(|err| panic!("failed to start transparent TCP relay: {err}"));
         }
+        // Only the namespace's PID 1 adopts and outlives every other process.
+        let command_status = command_status.filter(|_| supervisor_pid == 1);
+        if let Some(report) = &command_status {
+            // Started with the forwarded signals still blocked, so they keep
+            // arriving on this thread.
+            pass_stop_requests_to_namespace(report);
+        }
         signal_mask.restore();
         loop {
             let (reaped_pid, status) = wait_for_child(/*pid*/ -1);
@@ -488,6 +510,9 @@ pub fn run_main() -> ! {
                 let exit_signal_mask = ForwardedSignalMask::block();
                 signal_forwarders.restore();
                 exit_signal_mask.restore();
+                if let Some(report) = command_status {
+                    report_command_status_and_linger(report, status);
+                }
                 exit_with_wait_status(status);
             }
         }
@@ -584,6 +609,7 @@ pub fn run_main() -> ! {
                 allow_unsealed_bwrap,
                 bundled_bwrap_rejected,
                 projection,
+                command_status,
             },
             proxy_bridges,
         );
@@ -676,6 +702,7 @@ struct InnerLaunch {
     allow_unsealed_bwrap: bool,
     bundled_bwrap_rejected: bool,
     projection: Option<crate::credential_file::Projection>,
+    command_status: Option<File>,
 }
 
 fn run_bwrap_with_proc_fallback(
@@ -780,6 +807,9 @@ fn run_bwrap_with_proc_fallback(
         replanned = true;
     };
     track_launcher(&mut bwrap_args, options);
+    if let Some(command_status) = inner.command_status {
+        pass_command_status(&mut bwrap_args, command_status);
+    }
     if transparent_tcp {
         crate::tcp_net_setup::mount_resolver(
             &mut bwrap_args,
@@ -924,6 +954,71 @@ fn resolve_true_command() -> String {
 
 // AppArmor can clear the parent-death signal on either exec. Pin each supervisor
 // before it forks and Bubblewrap before exec so PID 1 can detect a missed Stop.
+/// Hand the command status descriptor to the inner stage across bubblewrap.
+fn pass_command_status(launch: &mut crate::bwrap::BwrapArgs, command_status: File) {
+    let command_status = crate::proxy_lifecycle::move_fd_above_stdio(command_status.into())
+        .unwrap_or_else(|err| panic!("failed to keep the command status descriptor: {err}"));
+    let command_index = bwrap_command_separator(&launch.args) + 1;
+    launch.args.insert(
+        command_index + 1,
+        format!("--command-status-fd={}", command_status.as_raw_fd()),
+    );
+    launch.preserved_files.push(command_status.into());
+}
+
+/// The caller cannot signal PID 1, and a signal to bubblewrap's outer process
+/// ends the namespace at once. So the caller asks for a stop with one byte on
+/// the command status channel, and PID 1 then sends SIGTERM to every other
+/// process in its namespace, the command included if it still runs. The
+/// caller follows with its usual kill. A channel that carries no requests
+/// just ends the thread.
+fn pass_stop_requests_to_namespace(report: &File) {
+    let Ok(mut requests) = report.try_clone() else {
+        return;
+    };
+    let listener = std::thread::Builder::new().name("stop-requests".to_string());
+    // Without the thread a stop falls back to the caller's kill.
+    let _ = listener.spawn(move || {
+        use std::io::Read;
+        let mut request = [0u8];
+        while matches!(requests.read(&mut request), Ok(1)) {
+            // SAFETY: PID 1 signals only the other processes of its own namespace.
+            unsafe { libc::kill(-1, libc::SIGTERM) };
+        }
+    });
+}
+
+/// The exit code a shell would report for a wait status.
+fn exit_code_from_wait_status(status: libc::c_int) -> i32 {
+    if libc::WIFEXITED(status) {
+        libc::WEXITSTATUS(status)
+    } else if libc::WIFSIGNALED(status) {
+        128 + libc::WTERMSIG(status)
+    } else {
+        1
+    }
+}
+
+/// Tell the caller the command has exited, as four little-endian bytes of its
+/// exit code, then reap the processes it left running until none remain.
+/// PID 1 keeps the namespace alive for them. Stopping this process from
+/// outside, or the launcher's death, still ends them all at once.
+fn report_command_status_and_linger(mut report: File, status: libc::c_int) {
+    use std::io::Write;
+    // The caller may have gone. The wait status still carries the exit code.
+    let _ = report.write_all(&exit_code_from_wait_status(status).to_le_bytes());
+    drop(report);
+    loop {
+        let mut ignored: libc::c_int = 0;
+        if unsafe { libc::waitpid(-1, &mut ignored, 0) } < 0
+            && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)
+        {
+            // ECHILD: the namespace is empty.
+            return;
+        }
+    }
+}
+
 fn track_launcher(launch: &mut crate::bwrap::BwrapArgs, options: BwrapOptions<'_>) {
     if options.inherit_pid_namespace {
         return;

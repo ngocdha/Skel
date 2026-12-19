@@ -223,7 +223,7 @@ async fn remote_board_uses_the_existing_tools_and_session_identity() -> anyhow::
 }
 
 #[test_case::test_case(false; "direct")]
-#[test_case::test_case(true; "code_mode")]
+#[test_case::test_case(true => ignore["needs the Code Mode host, which Skel removed"]; "code_mode")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remote_board_effective_permissions_and_denials(code_mode: bool) -> anyhow::Result<()> {
     let server = responses::start_mock_server().await;

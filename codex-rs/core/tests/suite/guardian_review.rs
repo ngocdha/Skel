@@ -455,6 +455,7 @@ async fn guardian_custom_gateway_selects_reviewer_by_catalog_origin(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn guardian_parent_id_survives_code_mode_response_handoff() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_sandbox!(Ok(()));
@@ -1488,6 +1489,7 @@ async fn guardian_session_prewarms_and_is_reused_for_first_review(
 #[test_case("shell_then_nodes", "node_repl", Some("Catalog REPL policy."); "catalog_node_policy")]
 #[test_case("shell_then_nodes", "cua_repl", Some("Catalog REPL policy."); "catalog_cua_policy")]
 #[test_case("first_node", "node_repl", Some(""); "empty_catalog_policy")]
+#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn guardian_node_repl_policy_follows_production_approval_path(
     scenario: &str,
     repl_server: &'static str,
@@ -3442,6 +3444,7 @@ printf '%s\n' "${@: -1}" >> "${payload_path}""#,
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn yielded_code_mode_denials_interrupt_the_servicing_turn() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_sandbox!(Ok(()));
@@ -3619,6 +3622,7 @@ for (let index = 0; index < 6; index++) {{
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn guardian_blocking_follows_a_pending_review_across_turns() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_sandbox!(Ok(()));

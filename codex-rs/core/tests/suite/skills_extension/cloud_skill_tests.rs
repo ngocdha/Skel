@@ -61,6 +61,7 @@ impl SkillProvider for FakeCloudSkillProvider {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn explicit_only_cloud_skill_is_hidden_but_can_be_invoked() -> Result<()> {
     skip_if_no_network!(Ok(()));
 

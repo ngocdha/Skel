@@ -45,28 +45,8 @@ struct PipeChildTerminator {
     process_group_id: u32,
     /// The leader's pidfd, opened before the leader can be reaped. Only the
     /// group methods use it; the stock signals keep the numeric group ID.
-    #[cfg(target_os = "linux")]
-    pidfd: Option<crate::process_group::PidfdGroup>,
-}
-
-#[cfg(unix)]
-impl PipeChildTerminator {
-    /// Signal the group through the leader's pidfd. `Some(false)` means the
-    /// group is empty. `None` means the caller should use the numeric group ID,
-    /// for example on kernels before 6.9 or outside Linux.
-    fn signal_group_via_pidfd(&self, signal: libc::c_int) -> Option<bool> {
-        #[cfg(target_os = "linux")]
-        if let Some(pidfd) = &self.pidfd {
-            match pidfd.signal(signal) {
-                Ok(()) => return Some(true),
-                Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return Some(false),
-                Err(_) => {}
-            }
-        }
-        #[cfg(not(target_os = "linux"))]
-        let _ = signal;
-        None
-    }
+    #[cfg(unix)]
+    leader: crate::process_group::LeaderPidfd,
 }
 
 impl ChildTerminator for PipeChildTerminator {
@@ -77,19 +57,21 @@ impl ChildTerminator for PipeChildTerminator {
 
     #[cfg(unix)]
     fn group_alive(&self) -> bool {
-        self.signal_group_via_pidfd(/*signal*/ 0)
+        self.leader
+            .signal_group(/*signal*/ 0)
             .unwrap_or_else(|| crate::process_group::process_group_exists(self.process_group_id))
     }
 
     #[cfg(unix)]
     fn request_group_exit(&self) -> bool {
-        self.signal_group_via_pidfd(libc::SIGTERM)
+        self.leader
+            .signal_group(libc::SIGTERM)
             .unwrap_or_else(|| self.request_exit())
     }
 
     #[cfg(unix)]
     fn kill_group(&mut self) -> io::Result<()> {
-        match self.signal_group_via_pidfd(libc::SIGKILL) {
+        match self.leader.signal_group(libc::SIGKILL) {
             Some(_) => Ok(()),
             None => self.kill(),
         }
@@ -307,8 +289,8 @@ async fn spawn_process_with_stdin_mode(
         .id()
         .ok_or_else(|| io::Error::other("missing child pid"))?;
     // Open the pidfd before the wait task can reap the leader.
-    #[cfg(target_os = "linux")]
-    let pidfd = crate::process_group::PidfdGroup::open(process_group_id).ok();
+    #[cfg(unix)]
+    let leader = crate::process_group::LeaderPidfd::open(process_group_id);
 
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
@@ -403,8 +385,8 @@ async fn spawn_process_with_stdin_mode(
             windows: windows_terminator,
             #[cfg(unix)]
             process_group_id,
-            #[cfg(target_os = "linux")]
-            pidfd,
+            #[cfg(unix)]
+            leader,
         }),
         stdout_handle,
         stderr_handle,

@@ -208,13 +208,15 @@ fn codex_path_setup_preserves_shell_script_line_numbers() -> anyhow::Result<()> 
 
 #[tokio::test]
 async fn test_current_shell_detects_zsh() {
-    let shell = Command::new("sh")
-        .arg("-c")
-        .arg("echo $SHELL")
-        .output()
-        .unwrap();
-
-    let shell_path = String::from_utf8_lossy(&shell.stdout).trim().to_string();
+    // The default shell comes from the account's passwd entry, which `$SHELL`
+    // need not match.
+    let passwd = unsafe { libc::getpwuid(libc::getuid()) };
+    if passwd.is_null() {
+        return;
+    }
+    let shell_path = unsafe { std::ffi::CStr::from_ptr((*passwd).pw_shell) }
+        .to_string_lossy()
+        .into_owned();
     if shell_path.ends_with("/zsh") {
         assert_eq!(
             default_user_shell(),

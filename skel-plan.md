@@ -383,12 +383,23 @@ the old prompt for new threads only. Still open:
 - argument errors on the Chat wire, which still rejects the whole batch;
 - turning `skel_tools` on in the fixtures, which still send `login` and call
   `write_stdin`;
-- background servers under the Linux sandbox. The sandbox's PID 1 exits with
-  the shell, so the namespace ends the server, and restricted network blocks
-  `bind`. A lingering PID 1 is worth building only if a profile enables
-  network, and it must first stop the command from inheriting its status fd;
-- a batch turn that fails or is cancelled still stops its servers under
-  `--background detached`.
+- a sandboxed server on Linux cannot outlive Skel under
+  `--background detached`, because bubblewrap ends the namespace with its
+  parent. Dropping that would let sandboxed processes outlive their
+  controller, so it stays;
+- the lingering session leader for `tty` commands has run on Linux only. Its
+  macOS path, which lists the process group in place of a child subreaper,
+  is untested.
+
+On 18 December 2026 Core's integration suite passed in full on Linux: 3,246
+passed and 561 ignored. Of those, 552 name the removed binary they need;
+the other 9 were ignored before. Its library tests passed too, 3,284 with
+9 ignored. Two fixes got the integration suite there. A command that exits within the 150 ms
+startup grace has no exit watcher, and its `ExecCommandEnd` had waited
+behind any pending approval prompt, which pauses tool results for the whole
+session. Core now emits the end event at once and holds only the tool
+result. One Guardian test's client gave up after 2 s under load, before the
+review was sent; it now waits 10 s.
 
 Also on 18 December 2026 the background server fixture passed. Core had sent
 SIGKILL to an exited command's process group about 50 ms after its shell
@@ -399,6 +410,29 @@ eviction, exit, SIGTERM and SIGHUP end it too. For unattended runs that are
 graded after Skel exits, `--background detached` leaves unsandboxed and
 seatbelt groups running, with one process draining their output. The Skel
 prompt tells the model to stop a background session it no longer needs.
+
+Later that day three limits of that work were removed. Each needed the
+launched process to outlive the command and report its exit early, on a pipe
+the command does not inherit.
+
+- Under the Linux sandbox, the helper that is the namespace's PID 1 writes
+  the command's exit code to `--command-status-fd` and then reaps until the
+  namespace is empty. The host reports the exit at once and keeps the
+  launcher's group as the session. Restricted network still denies `bind`
+  in seccomp, by design.
+- A terminal hangs up its foreground group when the session leader exits,
+  which killed `server &` under `tty`. A small leader, started from Skel's
+  own executable, now leads the session, runs the command as a child and
+  stays until the processes it left have ended.
+- Under `--background detached`, a turn that fails or that Core aborts no
+  longer cleans up background sessions before the shutdown hands them over.
+  Ctrl-C still does, because nothing checks the servers of a run aborted by
+  hand. A harness timeout sends SIGTERM, which leaves them.
+- A stop reaches a sandboxed server as SIGTERM. A signal to bubblewrap's
+  outer process would end the namespace at once, so the status pipe is a
+  socket pair there, and one byte back asks PID 1 to send SIGTERM to its
+  namespace before the host's kill. The terminal leader ignores SIGTERM for
+  the same reason: its death would hang up a server that is cleaning up.
 
 1. **Use one Skel prompt.** Replace the bundled per-model prompts and the
    [fallback prompt](codex-rs/models-manager/prompt.md) with a single short

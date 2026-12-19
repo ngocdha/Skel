@@ -152,6 +152,7 @@ async fn cancelled_tool_still_reports_handler_timing() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_reports_host_timing_without_nested_dispatch_timing() -> Result<()> {
     let server = responses::start_mock_server().await;
     let requests = responses::mount_sse_sequence(

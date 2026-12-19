@@ -97,9 +97,11 @@ the V8 version is also gone.
 
 ## Known limits
 
-- **Core's Code Mode tests fail, as they did before.** They need a host that is
-  now deleted, so they can no longer pass here. They stay because
-  [Core stays whole](../../skel-plan.md#keep-core-whole). CI does not run them.
+- **Core's Code Mode tests cannot run.** They need a host that is now deleted.
+  They stay because [Core stays whole](../../skel-plan.md#keep-core-whole).
+  Since 18 December 2026 they are ignored, as are the tests that need
+  `test_stdio_server` or `codex-message-board-mcp`: 552 of Core's integration
+  tests and 6 of its library tests, each naming the binary it needs.
 - **Core's Windows sandbox tests cannot run.** `windows_sandbox.rs` starts the old
   `codex`. They compile only on Windows, where Skel is not tested.
 - **Bazel is expected to fail.** Its files still name deleted crates. Nobody has

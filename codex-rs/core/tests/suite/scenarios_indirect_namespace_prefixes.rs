@@ -27,6 +27,7 @@ use test_case::test_case;
 #[test_case(ToolMode::CodeModeOnly; "code_mode_only")]
 #[test_case(ToolMode::CodeMode; "code_mode_with_direct_tools")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn catalog_namespace_prefixes_follow_the_selected_model(
     tool_mode: ToolMode,
 ) -> anyhow::Result<()> {

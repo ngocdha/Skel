@@ -84,6 +84,7 @@ fn unavailable_host_keeps_a_bounded_utf8_path_suffix() {
 }
 
 #[tokio::test]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn grpc_stdio_sessions_share_a_host_and_isolate_state() -> Result<()> {
     #[cfg(unix)]
     let recorder = CodeModeHostRecorder::new()?;
@@ -157,6 +158,7 @@ async fn grpc_stdio_sessions_share_a_host_and_isolate_state() -> Result<()> {
 }
 
 #[tokio::test]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn default_host_serves_grpc_and_exits_when_stdin_closes() -> Result<()> {
     let program = codex_utils_cargo_bin::cargo_bin("codex-code-mode-host")?;
     let mut child = Command::from(background_command(program))
@@ -197,6 +199,7 @@ async fn default_host_serves_grpc_and_exits_when_stdin_closes() -> Result<()> {
 
 #[cfg(unix)]
 #[tokio::test]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn hung_grpc_stdio_host_is_reaped_and_the_session_recovers() -> Result<()> {
     let recorder = CodeModeHostRecorder::new()?;
     let provider = ProcessOwnedGrpcCodeModeSessionProvider::with_host_program(recorder.program());

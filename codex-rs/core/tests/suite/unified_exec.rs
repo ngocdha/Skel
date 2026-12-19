@@ -5254,10 +5254,12 @@ async fn skel_tools_poll_of_background_group_waits_for_output() -> Result<()> {
     Ok(())
 }
 
-/// A tty command is not retained: once its shell exits, the poll that sees
-/// the exit ends the session and kills what the shell left running.
+/// A tty command keeps its background processes too. A terminal hangs up the
+/// shell's group when the session leader exits, so a lingering leader holds
+/// the session: the call reports the shell's exit code while the server, which
+/// does not ignore SIGHUP, keeps running until `wait_command` stops it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn skel_tools_tty_command_does_not_retain_background_processes() -> Result<()> {
+async fn skel_tools_tty_command_keeps_background_processes() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_sandbox!(Ok(()));
     skip_if_host_windows!(Ok(()));
@@ -5267,49 +5269,84 @@ async fn skel_tools_tty_command_does_not_retain_background_processes() -> Result
     let pid_path = temp_dir.path().join("sleep_pid");
     let pid_path_str = pid_path.to_string_lossy();
     let start = json!({
-        "cmd": format!("trap '' HUP; sleep 3000 & echo $! > \"{pid_path_str}\"; sleep 1"),
+        "cmd": format!("sleep 3000 & echo $! > \"{pid_path_str}\"; exit 3"),
         "tty": true,
-        "yield_time_ms": 200,
+        "yield_time_ms": 1000,
     });
-    let poll = json!({"session_id": 1000, "wait": 10000});
-    mount_skel_tools_calls(
-        &harness,
-        &[
-            ("start", "exec_command", start),
-            ("poll", "wait_command", poll),
-        ],
-    )
-    .await?;
-    harness.submit("start a tty command and wait").await?;
+    mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
+    harness.submit("start a tty command").await?;
 
-    let started = parse_unified_exec_output(&harness.function_call_stdout("start").await)?;
-    let raw_poll = harness.function_call_stdout("poll").await;
-    let polled = parse_unified_exec_output(&raw_poll)?;
+    let raw = harness.function_call_stdout("start").await;
+    let started = parse_unified_exec_output(&raw)?;
     let pid = wait_for_pid_file(&pid_path).await?;
+    // A hangup would arrive as the shell exits, well within this wait.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let alive_after_turn = process_is_alive(&pid)?;
+
+    let stop = json!({"session_id": 1000, "stop": true});
+    mount_skel_tools_calls(&harness, &[("stop", "wait_command", stop)]).await?;
+    let stopped = harness.submit("stop it").await;
     let exited = wait_for_process_exit(&pid).await;
     kill_if_alive(&pid).await?;
+    stopped?;
     exited?;
     assert_eq!(
         (started.exit_code, started.process_id.as_deref()),
-        (None, Some("1000"))
+        (Some(3), Some("1000")),
+        "{raw}"
     );
-    assert_eq!(
-        (polled.exit_code, polled.process_id.as_deref()),
-        (Some(0), None),
-        "{raw_poll}"
+    assert!(
+        raw.contains("Background processes still running with session ID"),
+        "{raw}"
     );
+    assert!(alive_after_turn, "the server should outlive its shell");
     Ok(())
 }
 
-/// Start a server under the Linux sandbox, optionally shut the session down,
-/// and assert that the server started and then died with its shell. `tag`
-/// keeps each caller's server command line apart from the others'.
+/// What became of a server started with `&` under the Linux sandbox.
 #[cfg(target_os = "linux")]
-async fn assert_sandboxed_background_server_dies(
+#[derive(Debug, PartialEq, Eq)]
+struct SandboxedServer {
+    exit_code: Option<i32>,
+    has_session: bool,
+    server_ran: bool,
+    running_after_turn: bool,
+    running_after_shutdown: bool,
+}
+
+/// Whether a process whose command line matches `pattern` stays in the state
+/// `expected` for the whole of `settle`, or reaches it within five seconds.
+#[cfg(target_os = "linux")]
+async fn server_is_running(pattern: &str, expected: bool) -> Result<bool> {
+    let probe = || -> Result<bool> {
+        Ok(std::process::Command::new("pgrep")
+            .args(["-f", pattern])
+            .stdout(std::process::Stdio::null())
+            .status()?
+            .success())
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut running = probe()?;
+    while running != expected && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        running = probe()?;
+    }
+    if running == expected && expected {
+        // A server that is about to die with its shell does so at once.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        running = probe()?;
+    }
+    Ok(running)
+}
+
+/// Start a server under the Linux sandbox, then shut the session down, and
+/// report whether the server ran and when it stopped. `tag` keeps each
+/// caller's server command line apart from the others'.
+#[cfg(target_os = "linux")]
+async fn sandboxed_background_server(
     builder: core_test_support::test_codex::TestCodexBuilder,
     tag: u8,
-    shutdown: bool,
-) -> Result<()> {
+) -> Result<SandboxedServer> {
     let harness = Box::pin(TestCodexHarness::with_builder(builder)).await?;
     // `$$` is a namespace PID, so find the server by a unique command line.
     // The tag is part of the number, so `sleep` still accepts it.
@@ -5326,51 +5363,128 @@ async fn assert_sandboxed_background_server_dies(
         "yield_time_ms": 1000,
     });
     mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
-    harness
-        .submit_with_permission_profile("start a server", PermissionProfile::workspace_write())
-        .await?;
+    let submitted = Box::pin(
+        harness
+            .submit_with_permission_profile("start a server", PermissionProfile::workspace_write()),
+    )
+    .await;
 
-    let raw = harness.function_call_stdout("start").await;
-    let started = parse_unified_exec_output(&raw)?;
-    let server_ran = harness.cwd().join(&started_name).exists();
-    if shutdown {
+    let outcome = async {
+        submitted?;
+        let raw = harness.function_call_stdout("start").await;
+        let started = parse_unified_exec_output(&raw)?;
+        let server_ran = harness.cwd().join(&started_name).exists();
+        let running_after_turn = server_is_running(&pattern, /*expected*/ true).await?;
         harness.test().codex.shutdown_and_wait().await?;
+        let running_after_shutdown = server_is_running(&pattern, /*expected*/ false).await?;
+        anyhow::Ok(SandboxedServer {
+            exit_code: started.exit_code,
+            has_session: started.process_id.is_some(),
+            server_ran,
+            running_after_turn,
+            running_after_shutdown,
+        })
     }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let mut running = true;
-    while running && std::time::Instant::now() < deadline {
-        running = std::process::Command::new("pgrep")
-            .args(["-f", &pattern])
-            .stdout(std::process::Stdio::null())
-            .status()?
-            .success();
-        if running {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }
-    if running {
-        std::process::Command::new("pkill")
-            .args(["-KILL", "-f", &pattern])
-            .status()?;
-    }
+    .await;
+    // Never leave the server behind, whatever the outcome.
+    std::process::Command::new("pkill")
+        .args(["-KILL", "-f", &pattern])
+        .stdout(std::process::Stdio::null())
+        .status()?;
+    outcome
+}
+
+/// Under the Linux sandbox the namespace's PID 1 reports the shell's exit and
+/// then stays for the server, so the server outlives its shell and the turn
+/// and keeps a session. Shutdown ends it with the namespace.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_background_server_outlives_its_shell_in_linux_sandbox() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+
     assert_eq!(
-        (started.exit_code, started.process_id, server_ran, running),
-        (Some(0), None, true, false),
-        "{raw}"
+        Box::pin(sandboxed_background_server(skel_tools_builder(), 1)).await?,
+        SandboxedServer {
+            exit_code: Some(0),
+            has_session: true,
+            server_ran: true,
+            running_after_turn: true,
+            running_after_shutdown: false,
+        }
     );
     Ok(())
 }
 
-/// The Linux sandbox's PID namespace still ends background processes when
-/// the command's shell exits, so nothing is retained. If the sandbox learns
-/// to keep them (Stage 4), this fixture must change.
+/// Stopping a sandboxed server gives it time to clean up. A signal to
+/// bubblewrap's outer process would end the namespace at once, so the stop
+/// asks the namespace's PID 1, which sends the server SIGTERM before the kill.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn skel_tools_background_server_dies_in_linux_sandbox() -> Result<()> {
+async fn skel_tools_stop_sends_term_to_a_server_in_linux_sandbox() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_sandbox!(Ok(()));
 
-    assert_sandboxed_background_server_dies(skel_tools_builder(), 1, /*shutdown*/ false).await
+    let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
+    let unique = format!("3000.{}4", std::process::id());
+    let pattern = format!(r"sleep {}$", unique.replace('.', r"\."));
+    // The server waits on one sleep, so its trap runs as soon as TERM arrives.
+    let start = json!({
+        "cmd": format!(
+            "sh -c 'trap \"echo term > term.4; exit 0\" TERM; echo started > started.4; \
+             sleep {unique} & wait' & i=0; \
+             while [ ! -s started.4 ] && [ $i -lt 40 ]; do sleep 0.05; i=$((i+1)); done"
+        ),
+        "yield_time_ms": 1000,
+    });
+    mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
+    let submitted = Box::pin(
+        harness
+            .submit_with_permission_profile("start a server", PermissionProfile::workspace_write()),
+    )
+    .await;
+
+    let outcome = async {
+        submitted?;
+        let raw = harness.function_call_stdout("start").await;
+        let started = parse_unified_exec_output(&raw)?;
+        let running = server_is_running(&pattern, /*expected*/ true).await?;
+        let stop = json!({"session_id": 1000, "stop": true});
+        mount_skel_tools_calls(&harness, &[("stop", "wait_command", stop)]).await?;
+        harness.submit("stop it").await?;
+        let stopped = !server_is_running(&pattern, /*expected*/ false).await?;
+        let marker = harness.cwd().join("term.4");
+        let got_term = fs::read_to_string(marker).is_ok_and(|text| text.trim() == "term");
+        anyhow::Ok((started.process_id.is_some(), running, stopped, got_term))
+    }
+    .await;
+    std::process::Command::new("pkill")
+        .args(["-KILL", "-f", &pattern])
+        .stdout(std::process::Stdio::null())
+        .status()?;
+    assert_eq!(outcome?, (true, true, true, true));
+    Ok(())
+}
+
+/// Without Skel's `skel_tools` setting the sandbox's PID 1 still exits with
+/// the shell, which ends the server, as in stock Codex.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn background_server_dies_in_linux_sandbox_without_skel_tools() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+
+    assert_eq!(
+        Box::pin(sandboxed_background_server(test_codex(), 3)).await?,
+        SandboxedServer {
+            exit_code: Some(0),
+            has_session: false,
+            server_ran: true,
+            running_after_turn: false,
+            running_after_shutdown: false,
+        }
+    );
+    Ok(())
 }
 
 fn skel_tools_detached_builder() -> core_test_support::test_codex::TestCodexBuilder {
@@ -5482,9 +5596,13 @@ struct WriterAfterShutdown {
 }
 
 /// Start the writer and a foreground command, shut the session down, and
-/// report what became of them.
+/// report what became of them. With `interrupt_turn`, the turn is interrupted
+/// while the foreground command still runs and nothing else is cleaned up,
+/// which is what Skel does when a `--background detached` turn fails or is
+/// cancelled.
 async fn shutdown_with_background_writer(
     builder: core_test_support::test_codex::TestCodexBuilder,
+    interrupt_turn: bool,
 ) -> Result<WriterAfterShutdown> {
     let harness = Box::pin(TestCodexHarness::with_builder(builder)).await?;
     let temp_dir = tempfile::tempdir()?;
@@ -5497,19 +5615,51 @@ async fn shutdown_with_background_writer(
     });
     let foreground = json!({
         "cmd": format!("echo $$ > \"{}\"; exec sleep 3000", foreground_pid_path.display()),
-        "yield_time_ms": 250,
+        // An interrupted turn must still be inside this call.
+        "yield_time_ms": if interrupt_turn { 30_000 } else { 250 },
     });
-    mount_skel_tools_calls(
-        &harness,
-        &[
-            ("start", "exec_command", start),
-            ("foreground", "exec_command", foreground),
-        ],
-    )
-    .await?;
+    if interrupt_turn {
+        // The interrupted turn never asks for a reply after the second call.
+        let mut responses = Vec::new();
+        for (call_id, args) in [("start", &start), ("foreground", &foreground)] {
+            let response_id = format!("resp-{call_id}");
+            responses.push(sse(vec![
+                ev_response_created(&response_id),
+                ev_function_call(call_id, "exec_command", &serde_json::to_string(args)?),
+                ev_completed(&response_id),
+            ]));
+        }
+        mount_sse_sequence(harness.server(), responses).await;
+    } else {
+        mount_skel_tools_calls(
+            &harness,
+            &[
+                ("start", "exec_command", start),
+                ("foreground", "exec_command", foreground),
+            ],
+        )
+        .await?;
+    }
     // Guard the writer before a failed turn returns: dropping the harness
     // would detach it.
-    let submitted = harness.submit("start a writer").await;
+    let submitted = if interrupt_turn {
+        let codex = &harness.test().codex;
+        let turn = harness.submit("start a writer");
+        tokio::pin!(turn);
+        tokio::select! {
+            result = &mut turn => result,
+            pid = wait_for_pid_file(&foreground_pid_path) => match pid {
+                Ok(_) => {
+                    codex.submit(Op::Interrupt).await?;
+                    wait_for_event(codex, |event| matches!(event, EventMsg::TurnAborted(_))).await;
+                    Ok(())
+                }
+                Err(err) => Err(err),
+            },
+        }
+    } else {
+        harness.submit("start a writer").await
+    };
     let group = KillGroupOnDrop(wait_for_pid_file(&pgid_path).await?);
     submitted?;
     let foreground_pid = wait_for_pid_file(&foreground_pid_path).await?;
@@ -5549,22 +5699,32 @@ async fn skel_tools_detached_background_writer_outlives_shutdown() -> Result<()>
     skip_if_sandbox!(Ok(()));
     skip_if_host_windows!(Ok(()));
 
-    let outcome = shutdown_with_background_writer(skel_tools_detached_builder()).await;
-    // The guards inside killed the writer; its drain process then sees EOF.
-    let drain_exited = wait_for_no_output_drain().await?;
-    assert_eq!(
-        outcome?,
-        WriterAfterShutdown {
-            advanced: true,
-            group_alive: true,
-            foreground_alive: false,
-            drains_in_own_session: vec![true],
-        }
-    );
-    assert!(
-        drain_exited,
-        "the drain process should exit with the writer"
-    );
+    // One after the other, so each run sees only its own drain process. The
+    // second run interrupts its turn, as a failed or cancelled turn does: the
+    // writer is still left running, and the command the turn was in is not.
+    for interrupt_turn in [false, true] {
+        let outcome = Box::pin(shutdown_with_background_writer(
+            skel_tools_detached_builder(),
+            interrupt_turn,
+        ))
+        .await;
+        // The guards inside killed the writer; its drain process then sees EOF.
+        let drain_exited = wait_for_no_output_drain().await?;
+        assert_eq!(
+            outcome?,
+            WriterAfterShutdown {
+                advanced: true,
+                group_alive: true,
+                foreground_alive: false,
+                drains_in_own_session: vec![true],
+            },
+            "interrupt_turn: {interrupt_turn}"
+        );
+        assert!(
+            drain_exited,
+            "the drain process should exit with the writer"
+        );
+    }
     Ok(())
 }
 
@@ -5575,7 +5735,11 @@ async fn skel_tools_shutdown_kills_background_writer_by_default() -> Result<()> 
     skip_if_sandbox!(Ok(()));
     skip_if_host_windows!(Ok(()));
 
-    let outcome = shutdown_with_background_writer(skel_tools_builder()).await?;
+    let outcome = Box::pin(shutdown_with_background_writer(
+        skel_tools_builder(),
+        /*interrupt_turn*/ false,
+    ))
+    .await?;
     // The detached test, which may run alongside, owns any drain seen here.
     assert_eq!(
         (
@@ -5588,20 +5752,31 @@ async fn skel_tools_shutdown_kills_background_writer_by_default() -> Result<()> 
     Ok(())
 }
 
-/// Under the Linux sandbox nothing is retained, so the detached setting
-/// changes nothing: the server still dies with its shell and at shutdown.
+/// A sandboxed server is kept for the session but cannot outlive it: the
+/// namespace dies with its launcher. So the detached setting changes nothing
+/// under the Linux sandbox, and shutdown still ends the server.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn skel_tools_detached_background_server_still_dies_in_linux_sandbox() -> Result<()> {
+async fn skel_tools_detached_background_server_still_dies_at_shutdown_in_linux_sandbox()
+-> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_sandbox!(Ok(()));
 
-    assert_sandboxed_background_server_dies(
-        skel_tools_detached_builder(),
-        2,
-        /*shutdown*/ true,
-    )
-    .await
+    assert_eq!(
+        Box::pin(sandboxed_background_server(
+            skel_tools_detached_builder(),
+            2
+        ))
+        .await?,
+        SandboxedServer {
+            exit_code: Some(0),
+            has_session: true,
+            server_ran: true,
+            running_after_turn: true,
+            running_after_shutdown: false,
+        }
+    );
+    Ok(())
 }
 
 /// A thread that recorded `write_stdin` resumes on the Responses wire after

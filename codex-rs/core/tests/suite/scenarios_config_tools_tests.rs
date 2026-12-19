@@ -94,6 +94,7 @@ async fn concurrency_hint_follows_config_tools_even_when_skill_is_disabled(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn live_settings_from_code_mode() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let (server, test) = settings_session().await?;
@@ -220,6 +221,7 @@ text({reasoning_effort, max_concurrent_subagents});"#),
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn editing_only_the_subagent_limit_leaves_effort_unchanged() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let (server, test) = settings_session().await?;
@@ -277,6 +279,7 @@ text({updated, reasoning_effort, max_concurrent_subagents});"#),
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn invalid_and_declined_changes_leave_settings_untouched() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let (server, test) = settings_session().await?;
@@ -365,6 +368,7 @@ text({replies, unchanged: JSON.stringify(before) === JSON.stringify(after)});"#,
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn saving_defaults_allows_work_while_the_user_decides() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let (server, test) = settings_session().await?;
@@ -484,6 +488,7 @@ text(await answer);"#,
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn failed_save_reports_the_live_change_and_preserves_the_file() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let (server, test) = settings_session().await?;
@@ -539,6 +544,7 @@ text({effort: live.reasoning_effort, limit: live.max_concurrent_subagents, saved
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn a_newer_chat_preference_invalidates_the_entire_proposal() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let (server, test) = settings_session().await?;
@@ -602,6 +608,7 @@ text({reasoning_effort, max_concurrent_subagents, updatable});"#),
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn confirmation_cannot_overwrite_a_newer_client_setting() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let (server, test) = settings_session().await?;

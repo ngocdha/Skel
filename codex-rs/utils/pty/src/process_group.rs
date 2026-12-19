@@ -146,6 +146,59 @@ fn signal_process_group_id(pgid: libc::pid_t, signal: libc::c_int) -> io::Result
     Ok(true)
 }
 
+/// A process group named by its leader's pidfd where the kernel supports it,
+/// so a probe or signal cannot reach a later group that reuses the number.
+#[cfg(unix)]
+pub(crate) struct LeaderPidfd {
+    #[cfg(target_os = "linux")]
+    pidfd: Option<PidfdGroup>,
+}
+
+#[cfg(unix)]
+impl LeaderPidfd {
+    /// Open the leader's pidfd. Call this before the leader can be reaped.
+    pub(crate) fn open(leader_pid: u32) -> Self {
+        #[cfg(not(target_os = "linux"))]
+        let _ = leader_pid;
+        Self {
+            #[cfg(target_os = "linux")]
+            pidfd: PidfdGroup::open(leader_pid).ok(),
+        }
+    }
+
+    /// No pidfd: every probe and signal uses the numeric group ID.
+    #[cfg(test)]
+    pub(crate) fn numeric() -> Self {
+        Self {
+            #[cfg(target_os = "linux")]
+            pidfd: None,
+        }
+    }
+
+    /// Use a pidfd the caller opened before the leader was reaped.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn from_pidfd(pidfd: PidfdGroup) -> Self {
+        Self { pidfd: Some(pidfd) }
+    }
+
+    /// Signal the group through the leader's pidfd. `Some(false)` means the
+    /// group is empty. `None` means the caller should use the numeric group
+    /// ID, for example on kernels before 6.9 or outside Linux.
+    pub(crate) fn signal_group(&self, signal: libc::c_int) -> Option<bool> {
+        #[cfg(target_os = "linux")]
+        if let Some(pidfd) = &self.pidfd {
+            match pidfd.signal(signal) {
+                Ok(()) => return Some(true),
+                Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return Some(false),
+                Err(_) => {}
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = signal;
+        None
+    }
+}
+
 #[cfg(unix)]
 /// Report whether a process group ID still has members (best-effort).
 ///

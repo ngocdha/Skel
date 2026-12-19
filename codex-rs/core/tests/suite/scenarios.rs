@@ -824,6 +824,7 @@ async fn heartbeat_compaction_after_answered_user_turn() -> Result<()> {
 #[test_case::test_case("PreToolUse"; "pre_tool_use")]
 #[test_case::test_case("PostToolUse"; "post_tool_use")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn hook_failure_blocks_tool_execution(event: &'static str) -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(
@@ -1050,6 +1051,7 @@ async fn persistent_deadline_honors_custom_and_disabled_intervals() -> Result<()
 }
 
 #[tokio::test]
+#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn cached_stdio_stays_dormant_in_a_new_chat_until_first_use() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "requires a Windows test_stdio_server binary");
@@ -1235,6 +1237,7 @@ async fn unavailable_images_are_rechecked_without_rewriting_history() -> Result<
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn code_mode_forwards_mixed_mcp_content() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "requires a Windows test_stdio_server binary");
@@ -1259,6 +1262,7 @@ content(result.content);"#,
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_mcp_schema_limits_preserve_explicit_overrides() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let requests = super::code_mode::mcp_schema_max_bytes_scenario().await?;
@@ -1278,6 +1282,7 @@ async fn code_mode_mcp_schema_limits_preserve_explicit_overrides() -> Result<()>
 #[test_case::test_case(ToolMode::Direct; "direct")]
 #[test_case::test_case(ToolMode::CodeModeOnly; "code_mode")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn mcp_tool_discovery_in_same_turn(tool_mode: ToolMode) -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "requires a Windows test_stdio_server binary");
@@ -2325,6 +2330,7 @@ async fn multi_agent_catalog_parameters(
 
 #[cfg_attr(windows, ignore = "the fixture uses a Unix shell command")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn astra_settings_release_check_with_direct_and_code_mode_tools() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "the fixture uses a Unix shell command");
@@ -2438,6 +2444,7 @@ text(`MCP: ${ping.structuredContent?.echo ?? "missing"}`);"#,
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn astra_reads_code_mode_call_timing() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
@@ -2638,6 +2645,7 @@ async fn astra_continues_after_a_stream_is_interrupted() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn astra_continues_after_input_yields_a_code_mode_cell() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
@@ -2770,6 +2778,7 @@ async fn astra_continues_after_input_yields_a_code_mode_cell() -> Result<()> {
 #[test_case::test_case(true, false; "ranked_search_legacy_schema")]
 #[test_case::test_case(true, true; "ranked_search_composed_schema")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_catalog_messages(ranked_search: bool, schema_composition: bool) -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
@@ -2961,6 +2970,7 @@ text(result.tools[0].description);"#,
 #[test_case::test_case(false; "simplified_selection_hints_off")]
 #[test_case::test_case(true; "simplified_selection_hints_on")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn astra_refreshes_plugin_tools_and_skills_in_an_existing_thread(
     simplified_selection_hints: bool,
 ) -> Result<()> {
@@ -3132,6 +3142,7 @@ async fn guardian_nested_elicitation_request_history() -> Result<()> {
 
 #[cfg(not(target_os = "windows"))]
 #[tokio::test]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn guardian_elastic_budgeting_request_history() -> Result<()> {
     use codex_config::test_support::CloudConfigBundleFixture;
     use codex_protocol::config_types::ApprovalsReviewer;
@@ -3297,6 +3308,7 @@ max_total_section_tokens = {SELECTED_EXEC_TOKENS}
 
 #[cfg(not(target_os = "windows"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn guardian_code_mode_messaging_request_history() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(
@@ -3844,6 +3856,7 @@ async fn search_mcp_provider_choice_tool_history() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn app_tool_exposure_request_history() -> Result<()> {
     let requests = super::app_tool_exposure::connector_exposure_requests(
         super::app_tool_exposure::ExposureCase::non_deferred(
@@ -4026,6 +4039,7 @@ async fn compact_filesystem_context(per_environment: bool, snapshot_name: &str) 
 
 /// Compare the model-visible declaration and result for the same lookup in both modes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn environment_info_tool_defers_facts_until_lookup() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let mut snapshots = Vec::new();
@@ -5704,6 +5718,7 @@ async fn catalog_plugin_guidance_follows_model_and_survives_resume() -> Result<(
 #[test_case::test_case(false, false; "apps_disabled")]
 #[test_case::test_case(true, true; "simplified_selection")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn catalog_selected_plugin_wording_preserves_capability_policy(
     apps_enabled: bool,
     simplified_selection: bool,

@@ -49,6 +49,7 @@ pub use sandbox_integrity::FileContentsChecker;
 pub use sandbox_integrity::IntegrityFinding;
 pub use sandbox_integrity::IntegrityFindingDetails;
 pub use sandbox_integrity::SandboxIntegrityRequest;
+pub use spawn::Linger;
 pub use spawn::SpawnOptions;
 pub use spawn::SpawnRequest;
 pub use spawn::WindowsSandboxSpawnRequest;

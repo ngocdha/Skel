@@ -1333,6 +1333,7 @@ async fn user_review_preserves_unsupported_guardian_elicitations(mode: &str) -> 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn yielded_code_mode_elicitation_keeps_live_invocation_metadata() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "the MCP fixture requires a host Python interpreter");

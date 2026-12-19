@@ -92,6 +92,9 @@ impl ChildTerminator for PtyChildTerminator {
 #[cfg(unix)]
 struct RawPidTerminator {
     process_group_id: u32,
+    /// The leader's pidfd, opened before the leader can be reaped. Only the
+    /// group methods use it; the stock signals keep the numeric group ID.
+    leader: crate::process_group::LeaderPidfd,
 }
 
 #[cfg(unix)]
@@ -110,6 +113,25 @@ impl ChildTerminator for RawPidTerminator {
 
     fn kill(&mut self) -> std::io::Result<()> {
         crate::process_group::kill_process_group(self.process_group_id)
+    }
+
+    fn group_alive(&self) -> bool {
+        self.leader
+            .signal_group(/*signal*/ 0)
+            .unwrap_or_else(|| crate::process_group::process_group_exists(self.process_group_id))
+    }
+
+    fn request_group_exit(&self) -> bool {
+        self.leader
+            .signal_group(libc::SIGTERM)
+            .unwrap_or_else(|| self.request_exit())
+    }
+
+    fn kill_group(&mut self) -> std::io::Result<()> {
+        match self.leader.signal_group(libc::SIGKILL) {
+            Some(_) => Ok(()),
+            None => self.kill(),
+        }
     }
 }
 
@@ -395,6 +417,8 @@ async fn spawn_process_unix(
         .ok_or_else(|| std::io::Error::other("missing child pid"))?;
     #[cfg(not(target_os = "linux"))]
     let process_group_id = child.id();
+    // Open the pidfd before the wait task can reap the leader.
+    let leader = crate::process_group::LeaderPidfd::open(process_group_id);
 
     let (writer_tx, writer_rx) = mpsc::channel::<Vec<u8>>(128);
     let (stdout_tx, stdout_rx) = mpsc::channel::<Vec<u8>>(128);
@@ -424,7 +448,10 @@ async fn spawn_process_unix(
 
     let handle = ProcessHandle::new(
         writer_tx,
-        Box::new(RawPidTerminator { process_group_id }),
+        Box::new(RawPidTerminator {
+            process_group_id,
+            leader,
+        }),
         Some(reader_handle),
         /*stderr_reader*/ None,
         writer_handle,

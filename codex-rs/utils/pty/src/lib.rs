@@ -6,8 +6,20 @@ pub use child_command::Command;
 pub use child_command::DescriptorPolicy;
 pub use child_command::ProcessMode;
 pub use child_command::SpawnFallback;
+#[cfg(unix)]
+mod exit_report;
 #[cfg(target_os = "linux")]
 mod linux_fds;
+#[cfg(unix)]
+pub use exit_report::ExitReportPipe;
+#[cfg(unix)]
+pub use exit_report::write_exit_code;
+#[cfg(unix)]
+mod linger_leader;
+#[cfg(unix)]
+pub use linger_leader::LINGER_LEADER_ARG1;
+#[cfg(unix)]
+pub use linger_leader::run_linger_leader_main;
 #[cfg(unix)]
 mod output_drain;
 #[cfg(unix)]

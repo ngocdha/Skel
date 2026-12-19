@@ -698,9 +698,13 @@ impl UnifiedExecProcessManager {
         };
         let start = Instant::now();
         // Skel's `skel_tools` setting keeps what the shell left running in the
-        // background for the session. A one-shot command still ends it, and so
-        // does a tty command, whose terminal cannot probe its group.
-        if resumable && !prepared.tty && skel_tools_enabled(context) {
+        // background for the session. A one-shot command still ends it. A
+        // terminal hangs up the shell's group when the shell exits, so a tty
+        // command keeps it only when a lingering leader holds the session.
+        if resumable
+            && skel_tools_enabled(context)
+            && (!prepared.tty || process.reports_exit_early())
+        {
             process.retain_background();
         }
         // Persist live sessions and remote output that remains pollable after an early exit.
@@ -785,6 +789,13 @@ impl UnifiedExecProcessManager {
             .ok_or_else(|| UnifiedExecError::process_failed("timeout_ms is too large".into()))?;
         let elicitations = &context.session.services.elicitations;
         let delivery = (!attribution_interrupted).then(|| elicitations.tool_results.subscribe());
+        // A command that already finished has no exit watcher. Publish its end now
+        // and hold only the tool result while an elicitation is pending.
+        let (delivery, mut held_delivery) = if process_stored {
+            (delivery, None)
+        } else {
+            (None, delivery)
+        };
         let collected_output = if let Some(completion) = completion.as_mut() {
             let output = Self::collect_one_shot_output(
                 &process,
@@ -838,6 +849,7 @@ impl UnifiedExecProcessManager {
                 wall_time,
             )
             .await;
+            Self::hold_tool_result(&mut held_delivery, context, resumable).await;
             self.release_process_id(request.process_id).await;
             return Err(fail_process_with_message(process.as_ref(), message));
         }
@@ -856,6 +868,7 @@ impl UnifiedExecProcessManager {
                 wall_time,
             )
             .await;
+            Self::hold_tool_result(&mut held_delivery, context, resumable).await;
             self.release_process_id(request.process_id).await;
             if let Err(message) = finish_result {
                 return Err(fail_process_with_message(process.as_ref(), message));
@@ -967,6 +980,7 @@ impl UnifiedExecProcessManager {
                     wall_time,
                 )
                 .await;
+                Self::hold_tool_result(&mut held_delivery, context, resumable).await;
                 self.release_process_id(request.process_id).await;
                 return Err(fail_process_with_message(process.as_ref(), message));
             }
@@ -994,6 +1008,7 @@ impl UnifiedExecProcessManager {
                 process.timed_out(),
             )
             .await;
+            Self::hold_tool_result(&mut held_delivery, context, resumable).await;
 
             self.release_process_id(request.process_id).await;
             if resumable && context.cancellation_token.is_cancelled() {
@@ -1536,10 +1551,16 @@ impl UnifiedExecProcessManager {
             .and_then(|launch| network?.remote_policy_decider(launch.proxy.allow_local_binding));
         request.exec_server_env_config = exec_server_env_config;
         request.exec_server_shell_snapshot = shell_snapshot;
+        // Skel's `skel_tools` setting keeps what a resumable command leaves
+        // running, so launch it in a way that lets those processes outlive it.
+        let config = &tool_ctx.step_context.turn.config;
+        let keep_background =
+            prepared.completion_timeout.is_none() && config.features.enabled(Feature::SkelTools);
         self.open_session_with_prepared_exec_env(
             process_id,
             &request,
             Some(tool_ctx),
+            keep_background,
             windows_sandbox_proxy_settings_mode,
             ExecStartOptions {
                 network_policy_decider,
@@ -1560,6 +1581,7 @@ impl UnifiedExecProcessManager {
         process_id: i32,
         request: &ExecRequest,
         tool_ctx: Option<&ToolCtx>,
+        keep_background: bool,
         windows_sandbox_proxy_settings_mode: codex_sandboxing::WindowsSandboxProxySettingsMode,
         start_options: ExecStartOptions,
         tty: bool,
@@ -1656,6 +1678,13 @@ impl UnifiedExecProcessManager {
                     proxy_settings_mode: windows_sandbox_proxy_settings_mode,
                     filesystem_overrides: request.windows_sandbox_filesystem_overrides.as_ref(),
                 });
+        let leader_exe = keep_background
+            .then(|| {
+                tool_ctx
+                    .and_then(|ctx| ctx.step_context.turn.config.codex_self_exe.clone())
+                    .or_else(|| std::env::current_exe().ok())
+            })
+            .flatten();
         let spawn_result = codex_sandboxing::spawn_process(codex_sandboxing::SpawnRequest {
             program,
             args,
@@ -1667,6 +1696,9 @@ impl UnifiedExecProcessManager {
             tty,
             stdin_open: tty,
             inherited_fds: codex_utils_pty::ChildFds::Attached(request.attachments()),
+            linger: keep_background.then_some(codex_sandboxing::Linger {
+                leader_exe: leader_exe.as_deref(),
+            }),
         })
         .await;
         let spawned =
@@ -1930,6 +1962,21 @@ impl UnifiedExecProcessManager {
             tokio::select! {
                 _ = tokio::time::sleep(remaining.min(BACKGROUND_GROUP_EXIT_CHECK_INTERVAL)) => {}
                 _ = Self::wait_for_pause_change(pause_state.as_deref()) => {}
+            }
+        }
+    }
+
+    /// Holds a finished command's tool result while an elicitation is pending.
+    async fn hold_tool_result(
+        held: &mut Option<watch::Receiver<bool>>,
+        context: &UnifiedExecContext,
+        resumable: bool,
+    ) {
+        if let Some(mut delivery) = held.take() {
+            tokio::select! {
+                biased;
+                _ = context.cancellation_token.cancelled(), if resumable => {}
+                _ = Self::wait_while_paused(&mut delivery) => {}
             }
         }
     }

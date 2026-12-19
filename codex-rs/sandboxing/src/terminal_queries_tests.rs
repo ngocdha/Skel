@@ -80,6 +80,7 @@ async fn direct_terminal_queries_are_answered() -> anyhow::Result<()> {
         tty: true,
         stdin_open: true,
         inherited_fds: codex_utils_pty::ChildFds::Inherited(&[]),
+        linger: None,
     })
     .await?;
     let SpawnedProcess {

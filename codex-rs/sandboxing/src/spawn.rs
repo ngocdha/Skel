@@ -48,6 +48,81 @@ pub struct SpawnRequest<'a> {
     pub tty: bool,
     pub stdin_open: bool,
     pub inherited_fds: codex_utils_pty::ChildFds<'a>,
+    /// Keep the processes the command leaves running after it exits. `None`
+    /// ends them with the command where the launch already did.
+    pub linger: Option<Linger<'a>>,
+}
+
+/// How a launch keeps the processes a command leaves running. The launched
+/// process then outlives the command and reports its exit early: under the
+/// Linux sandbox the namespace's PID 1 does, and on a terminal a session
+/// leader started from `leader_exe` does. Launches that need neither, or that
+/// cannot have one, are unchanged.
+#[derive(Clone, Copy)]
+pub struct Linger<'a> {
+    /// An executable that dispatches `codex_utils_pty::LINGER_LEADER_ARG1`.
+    pub leader_exe: Option<&'a Path>,
+}
+
+/// A launch rewritten so that the launched process outlives its command.
+#[cfg(unix)]
+struct LingerLaunch {
+    report: codex_utils_pty::ExitReportPipe,
+    program: std::ffi::OsString,
+    args: Vec<String>,
+    inherited_fds: Vec<i32>,
+}
+
+#[cfg(unix)]
+impl LingerLaunch {
+    fn plan(request: &SpawnRequest<'_>) -> Option<Self> {
+        let linger = request.linger?;
+        // A signal to bubblewrap's outer process ends the namespace at once,
+        // so the helper's PID 1 takes stop requests on the report channel.
+        let report = if request.sandbox == SandboxType::LinuxSeccomp {
+            codex_utils_pty::ExitReportPipe::with_stop_requests()
+        } else {
+            codex_utils_pty::ExitReportPipe::new()
+        }
+        .ok()?;
+        let report_fd = report.child_fd();
+        let (program, args) = match request.sandbox {
+            // The helper's PID 1 reports the exit and keeps the namespace.
+            SandboxType::LinuxSeccomp => (
+                request.program.to_owned(),
+                std::iter::once(format!("--command-status-fd={report_fd}"))
+                    .chain(request.args.iter().cloned())
+                    .collect(),
+            ),
+            // A terminal hangs up the shell's group when the shell exits,
+            // unless another process leads the session.
+            SandboxType::None | SandboxType::MacosSeatbelt
+                if request.tty && request.arg0.is_none() =>
+            {
+                let program = request.program.to_str()?;
+                (
+                    linger.leader_exe?.as_os_str().to_owned(),
+                    [
+                        codex_utils_pty::LINGER_LEADER_ARG1.to_owned(),
+                        report_fd.to_string(),
+                        program.to_owned(),
+                    ]
+                    .into_iter()
+                    .chain(request.args.iter().cloned())
+                    .collect(),
+                )
+            }
+            _ => return None,
+        };
+        let mut inherited_fds = request.inherited_fds.as_slice().to_vec();
+        inherited_fds.push(report_fd);
+        Some(Self {
+            report,
+            program,
+            args,
+            inherited_fds,
+        })
+    }
 }
 
 /// Spawn a process using the backend selected by the prepared sandbox request.
@@ -120,37 +195,65 @@ pub async fn spawn_process(request: SpawnRequest<'_>) -> Result<SpawnedProcess> 
         anyhow::bail!("Windows sandbox process spawn is unavailable on this platform");
     }
 
+    #[cfg(unix)]
+    let linger = LingerLaunch::plan(&request);
+    #[cfg(unix)]
+    let (program, args, inherited_fds) = match &linger {
+        Some(launch) => (
+            launch.program.as_os_str(),
+            launch.args.as_slice(),
+            match request.inherited_fds {
+                codex_utils_pty::ChildFds::Inherited(_) => {
+                    codex_utils_pty::ChildFds::Inherited(&launch.inherited_fds)
+                }
+                codex_utils_pty::ChildFds::Attached(_) => {
+                    codex_utils_pty::ChildFds::Attached(&launch.inherited_fds)
+                }
+            },
+        ),
+        None => (request.program, request.args, request.inherited_fds),
+    };
+    #[cfg(not(unix))]
+    let (program, args, inherited_fds) = (request.program, request.args, request.inherited_fds);
+
     let spawned = if tty {
         codex_utils_pty::pty::spawn_process(
-            request.program,
-            request.args,
+            program,
+            args,
             request.cwd,
             request.env,
             request.arg0,
             TerminalSize::default(),
-            request.inherited_fds,
+            inherited_fds,
         )
         .await
     } else if request.stdin_open {
         codex_utils_pty::pipe::spawn_process(
-            request.program,
-            request.args,
+            program,
+            args,
             request.cwd,
             request.env,
             request.arg0,
-            request.inherited_fds.as_slice(),
+            inherited_fds.as_slice(),
         )
         .await
     } else {
         codex_utils_pty::pipe::spawn_process_no_stdin(
-            request.program,
-            request.args,
+            program,
+            args,
             request.cwd,
             request.env,
             request.arg0,
-            request.inherited_fds.as_slice(),
+            inherited_fds.as_slice(),
         )
         .await
+    };
+    // Attaching closes this process's copy of the report's write end, so a
+    // launcher that never reports leaves the ordinary exit in charge.
+    #[cfg(unix)]
+    let spawned = match linger {
+        Some(launch) => spawned.map(|spawned| launch.report.attach(spawned)),
+        None => spawned,
     };
     spawned.map(finish_spawn)
 }

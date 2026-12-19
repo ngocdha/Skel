@@ -426,6 +426,7 @@ async fn root_and_spawned_subagent_receive_distinct_mcp_session_sources() -> Res
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn first_turn_reuses_local_and_cloud_servers_after_cancelled_refresh() -> Result<()> {
     skip_if_no_network!(Ok(()));
     core_test_support::skip_if_wine_exec!(Ok(()), "requires a Windows test_stdio_server");
@@ -447,6 +448,7 @@ async fn first_turn_reuses_local_and_cloud_servers_after_cancelled_refresh() -> 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn first_turn_recovers_server_that_failed_during_cloud_refresh() -> Result<()> {
     skip_if_no_network!(Ok(()));
     core_test_support::skip_if_wine_exec!(Ok(()), "requires a Windows test_stdio_server");
@@ -468,6 +470,7 @@ async fn first_turn_recovers_server_that_failed_during_cloud_refresh() -> Result
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn cloud_refresh_retries_persistent_startup_failure_only_once() -> Result<()> {
     skip_if_no_network!(Ok(()));
     core_test_support::skip_if_wine_exec!(Ok(()), "requires a Windows test_stdio_server");
@@ -1647,7 +1650,7 @@ async fn code_mode_only_exposes_direct_model_only_mcp_namespaces() -> Result<()>
 }
 
 #[test_case::test_case(false; "responses")]
-#[test_case::test_case(true; "responses_lite")]
+#[test_case::test_case(true => ignore["needs the Code Mode host, which Skel removed"]; "responses_lite")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn code_mode_refreshes_direct_tool_routing_between_turns(
     use_responses_lite: bool,
@@ -2155,6 +2158,7 @@ async fn apps_guidance_and_deferred_namespace_appear_after_recovery_within_a_tur
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_discovered_apps_tool_survives_startup_failure_and_recovers() -> Result<()> {
     skip_if_no_network!(Ok(()));
 

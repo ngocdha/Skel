@@ -380,6 +380,7 @@ async fn missing_vertex_credentials_explain_how_to_reauthenticate() -> Result<()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn vertex_guardian_requests_use_luna() -> Result<()> {
     skip_if_no_network!(Ok(()));
 

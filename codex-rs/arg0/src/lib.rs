@@ -128,6 +128,10 @@ fn dispatch_helper() {
     if argv1 == codex_utils_pty::OUTPUT_DRAIN_ARG1 {
         codex_utils_pty::run_output_drain_main(args);
     }
+    #[cfg(unix)]
+    if argv1 == codex_utils_pty::LINGER_LEADER_ARG1 {
+        codex_utils_pty::run_linger_leader_main(args);
+    }
     if argv1 == CODEX_FS_HELPER_ARG1 {
         codex_exec_server::run_fs_helper_main();
     }

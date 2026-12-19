@@ -24,6 +24,7 @@ use super::super::rmcp_client::remote_aware_stdio_server_bin;
 #[test_case::test_case(false; "bundled")]
 #[test_case::test_case(true; "catalog_messages")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn changed_sections_and_entries_append_without_repeating_the_catalog(
     catalog_messages: bool,
 ) -> Result<()> {

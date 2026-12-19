@@ -283,6 +283,7 @@ async fn dynamic_tools_update_preserves_pending_calls_and_survives_resume() -> R
 #[test_case::test_case(Some("Find in ALL_TOOLS:"); "catalog")]
 #[test_case::test_case(Some(""); "empty_exec_header")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn direct_tools_move_to_deferred_discovery(exec_header: Option<&'static str>) -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "requires a Windows test_stdio_server binary");

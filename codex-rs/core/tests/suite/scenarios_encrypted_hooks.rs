@@ -7,6 +7,7 @@ use core_test_support::hooks::trust_discovered_hooks;
 use pretty_assertions::assert_eq;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn encrypted_session_start_context_survives_resume() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(

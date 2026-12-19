@@ -195,8 +195,7 @@ fn numeric_group_probe_sees_members_after_the_leader_is_reaped() -> io::Result<(
     let (process_group_id, _pidfd, sleep_pid) = reaped_leader_with_background_sleep()?;
     let mut terminator = super::PipeChildTerminator {
         process_group_id,
-        #[cfg(target_os = "linux")]
-        pidfd: None,
+        leader: crate::process_group::LeaderPidfd::numeric(),
     };
 
     let alive = terminator.group_alive();
@@ -225,7 +224,7 @@ fn pidfd_group_probe_sees_members_after_the_leader_is_reaped() -> io::Result<()>
     };
     let terminator = super::PipeChildTerminator {
         process_group_id,
-        pidfd: Some(pidfd),
+        leader: crate::process_group::LeaderPidfd::from_pidfd(pidfd),
     };
 
     let alive = terminator.group_alive();
@@ -239,6 +238,58 @@ fn pidfd_group_probe_sees_members_after_the_leader_is_reaped() -> io::Result<()>
     assert_eq!(
         (alive, term_sent, emptied, terminator.request_group_exit()),
         (true, true, true, false)
+    );
+    Ok(())
+}
+
+/// A launcher that outlives its command reports the command's exit on the
+/// report pipe: the handle shows that exit at once while the launcher's group
+/// is still alive. A launcher that never reports leaves its own exit in charge.
+#[tokio::test]
+async fn exit_report_is_the_exit_while_the_launcher_lingers() -> anyhow::Result<()> {
+    let cwd = std::env::current_dir()?;
+    let env: HashMap<String, String> = std::env::vars().collect();
+
+    let report = crate::ExitReportPipe::new()?;
+    let fd = report.child_fd();
+    // Exit code 3 as four little-endian bytes, then linger.
+    let script = format!("printf '\\003\\000\\000\\000' >&{fd}; exec {fd}>&-; exec sleep 30");
+    let spawned = crate::pipe::spawn_process_no_stdin(
+        "/bin/sh",
+        &["-c".to_owned(), script],
+        &cwd,
+        &env,
+        &None,
+        &[fd],
+    )
+    .await?;
+    let spawned = report.attach(spawned);
+    let reports_early = spawned.session.reports_exit_early();
+    let code = tokio::time::timeout(std::time::Duration::from_secs(5), spawned.exit_rx).await??;
+    let lingering = (
+        spawned.session.exit_code(),
+        spawned.session.process_group_alive(),
+    );
+    spawned.session.terminate();
+
+    let report = crate::ExitReportPipe::new()?;
+    let fd = report.child_fd();
+    let spawned = crate::pipe::spawn_process_no_stdin(
+        "/bin/sh",
+        &["-c".to_owned(), "exit 7".to_owned()],
+        &cwd,
+        &env,
+        &None,
+        &[fd],
+    )
+    .await?;
+    let spawned = report.attach(spawned);
+    let unreported =
+        tokio::time::timeout(std::time::Duration::from_secs(5), spawned.exit_rx).await??;
+
+    assert_eq!(
+        (reports_early, code, lingering, unreported),
+        (true, 3, (Some(3), true), 7)
     );
     Ok(())
 }
