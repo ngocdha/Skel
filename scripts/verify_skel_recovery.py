@@ -472,11 +472,11 @@ class RecoveryFixture(ChatFixture):
                     server.chat, index, "OK" if request.get("tools") else SUMMARY
                 )
         elif case == "damaged-groups":
-            # Each damaged answer is followed by a resumed turn that succeeds.
+            # The check names the fault for the next answer; every other
+            # request, including one after a refused group, gets a plain answer.
+            fault = server.__dict__.pop("pending_fault", None)
             payload = (
-                damaged_reply(list(DAMAGED)[index // 2], index)
-                if index % 2
-                else output(False, index, "OK")
+                damaged_reply(fault, index) if fault else output(False, index, "OK")
             )
         elif case in BLOCKED:
             calls = [(key, cmd) for key, (cmd, _) in BLOCKED[case].items()]
@@ -964,8 +964,11 @@ def check_journal(cli, server, root, env, cwd):
     attempts = len(server.attempts)
     server.resuming = True
     resumed = run(thread)
-    if torn or count < 4:
-        reason = "damaged rollout record" if torn else "uncertain tool outcome"
+    # A torn checkpoint never reached its newline, so it was never
+    # acknowledged. Resume skips it and the writer truncates it, so the thread
+    # continues like crash-complete.
+    if count < 4:
+        reason = "uncertain tool outcome"
         require(
             resumed.returncode == 1
             and reason in resumed.stderr
@@ -981,19 +984,32 @@ def check_journal(cli, server, root, env, cwd):
         ]
         events = list(map(json.loads, resumed.stdout.splitlines()))
         history = path.read_bytes()
+        rows = [json.loads(line) for line in history.splitlines()]
+        resumed_posts = server.requests[posts:]
+        if torn:
+            # The interrupted checkpoint may be redone first. Its replacement
+            # history repeats the journal metadata, so count journal records
+            # as rollout lines rather than as bytes.
+            redone = resumed_posts[:-1]
+            settled = len(redone) <= 1 and all(is_summary(server, r) for r in redone)
+            journal_count = sum("tool_journal" in r.get("metadata", {}) for r in rows)
+        else:
+            settled = len(resumed_posts) == 1
+            journal_count = history.count(b'"tool_journal"')
         require(
             resumed.returncode == 0
             and events
             and events[0]["data"]["thread_id"] == thread
             and events[-1]["type"] == "turn.completed"
-            and len(server.requests) == posts + 1
+            and resumed_posts
+            and settled
             and "café first" in outputs[0][1]
             and "second result" in outputs[1][1]
             and all(results_for(r) == outputs for r in server.requests[1:])
             and all(r == server.requests[1] for r in server.requests[2:posts])
             and "discarded-call" not in str(server.requests)
             and b"discarded-call" not in history
-            and history.count(b'"tool_journal"') == 4,
+            and journal_count == 4,
             "lost or repeated results",
             f"{case}: {resumed.stderr[-500:]} {list(map(results_for, server.requests))}",
         )
@@ -1313,13 +1329,24 @@ def check_context_reset(cli, server, root, env, cwd):
     )
 
 
+# Since PR #22 these faults no longer end the turn on Responses: the whole
+# group is refused, each call is answered, and the model is told to resend.
+REFUSED_FAULTS = {"malformed"}
+REFUSAL = "No call in this group ran. Correct the invalid call and resend."
+
+
 def check_damaged_groups(cli, server, root, env, cwd):
-    """No part of a damaged answer runs, is retried or reaches a later request."""
+    """No part of a damaged answer runs, is retried or reaches a later request.
+
+    A refused group is the exception to the last part: its calls and their
+    refusals stay in history, so the model can correct them.
+    """
     thread = None
     used = 0
 
-    def run(prompt, reason):
+    def run(prompt, reason, fault=None):
         nonlocal thread
+        server.pending_fault = fault
         proc = subprocess.run(
             cli.args(prompt, resume=thread),
             cwd=cwd,
@@ -1341,14 +1368,15 @@ def check_damaged_groups(cli, server, root, env, cwd):
             and "command.started" not in kinds
             and not (cwd / "sentinel").exists(),
             "damaged answer",
-            f"{fault}: {proc.stderr[-500:]} {proc.stdout[-500:]}",
+            f"{fault or prompt}: {proc.stderr[-500:]} {proc.stdout[-500:]}",
         )
         seen = events[0]["data"]["thread_id"]
         require(thread in (None, seen), "thread changed", fault)
         thread = seen
 
-    for count, (fault, reason) in enumerate(DAMAGED.items()):
-        run("Check the group.", reason)
+    failing = {f: r for f, r in DAMAGED.items() if f not in REFUSED_FAULTS}
+    for count, (fault, reason) in enumerate(failing.items()):
+        run("Check the group.", reason, fault)
         require(len(server.requests) == 2 * count + 1, "retried answer", fault)
         run("Confirm.", None)
         require(
@@ -1369,6 +1397,33 @@ def check_damaged_groups(cli, server, root, env, cwd):
         and record["payload"].get("info")
     ]
     require(totals and totals[-1] == used, "lost usage", (totals[-3:], used))
+
+    # A refused group, last, so the checks above see only failed turns.
+    for fault in sorted(REFUSED_FAULTS):
+        before = len(server.requests)
+        run("Check the group.", None, fault)
+        # The refusal goes back to the model in the same turn.
+        refused = [
+            str(item["output"])
+            for item in server.requests[-1]["input"]
+            if item.get("type") == "function_call_output"
+        ]
+        require(
+            len(server.requests) == before + 2
+            and len(refused) == 2
+            and all(text.endswith(REFUSAL) for text in refused)
+            and any(text.startswith("failed to parse function arguments") for text in refused)
+            and "tool_journal" not in str(server.requests),
+            "refused group",
+            f"{fault}: {refused}",
+        )
+        run("Confirm.", None)
+        require(
+            len(server.requests) == before + 3
+            and str(server.requests[-1]["input"]).count(REFUSAL) == 2,
+            "refused group",
+            f"{fault}: the refusal did not stay in history",
+        )
 
 
 def check_blocked(cli, server, env, cwd):
