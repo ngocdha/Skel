@@ -372,11 +372,24 @@ request fell from 5,770 to 2,641 tokens and the repair from 34,280 to
 16,426. The model still read files with the shell twice and never called
 `read`, so the recommendation alone did not change that on this task. The
 prompt is recorded with each thread, so turning the setting off restores
-the old prompt for new threads only. Still open:
+the old prompt for new threads only.
 
-- the multi-step task at `high` effort, which should exercise `read`,
-  `wait_command` and cut output, and the per-model rewrites in
-  `model_info.rs`, which go once the prompt is the default;
+On 19 December 2026 the [multi-step task](docs/skel/README.md#run-the-multi-step-task)
+passed at `high` effort with both settings on, on Linux. In a synthetic
+package with three planted bugs, DeepSeek read files only with `read`,
+waited on a 35-second suite with `wait_command`, received two cut outputs
+and fixed all three bugs with one `apply_patch`. A cold resume added a
+command option, kept the user's edits and recalled the ticket. A second
+run that day added a stage that asks for a `read` call with an argument
+it does not take and for a patch whose context is stale. Both errors
+reached the model with the new wording and were counted, and the model
+read correctly and made the patch's intended change. That completes the
+step 4 evidence from the counters on Linux. The same run's repair read
+files with the shell four times and with `read` once, so the prompt's
+advice is followed only some of the time. Still open:
+
+- the per-model rewrites in `model_info.rs`, which go once the prompt is
+  the default;
 - saving cut shell output to a file, until someone decides who can read it
   and when it is deleted;
 - the repeated-command guard, whose limits come from recorded runs;

@@ -1,0 +1,14 @@
+# Household ledger, Q4 2026. Debits are in parentheses.
+2026-10-01,Income:Salary,"4,250.00",October pay
+2026-10-02,Expenses:Rent,"(1,800.00)"
+2026-10-05,Expenses:Food:Groceries,(87.29),"weekly shop"
+2026-10-19,Expenses:Food:Dining,(42.10)
+2026-11-01,Income:Salary,"4,250.00",November pay
+2026-11-02,Expenses:Rent,"(1,800.00)"
+2026-11-14,Expenses:Travel,(612.57),"flight, return"
+2026-11-20,Expenses:Food:Groceries,(19.99)
+
+2026-12-01,Income:Salary,"4,250.00",December pay
+2026-12-02,Expenses:Rent,"(1,800.00)"
+2026-12-09,Income:Interest,0.29
+2026-12-23,Expenses:Food:Groceries,(131.07),"holiday shop"

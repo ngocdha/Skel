@@ -592,6 +592,66 @@ checks every checkpoint against the resume rules before installing it.
 | Repair with compaction | None | 0 | 5.15 | 1 |
 | Cold resume with compaction | None | 0 | 2.16 | 2 |
 
+#### Run the multi-step task
+
+The [task runner](../../scripts/qualify_skel_deepseek_task.py) checks Skel's
+prompt and tools on work that takes more than one step. It copies a small
+[ledger package](../../scripts/skel_ledger_fixture/) written for this check,
+so only code from this repository reaches DeepSeek. The package has three
+planted bugs, one of them far down a 405-line file. Its suite runs for
+about 35 seconds and prints about 30 KB. That is past the 10-second yield
+and the 10,000-byte output budget, so the model needs `wait_command` and
+gets a cut result. The repair stage must make the suite pass. A cold
+resume in a new process then adds a `--since` option and must recall a
+ticket from the first stage. After each stage a
+[hidden check](../../scripts/skel_ledger_check.py) tests values the suite
+does not, reruns the suite, and confirms that only the package sources
+changed and the user's uncommitted edits survived. A third stage resumes
+again and asks for two errors on purpose: a `read` call with `start_line`,
+which `read` does not take, and a patch made against an older copy whose
+context no longer matches. It passes when each error reached the model,
+the `read` error named every parameter, the counters recorded both, and
+the model then read correctly and made the patch's intended change. Only
+whether the error text named the right things is kept, never the text.
+Both `skel_tools` and `skel_prompt` are on, at high effort.
+
+```sh
+python3 scripts/qualify_skel_deepseek_task.py --self-check
+python3 scripts/qualify_skel_deepseek_task.py --binary "$agent" --live
+```
+
+The self-check is offline. It confirms that the broken package fails, that
+a partial fix fails the hidden check and that reference fixes pass. With
+`--binary` it also runs the stale patch through Skel's own `apply_patch`,
+which must refuse it, and a corrected one, which must apply.
+
+On 19 December 2026 the live task passed on a debug build of `ee74fe4655`,
+Linux x86-64, SHA-256
+`8badbec9df69063cb891d5bfd239290d3563a69a1791b1a11b3465d5db46e7e2`.
+The model read files only with `read`, waited on the suite with
+`wait_command`, and fixed all three bugs with one `apply_patch`. Two cut
+outputs reached it. No patch failed and no argument was rejected. The
+last rows of the [live results](deepseek-live.jsonl) hold the records.
+
+| Stage | Seconds | Requests | `read` | `wait_command` | `exec_command` | `apply_patch` | Cut outputs | Peak reported input tokens |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Repair | 59.83 | 8 | 3 | 2 | 9 | 1 | 2 | 23,900 |
+| Cold resume and `--since` | 44.54 | 6 | 1 | 1 | 5 | 1 | 0 | 26,560 |
+
+A second run the same day, on the same build, added the error stage and
+passed all three stages. The `read` error reached the model naming
+`start_line` and the three real parameters, and the model then read with
+`offset`. The stale patch failed on context, the counter recorded it, and
+the model added the intended function with a second patch. This time the
+repair stage read files with the shell four times and with `read` once, so
+the prompt's advice to use `read` is followed only some of the time.
+
+| Stage | Seconds | Requests | `read` | Shell reads | `wait_command` | `exec_command` | `apply_patch` | Cut outputs | Rejected arguments | Failed patches | Peak reported input tokens |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Repair | 79.53 | 10 | 1 | 4 | 1 | 13 | 1 | 2 | 0 | 0 | 18,465 |
+| Cold resume and `--since` | 39.29 | 5 | 0 | 0 | 1 | 4 | 1 | 0 | 0 | 0 | 20,324 |
+| Cold resume and two errors | 42.03 | 7 | 2 | 0 | 1 | 1 | 2 | 0 | 1 | 1 (context) | 22,535 |
+
 ## Check a ChatGPT subscription
 
 **This route is experimental.** It passed its live suite on macOS on
@@ -954,7 +1014,7 @@ tree based on `420c4962bb`. Its SHA-256 was
 | Device Chat | 13 recovery cases passed, including the local size estimate. Partial groups and a switch to Responses stopped before dispatch. | [Local Nanbeige](device-nanbeige.md) passed scoped read, repair and cold resume, including three repeats under build pressure. A write-enabled inspection failed when the model made an unrequested edit inside the workspace. [Qwen3.5-4B](device-qwen.md) passed ten trials on two server builds, then [four more](device-qwen.md#repeat-on-the-phase-4-code) on the Phase 4 code, and made no unrequested edits. |
 | Hosted Chat | 13 recovery cases passed over loopback TLS. Partial groups and a changed host stopped before a proxy connection. | Pending |
 | Hosted Responses | Five [loopback TLS cases](../../scripts/verify_skel_hosted_responses.py) passed, including HTTP fallback after a rejected upgrade, repair and cold resume with a rotated synthetic key. | Pending |
-| Custom hosted Responses | Seven [loopback TLS cases](../../scripts/verify_skel_custom_responses.py), four verifier cases and 23 [recovery cases](../../scripts/verify_skel_recovery.py) passed, including interrupted writes and a torn checkpoint. | [DeepSeek Flash](#verify-deepseek-responses) passed default and zero-temperature probes, a verified repair, [post-turn compaction and cold resume](#check-compaction-and-resume), and [again](#repeat-on-the-phase-4-code) on the Phase 4 code. Crash tests used loopback only. |
+| Custom hosted Responses | Seven [loopback TLS cases](../../scripts/verify_skel_custom_responses.py), four verifier cases and 23 [recovery cases](../../scripts/verify_skel_recovery.py) passed, including interrupted writes and a torn checkpoint. | [DeepSeek Flash](#verify-deepseek-responses) passed default and zero-temperature probes, a verified repair, [post-turn compaction and cold resume](#check-compaction-and-resume), and [again](#repeat-on-the-phase-4-code) on the Phase 4 code. With Skel's prompt and tools it passed a [multi-step task](#run-the-multi-step-task), two cold resumes and a returned argument error and patch failure on Linux. Crash tests used loopback only. |
 | Claude Code Team | 27 [fixture cases](../../scripts/verify_skel_claude.py) passed, including rejected credentials, policy change, duplicate proposals, quota recovery, denial, and child cancellation by Ctrl-C or SIGTERM. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64. Never run live on Linux. [No more live runs are planned](../../skel-history.md#subscription-only-qualification). |
 | ChatGPT subscription | [Browser callback](../../codex-rs/skel/src/chatgpt/browser.rs), [signed-token and refresh tests](../../codex-rs/skel/src/chatgpt_tests.rs) and [credential isolation](../../scripts/verify_agent_routes.py) passed on macOS arm64. | Open-source sign-in and public catalog access passed. [Automated browser spending check](#check-spending-controls-on-a-personal-plan) passed on macOS for one Plus account. Batch and interactive repairs, cold resume, denial and interruption passed on macOS arm64. Direct CLI access to billing settings, live refresh and sign-out qualification, and native Linux checks remain open. |
 
