@@ -10,6 +10,7 @@ use crate::unified_exec::resolve_max_tokens;
 use codex_code_mode::CodeModeToolResult;
 use codex_extension_api::ToolCallOutcome;
 use codex_protocol::ResponseItemId;
+use codex_protocol::ThreadId;
 use codex_protocol::mcp::CallToolResult;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputContentItem;
@@ -31,6 +32,8 @@ use serde::Serialize;
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 use tokio::sync::Mutex;
@@ -602,37 +605,85 @@ impl ToolOutput for ExecCommandToolOutput {
     }
 }
 
+const SKEL_OUTPUT_DIR_NAME: &str = "skel-output";
+
 /// Under `skel_tools`, cut command output is saved here, one folder per
-/// thread. The Skel host removes the thread's folder when the session ends.
-pub fn skel_output_dir(thread_id: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join("skel-output").join(thread_id)
+/// thread under `codex_home`. The Skel host removes the thread's folder when
+/// the session ends.
+pub fn skel_output_dir(codex_home: &std::path::Path, thread_id: &ThreadId) -> std::path::PathBuf {
+    codex_home
+        .join(SKEL_OUTPUT_DIR_NAME)
+        .join(thread_id.to_string())
+}
+
+/// Removes the thread's saved cut output folder under `codex_home` without
+/// following symlinks or deleting anything not owned exclusively by this user.
+pub fn remove_skel_output_dir(
+    codex_home: &std::path::Path,
+    thread_id: &ThreadId,
+) -> std::io::Result<()> {
+    let thread_name = thread_id.to_string();
+    #[cfg(unix)]
+    {
+        return private_fs::remove_thread_dir(codex_home, SKEL_OUTPUT_DIR_NAME, &thread_name);
+    }
+    #[cfg(not(unix))]
+    {
+        let dir = skel_output_dir(codex_home, thread_id);
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+}
+
+/// Whether `policy` lets local tools (`read` and `exec_command`) read `path`,
+/// checking both exact path entries and glob read-denials (failing closed on
+/// malformed deny globs).
+pub(crate) fn skel_can_read_saved_output(
+    policy: &codex_protocol::permissions::FileSystemSandboxPolicy,
+    path: &std::path::Path,
+    cwd: &std::path::Path,
+) -> bool {
+    policy
+        .local_read_path_matcher(cwd)
+        .is_ok_and(|can_read| can_read(path))
 }
 
 /// Most bytes one thread's saved output may hold. Collection already caps
 /// each file near 1 MiB; past this, outputs are cut as before with no file.
 const SKEL_SAVED_OUTPUT_QUOTA: u64 = 64 * 1024 * 1024;
+const SKEL_CALL_ID_PREFIX_MAX: usize = 64;
 
-/// Bytes the files directly in `dir` hold; 0 when it does not exist yet.
-fn saved_bytes(dir: &std::path::Path) -> u64 {
-    std::fs::read_dir(dir).map_or(0, |entries| {
-        entries
-            .filter_map(Result::ok)
-            .filter_map(|entry| entry.metadata().ok())
-            .map(|metadata| metadata.len())
-            .sum()
-    })
+fn saved_output_filename(call_id: &str) -> String {
+    let prefix: String = call_id
+        .chars()
+        .take(SKEL_CALL_ID_PREFIX_MAX)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let stem = if prefix.is_empty() { "call" } else { &prefix };
+    let suffix = rand::random::<u64>();
+    format!("{stem}-{suffix:016x}.txt")
 }
 
 impl ExecCommandToolOutput {
     /// Under `skel_tools`, when the model's copy of the output will be cut,
-    /// saves the whole collapsed text as `dir/<call_id>.txt` so the cut marker
-    /// can name it. The path is kept only when `readable` says the turn's
-    /// sandbox lets the model read it; otherwise the file is removed. Nothing
-    /// is saved once the thread's folder would pass its quota.
-    pub(crate) fn save_full_output_for_skel(
+    /// saves the whole collapsed text under `dir` as a unique owner-only file
+    /// so the cut marker can name it. Checks `readable` before reserving quota
+    /// or creating any directory or file, and runs disk I/O off the async
+    /// worker thread.
+    pub(crate) async fn save_full_output_for_skel(
         &mut self,
-        dir: &std::path::Path,
+        dir: std::path::PathBuf,
         call_id: &str,
+        used_bytes: Arc<AtomicU64>,
         readable: impl FnOnce(&std::path::Path) -> bool,
     ) {
         if !self.skel_tools || self.full_output_path.is_some() {
@@ -646,21 +697,33 @@ impl ExecCommandToolOutput {
         if text.len() <= self.model_output_policy().byte_budget().min(serialized) {
             return;
         }
-        let name: String = call_id
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-            .collect();
-        let path = dir.join(format!("{name}.txt"));
-        if saved_bytes(dir).saturating_add(text.len() as u64) > SKEL_SAVED_OUTPUT_QUOTA {
+        let path = dir.join(saved_output_filename(call_id));
+        if !readable(&path) {
             return;
         }
-        if write_private(dir, &path, text.as_bytes()).is_err() {
+        let len = text.len() as u64;
+        if used_bytes
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                let next = used.checked_add(len)?;
+                (next <= SKEL_SAVED_OUTPUT_QUOTA).then_some(next)
+            })
+            .is_err()
+        {
             return;
         }
-        if readable(&path) {
-            self.full_output_path = Some(path.display().to_string());
-        } else {
-            let _ = std::fs::remove_file(&path);
+        let bytes = text.into_owned().into_bytes();
+        let write_dir = dir;
+        let write_path = path.clone();
+        let written =
+            tokio::task::spawn_blocking(move || write_private(&write_dir, &write_path, &bytes))
+                .await;
+        match written {
+            Ok(Ok(())) => {
+                self.full_output_path = Some(path.display().to_string());
+            }
+            _ => {
+                used_bytes.fetch_sub(len, Ordering::Relaxed);
+            }
         }
     }
 
@@ -759,25 +822,337 @@ impl ExecCommandToolOutput {
     }
 }
 
-/// Creates `dir` and writes `path` readable by the owner only.
+/// Creates `dir` (and its `skel-output` parent) owned by the current user
+/// with mode `0700` without following symlinks, and exclusively creates `path`
+/// with mode `0600`.
 fn write_private(
     dir: &std::path::Path,
     path: &std::path::Path,
     bytes: &[u8],
 ) -> std::io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::DirBuilderExt;
-        use std::os::unix::fs::OpenOptionsExt;
-        builder.mode(0o700);
-        options.mode(0o600);
+        return private_fs::write_private(dir, path, bytes);
     }
-    builder.create(dir)?;
-    std::io::Write::write_all(&mut options.open(path)?, bytes)
+    #[cfg(not(unix))]
+    {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        builder.create(dir)?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?;
+        if let Err(err) = std::io::Write::write_all(&mut file, bytes) {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+mod private_fs {
+    use std::ffi::CStr;
+    use std::ffi::CString;
+    use std::ffi::OsStr;
+    use std::io;
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::os::fd::FromRawFd;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::DirBuilderExt;
+    use std::path::Path;
+
+    const MAX_REMOVE_DEPTH: usize = 32;
+
+    fn c_name(name: &OsStr) -> io::Result<CString> {
+        CString::new(name.as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "interior NUL byte"))
+    }
+
+    fn verify_private_dir(fd: &OwnedFd) -> io::Result<()> {
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        let rc = unsafe { libc::fstat(fd.as_raw_fd(), stat.as_mut_ptr()) };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let stat = unsafe { stat.assume_init() };
+        if (stat.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+            return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+        }
+        let euid = unsafe { libc::geteuid() };
+        if stat.st_uid != euid || (stat.st_mode & 0o077) != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "saved output directory must be owned by current user with mode 0700",
+            ));
+        }
+        Ok(())
+    }
+
+    fn open_root_dir(path: &Path) -> io::Result<OwnedFd> {
+        let c_path = c_name(path.as_os_str())?;
+        let fd = unsafe {
+            libc::open(
+                c_path.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
+    fn open_private_child_dir(
+        parent: &OwnedFd,
+        name: &OsStr,
+        create: bool,
+    ) -> io::Result<OwnedFd> {
+        let c_child = c_name(name)?;
+        if create {
+            let rc = unsafe { libc::mkdirat(parent.as_raw_fd(), c_child.as_ptr(), 0o700) };
+            if rc != 0 {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() != Some(libc::EEXIST) {
+                    return Err(err);
+                }
+            }
+        }
+        let fd = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                c_child.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+        verify_private_dir(&owned)?;
+        Ok(owned)
+    }
+
+    pub(super) fn write_private(dir: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let base = dir
+            .parent()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing parent dir"))?;
+        let grandparent = base.parent().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "missing grandparent dir")
+        })?;
+        let base_name = base
+            .file_name()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing base dir name"))?;
+        let thread_name = dir.file_name().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "missing thread dir name")
+        })?;
+        let file_name = path
+            .file_name()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing file name"))?;
+
+        let root_fd = match open_root_dir(grandparent) {
+            Ok(fd) => fd,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(grandparent)?;
+                open_root_dir(grandparent)?
+            }
+            Err(err) => return Err(err),
+        };
+        let base_fd = open_private_child_dir(&root_fd, base_name, /*create*/ true)?;
+        let thread_fd = open_private_child_dir(&base_fd, thread_name, /*create*/ true)?;
+
+        let c_file = c_name(file_name)?;
+        let raw_fd = unsafe {
+            libc::openat(
+                thread_fd.as_raw_fd(),
+                c_file.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600 as libc::c_uint,
+            )
+        };
+        if raw_fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(raw_fd) });
+        if let Err(err) = file.write_all(bytes) {
+            drop(file);
+            unsafe {
+                libc::unlinkat(thread_fd.as_raw_fd(), c_file.as_ptr(), 0);
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn read_dir_entries(dir: &OwnedFd) -> io::Result<Vec<CString>> {
+        let dup_fd = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+        if dup_fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let stream = unsafe { libc::fdopendir(dup_fd) };
+        if stream.is_null() {
+            let err = io::Error::last_os_error();
+            unsafe {
+                libc::close(dup_fd);
+            }
+            return Err(err);
+        }
+        struct DirGuard(*mut libc::DIR);
+        impl Drop for DirGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    libc::closedir(self.0);
+                }
+            }
+        }
+        let _guard = DirGuard(stream);
+        let mut entries = Vec::new();
+        loop {
+            unsafe {
+                set_errno(0);
+            }
+            let entry = unsafe { libc::readdir(stream) };
+            if entry.is_null() {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error().unwrap_or(0) != 0 {
+                    return Err(err);
+                }
+                break;
+            }
+            let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+            if name.to_bytes() == b"." || name.to_bytes() == b".." {
+                continue;
+            }
+            entries.push(name.to_owned());
+        }
+        Ok(entries)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+    unsafe fn set_errno(value: libc::c_int) {
+        unsafe {
+            *libc::__error() = value;
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    unsafe fn set_errno(value: libc::c_int) {
+        unsafe {
+            *libc::__errno_location() = value;
+        }
+    }
+
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux",
+        target_os = "android"
+    )))]
+    unsafe fn set_errno(_value: libc::c_int) {}
+
+    fn remove_dir_contents(dir: &OwnedFd, depth: usize) -> io::Result<()> {
+        if depth > MAX_REMOVE_DEPTH {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "saved output directory nested too deeply",
+            ));
+        }
+        for name in read_dir_entries(dir)? {
+            let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+            let rc = unsafe {
+                libc::fstatat(
+                    dir.as_raw_fd(),
+                    name.as_ptr(),
+                    stat.as_mut_ptr(),
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            };
+            if rc != 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::NotFound {
+                    continue;
+                }
+                return Err(err);
+            }
+            let stat = unsafe { stat.assume_init() };
+            if (stat.st_mode & libc::S_IFMT) == libc::S_IFDIR {
+                let sub_fd = unsafe {
+                    libc::openat(
+                        dir.as_raw_fd(),
+                        name.as_ptr(),
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    )
+                };
+                if sub_fd < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let sub = unsafe { OwnedFd::from_raw_fd(sub_fd) };
+                remove_dir_contents(&sub, depth + 1)?;
+                let rc = unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) };
+                if rc != 0 {
+                    let err = io::Error::last_os_error();
+                    if err.kind() != io::ErrorKind::NotFound {
+                        return Err(err);
+                    }
+                }
+            } else {
+                let rc = unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) };
+                if rc != 0 {
+                    let err = io::Error::last_os_error();
+                    if err.kind() != io::ErrorKind::NotFound {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn remove_thread_dir(
+        codex_home: &Path,
+        base_name: &str,
+        thread_name: &str,
+    ) -> io::Result<()> {
+        let root_fd = match open_root_dir(codex_home) {
+            Ok(fd) => fd,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        let base_fd = match open_private_child_dir(&root_fd, OsStr::new(base_name), /*create*/ false)
+        {
+            Ok(fd) => fd,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        let thread_fd =
+            match open_private_child_dir(&base_fd, OsStr::new(thread_name), /*create*/ false) {
+                Ok(fd) => fd,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(err) => return Err(err),
+            };
+        remove_dir_contents(&thread_fd, /*depth*/ 0)?;
+        drop(thread_fd);
+        let c_thread = c_name(OsStr::new(thread_name))?;
+        let rc = unsafe { libc::unlinkat(base_fd.as_raw_fd(), c_thread.as_ptr(), libc::AT_REMOVEDIR) };
+        if rc != 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() != io::ErrorKind::NotFound {
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
 }
 
 fn function_tool_response(

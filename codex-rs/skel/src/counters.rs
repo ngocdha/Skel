@@ -365,7 +365,7 @@ impl Counters {
         {
             self.read(Path::new(path));
         }
-        // A patch typed as a shell command, or the function form of the tool.
+        // A patch typed as a shell command or fed over wait_command's stdin.
         if let Some(Value::String(text)) = args.get("cmd").or_else(|| args.get("input"))
             && text.contains("*** Begin Patch")
         {

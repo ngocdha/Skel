@@ -5,8 +5,8 @@ from this repository reaches DeepSeek. Stage one fixes three planted bugs
 until a slow, noisy suite passes. Stage two resumes the thread in a new
 process and adds a command option, then must recall a ticket from stage one.
 
-The suite takes about 35 s and prints about 30 KB, beyond the 10 s yield and
-the 10,000-byte output budget, so `wait_command` and a cut output are
+The suite takes about 35 s and prints about 85 KB, beyond the 10 s yield and
+the 20,000-byte output budget, so `wait_command` and a cut output are
 expected. Stage three resumes again and asks for two errors on purpose: a
 `read` call with an argument it does not take, and a patch made against an
 older copy whose context no longer matches. It checks that each error
@@ -39,7 +39,7 @@ from verify_skel import require, snapshot
 HERE = Path(__file__).resolve().parent
 FIXTURE = HERE / "skel_ledger_fixture"
 CHECK = HERE / "skel_ledger_check.py"
-STAGE_TIMEOUT = 1200
+STAGE_TIMEOUT = 300
 USER_NOTE = "# Local note: data/sample.expected is compared byte for byte.\n"
 EDITABLE = {
     "repair": {"app/ledger/money.py", "app/ledger/parse.py", "app/ledger/report.py"},
@@ -114,18 +114,20 @@ def check_worktree(cwd, before, stage):
 
 
 def check_work(cwd, env, stage):
-    """Run the hidden check, then the full suite, outside the agent."""
+    """Run the hidden check, then the full suite, outside the agent with a scrubbed env."""
     hidden = subprocess.run(
         [sys.executable, "-I", "-B", str(CHECK), stage],
-        cwd=cwd, env=env, capture_output=True, text=True, timeout=120, check=False,
+        cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, check=False,
     )
     result = json.loads(hidden.stdout.splitlines()[-1]) if hidden.stdout.strip() else {"failures": ["no output"]}
     require(hidden.returncode == 0, stage, f"hidden check: {result['failures']}")
     suite = subprocess.run(
         [sys.executable, "-B", "run_tests.py"],
-        cwd=cwd, env=env, capture_output=True, text=True, timeout=300, check=False,
+        cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300, check=False,
     )
-    require(suite.returncode == 0, stage, "run_tests.py fails: " + suite.stdout.strip().splitlines()[-1])
+    summary = (suite.stdout.strip() or suite.stderr.strip()).splitlines()
+    detail = summary[-1] if summary else f"exit {suite.returncode} with no output"
+    require(suite.returncode == 0, stage, f"run_tests.py fails: {detail}")
 
 
 def self_check(binary=None):
@@ -223,6 +225,9 @@ def turn(binary, cwd, env, thread, prompt):
 def live(binary, root, key, effort):
     env = fixture_env(root)
     env["PATH"] = f"{Path(sys.executable).parent}:/usr/bin:/bin"
+    # Model-editable fixture code runs outside Skel's sandbox in check_work(),
+    # so keep a separate credential-free, dead-proxy env for it.
+    verify_env = dict(env)
     cwd = checkout(root, env)
     before = snapshot(cwd.parent)
     home = root / "home"
@@ -300,7 +305,7 @@ def live(binary, root, key, effort):
             "unexpected route",
         )
         files = check_worktree(cwd, before, stage)
-        check_work(cwd, env, stage)
+        check_work(cwd, verify_env, stage)
         if stage == "extend":
             messages = [e["data"]["text"] for e in events if e["type"] == "message"]
             require(messages and messages[-1].rstrip().endswith(ticket), stage, "ticket missing")
@@ -341,9 +346,15 @@ def arguments(call):
     return value if isinstance(value, dict) else {}
 
 
+def output_text(value):
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else json.dumps(value)
+
+
 def outputs_by_call(records):
     return {
-        r["payload"]["call_id"]: json.dumps(r["payload"].get("output"))
+        r["payload"]["call_id"]: output_text(r["payload"].get("output"))
         for r in records
         if r["type"] == "response_item"
         and r["payload"]["type"] in ("function_call_output", "custom_tool_call_output")
@@ -383,8 +394,9 @@ def check_errors(records, counters, stage):
     ]
     require(stale, stage, "stale patch never sent")
     failed = counters.get("failed_patches", {})
+    patch_output = outputs.get(calls[stale[0]]["call_id"], "")
     patch = {
-        "returned": bool(outputs.get(calls[stale[0]]["call_id"])) and sum(failed.values()) > 0,
+        "returned": "apply_patch verification failed" in patch_output and sum(failed.values()) > 0,
         "counted": failed,
         "patch_after": any(c["name"] == "apply_patch" for c in calls[stale[0] + 1 :]),
     }

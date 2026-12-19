@@ -288,13 +288,14 @@ that prints its start. Turning it on or off does not block resume.
 
 Under `skel_tools`, shell output that is cut is also saved whole, after
 progress redraws are dropped, so nothing the model needs is lost. The file
-is `skel-output/<thread>/<call>.txt` in the temporary directory, readable
+is `skel-output/<thread>/<call>-<id>.txt` under `CODEX_HOME`, readable
 by the owner only, and the cut marker names it with the first omitted line,
-for example `[… lines 41-960 of 1000 omitted; full output: /tmp/skel-output/…/call_1.txt.
-Read it from offset=41 or search it with rg -n …]`. Skel names the file only
-when the environment is local and the sandbox lets the model read it, and
-otherwise deletes it. A thread saves at most 64 MiB; past that, output is
-cut as before. Skel removes the thread's folder when the session ends, so a
+for example `[… lines 41-960 of 1000 omitted; full output: ~/.codex/skel-output/…/call_1-….txt.
+Read it from offset=41 or search it with rg -n …]`. Skel saves and names the
+file only when the environment is local and the sandbox lets the model read
+it. A thread saves at most 64 MiB; past that, output is
+cut as before. Skel clears any leftover folder for the thread on startup and
+removes it when the session ends, so a
 resumed session starts with none and an older marker's file is gone. Saved
 output can hold whatever a command printed, secrets included, for as long
 as the session runs.
@@ -302,8 +303,8 @@ as the session runs.
 The [saved-output fixture](../../scripts/verify_skel_saved_output.py) checks
 this end to end against the local DeepSeek stand-in: a command prints 3,000
 lines, the marker names the file, a second command reads every line from
-it, the folder is gone after exit, and a sandbox that cannot read the
-temporary directory gets a marker with no file.
+it, the folder is gone after exit, and a sandbox that cannot read
+`CODEX_HOME` gets a marker with no file.
 
 ```bash
 python3 scripts/verify_skel_saved_output.py --binary codex-rs/target/debug/skel
@@ -639,8 +640,8 @@ prompt and tools on work that takes more than one step. It copies a small
 [ledger package](../../scripts/skel_ledger_fixture/) written for this check,
 so only code from this repository reaches DeepSeek. The package has three
 planted bugs, one of them far down a 405-line file. Its suite runs for
-about 35 seconds and prints about 30 KB. That is past the 10-second yield
-and the 10,000-byte output budget, so the model needs `wait_command` and
+about 35 seconds and prints about 85 KB. That is past the 10-second yield
+and the 20,000-byte output budget, so the model needs `wait_command` and
 gets a cut result. The repair stage must make the suite pass. A cold
 resume in a new process then adds a `--since` option and must recall a
 ticket from the first stage. After each stage a

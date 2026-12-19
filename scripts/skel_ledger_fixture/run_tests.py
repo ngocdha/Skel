@@ -15,8 +15,9 @@ from pathlib import Path
 from ledger import cli, money, parse, report
 
 HERE = Path(__file__).resolve().parent
-# Each case pauses as the suite's per-case interpreter start used to.
-CASE_PAUSE = 0.05
+# Each case pauses so the full suite runs ~35 s while printing ~85 KB (over
+# 20,000 bytes per 10 s yield), exercising both wait_command and cut output.
+CASE_PAUSE = 0.02
 RNG = random.Random(1214)
 ACCOUNTS = [
     "Assets:Checking",
@@ -41,17 +42,17 @@ def random_date():
 
 
 def money_cases():
-    for _ in range(240):
+    for _ in range(600):
         cents = RNG.randint(-99_999, 99_999)
         text = amount_text(cents)
-        yield f"money to_cents({text!r})", lambda t=text: money.to_cents(t), cents
-    for _ in range(40):
+        yield f"money to_cents({text!r}) == {cents}", lambda t=text: money.to_cents(t), cents
+    for _ in range(100):
         cents = RNG.randint(-9_999_999, 9_999_999)
-        yield f"money format_cents({cents})", lambda c=cents: money.format_cents(c), amount_text(cents)
+        yield f"money format_cents({cents}) == {amount_text(cents)!r}", lambda c=cents: money.format_cents(c), amount_text(cents)
 
 
 def parse_cases():
-    for _ in range(240):
+    for _ in range(600):
         date = random_date()
         account = RNG.choice(ACCOUNTS)
         cents = RNG.randint(1, 250_000)
@@ -83,7 +84,7 @@ def entries(count):
 
 
 def report_cases():
-    for _ in range(80):
+    for _ in range(200):
         rows = entries(RNG.randint(5, 40))
         want = {}
         for row in rows:
@@ -94,7 +95,7 @@ def report_cases():
             lambda r=rows: list(report.monthly_totals(r).items()),
             want,
         )
-    for _ in range(60):
+    for _ in range(150):
         rows = entries(RNG.randint(5, 40))
         want = {}
         for row in rows:

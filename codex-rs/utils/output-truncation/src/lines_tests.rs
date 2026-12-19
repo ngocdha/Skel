@@ -181,6 +181,21 @@ fn character_cut_reports_partial_line_range() {
 }
 
 #[test]
+fn character_cut_saved_output_marker_points_at_shell_not_read_offset() {
+    let text = format!("{}{}", "a".repeat(3_000), "z".repeat(3_000));
+    let cut = truncate_lines_head_tail(&text, 300, Some("/tmp/out.txt"));
+    assert!(cut.len() <= 300, "{} > 300", cut.len());
+    assert!(
+        cut.contains(
+            "chars in lines 1-1 of 1 omitted; full output: /tmp/out.txt. \
+             Search it with rg -n or slice bytes from the shell …]\n"
+        ),
+        "{cut}"
+    );
+    assert!(!cut.contains("offset="), "{cut}");
+}
+
+#[test]
 fn character_cut_keeps_multibyte_characters_whole() {
     let text = "é✓".repeat(2_000);
     for budget in [100, 101, 102, 103, 150, 257] {

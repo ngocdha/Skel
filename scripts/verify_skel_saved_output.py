@@ -20,15 +20,15 @@ from verify_skel import require
 from verify_skel_chat import fixture_tls
 
 LONG = "i=1; while [ $i -le 3000 ]; do echo row-$i; i=$((i+1)); done"
-COUNT = 'wc -l < "$(ls "$TMPDIR"/skel-output/*/call_1.txt)"; echo saved-check-done'
+COUNT = 'wc -l < "$(ls "${CODEX_HOME:-$HOME/home}"/skel-output/*/call_1-*.txt)"; echo saved-check-done'
 MARKER = (
     r"\[… lines (\d+)-(\d+) of 3000 omitted; full output: (\S+\.txt)\. "
     r"Read it from offset=(\d+) or search it with rg -n …\]"
 )
 SANDBOXES = {
-    # The standard workspace sandbox can read TMPDIR, so the file is named.
+    # The standard workspace sandbox can read CODEX_HOME, so the file is named.
     "workspace-write": 'sandbox_mode = "workspace-write"',
-    # A profile that cannot read TMPDIR must not be told about the file.
+    # A profile that cannot read CODEX_HOME must not be told about the file.
     "restricted": 'default_permissions = "trial"\n'
     "[permissions.trial.filesystem]\n"
     '":minimal" = "read"\n'
@@ -93,9 +93,9 @@ skel_tools = true
             for item in request["input"]
             if item.get("type") == "function_call_output"
         }
-        saved = root / "tmp" / "skel-output"
-        left = [p for p in saved.rglob("*") if p.is_file()] if saved.exists() else []
-        require(not left, case, f"saved output left after exit: {len(left)} files")
+        for saved in (root / "home" / "skel-output", root / "tmp" / "skel-output"):
+            left = [p for p in saved.rglob("*") if p.is_file()] if saved.exists() else []
+            require(not left, case, f"saved output left after exit in {saved}: {len(left)} files")
         return outputs
 
 
@@ -117,7 +117,7 @@ def main():
         require(match, "workspace-write", "marker does not name the saved file")
         require(match[4] == match[1], "workspace-write", "offset is not the first omitted line")
         require(
-            match[3].endswith("/call_1.txt") and "/skel-output/" in match[3],
+            re.search(r"/home/skel-output/[^/]+/call_1-[0-9a-f]{16}\.txt$", match[3]),
             "workspace-write",
             "unexpected saved path",
         )

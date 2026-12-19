@@ -240,6 +240,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     for warning in &config.startup_warnings {
         eprintln!("warning: {warning}");
     }
+    let codex_home = config.codex_home.to_path_buf();
     let (
         manager,
         NewThread {
@@ -247,6 +248,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         },
         truncation,
     ) = start(config, &profile, resume, confirm_legacy_route, subscription).await?;
+    let _saved_output_guard = SavedOutputGuard::new(codex_home, thread_id);
     let result = ui
         .session(
             &thread,
@@ -266,17 +268,38 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     .await
     .context("thread shutdown timed out")
     .and_then(|result| result.context("shut down thread"));
-    remove_saved_output(&thread_id);
+    drop(_saved_output_guard);
     settle(result, shutdown)
 }
 
 /// Cut command output saved for this session is only for the model to read
-/// during it. A resumed session starts with none.
-fn remove_saved_output(thread_id: &ThreadId) {
-    let dir = codex_core_api::skel_output_dir(&thread_id.to_string());
-    if let Err(err) = std::fs::remove_dir_all(&dir)
-        && err.kind() != std::io::ErrorKind::NotFound
-    {
+/// during it. Any leftover directory from an earlier crashed run on the same
+/// thread is cleared on startup, and dropping the guard removes this session's
+/// directory on exit or panic unwind.
+struct SavedOutputGuard {
+    codex_home: std::path::PathBuf,
+    thread_id: ThreadId,
+}
+
+impl SavedOutputGuard {
+    fn new(codex_home: std::path::PathBuf, thread_id: ThreadId) -> Self {
+        remove_saved_output(&codex_home, &thread_id);
+        Self {
+            codex_home,
+            thread_id,
+        }
+    }
+}
+
+impl Drop for SavedOutputGuard {
+    fn drop(&mut self) {
+        remove_saved_output(&self.codex_home, &self.thread_id);
+    }
+}
+
+fn remove_saved_output(codex_home: &std::path::Path, thread_id: &ThreadId) {
+    if let Err(err) = codex_core_api::remove_skel_output_dir(codex_home, thread_id) {
+        let dir = codex_core_api::skel_output_dir(codex_home, thread_id);
         eprintln!("warning: could not remove {}: {err}", dir.display());
     }
 }
@@ -448,14 +471,55 @@ mod tests {
 
     #[test]
     fn saved_output_is_removed_with_the_session() {
+        let home = tempfile::tempdir().unwrap();
         let thread_id = ThreadId::new();
-        let dir = codex_core_api::skel_output_dir(&thread_id.to_string());
+        let dir = codex_core_api::skel_output_dir(home.path(), &thread_id);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&dir)
+                .unwrap();
+        }
+        #[cfg(not(unix))]
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("call.txt"), "x").unwrap();
-        remove_saved_output(&thread_id);
+        let guard = SavedOutputGuard::new(home.path().to_path_buf(), thread_id);
+        // Any leftover saved output from an earlier crashed run is cleared on startup.
+        assert!(!dir.exists());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&dir)
+                .unwrap();
+        }
+        #[cfg(not(unix))]
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("call-2.txt"), "y").unwrap();
+        drop(guard);
         assert!(!dir.exists());
         // A session that saved nothing has nothing to remove.
-        remove_saved_output(&thread_id);
+        remove_saved_output(home.path(), &thread_id);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_output_removal_does_not_follow_parent_symlink() {
+        let home = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let thread_id = ThreadId::new();
+        let victim = outside.path().join(thread_id.to_string());
+        std::fs::create_dir_all(&victim).unwrap();
+        std::fs::write(victim.join("keep.txt"), "keep").unwrap();
+        std::os::unix::fs::symlink(outside.path(), home.path().join("skel-output")).unwrap();
+        remove_saved_output(home.path(), &thread_id);
+        assert!(victim.join("keep.txt").exists());
     }
 
     #[test]

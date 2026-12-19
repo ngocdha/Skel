@@ -3801,7 +3801,10 @@ async fn skel_tools_cuts_exec_output_on_lines_and_collapses_progress() -> Result
     // The saved file is the thread's, holds the collapsed output, and its line
     // `first` is the first line the model did not see.
     let saved_path = std::path::PathBuf::from(&captures[3]);
-    let thread_dir = codex_core::skel_output_dir(&test.session_configured.thread_id.to_string());
+    let thread_dir = codex_core::skel_output_dir(
+        test.codex_home_path(),
+        &test.session_configured.thread_id,
+    );
     assert_eq!(saved_path.parent(), Some(thread_dir.as_path()));
     let saved = std::fs::read_to_string(&saved_path)?;
     assert_eq!(saved.lines().count(), 2003);

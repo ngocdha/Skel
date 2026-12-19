@@ -11,6 +11,7 @@ use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
 use crate::tools::context::boxed_tool_output;
+use crate::tools::context::skel_can_read_saved_output;
 use crate::tools::context::skel_output_dir;
 use crate::tools::handlers::ToolEnvironmentArgs;
 use crate::tools::handlers::apply_patch::intercept_apply_patch;
@@ -344,11 +345,14 @@ impl ExecCommandHandler {
         match result {
             Ok(mut response) => {
                 if let Some((policy, cwd)) = &save_full_output {
-                    response.save_full_output_for_skel(
-                        &skel_output_dir(&context.session.thread_id.to_string()),
-                        &context.call_id,
-                        |path| policy.can_read_local_path_with_cwd(path, cwd),
-                    );
+                    let codex_home = context.session.codex_home().await;
+                    let dir = skel_output_dir(codex_home.as_path(), &context.session.thread_id);
+                    let used_bytes = Arc::clone(&context.session.skel_saved_output_bytes);
+                    response
+                        .save_full_output_for_skel(dir, &context.call_id, used_bytes, |path| {
+                            skel_can_read_saved_output(policy, path, cwd)
+                        })
+                        .await;
                 }
                 let tags = [shell_snapshot_mode_tag(&session)];
                 step_context.session_telemetry.counter(

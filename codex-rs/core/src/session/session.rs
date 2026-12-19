@@ -133,6 +133,8 @@ pub(crate) struct Session {
     pub(super) history_initialization: HistoryInitialization,
     pub(super) forked_from_ordinal_exclusive: Option<u64>,
     pub(super) next_internal_sub_id: AtomicU64,
+    /// Bytes reserved by saved cut shell outputs for this session under `skel_tools`.
+    pub(crate) skel_saved_output_bytes: Arc<AtomicU64>,
 }
 
 #[derive(Clone)]
@@ -2259,6 +2261,7 @@ impl Session {
                 history_initialization,
                 forked_from_ordinal_exclusive,
                 next_internal_sub_id: AtomicU64::new(0),
+                skel_saved_output_bytes: Arc::new(AtomicU64::new(0)),
             });
             let _ = hook_mcp_executor.session.set(Arc::downgrade(&sess));
             if let Some(startup) = &startup {

@@ -390,8 +390,6 @@ advice is followed only some of the time. Still open:
 
 - the per-model rewrites in `model_info.rs`, which go once the prompt is
   the default;
-- saving cut shell output to a file, until someone decides who can read it
-  and when it is deleted;
 - the repeated-command guard, whose limits come from recorded runs;
 - argument errors on the Chat wire, which still rejects the whole batch;
 - turning `skel_tools` on in the fixtures, which still send `login` and call
@@ -399,10 +397,7 @@ advice is followed only some of the time. Still open:
 - a sandboxed server on Linux cannot outlive Skel under
   `--background detached`, because bubblewrap ends the namespace with its
   parent. Dropping that would let sandboxed processes outlive their
-  controller, so it stays;
-- the lingering session leader for `tty` commands has run on Linux only. Its
-  macOS path, which lists the process group in place of a child subreaper,
-  is untested.
+  controller, so it stays.
 
 On 18 December 2026 Core's integration suite passed in full on Linux: 3,246
 passed and 561 ignored. Of those, 552 name the removed binary they need;
@@ -495,13 +490,14 @@ the command does not inherit.
      and return its path. Decide who can read the file and when it is deleted.
      Move this into Phase 4 if cut output makes live runs fail.
      **Done, 19 December 2026, behind `skel_tools`.** The collapsed output
-     goes to `skel-output/<thread>/<call>.txt` in the temporary directory,
-     owner-only, at most 64 MiB a thread, and the folder is removed when the
-     session ends. The marker names the file only when the environment is
-     local and the sandbox lets the model read it, and tells the model to
-     `read` from the first omitted line or search with `rg -n`, as oppi's
-     marker does. What collection already dropped past its 1 MiB buffer
-     stays lost, and the file keeps that omission notice.
+     goes to `skel-output/<thread>/<call>-<id>.txt` under `CODEX_HOME`,
+     owner-only, at most 64 MiB a thread, and the folder is cleared on
+     startup and removed when the session ends. The marker names the file
+     only when the environment is local and the sandbox lets the model read
+     it, and tells the model to `read` from the first omitted line or search
+     with `rg -n` (or search/slice from the shell when lines exceed `read`'s
+     page limit), as oppi's marker does. What collection already dropped past
+     its 1 MiB buffer stays lost, and the file keeps that omission notice.
    - **Output budget.** Unknown models, DeepSeek included, now get 20,000
      bytes of shell output, decided on 19 December 2026. Stock Codex gave
      them 10,000 bytes while catalog models get 10,000 tokens, about 40,000

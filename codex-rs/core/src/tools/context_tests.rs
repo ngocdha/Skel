@@ -842,28 +842,49 @@ fn long_progress_output() -> String {
         .collect::<String>()
 }
 
-#[test]
-fn skel_saves_cut_output_and_names_it_in_the_marker() {
+#[tokio::test]
+async fn skel_saves_cut_output_and_names_it_in_the_marker() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let saved_dir = dir.path().join("skel-output").join("thread");
+    let thread_id = ThreadId::new();
+    let saved_dir = skel_output_dir(dir.path(), &thread_id);
+    let used = Arc::new(AtomicU64::new(0));
     let mut output = saved_output_case(&long_progress_output(), true);
-    output.save_full_output_for_skel(&saved_dir, "call/7", |_| true);
+    output
+        .save_full_output_for_skel(saved_dir.clone(), "call/7", Arc::clone(&used), |_| true)
+        .await;
 
-    let path = saved_dir.join("call_7.txt");
-    assert_eq!(output.full_output_path, Some(path.display().to_string()));
+    let path = std::path::PathBuf::from(output.full_output_path.clone().expect("saved path"));
+    assert_eq!(path.parent(), Some(saved_dir.as_path()));
+    let file_name = path.file_name().unwrap().to_string_lossy();
+    assert!(
+        file_name.starts_with("call_7-") && file_name.ends_with(".txt"),
+        "{file_name}"
+    );
     // The saved text is the collapsed one, so the marker's line numbers match it.
     let saved = std::fs::read_to_string(&path).expect("saved output");
     assert_eq!(
         saved,
         (1..=400).map(|n| format!("100% line {n}\n")).collect::<String>()
     );
+    assert_eq!(used.load(Ordering::Relaxed), saved.len() as u64);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&path), 0o600);
         assert_eq!(mode(&saved_dir), 0o700);
+        assert_eq!(mode(saved_dir.parent().unwrap()), 0o700);
     }
+
+    // Distinct call IDs that sanitize to the same prefix do not collide.
+    let mut second = saved_output_case(&long_progress_output(), true);
+    second
+        .save_full_output_for_skel(saved_dir, "call:7", Arc::clone(&used), |_| true)
+        .await;
+    let second_path =
+        std::path::PathBuf::from(second.full_output_path.clone().expect("second saved path"));
+    assert_ne!(path, second_path);
+    assert_eq!(used.load(Ordering::Relaxed), (saved.len() * 2) as u64);
 
     let payload = ToolPayload::Function {
         arguments: "{}".to_string(),
@@ -898,45 +919,175 @@ fn skel_saves_cut_output_and_names_it_in_the_marker() {
     assert!(!text.contains(&format!("100% line {first}\n")));
 }
 
-#[test]
-fn skel_removes_saved_output_the_sandbox_hides() {
+#[tokio::test]
+async fn skel_skips_saving_output_the_sandbox_hides_without_creating_dir() {
     let dir = tempfile::tempdir().expect("tempdir");
+    let thread_id = ThreadId::new();
+    let saved_dir = skel_output_dir(dir.path(), &thread_id);
+    let used = Arc::new(AtomicU64::new(0));
     let mut output = saved_output_case(&long_progress_output(), true);
-    output.save_full_output_for_skel(dir.path(), "call-7", |_| false);
+    output
+        .save_full_output_for_skel(saved_dir.clone(), "call-7", Arc::clone(&used), |_| false)
+        .await;
     assert_eq!(output.full_output_path, None);
-    assert!(!dir.path().join("call-7.txt").exists());
+    assert!(!saved_dir.exists());
+    assert!(!saved_dir.parent().unwrap().exists());
+    assert_eq!(used.load(Ordering::Relaxed), 0);
 }
 
-#[test]
-fn skel_saves_nothing_when_output_fits_or_the_setting_is_off() {
+#[tokio::test]
+async fn skel_saves_nothing_when_output_fits_or_the_setting_is_off() {
     let dir = tempfile::tempdir().expect("tempdir");
+    let thread_id = ThreadId::new();
+    let saved_dir = skel_output_dir(dir.path(), &thread_id);
+    let used = Arc::new(AtomicU64::new(0));
     let mut short = saved_output_case("ok\n", true);
-    short.save_full_output_for_skel(dir.path(), "a", |_| true);
+    short
+        .save_full_output_for_skel(saved_dir.clone(), "a", Arc::clone(&used), |_| true)
+        .await;
     assert_eq!(short.full_output_path, None);
 
     let mut off = saved_output_case(&long_progress_output(), false);
-    off.save_full_output_for_skel(dir.path(), "b", |_| true);
+    off.save_full_output_for_skel(saved_dir, "b", used, |_| true)
+        .await;
     assert_eq!(off.full_output_path, None);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
 #[test]
-fn skel_output_dir_is_per_thread_under_the_temporary_directory() {
+fn skel_output_dir_is_per_thread_under_codex_home() {
+    let home = std::path::Path::new("/example/codex-home");
+    let thread_id = ThreadId::new();
     assert_eq!(
-        skel_output_dir("t1"),
-        std::env::temp_dir().join("skel-output").join("t1")
+        skel_output_dir(home, &thread_id),
+        home.join("skel-output").join(thread_id.to_string())
     );
 }
 
-#[test]
-fn skel_stops_saving_output_past_the_thread_quota() {
+#[tokio::test]
+async fn skel_stops_saving_output_past_the_thread_quota() {
     let dir = tempfile::tempdir().expect("tempdir");
-    // Fill the folder to just under the quota without writing 64 MiB.
-    std::fs::File::create(dir.path().join("earlier.txt"))
-        .and_then(|file| file.set_len(SKEL_SAVED_OUTPUT_QUOTA - 100))
-        .expect("sparse file");
+    let thread_id = ThreadId::new();
+    let saved_dir = skel_output_dir(dir.path(), &thread_id);
+    let used = Arc::new(AtomicU64::new(SKEL_SAVED_OUTPUT_QUOTA - 100));
     let mut output = saved_output_case(&long_progress_output(), true);
-    output.save_full_output_for_skel(dir.path(), "late", |_| true);
+    output
+        .save_full_output_for_skel(saved_dir.clone(), "late", Arc::clone(&used), |_| true)
+        .await;
     assert_eq!(output.full_output_path, None);
-    assert!(!dir.path().join("late.txt").exists());
+    assert!(!saved_dir.exists());
+    assert_eq!(used.load(Ordering::Relaxed), SKEL_SAVED_OUTPUT_QUOTA - 100);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn skel_refuses_symlinked_or_world_accessible_output_dirs() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().expect("tempdir");
+    let outside = tempfile::tempdir().expect("outside");
+    let thread_id = ThreadId::new();
+    let used = Arc::new(AtomicU64::new(0));
+
+    // Symlinked `skel-output` parent.
+    let base = home.path().join("skel-output");
+    std::os::unix::fs::symlink(outside.path(), &base).expect("symlink base");
+    let mut output = saved_output_case(&long_progress_output(), true);
+    output
+        .save_full_output_for_skel(
+            skel_output_dir(home.path(), &thread_id),
+            "sym-base",
+            Arc::clone(&used),
+            |_| true,
+        )
+        .await;
+    assert_eq!(output.full_output_path, None);
+    assert_eq!(used.load(Ordering::Relaxed), 0);
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+    std::fs::remove_file(&base).unwrap();
+
+    // Real `skel-output` with permissive mode 0755 must be rejected.
+    std::fs::create_dir(&base).unwrap();
+    std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut perm_output = saved_output_case(&long_progress_output(), true);
+    perm_output
+        .save_full_output_for_skel(
+            skel_output_dir(home.path(), &thread_id),
+            "bad-mode",
+            Arc::clone(&used),
+            |_| true,
+        )
+        .await;
+    assert_eq!(perm_output.full_output_path, None);
+    assert_eq!(used.load(Ordering::Relaxed), 0);
+
+    // Symlinked thread dir under a valid 0700 `skel-output` must be rejected.
+    std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let thread_dir = skel_output_dir(home.path(), &thread_id);
+    std::os::unix::fs::symlink(outside.path(), &thread_dir).expect("symlink thread");
+    let mut thread_output = saved_output_case(&long_progress_output(), true);
+    thread_output
+        .save_full_output_for_skel(thread_dir, "sym-thread", Arc::clone(&used), |_| true)
+        .await;
+    assert_eq!(thread_output.full_output_path, None);
+    assert_eq!(used.load(Ordering::Relaxed), 0);
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn skel_saved_output_read_check_honors_glob_denials_and_invalid_globs() {
+    use codex_protocol::permissions::FileSystemAccessMode;
+    use codex_protocol::permissions::FileSystemPath;
+    use codex_protocol::permissions::FileSystemSandboxEntry;
+    use codex_protocol::permissions::FileSystemSandboxPolicy;
+    use codex_protocol::permissions::FileSystemSpecialPath;
+
+    let home = tempfile::tempdir().expect("home");
+    let cwd = tempfile::tempdir().expect("cwd");
+    let thread_id = ThreadId::new();
+    let saved_dir = skel_output_dir(home.path(), &thread_id);
+    let candidate = saved_dir.join("call_1-0000000000000000.txt");
+
+    let root_read = FileSystemSandboxEntry::new(
+        FileSystemPath::Special {
+            value: FileSystemSpecialPath::Root,
+        },
+        FileSystemAccessMode::Read,
+    );
+    let allowed = FileSystemSandboxPolicy::restricted(vec![root_read.clone()]);
+    assert!(skel_can_read_saved_output(&allowed, &candidate, cwd.path()));
+
+    let glob_denied = FileSystemSandboxPolicy::restricted(vec![
+        root_read.clone(),
+        FileSystemSandboxEntry::new(
+            FileSystemPath::GlobPattern {
+                pattern: format!("{}/**", home.path().display()),
+            },
+            FileSystemAccessMode::Deny,
+        ),
+    ]);
+    assert!(glob_denied.can_read_local_path_with_cwd(&candidate, cwd.path()));
+    assert!(!skel_can_read_saved_output(&glob_denied, &candidate, cwd.path()));
+
+    let used = Arc::new(AtomicU64::new(0));
+    let mut output = saved_output_case(&long_progress_output(), true);
+    output
+        .save_full_output_for_skel(saved_dir.clone(), "call-1", Arc::clone(&used), |path| {
+            skel_can_read_saved_output(&glob_denied, path, cwd.path())
+        })
+        .await;
+    assert_eq!(output.full_output_path, None);
+    assert!(!saved_dir.exists());
+    assert_eq!(used.load(Ordering::Relaxed), 0);
+
+    let malformed_glob = FileSystemSandboxPolicy::restricted(vec![
+        root_read,
+        FileSystemSandboxEntry::new(
+            FileSystemPath::GlobPattern {
+                pattern: format!("{}/[z-a]", home.path().display()),
+            },
+            FileSystemAccessMode::Deny,
+        ),
+    ]);
+    assert!(!skel_can_read_saved_output(&malformed_glob, &candidate, cwd.path()));
 }
