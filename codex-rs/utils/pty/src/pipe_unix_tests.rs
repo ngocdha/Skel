@@ -255,7 +255,9 @@ async fn exit_report_is_the_exit_while_the_launcher_lingers() -> anyhow::Result<
     // Exit code 3 as four little-endian bytes, then linger.
     let script = format!("printf '\\003\\000\\000\\000' >&{fd}; exec {fd}>&-; exec sleep 30");
     let spawned = crate::pipe::spawn_process_no_stdin(
-        "/bin/sh",
+        // bash, not /bin/sh: the report fd can be 10 or more, and dash (Linux's
+        // /bin/sh) rejects a two-digit fd in `>&N` with "Bad fd number".
+        "/bin/bash",
         &["-c".to_owned(), script],
         &cwd,
         &env,
