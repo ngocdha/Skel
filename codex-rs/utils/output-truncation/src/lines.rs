@@ -200,7 +200,7 @@ fn omitted_lines_marker(
 ) -> String {
     format!(
         "[… lines {first}-{last} of {total} omitted{} …]",
-        full_output_suffix(full_output_path)
+        full_output_suffix(full_output_path, first)
     )
 }
 
@@ -213,12 +213,16 @@ fn omitted_chars_marker(
 ) -> String {
     format!(
         "[… {chars} chars in lines {first}-{last} of {total} omitted{} …]",
-        full_output_suffix(full_output_path)
+        full_output_suffix(full_output_path, first)
     )
 }
 
-fn full_output_suffix(full_output_path: Option<&str>) -> String {
-    full_output_path.map_or_else(String::new, |path| format!("; full output: {path}"))
+/// Names the saved file and how to reach the omitted part: `read` from the
+/// first omitted line, or a search with `rg -n`.
+fn full_output_suffix(full_output_path: Option<&str>, first: usize) -> String {
+    full_output_path.map_or_else(String::new, |path| {
+        format!("; full output: {path}. Read it from offset={first} or search it with rg -n")
+    })
 }
 
 #[cfg(test)]

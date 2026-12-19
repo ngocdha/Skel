@@ -174,7 +174,7 @@ impl ToolExecutor for ReadTool {
         if !self.skel_tools {
             return Self::legacy_spec();
         }
-        let mut description = "Read a UTF-8 text file as numbered lines. Use this instead of cat, sed, head or tail to view files. A page holds as much as the shell output limit allows and ends with the offset to continue from, or [End of file]. Only the first 8 MiB can be read.".to_string();
+        let mut description = "Read a UTF-8 text file as lines, each prefixed with its number and a tab. Use this instead of cat, sed, head or tail to view files. A page holds as much as the shell output limit allows and ends with the offset to continue from, or [End of file].".to_string();
         if self.images {
             description
                 .push_str(" Also opens PNG, JPEG, GIF and WebP images, without offset or limit.");
@@ -357,7 +357,7 @@ async fn read_file(
         .await
         .map_err(read_error)?;
     if !is_image(&head) {
-        return text_output(Cursor::new(head).chain(input), args, budget).await;
+        return text_output(Cursor::new(head).chain(input), args, name, budget).await;
     }
     // Text that starts like an image is still text. Check as much as the text
     // scan would read.
@@ -367,7 +367,7 @@ async fn read_file(
         .await
         .map_err(read_error)?;
     if is_text(&head) {
-        return text_output(Cursor::new(head).chain(input), args, budget).await;
+        return text_output(Cursor::new(head).chain(input), args, name, budget).await;
     }
     if !images {
         return Err(RespondToModel(format!(
@@ -405,6 +405,7 @@ async fn read_file(
 async fn text_output(
     input: impl AsyncRead + Unpin,
     args: &ReadArgs,
+    name: &str,
     budget: usize,
 ) -> Result<ReadOutput, FunctionCallError> {
     let page = read_text_page(
@@ -412,6 +413,7 @@ async fn text_output(
         args.offset.unwrap_or(1),
         args.limit.unwrap_or(usize::MAX),
         budget,
+        name,
     )
     .await?;
     Ok(ReadOutput::Text(page))
@@ -424,9 +426,11 @@ async fn read_text_page(
     offset: usize,
     limit: usize,
     budget: usize,
+    name: &str,
 ) -> Result<String, FunctionCallError> {
     let room = budget.saturating_sub(NOTE);
-    let (mut page, next) = scan_lines(input, offset, limit, budget, room, str::len).await?;
+    let rows = Rows::Tab { name };
+    let (mut page, next) = scan_lines(input, offset, limit, budget, room, rows, str::len).await?;
     match next {
         Some(next) => {
             let _ = write!(page, "[More lines: continue with offset={next}]");
@@ -447,8 +451,54 @@ async fn read_page(
     // Count JSON escapes but not the surrounding quotes.
     let json_size = |row: &str| Value::from(row).to_string().len() - 2;
     let room = budget.saturating_sub(ENVELOPE);
-    let (content, next) = scan_lines(input, offset, limit, budget, room, json_size).await?;
+    let (content, next) =
+        scan_lines(input, offset, limit, budget, room, Rows::Legacy, json_size).await?;
     Ok(json!({"content": content, "next_offset": next}))
+}
+
+/// How rows are numbered, and what a line too long for a page reports.
+#[derive(Clone, Copy)]
+enum Rows<'a> {
+    /// `N: text`, as before `skel_tools`.
+    Legacy,
+    /// `N<TAB>text`. A tab cannot be mistaken for the line's own indentation,
+    /// so the model can tell where the number ends. `name` is the file as the
+    /// model named it, for the hint on a line too long for a page.
+    Tab { name: &'a str },
+}
+
+impl Rows<'_> {
+    fn row(self, number: usize, text: &str) -> String {
+        match self {
+            Rows::Legacy => format!("{number}: {text}\n"),
+            Rows::Tab { .. } => format!("{number}\t{text}\n"),
+        }
+    }
+
+    fn too_long(self, number: usize, budget: usize, room: usize) -> FunctionCallError {
+        let problem = format!("read: line {number} does not fit in a {budget}-byte page");
+        match self {
+            Rows::Legacy => RespondToModel(problem),
+            // Leave room for the shell's own result header.
+            Rows::Tab { name } => RespondToModel(format!(
+                "{problem}. Print its start with: sed -n '{number}p' {} | head -c {}",
+                shell_quote(name),
+                room / 2,
+            )),
+        }
+    }
+}
+
+/// Quote `text` as one POSIX shell word.
+fn shell_quote(text: &str) -> String {
+    if !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._-+:@%,".contains(&b))
+    {
+        return text.to_string();
+    }
+    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 /// Number lines from `offset` until `limit` rows are taken or the next row's
@@ -459,6 +509,7 @@ async fn scan_lines(
     limit: usize,
     budget: usize,
     mut room: usize,
+    rows: Rows<'_>,
     size: impl Fn(&str) -> usize,
 ) -> Result<(String, Option<usize>), FunctionCallError> {
     // One extra byte distinguishes the scan boundary from EOF, even without a final newline.
@@ -489,13 +540,11 @@ async fn scan_lines(
             .strip_suffix("\r\n")
             .or_else(|| line.strip_suffix('\n'))
             .unwrap_or(&line);
-        let row = format!("{number}: {text}\n");
+        let row = rows.row(number, text);
         let row_size = size(&row);
         if row_size > room {
             if content.is_empty() {
-                return Err(RespondToModel(format!(
-                    "read: line {number} does not fit in a {budget}-byte page"
-                )));
+                return Err(rows.too_long(number, budget, room));
             }
             return Ok((content, Some(number)));
         }
@@ -766,7 +815,7 @@ mod tests {
     async fn text_pages_pass_the_old_line_cap_and_end_with_a_note() {
         let input: String = (1..=500).map(|n| format!("line {n}\n")).collect();
         let rows = |range: std::ops::RangeInclusive<usize>| -> String {
-            range.map(|n| format!("{n}: line {n}\n")).collect()
+            range.map(|n| format!("{n}\tline {n}\n")).collect()
         };
         let page = read_file(input.as_bytes(), &args(None, None), "f", false, 40_000)
             .await
@@ -799,19 +848,19 @@ mod tests {
     #[tokio::test]
     async fn text_pages_handle_empty_files_and_offsets_past_the_end() {
         assert_eq!(
-            read_text_page(&b""[..], 1, usize::MAX, 10_000)
+            read_text_page(&b""[..], 1, usize::MAX, 10_000, "f")
                 .await
                 .unwrap(),
             "[End of file]"
         );
         assert_eq!(
-            read_text_page("café\r\n\nlast".as_bytes(), 2, usize::MAX, 10_000)
+            read_text_page("café\r\n\nlast".as_bytes(), 2, usize::MAX, 10_000, "f")
                 .await
                 .unwrap(),
-            "2: \n3: last\n[End of file]"
+            "2\t\n3\tlast\n[End of file]"
         );
         assert_eq!(
-            read_text_page(&b"a\n"[..], 5, usize::MAX, 10_000)
+            read_text_page(&b"a\n"[..], 5, usize::MAX, 10_000, "f")
                 .await
                 .unwrap(),
             "[End of file]"
@@ -823,14 +872,14 @@ mod tests {
         // Plain text is counted as written: escapes cost nothing extra.
         let line = "\tlet café = \"C:\\\\dir\";".repeat(3);
         let input = format!("{line}\n").repeat(2_000);
-        let expected: String = (1..=2_000).map(|n| format!("{n}: {line}\n")).collect();
+        let expected: String = (1..=2_000).map(|n| format!("{n}\t{line}\n")).collect();
         for budget in [8_192, 10_000, 40_000] {
             let mut content = String::new();
             let mut offset = 1;
             let mut pages = 0;
             loop {
                 pages += 1;
-                let page = read_text_page(input.as_bytes(), offset, usize::MAX, budget)
+                let page = read_text_page(input.as_bytes(), offset, usize::MAX, budget, "f")
                     .await
                     .unwrap();
                 assert!(page.len() <= budget, "{} > {budget}", page.len());
@@ -862,11 +911,27 @@ mod tests {
         assert!(run(b"x\0").await.is_err());
         assert!(run(b"\xff").await.is_err());
         let long = format!("{}\n", "a".repeat(10_000));
-        assert!(
-            read_text_page(long.as_bytes(), 1, usize::MAX, 10_000)
-                .await
-                .is_err()
+        let Err(RespondToModel(message)) =
+            read_text_page(long.as_bytes(), 1, usize::MAX, 10_000, "my notes.txt").await
+        else {
+            panic!("a line longer than the page must fail");
+        };
+        let room = 10_000 - NOTE;
+        assert_eq!(
+            message,
+            format!(
+                "read: line 1 does not fit in a 10000-byte page. Print its start with: \
+                 sed -n '1p' 'my notes.txt' | head -c {}",
+                room / 2
+            )
         );
+    }
+
+    #[test]
+    fn shell_quote_leaves_plain_paths_and_quotes_the_rest() {
+        assert_eq!(shell_quote("src/a_b-1.rs"), "src/a_b-1.rs");
+        assert_eq!(shell_quote("it's here"), "'it'\\''s here'");
+        assert_eq!(shell_quote(""), "''");
     }
 
     fn encoded(format: image::ImageFormat) -> Vec<u8> {
@@ -975,7 +1040,7 @@ mod tests {
         };
         assert_eq!(
             output.body,
-            FunctionCallOutputBody::Text("1: GIF\n[End of file]".into())
+            FunctionCallOutputBody::Text("1\tGIF\n[End of file]".into())
         );
         // With the setting off, an image is still rejected as non-UTF-8 text.
         assert!(
@@ -995,7 +1060,7 @@ mod tests {
                         .await
                         .unwrap()
                 ),
-                "2: line 2\n[End of file]"
+                "2\tline 2\n[End of file]"
             );
             let webp = "RIFFabcdWEBP notes\n".as_bytes();
             assert_eq!(
@@ -1004,7 +1069,7 @@ mod tests {
                         .await
                         .unwrap()
                 ),
-                "1: RIFFabcdWEBP notes\n[End of file]"
+                "1\tRIFFabcdWEBP notes\n[End of file]"
             );
         }
         // A character cut at the end of the checked prefix is still text.

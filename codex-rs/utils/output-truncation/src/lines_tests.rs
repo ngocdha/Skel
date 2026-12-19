@@ -121,7 +121,8 @@ fn marker_names_saved_output_when_given() {
     assert!(cut.len() <= 200);
     let (first, last, total) = marker_range(&cut);
     assert!(cut.contains(&format!(
-        "[… lines {first}-{last} of {total} omitted; full output: /tmp/out.txt …]\n"
+        "[… lines {first}-{last} of {total} omitted; full output: /tmp/out.txt. \
+         Read it from offset={first} or search it with rg -n …]\n"
     )));
 }
 

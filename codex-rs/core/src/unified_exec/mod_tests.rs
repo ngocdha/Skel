@@ -216,6 +216,7 @@ async fn exec_command_with_tty(
         tool_cwd: None,
         skel_tools: false,
         complete_output: true,
+        full_output_path: None,
     })
 }
 

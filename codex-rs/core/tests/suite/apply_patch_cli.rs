@@ -2762,10 +2762,10 @@ D delete.txt
 Changed lines \(numbered as in the new files\):
 D delete.txt \(1 line removed\)
 M modify.txt
-- line2
-2: changed
+-\tline2
+2\tchanged
 A nested/new.txt
-1: created
+1\tcreated
 $";
     assert_regex_match(expected, &out);
     assert_eq!(
@@ -2829,7 +2829,7 @@ async fn skel_patch_returns_changed_lines_for_intercepted_shell_patch() -> Resul
     );
     assert!(
         out.contains(
-            "Changed lines (numbered as in the new files):\nM shift.txt\n2: a2\n3: a3\n- e\n7: E\n"
+            "Changed lines (numbered as in the new files):\nM shift.txt\n2\ta2\n3\ta3\n-\te\n7\tE\n"
         ),
         "{out}"
     );

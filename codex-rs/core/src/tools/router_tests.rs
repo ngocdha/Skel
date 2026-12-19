@@ -299,7 +299,7 @@ async fn skel_tools_offer_wait_command_and_name_every_parameter() {
     check("wait_command", json!({"session_id": 1, "wait": 1000})).expect("valid wait_command");
     let exec_parameters = message("exec_command", json!({"cmd": "true", "login": false}));
     assert!(
-        exec_parameters.starts_with("exec_command: unknown parameter `login`; parameters: cmd (required), workdir, tty, yield_time_ms, max_output_tokens"),
+        exec_parameters.starts_with("exec_command: unknown parameter `login`; parameters: cmd (required), workdir, tty, yield_time_ms"),
         "{exec_parameters}"
     );
     assert!(!exec_parameters.contains("shell"), "{exec_parameters}");

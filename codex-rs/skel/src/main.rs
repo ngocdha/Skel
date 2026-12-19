@@ -266,7 +266,19 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     .await
     .context("thread shutdown timed out")
     .and_then(|result| result.context("shut down thread"));
+    remove_saved_output(&thread_id);
     settle(result, shutdown)
+}
+
+/// Cut command output saved for this session is only for the model to read
+/// during it. A resumed session starts with none.
+fn remove_saved_output(thread_id: &ThreadId) {
+    let dir = codex_core_api::skel_output_dir(&thread_id.to_string());
+    if let Err(err) = std::fs::remove_dir_all(&dir)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("warning: could not remove {}: {err}", dir.display());
+    }
 }
 
 /// The session's result decides the exit status. A shutdown failure after a
@@ -433,6 +445,18 @@ async fn start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_output_is_removed_with_the_session() {
+        let thread_id = ThreadId::new();
+        let dir = codex_core_api::skel_output_dir(&thread_id.to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("call.txt"), "x").unwrap();
+        remove_saved_output(&thread_id);
+        assert!(!dir.exists());
+        // A session that saved nothing has nothing to remove.
+        remove_saved_output(&thread_id);
+    }
 
     #[test]
     fn detached_background_needs_an_unattended_run() {

@@ -500,6 +500,9 @@ pub struct ExecCommandToolOutput {
     /// Whether `raw_output` holds everything the command printed (exec_command),
     /// rather than only what arrived since the last poll (write_stdin).
     pub complete_output: bool,
+    /// Under `skel_tools`, the file holding this result's whole output when
+    /// the model's copy is cut. The cut marker names it.
+    pub full_output_path: Option<String>,
 }
 
 /// Replaces the bare `Output:` line when a command exited 0 and printed nothing.
@@ -599,7 +602,68 @@ impl ToolOutput for ExecCommandToolOutput {
     }
 }
 
+/// Under `skel_tools`, cut command output is saved here, one folder per
+/// thread. The Skel host removes the thread's folder when the session ends.
+pub fn skel_output_dir(thread_id: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join("skel-output").join(thread_id)
+}
+
+/// Most bytes one thread's saved output may hold. Collection already caps
+/// each file near 1 MiB; past this, outputs are cut as before with no file.
+const SKEL_SAVED_OUTPUT_QUOTA: u64 = 64 * 1024 * 1024;
+
+/// Bytes the files directly in `dir` hold; 0 when it does not exist yet.
+fn saved_bytes(dir: &std::path::Path) -> u64 {
+    std::fs::read_dir(dir).map_or(0, |entries| {
+        entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.metadata().ok())
+            .map(|metadata| metadata.len())
+            .sum()
+    })
+}
+
 impl ExecCommandToolOutput {
+    /// Under `skel_tools`, when the model's copy of the output will be cut,
+    /// saves the whole collapsed text as `dir/<call_id>.txt` so the cut marker
+    /// can name it. The path is kept only when `readable` says the turn's
+    /// sandbox lets the model read it; otherwise the file is removed. Nothing
+    /// is saved once the thread's folder would pass its quota.
+    pub(crate) fn save_full_output_for_skel(
+        &mut self,
+        dir: &std::path::Path,
+        call_id: &str,
+        readable: impl FnOnce(&std::path::Path) -> bool,
+    ) {
+        if !self.skel_tools || self.full_output_path.is_some() {
+            return;
+        }
+        let text = collapse_carriage_returns(&self.raw_output.text);
+        // The smaller of the two budgets `response_text` cuts to.
+        let serialized = with_serialization_allowance(self.truncation_policy)
+            .byte_budget()
+            .saturating_sub(self.response_header().len().saturating_add(1));
+        if text.len() <= self.model_output_policy().byte_budget().min(serialized) {
+            return;
+        }
+        let name: String = call_id
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        let path = dir.join(format!("{name}.txt"));
+        if saved_bytes(dir).saturating_add(text.len() as u64) > SKEL_SAVED_OUTPUT_QUOTA {
+            return;
+        }
+        if write_private(dir, &path, text.as_bytes()).is_err() {
+            return;
+        }
+        if readable(&path) {
+            self.full_output_path = Some(path.display().to_string());
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+
     fn model_output_policy(&self) -> TruncationPolicy {
         let requested_policy = TruncationPolicy::Tokens(resolve_max_tokens(self.max_output_tokens));
         if requested_policy.byte_budget() < self.truncation_policy.byte_budget() {
@@ -615,7 +679,9 @@ impl ExecCommandToolOutput {
 
     fn truncated_output_with_policy(&self, policy: TruncationPolicy) -> String {
         if self.skel_tools {
-            return self.raw_output.render_for_skel(policy);
+            return self
+                .raw_output
+                .render_for_skel(policy, self.full_output_path.as_deref());
         }
         self.raw_output
             .render(Some(policy), self.original_token_count)
@@ -691,6 +757,27 @@ impl ExecCommandToolOutput {
 
         format!("{header}\n{output}")
     }
+}
+
+/// Creates `dir` and writes `path` readable by the owner only.
+fn write_private(
+    dir: &std::path::Path,
+    path: &std::path::Path,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        use std::os::unix::fs::OpenOptionsExt;
+        builder.mode(0o700);
+        options.mode(0o600);
+    }
+    builder.create(dir)?;
+    std::io::Write::write_all(&mut options.open(path)?, bytes)
 }
 
 fn function_tool_response(

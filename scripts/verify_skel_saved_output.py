@@ -1,0 +1,141 @@
+"""Check that Skel saves cut shell output, names it only when readable, and removes it at exit.
+
+Runs Skel with `skel_tools` against the local TLS stand-in for DeepSeek, so
+nothing leaves the machine. The scripted model runs a command that prints
+3,000 lines, then counts the lines of the saved file from the shell.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+
+import verify_skel_custom_responses as fixture
+from probe_agent_profile import fixture_env
+from verify_agent_routes import listener
+from verify_skel import require
+from verify_skel_chat import fixture_tls
+
+LONG = "i=1; while [ $i -le 3000 ]; do echo row-$i; i=$((i+1)); done"
+COUNT = 'wc -l < "$(ls "$TMPDIR"/skel-output/*/call_1.txt)"; echo saved-check-done'
+MARKER = (
+    r"\[… lines (\d+)-(\d+) of 3000 omitted; full output: (\S+\.txt)\. "
+    r"Read it from offset=(\d+) or search it with rg -n …\]"
+)
+SANDBOXES = {
+    # The standard workspace sandbox can read TMPDIR, so the file is named.
+    "workspace-write": 'sandbox_mode = "workspace-write"',
+    # A profile that cannot read TMPDIR must not be told about the file.
+    "restricted": 'default_permissions = "trial"\n'
+    "[permissions.trial.filesystem]\n"
+    '":minimal" = "read"\n'
+    '":workspace_roots" = "write"',
+}
+
+
+def stream(*args, **kwargs):
+    # skel_tools refuses `login`, which the fixture's scripted calls send.
+    return ORIGINAL_STREAM(*args, **kwargs).replace(b', \\"login\\": false', b"")
+
+
+ORIGINAL_STREAM = fixture.stream
+
+
+def run(binary, server, case):
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp).resolve()
+        env = fixture_env(root)
+        work = root / "work"
+        subprocess.run(["git", "init", "-q"], cwd=work, env=env, check=True)
+        home = root / "home"
+        for name in ("NO_PROXY", "HTTP_PROXY"):
+            env.pop(name)
+        env.update(
+            HTTPS_PROXY=f"http://127.0.0.1:{server.server_port}",
+            CODEX_CA_CERTIFICATE=str(server.ca),
+            HOSTED_RESPONSES_API_KEY=fixture.TOKEN,
+        )
+        (home / "trial.config.toml").write_text(
+            f"""model = "{fixture.MODEL}"
+model_provider = "hosted_responses"
+approval_policy = "never"
+check_for_update_on_startup = false
+{SANDBOXES[case]}
+[model_providers.hosted_responses]
+name = "DeepSeek"
+base_url = "https://api.deepseek.com"
+env_key = "HOSTED_RESPONSES_API_KEY"
+wire_api = "responses"
+request_max_retries = 0
+stream_max_retries = 0
+[features]
+skel_tools = true
+"""
+        )
+        (home / "config.toml").write_text("")
+        server.case, server.requests, server.attempts = "saved-output", [], []
+        result = subprocess.run(
+            [binary, "--profile", "trial", "--json", "exec", "go"],
+            cwd=work,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        require(result.returncode == 0, case, f"exit {result.returncode}")
+        outputs = {
+            item["call_id"]: item["output"] if isinstance(item["output"], str) else json.dumps(item["output"])
+            for request in server.requests
+            for item in request["input"]
+            if item.get("type") == "function_call_output"
+        }
+        saved = root / "tmp" / "skel-output"
+        left = [p for p in saved.rglob("*") if p.is_file()] if saved.exists() else []
+        require(not left, case, f"saved output left after exit: {len(left)} files")
+        return outputs
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, required=True)
+    args = parser.parse_args()
+    binary = str(args.binary.resolve())
+    os.umask(0o077)
+    fixture.COMMANDS[:] = [LONG, COUNT]
+    fixture.stream = stream
+    with tempfile.TemporaryDirectory() as certs, listener(fixture.DeepSeek) as server:
+        server.hosted = True
+        server.tls = fixture_tls(Path(certs), host=fixture.DeepSeek.host)
+        server.ca = Path(certs) / "ca.pem"
+
+        outputs = run(binary, server, "workspace-write")
+        match = re.search(MARKER, outputs["call_1"])
+        require(match, "workspace-write", "marker does not name the saved file")
+        require(match[4] == match[1], "workspace-write", "offset is not the first omitted line")
+        require(
+            match[3].endswith("/call_1.txt") and "/skel-output/" in match[3],
+            "workspace-write",
+            "unexpected saved path",
+        )
+        require(
+            "3000\nsaved-check-done" in outputs["call_2"],
+            "workspace-write",
+            "the shell could not read all 3,000 lines from the saved file",
+        )
+        print("saved-output workspace-write passed", flush=True)
+
+        outputs = run(binary, server, "restricted")
+        require(
+            re.search(r"\[… lines \d+-\d+ of 3000 omitted …\]", outputs["call_1"]),
+            "restricted",
+            "marker names a file the sandbox hides",
+        )
+        print("saved-output restricted passed", flush=True)
+
+
+if __name__ == "__main__":
+    main()

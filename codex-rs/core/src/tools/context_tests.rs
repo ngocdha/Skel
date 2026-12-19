@@ -432,6 +432,7 @@ fn exec_command_tool_output_formats_truncated_response() {
         tool_cwd: None,
         skel_tools: false,
         complete_output: true,
+        full_output_path: None,
     };
     assert_eq!(
         output.log_output(),
@@ -490,6 +491,7 @@ fn exec_command_tool_output_reserves_metadata_budget_and_preserves_policy_units(
             tool_cwd: None,
             skel_tools: false,
             complete_output: true,
+            full_output_path: None,
         }
         .to_response_item("call-42", &payload);
 
@@ -538,6 +540,7 @@ fn exec_command_tool_output_preserves_omission_metadata_when_truncated() {
         tool_cwd: None,
         skel_tools: false,
         complete_output: true,
+        full_output_path: None,
     };
     let expected_header = "Chunk ID: abc123\nWall time: 1.2500 seconds\nProcess exited with code 0\nOriginal token count: 42000\nOutput:\n";
     assert_eq!(
@@ -585,6 +588,7 @@ fn skel_exec_output(
         tool_cwd: None,
         skel_tools,
         complete_output: true,
+        full_output_path: None,
     }
 }
 
@@ -810,4 +814,129 @@ fn skel_exec_code_mode_result_collapses_progress_without_a_limit() {
         json!("fetch\n100%\ndone\n")
     );
     assert_eq!(code_mode_output(/*skel_tools*/ false), json!(raw_output));
+}
+
+fn saved_output_case(text: &str, skel_tools: bool) -> ExecCommandToolOutput {
+    ExecCommandToolOutput {
+        event_call_id: "call-7".to_string(),
+        chunk_id: String::new(),
+        wall_time: std::time::Duration::from_millis(10),
+        raw_output: text.into(),
+        truncation_policy: TruncationPolicy::Bytes(2_000),
+        max_output_tokens: None,
+        process_id: None,
+        exit_code: Some(1),
+        original_token_count: None,
+        hook_command: None,
+        tool_cwd: None,
+        skel_tools,
+        complete_output: true,
+        full_output_path: None,
+    }
+}
+
+fn long_progress_output() -> String {
+    // Each line carries a progress frame that only the collapsed text drops.
+    (1..=400)
+        .map(|n| format!("10%\r100% line {n}\n"))
+        .collect::<String>()
+}
+
+#[test]
+fn skel_saves_cut_output_and_names_it_in_the_marker() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let saved_dir = dir.path().join("skel-output").join("thread");
+    let mut output = saved_output_case(&long_progress_output(), true);
+    output.save_full_output_for_skel(&saved_dir, "call/7", |_| true);
+
+    let path = saved_dir.join("call_7.txt");
+    assert_eq!(output.full_output_path, Some(path.display().to_string()));
+    // The saved text is the collapsed one, so the marker's line numbers match it.
+    let saved = std::fs::read_to_string(&path).expect("saved output");
+    assert_eq!(
+        saved,
+        (1..=400).map(|n| format!("100% line {n}\n")).collect::<String>()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&saved_dir), 0o700);
+    }
+
+    let payload = ToolPayload::Function {
+        arguments: "{}".to_string(),
+    };
+    let ResponseInputItem::FunctionCallOutput { output: item, .. } =
+        output.to_response_item("call/7", &payload)
+    else {
+        panic!("expected a function call output");
+    };
+    let text = item.body.to_text().expect("text output");
+    let marker = text
+        .lines()
+        .find(|line| line.starts_with("[… lines "))
+        .expect("cut marker");
+    let first: usize = marker["[… lines ".len()..]
+        .split('-')
+        .next()
+        .and_then(|n| n.parse().ok())
+        .expect("first omitted line");
+    assert!(
+        marker.ends_with(&format!(
+            "omitted; full output: {}. Read it from offset={first} or search it with rg -n …]",
+            path.display()
+        )),
+        "{marker}"
+    );
+    // Line `first` of the saved file is the first line the model did not see.
+    assert_eq!(
+        saved.lines().nth(first - 1),
+        Some(format!("100% line {first}").as_str())
+    );
+    assert!(!text.contains(&format!("100% line {first}\n")));
+}
+
+#[test]
+fn skel_removes_saved_output_the_sandbox_hides() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut output = saved_output_case(&long_progress_output(), true);
+    output.save_full_output_for_skel(dir.path(), "call-7", |_| false);
+    assert_eq!(output.full_output_path, None);
+    assert!(!dir.path().join("call-7.txt").exists());
+}
+
+#[test]
+fn skel_saves_nothing_when_output_fits_or_the_setting_is_off() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut short = saved_output_case("ok\n", true);
+    short.save_full_output_for_skel(dir.path(), "a", |_| true);
+    assert_eq!(short.full_output_path, None);
+
+    let mut off = saved_output_case(&long_progress_output(), false);
+    off.save_full_output_for_skel(dir.path(), "b", |_| true);
+    assert_eq!(off.full_output_path, None);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn skel_output_dir_is_per_thread_under_the_temporary_directory() {
+    assert_eq!(
+        skel_output_dir("t1"),
+        std::env::temp_dir().join("skel-output").join("t1")
+    );
+}
+
+#[test]
+fn skel_stops_saving_output_past_the_thread_quota() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // Fill the folder to just under the quota without writing 64 MiB.
+    std::fs::File::create(dir.path().join("earlier.txt"))
+        .and_then(|file| file.set_len(SKEL_SAVED_OUTPUT_QUOTA - 100))
+        .expect("sparse file");
+    let mut output = saved_output_case(&long_progress_output(), true);
+    output.save_full_output_for_skel(dir.path(), "late", |_| true);
+    assert_eq!(output.full_output_path, None);
+    assert!(!dir.path().join("late.txt").exists());
 }

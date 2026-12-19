@@ -468,6 +468,12 @@ the command does not inherit.
      will answer questions, so the model should finish, verify and summarize.
    - Record the size of the prompt plus tool declarations in the counters.
      oppi's comes to about 820 tokens. Treat that as a reference, not a gate.
+     **Measured, 19 December 2026.** With both settings on, a DeepSeek
+     request carries 3,508 characters of tool declarations, the 2,098-character
+     prompt, a 341-character permissions note and a 679-character environment
+     block, about 6,600 characters or 1,650 tokens. The declarations were
+     already lean. Dropping `max_output_tokens` and shortening two
+     descriptions took them to 3,265 characters, about 60 tokens fewer.
 2. **Redesign the four tools.** Skel ships `exec_command`, `wait_command`,
    [`read`](codex-rs/skel/src/read.rs) and `apply_patch`, as decided on
    18 December 2026. Keep search, builds and tests in the shell. Every route
@@ -478,6 +484,20 @@ the command does not inherit.
    - **Long shell output.** Save the full text to a file when a result is cut,
      and return its path. Decide who can read the file and when it is deleted.
      Move this into Phase 4 if cut output makes live runs fail.
+     **Done, 19 December 2026, behind `skel_tools`.** The collapsed output
+     goes to `skel-output/<thread>/<call>.txt` in the temporary directory,
+     owner-only, at most 64 MiB a thread, and the folder is removed when the
+     session ends. The marker names the file only when the environment is
+     local and the sandbox lets the model read it, and tells the model to
+     `read` from the first omitted line or search with `rg -n`, as oppi's
+     marker does. What collection already dropped past its 1 MiB buffer
+     stays lost, and the file keeps that omission notice.
+   - **Output budget.** Unknown models, DeepSeek included, now get 20,000
+     bytes of shell output, decided on 19 December 2026. Stock Codex gave
+     them 10,000 bytes while catalog models get 10,000 tokens, about 40,000
+     bytes. `tool_output_token_limit` still overrides it per profile. Under
+     `skel_tools`, `exec_command` no longer declares `max_output_tokens`,
+     which could only lower that budget.
      - Keep one third from the head and two thirds from the tail. On the
        leaderboard the last error sat in the tail of 66% of long
        outputs and the first error in the head of 33%.
@@ -493,6 +513,15 @@ the command does not inherit.
      shell's output limit, drop the 200-line cap and return plain text with a
      continuation note. Tell the model to use it, and replace prompt advice
      that favors `cat` and `sed`. Count its use in live runs.
+     **Line numbers, 19 December 2026.** Pi and oppi return plain text; Skel
+     keeps numbers, since tracebacks, `rg -n` and patch results all point by
+     line. Under `skel_tools` a row is the number, a tab and the line, so the
+     model cannot mistake the separator for indentation, and patch results
+     use the same form. The `patches_with_line_numbers` counter catches a
+     number copied into a patch, which applies cleanly when it lands on an
+     added line and so never shows as a failed patch. Compare with plain
+     text in Phase 9 only if that counter is not zero. A line too long for a
+     page now gets a `sed -n 'Np' FILE | head -c N` command, as Pi's does.
    - **`write_stdin`.** Rename it `wait_command`, since most commands have
      closed input. Give it a session ID and optional wait, input and stop
      fields. Keep resume working for threads that recorded the old name.
@@ -658,7 +687,7 @@ keep Skel lean.
   380 KB is other model messages and 40 KB is metadata. Remove the prompts and
   the messages Skel does not use. Keep context windows, output limits, patch
   and image support and reasoning levels. Without them every model gets the
-  272,000-token and 10,000-byte fallbacks and no patch tool. Leave the
+  272,000-token and 20,000-byte fallbacks and no patch tool. Leave the
   `*_prompt.md` files in [core](codex-rs/core/) alone.
 - Do not cut further into Core or the crates it needs. Reopen
   [that decision](#keep-core-whole) only if one subsystem has a measured cost in

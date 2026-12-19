@@ -3773,27 +3773,43 @@ async fn skel_tools_cuts_exec_output_on_lines_and_collapses_progress() -> Result
         .and_then(extract_output_text)
         .expect("missing skel function_call_output");
     assert!(full_output.len() <= 480, "{}", full_output.len());
-    assert_eq!(full_output.matches(" omitted …]").count(), 1);
+    assert_eq!(full_output.matches(" omitted; full output: ").count(), 1);
     assert!(!full_output.contains("truncated"));
 
     let outputs = collect_tool_outputs(&bodies)?;
     let output = outputs.get(call_id).expect("missing skel output");
     assert_eq!(output.exit_code, Some(0));
 
-    // 2003 lines: HEAD, the progress line, 2000 numbered lines and TAIL.
+    // 2003 lines: HEAD, the progress line, 2000 numbered lines and TAIL. The
+    // sandbox is off, so the whole collapsed output is saved and named.
     let output_text = output.output.as_str();
+    let marker = r"\[… lines (\d+)-(\d+) of 2003 omitted; full output: (\S+\.txt)\. Read it from offset=(\d+) or search it with rg -n …\]";
     assert_regex_match(
-        r"(?s)^HEAD\n100%\nLINE-0001\n(?:LINE-\d{4}\n)*\[… lines (\d+)-(\d+) of 2003 omitted …\]\n(?:LINE-\d{4}\n)+TAIL\n$",
+        &format!(r"(?s)^HEAD\n100%\n(?:LINE-\d{{4}}\n)*{marker}\n(?:LINE-\d{{4}}\n)+TAIL\n$"),
         output_text,
     );
     assert!(output_text.len() <= 400, "{}", output_text.len());
     assert!(!output_text.contains('\r'));
 
     // The marker's range matches the lines kept on each side.
-    let marker = Regex::new(r"\[… lines (\d+)-(\d+) of 2003 omitted …\]")?;
+    let marker = Regex::new(marker)?;
     let captures = marker.captures(output_text).expect("marker");
     let first: usize = captures[1].parse()?;
     let last: usize = captures[2].parse()?;
+    assert_eq!(captures[4].parse::<usize>()?, first);
+
+    // The saved file is the thread's, holds the collapsed output, and its line
+    // `first` is the first line the model did not see.
+    let saved_path = std::path::PathBuf::from(&captures[3]);
+    let thread_dir = codex_core::skel_output_dir(&test.session_configured.thread_id.to_string());
+    assert_eq!(saved_path.parent(), Some(thread_dir.as_path()));
+    let saved = std::fs::read_to_string(&saved_path)?;
+    assert_eq!(saved.lines().count(), 2003);
+    assert!(saved.starts_with("HEAD\n100%\nLINE-0001\n"));
+    assert!(!saved.contains('\r'));
+    let first_hidden = saved.lines().nth(first - 1).expect("first omitted line");
+    assert!(!output_text.contains(&format!("{first_hidden}\n")));
+    std::fs::remove_dir_all(&thread_dir)?;
     let (head, tail) = output_text.split_once(&captures[0]).expect("marker split");
     assert_eq!(first, head.lines().count() + 1);
     assert_eq!(last, 2003 - tail.trim_start_matches('\n').lines().count());

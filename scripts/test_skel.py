@@ -44,6 +44,7 @@ VERIFIERS = [
     ("verify_skel_chat.py",),
     ("verify_skel_hosted_responses.py",),
     ("verify_skel_custom_responses.py",),
+    ("verify_skel_saved_output.py",),
     ("verify_skel_chatgpt.py",),
     # Copies only Skel and hides other installed tools, like a clean install.
     ("verify_skel_recovery.py", "--standalone"),

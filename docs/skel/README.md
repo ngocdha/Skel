@@ -152,6 +152,11 @@ commands or file contents.
   `context` lines did not match, that failed while being applied (`apply`), or
   for another reason (`other`). A shell patch whose heredoc quoting breaks
   runs as an ordinary command and is not counted here.
+- `patches_with_line_numbers`: patches with an added, removed or context
+  line that starts with digits and a tab, or digits and `: `, as `read` and
+  patch results number lines. The model should leave those numbers out. A
+  patch whose file content really starts that way, such as a TSV row, also
+  counts.
 - `rejected_arguments`: `count` of argument names a tool does not declare,
   their `names` when they look like identifiers, and `parse_errors`, the
   results that start with `failed to parse function arguments`.
@@ -274,10 +279,42 @@ every request on new and resumed threads. A catalog entry cannot add to it.
 pass the live checks on DeepSeek. It cuts shell output on line boundaries, keeping a third from the
 head and two thirds from the tail, and drops progress-bar redraws. It renames
 `write_stdin` to `wait_command` with `session_id`, `wait`, `input` and
-`stop`, removes `shell` and `login` from `exec_command`, and names every
-parameter when an argument is missing or unknown. `read` returns plain-text
-pages sized like shell output, with a continuation note, and images on
-models that accept them. Turning it on or off does not block resume.
+`stop`, removes `shell`, `login` and `max_output_tokens` from
+`exec_command`, and names every parameter when an argument is missing or
+unknown. `read` returns plain-text pages sized like shell output, each line
+its number, a tab and the text, with a continuation note, and images on
+models that accept them. A line too long for a page gets a `sed` command
+that prints its start. Turning it on or off does not block resume.
+
+Under `skel_tools`, shell output that is cut is also saved whole, after
+progress redraws are dropped, so nothing the model needs is lost. The file
+is `skel-output/<thread>/<call>.txt` in the temporary directory, readable
+by the owner only, and the cut marker names it with the first omitted line,
+for example `[… lines 41-960 of 1000 omitted; full output: /tmp/skel-output/…/call_1.txt.
+Read it from offset=41 or search it with rg -n …]`. Skel names the file only
+when the environment is local and the sandbox lets the model read it, and
+otherwise deletes it. A thread saves at most 64 MiB; past that, output is
+cut as before. Skel removes the thread's folder when the session ends, so a
+resumed session starts with none and an older marker's file is gone. Saved
+output can hold whatever a command printed, secrets included, for as long
+as the session runs.
+
+The [saved-output fixture](../../scripts/verify_skel_saved_output.py) checks
+this end to end against the local DeepSeek stand-in: a command prints 3,000
+lines, the marker names the file, a second command reads every line from
+it, the folder is gone after exit, and a sandbox that cannot read the
+temporary directory gets a marker with no file.
+
+```bash
+python3 scripts/verify_skel_saved_output.py --binary codex-rs/target/debug/skel
+```
+
+A model with no catalog entry, such as DeepSeek, gets 20,000 bytes of shell
+output before the cut. Stock Codex gave such models 10,000 bytes, a quarter
+of what catalog models get. Set `tool_output_token_limit` in the profile to
+change it; at four bytes a token, 5,000 gives 20,000 bytes. That setting is
+part of the thread's route, so a thread started before a change does not
+resume after it.
 
 `skel_prompt` replaces each model's prompt with
 [Skel's own](../../codex-rs/skel/src/prompt.md), about 430 tokens. It names
@@ -288,8 +325,11 @@ prompt, so turning the setting off restores the old one for new threads only.
 
 Skel declares `apply_patch` as a tool for every model, including models
 whose catalog entry has none, such as DeepSeek and Studio models. Each
-patch result adds the changed lines with their new line numbers, up to
-3,000 characters. A model that types `apply_patch` as a shell command
+patch result adds the changed lines, up to 3,000 characters: an added line
+as its new line number, a tab and the text, a removed one as `-`, a tab and
+the text. The final JSONL record counts patches with a line that starts
+with such a number, which the model should have left out, as
+`patches_with_line_numbers`. A model that types `apply_patch` as a shell command
 still goes through patch verification. Threads started on DeepSeek or
 Studio with a build from before 18 December 2026 do not resume, since the
 declaration changes their tool policy.
