@@ -1,6 +1,6 @@
 # Skel test-gap research
 
-20 December 2026 · macOS arm64 · `main` at `b516780224` · uncommitted
+20 December 2026 · macOS arm64 · `main` at `b516780224` · fixes in `4f78287b80`
 
 This is an adversarial search for unit and integration tests that today's
 suites miss. It covers the `skel` crate, routing, resume safety, home
@@ -46,7 +46,7 @@ and passes with the fix.
 | Bug | Fix | Test |
 | --- | --- | --- |
 | 1 | `config::load` adds the home as a read-only entry when a sandboxed policy could write it, and refuses a profile that still can | `config::tests::commands_cannot_write_a_home_inside_a_writable_root` |
-| 2, 3 | `check_distinct_targets` refuses a move onto the source, by spelling, ASCII case or resolved path. Verification also refuses two operations on one file | `apply-patch/tests/suite/regressions.rs` |
+| 2, 3 | `check_distinct_targets` refuses a move onto the source, by spelling, ASCII case (macOS/Windows only) or resolved path through the nearest existing ancestor. Verification also refuses two operations on one file, except `Delete File: b` followed by `Update File: a` with `Move to: b` | `apply-patch/tests/suite/regressions.rs` |
 | 7, 8, 10 | A header equal to the first removed line anchors on itself. A dropped trailing blank line must end at the end of the file unless it is trailing context. Additions under a header go after it. Loose matches that ignore indentation must be unique (headers excepted). The commonest line ending wins | `apply-patch/tests/suite/regressions.rs` |
 | 4, 5, 6 | `OutputCheck` tracks calls by ID and type, faults on a second `response.created`, a repeated call, a status other than `completed`, an unsupported call type, a completion without a response and a final output that differs from the stream | `strict_output_tracks_each_call_and_the_response_identity` |
 | 9 | `route::identity` also hashes the optional features that are on. Profiles with none keep their old fingerprint | `builtin_responses_distinguishes_auth_routes_without_sending_a_request` |
@@ -374,7 +374,7 @@ gaps have a probe showing that no test catches the behaviour.
 
 ## Known audit findings
 
-- **Finding 5** is still open. See bug 11.
+- **Finding 5** was open at research time; now fixed (see bug 11).
 - **Finding 6** is still open. `ToolJournalEntry`
   ([history/src/tool_journal.rs:15-25](../../codex-rs/history/src/tool_journal.rs#L15))
   carries no result digest. `into_outcome` checks only the call ID, and the
