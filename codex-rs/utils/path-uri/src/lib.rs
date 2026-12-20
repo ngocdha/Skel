@@ -777,6 +777,10 @@ fn decode_bad_path_uri(url: &Url) -> Option<Vec<u8>> {
         .then_some(path_bytes)
 }
 
+fn starts_with_drive_pipe(path: impl AsRef<[u8]>) -> bool {
+    matches!(path.as_ref(), [letter, b'|'] | [letter, b'|', b'/', ..] if letter.is_ascii_alphabetic())
+}
+
 fn is_windows_drive_uri_segment(segment: &str) -> bool {
     matches!(
         segment.as_bytes(),

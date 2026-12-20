@@ -1,6 +1,7 @@
 use crate::certs::ManagedMitmCa;
 use crate::config::NetworkMitmCaConfig;
 use crate::config::NetworkMode;
+use crate::connect_policy::DialPolicy;
 use crate::jwt_grant::ResolvedJwt;
 use crate::mitm_hook::HookEvaluation;
 use crate::mitm_hook::JwtHookBinding;
@@ -18,6 +19,7 @@ use crate::state::NetworkProxyState;
 use crate::upstream::UpstreamClient;
 use anyhow::Context as _;
 use anyhow::Result;
+use rama_net::address::HostWithPort;
 use anyhow::anyhow;
 use codex_utils_rustls_provider::ensure_rustls_crypto_provider;
 use rama_core::Layer;
