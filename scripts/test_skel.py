@@ -21,6 +21,7 @@ PROFILE = "dev-small"
 CRATES = [
     "skel",
     "codex-api",
+    "codex-apply-patch",
     "codex-arg0",
     "codex-claude-code",
     "codex-config",

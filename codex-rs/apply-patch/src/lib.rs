@@ -434,8 +434,6 @@ pub struct AffectedPaths {
     pub deleted: Vec<PathBuf>,
 }
 
-/// Apply the hunks to the filesystem, returning which files were added, modified, or deleted.
-/// Returns an error if the patch could not be applied.
 fn fold_target_key(path: &PathUri) -> String {
     let native = path.inferred_native_path_string();
     // macOS and Windows default filesystems are case-insensitive; Linux
@@ -556,6 +554,8 @@ pub(crate) async fn check_distinct_targets(
     Ok(())
 }
 
+/// Apply the hunks to the filesystem, returning which files were added, modified, or deleted.
+/// Returns an error if the patch could not be applied.
 async fn apply_hunks_to_files(
     hunks: &[Hunk],
     options: ApplyPatchOptions,

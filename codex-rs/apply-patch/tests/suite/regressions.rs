@@ -60,7 +60,10 @@ async fn edit(original: &str, body: &str) -> anyhow::Result<Option<String>> {
 
 #[tokio::test]
 async fn a_move_onto_the_source_is_refused_and_keeps_the_file() -> anyhow::Result<()> {
-    let mut destinations = vec!["a.txt", "./a.txt", "A.txt"];
+    let mut destinations = vec!["a.txt", "./a.txt"];
+    if cfg!(any(target_os = "macos", target_os = "windows")) {
+        destinations.push("A.txt");
+    }
     if cfg!(unix) {
         destinations.push("link.txt");
     }
