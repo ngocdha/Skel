@@ -28,7 +28,11 @@ path previously assigned to `LOCAL_AGENT_HOME`. Skel ignores that old variable.
 The host uses `~/.skel` by default. Set `SKEL_HOME` to another
 absolute directory to isolate experiments. It overrides inherited
 `CODEX_HOME` and `CODEX_SQLITE_HOME` for the process. Keep profiles and
-credentials outside the project. To use a running local Responses server
+credentials outside the project. When a sandboxed profile could write
+the home, for example when Skel runs from `~` or the home sits under `/tmp`,
+Skel keeps the home read-only to commands, as Codex does for `.codex`. A
+profile that lists the home itself as writable is refused. Threads saved
+before this change in such a setup no longer match their recorded route. To use a running local Responses server
 with direct tool calls, put its provider in `$SKEL_HOME/config.toml`.
 
 ```toml
@@ -89,6 +93,11 @@ ID, polls the server's output with `wait_command` and ends it with `stop`.
 Ctrl-C, exiting Skel, SIGTERM and SIGHUP stop it too, and so does eviction
 when 64 commands are kept. This covers commands that run without a sandbox,
 such as approved escalations, and both the macOS and Linux sandboxes.
+Skel stops a command's process group. On macOS, and for commands run
+without a sandbox, a process that leaves it with `setsid` or a double fork
+keeps running after Skel exits, still under the command's sandbox if it had one.
+Under the Linux sandbox its namespace should end with Skel, but this has
+not been tested.
 
 Under the Linux sandbox the namespace's first process reports the command's
 exit and then stays until the server ends. A stop asks that process to send
@@ -190,7 +199,8 @@ New Skel threads record a versioned route in the rollout's first `session_meta`
 record. Skel compares the selected profile, provider, model, wire API, base
 URL and credential source before replay. It also compares a SHA-256 digest
 of execution settings including project trust, approvals, sandbox permissions,
-shell policy, model tool support, context window and available account identifiers.
+shell policy, the optional features a profile turns on, model tool support,
+context window and available account identifiers.
 The route record contains no tokens or API keys.
 
 If the comparison fails, restore the original settings or start a fresh
@@ -294,9 +304,13 @@ for example `[… lines 41-960 of 1000 omitted; full output: ~/.codex/skel-outpu
 Read it from offset=41 or search it with rg -n …]`. Skel saves and names the
 file only when the environment is local and the sandbox lets the model read
 it. A thread saves at most 64 MiB; past that, output is
-cut as before. Skel clears any leftover folder for the thread on startup and
-removes it when the session ends, so a
-resumed session starts with none and an older marker's file is gone. Saved
+cut as before. Output larger than the roughly 1 MiB that Skel collects per
+command is not saved, because the file would not be whole. Its marker gives
+the number of bytes omitted instead. Skel clears any leftover folder for the
+thread on startup and removes it when the session ends, so a resumed session
+starts with none and an older marker's file is gone. A running session holds
+a lock beside its folder, so startup also removes folders that crashed
+sessions of other threads left behind. Saved
 output can hold whatever a command printed, secrets included, for as long
 as the session runs.
 
@@ -465,12 +479,18 @@ answer, over SSE or WebSocket. The turn fails with `Incomplete response
 returned` and a reason, without a retry, when
 
 - the response ends as interrupted or with a status other than `completed`,
-- its ID changes between creation and completion,
-- an output item is marked unfinished or a tool call never finishes, or
-- an event or output item cannot be read, such as a call without a `call_id`.
+- its ID changes between creation and completion, or a second creation event
+  arrives,
+- an output item has a status other than `completed`, or an announced tool
+  call never finishes, finishes twice or changes type,
+- an event or output item cannot be read, such as a call without a `call_id`,
+- a completion event has no response, or its final output lists different
+  tool calls from the ones streamed, or
+- a tool call is of a type Skel does not run, such as `shell_call`.
 
-Reported token usage still counts. Servers may omit statuses and the creation
-event's ID. Skel ignores unknown events and unknown output item types. A stream that closes early is retried as before
+Reported token usage still counts. Servers may omit statuses, the creation
+event's ID, the announcement of a call and the final output. Skel ignores
+unknown events and other unknown output item types. A stream that closes early is retried as before
 and discards everything from the abandoned attempt.
 
 On both APIs, Skel then resolves every call in the group against the offered

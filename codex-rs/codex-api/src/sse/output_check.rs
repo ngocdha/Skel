@@ -7,15 +7,21 @@ use super::responses::ResponsesStreamEvent;
 use super::responses::incomplete_error;
 use super::responses::process_responses_event;
 use crate::common::ResponseEvent;
+use codex_protocol::models::ResponseItem;
 use serde_json::Value;
+use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 /// One response's progress. A fault is held until the terminal event so that its
 /// token usage is still reported. The stream can never complete after a fault.
 #[derive(Default)]
 pub(crate) struct OutputCheck {
     strict: bool,
+    created: bool,
     response_id: Option<String>,
-    open_calls: usize,
+    /// Announced calls not yet finished, by call ID: their type and count.
+    open_calls: HashMap<String, (String, usize)>,
+    finished_calls: BTreeMap<String, String>,
     fault: Option<&'static str>,
 }
 
@@ -61,22 +67,63 @@ impl OutputCheck {
         }
         let item_done = match event.kind() {
             "response.created" => {
+                // A restarted upstream would splice two generations together.
+                if std::mem::replace(&mut self.created, true) {
+                    self.fail("second response.created");
+                }
                 self.response_id = text(event.response.as_ref(), "id").map(str::to_owned);
                 false
             }
             "response.output_item.added" => {
-                self.open_calls += usize::from(is_call(event.item.as_ref()));
+                if let Some(kind) = call_kind(event.item.as_ref()) {
+                    match text(event.item.as_ref(), "call_id") {
+                        Some(id) => {
+                            let entry = self
+                                .open_calls
+                                .entry(id.to_owned())
+                                .or_insert_with(|| (kind.to_owned(), 0));
+                            entry.1 += 1;
+                            if entry.0 != kind {
+                                self.fail("tool call changed type");
+                            }
+                        }
+                        None => self.fail("unreadable output item"),
+                    }
+                }
                 false
             }
             "response.output_item.done" => {
-                if is_call(event.item.as_ref()) {
-                    self.open_calls = self.open_calls.saturating_sub(1);
+                let item = event.item.as_ref();
+                if let Some(kind) = call_kind(item)
+                    && let Some(id) = text(item, "call_id")
+                {
+                    // Compatible servers may finish a call they never announced.
+                    if let Some((announced, count)) = self.open_calls.get_mut(id) {
+                        let changed = announced != kind;
+                        *count -= 1;
+                        if *count == 0 {
+                            self.open_calls.remove(id);
+                        }
+                        if changed {
+                            self.fail("tool call changed type");
+                        }
+                    }
+                    if self
+                        .finished_calls
+                        .insert(id.to_owned(), kind.to_owned())
+                        .is_some()
+                    {
+                        self.fail("duplicate tool call");
+                    }
                 }
-                if matches!(
-                    text(event.item.as_ref(), "status"),
-                    Some("incomplete" | "in_progress")
-                ) {
+                if text(item, "status").is_some_and(|status| status != "completed") {
                     self.fail("unfinished output item");
+                }
+                let kind = text(item, "type").unwrap_or_default();
+                // Skel dispatches only function and custom tool calls. Running
+                // those while dropping another kind would run part of a group.
+                if kind == "local_shell_call" {
+                    self.fail("unsupported tool call");
                 }
                 true
             }
@@ -87,7 +134,17 @@ impl OutputCheck {
             _ => false,
         };
         let is_error = event.kind() == "error";
+        let unknown_call = item_done
+            && text(event.item.as_ref(), "type").is_some_and(|kind| kind.ends_with("_call"));
         let decoded = process_responses_event(event)?;
+        if unknown_call
+            && matches!(
+                &decoded,
+                Some(ResponseEvent::OutputItemDone(ResponseItem::Other))
+            )
+        {
+            self.fail("unsupported tool call");
+        }
         if decoded.is_none() && (item_done || is_error) {
             self.fail(if is_error {
                 "unrecognized provider error"
@@ -107,6 +164,9 @@ impl OutputCheck {
                 self.fail("interrupted");
             }
         } else {
+            if response.is_none() {
+                self.fail("completion without a response");
+            }
             // Compatible servers may omit the status and the first event's ID.
             if text(response, "status").is_some_and(|status| status != "completed") {
                 self.fail("unfinished response");
@@ -117,8 +177,37 @@ impl OutputCheck {
             {
                 self.fail("response ID changed");
             }
-            if self.open_calls > 0 {
+            if !self.open_calls.is_empty() {
                 self.fail("unfinished tool call");
+            }
+            // Compatible servers may omit the final output or leave it empty.
+            if let Some(output) = response
+                .and_then(|response| response.get("output"))
+                .and_then(Value::as_array)
+                .filter(|output| !output.is_empty())
+            {
+                let mut listed = BTreeMap::new();
+                for item in output {
+                    if let Some(kind) = call_kind(Some(item)) {
+                        if text(Some(item), "status").is_some_and(|status| status != "completed") {
+                            self.fail("unfinished output item");
+                            continue;
+                        }
+                        match text(Some(item), "call_id") {
+                            Some(id) => {
+                                if listed.insert(id.to_owned(), kind.to_owned()).is_some() {
+                                    self.fail("final output differs from the stream");
+                                }
+                            }
+                            None => self.fail("final output differs from the stream"),
+                        }
+                    } else if text(Some(item), "type").is_some_and(|kind| kind.ends_with("_call")) {
+                        self.fail("unsupported tool call");
+                    }
+                }
+                if listed != self.finished_calls {
+                    self.fail("final output differs from the stream");
+                }
             }
         }
         match self.fault {
@@ -136,11 +225,8 @@ fn text<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a str> {
     value?.get(key)?.as_str()
 }
 
-fn is_call(item: Option<&Value>) -> bool {
-    matches!(
-        text(item, "type"),
-        Some("function_call" | "custom_tool_call")
-    )
+fn call_kind(item: Option<&Value>) -> Option<&str> {
+    text(item, "type").filter(|kind| matches!(*kind, "function_call" | "custom_tool_call"))
 }
 
 #[cfg(test)]

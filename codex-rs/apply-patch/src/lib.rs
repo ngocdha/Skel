@@ -7,6 +7,7 @@ mod streaming_parser;
 mod text_file;
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::io;
 use std::path::PathBuf;
 
@@ -435,6 +436,126 @@ pub struct AffectedPaths {
 
 /// Apply the hunks to the filesystem, returning which files were added, modified, or deleted.
 /// Returns an error if the patch could not be applied.
+fn fold_target_key(path: &PathUri) -> String {
+    let native = path.inferred_native_path_string();
+    // macOS and Windows default filesystems are case-insensitive; Linux
+    // filesystems are normally case-sensitive, so keep case distinct there.
+    if cfg!(any(target_os = "macos", target_os = "windows")) {
+        native.to_ascii_lowercase()
+    } else {
+        native
+    }
+}
+
+async fn canonicalize_missing(
+    path: &PathUri,
+    fs: &dyn ExecutorFileSystem,
+    sandbox: Option<&FileSystemSandboxContext>,
+) -> Option<PathUri> {
+    let mut tail: Vec<String> = Vec::new();
+    let mut current = path.clone();
+    loop {
+        if let Ok(mut resolved) = fs.canonicalize(&current, sandbox).await {
+            for segment in tail.into_iter().rev() {
+                resolved = resolved.join(&segment).ok()?;
+            }
+            return Some(resolved);
+        }
+        let native = current.inferred_native_path_string();
+        let name = native.rsplit(['/', '\\']).next().filter(|s| !s.is_empty())?;
+        tail.push(name.to_owned());
+        current = current.parent()?;
+    }
+}
+
+/// Spellings that may name the same file as `path`: the path itself (case-folded
+/// on case-insensitive platforms) and its resolved target through the nearest
+/// existing ancestor.
+async fn target_keys(
+    path: &PathUri,
+    fs: &dyn ExecutorFileSystem,
+    sandbox: Option<&FileSystemSandboxContext>,
+) -> Vec<String> {
+    let mut keys = vec![fold_target_key(path)];
+    if let Some(resolved) = canonicalize_missing(path, fs, sandbox).await {
+        let key = fold_target_key(&resolved);
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys
+}
+
+/// Refuse a move onto the file being updated: writing the destination and
+/// then removing the source would delete it. With `across_hunks`, also
+/// refuse a patch in which two operations may reach one file, so that the
+/// verified diff is the one written and a failure cannot leave a file half
+/// moved. An explicit `Delete File: b` followed by `Update File: a` with
+/// `Move to: b` is allowed because verification and application agree on the
+/// overwrite order.
+pub(crate) async fn check_distinct_targets(
+    hunks: &[Hunk],
+    across_hunks: bool,
+    cwd: &PathUri,
+    fs: &dyn ExecutorFileSystem,
+    sandbox: Option<&FileSystemSandboxContext>,
+) -> std::result::Result<(), ApplyPatchError> {
+    let mut deleted = HashSet::new();
+    let mut other = HashSet::new();
+    for hunk in hunks {
+        let path = hunk.resolve_path(cwd)?;
+        let source_keys = target_keys(&path, fs, sandbox).await;
+        if across_hunks
+            && source_keys
+                .iter()
+                .any(|key| deleted.contains(key) || other.contains(key))
+        {
+            return Err(InvalidPatchError(format!(
+                "multiple operations target {}",
+                path.inferred_native_path_string()
+            ))
+            .into());
+        }
+        let dest_keys = if let Hunk::UpdateFile {
+            move_path: Some(dest),
+            ..
+        } = hunk
+        {
+            let dest = cwd.join(&dest.to_string_lossy())?;
+            let dest_keys = target_keys(&dest, fs, sandbox).await;
+            if dest_keys.iter().any(|key| source_keys.contains(key)) {
+                return Err(InvalidPatchError(format!(
+                    "Move to names the file being updated: {}",
+                    dest.inferred_native_path_string()
+                ))
+                .into());
+            }
+            if across_hunks && dest_keys.iter().any(|key| other.contains(key)) {
+                return Err(InvalidPatchError(format!(
+                    "multiple operations target {}",
+                    dest.inferred_native_path_string()
+                ))
+                .into());
+            }
+            Some(dest_keys)
+        } else {
+            None
+        };
+        if matches!(hunk, Hunk::DeleteFile { .. }) {
+            deleted.extend(source_keys);
+        } else {
+            other.extend(source_keys);
+            if let Some(dest_keys) = dest_keys {
+                for key in &dest_keys {
+                    deleted.remove(key);
+                }
+                other.extend(dest_keys);
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn apply_hunks_to_files(
     hunks: &[Hunk],
     options: ApplyPatchOptions,
@@ -447,6 +568,8 @@ async fn apply_hunks_to_files(
     if hunks.is_empty() {
         anyhow::bail!("No files were modified.");
     }
+    // Applying may chain operations on one path. Verification refuses that.
+    check_distinct_targets(hunks, /*across_hunks*/ false, cwd, fs, sandbox).await?;
 
     let mut added: Vec<PathBuf> = Vec::new();
     let mut modified: Vec<PathBuf> = Vec::new();

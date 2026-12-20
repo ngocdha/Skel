@@ -477,3 +477,44 @@ async fn invalid_call_batch_after_done_reports_usage() {
         "{events:?}"
     );
 }
+
+fn split_at(body: &[u8], at: usize) -> StreamResponse {
+    let chunks = [&body[..at], &body[at..]]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .map(|part| Ok(Bytes::copy_from_slice(part)))
+        .collect::<Vec<_>>();
+    StreamResponse {
+        status: http::StatusCode::OK,
+        headers: Default::default(),
+        bytes: Box::pin(stream::iter(chunks)),
+    }
+}
+
+#[tokio::test]
+async fn the_done_frame_ends_the_answer_at_every_split_point() {
+    let stop = event(json!({"content":"ok"}), Some("stop"));
+    let call = json!({"index":0,"id":"a","function":{"name":"one","arguments":"{}"}});
+    let calls = event(json!({"tool_calls":[call]}), Some("tool_calls"));
+    for (answer, expected_calls) in [(stop, 0), (calls, 1)] {
+        for tail in [": keepalive\r\n\r\n", "data: stray\n\n", "  \r\n", "\r"] {
+            let body = format!("{answer}{DONE}{tail}");
+            for at in 0..=body.len() {
+                let events = spawn_stream(
+                    split_at(body.as_bytes(), at),
+                    Duration::from_secs(2),
+                    move |calls, _| {
+                        assert_eq!(calls.len(), expected_calls);
+                        Ok(vec![])
+                    },
+                )
+                .collect::<Vec<_>>()
+                .await;
+                assert!(
+                    matches!(events.last(), Some(Ok(ResponseEvent::Completed { .. }))),
+                    "split at {at} of {body:?}: {events:?}"
+                );
+            }
+        }
+    }
+}

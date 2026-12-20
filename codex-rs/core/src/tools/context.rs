@@ -616,6 +616,56 @@ pub fn skel_output_dir(codex_home: &std::path::Path, thread_id: &ThreadId) -> st
         .join(thread_id.to_string())
 }
 
+/// Advisory exclusive lock guarding one thread's saved output directory.
+/// Dropping removes the lock file while still holding the lock so concurrent
+/// sessions and stale-output sweeps never unlink or wipe a live directory.
+pub struct SkelOutputLock {
+    #[cfg(unix)]
+    _inner: private_fs::ThreadOutputLock,
+    #[cfg(not(unix))]
+    path: std::path::PathBuf,
+    #[cfg(not(unix))]
+    _file: std::fs::File,
+}
+
+#[cfg(not(unix))]
+impl Drop for SkelOutputLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Acquires an exclusive, non-blocking lock for `thread_id`'s saved output
+/// directory under `codex_home`. Returns `None` if another live session holds
+/// the lock or if the saved-output directory is not a private directory owned
+/// by the current user.
+pub fn acquire_skel_output_lock(
+    codex_home: &std::path::Path,
+    thread_id: &ThreadId,
+) -> Option<SkelOutputLock> {
+    let thread_name = thread_id.to_string();
+    #[cfg(unix)]
+    {
+        return private_fs::acquire_thread_lock(codex_home, SKEL_OUTPUT_DIR_NAME, &thread_name)
+            .map(|_inner| SkelOutputLock { _inner });
+    }
+    #[cfg(not(unix))]
+    {
+        let base = codex_home.join(SKEL_OUTPUT_DIR_NAME);
+        std::fs::create_dir_all(&base).ok()?;
+        let path = base.join(format!("{thread_name}.lock"));
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .ok()?;
+        file.try_lock().ok()?;
+        Some(SkelOutputLock { path, _file: file })
+    }
+}
+
 /// Removes the thread's saved cut output folder under `codex_home` without
 /// following symlinks or deleting anything not owned exclusively by this user.
 pub fn remove_skel_output_dir(
@@ -686,7 +736,10 @@ impl ExecCommandToolOutput {
         used_bytes: Arc<AtomicU64>,
         readable: impl FnOnce(&std::path::Path) -> bool,
     ) {
-        if !self.skel_tools || self.full_output_path.is_some() {
+        // Collection already dropped part of the output, so a file would not
+        // be the full output. The cut marker reports the omitted bytes instead.
+        if !self.skel_tools || self.full_output_path.is_some() || self.raw_output.omitted_bytes > 0
+        {
             return;
         }
         let text = collapse_carriage_returns(&self.raw_output.text);
@@ -1117,6 +1170,88 @@ mod private_fs {
             }
         }
         Ok(())
+    }
+
+    pub(super) struct ThreadOutputLock {
+        base_fd: OwnedFd,
+        lock_name: CString,
+        // Held while `Drop::drop` unlinks `lock_name`; dropped before `base_fd`.
+        _file: std::fs::File,
+    }
+
+    impl Drop for ThreadOutputLock {
+        fn drop(&mut self) {
+            unsafe {
+                libc::unlinkat(self.base_fd.as_raw_fd(), self.lock_name.as_ptr(), 0);
+            }
+        }
+    }
+
+    const MAX_LOCK_RETRIES: usize = 16;
+
+    /// Opens and exclusively locks `<base_name>/<thread_name>.lock` without
+    /// following symlinks, verifying with `fstatat` that the locked inode is
+    /// still the entry at that path (defending against the `flock`+`unlink` race).
+    pub(super) fn acquire_thread_lock(
+        codex_home: &Path,
+        base_name: &str,
+        thread_name: &str,
+    ) -> Option<ThreadOutputLock> {
+        let root_fd = open_root_dir(codex_home).ok()?;
+        let base_fd =
+            open_private_child_dir(&root_fd, OsStr::new(base_name), /*create*/ true).ok()?;
+        let lock_name = c_name(OsStr::new(&format!("{thread_name}.lock"))).ok()?;
+        let euid = unsafe { libc::geteuid() };
+        for _ in 0..MAX_LOCK_RETRIES {
+            let raw_fd = unsafe {
+                libc::openat(
+                    base_fd.as_raw_fd(),
+                    lock_name.as_ptr(),
+                    libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    0o600 as libc::c_uint,
+                )
+            };
+            if raw_fd < 0 {
+                return None;
+            }
+            let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(raw_fd) });
+            let mut fd_stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+            if unsafe { libc::fstat(file.as_raw_fd(), fd_stat.as_mut_ptr()) } != 0 {
+                return None;
+            }
+            let fd_stat = unsafe { fd_stat.assume_init() };
+            if (fd_stat.st_mode & libc::S_IFMT) != libc::S_IFREG || fd_stat.st_uid != euid {
+                return None;
+            }
+            if file.try_lock().is_err() {
+                return None;
+            }
+            let mut path_stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+            let rc = unsafe {
+                libc::fstatat(
+                    base_fd.as_raw_fd(),
+                    lock_name.as_ptr(),
+                    path_stat.as_mut_ptr(),
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            };
+            if rc != 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::NotFound {
+                    continue;
+                }
+                return None;
+            }
+            let path_stat = unsafe { path_stat.assume_init() };
+            if path_stat.st_dev != fd_stat.st_dev || path_stat.st_ino != fd_stat.st_ino {
+                continue;
+            }
+            return Some(ThreadOutputLock {
+                base_fd,
+                lock_name,
+                _file: file,
+            });
+        }
+        None
     }
 
     pub(super) fn remove_thread_dir(
