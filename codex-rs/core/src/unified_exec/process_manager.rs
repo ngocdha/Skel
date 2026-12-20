@@ -873,7 +873,7 @@ impl UnifiedExecProcessManager {
                         )
                         .await
                         {
-                            self.release_process(process_id, Some(&process)).await;
+                            self.release_process(process_id, &process).await;
                             return Err(fail_process_with_message(process.as_ref(), message));
                         }
                         if let Err(err) = process
@@ -881,7 +881,7 @@ impl UnifiedExecProcessManager {
                             .await
                         {
                             process.terminate();
-                            self.release_process(process_id, Some(&process)).await;
+                            self.release_process(process_id, &process).await;
                             return Err(err.with_output_collection_metadata(
                                 original_token_count,
                                 output_omitted_bytes,
@@ -1177,7 +1177,7 @@ impl UnifiedExecProcessManager {
                 // Background jobs ignore SIGINT. Stopping a retained group sends
                 // TERM, waits briefly, then kills it, and ends the session.
                 process.terminate_gracefully().await;
-                self.release_process(process_id, Some(locked_process)).await;
+                self.release_process(process_id, locked_process).await;
             } else if !tty {
                 if request.input == INTERRUPT {
                     process.interrupt().await?;
@@ -1259,7 +1259,7 @@ impl UnifiedExecProcessManager {
                     && let Err(message) =
                         finish_deferred_network_approval_after_process_exit(network_approval).await
                 {
-                    self.release_process(process_id, Some(locked_process)).await;
+                    self.release_process(process_id, locked_process).await;
                     return Err(fail_process_with_message(process.as_ref(), message));
                 }
                 (Some(process_id), exit_code, call_id)
@@ -2118,7 +2118,7 @@ impl UnifiedExecProcessManager {
                 .map(|(id, _)| *id)
                 .collect();
             for process_id in ids {
-                entries.extend(store.remove(process_id));
+                entries.extend(store.processes.remove(&process_id));
             }
         }
         if entries.is_empty() {

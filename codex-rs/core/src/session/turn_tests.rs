@@ -37,7 +37,7 @@ async fn journal_owner_drop_during_intent_recording_blocks_a_second_group() {
         .unwrap();
         let call = step
             .tool_router
-            .build_tool_call(item.clone())
+            .build_tool_call(&item)
             .unwrap()
             .unwrap();
         let ctx = HandleOutputCtx {
@@ -85,7 +85,7 @@ async fn invalid_call_arguments_are_refused_instead_of_ending_the_turn() {
             .unwrap();
             let call = step
                 .tool_router
-                .build_tool_call(item.clone())
+                .build_tool_call(&item)
                 .unwrap()
                 .unwrap();
             let ctx = HandleOutputCtx {
@@ -149,7 +149,7 @@ async fn missing_or_duplicate_call_ids_end_the_step_as_a_malformed_response() {
             .unwrap();
             let call = step
                 .tool_router
-                .build_tool_call(item.clone())
+                .build_tool_call(&item)
                 .unwrap()
                 .unwrap();
             items.push((ctx(), DeferredItem::Call(item, call)));
