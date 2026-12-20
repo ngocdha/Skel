@@ -443,14 +443,14 @@ async fn changed_lines_cover_add_delete_update_and_move() {
 D delete.txt (2 lines removed)
 A empty.txt
 M modify.txt
-- line2
-2: changed
+-\tline2
+2\tchanged
 A nested/new.txt
-1: created
-2: second
+1\tcreated
+2\tsecond
 M old.txt -> renamed.txt
-- a
-1: b
+-\ta
+1\tb
 "
         )
     );
@@ -479,11 +479,11 @@ async fn changed_lines_number_later_hunks_after_earlier_insertions() {
         Some(
             "Changed lines (numbered as in the new files):
 M f.txt
-3: new a
-4: new b
-- l8
-10: eight
-- l10
+3\tnew a
+4\tnew b
+-\tl8
+10\teight
+-\tl10
 "
         )
     );
@@ -508,13 +508,13 @@ async fn changed_lines_are_capped_with_a_note() {
         .expect("changed lines");
     let header = "Changed lines (numbered as in the new files):\n";
     // Header, the file line and rows until the next one would pass 100 characters.
-    let shown = "A big.txt\n1: row 1\n2: row 2\n3: row 3\n4: row 4\n5: row 5\n6: row 6\n7: row 7\n8: row 8\n9: row 9\n";
+    let shown = "A big.txt\n1\trow 1\n2\trow 2\n3\trow 3\n4\trow 4\n5\trow 5\n6\trow 6\n7\trow 7\n8\trow 8\n9\trow 9\n10\trow 10\n";
     assert!(shown.len() <= 100);
-    assert!(shown.len() + "10: row 10\n".len() > 100);
+    assert!(shown.len() + "11\trow 11\n".len() > 100);
     assert_eq!(
         rendered,
         format!(
-            "{header}{shown}[Not shown: 491 more lines. Output capped at 100 characters. \
+            "{header}{shown}[Not shown: 490 more lines. Output capped at 100 characters. \
              Read the files to see the rest.]\n"
         )
     );
@@ -539,7 +539,7 @@ async fn changed_lines_count_only_lines_and_skip_headers_that_do_not_fit() {
 *** Delete File: c.txt
 *** End Patch";
     let header = "Changed lines (numbered as in the new files):\n";
-    let shown = "A a.txt\n1: first\n";
+    let shown = "A a.txt\n1\tfirst\n";
     // Room for a.txt and the b.txt header, but not its first line.
     let cap = shown.len() + "A b.txt\n".len() + 2;
     let rendered = changed_lines_after_patch(&[("c.txt", "x\ny\n")], patch, cap)
@@ -563,8 +563,8 @@ async fn changed_lines_clip_a_long_line_instead_of_hiding_the_rest() {
         .expect("changed lines");
     let rows: Vec<&str> = rendered.lines().collect();
     assert_eq!(rows[1], "A min.js");
-    assert!(rows[2].starts_with("1: éé"), "{}", rows[2]);
+    assert!(rows[2].starts_with("1\téé"), "{}", rows[2]);
     assert!(rows[2].ends_with('…'), "{}", rows[2]);
     assert!(rows[2].len() <= CHANGED_LINE_MAX_CHARS + '…'.len_utf8());
-    assert_eq!(rows[3..], ["2: short"]);
+    assert_eq!(rows[3..], ["2\tshort"]);
 }

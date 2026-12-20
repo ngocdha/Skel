@@ -26,7 +26,9 @@ async fn spawn_launcher(report: &ExitReportPipe, script: String) -> anyhow::Resu
     let env: HashMap<String, String> = std::env::vars().collect();
     let fd = report.child_fd();
     crate::pipe::spawn_process_no_stdin(
-        "/bin/sh",
+        // bash, not /bin/sh: the report fd can be 10 or more, and dash (Linux's
+        // /bin/sh) rejects a two-digit fd in `>&N` with "Bad fd number".
+        "/bin/bash",
         &["-c".to_owned(), script, "sh".to_owned(), fd.to_string()],
         &cwd,
         &env,

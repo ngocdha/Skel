@@ -73,7 +73,11 @@ pub(super) fn create_exec_command_tool(
         ),
         ("max_output_tokens".to_string(), context.max_output_tokens()),
     ]);
-    if !options.skel_tools {
+    if options.skel_tools {
+        // The model's output budget is the turn's truncation policy, and this
+        // could only lower it. A command can pipe to `head` for that.
+        properties.remove("max_output_tokens");
+    } else {
         properties.insert(
             "shell".to_string(),
             JsonSchema::string(Some(
@@ -188,7 +192,7 @@ pub(super) fn create_wait_command_tool() -> ToolSpec {
         (
             "wait".to_string(),
             JsonSchema::number(Some(
-                "Milliseconds to wait for new output. A plain wait defaults to 5000 ms and allows 5000-300000 ms by default; with `input` or `stop` the default is 250 ms and the cap 30000 ms.".to_string(),
+                "Milliseconds to wait for new output: 5000 by default, up to 300000. With `input` or `stop`: 250 by default, up to 30000.".to_string(),
             )),
         ),
         (

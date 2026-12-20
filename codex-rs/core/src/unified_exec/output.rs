@@ -66,11 +66,15 @@ impl CapturedStream {
     /// Skel's model-facing view: each line keeps only what follows its last
     /// carriage return, then long output keeps whole lines, one third from the
     /// head and two thirds from the tail, within `policy`'s byte budget.
-    pub(crate) fn render_for_skel(&self, policy: TruncationPolicy) -> String {
+    /// `full_output_path` names the file holding the whole collapsed text,
+    /// when it was saved.
+    pub(crate) fn render_for_skel(
+        &self,
+        policy: TruncationPolicy,
+        full_output_path: Option<&str>,
+    ) -> String {
         let text = collapse_carriage_returns(&self.text);
-        // The full output is not saved yet, so the marker names no file.
-        let cut =
-            truncate_lines_head_tail(&text, policy.byte_budget(), /*full_output_path*/ None);
+        let cut = truncate_lines_head_tail(&text, policy.byte_budget(), full_output_path);
         if self.omitted_bytes == 0 {
             return cut;
         }

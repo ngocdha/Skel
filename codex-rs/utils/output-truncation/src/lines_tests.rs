@@ -121,7 +121,8 @@ fn marker_names_saved_output_when_given() {
     assert!(cut.len() <= 200);
     let (first, last, total) = marker_range(&cut);
     assert!(cut.contains(&format!(
-        "[… lines {first}-{last} of {total} omitted; full output: /tmp/out.txt …]\n"
+        "[… lines {first}-{last} of {total} omitted; full output: /tmp/out.txt. \
+         Read it from offset={first} or search it with rg -n …]\n"
     )));
 }
 
@@ -177,6 +178,21 @@ fn character_cut_reports_partial_line_range() {
         cut.contains("chars in lines 1-3 of 3 omitted …]\n"),
         "{cut}"
     );
+}
+
+#[test]
+fn character_cut_saved_output_marker_points_at_shell_not_read_offset() {
+    let text = format!("{}{}", "a".repeat(3_000), "z".repeat(3_000));
+    let cut = truncate_lines_head_tail(&text, 300, Some("/tmp/out.txt"));
+    assert!(cut.len() <= 300, "{} > 300", cut.len());
+    assert!(
+        cut.contains(
+            "chars in lines 1-1 of 1 omitted; full output: /tmp/out.txt. \
+             Search it with rg -n or slice bytes from the shell …]\n"
+        ),
+        "{cut}"
+    );
+    assert!(!cut.contains("offset="), "{cut}");
 }
 
 #[test]

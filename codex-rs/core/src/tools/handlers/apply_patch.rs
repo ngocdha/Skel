@@ -768,7 +768,7 @@ fn changed_lines_for_model(
             FileChange::Add { content } => {
                 writer.begin_file(format!("A {}", display(path)));
                 for (index, text) in content.lines().enumerate() {
-                    writer.line(|| format!("{}: {text}", index + 1));
+                    writer.line(|| format!("{}\t{text}", index + 1));
                 }
             }
             FileChange::Delete { content } => {
@@ -903,8 +903,8 @@ fn clip_changed_line(row: String) -> String {
     format!("{}…", &row[..end])
 }
 
-/// Writes a unified diff as `N: text` rows for added lines and `- text` rows
-/// for removed ones. Context lines only advance the new-file line number.
+/// Writes a unified diff as `N<TAB>text` rows for added lines and `-<TAB>text`
+/// rows for removed ones, matching the rows Skel's `read` returns. Context lines only advance the new-file line number.
 fn write_changed_update_lines(unified_diff: &str, writer: &mut ChangedLinesWriter) {
     let mut next_line: Option<usize> = None;
     for line in unified_diff.lines() {
@@ -922,10 +922,10 @@ fn write_changed_update_lines(unified_diff: &str, writer: &mut ChangedLinesWrite
         };
         if let Some(text) = line.strip_prefix('+') {
             let shown = *number;
-            writer.line(|| format!("{shown}: {text}"));
+            writer.line(|| format!("{shown}\t{text}"));
             *number += 1;
         } else if let Some(text) = line.strip_prefix('-') {
-            writer.line(|| format!("- {text}"));
+            writer.line(|| format!("-\t{text}"));
         } else if line.starts_with(' ') {
             *number += 1;
         }

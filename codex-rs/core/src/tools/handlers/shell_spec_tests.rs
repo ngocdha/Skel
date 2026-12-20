@@ -247,7 +247,7 @@ fn direct_tools_describe_plain_pipes_and_hide_rejected_escalation() {
 }
 
 #[test]
-fn skel_tools_drop_shell_and_login_and_point_at_wait_command() {
+fn skel_tools_drop_shell_login_and_output_tokens_and_point_at_wait_command() {
     let spec = |skel_tools| {
         let ToolSpec::Function(tool) = create_exec_command_tool(
             ExecCommandHandlerOptions {
@@ -297,13 +297,7 @@ fn skel_tools_drop_shell_and_login_and_point_at_wait_command() {
     assert!(!skel.description.contains("write_stdin"));
     assert_eq!(
         keys(&skel),
-        [
-            "cmd",
-            "max_output_tokens",
-            "tty",
-            "workdir",
-            "yield_time_ms"
-        ]
+        ["cmd", "tty", "workdir", "yield_time_ms"]
     );
     assert_eq!(skel.parameters.required, stock.parameters.required);
     let stock_properties = stock.parameters.properties.as_ref().unwrap();
@@ -339,7 +333,7 @@ fn wait_command_tool_matches_expected_spec() {
                 },
                 "wait": {
                     "type": "number",
-                    "description": "Milliseconds to wait for new output. A plain wait defaults to 5000 ms and allows 5000-300000 ms by default; with `input` or `stop` the default is 250 ms and the cap 30000 ms."
+                    "description": "Milliseconds to wait for new output: 5000 by default, up to 300000. With `input` or `stop`: 250 by default, up to 30000."
                 },
                 "input": {
                     "type": "string",

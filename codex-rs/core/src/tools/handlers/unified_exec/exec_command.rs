@@ -11,6 +11,8 @@ use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolOutput;
 use crate::tools::context::ToolPayload;
 use crate::tools::context::boxed_tool_output;
+use crate::tools::context::skel_can_read_saved_output;
+use crate::tools::context::skel_output_dir;
 use crate::tools::handlers::ToolEnvironmentArgs;
 use crate::tools::handlers::apply_patch::intercept_apply_patch;
 use crate::tools::handlers::function_tool_environment;
@@ -290,6 +292,7 @@ impl ExecCommandHandler {
                     // A patch result is not shell output.
                     skel_tools: false,
                     complete_output: true,
+                    full_output_path: None,
                 },
             }));
         }
@@ -312,6 +315,17 @@ impl ExecCommandHandler {
         let hook_command = prepared.hook_command.clone();
         let tool_cwd =
             (!prepared.turn_environment.environment().is_remote()).then(|| prepared.cwd.clone());
+        // Cut output is saved only on this machine, where `read` and the shell
+        // can reach it, and named only when the sandbox lets the model read it.
+        let save_full_output = tool_cwd.as_ref().map(|cwd| {
+            (
+                prepared
+                    .turn_environment
+                    .permission_profile()
+                    .file_system_sandbox_policy(),
+                cwd.to_path_buf(),
+            )
+        });
         let request = ExecCommandRequest {
             network: context
                 .step_context
@@ -329,7 +343,17 @@ impl ExecCommandHandler {
             None => manager.exec_command(request, &context).await,
         };
         match result {
-            Ok(response) => {
+            Ok(mut response) => {
+                if let Some((policy, cwd)) = &save_full_output {
+                    let codex_home = context.session.codex_home().await;
+                    let dir = skel_output_dir(codex_home.as_path(), &context.session.thread_id);
+                    let used_bytes = Arc::clone(&context.session.skel_saved_output_bytes);
+                    response
+                        .save_full_output_for_skel(dir, &context.call_id, used_bytes, |path| {
+                            skel_can_read_saved_output(policy, path, cwd)
+                        })
+                        .await;
+                }
                 let tags = [shell_snapshot_mode_tag(&session)];
                 step_context.session_telemetry.counter(
                     EXEC_COMMAND_INITIAL_OUTPUT_COLLECTION_TOTAL_METRIC,
@@ -376,6 +400,7 @@ impl ExecCommandHandler {
                         .features
                         .enabled(Feature::SkelTools),
                     complete_output: true,
+                    full_output_path: None,
                 }))
             }
             Err(err) => {

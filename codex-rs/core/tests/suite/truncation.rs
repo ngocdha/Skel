@@ -201,10 +201,11 @@ async fn tool_call_output_exceeds_limit_truncated_chars_limit() -> Result<()> {
 
     assert_regex_match(truncated_pattern, &output);
 
+    // `gpt-5.2` has no catalog entry, so it gets Skel's 20,000-byte fallback.
     let len = output.len();
     assert!(
-        (9_900..=10_500).contains(&len),
-        "expected ~10k chars after truncation, got {len}"
+        (19_900..=20_500).contains(&len),
+        "expected ~20k chars after truncation, got {len}"
     );
 
     Ok(())

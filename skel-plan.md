@@ -372,13 +372,24 @@ request fell from 5,770 to 2,641 tokens and the repair from 34,280 to
 16,426. The model still read files with the shell twice and never called
 `read`, so the recommendation alone did not change that on this task. The
 prompt is recorded with each thread, so turning the setting off restores
-the old prompt for new threads only. Still open:
+the old prompt for new threads only.
 
-- the multi-step task at `high` effort, which should exercise `read`,
-  `wait_command` and cut output, and the per-model rewrites in
-  `model_info.rs`, which go once the prompt is the default;
-- saving cut shell output to a file, until someone decides who can read it
-  and when it is deleted;
+On 19 December 2026 the [multi-step task](docs/skel/README.md#run-the-multi-step-task)
+passed at `high` effort with both settings on, on Linux. In a synthetic
+package with three planted bugs, DeepSeek read files only with `read`,
+waited on a 35-second suite with `wait_command`, received two cut outputs
+and fixed all three bugs with one `apply_patch`. A cold resume added a
+command option, kept the user's edits and recalled the ticket. A second
+run that day added a stage that asks for a `read` call with an argument
+it does not take and for a patch whose context is stale. Both errors
+reached the model with the new wording and were counted, and the model
+read correctly and made the patch's intended change. That completes the
+step 4 evidence from the counters on Linux. The same run's repair read
+files with the shell four times and with `read` once, so the prompt's
+advice is followed only some of the time. Still open:
+
+- the per-model rewrites in `model_info.rs`, which go once the prompt is
+  the default;
 - the repeated-command guard, whose limits come from recorded runs;
 - argument errors on the Chat wire, which still rejects the whole batch;
 - turning `skel_tools` on in the fixtures, which still send `login` and call
@@ -386,10 +397,7 @@ the old prompt for new threads only. Still open:
 - a sandboxed server on Linux cannot outlive Skel under
   `--background detached`, because bubblewrap ends the namespace with its
   parent. Dropping that would let sandboxed processes outlive their
-  controller, so it stays;
-- the lingering session leader for `tty` commands has run on Linux only. Its
-  macOS path, which lists the process group in place of a child subreaper,
-  is untested.
+  controller, so it stays.
 
 On 18 December 2026 Core's integration suite passed in full on Linux: 3,246
 passed and 561 ignored. Of those, 552 name the removed binary they need;
@@ -400,6 +408,16 @@ behind any pending approval prompt, which pauses tool results for the whole
 session. Core now emits the end event at once and holds only the tool
 result. One Guardian test's client gave up after 2 s under load, before the
 review was sent; it now waits 10 s.
+
+On 19 December 2026 the Stage A branch ran on macOS arm64 for the first
+time. All 14 steps of `test_skel.py` passed, including the saved-output
+fixture. Core's integration suite passed 3,236 and ignored 586 after two
+test fixes, both gaps that Linux runs could not show. A Code Mode test was
+ignored on Linux for another reason and so missed the Phase 6 change; it is
+now ignored for the removed host, like its neighbors. The detached-writer
+test compared session IDs from `ps -o sess=`, which prints 0 for every
+process on macOS, and now reads them with `getsid`. The live DeepSeek
+task has not run on macOS.
 
 Also on 18 December 2026 the background server fixture passed. Core had sent
 SIGKILL to an exited command's process group about 50 ms after its shell
@@ -455,6 +473,12 @@ the command does not inherit.
      will answer questions, so the model should finish, verify and summarize.
    - Record the size of the prompt plus tool declarations in the counters.
      oppi's comes to about 820 tokens. Treat that as a reference, not a gate.
+     **Measured, 19 December 2026.** With both settings on, a DeepSeek
+     request carries 3,508 characters of tool declarations, the 2,098-character
+     prompt, a 341-character permissions note and a 679-character environment
+     block, about 6,600 characters or 1,650 tokens. The declarations were
+     already lean. Dropping `max_output_tokens` and shortening two
+     descriptions took them to 3,265 characters, about 60 tokens fewer.
 2. **Redesign the four tools.** Skel ships `exec_command`, `wait_command`,
    [`read`](codex-rs/skel/src/read.rs) and `apply_patch`, as decided on
    18 December 2026. Keep search, builds and tests in the shell. Every route
@@ -465,6 +489,21 @@ the command does not inherit.
    - **Long shell output.** Save the full text to a file when a result is cut,
      and return its path. Decide who can read the file and when it is deleted.
      Move this into Phase 4 if cut output makes live runs fail.
+     **Done, 19 December 2026, behind `skel_tools`.** The collapsed output
+     goes to `skel-output/<thread>/<call>-<id>.txt` under `CODEX_HOME`,
+     owner-only, at most 64 MiB a thread, and the folder is cleared on
+     startup and removed when the session ends. The marker names the file
+     only when the environment is local and the sandbox lets the model read
+     it, and tells the model to `read` from the first omitted line or search
+     with `rg -n` (or search/slice from the shell when lines exceed `read`'s
+     page limit), as oppi's marker does. What collection already dropped past
+     its 1 MiB buffer stays lost, and the file keeps that omission notice.
+   - **Output budget.** Unknown models, DeepSeek included, now get 20,000
+     bytes of shell output, decided on 19 December 2026. Stock Codex gave
+     them 10,000 bytes while catalog models get 10,000 tokens, about 40,000
+     bytes. `tool_output_token_limit` still overrides it per profile. Under
+     `skel_tools`, `exec_command` no longer declares `max_output_tokens`,
+     which could only lower that budget.
      - Keep one third from the head and two thirds from the tail. On the
        leaderboard the last error sat in the tail of 66% of long
        outputs and the first error in the head of 33%.
@@ -480,6 +519,15 @@ the command does not inherit.
      shell's output limit, drop the 200-line cap and return plain text with a
      continuation note. Tell the model to use it, and replace prompt advice
      that favors `cat` and `sed`. Count its use in live runs.
+     **Line numbers, 19 December 2026.** Pi and oppi return plain text; Skel
+     keeps numbers, since tracebacks, `rg -n` and patch results all point by
+     line. Under `skel_tools` a row is the number, a tab and the line, so the
+     model cannot mistake the separator for indentation, and patch results
+     use the same form. The `patches_with_line_numbers` counter catches a
+     number copied into a patch, which applies cleanly when it lands on an
+     added line and so never shows as a failed patch. Compare with plain
+     text in Phase 9 only if that counter is not zero. A line too long for a
+     page now gets a `sed -n 'Np' FILE | head -c N` command, as Pi's does.
    - **`write_stdin`.** Rename it `wait_command`, since most commands have
      closed input. Give it a session ID and optional wait, input and stop
      fields. Keep resume working for threads that recorded the old name.
@@ -645,7 +693,7 @@ keep Skel lean.
   380 KB is other model messages and 40 KB is metadata. Remove the prompts and
   the messages Skel does not use. Keep context windows, output limits, patch
   and image support and reasoning levels. Without them every model gets the
-  272,000-token and 10,000-byte fallbacks and no patch tool. Leave the
+  272,000-token and 20,000-byte fallbacks and no patch tool. Leave the
   `*_prompt.md` files in [core](codex-rs/core/) alone.
 - Do not cut further into Core or the crates it needs. Reopen
   [that decision](#keep-core-whole) only if one subsystem has a measured cost in

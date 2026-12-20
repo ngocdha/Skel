@@ -4,6 +4,8 @@ use crate::tools::context::ToolEnvironments;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
 use crate::tools::context::boxed_tool_output;
+use crate::tools::context::skel_can_read_saved_output;
+use crate::tools::context::skel_output_dir;
 use crate::tools::handlers::parse_arguments;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::LiveEnvironmentResolver;
@@ -168,6 +170,20 @@ impl WriteStdinHandler {
         };
         let args = self.parse_args(&payload)?;
         let started = std::time::Instant::now();
+        // As for exec_command: save cut output only for a local environment,
+        // and name it only when the sandbox lets the model read it.
+        let save_full_output = step_context
+            .environments()
+            .into_iter()
+            .map(|(environment, _)| environment)
+            .find(|environment| environment.selection.environment_id == terminal.environment_id)
+            .filter(|environment| !environment.environment().is_remote())
+            .map(|environment| {
+                (
+                    environment.permission_profile().file_system_sandbox_policy(),
+                    environment.selection.cwd.to_path_buf(),
+                )
+            });
         let context = UnifiedExecContext::new(
             session.clone(),
             step_context,
@@ -199,7 +215,19 @@ impl WriteStdinHandler {
             .await;
         let name = self.name();
         let message = match result {
-            Ok(response) => return Ok(boxed_tool_output(response)),
+            Ok(mut response) => {
+                if let Some((policy, cwd)) = &save_full_output {
+                    let codex_home = session.codex_home().await;
+                    let dir = skel_output_dir(codex_home.as_path(), &session.thread_id);
+                    let used_bytes = std::sync::Arc::clone(&session.skel_saved_output_bytes);
+                    response
+                        .save_full_output_for_skel(dir, &context.call_id, used_bytes, |path| {
+                            skel_can_read_saved_output(policy, path, cwd)
+                        })
+                        .await;
+                }
+                return Ok(boxed_tool_output(response));
+            }
             Err(UnifiedExecError::Cancelled) => {
                 let secs = started.elapsed().as_secs_f32().max(0.1);
                 return Ok(boxed_tool_output(AbortedToolOutput::user(secs)));

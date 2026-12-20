@@ -1417,7 +1417,9 @@ async fn background_group_of_a_lingering_launcher_ends_on_its_release() -> anyho
         go = go.display(),
     );
     let spawned = codex_utils_pty::spawn_pipe_process_no_stdin(
-        "/bin/sh",
+        // bash, not /bin/sh: the report fd can be 10 or more, and dash (Linux's
+        // /bin/sh) rejects a two-digit fd in `>&N` with "Bad fd number".
+        "/bin/bash",
         &["-c".to_string(), script],
         std::path::Path::new("."),
         &HashMap::new(),

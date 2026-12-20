@@ -103,7 +103,8 @@ struct FailedPatches {
 #[derive(Default)]
 pub struct Counters {
     cwd: PathBuf,
-    /// Under `skel_tools`, `exec_command` no longer declares `shell` or `login`.
+    /// Under `skel_tools`, `exec_command` no longer declares `shell`, `login` or
+    /// `max_output_tokens`.
     skel_tools: bool,
     /// The limit Core applies when it records a tool output in history. The
     /// output in the event is the full one, before that cut.
@@ -124,6 +125,9 @@ pub struct Counters {
     compactions: u64,
     cut_outputs: u64,
     failed_patches: FailedPatches,
+    /// Patches with a line that starts with a `read` or patch-result line
+    /// number, which the model should have left out.
+    patches_with_line_numbers: u64,
     rejected: u64,
     rejected_names: BTreeSet<String>,
     parse_errors: u64,
@@ -303,8 +307,15 @@ impl Counters {
                     self.arguments(name, params, arguments);
                 }
             }
-            ResponseItem::CustomToolCall { name, call_id, .. } => {
-                self.call(call_id, name);
+            ResponseItem::CustomToolCall {
+                name,
+                call_id,
+                input,
+                ..
+            } => {
+                if self.call(call_id, name) == "apply_patch" {
+                    self.patch(input);
+                }
             }
             ResponseItem::LocalShellCall { .. } => {
                 *self.calls.entry("other").or_default() += 1;
@@ -354,15 +365,27 @@ impl Counters {
         {
             self.read(Path::new(path));
         }
+        // A patch typed as a shell command or fed over wait_command's stdin.
+        if let Some(Value::String(text)) = args.get("cmd").or_else(|| args.get("input"))
+            && text.contains("*** Begin Patch")
+        {
+            self.patch(text);
+        }
         let trimmed = self.skel_tools && name == "exec_command";
         for key in args.keys().filter(|key| {
             !params.contains(&key.as_str())
-                || (trimmed && matches!(key.as_str(), "shell" | "login"))
+                || (trimmed && matches!(key.as_str(), "shell" | "login" | "max_output_tokens"))
         }) {
             self.rejected += 1;
             if identifier(key) {
                 self.rejected_names.insert(key.clone());
             }
+        }
+    }
+
+    fn patch(&mut self, text: &str) {
+        if has_line_number_prefix(text) {
+            self.patches_with_line_numbers += 1;
         }
     }
 
@@ -441,6 +464,7 @@ impl Counters {
                 "apply": f.apply,
                 "other": f.other,
             },
+            "patches_with_line_numbers": self.patches_with_line_numbers,
             "rejected_arguments": {
                 "count": self.rejected,
                 "names": self.rejected_names,
@@ -449,6 +473,20 @@ impl Counters {
             "stop_reason": self.stop_reason(kind),
         })
     }
+}
+
+/// Whether a patch line carries a line number the way `read` and patch
+/// results show one: digits, then a tab, or `: ` as `read` wrote before
+/// `skel_tools` used tabs. Only added, removed and context lines are checked.
+/// File content that really starts this way, such as a TSV row, also counts.
+fn has_line_number_prefix(patch: &str) -> bool {
+    patch.lines().any(|line| {
+        let Some(rest) = line.strip_prefix(['+', '-', ' ']) else {
+            return false;
+        };
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        digits > 0 && (rest[digits..].starts_with('\t') || rest[digits..].starts_with(": "))
+    })
 }
 
 enum PatchFailure {
@@ -571,10 +609,35 @@ mod tests {
                 "compactions": 0,
                 "cut_outputs": 0,
                 "failed_patches": {"grammar":0,"context":0,"apply":0,"other":0},
+                "patches_with_line_numbers": 0,
                 "rejected_arguments": {"count":0,"names":[],"parse_errors":0},
                 "stop_reason": "completed",
             })
         );
+    }
+
+    #[test]
+    fn patches_that_carry_line_numbers_are_counted() {
+        for (patch, leaked) in [
+            ("*** Begin Patch\n*** Update File: a.py\n@@\n x = 1\n-y = 2\n+y = 3\n*** End Patch", false),
+            ("*** Begin Patch\n*** Update File: a.py\n@@\n 12\tx = 1\n-13\ty = 2\n+13\ty = 3\n*** End Patch", true),
+            ("*** Begin Patch\n*** Update File: a.py\n@@\n x = 1\n+14: y = 3\n*** End Patch", true),
+            ("*** Begin Patch\n*** Add File: n.txt\n+2026 was a year\n+42\n*** End Patch", false),
+        ] {
+            assert_eq!(has_line_number_prefix(patch), leaked, "{patch}");
+        }
+        let counters = feed(&[
+            event(json!({"type":"raw_response_item","item":{"type":"custom_tool_call",
+                "call_id":"p1","name":"apply_patch",
+                "input":"*** Begin Patch\n*** Update File: a.py\n@@\n+3\tz\n*** End Patch"}})),
+            call(
+                "c1",
+                "exec_command",
+                json!({"cmd":"apply_patch <<'P'\n*** Begin Patch\n*** Update File: a.py\n@@\n 7: q\n*** End Patch\nP"}),
+            ),
+            call("c2", "exec_command", json!({"cmd":"printf '+1\\tx'"})),
+        ]);
+        assert_eq!(counters.patches_with_line_numbers, 2);
     }
 
     #[test]

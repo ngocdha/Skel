@@ -69,7 +69,9 @@ ENDINGS = {
 # The reason each damaged answer must report. "@" places the damage before or
 # after a valid call.
 DAMAGED = {
-    "duplicate": "duplicate tool call ID",
+    # Chat says "duplicate tool call ID"; Responses, since PR #22, says the
+    # step "has a tool call with a missing or duplicate call ID".
+    "duplicate": "duplicate",
     "malformed": "invalid JSON tool arguments",
     "interrupted": "interrupted",
     "unfinished-response": "unfinished response",
@@ -481,8 +483,32 @@ def check_resume(cli, server, other):
             fcntl.flock(writer, fcntl.LOCK_EX)
             run(base, thread, error="already has an active writer")
         run(base, thread, error="uncertain tool outcome")
-        path.write_text(original + '{"type":"response_item"')
-        run(base, thread, error="damaged rollout record")
+        # A line cut off mid-write was never acknowledged, so resume skips it
+        # and the writer truncates it before appending. A complete line that
+        # does not parse is skipped too, unless it may be a journal record
+        # that was acknowledged and later damaged.
+        torn = '{"type":"response_item"'
+        path.write_text(original + torn)
+        require(run(base, thread) == thread, "torn tail", "thread changed")
+        repaired = path.read_text()
+        require(
+            repaired.startswith(original)
+            and all(json.loads(line) for line in repaired.splitlines()),
+            "torn tail",
+            "the torn line was not truncated",
+        )
+        unreadable = '{"type":"response_item",}\n'
+        path.write_text(original + unreadable)
+        require(run(base, thread) == thread, "unreadable line", "thread changed")
+        require(
+            path.read_text().startswith(original + unreadable),
+            "unreadable line",
+            "a complete line was rewritten",
+        )
+        path.write_text(
+            original + '{"type":"response_item","metadata":{"tool_journal":}}\n'
+        )
+        run(base, thread, error="damaged tool journal record")
         intent["payload"]["arguments"] = '{"cmd":"changed"}'
         path.write_text("".join(json.dumps(r) + "\n" for r in records))
         run(base, thread, confirm=True, error="argument digest changed")

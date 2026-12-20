@@ -189,7 +189,10 @@ pub fn model_info_from_slug(slug: &str) -> ModelInfo {
         default_verbosity: None,
         apply_patch_tool_type: None,
         web_search_tool_type: WebSearchToolType::Text,
-        truncation_policy: TruncationPolicyConfig::bytes(/*limit*/ 10_000),
+        // Skel: upstream gave unknown models 10,000 bytes, a quarter of the
+        // 10,000 tokens (about 40,000 bytes) every catalog model gets. Skel's
+        // hosted and device routes run unknown models, so they get 20,000.
+        truncation_policy: TruncationPolicyConfig::bytes(/*limit*/ 20_000),
         supports_image_detail_original: false,
         context_window: Some(272_000),
         max_context_window: Some(272_000),

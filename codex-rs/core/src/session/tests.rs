@@ -1,6 +1,4 @@
 use crate::McpRefreshReason;
-use crate::SleepFuture;
-use crate::SleepRequest;
 use crate::agent::LocalAgentControl;
 use codex_mcp::McpServerKey;
 use codex_protocol::ContextWindowId;
@@ -7176,6 +7174,7 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
         history_initialization: HistoryInitialization::New,
         forked_from_ordinal_exclusive: None,
         next_internal_sub_id: AtomicU64::new(0),
+        skel_saved_output_bytes: Arc::new(AtomicU64::new(0)),
     };
     let per_turn_config = Session::build_per_turn_config(
         &session_configuration,
@@ -9485,6 +9484,7 @@ where
         history_initialization: HistoryInitialization::New,
         forked_from_ordinal_exclusive: None,
         next_internal_sub_id: AtomicU64::new(0),
+        skel_saved_output_bytes: Arc::new(AtomicU64::new(0)),
     });
     let per_turn_config = Session::build_per_turn_config(
         &session_configuration,

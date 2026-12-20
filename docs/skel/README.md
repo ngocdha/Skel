@@ -152,6 +152,11 @@ commands or file contents.
   `context` lines did not match, that failed while being applied (`apply`), or
   for another reason (`other`). A shell patch whose heredoc quoting breaks
   runs as an ordinary command and is not counted here.
+- `patches_with_line_numbers`: patches with an added, removed or context
+  line that starts with digits and a tab, or digits and `: `, as `read` and
+  patch results number lines. The model should leave those numbers out. A
+  patch whose file content really starts that way, such as a TSV row, also
+  counts.
 - `rejected_arguments`: `count` of argument names a tool does not declare,
   their `names` when they look like identifiers, and `parse_errors`, the
   results that start with `failed to parse function arguments`.
@@ -274,10 +279,43 @@ every request on new and resumed threads. A catalog entry cannot add to it.
 pass the live checks on DeepSeek. It cuts shell output on line boundaries, keeping a third from the
 head and two thirds from the tail, and drops progress-bar redraws. It renames
 `write_stdin` to `wait_command` with `session_id`, `wait`, `input` and
-`stop`, removes `shell` and `login` from `exec_command`, and names every
-parameter when an argument is missing or unknown. `read` returns plain-text
-pages sized like shell output, with a continuation note, and images on
-models that accept them. Turning it on or off does not block resume.
+`stop`, removes `shell`, `login` and `max_output_tokens` from
+`exec_command`, and names every parameter when an argument is missing or
+unknown. `read` returns plain-text pages sized like shell output, each line
+its number, a tab and the text, with a continuation note, and images on
+models that accept them. A line too long for a page gets a `sed` command
+that prints its start. Turning it on or off does not block resume.
+
+Under `skel_tools`, shell output that is cut is also saved whole, after
+progress redraws are dropped, so nothing the model needs is lost. The file
+is `skel-output/<thread>/<call>-<id>.txt` under `CODEX_HOME`, readable
+by the owner only, and the cut marker names it with the first omitted line,
+for example `[… lines 41-960 of 1000 omitted; full output: ~/.codex/skel-output/…/call_1-….txt.
+Read it from offset=41 or search it with rg -n …]`. Skel saves and names the
+file only when the environment is local and the sandbox lets the model read
+it. A thread saves at most 64 MiB; past that, output is
+cut as before. Skel clears any leftover folder for the thread on startup and
+removes it when the session ends, so a
+resumed session starts with none and an older marker's file is gone. Saved
+output can hold whatever a command printed, secrets included, for as long
+as the session runs.
+
+The [saved-output fixture](../../scripts/verify_skel_saved_output.py) checks
+this end to end against the local DeepSeek stand-in: a command prints 3,000
+lines, the marker names the file, a second command reads every line from
+it, the folder is gone after exit, and a sandbox that cannot read
+`CODEX_HOME` gets a marker with no file.
+
+```bash
+python3 scripts/verify_skel_saved_output.py --binary codex-rs/target/debug/skel
+```
+
+A model with no catalog entry, such as DeepSeek, gets 20,000 bytes of shell
+output before the cut. Stock Codex gave such models 10,000 bytes, a quarter
+of what catalog models get. Set `tool_output_token_limit` in the profile to
+change it; at four bytes a token, 5,000 gives 20,000 bytes. That setting is
+part of the thread's route, so a thread started before a change does not
+resume after it.
 
 `skel_prompt` replaces each model's prompt with
 [Skel's own](../../codex-rs/skel/src/prompt.md), about 430 tokens. It names
@@ -288,8 +326,11 @@ prompt, so turning the setting off restores the old one for new threads only.
 
 Skel declares `apply_patch` as a tool for every model, including models
 whose catalog entry has none, such as DeepSeek and Studio models. Each
-patch result adds the changed lines with their new line numbers, up to
-3,000 characters. A model that types `apply_patch` as a shell command
+patch result adds the changed lines, up to 3,000 characters: an added line
+as its new line number, a tab and the text, a removed one as `-`, a tab and
+the text. The final JSONL record counts patches with a line that starts
+with such a number, which the model should have left out, as
+`patches_with_line_numbers`. A model that types `apply_patch` as a shell command
 still goes through patch verification. Threads started on DeepSeek or
 Studio with a build from before 18 December 2026 do not resume, since the
 declaration changes their tool policy.
@@ -591,6 +632,66 @@ checks every checkpoint against the resume rules before installing it.
 | Cold resume | High | 0 | 0.63 | 0 |
 | Repair with compaction | None | 0 | 5.15 | 1 |
 | Cold resume with compaction | None | 0 | 2.16 | 2 |
+
+#### Run the multi-step task
+
+The [task runner](../../scripts/qualify_skel_deepseek_task.py) checks Skel's
+prompt and tools on work that takes more than one step. It copies a small
+[ledger package](../../scripts/skel_ledger_fixture/) written for this check,
+so only code from this repository reaches DeepSeek. The package has three
+planted bugs, one of them far down a 405-line file. Its suite runs for
+about 35 seconds and prints about 85 KB. That is past the 10-second yield
+and the 20,000-byte output budget, so the model needs `wait_command` and
+gets a cut result. The repair stage must make the suite pass. A cold
+resume in a new process then adds a `--since` option and must recall a
+ticket from the first stage. After each stage a
+[hidden check](../../scripts/skel_ledger_check.py) tests values the suite
+does not, reruns the suite, and confirms that only the package sources
+changed and the user's uncommitted edits survived. A third stage resumes
+again and asks for two errors on purpose: a `read` call with `start_line`,
+which `read` does not take, and a patch made against an older copy whose
+context no longer matches. It passes when each error reached the model,
+the `read` error named every parameter, the counters recorded both, and
+the model then read correctly and made the patch's intended change. Only
+whether the error text named the right things is kept, never the text.
+Both `skel_tools` and `skel_prompt` are on, at high effort.
+
+```sh
+python3 scripts/qualify_skel_deepseek_task.py --self-check
+python3 scripts/qualify_skel_deepseek_task.py --binary "$agent" --live
+```
+
+The self-check is offline. It confirms that the broken package fails, that
+a partial fix fails the hidden check and that reference fixes pass. With
+`--binary` it also runs the stale patch through Skel's own `apply_patch`,
+which must refuse it, and a corrected one, which must apply.
+
+On 19 December 2026 the live task passed on a debug build of `ee74fe4655`,
+Linux x86-64, SHA-256
+`8badbec9df69063cb891d5bfd239290d3563a69a1791b1a11b3465d5db46e7e2`.
+The model read files only with `read`, waited on the suite with
+`wait_command`, and fixed all three bugs with one `apply_patch`. Two cut
+outputs reached it. No patch failed and no argument was rejected. The
+last rows of the [live results](deepseek-live.jsonl) hold the records.
+
+| Stage | Seconds | Requests | `read` | `wait_command` | `exec_command` | `apply_patch` | Cut outputs | Peak reported input tokens |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Repair | 59.83 | 8 | 3 | 2 | 9 | 1 | 2 | 23,900 |
+| Cold resume and `--since` | 44.54 | 6 | 1 | 1 | 5 | 1 | 0 | 26,560 |
+
+A second run the same day, on the same build, added the error stage and
+passed all three stages. The `read` error reached the model naming
+`start_line` and the three real parameters, and the model then read with
+`offset`. The stale patch failed on context, the counter recorded it, and
+the model added the intended function with a second patch. This time the
+repair stage read files with the shell four times and with `read` once, so
+the prompt's advice to use `read` is followed only some of the time.
+
+| Stage | Seconds | Requests | `read` | Shell reads | `wait_command` | `exec_command` | `apply_patch` | Cut outputs | Rejected arguments | Failed patches | Peak reported input tokens |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Repair | 79.53 | 10 | 1 | 4 | 1 | 13 | 1 | 2 | 0 | 0 | 18,465 |
+| Cold resume and `--since` | 39.29 | 5 | 0 | 0 | 1 | 4 | 1 | 0 | 0 | 0 | 20,324 |
+| Cold resume and two errors | 42.03 | 7 | 2 | 0 | 1 | 1 | 2 | 0 | 1 | 1 (context) | 22,535 |
 
 ## Check a ChatGPT subscription
 
@@ -954,7 +1055,7 @@ tree based on `420c4962bb`. Its SHA-256 was
 | Device Chat | 13 recovery cases passed, including the local size estimate. Partial groups and a switch to Responses stopped before dispatch. | [Local Nanbeige](device-nanbeige.md) passed scoped read, repair and cold resume, including three repeats under build pressure. A write-enabled inspection failed when the model made an unrequested edit inside the workspace. [Qwen3.5-4B](device-qwen.md) passed ten trials on two server builds, then [four more](device-qwen.md#repeat-on-the-phase-4-code) on the Phase 4 code, and made no unrequested edits. |
 | Hosted Chat | 13 recovery cases passed over loopback TLS. Partial groups and a changed host stopped before a proxy connection. | Pending |
 | Hosted Responses | Five [loopback TLS cases](../../scripts/verify_skel_hosted_responses.py) passed, including HTTP fallback after a rejected upgrade, repair and cold resume with a rotated synthetic key. | Pending |
-| Custom hosted Responses | Seven [loopback TLS cases](../../scripts/verify_skel_custom_responses.py), four verifier cases and 23 [recovery cases](../../scripts/verify_skel_recovery.py) passed, including interrupted writes and a torn checkpoint. | [DeepSeek Flash](#verify-deepseek-responses) passed default and zero-temperature probes, a verified repair, [post-turn compaction and cold resume](#check-compaction-and-resume), and [again](#repeat-on-the-phase-4-code) on the Phase 4 code. Crash tests used loopback only. |
+| Custom hosted Responses | Seven [loopback TLS cases](../../scripts/verify_skel_custom_responses.py), four verifier cases and 23 [recovery cases](../../scripts/verify_skel_recovery.py) passed, including interrupted writes and a torn checkpoint. | [DeepSeek Flash](#verify-deepseek-responses) passed default and zero-temperature probes, a verified repair, [post-turn compaction and cold resume](#check-compaction-and-resume), and [again](#repeat-on-the-phase-4-code) on the Phase 4 code. With Skel's prompt and tools it passed a [multi-step task](#run-the-multi-step-task), two cold resumes and a returned argument error and patch failure on Linux. Crash tests used loopback only. |
 | Claude Code Team | 27 [fixture cases](../../scripts/verify_skel_claude.py) passed, including rejected credentials, policy change, duplicate proposals, quota recovery, denial, and child cancellation by Ctrl-C or SIGTERM. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64. Never run live on Linux. [No more live runs are planned](../../skel-history.md#subscription-only-qualification). |
 | ChatGPT subscription | [Browser callback](../../codex-rs/skel/src/chatgpt/browser.rs), [signed-token and refresh tests](../../codex-rs/skel/src/chatgpt_tests.rs) and [credential isolation](../../scripts/verify_agent_routes.py) passed on macOS arm64. | Open-source sign-in and public catalog access passed. [Automated browser spending check](#check-spending-controls-on-a-personal-plan) passed on macOS for one Plus account. Batch and interactive repairs, cold resume, denial and interruption passed on macOS arm64. Direct CLI access to billing settings, live refresh and sign-out qualification, and native Linux checks remain open. |
 
@@ -1085,6 +1186,14 @@ only the WSL sandbox test skipped. The runner had Ubuntu 24.04.5, Linux
 7.0.0-1020-azure, glibc 2.39, Rust 1.100.1, bubblewrap 0.9.0, 2 CPUs and 7.7 GB
 of memory. This was a development build without `--standalone`. The release
 job first ran for the [Phase 4 control](#phase-4-control).
+
+On 19 December the Phase 5 Stage A branch ran `python3 scripts/test_skel.py`
+on macOS 27.2.1 arm64 with Rust 1.100.1. All 14 steps passed, including
+`verify_skel_saved_output.py`, 3,303 Core library tests and a terminal
+launch under the lingering session leader. Core's integration suite
+(`cargo test -p codex-core --test all`, `RUST_MIN_STACK=8388608`) then
+passed 3,236 tests with 586 ignored, after fixing two tests that could only
+fail on macOS. The run peaked at 6.6 GB with three build jobs.
 
 The earlier device build based on `f8a7083f72` also passed the route
 checks, 19 Responses cases, 51 Chat cases including two inspection controls, 38 recovery cases and two
