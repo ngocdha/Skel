@@ -90,6 +90,33 @@ model_auto_compact_token_limit = 12288
 model_auto_compact_token_limit_scope = "total"
 model_post_turn_compact_threshold_percent = 0
 """
+# The fallback cases use a larger window, so a summary view of a few
+# thousand tokens is well under the low-water mark of 20,000.
+FALLBACK_WINDOW = """model_context_window = 65536
+model_auto_compact_token_limit = 40000
+model_auto_compact_token_limit_scope = "total"
+model_post_turn_compact_threshold_percent = 0
+tool_output_token_limit = 100000
+"""
+FALLBACK_TRIGGER = 40000
+# Two older results, each cut to the shell's 10,000-token default. Masking
+# the first, after the small prepare result before it, is enough.
+OLDER = [
+    (key, f"seq 1 3500 | sed 's/^/{key} older output line /'")
+    for key in ("old1", "old2")
+]
+# One result of about 80,000 tokens, more than the whole window. The call
+# raises the shell's per-call output limit.
+HUGE = {
+    "cmd": "seq 1 20000 | sed 's/^/huge line /'",
+    "login": False,
+    "yield_time_ms": 30000,
+    "max_output_tokens": 100000,
+}
+# A late instruction of about 13,000 tokens, more than 90% of the trigger.
+BIG_LATE = LATE + "\n" + "Keep this constraint in mind. " * 1750
+MASKED = "[Result masked to free context"
+FALLBACK_CASES = ("mask-results", "cut-newest", "context-full")
 # A failed patch is returned to the model. Its final text can still complete
 # the turn. Independently verify both the tool result and the worktree.
 APPROVALS = {
@@ -145,6 +172,7 @@ CASES = (
     "ordered-text",
     "damaged-groups",
     "context-reset",
+    *FALLBACK_CASES,
     "interrupt",
     "sandbox-workspace",
     "sandbox-read-only",
@@ -399,6 +427,36 @@ def overflow(server):
     return OVERFLOW if server.hosted else DEVICE_OVERFLOW
 
 
+def fallback_step(server, request, index):
+    """Answers for the fallback cases. Requests without tools are summaries."""
+    chat, case = server.chat, server.case
+    summary = not request.get("tools")
+    if case == "mask-results":
+        if summary:
+            # An invalid summary: a call instead of text.
+            return 200, output(chat, index, "", PREPARE)
+        if index == 1:
+            return 200, output(chat, index, "Reading.", [*PREPARE, *OLDER])
+        if index == 3:
+            tokens = FALLBACK_TRIGGER + 500
+            return 200, output(chat, index, "Checking.", EVIDENCE, tokens)
+        return 200, output(chat, index, "Ready." if index == 2 else "OK")
+    if case == "cut-newest":
+        if summary:
+            return 200, output(chat, index, SUMMARY)
+        if index == 1:
+            return 200, step(chat, index, "Reading.", [("huge", "exec_command", HUGE)])
+        return 200, output(chat, index, "OK")
+    # context-full: every step of the second turn overflows.
+    if summary:
+        return 200, output(chat, index, SUMMARY)
+    if index == 1:
+        return 200, output(chat, index, "Preparing.", PREPARE)
+    if index == 2:
+        return 200, output(chat, index, "Ready.")
+    return 400, overflow(server)
+
+
 class RecoveryFixture(ChatFixture):
     def do_POST(self):
         server = self.server
@@ -444,6 +502,8 @@ class RecoveryFixture(ChatFixture):
             )
         elif case == "poll-resume":
             payload = poll_step(server, request, index)
+        elif case in FALLBACK_CASES:
+            status, payload = fallback_step(server, request, index)
         elif case == "ordered-text" and index in (1, 3):
             # The second group also fills the window, so compaction keeps it.
             payload = ordered_step(index, 100 if index == 1 else 12500)
@@ -569,10 +629,13 @@ def configure(server, root):
     )
     if server.case == "sandbox-read-only":
         policy = ("read-only", "never")
+    window = WINDOW
+    if server.case in ("mask-results", "cut-newest"):
+        window = FALLBACK_WINDOW
     if server.remote:
-        config = WINDOW + responses_config(server, env, *policy)
+        config = window + responses_config(server, env, *policy)
     else:
-        config = WINDOW + fixture_config(server, "fixture-model", *policy)
+        config = window + fixture_config(server, "fixture-model", *policy)
         if server.case in (*JOURNAL_CASES, "damaged-groups"):
             config = config.replace("max_retries = 0", "max_retries = 1")
         if server.case == "no-headers":
@@ -1539,6 +1602,135 @@ def check_ordered_text(cli, server, root, env, cwd):
     )
 
 
+def results_by_call(request):
+    return dict(results_for(request))
+
+
+def check_fallback(cli, server, root, env, cwd):
+    """Every fallback pass ends with a smaller request or ends the turn."""
+    case = server.case
+    requests = server.requests
+
+    def run(prompt, thread=None, failure=False):
+        proc = subprocess.run(
+            cli.args(prompt, resume=thread),
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=40,
+            check=False,
+        )
+        kinds = [json.loads(line)["type"] for line in proc.stdout.splitlines()]
+        require(
+            proc.returncode == int(failure)
+            and kinds
+            and kinds[-1] == ("turn.failed" if failure else "turn.completed"),
+            "completion",
+            f"{case}: {proc.stderr[-500:]} {proc.stdout[-800:]}",
+        )
+        return json.loads(proc.stdout.splitlines()[0])["data"]["thread_id"], proc
+
+    def records():
+        (path,) = (root / "home/sessions").rglob("*.jsonl")
+        return [json.loads(line) for line in path.read_text().splitlines()]
+
+    def compacted():
+        return [r["payload"] for r in records() if r["type"] == "compacted"]
+
+    def summaries():
+        return [i for i, r in enumerate(requests) if is_summary(server, r)]
+
+    if case == "context-full":
+        thread, _ = run(TASK)
+        count = len(requests)
+        _, proc = run(BIG_LATE, thread, failure=True)
+        later = requests[count:]
+        require(
+            sum(bool(r.get("tools")) for r in later) <= 1
+            and sum(is_summary(server, r) for r in later) <= 1
+            and not compacted()
+            and "context window" in proc.stdout,
+            "context-full stop",
+            f"{len(later)} requests: {proc.stdout[-600:]}",
+        )
+        return
+
+    if case == "cut-newest":
+        thread, _ = run(TASK)
+        # Chat refuses the oversized summary request before sending it, so
+        # that pass masks instead. Either way one pass and one retry.
+        steps = [r for r in requests if r.get("tools")]
+        require(
+            len(summaries()) <= 1
+            and len(steps) == 2
+            and requests[-1] is steps[-1]
+            and steps[-1]["tools"] == steps[0]["tools"],
+            "one pass and one retry",
+            f"{len(requests)} requests",
+        )
+        huge = results_by_call(steps[-1])["huge"]
+        whole = sum(len(f"huge line {n}\n") for n in range(1, 20001))
+        require(
+            "huge line 1\n" in huge
+            and "huge line 20000" in huge
+            and "omitted" in huge
+            and "huge line 10000\n" not in huge
+            and len(huge) < whole // 2,
+            "newest group cut",
+            f"{len(huge)} bytes: {huge[:300]}",
+        )
+        require(len(compacted()) == 1, "checkpoint", case)
+        count = len(requests)
+        run("Confirm the findings.", thread)
+        require(
+            len(requests) == count + 1
+            and results_by_call(requests[-1])["huge"] == huge,
+            "cold resume",
+            f"{len(requests) - count} requests",
+        )
+        return
+
+    # mask-results: the summary is invalid, so older results are masked.
+    thread, _ = run(TASK)
+    count = len(requests)
+    run(LATE, thread)
+    (summary,) = summaries()
+    require(summary == count + 1, "summary request", str(summaries()))
+    after = requests[summary + 1 :]
+    require(
+        len(after) == 1 and after[0]["tools"] == requests[0]["tools"],
+        "one pass and one retry",
+        f"{len(requests)} requests",
+    )
+    before, view = results_by_call(requests[summary]), results_by_call(after[0])
+    require(
+        list(view) == list(before)
+        and view["prepare"].startswith(MASKED)
+        and view["old1"].startswith(MASKED)
+        and view["old2"] == before["old2"]
+        and all(view[key] == before[key] for key, _ in EVIDENCE)
+        and all(s in str(after[0]) for s in (TASK, LATE, "Ready."))
+        and SUMMARY not in str(after[0]),
+        "masked view",
+        str({key: value[:80] for key, value in view.items()}),
+    )
+    (checkpoint,) = compacted()
+    require(
+        checkpoint.get("message") == "Older tool results masked: 2.",
+        "checkpoint",
+        str(checkpoint.get("message")),
+    )
+    count = len(requests)
+    run("Confirm the findings.", thread)
+    require(
+        len(requests) == count + 1 and results_by_call(requests[-1]) == view,
+        "cold resume",
+        f"{len(requests) - count} requests",
+    )
+
+
 def check(cli, server, case, root):
     server.case = case
     server.requests.clear()
@@ -1556,6 +1748,8 @@ def check(cli, server, case, root):
         return check_context_reset(cli, server, root, env, cwd)
     if case == "ordered-text":
         return check_ordered_text(cli, server, root, env, cwd)
+    if case in FALLBACK_CASES:
+        return check_fallback(cli, server, root, env, cwd)
     if case == "damaged-groups":
         return check_damaged_groups(cli, server, root, env, cwd)
     if case in BLOCKED:
@@ -1645,12 +1839,16 @@ def check(cli, server, case, root):
         return
     thread = run(TASK)
     hosted_overflow = server.remote and case == "overflow"
-    failure = hosted_overflow or case in (
-        "repeated",
+    # A failed summary ends the turn after native remote compaction. On the
+    # stateless routes the fallback masks older results instead.
+    summary_failure = case in (
         "summary-overflow",
         "invalid-summary",
         "interrupted-summary",
     )
+    rejected = server.remote and summary_failure
+    masked = summary_failure and not server.remote
+    failure = hosted_overflow or rejected or case == "repeated"
     require(run(LATE, thread, failure) == thread, "resume", case)
     requests = server.requests
     if case == "estimate":
@@ -1680,7 +1878,6 @@ def check(cli, server, case, root):
         evidence(requests[-1], server.chat)
         return
     summary_index = 3 if at_threshold(server) else 4
-    rejected = case in ("summary-overflow", "invalid-summary", "interrupted-summary")
     require(
         len(requests) == summary_index + (1 if rejected else 2)
         and [i for i, r in enumerate(requests) if is_summary(server, r)]
@@ -1701,7 +1898,7 @@ def check(cli, server, case, root):
         "checkpoint",
         case,
     )
-    if case == "interrupted-summary":
+    if rejected and case == "interrupted-summary":
         count = len(requests)
         require(run("Confirm the findings.", thread) == thread, "cold resume", case)
         require(
@@ -1724,7 +1921,25 @@ def check(cli, server, case, root):
             "cold resume",
             case,
         )
+    if masked:
+        (checkpoint,) = [r["payload"] for r in records if r["type"] == "compacted"]
+        require(
+            checkpoint.get("message", "").startswith("Older tool results masked:"),
+            "masked checkpoint",
+            str(checkpoint.get("message")),
+        )
     for request in requests[summary_index + 1 :]:
+        if masked:
+            # The view under the mark keeps the full history and no summary.
+            require(
+                all(s in str(request) for s in [TASK, LATE, "Earlier observation."])
+                and SUMMARY not in str(request)
+                and request["tools"] == requests[0]["tools"]
+                and evidence(request, server.chat) == group,
+                "masked replay",
+                case,
+            )
+            continue
         require(
             all(s in str(request) for s in [TASK, LATE, SUMMARY])
             and "Earlier observation." not in str(request)
@@ -1833,8 +2048,11 @@ def run_suite(cli, args, parser):
         elif remote:
             # Hosted overflow is terminal. The built-in provider has a fixed
             # idle timeout, so its delayed headers are covered in Core tests.
+            # Native remote compaction has no local fallback pass.
             cases = tuple(
-                case for case in CASES if case not in ("repeated", "no-headers")
+                case
+                for case in CASES
+                if case not in ("repeated", "no-headers", *FALLBACK_CASES)
             )
         if args.case:
             if args.case not in cases:

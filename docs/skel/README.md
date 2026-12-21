@@ -266,8 +266,28 @@ compaction starts from the server's count. llama.cpp reports usage only
 on request. Without it, the estimate of four bytes per token trailed the
 Nanbeige tokenizer by about half and a looping turn filled the window first.
 Hosted Chat does not send the option yet and still relies on the estimate.
-An oversized summary request, an invalid summary or a second overflow
-stops recovery. Skel does not retry by dropping one call at a time.
+
+On those routes every automatic pass makes the request smaller or ends the
+turn. A pass aims for half of the compaction trigger, the low-water mark, so
+the fallback does not fire again a few steps later.
+
+1. Skel asks the model for a summary, as above.
+2. If the summary request fails, overflows or returns no valid summary, Skel
+   masks older tool results instead, oldest first, until the request is
+   under the mark. A masked result keeps its call and becomes a one-line
+   note. The rollout still holds the original.
+3. If the view is still over the mark, the results of the newest group are
+   cut, head and tail, as shell output is. The largest results shrink
+   first, so a short failing test beside a long log stays whole. The group
+   keeps at least an eighth of the trigger, so a small diff is not erased to
+   chase a mark that the instructions alone may exceed on a small window.
+   The floor gives way only when keeping it would end the turn at step 4.
+4. If it is still over 90% of the trigger, the turn ends with a context-full
+   error and the earlier history stays.
+
+No summary request is retried. A view that misses the mark but ends under
+90% of the trigger is still installed. A step that overflows again after a
+pass ends the turn. Skel does not retry by dropping one call at a time.
 
 Skel checks every checkpoint against the resume rules before installing it.
 If one would not survive a restart, the turn fails and the earlier history

@@ -732,6 +732,15 @@ uncached.
      rejected, and the pass then moves to masking.
    - Update the [README](docs/skel/README.md#when-the-context-fills) and
      the Phase 4 recovery cases that assert the old stop.
+   - Implemented on 21 December 2026 in
+     [`compact_shrink.rs`](codex-rs/core/src/compact_shrink.rs), with the
+     three fallback fixtures below. Two rules were added to the cut. It
+     shrinks the largest results first, and it leaves the newest group at
+     least an eighth of the trigger unless that would leave the view over
+     90% of it. Without the floor, on a 16,384-token window the
+     instructions alone kept the masked view over the mark and the cut
+     erased the diff and failing test it was meant to keep. The eighth is
+     unmeasured. The live check in step 6 should record whether a cut ran.
 2. **Build the replacement with a start point.** Add the builder and its
    unit tests with no change in behavior.
    - With the start of the history as the start point, which is all Stage B

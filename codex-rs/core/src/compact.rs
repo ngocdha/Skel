@@ -11,6 +11,13 @@ use crate::client_common::ResponseEvent;
 use crate::client_common::SamplingEvent;
 use crate::compact_pending_input::is_retained_pending_mail;
 use crate::compact_remote_v2::retained_client_items;
+use crate::compact_shrink::FallbackPassInstalled;
+use crate::compact_shrink::ShrinkLimits;
+use crate::compact_shrink::context_full_error;
+use crate::compact_shrink::cut_newest_group;
+use crate::compact_shrink::estimate_view;
+use crate::compact_shrink::mask_older_results;
+use crate::compact_shrink::summary_failure_masks;
 use crate::context::BaseInstructionsFragment;
 use crate::context::CompactionSummary;
 use crate::context::ContextualUserFragment;
@@ -68,6 +75,7 @@ use codex_user_input::LocalImagePreparation;
 use codex_user_input::ResolvedUserInput;
 use codex_utils_output_truncation::approx_token_count;
 use tracing::error;
+use tracing::warn;
 
 pub use codex_prompts::SUMMARIZATION_PROMPT;
 pub use codex_prompts::SUMMARY_PREFIX;
@@ -278,6 +286,17 @@ async fn run_compact_task_inner_impl(
     compaction_metadata: CompactionTurnMetadata,
 ) -> CodexResult<String> {
     let turn_context = Arc::clone(&step_context.turn);
+    // Skel's automatic fallback on stateless routes always shrinks the request.
+    let shrink = (turn_context.provider.info().is_stateless()
+        && matches!(compaction_metadata.trigger(), CompactionTrigger::Auto))
+    .then(|| {
+        replacement_step_context
+            .turn
+            .model_info()
+            .auto_compact_token_limit()
+    })
+    .flatten()
+    .and_then(ShrinkLimits::new);
     let mut request = crate::hook_runtime::sampling::SamplingRequest::new(
         codex_hooks::SamplingKind::ForegroundCompaction,
     );
@@ -317,7 +336,7 @@ async fn run_compact_task_inner_impl(
     // Reuse one client session so turn-scoped state (sticky routing and websocket incremental
     // request tracking) survives retries within this compact turn.
     let mut client_session = sess.services.model_client.new_session();
-    let compaction_response = loop {
+    let summary_result = loop {
         // Clone is required because of the loop
         let mut turn_input = history
             .clone()
@@ -388,13 +407,13 @@ async fn run_compact_task_inner_impl(
 
         match attempt_result {
             Ok(response) => {
-                break response;
+                break Ok(response);
             }
             Err(e) if matches!(e.details(), CodexErrorDetails::ContextWindowExceeded) => {
                 // A stateless recovery has one summary attempt. Repeatedly
                 // removing the prefix can split a batch or lose the task.
                 if turn_context.provider.info().is_stateless() {
-                    return Err(e);
+                    break Err(e);
                 }
                 if turn_input_len > 1 {
                     // Trim from the beginning to preserve cache (prefix-based) and keep recent messages intact.
@@ -409,7 +428,7 @@ async fn run_compact_task_inner_impl(
                 return Err(e);
             }
             Err(e) => {
-                handle_response_stream_error(
+                let retry = handle_response_stream_error(
                     &mut retry_state,
                     e,
                     &mut client_session,
@@ -418,9 +437,36 @@ async fn run_compact_task_inner_impl(
                     ResponsesStreamRequest::LocalCompaction(compaction_metadata.phase()),
                 )
                 .or_cancel(&step_context.turn_cancellation)
-                .await??;
+                .await?;
+                if let Err(e) = retry {
+                    break Err(e);
+                }
             }
         }
+    };
+    // A failed or invalid summary falls through to masking on the fallback.
+    let compaction_response = match summary_result {
+        Ok(response) => Some(response),
+        Err(e) if shrink.is_some() && summary_failure_masks(&e) => {
+            warn!("Fallback summary failed; masking older tool results instead. Error: {e}");
+            None
+        }
+        Err(e) => return Err(e),
+    };
+    let Some(compaction_response) = compaction_response else {
+        let limits = shrink
+            .ok_or_else(|| CodexErr::Fatal("masking requires fallback limits".to_string()))?;
+        return install_masked_view(
+            &sess,
+            &turn_context,
+            &replacement_step_context,
+            limits,
+            input_goal_ids,
+            compaction_metadata.phase(),
+            defer_start,
+            compaction_item,
+        )
+        .await;
     };
 
     let history_snapshot = sess.clone_history().await;
@@ -481,8 +527,18 @@ async fn run_compact_task_inner_impl(
         .assemble_initial_context(&replacement_step_context, rendered)
         .await;
     let (prefix, context) = split_prefix_updates(updates);
-    let new_history =
+    let mut new_history =
         assemble_compaction_history(new_history, prefix, merge_world_state_updates(context));
+    if let Some(limits) = shrink {
+        shrink_view_or_stop(
+            &sess,
+            &turn_context,
+            &history_snapshot,
+            &mut new_history,
+            limits,
+        )
+        .await?;
+    }
     if defer_start {
         sess.emit_turn_item_started(&turn_context, &compaction_item)
             .await;
@@ -505,10 +561,106 @@ async fn run_compact_task_inner_impl(
     .await?;
     sess.recompute_token_usage(&replacement_step_context.turn)
         .await;
+    if shrink.is_some() {
+        mark_pass_installed(&replacement_step_context, compaction_metadata.phase());
+    }
 
     sess.emit_turn_item_completed(&turn_context, compaction_item)
         .await;
     Ok(summary_suffix)
+}
+
+/// Cut the newest group of `view` if it is over the mark, then refuse a view
+/// still over 90% of the trigger. Nothing is installed when this fails.
+async fn shrink_view_or_stop(
+    sess: &Session,
+    turn_context: &TurnContext,
+    snapshot: &ContextManager,
+    view: &mut [ResponseItemEnvelope],
+    limits: ShrinkLimits,
+) -> CodexResult<()> {
+    let base_instructions = sess.get_base_instructions().await;
+    let audio = &snapshot.file_audio_durations;
+    let estimate = estimate_view(view, &base_instructions, audio);
+    if estimate > limits.mark {
+        cut_newest_group(view, estimate, limits);
+    }
+    let estimate = estimate_view(view, &base_instructions, audio);
+    if estimate > limits.stop {
+        error!(
+            estimate,
+            stop = limits.stop,
+            "Fallback pass could not get the request under 90% of the trigger"
+        );
+        sess.set_total_tokens_full(turn_context).await;
+        return Err(context_full_error());
+    }
+    Ok(())
+}
+
+/// Record that a pass replaced the view ahead of the next model step, so an
+/// overflow on that step ends the turn. A post-turn pass has no next step.
+fn mark_pass_installed(replacement_step_context: &StepContext, phase: CompactionPhase) {
+    if !matches!(phase, CompactionPhase::PostTurn) {
+        replacement_step_context
+            .turn
+            .extension_data
+            .insert(FallbackPassInstalled);
+    }
+}
+
+/// Install the current history with older tool results masked, after the
+/// summary request failed or returned no valid summary. The view keeps every
+/// call and message in place, so it keeps the current context baseline.
+#[allow(clippy::too_many_arguments)]
+async fn install_masked_view(
+    sess: &Arc<Session>,
+    turn_context: &Arc<TurnContext>,
+    replacement_step_context: &Arc<StepContext>,
+    limits: ShrinkLimits,
+    input_goal_ids: HashSet<ResponseItemId>,
+    phase: CompactionPhase,
+    defer_start: bool,
+    compaction_item: TurnItem,
+) -> CodexResult<String> {
+    let snapshot = sess.clone_history().await;
+    let base_instructions = sess.get_base_instructions().await;
+    let mut view = snapshot.annotated_items().to_vec();
+    let masked = mask_older_results(
+        &mut view,
+        limits.mark,
+        &base_instructions,
+        &snapshot.file_audio_durations,
+    );
+    shrink_view_or_stop(sess, turn_context, &snapshot, &mut view, limits).await?;
+    let message = format!("Older tool results masked: {masked}.");
+    let (window_number, window_ids) = sess.advance_auto_compact_window().await;
+    if defer_start {
+        sess.emit_turn_item_started(turn_context, &compaction_item)
+            .await;
+    }
+    sess.replace_compacted_history(
+        view,
+        replacement_step_context.to_turn_context_item(),
+        snapshot.world_state_baseline().cloned().unwrap_or_default(),
+        /*rejected_audio_file_ids*/ Default::default(),
+        CompactedHistoryMetadata {
+            input_goal_ids,
+            message: message.clone(),
+            window_number,
+            window_ids,
+            compaction_response_id: None,
+            compaction_model_hash: turn_context.model_info().comp_hash.clone(),
+            reviewer_compaction_hash: None,
+        },
+    )
+    .await?;
+    sess.recompute_token_usage(&replacement_step_context.turn)
+        .await;
+    mark_pass_installed(replacement_step_context, phase);
+    sess.emit_turn_item_completed(turn_context, compaction_item)
+        .await;
+    Ok(message)
 }
 
 pub(crate) struct CompactionAnalyticsAttempt {
