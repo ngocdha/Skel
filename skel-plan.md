@@ -762,6 +762,17 @@ uncached.
    - Add a journal helper that finds the group before the latest one. The
      [resume rules](codex-rs/history/src/tool_journal.rs#L209) already
      accept several retained groups.
+   - Implemented on 21 December 2026 as `build_checkpoint_history` in
+     [`compact.rs`](codex-rs/core/src/compact.rs) and
+     `group_before_latest` in the
+     [journal](codex-rs/history/src/tool_journal.rs). It shares its
+     selection with compaction, whose output is unchanged. Three choices
+     were made. User messages before a later start point cost none of the
+     20,000-token budget. A start point past the end, or one inside a
+     journaled step, is refused rather than left to the install check. A
+     summary from an earlier fallback is older context, so a checkpoint
+     replaces it like any other. Step 3 renders the instructions again
+     only when the start is 0.
 3. **Add the `checkpoint(summary)` tool.** The description reads close to
    this, in about 70 words:
 

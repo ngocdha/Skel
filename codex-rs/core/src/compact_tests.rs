@@ -998,3 +998,144 @@ fn assemble_compaction_history_keeps_compaction_last() {
     ];
     assert_eq!(refreshed, expected);
 }
+
+/// One journaled step of one call and its result, as the turn loop records it.
+fn journaled_step(
+    step: &str,
+    name: &str,
+    arguments: serde_json::Value,
+    output: &str,
+) -> [ResponseItemEnvelope; 2] {
+    let call_id = format!("call_{step}");
+    let intent: ResponseItem = serde_json::from_value(json!({
+        "type": "function_call",
+        "call_id": call_id,
+        "name": name,
+        "arguments": arguments.to_string(),
+    }))
+    .unwrap();
+    let result: ResponseItem = serde_json::from_value(json!({
+        "type": "function_call_output",
+        "call_id": call_id,
+        "output": output,
+    }))
+    .unwrap();
+    let entry = codex_history::ToolJournalEntry::group("turn", step, [&intent].into_iter())
+        .unwrap()
+        .remove(0);
+    let outcome = entry.clone().into_outcome(&result).unwrap();
+    let mut intent = ResponseItemEnvelope::new(intent);
+    intent.metadata.get_or_insert_default().tool_journal = Some(Box::new(entry));
+    let mut result = ResponseItemEnvelope::new(result);
+    result.metadata.get_or_insert_default().tool_journal = Some(Box::new(outcome));
+    [intent, result]
+}
+
+/// The original task, three steps with user messages between them, and a
+/// `checkpoint` call as the latest step.
+fn checkpoint_fixture() -> Vec<ResponseItemEnvelope> {
+    [
+        annotated(vec![user_message("original task")]),
+        journaled_step("one", "exec_command", json!({"cmd": "ls"}), "early fact").to_vec(),
+        annotated(vec![user_message("middle constraint")]),
+        journaled_step("two", "apply_patch", json!({"input": "diff"}), "patched").to_vec(),
+        annotated(vec![user_message("late")]),
+        journaled_step(
+            "three",
+            "checkpoint",
+            json!({"summary": "the early fact is kept here"}),
+            "checkpoint accepted",
+        )
+        .to_vec(),
+    ]
+    .concat()
+}
+
+fn checkpoint_items(items: &[ResponseItemEnvelope], start: usize) -> Vec<ResponseItemEnvelope> {
+    // A one-token budget admits only the newest user message.
+    build_checkpoint_history_with_limit(
+        &Default::default(),
+        items,
+        start,
+        /*max_tokens*/ 1,
+        &FileAudioDurations::default(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn checkpoint_keeps_the_step_before_the_call_and_adds_no_summary() {
+    let items = checkpoint_fixture();
+    let view = checkpoint_items(&items, 0);
+    // The original task is pinned and the late message fits the budget. The
+    // patch step stays whole beside the call, and the first step is replaced.
+    let expected = [0, 4, 5, 6, 7, 8].map(|pos| items[pos].clone());
+    assert_eq!(view, expected);
+    assert!(view.iter().all(|envelope| {
+        crate::event_mapping::parse_turn_item(&envelope.item).is_none_or(|item| {
+            !matches!(item, TurnItem::UserMessage(user) if is_summary_message(&user.message()))
+        })
+    }));
+    codex_history::ToolJournalScan::check_replacement(&items, &view).unwrap();
+
+    // Compaction is unchanged: it keeps only the latest step and adds a summary.
+    let compacted = build_compacted_history_with_limit(
+        &Default::default(),
+        &items,
+        "summary",
+        /*max_tokens*/ 1,
+        &FileAudioDurations::default(),
+    )
+    .unwrap();
+    assert_eq!(compacted[..4], [0, 6, 7, 8].map(|pos| items[pos].clone()));
+    assert_eq!(compacted.len(), 5);
+}
+
+#[test]
+fn checkpoint_with_one_step_keeps_the_task_and_the_call() {
+    let items = [
+        annotated(vec![user_message("original task")]),
+        journaled_step("only", "checkpoint", json!({"summary": "s"}), "accepted").to_vec(),
+    ]
+    .concat();
+    assert_eq!(checkpoint_items(&items, 0), items);
+}
+
+#[test]
+fn checkpoint_start_point_keeps_earlier_items_as_recorded() {
+    let items = checkpoint_fixture();
+    // Start after the first step. It and the task stay as recorded, and the
+    // middle message is replaced because it is past the start and over budget.
+    let view = checkpoint_items(&items, 3);
+    assert_eq!(view, [0, 1, 2, 4, 5, 6, 7, 8].map(|pos| items[pos].clone()));
+    codex_history::ToolJournalScan::check_replacement(&items, &view).unwrap();
+
+    // Messages before the start cost no budget, so the late one still fits.
+    let view = checkpoint_items(&items, 6);
+    assert_eq!(view, items);
+
+    // A start at the end keeps everything.
+    assert_eq!(checkpoint_items(&items, items.len()), items);
+}
+
+#[test]
+fn checkpoint_refuses_a_bad_start_or_an_incomplete_step() {
+    let items = checkpoint_fixture();
+    let build = |items: &[ResponseItemEnvelope], start| {
+        build_checkpoint_history_with_limit(
+            &Default::default(),
+            items,
+            start,
+            COMPACT_USER_MESSAGE_MAX_TOKENS,
+            &FileAudioDurations::default(),
+        )
+        .unwrap_err()
+        .to_string()
+    };
+    assert!(build(&items, items.len() + 1).contains("past the end"));
+    assert!(build(&items, 2).contains("inside a tool step"));
+    // An earlier step without its result is an uncertain outcome.
+    let mut broken = items.clone();
+    broken.remove(5);
+    assert!(build(&broken, 0).contains("uncertain tool outcome"));
+}

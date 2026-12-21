@@ -963,15 +963,8 @@ pub(crate) fn retain_latest_tool_group(
     let group = codex_history::ToolJournalEntry::latest_group(items).map_err(|reason| {
         CodexErr::Fatal(format!("cannot safely compact tool journal: {reason}"))
     })?;
-    if let Some(&first) = group.first() {
-        if first > 0
-            && crate::client::is_chat_group_message(&items[first - 1].item, &items[first].item)
-        {
-            selected.insert(first - 1, items[first - 1].clone());
-        }
-        for pos in group {
-            selected.insert(pos, items[pos].clone());
-        }
+    if !group.is_empty() {
+        retain_tool_group(items, &group, selected);
         // The ordinary rolling user budget favors recent constraints. Keep
         // the original task even when later messages fill that budget.
         if let Some((pos, _)) = annotated_user_messages(items).next() {
@@ -979,6 +972,37 @@ pub(crate) fn retain_latest_tool_group(
         }
     }
     Ok(())
+}
+
+/// Keep the journaled step before the latest one. When a `checkpoint` call is
+/// the latest step, this is the patch or failing test its summary describes,
+/// and the call must not displace it.
+fn retain_tool_group_before_latest(
+    items: &[ResponseItemEnvelope],
+    selected: &mut BTreeMap<usize, ResponseItemEnvelope>,
+) -> CodexResult<()> {
+    let group = codex_history::ToolJournalEntry::group_before_latest(items).map_err(|reason| {
+        CodexErr::Fatal(format!("cannot safely compact tool journal: {reason}"))
+    })?;
+    retain_tool_group(items, &group, selected);
+    Ok(())
+}
+
+fn retain_tool_group(
+    items: &[ResponseItemEnvelope],
+    group: &[usize],
+    selected: &mut BTreeMap<usize, ResponseItemEnvelope>,
+) {
+    let Some(&first) = group.first() else {
+        return;
+    };
+    if first > 0 && crate::client::is_chat_group_message(&items[first - 1].item, &items[first].item)
+    {
+        selected.insert(first - 1, items[first - 1].clone());
+    }
+    for &pos in group {
+        selected.insert(pos, items[pos].clone());
+    }
 }
 
 /// Run the journal checks of [`retain_latest_tool_group`] and
@@ -1007,6 +1031,93 @@ fn build_compacted_history_with_limit(
         /*window_features*/ None,
     );
     retain_latest_tool_group(items, &mut selected)?;
+    let mut history = select_user_messages_and_active(active, items, selected, max_tokens);
+
+    let summary_text = if summary_text.is_empty() {
+        "(no summary available)".to_string()
+    } else {
+        summary_text.to_string()
+    };
+
+    history.push(ResponseItemEnvelope::new(ContextualUserFragment::into(
+        CompactionSummary::new(summary_text),
+    )));
+
+    Ok(history)
+}
+
+/// Build the view a `checkpoint` call asks for, before the instructions are
+/// rendered again.
+///
+/// Items before `start` stay as recorded. From `start` on, the inherited
+/// compaction rules choose what stays: pinned items, the original task, the
+/// newest user messages within the 20,000-token budget and the active input
+/// context. Two journaled steps also stay whole: the latest, which is the
+/// `checkpoint` call and its result, and the one before it, which the call
+/// must not displace. The summary is the call's own argument, so no summary
+/// item is added.
+///
+/// With `start` at 0 the caller renders the instructions again from the
+/// current state, as compaction does. A later start keeps them as recorded.
+#[expect(dead_code, reason = "the checkpoint tool calls this in Stage B step 3")]
+pub(crate) fn build_checkpoint_history(
+    history: &ContextManager,
+    start: usize,
+) -> CodexResult<Vec<ResponseItemEnvelope>> {
+    build_checkpoint_history_with_limit(
+        &ActiveInputContext::from_history(history),
+        history.annotated_items(),
+        start,
+        COMPACT_USER_MESSAGE_MAX_TOKENS,
+        &history.file_audio_durations,
+    )
+}
+
+fn build_checkpoint_history_with_limit(
+    active: &ActiveInputContext<'_>,
+    items: &[ResponseItemEnvelope],
+    start: usize,
+    max_tokens: usize,
+    audio_durations: &FileAudioDurations,
+) -> CodexResult<Vec<ResponseItemEnvelope>> {
+    if start > items.len() {
+        return Err(CodexErr::Fatal(format!(
+            "checkpoint start {start} is past the end of a {}-item history",
+            items.len()
+        )));
+    }
+    if codex_history::ToolJournalEntry::splits_group(items, start) {
+        return Err(CodexErr::Fatal(
+            "checkpoint start falls inside a tool step".to_string(),
+        ));
+    }
+    // Selecting the kept prefix first stops the rules below from rewriting it
+    // or charging its user messages to the budget.
+    let mut selected: BTreeMap<_, _> = items[..start].iter().cloned().enumerate().collect();
+    for (position, item) in retained_client_items(
+        items,
+        audio_durations,
+        ResponseItemEnvelope::is_always_retained,
+        /*window_features*/ None,
+    ) {
+        selected.entry(position).or_insert(item);
+    }
+    retain_latest_tool_group(items, &mut selected)?;
+    retain_tool_group_before_latest(items, &mut selected)?;
+    Ok(select_user_messages_and_active(
+        active, items, selected, max_tokens,
+    ))
+}
+
+/// Add the newest user messages within `max_tokens`, newest first, and the
+/// active input context to `selected`, then return the selection in source
+/// order. Messages already selected are kept as they are and cost nothing.
+fn select_user_messages_and_active(
+    active: &ActiveInputContext<'_>,
+    items: &[ResponseItemEnvelope],
+    mut selected: BTreeMap<usize, ResponseItemEnvelope>,
+    max_tokens: usize,
+) -> Vec<ResponseItemEnvelope> {
     if max_tokens > 0 {
         let mut remaining = max_tokens;
         for (position, message) in annotated_user_messages(items).rev() {
@@ -1099,19 +1210,7 @@ fn build_compacted_history_with_limit(
         }
     }
     active.retain(items, &mut selected);
-    let mut history: Vec<_> = selected.into_values().collect();
-
-    let summary_text = if summary_text.is_empty() {
-        "(no summary available)".to_string()
-    } else {
-        summary_text.to_string()
-    };
-
-    history.push(ResponseItemEnvelope::new(ContextualUserFragment::into(
-        CompactionSummary::new(summary_text),
-    )));
-
-    Ok(history)
+    selected.into_values().collect()
 }
 
 struct CompactionResponse {
