@@ -178,9 +178,9 @@ checks are in the [plan history](skel-history.md).
 | [3.5. Integrate the Claude CLI adapter](skel-history.md#phase-35-integrate-the-claude-cli-adapter) | 2–4 | Conditional on Phase 2.6 passing and Phase 3 completion |
 | [4. Qualify both protocols](skel-history.md#phase-4-qualify-both-protocols) | 3–5 | Qualify both Responses routes and keep the Chat and Claude fixtures passing. The ChatGPT and Claude subscription routes are experimental and do not gate this phase. Pass the native Linux build and smoke suite before pruning. |
 | [6. Remove unused applications](skel-history.md#phase-6-remove-unused-applications) | 3–6 | Runs before Phase 5. The outer applications go first, then the optional runtimes, in two commits. Core stays whole. Skel's dependency tree is unchanged, the Linux suite passes and Core's own tests are accounted for. |
-| [5. Minimal prompt, minimal toolset and model-managed context](#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context) | Scope after Phase 4 | Stage A adopts the short prompt and the four tools. Stage B adopts model-chosen checkpoints with a context meter. Each becomes the default once it works through DeepSeek V4.1 Flash, on the repository Phase 6 leaves. No performance is measured here. |
+| [5. Minimal prompt, minimal toolset and model-managed context](#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context) | Scope after Phase 4 | Stage A adopts the short prompt and the four tools. Stage B adopts model-chosen checkpoints with a context meter and must also pass a Stateright model check of the tool journal. Each becomes the default once it works through DeepSeek V4.1 Flash, on the repository Phase 6 leaves. No performance is measured here. |
 | [7. Simplify the remaining repository](#phase-7-simplify-the-remaining-repository) | 2–4 | Product-only build, install and CI. The model catalog is trimmed once Phase 5 has settled the prompt. No further Core cuts. |
-| [8. Requalify context management after pruning](#phase-8-requalify-context-management-after-pruning) | Up to 2 | The Phase 5 Stage B fixtures pass on the Phase 7 build. The live DeepSeek checks are repeated only if Phase 7 changed what Skel sends. |
+| [8. Requalify context management after pruning](#phase-8-requalify-context-management-after-pruning) | Up to 2 | The Phase 5 Stage B fixtures and model check pass on the Phase 7 build. The live DeepSeek checks are repeated only if Phase 7 changed what Skel sends. |
 | [9. Benchmark and release](#phase-9-benchmark-and-release) | 3–5, plus the workload | The task set and runner, paired results for the Phase 5 defaults, compatibility record and tested rollback |
 
 ### Phase 0. Freeze the control
@@ -656,8 +656,8 @@ model no meter.
 
 | Choice | Decision | Reason |
 | --- | --- | --- |
-| Where the tool lives | A Core handler behind the setting. The handler only records the request and the turn loop replaces the history after the step's results are written, as the dormant [`new_context`](codex-rs/core/src/session/turn.rs#L859) does. | Skel's extension tools get no session access, and the journal refuses a replacement inside a tool group. Every shipped precedent read (Cline, OpenHands, MemGPT) rewrites history in the core between requests. |
-| Where the summary sits | In the arguments of the retained `checkpoint` call, and nowhere else. | The journal digest of the call matches unchanged, the text appears once and it is never a user-role message. Other agents put it in a user message, and reports against Crush, Hermes and Claude Code show such summaries re-executed as instructions. No agent keeps a summary in call arguments, so this placement is untested elsewhere. |
+| Where the tool lives | A Core handler behind the setting. The handler builds and checks the candidate, and the turn loop installs it after the step's results are written, as the dormant [`new_context`](codex-rs/core/src/session/turn.rs#L853) defers its reset to the loop. Upstream Codex scoped that request to the run and window that made it on 18 December 2026 ([#69151](https://github.com/openai/codex/pull/69151)). Skel's 20 December backport deferred that change, so Skel's copy is unscoped. The checkpoint scopes its own candidate, as step 3 says. | Skel's extension tools get no session access, and the journal refuses a replacement inside a tool group. Codex's `new_context`, OpenHands, Letta and [FreeHand PR 660](https://github.com/microsoft/FreeHand/pull/660) all rewrite history in the loop, once every call of the step has its result. Legacy Cline moved its kept range inside the handler and needed [fix-ups for its own call](https://github.com/cline/cline/blob/864419d8b0c2467ec37ccb8837ddd08f96ea31f9/apps/vscode/src/core/task/tools/handlers/CondenseHandler.ts#L28-L74). It removed these tools in June 2026. |
+| Where the summary sits | In the arguments of the retained `checkpoint` call, and nowhere else. | The journal digest of the call matches unchanged, the text appears once and it is never a user-role message. Other agents put it in a user message, and reports against Crush, Hermes and Claude Code show such summaries re-executed as instructions. Only Cline's legacy `condense` kept its summary in call arguments, and Cline removed it in June 2026, so this placement is barely tested elsewhere. |
 | Where the meter goes | The last line of each step's last tool result. | It is valid on every wire and append-only for the prompt cache. A separate system message raises an error on the Qwen3.5 chat template ([llama.cpp #20733](https://github.com/ggml-org/llama.cpp/issues/20733)), and a user message after tool results fails on Mistral templates. |
 | Scope of the fallback fixes | Unconditional on Skel's stateless routes, with no flag and no profile setting. Core already branches on stateless routes where the fallback runs. | They change only cases that fail or loop today. Phase 9 compares the setting on and off, and both arms must share the same fallback. |
 | Telling the model when | The tool description says to consider a checkpoint only once the reading passes about 85%. | Without a timing instruction, DeepSeek V4 Pro first compacted at about 40% of its budget and scored about 8 points below harness compaction ([Devoto et al.](https://arxiv.org/abs/2611.34147), small benchmarks, Pro and not Flash). The [prices](https://api-docs.deepseek.com/quick_start/pricing) point the same way, as the cost table below shows. |
@@ -685,8 +685,10 @@ to 140 steps at typical result sizes.
 the point where the replaced range starts. Stage B's tool always passes the
 start of the history, so the model sees one operation with one argument.
 A later `from_step` argument would let the model replace only the steps
-since a point it names and leave everything earlier cached, as
-[FreeHand PR 660](https://github.com/microsoft/FreeHand/pull/660) proposes.
+since a point it names and leave everything earlier cached.
+[FreeHand PR 660](https://github.com/microsoft/FreeHand/pull/660), open
+and not merged, does the same with a count of leading entries to keep,
+`{"checkpoint": N, "summary": ...}`. The name `from_step` is Skel's.
 Expose it only after the live check shows DeepSeek Flash calls `checkpoint`
 at all. The meter gains a step number in the same change.
 
@@ -789,26 +791,60 @@ uncached.
    feature requirements ([one study](https://arxiv.org/abs/2610.31778))
    and present open items as settled ([CompAct-Bench](https://arxiv.org/abs/2611.25673)).
    - **Standalone.** A response that holds `checkpoint` and any other call
-     is refused as a group in [`group_refusals`](codex-rs/core/src/session/turn.rs#L3555).
+     is refused as a group in [`group_refusals`](codex-rs/core/src/session/turn.rs#L3575).
      Nothing in it runs and each call's result says why. A response cut
      off at the output limit already runs nothing.
-   - **Validate before answering.** The handler builds the candidate view
-     and rejects it with a reason when the summary is empty, nothing older
+   - **Build once, in the handler.** The journal writes every call of a
+     step before any handler runs
+     ([`run_journaled_group`](codex-rs/core/src/session/turn.rs#L3429)),
+     and every Skel thread is journaled. So the `checkpoint` call is in
+     history when its handler runs, and its result is not. The handler
+     builds the candidate with the step 2 builder from that history plus
+     the exact result it is about to return. It renders the instructions
+     again and measures the view with the meter's own count. It rejects
+     the candidate with a reason when the summary is empty, nothing older
      exists to replace, or the candidate is not under the low-water mark.
      A rejection leaves the view unchanged. When the cause is one the
      model cannot fix, such as retained messages that alone pass the mark,
-     the result says not to try again.
-   - **Answer, then install.** An accepted call's result is one line, the
-     meter with the numbers the new view will have, such as
-     `checkpoint accepted. context: 9,800 of 244,800 tokens (4%)`. It gets
-     no second meter line. The turn loop installs the candidate before the
-     next request, ahead of the fallback if both are due in the same step.
-     The install goes through `replace_compacted_history`. If that check
-     fails, the turn fails and the earlier history stays, as it does for
-     compaction today.
+     the result says not to try again. The handler cannot run the resume
+     check itself, because that check refuses a step without its results.
+   - **Answer with the measured view.** An accepted call's result is one
+     line that says what happened, what to do next and the new reading:
+     `checkpoint accepted: your summary in this call replaces the earlier
+     conversation; continue from its next step. context: 9,800 of 244,800
+     tokens (4%)`. The number is the meter's count of the final candidate,
+     this line included: render, measure, then render once more. The
+     result gets no second meter line. The continuation clause follows
+     FreeHand PR 660, where GPT-6.3 Astra reread the log after a
+     checkpoint and ran out of turns until a confirmation note was added.
+   - **Install the stored candidate, not a rebuild.** The handler keeps
+     the candidate in turn state with its call ID and the history length
+     it was built from. After the result is written, the turn loop
+     installs that same object, but only if history grew by exactly that
+     result, byte for byte. Otherwise it drops the candidate, and the
+     thread goes on with its full history, as after a crash. The check is
+     needed because the journal's step digest covers the calls and not the
+     text of their results. The install runs before the next request,
+     ahead of the fallback and before pending user input is recorded. It
+     goes through `replace_compacted_history`, which runs the resume check
+     and stores the view by value, so a cold resume replays exactly what
+     was validated. If that check fails, the turn fails and the earlier
+     history stays, as it does for compaction today. Every precedent
+     found keeps the measured view and the installed one identical this
+     way, by installing or saving the object it measured.
    - **A crash before the install loses only the checkpoint.** The thread
      resumes with its full history, and the next reading shows the real
-     size. Nothing installs it on resume.
+     size. Nothing installs it on resume. For one step the model then sees
+     "accepted" above the old history. If the live check shows the model
+     acting on that line, install the checkpoint on resume from its
+     durable call and result instead, as OpenHands treated a request that
+     had no condensation after it.
+   - **Keep the call and its result last.** The resume rules require the
+     latest step in the new view, and the summary is the call's argument.
+     PR 660 drops its checkpointing call because that call is a shell
+     command that only makes sense with the old history. Skel's call is
+     the summary itself, so that reason does not apply. No shipped tool
+     keeps both, so the live check confirms the model continues from it.
    - **Keep the request's tool declarations identical** on the checkpoint
      step and after it. The step is an ordinary model step, so nothing
      changes them.
@@ -854,14 +890,18 @@ too. The checkpoint and meter cases run on the Responses routes only.
   must end with a smaller request and no loop;
 - Fallback: a pass that cannot get under 90% of the trigger, which must
   end the turn with the context-full error and no second pass;
-- an accepted checkpoint, with the expected view, a result that carries
-  the new reading, and unchanged tool declarations in the next request;
+- an accepted checkpoint, with the expected view, a result whose reading
+  equals the next request's meter reading, and unchanged tool
+  declarations in the next request;
+- an item other than the result recorded after the call, which must drop
+  the candidate and keep the full history;
 - a cold resume that sends the same request;
 - each rejection: a sibling call, an empty summary, nothing to replace and
   a candidate over the mark;
 - a response cut off inside a `checkpoint` call;
 - a crash between the result and the install, which must resume with the
-  full history and run no command twice;
+  full history, run no command twice and show the real size in the next
+  reading;
 - a late user instruction that survives in order, with the superseded one
   still superseded;
 - an `AGENTS.md` rule that holds after a checkpoint, a fallback compaction
@@ -872,11 +912,59 @@ too. The checkpoint and meter cases run on the Responses routes only.
   setting off;
 - a Chat profile that names the setting, which must be refused at start.
 
+**Model check the journal with Stateright.** Proposed on 21 December 2026
+and made part of the exit check the same day. Write it before step 3.
+The fixtures test the crash points someone listed. A
+[Stateright](https://github.com/stateright/stateright) model tries every
+order of the same actions within a small bound, and each
+failure it finds is an action sequence that becomes a fixture. Allow about
+1–2 days.
+
+- **What it models.** A model step of one or two calls, with or without
+  `checkpoint`; running a call and writing its result; another item
+  recorded after the call; the install; the fallback; a crash; and resume.
+  It counts each call's side effects. It is a plain `Model`, not
+  Stateright's actor model, since Skel keeps one foreground thread and
+  serial mutations.
+- **What runs for real.** On resume the model turns its rollout into real
+  records with `ToolJournalEntry::group` and `into_outcome`, and installed
+  views into `RolloutItem::Compacted`. Then `ToolJournalScan` decides
+  whether the thread may resume. The turn loop is modeled by hand, so the
+  recovery fixtures still prove the code matches it. Torn and retried
+  rollout lines, which [`check_tool_journal`](codex-rs/thread-store/src/local/live_writer.rs#L508)
+  handles before the scan, stay with the fault-injection fixtures.
+- **Properties.** Always: no side effect runs twice; a resumed thread has
+  no step without its results; every installed view passes
+  `check_replacement`; a candidate is never installed after history grew
+  by anything but its result; and a cold resume rebuilds the installed
+  view, apart from developer messages while that question below is open.
+  Sometimes: a checkpoint is installed, and a resume is refused, so the
+  model cannot pass vacuously. No `eventually`, which Stateright 0.31
+  checks only on acyclic paths and without fairness.
+- **Bound.** Three steps, two calls a step and two crashes: thousands of
+  states and a few seconds a run.
+- **Where it lives.** An integration test,
+  `codex-rs/history/tests/journal_model.rs`, with `stateright = "=0.31.0"`
+  as a dev-dependency of `codex-history`. Core is not edited and the
+  `skel` binary's tree is unchanged. Four packages join the test graph:
+  `stateright`, `choice`, `id-set` and `nohash-hasher`. Every other
+  dependency is already locked. Regenerate `MODULE.bazel.lock`, fetch the
+  crates once for offline builds and run `cargo deny`, since `id-set`
+  gives its license as `MIT/Apache-2.0`.
+- **Pin.** Stateright's unreleased master replaces `Model::properties` and
+  the checker builder. Port when 0.32 is released, not before.
+- **Later.** A second model in a Core unit test can call the real
+  `build_checkpoint_history_with_limit`, as `compact_tests.rs` already
+  does.
+
 **Exit check.** Stage A has passed its check. On macOS and Linux, the
 fixtures above pass: the fallback cases on both protocols, the rest on
 Responses. Earlier constraints survive, superseded instructions stay
-superseded and side effects occur once. With the setting off, a new thread
-has runtime-only behavior. The live check passes on DeepSeek Flash.
+superseded and side effects occur once. The Stateright model passes: no
+`always` property fails, both `sometimes` properties are reached, and
+each failure it found along the way is now a fixture. With the setting
+off, a new thread has runtime-only behavior. The live check passes on
+DeepSeek Flash.
 Document rollback. Freeze this build as the base for Phases 7 and 8.
 
 **Rollback.** Turning the setting off applies to new threads. The setting
@@ -905,7 +993,15 @@ design on this model.
   ([CTXAgent](https://arxiv.org/abs/2610.34425),
   [FreeHand #457](https://github.com/microsoft/FreeHand/issues/457)).
 - Cline and OpenHands no longer ship their model-callable compaction
-  tools, and goose declined one in October 2026.
+  tools, and goose declined one in October 2026
+  ([#13084](https://github.com/aaif-goose/goose/issues/13084)).
+- No shipped tool keeps both its call and its result in the new view, or
+  tells the model the new size in its result. Sizes go to the client.
+  The nearest case is Crush's harness-written footer, and goose removed a
+  countdown after an agent read it as an order to stop. Both choices are
+  Skel's own and rest on the live check. This survey of Codex, Cline,
+  OpenHands, FreeHand, Pi, oppi, goose, Crush, Hermes, Letta, LangGraph
+  and the Anthropic and OpenAI APIs was made on 21 December 2026.
 - With cached input this cheap, a checkpoint on DeepSeek is for fitting
   the window and keeping the context useful. Whether a leaner context
   improves DeepSeek Flash's answers is unmeasured.
@@ -918,6 +1014,11 @@ design on this model.
 **Open.** Whether to show the meter only once the reading passes 50%.
 Below that it cannot change a decision under the 85% guidance, and hiding
 it removes any early-stop risk from short tasks.
+
+**Open.** Whether a cold resume renders the developer messages again, as
+upstream Codex appears to. If it does, a resumed view differs from the
+installed one in those messages, and the resume fixture compares the
+rest.
 
 Out of the plan: the `from_step` argument until the condition above is
 met, removal or masking of single results chosen by the model, a kept
@@ -973,13 +1074,14 @@ is already built without the old applications. Only Phase 7 can still change
 what the model sees, through the catalog trim and the startup changes. Compare
 the serialized requests of the Stage B and Phase 7 builds on both release routes.
 
-- **If they match**, run the Stage B fixtures on the Phase 7 build.
+- **If they match**, run the Stage B fixtures and model check on the
+  Phase 7 build.
 - **If they differ**, also repeat the Stage A and Stage B live checks on
   DeepSeek Flash.
 
-**Exit check.** The Stage B fixtures pass on the Phase 7 build on macOS and
-Linux. Every change in the requests is explained, and the live checks are
-repeated if there was one.
+**Exit check.** The Stage B fixtures and model check pass on the Phase 7
+build on macOS and Linux. Every change in the requests is explained, and
+the live checks are repeated if there was one.
 
 ### Phase 9. Benchmark and release
 
