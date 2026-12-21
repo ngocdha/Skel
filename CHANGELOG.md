@@ -19,6 +19,24 @@
   setting keeps its value. Both are part of the route fingerprint, so a
   `hosted_responses` thread recorded before this change resumes only with
   `--confirm-legacy-route`, or with both set to `false` in its profile.
+- Backported upstream Codex `2c501b73b5`
+  ([#69666](https://github.com/openai/codex/pull/69666)) on 21 December 2026:
+  `apply_patch` looks up the Git root for diff display at its first patch in
+  an environment, instead of every turn waiting for that lookup at start. A
+  repository created after the first request is now found too. The conflicts
+  were API drift only: Skel keeps its `ToolEmitter::apply_patch_for_environment`
+  and string environment IDs. Reviewed `ad29dc197a..e22a98b11e`
+  (through #69799); future backports should start from `e22a98b11e`.
+  - **Not applicable:** `b703687baf`
+    ([#68097](https://github.com/openai/codex/pull/68097)), deferred on 20
+    December. It fixes the standalone network proxy's policy-socket mode,
+    which upstream added in #68043 and #68070. Skel has neither, so its proxy
+    has no controller connection to outlive.
+  - **Low priority:** `b3c82d4066`
+    ([#69715](https://github.com/openai/codex/pull/69715)) changes only how
+    temporary-directory grants are reported in the legacy sandbox format.
+    The other commits in the range touch the TUI, MCP, Apps, Windows,
+    Guardian, Code Mode or CI, which Skel removed or leaves off.
 - Backported 26 upstream Codex security and performance commits on 20 December
   2026 after reviewing `e783d554bf..ad29dc197a` (through `2026-12-20 09:47 UTC`,
   #69577). Future backports should start from `ad29dc197a`.
