@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The local compaction fallback now always shrinks the request on stateless
+  routes (device Responses, custom hosted Responses and Chat). A failed or
+  invalid summary masks older tool results instead of ending the turn, an
+  oversized newest group is cut head and tail, and a view over 90% of the
+  trigger ends the turn with a context-full error. Each pass aims for half
+  of the trigger. There is no setting. Core edits: `compact.rs`, the new
+  `compact_shrink.rs` and the overflow retry in `session/turn.rs`. See
+  [When the context fills](docs/skel/README.md#when-the-context-fills).
 - `skel_tools` and `skel_prompt` are now on by default for the
   `hosted_responses` route (DeepSeek), after both live DeepSeek checks passed
   with them on. Other routes keep them off. A profile that names either

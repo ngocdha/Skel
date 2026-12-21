@@ -2341,7 +2341,12 @@ async fn run_sampling_request(
         incremental_tools,
     );
     let mut retry_state = ResponsesStreamRetryState::default();
-    let mut recovered_overflow = false;
+    // A fallback pass just before this step counts as its one recovery, so a
+    // step that overflows again after a pass ends the turn.
+    let mut recovered_overflow = turn_context
+        .extension_data
+        .remove::<crate::compact_shrink::FallbackPassInstalled>()
+        .is_some();
     let mut initial_input = Some(input);
     let mut audio_recovery = crate::compact_audio::Recovery::default();
     let mut notify_messages = Vec::new();
@@ -2502,6 +2507,10 @@ async fn run_sampling_request(
                         && compact_stateless_overflow(&sess, &step_context, client_session).await?
                     {
                         recovered_overflow = true;
+                        // The retry below is this step; the next step starts clean.
+                        turn_context
+                            .extension_data
+                            .remove::<crate::compact_shrink::FallbackPassInstalled>();
                         if run_pending_session_start_hooks(
                             &sess,
                             &turn_context,
