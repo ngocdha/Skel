@@ -629,7 +629,19 @@ adopted here without a comparison against runtime-only compaction.
    replacing the history. Keep the Stage A coding tools unchanged.
    - Show a one-line meter after each step with the tokens in use and the
      window size, as Freehand does. A model cannot time a checkpoint it
-     has no way to see coming.
+     has no way to see coming. State it as a plain reading, such as
+     `context: 41,200 of 128,000 tokens`, never as tokens remaining.
+     goose removed a per-turn countdown after an agent read it as an
+     order to stop ([#12897](https://github.com/aaif-goose/goose/issues/12897)).
+   - Give the summary a short outline in the tool description: the user's
+     intent, files touched with their key lines, errors and fixes quoted
+     verbatim, pending tasks, current work and the next step. This follows
+     goose's in-band summary and targets the early fact the live check
+     looks for.
+   - Keep the request's tool declarations identical on the checkpoint
+     step, so the provider's prompt cache survives. goose sends no tools
+     while it compacts and loses the cache from the first token
+     ([#13912](https://github.com/aaif-goose/goose/issues/13912)).
 2. **Keep the record with the runtime.** Leave the rollout, route, approvals,
    call IDs and outcomes append-only. Treat the summary as untrusted model
    text scoped to its thread. It cannot override instructions, grant
@@ -640,17 +652,34 @@ adopted here without a comparison against runtime-only compaction.
    test it summarizes. Require the candidate to fit with room for the next
    answer and to shrink the request. On failure keep the previous view and
    return the reason. A cold restart must rebuild the accepted view.
+   - Put `AGENTS.md` and the other trusted instructions back after every
+     checkpoint and every fallback compaction. goose does not restore
+     subdirectory instructions right after compaction
+     ([#14307](https://github.com/aaif-goose/goose/issues/14307)).
+   - The fallback must always shrink the request. When its summary fails
+     or does not shrink, or when the newest result alone fills the window,
+     drop older tool results until the request fits, rather than stop or
+     retry the same summary. goose has looped on an oversized latest message
+     ([#13569](https://github.com/aaif-goose/goose/issues/13569)). goose's
+     fallback drops tool results from the middle outward in steps of 0, 10,
+     20, 50 and 100 percent, and compacts at most twice after a context
+     error. Check what the inherited Codex fallback does before changing it.
 4. **Check it through DeepSeek.** Run one task with the window set small
    enough that the context fills quickly, at `high` effort. Put a fact the
    runtime does not pin in early output. Confirm that the model calls
    `checkpoint` before the fallback runs, that the task still completes
    with the early fact intact, and that a cold resume rebuilds the same
    view. Run one short repair as well, to confirm the meter and the extra
-   declaration do not break a task that never fills the window.
+   declaration do not break a task that never fills the window. In both
+   runs, check that the model does not end its turn early because of the
+   meter reading.
 
 **Exit check.** Stage A has passed its check. On macOS and Linux, exercise both protocols with local
 fixtures covering forced compaction, interruption, cold resume, late
-instructions, invalid checkpoints and session isolation. Verify
+instructions, invalid checkpoints and session isolation. Add a fixture
+whose `AGENTS.md` rule must still hold after a checkpoint, a fallback
+compaction and a cold resume, and one whose newest tool result alone
+overflows the window, which must end with a smaller request and no loop. Verify
 that earlier constraints survive, superseded instructions stay superseded
 and side effects occur once. Turning the setting off restores runtime-only
 behavior without losing history. The live check passes on DeepSeek Flash.
@@ -1150,8 +1179,8 @@ is a useful precedent for distinguishing full output from a failed save.
 ## Design precedents
 
 Only the Freehand prompt, the Pi toolset and oppi's tool-result findings
-enter Phase 5. Other ideas are background references or existing
-correctness requirements.
+enter Phase 5, with goose's compaction failures as Stage B checks. Other
+ideas are background references or existing correctness requirements.
 
 | Design choice | Implementation and trade-off |
 | --- | --- |
@@ -1159,6 +1188,7 @@ correctness requirements.
 | DeepSeek Harness's separation of persistent events and live streaming | Freeze model, policy, schema order and context for each step. Reuse the existing rollout and tool IDs across retries. Commit results once. Leave the plugin framework out. [DeepSeek architecture](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/architecture.md) |
 | Pi's small tool set and incomplete-call handling | Adopt the minimal shell, `read` and one editor, which is `apply_patch`. If patches keep failing, test one JSON edit operation as an optional experiment. Treat incomplete arguments as invalid. [Pi tools](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/index.ts) and [loop](https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts) |
 | oppi's tool results, drawn from Harness Leaderboard trajectories | Return the changed lines after a patch, weight cut output toward the tail, drop progress-bar frames, name every parameter in an argument error and keep the prompt to the tools that exist. oppi is Pi 1.2.0 with its tools and prompt replaced, and it keeps Pi's compaction, so it informs Stage A only. Its numbers come from other harnesses and models, and oppi has no published score of its own. The repository has no license, so take the ideas and none of the code. [oppi at 0448f03](https://github.com/huggingface/oppi/blob/0448f034eb/README.md) |
+| goose's compaction and its failures | Word the context meter as a reading, outline the checkpoint summary, keep tool declarations stable while checkpointing, restore project instructions after every compaction and make the fallback always shrink the request. Leave out its toolshim second model, LLM approval judge and per-call summaries, and keep Skel's head-and-tail output cut over goose's tail-only preview. Reviewed on 21 December 2026. [goose at d7dcf76](https://github.com/aaif-goose/goose/tree/d7dcf763dfddd8e2fe123320fcee593c555406e6) |
 | OpenCode's bounded observations and recovery | Page reads, require unique matches for replacements, preserve recent exchanges and allow one bounded overflow recovery. Skip speculative background summaries on a single local model. [Tools](https://opencode.ai/docs/tools/) and [compaction](https://opencode.ai/docs/compaction/) |
 | Aider's model-specific edit format | Select the working edit format in a tested profile. Avoid runtime model routing or maintaining a large compatibility table. Defer a repository map until failed localization dominates. [Edit formats](https://aider.chat/docs/more/edit-formats.html) and [repository map](https://aider.chat/docs/repomap.html) |
 
