@@ -7,8 +7,11 @@
   invalid summary masks older tool results instead of ending the turn, an
   oversized newest group is cut head and tail, and a view over 90% of the
   trigger ends the turn with a context-full error. Each pass aims for half
-  of the trigger. There is no setting. Core edits: `compact.rs`, the new
-  `compact_shrink.rs` and the overflow retry in `session/turn.rs`. See
+  of the trigger. A summary started by the trigger now declares the step's
+  tools, so it shares the provider's prompt cache; one after an overflow
+  still leaves them out to make room. There is no setting. Core edits:
+  `compact.rs`, the new `compact_shrink.rs`, and the overflow retry and
+  the shared tool declarations in `session/turn.rs`. See
   [When the context fills](docs/skel/README.md#when-the-context-fills).
 - `skel_tools` and `skel_prompt` are now on by default for the
   `hosted_responses` route (DeepSeek), after both live DeepSeek checks passed

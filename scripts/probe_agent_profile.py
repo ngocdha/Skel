@@ -86,6 +86,17 @@ def select_cli(parser, args):
     return Cli(str(Path(binary).resolve()), args.cli)
 
 
+# Skel's summary request ends with this prompt. On stateless routes it also
+# declares the step's tools, so the tools field no longer tells it apart.
+SUMMARY_MARKER = "CONTEXT CHECKPOINT COMPACTION"
+
+
+def asks_for_summary(request):
+    """Whether a Chat or Responses request is a local summary request."""
+    items = request.get("messages") or request.get("input") or []
+    return bool(items) and SUMMARY_MARKER in json.dumps(items[-1])
+
+
 def encode(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
 

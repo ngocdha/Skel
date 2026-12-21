@@ -12,6 +12,7 @@ use crate::client_common::SamplingEvent;
 use crate::compact_pending_input::is_retained_pending_mail;
 use crate::compact_remote_v2::retained_client_items;
 use crate::compact_shrink::FallbackPassInstalled;
+use crate::compact_shrink::OverflowRecovery;
 use crate::compact_shrink::ShrinkLimits;
 use crate::compact_shrink::context_full_error;
 use crate::compact_shrink::cut_newest_group;
@@ -336,6 +337,26 @@ async fn run_compact_task_inner_impl(
     // Reuse one client session so turn-scoped state (sticky routing and websocket incremental
     // request tracking) survives retries within this compact turn.
     let mut client_session = sess.services.model_client.new_session();
+    // A fallback summary started by the trigger declares the step's tools.
+    // Without them its prefix differs from every other request and misses
+    // the provider's cache, as live DeepSeek runs showed. A tool call in the
+    // reply is still rejected, and the pass then moves to masking. After an
+    // overflow the catalog is left out to make room.
+    let after_overflow = turn_context
+        .extension_data
+        .get::<OverflowRecovery>()
+        .is_some();
+    let fallback_tools = if shrink.is_some() && !after_overflow {
+        let incremental = sess
+            .current_window_uses_incremental_tools(&step_context)
+            .await;
+        Some(crate::session::turn::prompt_tools(
+            &step_context,
+            incremental,
+        ))
+    } else {
+        None
+    };
     let summary_result = loop {
         // Clone is required because of the loop
         let mut turn_input = history
@@ -367,13 +388,17 @@ async fn run_compact_task_inner_impl(
         } else {
             fallback_instructions.clone()
         };
-        let prompt = Prompt {
+        let mut prompt = Prompt {
             input: turn_input,
             base_instructions,
             prompt_cache_ttl: turn_context.prompt_cache_ttl,
             cyber_access_program: turn_context.cyber_access_program,
             ..Default::default()
         };
+        if let Some(tools) = &fallback_tools {
+            prompt.tools = Arc::clone(tools);
+            prompt.parallel_tool_calls = true;
+        }
         let responses_metadata = sess
             .compaction_responses_metadata(&step_context, compaction_metadata)
             .await;

@@ -238,8 +238,16 @@ step from independently requesting the same action.
 ### When the context fills
 
 Device Responses, custom hosted Responses, Claude Code and both Chat routes
-use the selected model to summarize history without tools. Built-in OpenAI
-Responses uses native remote compaction.
+use the selected model to summarize history. On the stateless routes a
+summary started by the compaction trigger declares the same tools as a model
+step, so its prefix matches the provider's cache, but a tool call in the
+reply is refused. A summary that recovers from an overflow leaves the tools
+out, since the request that overflowed carried them.
+In live DeepSeek compaction trials on 21 December 2026, 21–80% of the
+summary request's input was cached without the tools and 96–98% with
+them. The last rows of the [live results](deepseek-live.jsonl) hold the
+records, with each request's token counts in `usage_sequence`.
+Built-in OpenAI Responses uses native remote compaction.
 In a persistent thread with journaled calls, both paths keep the original
 task and the last complete group of calls and results alongside recent user
 messages. Chat also keeps the assistant text associated with that group.

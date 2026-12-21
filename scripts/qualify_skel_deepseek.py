@@ -96,6 +96,29 @@ model_post_turn_compact_threshold_percent = 20
     return text
 
 
+def usage_sequence(records):
+    """Each response's reported input, cached input and total tokens, in
+    order, with "compacted" where a checkpoint was installed. The usage just
+    before a checkpoint is its summary request's. Numbers only."""
+    sequence = []
+    for r in records:
+        if r["type"] == "compacted":
+            sequence.append("compacted")
+        elif (
+            r["type"] == "event_msg"
+            and r["payload"].get("type") == "token_count"
+            and r["payload"].get("info")
+        ):
+            usage = r["payload"]["info"]["last_token_usage"]
+            sequence.append(
+                [
+                    usage.get(k)
+                    for k in ("input_tokens", "cached_input_tokens", "total_tokens")
+                ]
+            )
+    return sequence
+
+
 def check_checkpoint(records, ticket, count=None):
     checkpoints = [r["payload"] for r in records if r["type"] == "compacted"]
     require(
@@ -211,6 +234,7 @@ def run(
                 (
                     word
                     for word in (
+                        "context window",
                         "401",
                         "402",
                         "403",
@@ -325,6 +349,7 @@ def run(
                         None,
                     ),
                     **context(records),
+                    "usage_sequence": usage_sequence(records),
                 }
             ),
             flush=True,

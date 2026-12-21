@@ -730,6 +730,12 @@ uncached.
      live check in step 6 settles this. If the request misses, send the
      step's declarations with it. A tool call in the reply is already
      rejected, and the pass then moves to masking.
+     Settled on 21 December 2026 by the existing compaction trial: without
+     the declarations 21–80% of the summary request's input was cached,
+     against 93–97% for ordinary steps, and with them 96–98%. A summary
+     started by the trigger now declares them. One recovering from an
+     overflow leaves them out, since the request that just overflowed
+     carried them and the catalog is what gives the summary room.
    - Update the [README](docs/skel/README.md#when-the-context-fills) and
      the Phase 4 recovery cases that assert the old stop.
    - Implemented on 21 December 2026 in

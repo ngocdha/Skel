@@ -10,7 +10,14 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from probe_agent_profile import CATALOG, Cli, encode, fixture_config, fixture_env
+from probe_agent_profile import (
+    CATALOG,
+    Cli,
+    asks_for_summary,
+    encode,
+    fixture_config,
+    fixture_env,
+)
 from verify_agent_routes import check_no_calls
 from verify_skel import (
     ALLOWED,
@@ -285,9 +292,10 @@ class ChatFixture(BaseHTTPRequestHandler):
         if server.case == "compact":
             # Count two bytes per token and, like llama.cpp, report it only on request.
             prompt = len(encode(request)) // 2
-            server.reported.append((prompt, bool(request.get("tools"))))
-            looping = sum(tools for _, tools in server.reported) <= LOOPS
-            if not request.get("tools"):
+            step = not asks_for_summary(request)
+            server.reported.append((prompt, step))
+            looping = sum(steps for _, steps in server.reported) <= LOOPS
+            if not step:
                 payload = frame({"content": "Summary: counter test pending."}, "stop")
             elif looping:
                 call = {
