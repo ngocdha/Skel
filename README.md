@@ -102,7 +102,11 @@ lower 95% confidence bound.
 
 The [implementation plan](skel-plan.md) details recovery, duplicate-write
 prevention, device isolation and the Linux compatibility requirements for all
-remaining phases.
+remaining phases. [Stage B](skel-plan.md#stage-b-model-managed-context) also
+plans a [Stateright](https://github.com/stateright/stateright) model of the
+tool journal. Within a small bound, it will try every order of tool calls,
+crashes, resumes and checkpoint installs against the real journal check.
+It is a test dependency only, and Stage B cannot finish until it passes.
 
 See the [changelog](CHANGELOG.md), [contributor guide](docs/contributing.md)
 and [security policy](SECURITY.md).

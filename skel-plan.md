@@ -178,9 +178,9 @@ checks are in the [plan history](skel-history.md).
 | [3.5. Integrate the Claude CLI adapter](skel-history.md#phase-35-integrate-the-claude-cli-adapter) | 2–4 | Conditional on Phase 2.6 passing and Phase 3 completion |
 | [4. Qualify both protocols](skel-history.md#phase-4-qualify-both-protocols) | 3–5 | Qualify both Responses routes and keep the Chat and Claude fixtures passing. The ChatGPT and Claude subscription routes are experimental and do not gate this phase. Pass the native Linux build and smoke suite before pruning. |
 | [6. Remove unused applications](skel-history.md#phase-6-remove-unused-applications) | 3–6 | Runs before Phase 5. The outer applications go first, then the optional runtimes, in two commits. Core stays whole. Skel's dependency tree is unchanged, the Linux suite passes and Core's own tests are accounted for. |
-| [5. Minimal prompt, minimal toolset and model-managed context](#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context) | Scope after Phase 4 | Stage A adopts the short prompt and the four tools. Stage B adopts model-chosen checkpoints with a context meter. Each becomes the default once it works through DeepSeek V4.1 Flash, on the repository Phase 6 leaves. No performance is measured here. |
+| [5. Minimal prompt, minimal toolset and model-managed context](#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context) | Scope after Phase 4 | Stage A adopts the short prompt and the four tools. Stage B adopts model-chosen checkpoints with a context meter and must also pass a Stateright model check of the tool journal. Each becomes the default once it works through DeepSeek V4.1 Flash, on the repository Phase 6 leaves. No performance is measured here. |
 | [7. Simplify the remaining repository](#phase-7-simplify-the-remaining-repository) | 2–4 | Product-only build, install and CI. The model catalog is trimmed once Phase 5 has settled the prompt. No further Core cuts. |
-| [8. Requalify context management after pruning](#phase-8-requalify-context-management-after-pruning) | Up to 2 | The Phase 5 Stage B fixtures pass on the Phase 7 build. The live DeepSeek checks are repeated only if Phase 7 changed what Skel sends. |
+| [8. Requalify context management after pruning](#phase-8-requalify-context-management-after-pruning) | Up to 2 | The Phase 5 Stage B fixtures and model check pass on the Phase 7 build. The live DeepSeek checks are repeated only if Phase 7 changed what Skel sends. |
 | [9. Benchmark and release](#phase-9-benchmark-and-release) | 3–5, plus the workload | The task set and runner, paired results for the Phase 5 defaults, compatibility record and tested rollback |
 
 ### Phase 0. Freeze the control
@@ -912,11 +912,59 @@ too. The checkpoint and meter cases run on the Responses routes only.
   setting off;
 - a Chat profile that names the setting, which must be refused at start.
 
+**Model check the journal with Stateright.** Proposed on 21 December 2026
+and made part of the exit check the same day. Write it before step 3.
+The fixtures test the crash points someone listed. A
+[Stateright](https://github.com/stateright/stateright) model tries every
+order of the same actions within a small bound, and each
+failure it finds is an action sequence that becomes a fixture. Allow about
+1–2 days.
+
+- **What it models.** A model step of one or two calls, with or without
+  `checkpoint`; running a call and writing its result; another item
+  recorded after the call; the install; the fallback; a crash; and resume.
+  It counts each call's side effects. It is a plain `Model`, not
+  Stateright's actor model, since Skel keeps one foreground thread and
+  serial mutations.
+- **What runs for real.** On resume the model turns its rollout into real
+  records with `ToolJournalEntry::group` and `into_outcome`, and installed
+  views into `RolloutItem::Compacted`. Then `ToolJournalScan` decides
+  whether the thread may resume. The turn loop is modeled by hand, so the
+  recovery fixtures still prove the code matches it. Torn and retried
+  rollout lines, which [`check_tool_journal`](codex-rs/thread-store/src/local/live_writer.rs#L508)
+  handles before the scan, stay with the fault-injection fixtures.
+- **Properties.** Always: no side effect runs twice; a resumed thread has
+  no step without its results; every installed view passes
+  `check_replacement`; a candidate is never installed after history grew
+  by anything but its result; and a cold resume rebuilds the installed
+  view, apart from developer messages while that question below is open.
+  Sometimes: a checkpoint is installed, and a resume is refused, so the
+  model cannot pass vacuously. No `eventually`, which Stateright 0.31
+  checks only on acyclic paths and without fairness.
+- **Bound.** Three steps, two calls a step and two crashes: thousands of
+  states and a few seconds a run.
+- **Where it lives.** An integration test,
+  `codex-rs/history/tests/journal_model.rs`, with `stateright = "=0.31.0"`
+  as a dev-dependency of `codex-history`. Core is not edited and the
+  `skel` binary's tree is unchanged. Four packages join the test graph:
+  `stateright`, `choice`, `id-set` and `nohash-hasher`. Every other
+  dependency is already locked. Regenerate `MODULE.bazel.lock`, fetch the
+  crates once for offline builds and run `cargo deny`, since `id-set`
+  gives its license as `MIT/Apache-2.0`.
+- **Pin.** Stateright's unreleased master replaces `Model::properties` and
+  the checker builder. Port when 0.32 is released, not before.
+- **Later.** A second model in a Core unit test can call the real
+  `build_checkpoint_history_with_limit`, as `compact_tests.rs` already
+  does.
+
 **Exit check.** Stage A has passed its check. On macOS and Linux, the
 fixtures above pass: the fallback cases on both protocols, the rest on
 Responses. Earlier constraints survive, superseded instructions stay
-superseded and side effects occur once. With the setting off, a new thread
-has runtime-only behavior. The live check passes on DeepSeek Flash.
+superseded and side effects occur once. The Stateright model passes: no
+`always` property fails, both `sometimes` properties are reached, and
+each failure it found along the way is now a fixture. With the setting
+off, a new thread has runtime-only behavior. The live check passes on
+DeepSeek Flash.
 Document rollback. Freeze this build as the base for Phases 7 and 8.
 
 **Rollback.** Turning the setting off applies to new threads. The setting
@@ -1026,13 +1074,14 @@ is already built without the old applications. Only Phase 7 can still change
 what the model sees, through the catalog trim and the startup changes. Compare
 the serialized requests of the Stage B and Phase 7 builds on both release routes.
 
-- **If they match**, run the Stage B fixtures on the Phase 7 build.
+- **If they match**, run the Stage B fixtures and model check on the
+  Phase 7 build.
 - **If they differ**, also repeat the Stage A and Stage B live checks on
   DeepSeek Flash.
 
-**Exit check.** The Stage B fixtures pass on the Phase 7 build on macOS and
-Linux. Every change in the requests is explained, and the live checks are
-repeated if there was one.
+**Exit check.** The Stage B fixtures and model check pass on the Phase 7
+build on macOS and Linux. Every change in the requests is explained, and
+the live checks are repeated if there was one.
 
 ### Phase 9. Benchmark and release
 
