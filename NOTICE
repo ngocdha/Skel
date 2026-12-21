@@ -4,3 +4,13 @@ Copyright 2025 OpenAI
 This project includes code derived from [Ratatui](https://github.com/ratatui/ratatui), licensed under the MIT license.
 Copyright (c) 2016-2022 Florian Dehau
 Copyright (c) 2023-2025 The Ratatui Developers
+
+Skel
+Copyright (c) 2026 Ngoc Ha
+
+Skel is derived from OpenAI Codex at revision e783d554bf. Code from OpenAI
+Codex, including commits later backported from it, remains under the Apache
+License 2.0 in LICENSE. Skel's own additions and modifications are licensed
+under the MIT + NO CLAUDE License (MITNC-1.0) in LICENSE-MITNC
+(SPDX-License-Identifier: LicenseRef-MITNC-1.0). A file containing both is
+subject to both licenses.
