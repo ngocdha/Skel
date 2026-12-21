@@ -604,7 +604,11 @@ def configure(server, root):
         config += WORKSPACE_ONLY
     home = root / "home"
     (home / "config.toml").write_text(config)
-    (home / "freehand.config.toml").write_text("")
+    # The custom route turns on Skel's Stage A settings unless a profile names
+    # them. These cases check the Phase 4 behavior, so name both off.
+    (home / "freehand.config.toml").write_text(
+        "[features]\nskel_tools = false\nskel_prompt = false\n" if server.custom else ""
+    )
     return env, cwd
 
 
@@ -1308,6 +1312,7 @@ def check_context_reset(cli, server, root, env, cwd):
     # Turning the feature on later must fail before a request, without
     # damaging the session.
     profile, count = home / "freehand.config.toml", len(server.requests)
+    original = profile.read_text()
     profile.write_text("[features]\ntoken_budget = true\n")
     refused = run("Confirm.", thread)
     require(
@@ -1317,7 +1322,7 @@ def check_context_reset(cli, server, root, env, cwd):
         "context feature on resume",
         refused.stderr[-500:],
     )
-    profile.write_text("")
+    profile.write_text(original)
     resumed = run("Confirm.", thread)
     require(
         resumed.returncode == 0

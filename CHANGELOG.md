@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `skel_tools` and `skel_prompt` are now on by default for the
+  `hosted_responses` route (DeepSeek), after both live DeepSeek checks passed
+  with them on. Other routes keep them off. A profile that names either
+  setting keeps its value. Both are part of the route fingerprint, so a
+  `hosted_responses` thread recorded before this change resumes only with
+  `--confirm-legacy-route`, or with both set to `false` in its profile.
 - Backported 26 upstream Codex security and performance commits on 20 December
   2026 after reviewing `e783d554bf..ad29dc197a` (through `2026-12-20 09:47 UTC`,
   #69577). Future backports should start from `ad29dc197a`.

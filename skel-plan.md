@@ -416,8 +416,19 @@ test fixes, both gaps that Linux runs could not show. A Code Mode test was
 ignored on Linux for another reason and so missed the Phase 6 change; it is
 now ignored for the removed host, like its neighbors. The detached-writer
 test compared session IDs from `ps -o sess=`, which prints 0 for every
-process on macOS, and now reads them with `getsid`. The live DeepSeek
-task has not run on macOS.
+process on macOS, and now reads them with `getsid`.
+
+On 21 December 2026 both live DeepSeek checks passed on macOS arm64, on
+`05e7f91640` plus the [PR #31](https://github.com/ngocdha/Skel/pull/31)
+review fixes, with `skel_tools` and `skel_prompt` on at `high` effort.
+The multi-step task passed its repair (52.3 s, 7 requests), its cold
+resume and `--since` extension (49.9 s) and its deliberate errors (51.3 s).
+All four tools were called, one output was cut, and the rejected argument
+and the stale patch both returned to the model. No other patch failed and
+no stream was rejected. The peak reported input was 32,781 tokens. The
+suite's two probes, zero-temperature repair and cold resume also passed,
+with a peak of 7,786 tokens. `test_skel.py` passed all 14 steps on the
+same tree.
 
 Also on 18 December 2026 the background server fixture passed. Core had sent
 SIGKILL to an exited command's process group about 50 ms after its shell
@@ -605,6 +616,14 @@ the command does not inherit.
    release routes and fix regressions before Stage B. Then turn the combined
    profile on by default. If a change cannot be made to work through
    DeepSeek, revert its commit and record why.
+   - On 21 December 2026 both settings became the default for
+     `hosted_responses` only, after the macOS live checks of that day and
+     the earlier Linux multi-step task. Every other route keeps them off,
+     since only DeepSeek has run them live. A profile that names either
+     setting keeps its value, and both stay in the route fingerprint, so
+     older `hosted_responses` threads need `--confirm-legacy-route` or both
+     set to `false`. The Phase 4 fixtures name both settings `false`
+     where they test the old behavior.
 
 **Stage A check.** The prompt and tool changes are implemented together,
 protocol and safety checks pass, the live checks pass on DeepSeek Flash,

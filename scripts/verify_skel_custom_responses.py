@@ -192,6 +192,8 @@ def check(binary, server, root, case, save):
         example.read_text()
         .replace('approval_policy = "on-request"', 'approval_policy = "never"')
         .replace("stream_max_retries = 2", "stream_max_retries = 1")
+        # These cases check the Phase 4 behavior, which the route no longer defaults to.
+        + "\n[features]\nskel_tools = false\nskel_prompt = false\n"
     )
     server.case, server.rejected_tls = case, False
     server.requests, server.attempts = [], []
