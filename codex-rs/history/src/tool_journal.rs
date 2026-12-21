@@ -35,6 +35,41 @@ impl ToolJournalEntry {
     /// from adjacent call IDs, which can be reused by a later model step.
     /// Only an unjournaled window has no group. An invalid group must stop compaction.
     pub fn latest_group(items: &[ResponseItemEnvelope]) -> Result<Vec<usize>, &'static str> {
+        Self::last_group_before(items, items.len())
+    }
+
+    /// Find the complete step before the latest one, by the same rules as
+    /// [`Self::latest_group`]. A `checkpoint` call is the latest group when it
+    /// is installed, so this is the work the call summarizes. A window with
+    /// fewer than two journaled steps has no such group.
+    pub fn group_before_latest(items: &[ResponseItemEnvelope]) -> Result<Vec<usize>, &'static str> {
+        match Self::latest_group(items)?.first() {
+            Some(&first) => Self::last_group_before(items, first),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Whether a replacement starting at `at` would keep part of a journaled
+    /// step and replace the rest. Only the step's own records count, so a
+    /// boundary between two steps is never a split.
+    pub fn splits_group(items: &[ResponseItemEnvelope], at: usize) -> bool {
+        let entry = |item: &ResponseItemEnvelope| {
+            item.metadata
+                .as_ref()
+                .and_then(|metadata| metadata.tool_journal.as_deref())
+                .map(|entry| (entry.turn.clone(), entry.step.clone()))
+        };
+        let at = at.min(items.len());
+        let before = items[..at].iter().rev().find_map(entry);
+        let after = items[at..].iter().find_map(entry);
+        before.is_some() && before == after
+    }
+
+    fn last_group_before(
+        items: &[ResponseItemEnvelope],
+        end: usize,
+    ) -> Result<Vec<usize>, &'static str> {
+        let items = &items[..end.min(items.len())];
         let mut records = items.iter().enumerate().rev().filter_map(|(pos, item)| {
             Some((pos, item.metadata.as_ref()?.tool_journal.as_deref()?))
         });
@@ -426,6 +461,61 @@ mod tests {
         assert!(scan.observe(&checkpoint(&pair("{}", "second"))).is_err());
         assert!(scan.observe(&checkpoint(&pair("{}", "unknown"))).is_err());
         scan.finish().unwrap();
+    }
+
+    #[test]
+    fn group_before_latest_skips_unjournaled_items_and_needs_two_steps() {
+        let user = || {
+            ResponseItemEnvelope::new(
+                serde_json::from_value(json!({
+                    "type":"message", "role":"user",
+                    "content":[{"type":"input_text","text":"note"}]
+                }))
+                .unwrap(),
+            )
+        };
+        let first = envelopes(&pair("{}", "first"));
+        let second = envelopes(&pair(r#"{"x":1}"#, "second"));
+        let third = envelopes(&pair(r#"{"x":2}"#, "third"));
+        let history = [
+            vec![user()],
+            first.clone(),
+            vec![user()],
+            second.clone(),
+            vec![user()],
+            third,
+        ]
+        .concat();
+        assert_eq!(ToolJournalEntry::latest_group(&history), Ok(vec![7, 8]));
+        assert_eq!(
+            ToolJournalEntry::group_before_latest(&history),
+            Ok(vec![4, 5])
+        );
+        assert_eq!(
+            ToolJournalEntry::group_before_latest(&history[..6]),
+            Ok(vec![1, 2])
+        );
+        assert_eq!(
+            ToolJournalEntry::group_before_latest(&history[..3]),
+            Ok(vec![])
+        );
+        assert_eq!(ToolJournalEntry::group_before_latest(&[user()]), Ok(vec![]));
+
+        // An incomplete earlier step is refused like an incomplete latest one.
+        let broken = [first[..1].to_vec(), second].concat();
+        assert!(ToolJournalEntry::group_before_latest(&broken).is_err());
+    }
+
+    #[test]
+    fn a_start_point_inside_a_step_splits_it() {
+        let first = envelopes(&pair("{}", "first"));
+        let second = envelopes(&pair(r#"{"x":1}"#, "second"));
+        let history = [first, second].concat();
+        let splits: Vec<_> = (0..=history.len() + 1)
+            .map(|at| ToolJournalEntry::splits_group(&history, at))
+            .collect();
+        assert_eq!(splits, [false, true, false, true, false, false]);
+        assert!(!ToolJournalEntry::splits_group(&[], 0));
     }
 
     #[test]
