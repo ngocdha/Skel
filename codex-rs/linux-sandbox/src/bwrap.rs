@@ -444,7 +444,7 @@ pub(crate) fn create_filesystem_args(
         file_system_sandbox_policy,
         cwd,
         options,
-        /*previous*/ None,
+        MountPlanning::Launch,
     )?
     .args)
 }
@@ -455,12 +455,36 @@ pub(crate) struct FilesystemPlan {
     pub(crate) masks: Arc<DaemonMasks>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum MountPlanning<'a> {
+    Launch,
+    Reuse {
+        previous: Option<&'a Arc<DaemonMasks>>,
+        cancelled: &'a dyn Fn() -> bool,
+    },
+}
+
+impl MountPlanning<'_> {
+    fn check_cancelled(self) -> Result<()> {
+        if let Self::Reuse { cancelled, .. } = self
+            && cancelled()
+        {
+            return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn create_filesystem_plan(
     file_system_sandbox_policy: &FileSystemSandboxPolicy,
     cwd: &Path,
     options: BwrapOptions<'_>,
-    previous: Option<&Arc<DaemonMasks>>,
+    planning: MountPlanning<'_>,
 ) -> Result<FilesystemPlan> {
+    let previous = match planning {
+        MountPlanning::Launch => None,
+        MountPlanning::Reuse { previous, .. } => previous,
+    };
     let masks = DaemonMasks::inspect(
         options
             .mask_wslg_distro
@@ -524,10 +548,11 @@ pub(crate) fn create_filesystem_plan(
     // to the existing matches we can see before constructing the mount overlay;
     // core tool helpers still evaluate the original patterns directly at read time.
     unreadable_roots.extend(
-        expand_unreadable_globs(
+        expand_globs(
             &resolved.unreadable_globs,
             cwd,
             options.glob_scan_max_depth.or(resolved.glob_scan_max_depth),
+            planning,
         )?
         .into_iter()
         .map(AbsolutePathBuf::into_path_buf),
@@ -1632,6 +1657,15 @@ pub fn expand_unreadable_globs(
     cwd: &Path,
     max_depth: Option<usize>,
 ) -> Result<Vec<AbsolutePathBuf>> {
+    expand_globs(patterns, cwd, max_depth, MountPlanning::Launch)
+}
+
+fn expand_globs(
+    patterns: &[String],
+    cwd: &Path,
+    max_depth: Option<usize>,
+    planning: MountPlanning<'_>,
+) -> Result<Vec<AbsolutePathBuf>> {
     if patterns.is_empty() || max_depth == Some(0) {
         return Ok(Vec::new());
     }
@@ -1641,6 +1675,7 @@ pub fn expand_unreadable_globs(
     // lets one walk handle all patterns under the same root.
     let mut patterns_by_search_root: BTreeMap<AbsolutePathBuf, Vec<String>> = BTreeMap::new();
     for pattern in patterns {
+        planning.check_cancelled()?;
         let Some((search_root, glob)) = split_glob_pattern(pattern, cwd) else {
             return Err(CodexErr::Fatal(format!(
                 "unreadable glob `{pattern}` cannot be safely expanded; use a pattern with a non-root directory prefix"
@@ -1675,8 +1710,9 @@ pub fn expand_unreadable_globs(
     // bypassing an unreadable glob match.
     let mut expanded_paths = BTreeSet::new();
     for (search_root, globs) in patterns_by_search_root {
-        let paths = glob_files(search_root.as_path(), &globs, max_depth)?;
+        let paths = glob_files(search_root.as_path(), &globs, max_depth, planning)?;
         for path in paths {
+            planning.check_cancelled()?;
             if let Some(target) = canonical_target_if_symlinked_path(path.as_path()) {
                 expanded_paths.insert(AbsolutePathBuf::from_absolute_path_checked(target)?);
             }
@@ -1726,6 +1762,7 @@ fn glob_files(
     search_root: &Path,
     globs: &[String],
     max_depth: Option<usize>,
+    planning: MountPlanning<'_>,
 ) -> Result<Vec<AbsolutePathBuf>> {
     let mut builder = OverrideBuilder::new(search_root);
     builder.allow_unclosed_class(/*yes*/ true);
@@ -1750,9 +1787,16 @@ fn glob_files(
     })?;
 
     let paths = Mutex::new(Ok(Vec::new()));
-    let threads = std::thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(12);
+
+    // Rechecks already run on blocking workers. Don't start a pool per read.
+    let rechecking = matches!(planning, MountPlanning::Reuse { .. });
+    let threads = if rechecking {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(12)
+    };
     // Include hidden and ignored files, and follow explicit symlink roots.
     // Skip child symlinks and only return regular files.
     let mut walker = ignore::WalkBuilder::new(search_root);
@@ -1760,12 +1804,21 @@ fn glob_files(
         .standard_filters(/*yes*/ false)
         .follow_links(/*yes*/ false)
         .max_depth(max_depth)
-        .overrides(overrides)
         .threads(threads);
+    // Match after polling cancellation so a directory full of nonmatches
+    // cannot hide the entire walk inside a single iterator step.
+    if !rechecking {
+        walker.overrides(overrides.clone());
+    }
     let visit = |entry: std::result::Result<ignore::DirEntry, ignore::Error>| {
         let path = match entry {
             Ok(entry) => {
-                if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+                if !entry.file_type().is_some_and(|kind| kind.is_file())
+                    || (rechecking
+                        && overrides
+                            .matched(entry.path(), /*is_dir*/ false)
+                            .is_ignore())
+                {
                     return WalkState::Continue;
                 }
                 AbsolutePathBuf::from_absolute_path_checked(entry.into_path())
@@ -1781,8 +1834,15 @@ fn glob_files(
         };
         match path {
             Ok(path) => {
-                if let Ok(paths) = &mut *paths {
-                    paths.push(path);
+                if let Ok(matches) = &mut *paths {
+                    if matches.len() == MAX_UNREADABLE_GLOB_MATCHES {
+                        *paths = Err(CodexErr::Fatal(format!(
+                            "unreadable glob expansion for {} matched more than {MAX_UNREADABLE_GLOB_MATCHES} paths",
+                            search_root.display()
+                        )));
+                        return WalkState::Quit;
+                    }
+                    matches.push(path);
                 }
             }
             Err(err) => {
@@ -1794,6 +1854,7 @@ fn glob_files(
     };
     if threads == 1 {
         for entry in walker.build() {
+            planning.check_cancelled()?;
             if visit(entry) == WalkState::Quit {
                 break;
             }
