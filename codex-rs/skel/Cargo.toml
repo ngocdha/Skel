@@ -2,7 +2,7 @@
 name = "skel"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "Apache-2.0 AND LicenseRef-MITNC-1.0"
 
 [[bin]]
 name = "skel"

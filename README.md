@@ -107,6 +107,13 @@ remaining phases.
 See the [changelog](CHANGELOG.md), [contributor guide](docs/contributing.md)
 and [security policy](SECURITY.md).
 
+## License
+
+Skel's own additions and modifications are licensed under the
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE-MITNC). Code from OpenAI Codex
+remains under the [Apache License 2.0](LICENSE). A file containing both is
+subject to both licenses. See [NOTICE](NOTICE).
+
 ## Origins
 
 Skel is an independent project derived from [OpenAI Codex](https://github.com/openai/codex)
