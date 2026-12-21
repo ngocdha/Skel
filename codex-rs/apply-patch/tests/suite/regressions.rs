@@ -147,8 +147,22 @@ async fn an_absent_blank_line_fails_instead_of_being_inserted() -> anyhow::Resul
 async fn an_addition_under_a_header_goes_after_the_header() -> anyhow::Result<()> {
     let original = "def a():\n    pass\ndef b():\n    pass\n";
     assert_eq!(
-        edit(original, "@@ def a():\n+    # added").await?.as_deref(),
+        edit(original, "@@ def a():\n+    # added")
+            .await?
+            .as_deref(),
         Some("def a():\n    # added\n    pass\ndef b():\n    pass\n")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_addition_under_a_header_at_end_of_file_goes_to_the_end() -> anyhow::Result<()> {
+    let original = "def a():\n    pass\ndef b():\n    pass\n";
+    assert_eq!(
+        edit(original, "@@ def a():\n+# end\n*** End of File")
+            .await?
+            .as_deref(),
+        Some("def a():\n    pass\ndef b():\n    pass\n# end\n")
     );
     Ok(())
 }

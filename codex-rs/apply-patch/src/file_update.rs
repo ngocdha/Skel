@@ -90,8 +90,9 @@ fn compute_replacements(
 
         if chunk.old_lines.is_empty() {
             // Pure additions go right after their header, or at the end of
-            // the file when there is none.
-            let at = if chunk.change_context.is_some() {
+            // the file when there is none or the hunk ends with
+            // `*** End of File`.
+            let at = if chunk.change_context.is_some() && !chunk.is_end_of_file {
                 line_index
             } else {
                 original_lines.len()

@@ -286,7 +286,25 @@ struct SavedOutputGuard {
 
 impl SavedOutputGuard {
     fn new(codex_home: std::path::PathBuf, thread_id: ThreadId) -> Self {
-        let lock = codex_core_api::acquire_skel_output_lock(&codex_home, &thread_id);
+        // Another startup's stale-output sweep holds a thread's lock only
+        // briefly. Wait it out, so a session does not run unlocked and have
+        // its live output cleared by the next startup.
+        let mut lock = None;
+        for attempt in 0..LOCK_ATTEMPTS {
+            if attempt > 0 {
+                std::thread::sleep(LOCK_RETRY);
+            }
+            lock = codex_core_api::acquire_skel_output_lock(&codex_home, &thread_id);
+            if lock.is_some() {
+                break;
+            }
+        }
+        if lock.is_none() {
+            eprintln!(
+                "warning: another Skel session holds thread {thread_id}; \
+                 its saved command output may be removed while this one runs"
+            );
+        }
         if lock.is_some() {
             remove_saved_output(&codex_home, &thread_id);
             remove_stale_saved_output(&codex_home, &thread_id);
@@ -308,6 +326,10 @@ impl Drop for SavedOutputGuard {
         self.lock.take();
     }
 }
+
+/// How often and how long a starting session tries for its output lock.
+const LOCK_ATTEMPTS: u32 = 20;
+const LOCK_RETRY: Duration = Duration::from_millis(25);
 
 /// The folder Core saves cut output under, one folder per thread.
 const SAVED_OUTPUT: &str = "skel-output";
@@ -563,7 +585,11 @@ mod tests {
             std::fs::write(dir.join("call.txt"), "secret").unwrap();
             dir
         };
-        let lock_path = |thread: &ThreadId| home.path().join(SAVED_OUTPUT).join(format!("{thread}.lock"));
+        let lock_path = |thread: &ThreadId| {
+            home.path()
+                .join(SAVED_OUTPUT)
+                .join(format!("{thread}.lock"))
+        };
         // A crashed run left output and possibly its lock file.
         let crashed = ThreadId::new();
         let crashed_dir = make(&crashed);

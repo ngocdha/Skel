@@ -201,8 +201,8 @@ impl OutputCheck {
                             }
                             None => self.fail("final output differs from the stream"),
                         }
-                    } else if text(Some(item), "type").is_some_and(|kind| kind.ends_with("_call")) {
-                        self.fail("unsupported tool call");
+                    } else if let Some(reason) = other_call_fault(item) {
+                        self.fail(reason);
                     }
                 }
                 if listed != self.finished_calls {
@@ -223,6 +223,25 @@ impl OutputCheck {
 
 fn text<'a>(value: Option<&'a Value>, key: &str) -> Option<&'a str> {
     value?.get(key)?.as_str()
+}
+
+/// Applies the stream's rule for a call Skel does not dispatch to an item of
+/// the final output, so both checks accept and refuse the same items: a
+/// `local_shell_call`, or a `*_call` that decodes to no known item, is
+/// unsupported, and one that does not decode at all is unreadable.
+fn other_call_fault(item: &Value) -> Option<&'static str> {
+    let kind = text(Some(item), "type")?;
+    if kind == "local_shell_call" {
+        return Some("unsupported tool call");
+    }
+    if !kind.ends_with("_call") {
+        return None;
+    }
+    match serde_json::from_value::<ResponseItem>(item.clone()) {
+        Ok(ResponseItem::Other) => Some("unsupported tool call"),
+        Ok(_) => None,
+        Err(_) => Some("unreadable output item"),
+    }
 }
 
 fn call_kind(item: Option<&Value>) -> Option<&str> {

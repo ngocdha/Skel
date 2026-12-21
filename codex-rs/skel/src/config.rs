@@ -904,11 +904,13 @@ fn protect_home(
     }
     config
         .permissions
-        .set_permission_profile(PermissionProfile::from_runtime_permissions_with_enforcement(
-            profile.enforcement(),
-            &fs,
-            network,
-        ))
+        .set_permission_profile(
+            PermissionProfile::from_runtime_permissions_with_enforcement(
+                profile.enforcement(),
+                &fs,
+                network,
+            ),
+        )
         .context("keep the Skel home read-only")?;
     ensure!(
         !writable(&config.permissions.file_system_sandbox_policy()),

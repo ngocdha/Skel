@@ -58,6 +58,15 @@
   changed lines with each patch result. DeepSeek and Unsloth Studio both
   accepted the declaration in live repairs. Threads started on those routes
   with an earlier build do not resume.
+- The route fingerprint now covers optional features that are on, such as
+  `skel_tools` and `skel_prompt`. Threads recorded with any of them on by an
+  earlier build do not resume. Threads with none on are unaffected.
+- `apply_patch` is stricter. A match that ignores indentation must be the
+  only one, lines added under an `@@` header go right after it unless the
+  hunk ends with `*** End of File`, and a move onto the file being updated
+  is refused.
+- The Responses stream check now refuses an output item whose status is not
+  `completed`, and a final output whose tool calls differ from the stream.
 
 - Deleted the [old Codex applications and optional runtimes](docs/skel/phase-6.md)
   that Skel never reaches: 46 crates, including the CLI, exec, TUI, app server,
