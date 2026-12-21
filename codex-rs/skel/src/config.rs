@@ -72,6 +72,8 @@ pub(crate) const OPTIONAL: &[Feature] = &[
     Feature::SkelTools,
     Feature::SkelPrompt,
 ];
+/// On by default for `hosted_responses`, the route tuned for DeepSeek.
+pub(crate) const STAGE_A_DEFAULTS: &[Feature] = &[Feature::SkelTools, Feature::SkelPrompt];
 const DEVICE_DISABLED: &[Feature] = &[Feature::SystemProxyFallback, Feature::RespectSystemProxy];
 
 fn supported(feature: Feature) -> bool {
@@ -736,6 +738,18 @@ pub async fn load(
             config.respect_system_proxy = false;
         }
     }
+    if route == Route::CustomResponses {
+        // The Phase 5 Stage A prompt and tools passed the live DeepSeek checks
+        // on this route, so they are its defaults. A profile, project or
+        // managed layer that names either setting keeps its own value.
+        let named = config.config_layer_stack.effective_config();
+        let named = named.get("features").and_then(|f| f.as_table());
+        for feature in STAGE_A_DEFAULTS {
+            if named.is_none_or(|features| !features.contains_key(feature.key())) {
+                config.features.set_enabled(*feature, true)?;
+            }
+        }
+    }
     // No Skel endpoint has qualified for overlapping dispatch with streaming.
     config.response_process_mode = ResponseProcessMode::AfterCompleteResponse;
     // Inference credentials must stay out of shell tools on every route.
@@ -1199,6 +1213,70 @@ stream_max_retries = 4
                     assert!(error.to_string().contains("excluding its login"), "{error}");
                 }
             }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stage_a_is_on_by_default_only_for_hosted_responses() -> anyhow::Result<()> {
+        let hosted = r#"
+[model_providers.hosted_responses]
+name = "Hosted fixture"
+base_url = "https://responses.fixture.invalid/v1"
+wire_api = "responses"
+env_key = "HOSTED_RESPONSES_API_KEY"
+"#;
+        let device = r#"
+[model_providers.fixture]
+name = "fixture"
+base_url = "http://127.0.0.1:9999/v1"
+"#;
+        use codex_core_api::Config;
+        use codex_core_api::Feature;
+        let on = |config: &Config| {
+            (
+                config.features.enabled(Feature::SkelTools),
+                config.features.enabled(Feature::SkelPrompt),
+            )
+        };
+        for (providers, id, profile, expected) in [
+            (hosted, "hosted_responses", "", (true, true)),
+            (
+                hosted,
+                "hosted_responses",
+                "[features]\nskel_tools = false\n",
+                (false, true),
+            ),
+            (
+                hosted,
+                "hosted_responses",
+                "[features]\nskel_prompt = false\n",
+                (true, false),
+            ),
+            (device, "fixture", "", (false, false)),
+            (
+                device,
+                "fixture",
+                "[features]\nskel_tools = true\n",
+                (true, false),
+            ),
+        ] {
+            let temp = tempfile::tempdir()?;
+            let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+            std::fs::write(home.join("config.toml"), providers)?;
+            std::fs::write(
+                home.join("test.config.toml"),
+                format!("model = 'fixture'\nmodel_provider = '{id}'\n{profile}"),
+            )?;
+            let config = Box::pin(load(
+                home,
+                "test".parse()?,
+                Arg0DispatchPaths::default(),
+                true,
+                None,
+            ))
+            .await?;
+            assert_eq!(on(&config), expected, "{id} with {profile:?}");
         }
         Ok(())
     }

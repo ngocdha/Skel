@@ -285,8 +285,10 @@ Skel offers at most `exec_command`, `write_stdin` (`wait_command` under
 `skel_tools`), `apply_patch`, `read` and `request_permissions`. The [list](../../codex-rs/skel/src/tools.rs) applies to
 every request on new and resumed threads. A catalog entry cannot add to it.
 
-`skel_tools` holds the Phase 5 Stage A tool changes. It is off until they
-pass the live checks on DeepSeek. It cuts shell output on line boundaries, keeping a third from the
+`skel_tools` holds the Phase 5 Stage A tool changes. They passed the live
+checks on DeepSeek, so `skel_tools` and `skel_prompt` are on by default for
+`hosted_responses` and off for every other route. A profile that sets either
+one keeps its own value. It cuts shell output on line boundaries, keeping a third from the
 head and two thirds from the tail, and drops progress-bar redraws. It renames
 `write_stdin` to `wait_command` with `session_id`, `wait`, `input` and
 `stop`, removes `shell`, `login` and `max_output_tokens` from
@@ -294,7 +296,11 @@ head and two thirds from the tail, and drops progress-bar redraws. It renames
 unknown. `read` returns plain-text pages sized like shell output, each line
 its number, a tab and the text, with a continuation note, and images on
 models that accept them. A line too long for a page gets a `sed` command
-that prints its start. Turning it on or off does not block resume.
+that prints its start. The setting is part of the thread's route, so a
+thread started with it on does not resume with it off, or the other way
+round, without `--confirm-legacy-route`. A `hosted_responses` thread started
+before the default changed was recorded with both off: set both to `false`
+in the profile to resume it as it was.
 
 Under `skel_tools`, shell output that is cut is also saved whole, after
 progress redraws are dropped, so nothing the model needs is lost. The file
@@ -334,7 +340,7 @@ resume after it.
 `skel_prompt` replaces each model's prompt with
 [Skel's own](../../codex-rs/skel/src/prompt.md), about 430 tokens. It names
 only the four tools Skel offers and tells batch runs that no one will
-answer. It is off until it passes the live checks. Your own
+answer. It is on by default for `hosted_responses` only. Your own
 `model_instructions_file` or `instructions` still wins. A thread records its
 prompt, so turning the setting off restores the old one for new threads only.
 

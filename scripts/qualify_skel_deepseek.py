@@ -88,9 +88,11 @@ model_post_turn_compact_threshold_percent = 20
         )
     if temperature is not None:
         text += f"\n[responses]\ntemperature = {temperature}\n"
-    features = [name for name, on in (("skel_tools", skel_tools), ("skel_prompt", skel_prompt)) if on]
-    if features:
-        text += "\n[features]\n" + "".join(f"{name} = true\n" for name in features)
+    # Name both settings: hosted_responses turns them on when a profile is silent.
+    text += "\n[features]\n" + "".join(
+        f"{name} = {str(on).lower()}\n"
+        for name, on in (("skel_tools", skel_tools), ("skel_prompt", skel_prompt))
+    )
     return text
 
 
