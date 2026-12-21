@@ -452,6 +452,7 @@ impl ModelClientSession {
                 client: Arc::clone(&client.state),
                 interceptors,
                 continuation: None,
+                http_completed: None,
             });
         }
         let setup = client
@@ -506,6 +507,7 @@ impl ModelClientSession {
             client: Arc::clone(&client.state),
             interceptors,
             continuation: None,
+            http_completed: None,
         })
     }
 }

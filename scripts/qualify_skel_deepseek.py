@@ -136,7 +136,7 @@ def run(
     skel_prompt=False,
 ):
     env = fixture_env(root)
-    env["PATH"] = f"{Path(sys.executable).parent}:/usr/bin:/bin"
+    env["PATH"] = f"{Path(sys.executable).resolve().parent}:/usr/bin:/bin"
     cwd = checkout(root, env)
     before = snapshot(cwd.parent)
     verify(cwd, before, False)

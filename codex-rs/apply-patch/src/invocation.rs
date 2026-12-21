@@ -176,16 +176,10 @@ pub async fn verify_apply_patch_args(
     sandbox: Option<&FileSystemSandboxContext>,
 ) -> Result<ApplyPatchAction, ApplyPatchError> {
     let ApplyPatchArgs { patch, hunks, .. } = args;
+    crate::check_distinct_targets(&hunks, /*across_hunks*/ true, cwd, fs, sandbox).await?;
     let mut changes = HashMap::new();
     for hunk in hunks {
         let path = hunk.resolve_path(cwd)?;
-        if changes.contains_key(&path) {
-            return Err(ParseError::InvalidPatchError(format!(
-                "multiple operations target {}",
-                path.inferred_native_path_string()
-            ))
-            .into());
-        }
         match hunk {
             Hunk::AddFile { contents, .. } => {
                 changes.insert(path, ApplyPatchFileChange::Add { content: contents });

@@ -388,17 +388,17 @@ async fn read_answer(
             .map_err(|_| incomplete("idle timeout"))?
             .ok_or_else(|| incomplete("EOF before [DONE]"))?
             .map_err(|_| incomplete("stream disconnected"))?;
-        remaining = remaining
-            .checked_sub(bytes.len())
-            .ok_or_else(|| incomplete("stream too large"))?;
+        // The `[DONE]` frame ends the answer. Count bytes only through it and
+        // ignore what follows, so the outcome cannot depend on how the
+        // transport split the body.
         for (i, byte) in bytes.iter().enumerate() {
+            if i >= remaining {
+                return Err(incomplete("stream too large"));
+            }
             let Some(data) = frames.byte(*byte)? else {
                 continue;
             };
             if data == "[DONE]" {
-                if bytes[i + 1..].iter().any(|b| !b.is_ascii_whitespace()) {
-                    return Err(incomplete("data after [DONE]"));
-                }
                 return Ok(());
             }
             let first_text = answer.text.is_empty();
@@ -425,6 +425,7 @@ async fn read_answer(
             }
             deadline = Instant::now() + idle;
         }
+        remaining -= bytes.len();
     }
 }
 

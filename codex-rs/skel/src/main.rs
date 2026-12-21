@@ -275,25 +275,64 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
 /// Cut command output saved for this session is only for the model to read
 /// during it. Any leftover directory from an earlier crashed run on the same
 /// thread is cleared on startup, and dropping the guard removes this session's
-/// directory on exit or panic unwind.
+/// directory on exit or panic unwind. A running session holds a lock beside
+/// its directory, so startup also clears directories that crashed sessions of
+/// other threads left behind, and never those of a live session.
 struct SavedOutputGuard {
     codex_home: std::path::PathBuf,
     thread_id: ThreadId,
+    lock: Option<codex_core_api::SkelOutputLock>,
 }
 
 impl SavedOutputGuard {
     fn new(codex_home: std::path::PathBuf, thread_id: ThreadId) -> Self {
-        remove_saved_output(&codex_home, &thread_id);
+        let lock = codex_core_api::acquire_skel_output_lock(&codex_home, &thread_id);
+        if lock.is_some() {
+            remove_saved_output(&codex_home, &thread_id);
+            remove_stale_saved_output(&codex_home, &thread_id);
+        }
         Self {
             codex_home,
             thread_id,
+            lock,
         }
     }
 }
 
 impl Drop for SavedOutputGuard {
     fn drop(&mut self) {
-        remove_saved_output(&self.codex_home, &self.thread_id);
+        if self.lock.is_some() {
+            remove_saved_output(&self.codex_home, &self.thread_id);
+        }
+        // Dropping the lock unlinks the lock file while still holding it.
+        self.lock.take();
+    }
+}
+
+/// The folder Core saves cut output under, one folder per thread.
+const SAVED_OUTPUT: &str = "skel-output";
+
+/// Removes saved output of other threads whose lock no session holds.
+fn remove_stale_saved_output(codex_home: &std::path::Path, own: &ThreadId) {
+    let base = codex_home.join(SAVED_OUTPUT);
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return;
+    };
+    let threads = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let name = name.strip_suffix(".lock").unwrap_or(&name).to_owned();
+            ThreadId::from_string(&name).ok()
+        })
+        .filter(|thread| thread != own)
+        .collect::<std::collections::HashSet<_>>();
+    for thread in threads {
+        // A live session holds its lock. Leave its output alone.
+        let Some(_lock) = codex_core_api::acquire_skel_output_lock(codex_home, &thread) else {
+            continue;
+        };
+        remove_saved_output(codex_home, &thread);
     }
 }
 
@@ -506,6 +545,53 @@ mod tests {
         assert!(!dir.exists());
         // A session that saved nothing has nothing to remove.
         remove_saved_output(home.path(), &thread_id);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn startup_clears_saved_output_that_no_live_session_holds() {
+        use std::os::unix::fs::DirBuilderExt;
+        let home = tempfile::tempdir().unwrap();
+        let make = |thread: &ThreadId| {
+            let dir = codex_core_api::skel_output_dir(home.path(), thread);
+            assert_eq!(dir.parent(), Some(home.path().join(SAVED_OUTPUT).as_path()));
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&dir)
+                .unwrap();
+            std::fs::write(dir.join("call.txt"), "secret").unwrap();
+            dir
+        };
+        let lock_path = |thread: &ThreadId| home.path().join(SAVED_OUTPUT).join(format!("{thread}.lock"));
+        // A crashed run left output and possibly its lock file.
+        let crashed = ThreadId::new();
+        let crashed_dir = make(&crashed);
+        let crashed_lock = lock_path(&crashed);
+        std::fs::write(&crashed_lock, "").unwrap();
+        // A live session in another process holds its lock.
+        let live = ThreadId::new();
+        let live_lock = SavedOutputGuard::new(home.path().to_path_buf(), live);
+        let live_dir_check = make(&live);
+        // A second guard for the same live thread must leave its output intact.
+        let duplicate = SavedOutputGuard::new(home.path().to_path_buf(), live);
+        assert!(duplicate.lock.is_none());
+        assert!(live_dir_check.join("call.txt").exists());
+        drop(duplicate);
+        assert!(live_dir_check.join("call.txt").exists());
+        // Anything that is not a thread's folder stays.
+        let other = home.path().join(SAVED_OUTPUT).join("notes");
+        std::fs::create_dir(&other).unwrap();
+
+        let guard = SavedOutputGuard::new(home.path().to_path_buf(), ThreadId::new());
+        assert!(!crashed_dir.exists());
+        assert!(!crashed_lock.exists());
+        assert!(live_dir_check.join("call.txt").exists());
+        assert!(other.exists());
+        drop(guard);
+        drop(live_lock);
+        assert!(!live_dir_check.exists());
+        assert!(!lock_path(&live).exists());
     }
 
     #[cfg(unix)]
