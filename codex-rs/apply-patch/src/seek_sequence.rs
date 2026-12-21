@@ -1,9 +1,9 @@
 /// Attempt to find the sequence of `pattern` lines within `lines` beginning at or after `start`.
 /// Returns the starting index of the match or `None` if not found. Matches are attempted with
 /// decreasing strictness: exact match, then ignoring trailing whitespace, then ignoring leading
-/// and trailing whitespace. When `eof` is true, we first try starting at the end-of-file (so that
-/// patterns intended to match file endings are applied at the end), and fall back to searching
-/// from `start` if needed.
+/// and trailing whitespace. The passes that ignore leading whitespace refuse a pattern that
+/// matches in more than one place, since indentation is all that tells those places apart.
+/// When `eof` is true, only a match that ends at the end of the file is accepted.
 ///
 /// Special cases handled defensively:
 ///  • Empty `pattern` → returns `Some(start)` (no-op match)
@@ -14,6 +14,28 @@ pub(crate) fn seek_sequence(
     pattern: &[String],
     start: usize,
     eof: bool,
+) -> Option<usize> {
+    seek(lines, pattern, start, eof, /*unique*/ true)
+}
+
+/// Find a `@@` header line. Headers are anchors that models usually write
+/// without indentation, so the first loose match is taken.
+pub(crate) fn seek_header(lines: &[String], header: &str, start: usize) -> Option<usize> {
+    seek(
+        lines,
+        std::slice::from_ref(&header.to_string()),
+        start,
+        /*eof*/ false,
+        /*unique*/ false,
+    )
+}
+
+fn seek(
+    lines: &[String],
+    pattern: &[String],
+    start: usize,
+    eof: bool,
+    unique: bool,
 ) -> Option<usize> {
     if pattern.is_empty() {
         return Some(start);
@@ -51,18 +73,28 @@ pub(crate) fn seek_sequence(
             return Some(i);
         }
     }
-    // Finally, trim both sides to allow more lenience.
-    for i in search_start..=lines.len().saturating_sub(pattern.len()) {
-        let mut ok = true;
-        for (p_idx, pat) in pattern.iter().enumerate() {
-            if lines[i + p_idx].trim() != pat.trim() {
-                ok = false;
-                break;
-            }
+    // The remaining passes ignore indentation, so one pattern can match lines
+    // in different blocks. Unless told otherwise, take a match only when it
+    // is the only one.
+    let find = |same: &dyn Fn(&str, &str) -> bool| {
+        let mut matches = (search_start..=lines.len() - pattern.len()).filter(|&i| {
+            pattern
+                .iter()
+                .enumerate()
+                .all(|(p_idx, pat)| same(&lines[i + p_idx], pat))
+        });
+        let first = matches.next();
+        if unique && matches.next().is_some() {
+            return Err(());
         }
-        if ok {
-            return Some(i);
-        }
+        Ok(first)
+    };
+
+    // Trim both sides to allow more lenience.
+    match find(&|line, pat| line.trim() == pat.trim()) {
+        Ok(Some(i)) => return Some(i),
+        Ok(None) => {}
+        Err(()) => return None,
     }
 
     // ------------------------------------------------------------------
@@ -94,20 +126,7 @@ pub(crate) fn seek_sequence(
             .collect::<String>()
     }
 
-    for i in search_start..=lines.len().saturating_sub(pattern.len()) {
-        let mut ok = true;
-        for (p_idx, pat) in pattern.iter().enumerate() {
-            if normalise(&lines[i + p_idx]) != normalise(pat) {
-                ok = false;
-                break;
-            }
-        }
-        if ok {
-            return Some(i);
-        }
-    }
-
-    None
+    find(&|line, pat| normalise(line) == normalise(pat)).unwrap_or(None)
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +22,7 @@ PROFILE = "dev-small"
 CRATES = [
     "skel",
     "codex-api",
+    "codex-apply-patch",
     "codex-arg0",
     "codex-claude-code",
     "codex-config",
@@ -80,10 +82,59 @@ def cargo_env():
     return {"RUST_MIN_STACK": str(8 * 1024 * 1024), **os.environ}
 
 
+def crate_for_path(path):
+    """Return the Cargo package name for a path under codex-rs/, if any."""
+    candidate = (ROOT / path).resolve().parent
+    while candidate != WORKSPACE and WORKSPACE in candidate.parents:
+        manifest = candidate / "Cargo.toml"
+        if manifest.is_file():
+            with manifest.open("rb") as handle:
+                return tomllib.load(handle).get("package", {}).get("name")
+        candidate = candidate.parent
+    return None
+
+
+def modified_crates(known):
+    """Find workspace crates changed vs the base branch or working tree."""
+    base = f"origin/{os.environ.get('GITHUB_BASE_REF', 'main')}"
+    diffs = [["git", "diff", "--name-only", "HEAD"]]
+    if subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", base],
+        cwd=ROOT,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    ).returncode == 0:
+        diffs.insert(0, ["git", "diff", "--name-only", f"{base}...HEAD"])
+    extra = set()
+    for cmd in diffs:
+        proc = subprocess.run(
+            cmd,
+            cwd=ROOT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            continue
+        for line in proc.stdout.splitlines():
+            name = crate_for_path(line)
+            if name and name not in known and name not in ("codex-core", "codex-linux-sandbox"):
+                extra.add(name)
+    return sorted(extra)
+
+
 def rust_tests(suite, cargo):
     packages = list(CRATES)
     if sys.platform == "linux":
         packages.append("codex-linux-sandbox")
+    extra = modified_crates(set(packages))
+    if extra:
+        print(
+            f"\n== warning: modified crates not in CRATES: {', '.join(extra)}",
+            flush=True,
+        )
     test = ["cargo", "test", *cargo, "--no-fail-fast"]
     selected = [flag for name in packages for flag in ("-p", name)]
     suite.run("changed crates", [*test, *selected], cwd=WORKSPACE, env=cargo_env())

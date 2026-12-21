@@ -1,6 +1,6 @@
 pub(super) type Replacement = (usize, usize, Vec<String>);
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum LineEnding {
     Lf,
     CrLf,
@@ -30,11 +30,12 @@ pub(super) struct SourceFile {
 impl SourceFile {
     /// Splits contents into logical lines while retaining each line ending.
     ///
-    /// The first existing ending becomes the preferred style for inserted
-    /// lines; files without an ending default to LF.
+    /// The most common ending becomes the preferred style for inserted lines,
+    /// so one stray CR does not decide it. Ties go to the first ending seen,
+    /// and files without an ending default to LF.
     pub(super) fn parse(contents: &str) -> Self {
         let mut lines = Vec::new();
-        let mut preferred_ending = None;
+        let mut counts: Vec<(LineEnding, usize)> = Vec::new();
         let mut line_start = 0;
         let mut cursor = 0;
 
@@ -50,7 +51,10 @@ impl SourceFile {
                     continue;
                 }
             };
-            preferred_ending.get_or_insert(ending);
+            match counts.iter_mut().find(|(seen, _)| *seen == ending) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((ending, 1)),
+            }
             lines.push(SourceLine {
                 text: contents[line_start..cursor].to_string(),
                 ending: Some(ending),
@@ -68,7 +72,12 @@ impl SourceFile {
 
         Self {
             lines,
-            preferred_ending: preferred_ending.unwrap_or(LineEnding::Lf),
+            // `max_by_key` keeps the last maximum, so reverse to favour the first.
+            preferred_ending: counts
+                .iter()
+                .rev()
+                .max_by_key(|(_, count)| *count)
+                .map_or(LineEnding::Lf, |(ending, _)| *ending),
         }
     }
 

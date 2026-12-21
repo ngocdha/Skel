@@ -2,6 +2,52 @@
 
 ## Unreleased
 
+- Backported 26 upstream Codex security and performance commits on 20 December
+  2026 after reviewing `e783d554bf..ad29dc197a` (through `2026-12-20 09:47 UTC`,
+  #69577). Future backports should start from `ad29dc197a`.
+  - **Security & correctness:** Seatbelt rule/binding generation
+    ([#68515](https://github.com/openai/codex/pull/68515)), Linux sandbox mount
+    lifetime, denial preservation, parent-swap detection, FD pinning and nested
+    writable-root pinning
+    ([#68890](https://github.com/openai/codex/pull/68890),
+    [#68907](https://github.com/openai/codex/pull/68907),
+    [#69068](https://github.com/openai/codex/pull/69068),
+    [#69225](https://github.com/openai/codex/pull/69225),
+    [#69252](https://github.com/openai/codex/pull/69252)), unified exec PID
+    reuse guard ([#68597](https://github.com/openai/codex/pull/68597)),
+    `PathUri` native filename escaping
+    ([#68687](https://github.com/openai/codex/pull/68687)), MITM per-request
+    host policy recheck ([#68636](https://github.com/openai/codex/pull/68636)),
+    interrupted thread-archive repair
+    ([#68009](https://github.com/openai/codex/pull/68009)), and `execpolicy`
+    dedup fix ([#68237](https://github.com/openai/codex/pull/68237)).
+    *(#68036, #68293 and #67933 were already ported in `b6c4c21809`.)*
+  - **Performance:** Responses HTTP connection-pool reuse within a turn,
+    chunked SSE draining and macOS direct-connection reuse
+    ([#68026](https://github.com/openai/codex/pull/68026),
+    [#68027](https://github.com/openai/codex/pull/68027),
+    [#68028](https://github.com/openai/codex/pull/68028); Skel's device
+    isolation, opening timeout and strict `OutputCheck` are preserved), fewer
+    allocations/scans in tool handling and sizing
+    ([#68307](https://github.com/openai/codex/pull/68307),
+    [#68557](https://github.com/openai/codex/pull/68557),
+    [#68559](https://github.com/openai/codex/pull/68559),
+    [#68728](https://github.com/openai/codex/pull/68728),
+    [#69195](https://github.com/openai/codex/pull/69195),
+    [#69196](https://github.com/openai/codex/pull/69196),
+    [#69289](https://github.com/openai/codex/pull/69289)), faster startup and
+    exec checks ([#67809](https://github.com/openai/codex/pull/67809),
+    [#68071](https://github.com/openai/codex/pull/68071),
+    [#68825](https://github.com/openai/codex/pull/68825),
+    [#68969](https://github.com/openai/codex/pull/68969),
+    [#68970](https://github.com/openai/codex/pull/68970)).
+  - **Deferred / skipped:** `137c8858bf` (#69151) + `88d2548721` (#69207,
+    paired `ActiveTurn` refactor), `880cc56309` (#68058, Landlock removal —
+    coordinate with `Feature::UseLegacyLandlock`), `c52c62b6ba` (#69173),
+    `5158940af5` (#68567), `03236f1db7` (#68431) / `b03b50072e` (#68422),
+    `b703687baf` (#68097), `f8cde7758e` (#68933), and disabled credential
+    file masking `f0f8af0cac` (#68595) / `5e06163ef0` (#68680).
+
 - Added the Phase 5 Stage A changes that need no live model. The shell and
   `read` changes are behind `skel_tools`, which is off by default. See
   [Features and tools](docs/skel/README.md#features-and-tools). The final

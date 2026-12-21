@@ -34,6 +34,8 @@ pub use codex_core::AgentTreeShutdownFailure;
 pub use codex_core::AgentTreeShutdownFailureReason;
 pub use codex_core::AgentTreeShutdownReport;
 pub use codex_core::CodexAppsToolsCache;
+pub use codex_core::SkelOutputLock;
+pub use codex_core::acquire_skel_output_lock;
 pub use codex_core::remove_skel_output_dir;
 pub use codex_core::skel_output_dir;
 pub use codex_core::CodexThread;

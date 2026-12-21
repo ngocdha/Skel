@@ -69,13 +69,18 @@ fn compute_replacements(
         // If a chunk has a `change_context`, we use seek_sequence to find it, then
         // adjust our `line_index` to continue from there.
         if let Some(ctx_line) = &chunk.change_context {
-            if let Some(idx) = seek_sequence::seek_sequence(
-                original_lines,
-                std::slice::from_ref(ctx_line),
-                line_index,
-                /*eof*/ false,
-            ) {
-                line_index = idx + 1;
+            if let Some(idx) = seek_sequence::seek_header(original_lines, ctx_line, line_index) {
+                // A header that repeats the first old line (context or removed)
+                // names that line itself. Searching past it would edit a later copy.
+                line_index = if chunk
+                    .old_lines
+                    .first()
+                    .is_some_and(|first| first.trim() == ctx_line.trim())
+                {
+                    idx
+                } else {
+                    idx + 1
+                };
             } else {
                 return Err(ApplyPatchError::ComputeReplacements(format!(
                     "Failed to find context '{ctx_line}' in {path}"
@@ -84,7 +89,14 @@ fn compute_replacements(
         }
 
         if chunk.old_lines.is_empty() {
-            replacements.push((original_lines.len(), 0, chunk.new_lines.clone()));
+            // Pure additions go right after their header, or at the end of
+            // the file when there is none.
+            let at = if chunk.change_context.is_some() {
+                line_index
+            } else {
+                original_lines.len()
+            };
+            replacements.push((at, 0, chunk.new_lines.clone()));
             continue;
         }
 
@@ -109,7 +121,13 @@ fn compute_replacements(
             // Retry without the trailing empty line which represents the final
             // newline in the file.
             pattern = &pattern[..pattern.len() - 1];
-            if new_slice.last().is_some_and(String::is_empty) {
+            // A blank line closing both sides is trailing context, often an
+            // artifact of the patch's own blank last line, and may be dropped
+            // anywhere. A blank line that is removed, or followed by added
+            // lines, stands for the file's final newline. It must then end at
+            // the end of the file. Elsewhere that blank line is real and absent.
+            let trailing_context = new_slice.last().is_some_and(String::is_empty);
+            if trailing_context {
                 new_slice = &new_slice[..new_slice.len() - 1];
             }
 
@@ -117,8 +135,9 @@ fn compute_replacements(
                 original_lines,
                 pattern,
                 line_index,
-                chunk.is_end_of_file,
-            );
+                chunk.is_end_of_file || !trailing_context,
+            )
+            .filter(|start| trailing_context || start + pattern.len() == original_lines.len());
         }
 
         if let Some(start_idx) = found {
