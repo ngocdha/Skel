@@ -883,7 +883,9 @@ async fn skel_saves_cut_output_and_names_it_in_the_marker() {
     let saved = std::fs::read_to_string(&path).expect("saved output");
     assert_eq!(
         saved,
-        (1..=400).map(|n| format!("100% line {n}\n")).collect::<String>()
+        (1..=400)
+            .map(|n| format!("100% line {n}\n"))
+            .collect::<String>()
     );
     assert_eq!(used.load(Ordering::Relaxed), saved.len() as u64);
     #[cfg(unix)]
@@ -1086,7 +1088,11 @@ async fn skel_saved_output_read_check_honors_glob_denials_and_invalid_globs() {
         ),
     ]);
     assert!(glob_denied.can_read_local_path_with_cwd(&candidate, cwd.path()));
-    assert!(!skel_can_read_saved_output(&glob_denied, &candidate, cwd.path()));
+    assert!(!skel_can_read_saved_output(
+        &glob_denied,
+        &candidate,
+        cwd.path()
+    ));
 
     let used = Arc::new(AtomicU64::new(0));
     let mut output = saved_output_case(&long_progress_output(), true);
@@ -1108,5 +1114,9 @@ async fn skel_saved_output_read_check_honors_glob_denials_and_invalid_globs() {
             FileSystemAccessMode::Deny,
         ),
     ]);
-    assert!(!skel_can_read_saved_output(&malformed_glob, &candidate, cwd.path()));
+    assert!(!skel_can_read_saved_output(
+        &malformed_glob,
+        &candidate,
+        cwd.path()
+    ));
 }

@@ -249,7 +249,10 @@ fn strict_output_tracks_each_call_and_the_response_identity() {
                 ended("response.completed", json!({"id": "resp_2"})),
             ],
         ),
-        ("duplicate tool call", vec![call("a"), call("a"), completed()]),
+        (
+            "duplicate tool call",
+            vec![call("a"), call("a"), completed()],
+        ),
         (
             "tool call changed type",
             vec![added("a"), custom_done.clone(), completed()],
@@ -268,10 +271,7 @@ fn strict_output_tracks_each_call_and_the_response_identity() {
             vec![
                 call("a"),
                 call("b"),
-                ended(
-                    "response.completed",
-                    json!({"output": [call("a")["item"]]}),
-                ),
+                ended("response.completed", json!({"output": [call("a")["item"]]})),
             ],
         ),
         (
@@ -288,7 +288,10 @@ fn strict_output_tracks_each_call_and_the_response_identity() {
             "final output differs from the stream",
             vec![
                 call("a"),
-                ended("response.completed", json!({"output": [custom_done["item"]]})),
+                ended(
+                    "response.completed",
+                    json!({"output": [custom_done["item"]]}),
+                ),
             ],
         ),
         (
@@ -343,4 +346,23 @@ fn strict_output_tracks_each_call_and_the_response_identity() {
         assert_eq!(items, 2);
         assert!(matches!(outcome, Some(Ok(ResponseEvent::Completed { .. }))));
     }
+
+    // A built-in call the stream accepts is accepted in the final output too.
+    let search = json!({"type": "response.output_item.done", "item": {
+        "type": "web_search_call", "id": "ws_1", "status": "completed",
+    }});
+    let events = [
+        created(),
+        call("a"),
+        search.clone(),
+        ended(
+            "response.completed",
+            json!({"output": [call("a")["item"], search["item"]]}),
+        ),
+    ];
+    let (_, outcome) = run(true, &frames(&events));
+    assert!(
+        matches!(outcome, Some(Ok(ResponseEvent::Completed { .. }))),
+        "{outcome:?}"
+    );
 }

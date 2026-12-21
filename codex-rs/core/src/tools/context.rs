@@ -960,11 +960,7 @@ mod private_fs {
         Ok(unsafe { OwnedFd::from_raw_fd(fd) })
     }
 
-    fn open_private_child_dir(
-        parent: &OwnedFd,
-        name: &OsStr,
-        create: bool,
-    ) -> io::Result<OwnedFd> {
+    fn open_private_child_dir(parent: &OwnedFd, name: &OsStr, create: bool) -> io::Result<OwnedFd> {
         let c_child = c_name(name)?;
         if create {
             let rc = unsafe { libc::mkdirat(parent.as_raw_fd(), c_child.as_ptr(), 0o700) };
@@ -1088,7 +1084,14 @@ mod private_fs {
         Ok(entries)
     }
 
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
     unsafe fn set_errno(value: libc::c_int) {
         unsafe {
             *libc::__error() = value;
@@ -1152,7 +1155,8 @@ mod private_fs {
                 }
                 let sub = unsafe { OwnedFd::from_raw_fd(sub_fd) };
                 remove_dir_contents(&sub, depth + 1)?;
-                let rc = unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) };
+                let rc =
+                    unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) };
                 if rc != 0 {
                     let err = io::Error::last_os_error();
                     if err.kind() != io::ErrorKind::NotFound {
@@ -1175,7 +1179,7 @@ mod private_fs {
     pub(super) struct ThreadOutputLock {
         base_fd: OwnedFd,
         lock_name: CString,
-        // Held while `Drop::drop` unlinks `lock_name`; dropped before `base_fd`.
+        // Still held while `Drop::drop` unlinks `lock_name`; closed after it.
         _file: std::fs::File,
     }
 
@@ -1264,12 +1268,12 @@ mod private_fs {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(err) => return Err(err),
         };
-        let base_fd = match open_private_child_dir(&root_fd, OsStr::new(base_name), /*create*/ false)
-        {
-            Ok(fd) => fd,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(err) => return Err(err),
-        };
+        let base_fd =
+            match open_private_child_dir(&root_fd, OsStr::new(base_name), /*create*/ false) {
+                Ok(fd) => fd,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(err) => return Err(err),
+            };
         let thread_fd =
             match open_private_child_dir(&base_fd, OsStr::new(thread_name), /*create*/ false) {
                 Ok(fd) => fd,
@@ -1279,7 +1283,8 @@ mod private_fs {
         remove_dir_contents(&thread_fd, /*depth*/ 0)?;
         drop(thread_fd);
         let c_thread = c_name(OsStr::new(thread_name))?;
-        let rc = unsafe { libc::unlinkat(base_fd.as_raw_fd(), c_thread.as_ptr(), libc::AT_REMOVEDIR) };
+        let rc =
+            unsafe { libc::unlinkat(base_fd.as_raw_fd(), c_thread.as_ptr(), libc::AT_REMOVEDIR) };
         if rc != 0 {
             let err = io::Error::last_os_error();
             if err.kind() != io::ErrorKind::NotFound {

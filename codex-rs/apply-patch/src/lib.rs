@@ -460,7 +460,10 @@ async fn canonicalize_missing(
             return Some(resolved);
         }
         let native = current.inferred_native_path_string();
-        let name = native.rsplit(['/', '\\']).next().filter(|s| !s.is_empty())?;
+        let name = native
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|s| !s.is_empty())?;
         tail.push(name.to_owned());
         current = current.parent()?;
     }

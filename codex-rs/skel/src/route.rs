@@ -77,7 +77,9 @@ pub fn identity(
         cached.as_ref().and_then(CodexAuth::get_chatgpt_user_id),
     );
     // Optional features can change tools, approvals and the sandbox. Hash
-    // those not listed above only when on, so older threads keep resuming.
+    // those not listed above only when on, so threads recorded with none of
+    // them on keep their digest. A thread recorded with one on before this
+    // was hashed (such as `skel_tools`) no longer matches.
     let extra = crate::config::OPTIONAL
         .iter()
         .filter(|feature| !features.iter().any(|(key, _)| *key == feature.key()))
