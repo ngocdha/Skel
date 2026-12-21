@@ -41,6 +41,10 @@ use codex_model_provider_info::ValidatedRoute;
 use codex_model_provider_info::WireApi;
 use codex_model_provider_info::uses_builtin_auth;
 use codex_protocol::config_types::EnvironmentVariablePattern;
+use codex_protocol::models::PermissionProfile;
+use codex_protocol::permissions::FileSystemAccessMode;
+use codex_protocol::permissions::FileSystemSandboxEntry;
+use codex_protocol::permissions::FileSystemSandboxPolicy;
 
 // Match the provider and credential name emitted by Unsloth Studio for Codex.
 const STUDIO_PROVIDER: &str = "unsloth_api";
@@ -58,7 +62,7 @@ const STATELESS_DISABLED: &[Feature] = &[
 ];
 /// Features a profile may turn on beyond the stock defaults. Anything else is
 /// refused, since dormant Codex features can change the tools or the history.
-const OPTIONAL: &[Feature] = &[
+pub(crate) const OPTIONAL: &[Feature] = &[
     Feature::ExecPermissionApprovals,
     Feature::RequestPermissionsTool,
     Feature::ShellSnapshotV2,
@@ -440,6 +444,7 @@ pub async fn load(
         }
         None => AbsolutePathBuf::current_dir()?,
     };
+    let profile_file = format!("{profile}.config.toml");
     let claude = profile.to_string() == "claude";
     let chatgpt = profile.to_string() == "chatgpt";
     let path = resolve_profile_v2_config_path(&home, &profile);
@@ -797,6 +802,7 @@ pub async fn load(
             }
         }
     }
+    protect_home(&mut config, &home, &profile_file)?;
     config.mcp_servers.set(Default::default())?;
     config.web_search_mode.set(WebSearchMode::Disabled)?;
     config.web_search_mode_was_explicit = true;
@@ -837,6 +843,80 @@ pub async fn load(
         );
     }
     Ok(config)
+}
+
+/// Paths under the home that a command could use to change the next run.
+const HOME_PROBES: &[&str] = &[
+    "",
+    "config.toml",
+    ".env",
+    "auth.json",
+    "sessions",
+    "shell_snapshots",
+    "skel-output",
+    "tmp",
+];
+
+/// Keep Skel's home read-only to commands, as Core keeps `.codex`. A writable
+/// root such as the user's home, `/tmp` or `$TMPDIR` can contain it, and a
+/// command there could rewrite a profile or replace the patch helper.
+/// Profiles without a filesystem sandbox already grant everything.
+fn protect_home(
+    config: &mut Config,
+    home: &AbsolutePathBuf,
+    profile_file: &str,
+) -> anyhow::Result<()> {
+    let profile = config.permissions.permission_profile().clone();
+    let (mut fs, network) = profile.to_runtime_permissions();
+    if fs.has_full_disk_write_access() {
+        return Ok(());
+    }
+    let cwd = config.cwd.to_path_buf();
+    let mut spellings = vec![home.clone()];
+    if let Ok(resolved) = home.as_path().canonicalize()
+        && resolved != home.as_path()
+    {
+        spellings.push(AbsolutePathBuf::from_absolute_path(resolved)?);
+    }
+    let writable = |fs: &FileSystemSandboxPolicy| {
+        spellings.iter().any(|home| {
+            HOME_PROBES
+                .iter()
+                .chain(std::iter::once(&profile_file))
+                .any(|name| {
+                    let path = if name.is_empty() {
+                        home.clone()
+                    } else {
+                        home.join(name)
+                    };
+                    fs.can_write_local_path_with_cwd(path.as_path(), &cwd)
+                })
+        })
+    };
+    if !writable(&fs) {
+        return Ok(());
+    }
+    for path in &spellings {
+        fs.entries.push(FileSystemSandboxEntry::new(
+            path.clone().into(),
+            FileSystemAccessMode::Read,
+        ));
+    }
+    config
+        .permissions
+        .set_permission_profile(PermissionProfile::from_runtime_permissions_with_enforcement(
+            profile.enforcement(),
+            &fs,
+            network,
+        ))
+        .context("keep the Skel home read-only")?;
+    ensure!(
+        !writable(&config.permissions.file_system_sandbox_policy()),
+        "the filesystem policy lets commands write the Skel home {}; \
+         remove it from writable_roots or move SKEL_HOME",
+        home.display()
+    );
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1168,6 +1248,54 @@ base_url = "http://127.0.0.1:9999/v1"
             config.cli_auth_credentials_store_mode,
             AuthCredentialsStoreMode::Keyring
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn commands_cannot_write_a_home_inside_a_writable_root() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cwd = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let home = cwd.join(".skel");
+        std::fs::create_dir(&home)?;
+        std::fs::write(
+            home.join("config.toml"),
+            "[model_providers.fixture]\nname = 'fixture'\nbase_url = 'http://127.0.0.1:9999/v1'\n",
+        )?;
+        std::fs::write(
+            home.join("test.config.toml"),
+            "model = 'fixture'\nmodel_provider = 'fixture'\nsandbox_mode = 'workspace-write'\n",
+        )?;
+        let config = Box::pin(load(
+            home.clone(),
+            "test".parse()?,
+            Arg0DispatchPaths::default(),
+            true,
+            Some(cwd.to_path_buf()),
+        ))
+        .await?;
+        let policy = config.permissions.file_system_sandbox_policy();
+        assert!(policy.can_write_local_path_with_cwd(cwd.join("src.rs").as_path(), cwd.as_path()));
+        for path in [
+            "",
+            "test.config.toml",
+            ".env",
+            "sessions/x.jsonl",
+            "tmp/arg0-macos/codex-arg0x/apply_patch",
+            "shell_snapshots/x.sh",
+            "skel-output/t/x.txt",
+        ] {
+            let path = if path.is_empty() {
+                home.clone()
+            } else {
+                home.join(path)
+            };
+            assert!(
+                !policy.can_write_local_path_with_cwd(path.as_path(), cwd.as_path()),
+                "{} is writable",
+                path.display()
+            );
+            assert!(policy.can_read_local_path_with_cwd(path.as_path(), cwd.as_path()));
+        }
         Ok(())
     }
 

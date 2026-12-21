@@ -215,3 +215,132 @@ fn inherited_decoding_stays_lenient_without_the_check() {
         }))
     ));
 }
+
+fn added(id: &str) -> Value {
+    json!({"type": "response.output_item.added", "item": call(id)["item"]})
+}
+
+#[test]
+fn strict_output_tracks_each_call_and_the_response_identity() {
+    let completed = || ended("response.completed", json!({}));
+    let custom_done = json!({"type": "response.output_item.done", "item": {
+        "type": "custom_tool_call", "name": "apply_patch", "call_id": "a", "input": "x",
+    }});
+    let unsupported = |kind: &str| {
+        json!({"type": "response.output_item.done", "item": {
+            "type": kind, "call_id": "s", "id": "s", "status": "completed",
+            "action": {"type": "exec", "command": ["ls"]},
+        }})
+    };
+    let mut failed = call("a");
+    failed["item"]["status"] = json!("failed");
+    for (reason, events) in [
+        // An unfinished call and one never announced cancel out in a count.
+        (
+            "unfinished tool call",
+            vec![added("a"), added("b"), call("a"), call("c"), completed()],
+        ),
+        (
+            "second response.created",
+            vec![
+                call("a"),
+                json!({"type": "response.created", "response": {"id": "resp_2"}}),
+                call("b"),
+                ended("response.completed", json!({"id": "resp_2"})),
+            ],
+        ),
+        ("duplicate tool call", vec![call("a"), call("a"), completed()]),
+        (
+            "tool call changed type",
+            vec![added("a"), custom_done.clone(), completed()],
+        ),
+        (
+            "unsupported tool call",
+            vec![unsupported("shell_call"), call("a"), completed()],
+        ),
+        (
+            "unsupported tool call",
+            vec![unsupported("local_shell_call"), call("a"), completed()],
+        ),
+        ("unfinished output item", vec![failed.clone(), completed()]),
+        (
+            "final output differs from the stream",
+            vec![
+                call("a"),
+                call("b"),
+                ended(
+                    "response.completed",
+                    json!({"output": [call("a")["item"]]}),
+                ),
+            ],
+        ),
+        (
+            "final output differs from the stream",
+            vec![
+                call("a"),
+                ended(
+                    "response.completed",
+                    json!({"output": [call("a")["item"], call("a")["item"]]}),
+                ),
+            ],
+        ),
+        (
+            "final output differs from the stream",
+            vec![
+                call("a"),
+                ended("response.completed", json!({"output": [custom_done["item"]]})),
+            ],
+        ),
+        (
+            "unsupported tool call",
+            vec![
+                call("a"),
+                ended(
+                    "response.completed",
+                    json!({"output": [call("a")["item"], unsupported("local_shell_call")["item"]]}),
+                ),
+            ],
+        ),
+        (
+            "unfinished output item",
+            vec![
+                call("a"),
+                ended("response.completed", json!({"output": [failed["item"]]})),
+            ],
+        ),
+    ] {
+        let mut events = events;
+        events.insert(0, created());
+        let (_, outcome) = run(true, &frames(&events));
+        let error = outcome.expect("terminal event").expect_err(reason);
+        assert_eq!(error.reason, reason);
+    }
+
+    // A completion without its response object must not be skipped.
+    let events = [
+        created(),
+        call("a"),
+        json!({"type": "response.completed"}),
+        call("b"),
+        completed(),
+    ];
+    let (_, outcome) = run(true, &frames(&events));
+    assert_eq!(
+        outcome.unwrap().unwrap_err().reason,
+        "completion without a response"
+    );
+
+    // A matching final output, or an empty one, still completes.
+    for output in [json!([call("a")["item"], call("b")["item"]]), json!([])] {
+        let events = [
+            created(),
+            added("a"),
+            call("a"),
+            call("b"),
+            ended("response.completed", json!({"output": output})),
+        ];
+        let (items, outcome) = run(true, &frames(&events));
+        assert_eq!(items, 2);
+        assert!(matches!(outcome, Some(Ok(ResponseEvent::Completed { .. }))));
+    }
+}

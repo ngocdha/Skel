@@ -115,6 +115,18 @@ pub struct ResolvedProviderRequest {
 }
 
 impl ResolvedProviderRequest {
+    pub fn http_redirect_policy(&self) -> ClientRedirectPolicy {
+        if self
+            .api_provider
+            .headers
+            .contains_key(crate::ACCOUNT_ROUTING_HEADER)
+        {
+            ClientRedirectPolicy::Reject
+        } else {
+            self.redirect_policy
+        }
+    }
+
     pub fn http_transport(&self, endpoint: &str) -> Result<ReqwestTransport> {
         if self.device {
             // Keep the normal headers and application policy, but never send
@@ -129,21 +141,12 @@ impl ResolvedProviderRequest {
             .with_direct_proxy();
             return Ok(ReqwestTransport::from_route_aware_client_pool(pool));
         }
-        let redirect_policy = if self
-            .api_provider
-            .headers
-            .contains_key(crate::ACCOUNT_ROUTING_HEADER)
-        {
-            ClientRedirectPolicy::Reject
-        } else {
-            self.redirect_policy
-        };
         let request_url = self.api_provider.url_for_path(endpoint);
         let client = create_client_for_route(
             &self.http_client_factory,
             &request_url,
             ClientRouteClass::Api,
-            redirect_policy,
+            self.http_redirect_policy(),
         )
         .map_err(std::io::Error::from)?;
         Ok(ReqwestTransport::from_http_client(client))

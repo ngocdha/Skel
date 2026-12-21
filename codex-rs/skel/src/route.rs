@@ -76,7 +76,19 @@ pub fn identity(
         cached.as_ref().and_then(CodexAuth::get_account_id),
         cached.as_ref().and_then(CodexAuth::get_chatgpt_user_id),
     );
-    let digest = Sha256::digest(serde_json::to_vec(&policy)?);
+    // Optional features can change tools, approvals and the sandbox. Hash
+    // those not listed above only when on, so older threads keep resuming.
+    let extra = crate::config::OPTIONAL
+        .iter()
+        .filter(|feature| !features.iter().any(|(key, _)| *key == feature.key()))
+        .filter(|feature| config.features.enabled(**feature))
+        .map(|feature| feature.key())
+        .collect::<Vec<_>>();
+    let digest = Sha256::digest(if extra.is_empty() {
+        serde_json::to_vec(&policy)?
+    } else {
+        serde_json::to_vec(&(&policy, &extra))?
+    });
     Ok(SessionRoute {
         version: 1,
         profile: profile.to_string(),
@@ -189,6 +201,20 @@ mod tests {
         let record = serde_json::to_string(&account)?;
         assert!(!record.contains("Access Token"));
         assert!(!record.contains("account_id"));
+
+        // Every feature a profile may turn on changes the fingerprint.
+        let mut seen = std::collections::BTreeSet::from([api.policy_sha256.clone()]);
+        for feature in crate::config::OPTIONAL {
+            let mut toggled = config.clone();
+            let on = !toggled.features.enabled(*feature);
+            toggled.features.set_enabled(*feature, on)?;
+            let route = identity(&toggled, &profile, &info, &key)?;
+            assert!(
+                seen.insert(route.policy_sha256),
+                "{} does not change the fingerprint",
+                feature.key()
+            );
+        }
         Ok(())
     }
 }

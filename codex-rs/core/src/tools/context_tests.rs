@@ -843,6 +843,25 @@ fn long_progress_output() -> String {
 }
 
 #[tokio::test]
+async fn skel_does_not_save_output_that_collection_already_cut() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let saved_dir = skel_output_dir(dir.path(), &ThreadId::new());
+    let used = Arc::new(AtomicU64::new(0));
+    let mut output = saved_output_case(&long_progress_output(), true);
+    output.raw_output.omitted_bytes = 940_319;
+    output
+        .save_full_output_for_skel(saved_dir.clone(), "call-7", Arc::clone(&used), |_| true)
+        .await;
+    assert_eq!(output.full_output_path, None);
+    assert!(!saved_dir.exists());
+    assert_eq!(used.load(Ordering::Relaxed), 0);
+    // The model is told how much is missing rather than offered a partial file.
+    let shown = output.truncated_output(/*max_tokens*/ 200);
+    assert!(shown.contains("940319 bytes omitted"), "{shown}");
+    assert!(!shown.contains("full output"), "{shown}");
+}
+
+#[tokio::test]
 async fn skel_saves_cut_output_and_names_it_in_the_marker() {
     let dir = tempfile::tempdir().expect("tempdir");
     let thread_id = ThreadId::new();

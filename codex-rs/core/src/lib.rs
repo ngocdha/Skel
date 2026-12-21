@@ -74,6 +74,8 @@ pub use guardian::ScoreAuthorization as GuardianScoreAuthorization;
 pub use guardian::guardian_policy_model;
 pub use session::prompts::ReplyTo;
 pub use session::turn_context::TurnContext;
+pub use tools::context::SkelOutputLock;
+pub use tools::context::acquire_skel_output_lock;
 pub use tools::context::remove_skel_output_dir;
 pub use tools::context::skel_output_dir;
 pub use thread_startup_metadata::ThreadStartupMetadata;
