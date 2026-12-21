@@ -244,8 +244,8 @@ the results, the retired tests and what is left. [Core stays whole](#keep-core-w
 **One phase, two stages, after the deletions.** Changes to Rust code start once
 [Phase 6](skel-history.md#phase-6-remove-unused-applications) has passed. Stage A pairs a
 Freehand-inspired minimal prompt with a Pi-inspired minimal toolset and
-oppi's tool results. Stage B adds Freehand's checkpoint and context meter,
-so the model decides what to forget. On 16 December 2026
+oppi's tool results. Stage B adds a model-written checkpoint and
+Freehand's context meter, so the model decides what to forget. On 16 December 2026
 the context work moved here from Phase 8, following the
 [design critique](docs/skel/design-critique.md), and the two were merged
 because they share a model and their prerequisites.
@@ -637,82 +637,266 @@ as the control for [Phase 9](#phase-9-benchmark-and-release).
 The model chooses when to replace older working context and what the
 replacement says. The runtime keeps the record, validates each replacement
 and rebuilds the same view after a restart. Automatic compaction stays as
-the fallback and runs only when a request no longer fits. At the usual
-threshold it would act before the model could. This is Freehand's design,
-adopted here without a comparison against runtime-only compaction.
+the fallback at its usual trigger. The meter is stated against that
+trigger, so the model always sees how far away the fallback is.
 
-1. **Add one checkpoint operation.** Behind its own setting, expose a single
-   `checkpoint(summary)` tool that replaces older exchanges with the
-   model's working summary. Accept it only as a standalone step with no
-   unresolved tool work. Declare the tool in Skel and limit the Core edit to
-   replacing the history. Keep the Stage A coding tools unchanged.
-   - Show a one-line meter after each step with the tokens in use and the
-     window size, as Freehand does. A model cannot time a checkpoint it
-     has no way to see coming. State it as a plain reading, such as
-     `context: 41,200 of 128,000 tokens`, never as tokens remaining.
-     goose removed a per-turn countdown after an agent read it as an
-     order to stop ([#12897](https://github.com/aaif-goose/goose/issues/12897)).
-   - Give the summary a short outline in the tool description: the user's
-     intent, files touched with their key lines, errors and fixes quoted
-     verbatim, pending tasks, current work and the next step. This follows
-     goose's in-band summary and targets the early fact the live check
-     looks for.
-   - Keep the request's tool declarations identical on the checkpoint
-     step, so the provider's prompt cache survives. goose sends no tools
-     while it compacts and loses the cache from the first token
-     ([#13912](https://github.com/aaif-goose/goose/issues/13912)).
-2. **Keep the record with the runtime.** Leave the rollout, route, approvals,
-   call IDs and outcomes append-only. Treat the summary as untrusted model
-   text scoped to its thread. It cannot override instructions, grant
-   permissions or rewrite tool history. Keep trusted instructions, the
-   original task and later user constraints in order.
-3. **Protect the evidence.** Retain the checkpoint call together with the
-   work that preceded it, so the call cannot displace the patch or failing
-   test it summarizes. Require the candidate to fit with room for the next
-   answer and to shrink the request. On failure keep the previous view and
-   return the reason. A cold restart must rebuild the accepted view.
-   - Put `AGENTS.md` and the other trusted instructions back after every
-     checkpoint and every fallback compaction. goose does not restore
-     subdirectory instructions right after compaction
-     ([#14307](https://github.com/aaif-goose/goose/issues/14307)).
-   - The fallback must always shrink the request. When its summary fails
-     or does not shrink, or when the newest result alone fills the window,
-     drop older tool results until the request fits, rather than stop or
-     retry the same summary. goose has looped on an oversized latest message
-     ([#13569](https://github.com/aaif-goose/goose/issues/13569)). goose's
-     fallback drops tool results from the middle outward in steps of 0, 10,
-     20, 50 and 100 percent, and compacts at most twice after a context
-     error. Check what the inherited Codex fallback does before changing it.
-4. **Check it through DeepSeek.** Run one task with the window set small
-   enough that the context fills quickly, at `high` effort. Put a fact the
-   runtime does not pin in early output. Confirm that the model calls
-   `checkpoint` before the fallback runs, that the task still completes
-   with the early fact intact, and that a cold resume rebuilds the same
-   view. Run one short repair as well, to confirm the meter and the extra
-   declaration do not break a task that never fills the window. In both
-   runs, check that the model does not end its turn early because of the
-   meter reading.
+**The design was settled on 21 December 2026**, after reading the source of
+Codex, FreeHand, Pi, oppi and goose and the published work on compaction.
+A critique pass the same day, for cost, performance and leanness, added a
+minimum gain to every replacement and removed seven pieces. It is Skel's
+own design, adopted without a comparison against runtime-only compaction.
+FreeHand has no checkpoint tool. Its model edits `transcript.json` with the
+shell and the provider is the only validator. Skel takes FreeHand's meter
+and keeps the record out of the model's reach, as the
+[design critique](docs/skel/design-critique.md#give-the-model-one-meaningful-context-decision)
+argued. Pi, oppi and goose have no model-callable compaction and show the
+model no meter.
 
-**Exit check.** Stage A has passed its check. On macOS and Linux, exercise both protocols with local
-fixtures covering forced compaction, interruption, cold resume, late
-instructions, invalid checkpoints and session isolation. Add a fixture
-whose `AGENTS.md` rule must still hold after a checkpoint, a fallback
-compaction and a cold resume, and one whose newest tool result alone
-overflows the window, which must end with a smaller request and no loop. Verify
-that earlier constraints survive, superseded instructions stay superseded
-and side effects occur once. Turning the setting off restores runtime-only
-behavior without losing history. The live check passes on DeepSeek Flash.
+**Five decisions.**
+
+| Choice | Decision | Reason |
+| --- | --- | --- |
+| Where the tool lives | A Core handler behind the setting. The handler only records the request and the turn loop replaces the history after the step's results are written, as the dormant [`new_context`](codex-rs/core/src/session/turn.rs#L859) does. | Skel's extension tools get no session access, and the journal refuses a replacement inside a tool group. Every shipped precedent read (Cline, OpenHands, MemGPT) rewrites history in the core between requests. |
+| Where the summary sits | In the arguments of the retained `checkpoint` call, and nowhere else. | The journal digest of the call matches unchanged, the text appears once and it is never a user-role message. Other agents put it in a user message, and reports against Crush, Hermes and Claude Code show such summaries re-executed as instructions. No agent keeps a summary in call arguments, so this placement is untested elsewhere. |
+| Where the meter goes | The last line of each step's last tool result. | It is valid on every wire and append-only for the prompt cache. A separate system message raises an error on the Qwen3.5 chat template ([llama.cpp #20733](https://github.com/ggml-org/llama.cpp/issues/20733)), and a user message after tool results fails on Mistral templates. |
+| Scope of the fallback fixes | Unconditional on Skel's stateless routes, with no flag and no profile setting. Core already branches on stateless routes where the fallback runs. | They change only cases that fail or loop today. Phase 9 compares the setting on and off, and both arms must share the same fallback. |
+| Telling the model when | The tool description says to consider a checkpoint only once the reading passes about 85%. | Without a timing instruction, DeepSeek V4 Pro first compacted at about 40% of its budget and scored about 8 points below harness compaction ([Devoto et al.](https://arxiv.org/abs/2611.34147), small benchmarks, Pro and not Flash). The [prices](https://api-docs.deepseek.com/quick_start/pricing) point the same way, as the cost table below shows. |
+
+**What it costs on `deepseek-flash`.** These are off-peak prices of $0.003
+per million cached input tokens, $0.15 uncached and $0.60 for output, with
+the trigger at 244,800 tokens, which is 90% of the 272,000 window. A
+checkpoint is taken to produce about 4,000 output tokens, summary and
+reasoning together, and a 10,000-token view.
+
+| Item | Cost |
+| --- | --- |
+| The meter and the extra tool declaration | About $0.0005 per 100 steps |
+| An ordinary step at 208,000 cached tokens | About $0.0006 |
+| A checkpoint at 85%, 208,000 tokens down to 10,000 | About $0.0045, paid back in about 8 steps |
+| A checkpoint from 100,000 tokens, or from 40,000 | Paid back in about 15 steps, or about 44 |
+| The fallback's summary request, if it misses the cache | About $0.037 |
+| A masking pass that leaves 120,000 tokens | About $0.018 |
+
+A session long enough to reach 85% costs roughly $0.11 in all, so Stage B
+moves less than a cent of spend. Reaching 208,000 tokens takes roughly 70
+to 140 steps at typical result sizes.
+
+**The start point is built in.** The code that builds a replacement takes
+the point where the replaced range starts. Stage B's tool always passes the
+start of the history, so the model sees one operation with one argument.
+A later `from_step` argument would let the model replace only the steps
+since a point it names and leave everything earlier cached, as
+[FreeHand PR 660](https://github.com/microsoft/FreeHand/pull/660) proposes.
+Expose it only after the live check shows DeepSeek Flash calls `checkpoint`
+at all. The meter gains a step number in the same change.
+
+**One setting.** `skel_checkpoint` is a ninth optional feature, off by
+default. It turns on the tool and the meter together, joins the route
+fingerprint as every optional feature does, and adds `checkpoint` to the
+[tool list](codex-rs/skel/src/tools.rs) only when on. Skel refuses it on
+Chat routes, since [Chat work is paused](#chat-work-is-paused). Core
+refuses the tool where automatic compaction is disabled.
+
+**One low-water mark.** Every replacement aims to bring the request under
+half of the trigger, whether it comes from a checkpoint, a fallback summary
+or masking. A result that lands just under the trigger would fire the
+fallback again within a few steps, and each pass bills most of the history
+uncached.
+
+1. **Make the fallback always shrink.** This is the first commit and has no
+   setting. Today the local fallback sends one summary request, never
+   checks that the result is smaller, keeps the latest tool group whole
+   however large, and ends the turn after one overflow retry. Replace that
+   with steps taken in order, in one pass per model step.
+   1. Summarize, as now.
+   2. If the summary fails or is invalid, mask older tool results instead,
+      oldest first, until the request is under the mark. A masked result
+      keeps its call and its journal tags and its text becomes a one-line
+      note. No summary request is retried. Masking old tool output matched
+      summarizing on solve rate and was cheaper in four of five setups in
+      [one study](https://arxiv.org/abs/2508.21433).
+   3. If the view from step 1 or 2 is still over the mark, cut the results
+      of its newest group, head and tail, as Stage A cuts shell output.
+   4. If it is still over 90% of the trigger, end the turn with a
+      context-full error.
+   - Install each result through `replace_compacted_history`, so the
+     resume rules are checked and a restart rebuilds the same view.
+   - A pass that cannot reach the mark still counts when it ends under
+     90% of the trigger. Large pinned content then cannot stop a session
+     that is making progress, and every pass frees at least a tenth of the
+     trigger. A step that overflows again after a pass ends the turn.
+   - The summary request sends no tool declarations, so its prefix may
+     differ from every other request and miss the provider's cache. The
+     live check in step 6 settles this. If the request misses, send the
+     step's declarations with it. A tool call in the reply is already
+     rejected, and the pass then moves to masking.
+   - Update the [README](docs/skel/README.md#when-the-context-fills) and
+     the Phase 4 recovery cases that assert the old stop.
+2. **Build the replacement with a start point.** Add the builder and its
+   unit tests with no change in behavior.
+   - With the start of the history as the start point, which is all Stage B
+     uses, reuse the inherited builder. It renders the instructions again
+     from the current state, `AGENTS.md` included, and keeps the original
+     task and the newest user messages within its 20,000-token budget.
+   - Add two things to what it keeps: the last complete tool group before
+     the `checkpoint` call, so the call cannot displace the patch or
+     failing test it summarizes, and the `checkpoint` call with its result.
+     Add no separate summary item.
+   - With a later start point, items before it stay as recorded. Stage B
+     covers this with unit tests only.
+   - Add a journal helper that finds the group before the latest one. The
+     [resume rules](codex-rs/history/src/tool_journal.rs#L209) already
+     accept several retained groups.
+3. **Add the `checkpoint(summary)` tool.** The description reads close to
+   this, in about 70 words:
+
+   > Replace the conversation before this call with your summary. Call it
+   > alone. Consider it only once the context reading passes about 85%.
+   > Skel compacts on its own at the limit, so the reading is never a
+   > reason to stop. The user's messages and project instructions stay.
+   > Include: the user's intent and rules; files touched, with key lines;
+   > errors and fixes, verbatim; what is done and what is unresolved;
+   > running commands; the next step.
+
+   The outline names the user's rules and separates done from unresolved
+   because summaries drop process rules about six times as often as
+   feature requirements ([one study](https://arxiv.org/abs/2610.31778))
+   and present open items as settled ([CompAct-Bench](https://arxiv.org/abs/2611.25673)).
+   - **Standalone.** A response that holds `checkpoint` and any other call
+     is refused as a group in [`group_refusals`](codex-rs/core/src/session/turn.rs#L3555).
+     Nothing in it runs and each call's result says why. A response cut
+     off at the output limit already runs nothing.
+   - **Validate before answering.** The handler builds the candidate view
+     and rejects it with a reason when the summary is empty, nothing older
+     exists to replace, or the candidate is not under the low-water mark.
+     A rejection leaves the view unchanged. When the cause is one the
+     model cannot fix, such as retained messages that alone pass the mark,
+     the result says not to try again.
+   - **Answer, then install.** An accepted call's result is one line, the
+     meter with the numbers the new view will have, such as
+     `checkpoint accepted. context: 9,800 of 244,800 tokens (4%)`. It gets
+     no second meter line. The turn loop installs the candidate before the
+     next request, ahead of the fallback if both are due in the same step.
+     The install goes through `replace_compacted_history`. If that check
+     fails, the turn fails and the earlier history stays, as it does for
+     compaction today.
+   - **A crash before the install loses only the checkpoint.** The thread
+     resumes with its full history, and the next reading shows the real
+     size. Nothing installs it on resume.
+   - **Keep the request's tool declarations identical** on the checkpoint
+     step and after it. The step is an ordinary model step, so nothing
+     changes them.
+4. **Add the meter.** It is part of the setting.
+   - The line reads `context: 41,200 of 244,800 tokens (17%)`. It states
+     tokens in use and never tokens remaining. goose removed a per-turn
+     countdown after an agent read it as an order to stop
+     ([#12897](https://github.com/aaif-goose/goose/issues/12897)).
+   - The first number is Skel's existing count: the provider's last
+     reported usage plus an estimate of what was added since.
+   - The second number is the fallback's trigger, which does not move: 90%
+     of the window, or the profile's own `model_auto_compact_token_limit`.
+     Both Phase 9 arms then share one fallback point.
+   - When the last result is not plain text, add the line as a trailing
+     text part. Cover threads with and without a journal.
+5. **Count what happened.** `checkpoint` appears in the per-tool call
+   counts the final JSONL record already has. Add one count of installed
+   checkpoints and the fallback step that ran. `compactions` keeps counting
+   the fallback only. Cached input tokens are already reported.
+6. **Check it through DeepSeek.**
+   - Run one task at `high` effort with the window set small, but large
+     enough that 15% of it holds several tool results, so the model has
+     room to act between 85% and the trigger. Put a fact the runtime does
+     not pin in early output. Confirm that the model calls `checkpoint`
+     before the fallback runs, that the task completes with the early fact
+     intact, and that a cold resume rebuilds the same view. Record the
+     reading at which it called.
+   - Run one short repair as well, to confirm the meter and the extra
+     declaration do not break a task that never fills the window.
+   - In both runs, check that the model does not end its turn early
+     because of the reading.
+   - In the existing compaction trial, read the provider's cached-token
+     count for the summary request alone. The counters sum a whole turn,
+     so the verifier must take it from that request's usage.
+
+**Fixtures.** Add these to the [recovery suite](scripts/verify_skel_recovery.py).
+The fallback cases run on both wires, since that behavior changes on Chat
+too. The checkpoint and meter cases run on the Responses routes only.
+
+- Fallback: a summary that fails, which must end in masked results under
+  the mark;
+- Fallback: a newest tool result that alone overflows the window, which
+  must end with a smaller request and no loop;
+- Fallback: a pass that cannot get under 90% of the trigger, which must
+  end the turn with the context-full error and no second pass;
+- an accepted checkpoint, with the expected view, a result that carries
+  the new reading, and unchanged tool declarations in the next request;
+- a cold resume that sends the same request;
+- each rejection: a sibling call, an empty summary, nothing to replace and
+  a candidate over the mark;
+- a response cut off inside a `checkpoint` call;
+- a crash between the result and the install, which must resume with the
+  full history and run no command twice;
+- a late user instruction that survives in order, with the superseded one
+  still superseded;
+- an `AGENTS.md` rule that holds after a checkpoint, a fallback compaction
+  and a cold resume;
+- two sessions, where one's checkpoint never appears in the other;
+- a pending checkpoint installed ahead of a fallback due in the same step;
+- the meter on the last result of every step, once, and absent with the
+  setting off;
+- a Chat profile that names the setting, which must be refused at start.
+
+**Exit check.** Stage A has passed its check. On macOS and Linux, the
+fixtures above pass: the fallback cases on both protocols, the rest on
+Responses. Earlier constraints survive, superseded instructions stay
+superseded and side effects occur once. With the setting off, a new thread
+has runtime-only behavior. The live check passes on DeepSeek Flash.
 Document rollback. Freeze this build as the base for Phases 7 and 8.
+
+**Rollback.** Turning the setting off applies to new threads. The setting
+is part of a thread's route, so a thread started with it on resumes only
+with it on, and the profile must name it for that thread. Nothing is lost
+either way: the rollout still holds everything a checkpoint replaced. When
+the default changes, a `hosted_responses` thread started before it resumes
+with `skel_checkpoint = false`, as Stage A's threads do. The fallback fixes
+of step 1 are not part of the setting and are reverted by their commit.
 
 Turn the checkpoint and meter on by default for the DeepSeek profile once
 the exit check passes. Smaller models retain runtime-managed context by
 default. If DeepSeek Flash never calls `checkpoint`, or loses the early
 fact, keep the feature opt-in and retest when the release model changes,
-because the cause may be the model and not the idea.
+because the cause may be the model and not the idea. If it calls
+`checkpoint` but cannot use a summary held in call arguments, move the
+summary into the tool result, as Cline does, with a journal rule that
+lets the retained call drop its arguments.
 
-The session note, selective removal of single exchanges and cross-session
-memory are out of the plan. The note was dropped on 18 December 2026 to
-keep Skel lean.
+**What the evidence does not show.** No published result covers this exact
+design on this model.
+
+- FreeHand's result, equal scores at 5 to 18% lower cost, is for free
+  editing on GPT-6-astra. DeepSeek V4.1 Flash was not in that ablation.
+- Weaker models often never call such a tool
+  ([CTXAgent](https://arxiv.org/abs/2610.34425),
+  [FreeHand #457](https://github.com/microsoft/FreeHand/issues/457)).
+- Cline and OpenHands no longer ship their model-callable compaction
+  tools, and goose declined one in October 2026.
+- With cached input this cheap, a checkpoint on DeepSeek is for fitting
+  the window and keeping the context useful. Whether a leaner context
+  improves DeepSeek Flash's answers is unmeasured.
+- Once the fallback has its low-water mark and, if needed, its tool
+  declarations, a checkpoint near the trigger does much of what the
+  fallback does: the same model summarizes the same history at a similar
+  price. What stays distinct is the model choosing the moment and the
+  outline, and the groundwork for `from_step`.
+
+**Open.** Whether to show the meter only once the reading passes 50%.
+Below that it cannot change a decision under the 85% guidance, and hiding
+it removes any early-stop risk from short tasks.
+
+Out of the plan: the `from_step` argument until the condition above is
+met, removal or masking of single results chosen by the model, a kept
+tail the model sizes, pinning, the session note and cross-session memory.
+The note was dropped on 18 December 2026 to keep Skel lean.
 
 ### Phase 7. Simplify the remaining repository
 
@@ -1203,7 +1387,7 @@ ideas are background references or existing correctness requirements.
 
 | Design choice | Implementation and trade-off |
 | --- | --- |
-| Freehand's short runtime description | Adopt a concise prompt with stable permission and project context. Keep an explicit obligation to preserve user work and report verification. Adopt the checkpoint and the context meter in Stage B. Phase 9 measures whether the guidance prevents failed edits or excessive retries. [Freehand v0.1.5](https://github.com/microsoft/FreeHand/blob/v0.1.5/README.md) |
+| Freehand's short runtime description | Adopt a concise prompt with stable permission and project context. Keep an explicit obligation to preserve user work and report verification. Adopt the context meter in Stage B. The checkpoint there is Skel's own, since Freehand's model edits its transcript file and has no checkpoint tool. Phase 9 measures whether the guidance prevents failed edits or excessive retries. [Freehand v0.1.5](https://github.com/microsoft/FreeHand/blob/v0.1.5/README.md) |
 | DeepSeek Harness's separation of persistent events and live streaming | Freeze model, policy, schema order and context for each step. Reuse the existing rollout and tool IDs across retries. Commit results once. Leave the plugin framework out. [DeepSeek architecture](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/architecture.md) |
 | Pi's small tool set and incomplete-call handling | Adopt the minimal shell, `read` and one editor, which is `apply_patch`. If patches keep failing, test one JSON edit operation as an optional experiment. Treat incomplete arguments as invalid. [Pi tools](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/index.ts) and [loop](https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts) |
 | oppi's tool results, drawn from Harness Leaderboard trajectories | Return the changed lines after a patch, weight cut output toward the tail, drop progress-bar frames, name every parameter in an argument error and keep the prompt to the tools that exist. oppi is Pi 1.2.0 with its tools and prompt replaced, and it keeps Pi's compaction, so it informs Stage A only. Its numbers come from other harnesses and models, and oppi has no published score of its own. The repository has no license, so take the ideas and none of the code. [oppi at 0448f03](https://github.com/huggingface/oppi/blob/0448f034eb/README.md) |
