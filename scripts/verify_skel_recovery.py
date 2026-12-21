@@ -14,7 +14,14 @@ import sys
 import tempfile
 from pathlib import Path
 
-from probe_agent_profile import CATALOG, Cli, encode, fixture_config, fixture_env
+from probe_agent_profile import (
+    CATALOG,
+    Cli,
+    asks_for_summary,
+    encode,
+    fixture_config,
+    fixture_env,
+)
 from qualify_skel_deepseek import ENDPOINT, KEY_NAME, MODEL
 from verify_agent_routes import (
     DAMAGED,
@@ -333,7 +340,7 @@ def at_threshold(server):
 def is_summary(server, request):
     # Native Responses compaction retains the catalog and appends a trigger.
     if not server.remote:
-        return not request.get("tools")
+        return asks_for_summary(request)
     return any(
         item["type"] == "compaction_trigger" for item in request.get("input", [])
     )
@@ -428,9 +435,9 @@ def overflow(server):
 
 
 def fallback_step(server, request, index):
-    """Answers for the fallback cases. Requests without tools are summaries."""
+    """Answers for the fallback cases."""
     chat, case = server.chat, server.case
-    summary = not request.get("tools")
+    summary = asks_for_summary(request)
     if case == "mask-results":
         if summary:
             # An invalid summary: a call instead of text.
@@ -508,7 +515,9 @@ class RecoveryFixture(ChatFixture):
             # The second group also fills the window, so compaction keeps it.
             payload = ordered_step(index, 100 if index == 1 else 12500)
         elif case == "ordered-text":
-            payload = output(False, index, "OK" if request.get("tools") else SUMMARY)
+            payload = output(
+                False, index, SUMMARY if is_summary(server, request) else "OK"
+            )
         elif case in JOURNAL_CASES:
             if index == 1:
                 tokens = 12500 if case == "crash-compaction" else 100
@@ -529,7 +538,7 @@ class RecoveryFixture(ChatFixture):
                 payload = output(server.chat, index, "", UNCOMMITTED, complete=False)
             else:
                 payload = output(
-                    server.chat, index, "OK" if request.get("tools") else SUMMARY
+                    server.chat, index, SUMMARY if is_summary(server, request) else "OK"
                 )
         elif case == "damaged-groups":
             # The check names the fault for the next answer; every other
@@ -569,7 +578,9 @@ class RecoveryFixture(ChatFixture):
             fill = CHAT_LIMIT - len(encode(request)) + 256
             payload = output(True, index, "Earlier observation." + "x" * fill)
         elif case == "estimate":
-            payload = output(True, index, "OK" if request.get("tools") else SUMMARY)
+            payload = output(
+                True, index, SUMMARY if is_summary(server, request) else "OK"
+            )
         elif index == 2:
             payload = output(
                 server.chat, index, "Ready." + " Earlier observation." * 300
@@ -589,7 +600,7 @@ class RecoveryFixture(ChatFixture):
         ):
             status = 400
             payload = overflow(server)
-        elif not request.get("tools"):
+        elif is_summary(server, request):
             if case == "invalid-summary":
                 payload = output(server.chat, index, "", PREPARE)
             else:
@@ -1648,7 +1659,7 @@ def check_fallback(cli, server, root, env, cwd):
         _, proc = run(BIG_LATE, thread, failure=True)
         later = requests[count:]
         require(
-            sum(bool(r.get("tools")) for r in later) <= 1
+            sum(not is_summary(server, r) for r in later) <= 1
             and sum(is_summary(server, r) for r in later) <= 1
             and not compacted()
             and "context window" in proc.stdout,
@@ -1661,7 +1672,7 @@ def check_fallback(cli, server, root, env, cwd):
         thread, _ = run(TASK)
         # Chat refuses the oversized summary request before sending it, so
         # that pass masks instead. Either way one pass and one retry.
-        steps = [r for r in requests if r.get("tools")]
+        steps = [r for r in requests if not is_summary(server, r)]
         require(
             len(summaries()) <= 1
             and len(steps) == 2
@@ -1854,7 +1865,7 @@ def check(cli, server, case, root):
     if case == "estimate":
         require(
             len(requests) == 4
-            and not requests[2].get("tools")
+            and is_summary(server, requests[2])
             and LATE in str(requests[2])
             and "Earlier observation." in str(requests[2])
             and requests[3]["tools"] == requests[0]["tools"]
@@ -1886,6 +1897,15 @@ def check(cli, server, case, root):
         str([len(r.get("tools", [])) for r in requests]),
     )
     summary = requests[summary_index]
+    if not server.remote:
+        # A summary started by the trigger declares the step's tools, for the
+        # prompt cache. One recovering from an overflow leaves them out.
+        declared = summary.get("tools")
+        require(
+            declared == requests[0]["tools"] if at_threshold(server) else not declared,
+            "summary declarations",
+            f"{case}: {len(declared or [])} tools",
+        )
     group = evidence(summary, server.chat)
     require(
         all(s in str(summary) for s in [TASK, LATE, "Earlier observation."]),

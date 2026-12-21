@@ -2201,6 +2201,23 @@ pub(super) fn collect_explicit_app_ids_from_skill_items(
     connector_ids
 }
 
+/// The tool declarations a model step sends. Skel's fallback summary request
+/// sends the same ones, so its prefix matches the provider's cache.
+pub(crate) fn prompt_tools(step_context: &StepContext, incremental_tools: bool) -> Arc<[ToolSpec]> {
+    if incremental_tools {
+        // Hosted tools still require top-level Responses configuration.
+        step_context
+            .tool_router
+            .model_visible_specs()
+            .iter()
+            .filter(|tool| matches!(tool, ToolSpec::WebSearch { .. }))
+            .cloned()
+            .collect()
+    } else {
+        step_context.tool_router.model_visible_specs()
+    }
+}
+
 #[instrument(level = "trace", skip_all)]
 pub(crate) fn build_prompt(
     input: Vec<ResponseItem>,
@@ -2211,18 +2228,7 @@ pub(crate) fn build_prompt(
     let turn_context = &step_context.turn;
     Prompt {
         input,
-        tools: if incremental_tools {
-            // Hosted tools still require top-level Responses configuration.
-            step_context
-                .tool_router
-                .model_visible_specs()
-                .iter()
-                .filter(|tool| matches!(tool, ToolSpec::WebSearch { .. }))
-                .cloned()
-                .collect()
-        } else {
-            step_context.tool_router.model_visible_specs()
-        },
+        tools: prompt_tools(step_context, incremental_tools),
         parallel_tool_calls: true,
         base_instructions: if incremental_tools {
             BaseInstructions {
@@ -2263,7 +2269,11 @@ async fn compact_stateless_overflow(
     if !has_work {
         return Ok(false);
     }
-    run_auto_compact(
+    // The summary request leaves out the catalog that just overflowed.
+    step.turn
+        .extension_data
+        .insert(crate::compact_shrink::OverflowRecovery);
+    let result = run_auto_compact(
         sess,
         Arc::clone(step),
         Arc::clone(step),
@@ -2272,7 +2282,11 @@ async fn compact_stateless_overflow(
         CompactionPhase::MidTurn,
         /*candidate*/ None,
     )
-    .await
+    .await;
+    step.turn
+        .extension_data
+        .remove::<crate::compact_shrink::OverflowRecovery>();
+    result
 }
 
 /// Keep each attempt's tool attribution tied to the history that produced it.

@@ -54,6 +54,12 @@ impl ShrinkLimits {
 /// second pass.
 pub(crate) struct FallbackPassInstalled;
 
+/// Set on the turn while a pass recovers from a context overflow. Its
+/// summary request then leaves out the tool declarations: the request that
+/// just overflowed carried them, and the catalog is what gives the summary
+/// room. A pass started by the trigger declares them, for the prompt cache.
+pub(crate) struct OverflowRecovery;
+
 /// Whether a failed summary request falls through to masking. Stops the user
 /// or the account asked for end the turn as before.
 pub(crate) fn summary_failure_masks(error: &CodexErr) -> bool {

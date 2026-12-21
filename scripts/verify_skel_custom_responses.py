@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from probe_agent_profile import encode, fixture_env
+from probe_agent_profile import asks_for_summary, encode, fixture_env
 from qualify_skel_deepseek import MODEL
 from qualify_skel_deepseek import run as run_trial
 from verify_agent_routes import listener
@@ -115,7 +115,7 @@ class DeepSeek(ChatFixture):
             mime = "text/event-stream"
             payload = stream(
                 len(server.requests),
-                answer if request.get("tools") else "Repair completed.",
+                "Repair completed." if asks_for_summary(request) else answer,
                 probe=server.case == "trial-probe",
                 compact=server.case == "trial-compact",
             )
@@ -362,7 +362,7 @@ if __name__ == "__main__":
                     fixture=server,
                 )
             require(
-                [bool(r.get("tools")) for r in server.requests]
+                [not asks_for_summary(r) for r in server.requests]
                 == (
                     [True, True, True, False, True, False]
                     if compact
