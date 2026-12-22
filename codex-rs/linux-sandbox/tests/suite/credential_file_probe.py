@@ -78,7 +78,7 @@ with subprocess.Popen(cmd, stdin=subprocess.PIPE, **options) as child:
             or b"Can't mount proc on /newroot/proc" in error
             or ("TEST_SRCDIR" in os.environ and b"alternate host mount" in error)
         ):
-            print("Skipping credential projection", error, file=sys.stderr)
+            print("skipping credential projection:", error, file=sys.stderr)
             sys.exit(77)
         raise RuntimeError(error)
     assert (home / "first").read_text() == "original"

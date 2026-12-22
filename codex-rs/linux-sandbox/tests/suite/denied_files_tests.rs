@@ -118,6 +118,7 @@ async fn overlapping_masks_survive_peer_cleanup(order: [usize; 2]) {
     use tokio::time::timeout;
 
     if should_skip_bwrap_tests().await {
+        eprintln!("skipping bwrap test: bwrap sandbox prerequisites are unavailable");
         return;
     }
     let temp = tempfile::tempdir().unwrap();
@@ -467,6 +468,7 @@ fn minimal_reads() -> FileSystemSandboxPolicy {
 #[tokio::test]
 async fn fresh_procfs_cannot_reopen_a_denied_file() {
     if should_skip_bwrap_tests().await {
+        eprintln!("skipping bwrap test: bwrap sandbox prerequisites are unavailable");
         return;
     }
     let proc = AbsolutePathBuf::from_absolute_path("/proc").unwrap();
@@ -494,6 +496,7 @@ async fn alias_grant_cannot_reopen_a_denied_child(
     access: FileSystemAccessMode,
 ) -> std::io::Result<()> {
     if should_skip_bwrap_tests().await {
+        eprintln!("skipping bwrap test: bwrap sandbox prerequisites are unavailable");
         return Ok(());
     }
     use std::fs;
@@ -680,6 +683,7 @@ async fn later_bind_cannot_redirect_an_earlier_views_mask() -> std::io::Result<(
     use std::fs;
     use std::os::unix::fs::symlink;
     if should_skip_bwrap_tests().await {
+        eprintln!("skipping bwrap test: bwrap sandbox prerequisites are unavailable");
         return Ok(());
     }
     let temp = tempfile::tempdir()?;

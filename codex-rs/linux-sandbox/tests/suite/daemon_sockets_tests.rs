@@ -8,6 +8,7 @@ use std::path::PathBuf;
 #[tokio::test]
 async fn private_tmp_mount_preserves_daemon_socket_isolation() {
     if should_skip_bwrap_tests().await {
+        eprintln!("skipping bwrap test: bwrap sandbox prerequisites are unavailable");
         return;
     }
     // The parent owns cleanup after the child's disposable mount namespace exits.
@@ -199,6 +200,7 @@ fn private_tmp_client() {
 #[tokio::test]
 async fn daemon_socket_bind_mount_alias_rejects_sandbox_startup() {
     if should_skip_bwrap_tests().await {
+        eprintln!("skipping bwrap test: bwrap sandbox prerequisites are unavailable");
         return;
     }
     let root = codex_uds::prepare_shared_daemon_socket_directory().unwrap();
@@ -260,6 +262,7 @@ finally:
 #[tokio::test]
 async fn daemon_sockets_are_hidden_with_network_and_tmp_write_grants() {
     if should_skip_bwrap_tests().await {
+        eprintln!("skipping bwrap test: bwrap sandbox prerequisites are unavailable");
         return;
     }
     let root = codex_uds::prepare_shared_daemon_socket_directory().unwrap();

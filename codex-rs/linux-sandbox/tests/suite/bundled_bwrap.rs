@@ -14,6 +14,7 @@ fn packaged_bwrap_rejects_tampering() {
         && option_env!("CODEX_BWRAP_SHA256")
             .is_none_or(|digest| digest.trim_matches('0').is_empty())
     {
+        eprintln!("skipping packaged bwrap test: this build has no bundled bubblewrap digest");
         return;
     }
     let bwrap_binary = codex_utils_cargo_bin::cargo_bin("bwrap").expect("built bwrap");

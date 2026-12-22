@@ -78,7 +78,7 @@ done
         .any(|message| stderr.contains(message))
     {
         eprintln!(
-            "sandbox unavailable: {}",
+            "skipping bwrap path test: sandbox unavailable: {}",
             String::from_utf8_lossy(&baseline.stderr)
         );
         return;

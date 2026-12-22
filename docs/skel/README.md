@@ -1094,8 +1094,11 @@ The [Linux workflow](../../.github/workflows/skel-linux.yml) runs on GitHub's
 x86-64 Ubuntu 24.04 runner. Every pull request and push to `main` runs the
 suite above, unless only docs changed. It then runs
 [check_linux_sandbox.py](../../scripts/check_linux_sandbox.py), which fails if
-a sandbox test skipped itself. Tests for Windows Subsystem for Linux may skip.
-One test needs root, so the script runs it again with sudo.
+a sandbox test skipped itself unexpectedly. Tests for Windows Subsystem for
+Linux (WSL) may skip. So may `packaged_bwrap_rejects_tampering`, which needs a
+build with a bundled bubblewrap and its digest in `CODEX_BWRAP_SHA256`. This
+workflow has no such build, so it never runs that test. The summary lists every
+skip. One test needs root, so the script runs it again with sudo.
 
 Starting the workflow by hand also builds the release binary, records its
 SHA-256, runs the fixtures against it and runs Skel's release tests. That is
@@ -1246,16 +1249,19 @@ native x86-64 check.
 
 A rehearsal of the [Linux CI](#linux-ci) suite job passed the same day in an
 Ubuntu 24.04 ARM64 container with bubblewrap 0.9.0 and an empty build folder.
-All 12 steps of `test_skel.py` passed, including the two tests above, and no
-sandbox test skipped except one for WSL.
+All 12 steps of `test_skel.py` passed, including the two tests above. Of the
+sandbox tests that never ran, only one for WSL said so. The script missed those
+that skipped without a message: the other WSL tests and
+`packaged_bwrap_rejects_tampering`.
 
 The same job then passed on GitHub's native x86-64 runner, in
 [run 49753413752](https://github.com/ngocdha/Skel/actions/runs/49753413752).
-All 12 steps passed, including 131 recovery cases and 3,246 Core tests, and
-only the WSL sandbox test skipped. The runner had Ubuntu 24.04.5, Linux
-7.0.0-1020-azure, glibc 2.39, Rust 1.100.1, bubblewrap 0.9.0, 2 CPUs and 7.7 GB
-of memory. This was a development build without `--standalone`. The release
-job first ran for the [Phase 4 control](#phase-4-control).
+All 12 steps passed, including 131 recovery cases and 3,246 Core tests. The
+script again reported one WSL test and missed the same silent skips. The
+runner had Ubuntu 24.04.5, Linux 7.0.0-1020-azure, glibc 2.39, Rust 1.100.1,
+bubblewrap 0.9.0, 2 CPUs and 7.7 GB of memory. This was a development build
+without `--standalone`. The release job first ran for the
+[Phase 4 control](#phase-4-control).
 
 On 19 December the Phase 5 Stage A branch ran `python3 scripts/test_skel.py`
 on macOS 27.2.1 arm64 with Rust 1.100.1. All 14 steps passed, including
