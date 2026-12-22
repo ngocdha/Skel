@@ -27,6 +27,8 @@ use codex_network_proxy::PROXY_ENV_KEYS;
 use codex_network_proxy::PROXY_GIT_SSH_COMMAND_ENV_KEY;
 pub(crate) use codex_network_proxy::is_managed_proxy_env_var;
 pub(crate) use codex_network_proxy::strip_managed_proxy_env;
+use codex_protocol::config_types::EnvironmentVariablePattern;
+use codex_protocol::config_types::ShellEnvironmentPolicy;
 use codex_protocol::shell_environment::is_non_inheritable_env_var;
 use codex_shell_command::shell_snapshot::SNAPSHOT_BROKERED_UNSET_ENV_PREFIX;
 use codex_shell_command::shell_snapshot::SNAPSHOT_BROKERED_VALUE_ENV_PREFIX;
@@ -251,6 +253,36 @@ pub(crate) fn prepare_brokered_shell_snapshot_env(
             }
             env.insert("ZDOTDIR".to_string(), "/dev/null".to_string());
         }
+    }
+}
+
+/// Unset the variables the policy excludes by name once the shell has started.
+/// The policy filters what the shell inherits, but a startup file such as
+/// `~/.zshenv` or `~/.bashrc` can export the same variable again. Wildcard
+/// patterns are left alone, since the shell cannot expand them against names.
+/// The prefix shares the script's first line, so line numbers in errors hold.
+pub(crate) fn unset_excluded_env(
+    command: &mut [String],
+    shell_type: &ShellType,
+    policy: &ShellEnvironmentPolicy,
+) {
+    if !matches!(shell_type, ShellType::Bash | ShellType::Zsh | ShellType::Sh) {
+        return;
+    }
+    let [_, flag, script, ..] = command else {
+        return;
+    };
+    if !matches!(flag.as_str(), "-c" | "-lc") {
+        return;
+    }
+    let names = policy
+        .exclude
+        .iter()
+        .map(EnvironmentVariablePattern::pattern)
+        .filter(|name| is_valid_shell_variable_name(name) && !policy.r#set.contains_key(name))
+        .collect::<Vec<_>>();
+    if !names.is_empty() {
+        *script = format!("unset {} 2>/dev/null; {script}", names.join(" "));
     }
 }
 

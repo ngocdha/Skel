@@ -288,7 +288,7 @@ async fn run_compact_task_inner_impl(
 ) -> CodexResult<String> {
     let turn_context = Arc::clone(&step_context.turn);
     // Skel's automatic fallback on stateless routes always shrinks the request.
-    let shrink = (turn_context.provider.info().is_stateless()
+    let shrink_trigger = (turn_context.provider.info().is_stateless()
         && matches!(compaction_metadata.trigger(), CompactionTrigger::Auto))
     .then(|| {
         replacement_step_context
@@ -296,8 +296,19 @@ async fn run_compact_task_inner_impl(
             .model_info()
             .auto_compact_token_limit()
     })
-    .flatten()
-    .and_then(ShrinkLimits::new);
+    .flatten();
+    let shrink = match shrink_trigger {
+        Some(trigger) => {
+            let current = sess.clone_history().await;
+            let estimate = estimate_view(
+                current.annotated_items(),
+                &sess.get_base_instructions().await,
+                &current.file_audio_durations,
+            );
+            ShrinkLimits::for_request(trigger, sess.get_total_token_usage().await, estimate)
+        }
+        None => None,
+    };
     let mut request = crate::hook_runtime::sampling::SamplingRequest::new(
         codex_hooks::SamplingKind::ForegroundCompaction,
     );
@@ -479,13 +490,23 @@ async fn run_compact_task_inner_impl(
         Err(e) => return Err(e),
     };
     let Some(compaction_response) = compaction_response else {
-        let limits = shrink
+        let (limits, trigger) = shrink
+            .zip(shrink_trigger)
             .ok_or_else(|| CodexErr::Fatal("masking requires fallback limits".to_string()))?;
+        // After an overflow the step is tried once more, whatever the pass
+        // freed, and a second overflow ends the turn. There is no server count
+        // to hold the pass to either, only the size of the window.
+        let limits = if after_overflow {
+            limits.with_stop_of(trigger)
+        } else {
+            limits
+        };
         return install_masked_view(
             &sess,
             &turn_context,
             &replacement_step_context,
             limits,
+            /*must_free*/ !after_overflow,
             input_goal_ids,
             compaction_metadata.phase(),
             defer_start,
@@ -554,7 +575,12 @@ async fn run_compact_task_inner_impl(
     let (prefix, context) = split_prefix_updates(updates);
     let mut new_history =
         assemble_compaction_history(new_history, prefix, merge_world_state_updates(context));
-    if let Some(limits) = shrink {
+    if let Some(limits) = shrink.zip(shrink_trigger).map(|(limits, trigger)| {
+        // The summary already replaced the history. What the server counts
+        // beyond the estimate may now be fixed content, such as the tool
+        // declarations, so only the estimate itself can end the turn here.
+        limits.with_stop_of(trigger)
+    }) {
         shrink_view_or_stop(
             &sess,
             &turn_context,
@@ -597,19 +623,18 @@ async fn run_compact_task_inner_impl(
 
 /// Cut the newest group of `view` if it is over the mark, then refuse a view
 /// still over 90% of the trigger. Nothing is installed when this fails.
+/// Returns whether anything was cut.
 async fn shrink_view_or_stop(
     sess: &Session,
     turn_context: &TurnContext,
     snapshot: &ContextManager,
     view: &mut [ResponseItemEnvelope],
     limits: ShrinkLimits,
-) -> CodexResult<()> {
+) -> CodexResult<bool> {
     let base_instructions = sess.get_base_instructions().await;
     let audio = &snapshot.file_audio_durations;
     let estimate = estimate_view(view, &base_instructions, audio);
-    if estimate > limits.mark {
-        cut_newest_group(view, estimate, limits);
-    }
+    let cut = estimate > limits.mark && cut_newest_group(view, estimate, limits);
     let estimate = estimate_view(view, &base_instructions, audio);
     if estimate > limits.stop {
         error!(
@@ -620,7 +645,7 @@ async fn shrink_view_or_stop(
         sess.set_total_tokens_full(turn_context).await;
         return Err(context_full_error());
     }
-    Ok(())
+    Ok(cut)
 }
 
 /// Record that a pass replaced the view ahead of the next model step, so an
@@ -643,6 +668,7 @@ async fn install_masked_view(
     turn_context: &Arc<TurnContext>,
     replacement_step_context: &Arc<StepContext>,
     limits: ShrinkLimits,
+    must_free: bool,
     input_goal_ids: HashSet<ResponseItemId>,
     phase: CompactionPhase,
     defer_start: bool,
@@ -657,7 +683,14 @@ async fn install_masked_view(
         &base_instructions,
         &snapshot.file_audio_durations,
     );
-    shrink_view_or_stop(sess, turn_context, &snapshot, &mut view, limits).await?;
+    let cut = shrink_view_or_stop(sess, turn_context, &snapshot, &mut view, limits).await?;
+    if must_free && masked == 0 && !cut {
+        // The same request would go out again, over the trigger, and the next
+        // step would pay for another summary.
+        error!("Fallback pass found nothing to mask or cut");
+        sess.set_total_tokens_full(turn_context).await;
+        return Err(context_full_error());
+    }
     let message = format!("Older tool results masked: {masked}.");
     let (window_number, window_ids) = sess.advance_auto_compact_window().await;
     if defer_start {

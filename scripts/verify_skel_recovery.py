@@ -1720,7 +1720,9 @@ def check_fallback(cli, server, root, env, cwd):
         list(view) == list(before)
         and view["prepare"].startswith(MASKED)
         and view["old1"].startswith(MASKED)
-        and view["old2"] == before["old2"]
+        # The server counts well over what Skel estimates for this text, so
+        # masking one large result would leave it above half of the trigger.
+        and view["old2"].startswith(MASKED)
         and all(view[key] == before[key] for key, _ in EVIDENCE)
         and all(s in str(after[0]) for s in (TASK, LATE, "Ready."))
         and SUMMARY not in str(after[0]),
@@ -1729,7 +1731,7 @@ def check_fallback(cli, server, root, env, cwd):
     )
     (checkpoint,) = compacted()
     require(
-        checkpoint.get("message") == "Older tool results masked: 2.",
+        checkpoint.get("message") == "Older tool results masked: 3.",
         "checkpoint",
         str(checkpoint.get("message")),
     )

@@ -94,6 +94,82 @@ pub fn truncate_lines_head_tail(
     out
 }
 
+/// Cuts text that may already hold a cut. The new marker replaces the old one,
+/// keeps the name of the saved file and still counts lines of the full output,
+/// so the model can read on from the offset it names.
+pub fn recut_lines_head_tail(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text.to_string();
+    }
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let Some((at, old)) = lines
+        .iter()
+        .enumerate()
+        .find_map(|(at, line)| Some((at, LineCut::parse(line.trim_end_matches('\n'))?)))
+    else {
+        return truncate_lines_head_tail(text, max_bytes, /*full_output_path*/ None);
+    };
+    let reserve = omitted_lines_marker(old.total, old.total, old.total, old.path).len() + 1;
+    let available = max_bytes.saturating_sub(reserve);
+    // Only lines on either side of the old marker can stay.
+    let fit = |budget: usize, lines: &mut dyn Iterator<Item = &&str>| {
+        let mut used = 0;
+        lines
+            .take_while(|line| {
+                used += line.len();
+                used <= budget
+            })
+            .count()
+    };
+    let head = fit(available / HEAD_SHARE_DIVISOR, &mut lines[..at].iter());
+    let head_bytes: usize = lines[..head].iter().map(|line| line.len()).sum();
+    let tail = fit(available - head_bytes, &mut lines[at + 1..].iter().rev());
+    let resume = lines.len() - tail;
+    // Lines before the output, such as a result header, have no number.
+    let first = old.first.saturating_sub(at - head).max(1);
+    let last = old.last + (resume - at - 1);
+    let mut out = lines[..head].concat();
+    out.push_str(&omitted_lines_marker(first, last, old.total, old.path));
+    out.push('\n');
+    out.push_str(&lines[resume..].concat());
+    out
+}
+
+/// A marker line that `omitted_lines_marker` wrote.
+struct LineCut<'a> {
+    first: usize,
+    last: usize,
+    total: usize,
+    path: Option<&'a str>,
+}
+
+impl<'a> LineCut<'a> {
+    fn parse(line: &'a str) -> Option<Self> {
+        let body = line.strip_prefix("[… lines ")?.strip_suffix(" …]")?;
+        let (range, rest) = body.split_once(" of ")?;
+        let (first, last) = range.split_once('-')?;
+        let (total, suffix) = rest.split_once(" omitted")?;
+        let first = first.parse().ok()?;
+        let path = match suffix {
+            "" => None,
+            _ => {
+                let end = format!(". Read it from offset={first} or search it with rg -n");
+                Some(
+                    suffix
+                        .strip_prefix("; full output: ")?
+                        .strip_suffix(end.as_str())?,
+                )
+            }
+        };
+        Some(Self {
+            first,
+            last: last.parse().ok()?,
+            total: total.parse().ok()?,
+            path,
+        })
+    }
+}
+
 /// Picks how many whole lines to keep from each end within `available` bytes.
 /// At least one line is always omitted.
 fn choose_lines(lines: &[&str], available: usize) -> (usize, usize) {

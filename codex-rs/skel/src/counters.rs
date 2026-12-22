@@ -26,6 +26,7 @@ use codex_protocol::protocol::PatchApplyStatus;
 use codex_protocol::protocol::TokenUsage;
 use codex_protocol::protocol::TruncationPolicy;
 use codex_utils_audio::estimate_tool_audio_tokens_without_cache;
+use codex_utils_output_truncation::approx_token_count;
 use codex_utils_output_truncation::truncate_function_output_payload;
 use codex_utils_output_truncation::with_serialization_allowance;
 use serde_json::Value;
@@ -133,6 +134,8 @@ pub struct Counters {
     parse_errors: u64,
     error_code: Option<&'static str>,
     empty_answer: bool,
+    /// Requests sent again after the connection broke or the server failed.
+    reconnects: u64,
 }
 
 fn tool_name(name: &str) -> &'static str {
@@ -163,8 +166,35 @@ fn has_line_cut(text: &str) -> bool {
     })
 }
 
+/// Whether the tool shortened this output. Text that only quotes a marker, such
+/// as a manual or a test, is as long as the size the result header reports.
 fn is_cut(text: &str) -> bool {
-    CUT_MARKERS.iter().any(|marker| text.contains(marker)) || has_line_cut(text)
+    if !CUT_MARKERS.iter().any(|marker| text.contains(marker)) && !has_line_cut(text) {
+        return false;
+    }
+    let whole = text
+        .split_once("Original token count: ")
+        .and_then(|(_, rest)| rest.split_once("\nOutput:\n"))
+        .and_then(|(count, body)| Some((count.parse::<usize>().ok()?, body)));
+    whole.is_none_or(|(count, body)| approx_token_count(body) < count)
+}
+
+/// Whether a result says that the call's arguments could not be used: Codex's
+/// own message, or the one `skel_tools` gives. A call that only names unknown
+/// arguments is already counted by those names.
+fn is_argument_error(tool: Option<&str>, text: &str) -> bool {
+    text.starts_with("failed to parse function arguments")
+        || tool
+            .and_then(|tool| text.strip_prefix(tool)?.strip_prefix(": "))
+            .is_some_and(|problem| {
+                [
+                    "missing parameter",
+                    "arguments are not valid JSON",
+                    "arguments must be a JSON object",
+                ]
+                .iter()
+                .any(|start| problem.starts_with(start))
+            })
 }
 
 /// Removes `.` and `..` without touching the file system.
@@ -260,6 +290,7 @@ impl Counters {
                 }
                 PatchApplyStatus::Declined => {}
             },
+            EventMsg::StreamError(_) => self.reconnects += 1,
             EventMsg::Error(e) => self.error(e.codex_error_info.as_ref()),
             EventMsg::TurnAborted(e) => {
                 self.error_code.get_or_insert((&e.reason).into());
@@ -393,10 +424,11 @@ impl Counters {
         let Some(text) = output.body.to_text() else {
             return;
         };
-        if text.starts_with("failed to parse function arguments") {
+        if is_argument_error(tool, &text) {
             self.parse_errors += 1;
         }
-        if is_cut(&text) || self.cut_in_history(output) {
+        // `read` pages by lines and writes no marker. One in a page is the file's.
+        if (tool != Some("read") && is_cut(&text)) || self.cut_in_history(output) {
             self.cut_outputs += 1;
         }
         // A patch reaches verification as its own tool or through the shell.
@@ -448,6 +480,7 @@ impl Counters {
             "reads": {"read_tool": self.read_tool, "shell": self.shell_reads},
             "reads_after_patch": self.reads_after_patch,
             "model_requests": self.model_requests,
+            "reconnects": self.reconnects,
             "tokens": {
                 "input": t.input,
                 "cached_input": t.cached_input,
@@ -604,6 +637,7 @@ mod tests {
                 "reads": {"read_tool":2,"shell":0},
                 "reads_after_patch": 1,
                 "model_requests": 3,
+                "reconnects": 0,
                 "tokens": {"input":360,"cached_input":3,"output":15,"reasoning":0,"total":375},
                 "prompt_tokens_upper_bound": 100,
                 "compactions": 0,
@@ -619,17 +653,31 @@ mod tests {
     #[test]
     fn patches_that_carry_line_numbers_are_counted() {
         for (patch, leaked) in [
-            ("*** Begin Patch\n*** Update File: a.py\n@@\n x = 1\n-y = 2\n+y = 3\n*** End Patch", false),
-            ("*** Begin Patch\n*** Update File: a.py\n@@\n 12\tx = 1\n-13\ty = 2\n+13\ty = 3\n*** End Patch", true),
-            ("*** Begin Patch\n*** Update File: a.py\n@@\n x = 1\n+14: y = 3\n*** End Patch", true),
-            ("*** Begin Patch\n*** Add File: n.txt\n+2026 was a year\n+42\n*** End Patch", false),
+            (
+                "*** Begin Patch\n*** Update File: a.py\n@@\n x = 1\n-y = 2\n+y = 3\n*** End Patch",
+                false,
+            ),
+            (
+                "*** Begin Patch\n*** Update File: a.py\n@@\n 12\tx = 1\n-13\ty = 2\n+13\ty = 3\n*** End Patch",
+                true,
+            ),
+            (
+                "*** Begin Patch\n*** Update File: a.py\n@@\n x = 1\n+14: y = 3\n*** End Patch",
+                true,
+            ),
+            (
+                "*** Begin Patch\n*** Add File: n.txt\n+2026 was a year\n+42\n*** End Patch",
+                false,
+            ),
         ] {
             assert_eq!(has_line_number_prefix(patch), leaked, "{patch}");
         }
         let counters = feed(&[
-            event(json!({"type":"raw_response_item","item":{"type":"custom_tool_call",
+            event(
+                json!({"type":"raw_response_item","item":{"type":"custom_tool_call",
                 "call_id":"p1","name":"apply_patch",
-                "input":"*** Begin Patch\n*** Update File: a.py\n@@\n+3\tz\n*** End Patch"}})),
+                "input":"*** Begin Patch\n*** Update File: a.py\n@@\n+3\tz\n*** End Patch"}}),
+            ),
             call(
                 "c1",
                 "exec_command",
@@ -740,6 +788,56 @@ mod tests {
             counters.rejected_names.iter().collect::<Vec<_>>(),
             ["login", "shell"]
         );
+    }
+
+    #[test]
+    fn a_quoted_cut_marker_is_not_a_cut() {
+        let marker = "[… lines 41-960 of 1000 omitted …]";
+        let header = |tokens| {
+            format!(
+                "Process exited with code 0\nOriginal token count: {tokens}\nOutput:\n{marker}\n"
+            )
+        };
+        let whole = approx_token_count(&format!("{marker}\n"));
+        assert!(!is_cut(&header(whole)));
+        assert!(is_cut(&header(whole + 1)));
+        let counters = feed(&[
+            call("r", "read", json!({"path":"README.md"})),
+            output("r", &format!("1\t{marker}\n[End of file]")),
+        ]);
+        assert_eq!(counters.cut_outputs, 0);
+    }
+
+    #[test]
+    fn argument_errors_count_the_same_with_either_tool_set() {
+        let feed_errors = |errors: &[&str]| {
+            let mut events = vec![call("c", "exec_command", json!({}))];
+            events.extend(errors.iter().map(|text| output("c", text)));
+            feed(&events).parse_errors
+        };
+        assert_eq!(
+            feed_errors(&[
+                "failed to parse function arguments: missing field `cmd`",
+                "exec_command: missing parameter `cmd`; parameters: cmd (required)",
+                "exec_command: arguments are not valid JSON (EOF); parameters: cmd (required)",
+                "exec_command: arguments must be a JSON object; parameters: cmd (required)",
+            ]),
+            4
+        );
+        // Unknown names have their own count, and a command can print anything.
+        assert_eq!(
+            feed_errors(&[
+                "exec_command: unknown parameter `login`; parameters: cmd (required)",
+                "Output:\nexec_command: missing parameter `cmd`",
+            ]),
+            0
+        );
+    }
+
+    #[test]
+    fn reconnects_are_counted() {
+        let retry = event(json!({"type":"stream_error","message":"Reconnecting... 1/2"}));
+        assert_eq!(feed(&[retry.clone(), retry]).reconnects, 2);
     }
 
     #[test]

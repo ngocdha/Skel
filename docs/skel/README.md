@@ -85,7 +85,9 @@ Continue with `skel resume`.
 `exec`, `--json` and piped stdin select one unattended turn. Batch stdout
 carries JSONL objects with `version` equal to 1, a `type` and a `data` object.
 Read the ID from `thread.started.data.thread_id`. The final record is
-`turn.completed`, `turn.failed`, `turn.denied` or `turn.cancelled`. Startup
+`turn.completed`, `turn.failed`, `turn.denied` or `turn.cancelled`. A
+`request.retrying` record says that a request broke and is being sent again.
+At the prompt, a failed request prints its error and asks for the next line. Startup
 errors can exit before emitting any events. Diagnostics go to stderr.
 
 Under `skel_tools`, a server that a command starts with `&` outlives the
@@ -150,6 +152,7 @@ commands or file contents.
 - `model_requests` and `tokens` (`input`, `cached_input`, `output`,
   `reasoning`, `total`): the responses of this turn and the usage they
   reported, compaction requests included.
+- `reconnects`: requests sent again after the stream broke or the server failed.
 - `prompt_tokens_upper_bound`: the input tokens of the turn's first
   non-compaction request, or null when that request reports no usage. It
   bounds the size of the prompt plus tool declarations from above, since it
@@ -157,7 +160,8 @@ commands or file contents.
 - `compactions`: context compactions during the turn.
 - `cut_outputs`: tool results the model sees shortened, either by the tool
   itself, found by the marker it writes into the text, or by the model's
-  tool output limit when Core records the result in history.
+  tool output limit when Core records the result in history. Text that only
+  quotes a marker does not count.
 - `failed_patches`: patches refused for their `grammar`, because their
   `context` lines did not match, that failed while being applied (`apply`), or
   for another reason (`other`). A shell patch whose heredoc quoting breaks
@@ -169,7 +173,7 @@ commands or file contents.
   counts.
 - `rejected_arguments`: `count` of argument names a tool does not declare,
   their `names` when they look like identifiers, and `parse_errors`, the
-  results that start with `failed to parse function arguments`.
+  results that say the arguments were missing, malformed or of a wrong type.
 - `stop_reason`: `completed`, `failed`, `denied`, `cancelled` or
   `empty_answer`. A failure or cancellation with a known cause appends its
   code, as in `failed:context_window_exceeded` or `cancelled:interrupted`.
@@ -284,7 +288,10 @@ the fallback does not fire again a few steps later.
 2. If the summary request fails, overflows or returns no valid summary, Skel
    masks older tool results instead, oldest first, until the request is
    under the mark. A masked result keeps its call and becomes a one-line
-   note. The rollout still holds the original.
+   note, which says that the call already ran. The rollout still holds the
+   original. When the server counted more tokens than the estimate of four
+   bytes each, the mark and the limits below shrink by the same ratio. If
+   there is nothing left to mask or cut, the turn ends.
 3. If the view is still over the mark, the results of the newest group are
    cut, head and tail, as shell output is. The largest results shrink
    first, so a short failing test beside a long log stays whole. The group
@@ -327,7 +334,8 @@ its number, a tab and the text, with a continuation note, and images on
 models that accept them. A line too long for a page gets a `sed` command
 that prints its start. The setting is part of the thread's route, so a
 thread started with it on does not resume with it off, or the other way
-round, without `--confirm-legacy-route`. A `hosted_responses` thread started
+round. Restore the setting to resume; `--confirm-legacy-route` does not
+override a recorded route. A `hosted_responses` thread started
 before the default changed was recorded with both off: set both to `false`
 in the profile to resume it as it was.
 
@@ -431,7 +439,8 @@ The result of `read` contains numbered UTF-8 text in `content` and a `next_offse
 to use for the next page, or `null` at EOF. The first line is 1. A page
 defaults to 200 lines. It stops at 200 lines, 16 KiB of JSON or the model's
 tool output limit, whichever comes first, so no line is cut from the middle.
-Each call scans at most 8 MiB plus one byte to detect overflow. A line too
+Each call scans at most 8 MiB plus one byte to detect overflow. A page that
+reaches the limit ends there and says so. A page that starts past it, a line too
 large to fit on its own, invalid UTF-8 or a NUL byte produces an error.
 
 **Both Chat routes are experimental** and new Chat work is
@@ -954,6 +963,8 @@ unnecessary.
 Copy the [example profile](studio.config.toml) once from the repository root.
 Match the model ID and port to the values Studio displays. Use a numeric
 loopback address in the URL. Keep the key out of TOML and shell startup files.
+Skel unsets every provider key it knows once a command's shell has started, but
+a command that may read a startup file can still print the key from it.
 
 ```sh
 mkdir -p -m 700 "${SKEL_HOME:-$HOME/.skel}"

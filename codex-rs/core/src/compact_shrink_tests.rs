@@ -105,6 +105,37 @@ fn limits_are_half_and_nine_tenths_of_the_trigger() {
 }
 
 #[test]
+fn limits_shrink_when_the_server_counts_more_tokens_than_the_estimate() {
+    let limits = |reported, estimate| ShrinkLimits::for_request(30_000, reported, estimate);
+    // Four bytes a token, as the estimate assumes, or fewer tokens than that.
+    assert_eq!(limits(20_000, 20_000), ShrinkLimits::new(30_000));
+    assert_eq!(limits(10_000, 20_000), ShrinkLimits::new(30_000));
+    // Two bytes a token: the server is at the trigger when the estimate is at half.
+    assert_eq!(limits(30_000, 15_000), ShrinkLimits::new(15_000));
+    // No text goes below a byte a token.
+    assert_eq!(limits(30_000, 10), ShrinkLimits::new(7_500));
+    assert_eq!(limits(30_000, 0), ShrinkLimits::new(30_000));
+    assert_eq!(ShrinkLimits::for_request(0, 30_000, 10), None);
+    // After a summary only the stop goes back to the trigger's own.
+    let scaled = limits(30_000, 15_000).unwrap();
+    assert_eq!(
+        scaled.with_stop_of(30_000),
+        ShrinkLimits {
+            stop: 27_000,
+            ..scaled
+        }
+    );
+}
+
+#[test]
+fn a_masked_note_does_not_ask_for_the_call_again() {
+    let note = masked_note(449);
+    assert!(note.starts_with("[Result masked to free context: 449 bytes."));
+    assert!(note.contains("Already ran"));
+    assert!(!note.to_lowercase().contains("run the call again"));
+}
+
+#[test]
 fn masking_starts_with_the_oldest_result_and_stops_under_the_mark() {
     let big = "line of output\n".repeat(400);
     let original = history(&big);

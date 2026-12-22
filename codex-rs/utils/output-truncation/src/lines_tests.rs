@@ -1,4 +1,5 @@
 use super::collapse_carriage_returns;
+use super::recut_lines_head_tail;
 use super::truncate_lines_head_tail;
 use pretty_assertions::assert_eq;
 
@@ -124,6 +125,49 @@ fn marker_names_saved_output_when_given() {
         "[… lines {first}-{last} of {total} omitted; full output: /tmp/out.txt. \
          Read it from offset={first} or search it with rg -n …]\n"
     )));
+}
+
+#[test]
+fn a_second_cut_keeps_the_file_and_the_line_numbers_of_the_full_output() {
+    for path in [Some("/tmp/out.txt"), None] {
+        let full = numbered_lines(3000);
+        let full_lines: Vec<&str> = full.lines().collect();
+        let first_cut = truncate_lines_head_tail(&full, 4000, path);
+        // The model sees the cut under a header that is not part of the output.
+        let shown = format!("Process exited with code 0\nOutput:\n{first_cut}");
+        let mut text = shown.clone();
+        // A third pass cuts what the second left.
+        for budget in [1500, 600] {
+            text = recut_lines_head_tail(&text, budget);
+            assert!(text.len() <= budget, "{} > {budget}", text.len());
+            let (first, last, total) = marker_range(&text);
+            assert_eq!(total, 3000);
+            let marker = text
+                .lines()
+                .position(|line| line.starts_with("[… "))
+                .unwrap();
+            let lines: Vec<&str> = text.lines().collect();
+            assert_eq!(lines[marker - 1], full_lines[first - 2]);
+            assert_eq!(lines[marker + 1], full_lines[last]);
+            assert_eq!(
+                lines.iter().filter(|line| line.starts_with("[… ")).count(),
+                1
+            );
+            assert_eq!(
+                lines[marker].contains(&format!(
+                    "full output: /tmp/out.txt. Read it from offset={first} "
+                )),
+                path.is_some()
+            );
+        }
+        assert_eq!(recut_lines_head_tail(&shown, shown.len()), shown);
+    }
+    // Text with no earlier cut is cut as usual.
+    let text = numbered_lines(30);
+    assert_eq!(
+        recut_lines_head_tail(&text, 200),
+        truncate_lines_head_tail(&text, 200, None)
+    );
 }
 
 #[test]

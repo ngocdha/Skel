@@ -368,6 +368,49 @@ fn explicit_escalation_keeps_user_proxy_env_without_codex_marker() {
 }
 
 #[test]
+fn excluded_variables_stay_unset_after_startup_files() {
+    use codex_protocol::config_types::EnvironmentVariablePattern;
+    let mut policy = ShellEnvironmentPolicy {
+        exclude: ["FIXTURE_KEY", "KEPT_KEY", "*WILD*", "A;B"]
+            .map(EnvironmentVariablePattern::new_case_insensitive)
+            .to_vec(),
+        ..Default::default()
+    };
+    // A value the policy itself sets is wanted.
+    policy.r#set.insert("KEPT_KEY".into(), "set".into());
+    let script = "echo ${FIXTURE_KEY:-hidden}";
+    let command = |shell: &str| vec![shell.to_string(), "-c".to_string(), script.to_string()];
+
+    let mut changed = command("bash");
+    unset_excluded_env(&mut changed, &ShellType::Bash, &policy);
+    assert_eq!(
+        changed[2],
+        format!("unset FIXTURE_KEY 2>/dev/null; {script}")
+    );
+    let mut other = command("pwsh");
+    unset_excluded_env(&mut other, &ShellType::PowerShell, &policy);
+    assert_eq!(other, command("pwsh"));
+    let mut unchanged = command("bash");
+    unset_excluded_env(&mut unchanged, &ShellType::Bash, &Default::default());
+    assert_eq!(unchanged, command("bash"));
+
+    // `BASH_ENV` stands in for a startup file: `bash -c` reads it first.
+    let dir = tempdir().expect("create temp dir");
+    let startup = dir.path().join("startup.sh");
+    std::fs::write(&startup, "export FIXTURE_KEY=leaked\n").expect("write startup file");
+    let run = |command: &[String]| {
+        let output = Command::new(&command[0])
+            .args(&command[1..])
+            .env("BASH_ENV", &startup)
+            .output()
+            .expect("run bash");
+        String::from_utf8(output.stdout).expect("UTF-8")
+    };
+    assert_eq!(run(&command("bash")), "leaked\n");
+    assert_eq!(run(&changed), "hidden\n");
+}
+
+#[test]
 fn maybe_wrap_shell_lc_with_snapshot_bootstraps_in_user_shell() {
     let dir = tempdir().expect("create temp dir");
     let snapshot_path = dir.path().join("snapshot.sh");
