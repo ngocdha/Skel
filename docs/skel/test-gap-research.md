@@ -36,7 +36,7 @@ policy, verified edits and safe resume.
 | 12 | Processes | A `setsid` background process survives Skel's exit on macOS | Documented, not fixed |
 | 13 | Saved output | The “full output” file is cut past the 1 MiB collection cap | Fixed |
 | 14 | Saved output | Output saved by a crashed run is never removed | Fixed |
-| 15 | Terminal | Provider error text reaches the terminal unescaped in interactive mode | Suspected |
+| 15 | Terminal | Provider error text reaches the terminal unescaped in interactive mode | Fixed later, no regression test |
 
 ### Fixes
 
@@ -56,7 +56,8 @@ and passes with the fix.
 
 Bug 12 has no fix: macOS has no PID namespace, and a process that leaves
 its group with `setsid` cannot be found afterwards. The
-[README](README.md) now says so. Bug 15 is still suspected and unchanged.
+[README](README.md) now says so. Bug 15 was later
+reproduced and [fixed](#15-provider-error-text-reaches-the-terminal-unescaped).
 The end-to-end probes in this document were not rerun against the fixes.
 
 ### 1. Commands can write Skel's own home
@@ -90,7 +91,7 @@ failed with “operation not permitted”. From inside the sandbox, a command co
 `codex_linux_sandbox_exe` lives at
 `CODEX_HOME/tmp/arg0-linux/codex-arg0*/codex-linux-sandbox`
 ([arg0/src/lib.rs:428-490](../../codex-rs/arg0/src/lib.rs#L428), passed in at
-[skel/src/config.rs:569](../../codex-rs/skel/src/config.rs#L569)), and the host
+[skel/src/config.rs:577](../../codex-rs/skel/src/config.rs#L577)), and the host
 runs that path as the sandbox launcher
 ([sandboxing/src/linux.rs:173](../../codex-rs/sandboxing/src/linux.rs#L173)).
 A command that replaces it would make the next command in the same session
@@ -101,7 +102,7 @@ This needs only a run from `~`, or a `SKEL_HOME` inside a project, `/tmp` or
 `$TMPDIR`. Under every profile the home also stays readable: `.env`,
 `auth.json` and other sessions' histories. Only the ChatGPT and Claude routes
 check that their own credential paths are unreadable
-([skel/src/config.rs:755-800](../../codex-rs/skel/src/config.rs#L755)).
+([skel/src/config.rs:789-831](../../codex-rs/skel/src/config.rs#L789)).
 Add the resolved `CODEX_HOME` as a read-only carve-out of any writable root,
 or refuse to start when the policy can write it.
 
@@ -314,21 +315,26 @@ everything when it does not.
 A probe saved a cut `seq 1 5000`, then sent SIGKILL during `sleep 60`. The
 file under `skel-output/<thread>/` survived. A fresh session in the same
 home left it in place, because `SavedOutputGuard::new`
-([skel/src/main.rs:279-305](../../codex-rs/skel/src/main.rs#L279)) clears
+([skel/src/main.rs:289-318](../../codex-rs/skel/src/main.rs#L289)) clears
 only its own thread. Saved output can hold secrets, and the README says it
 lasts only as long as the session.
 
 ### 15. Provider error text reaches the terminal unescaped
 
 Approval prompts, warnings and final answers go through `printable`
-([skel/src/terminal.rs:157](../../codex-rs/skel/src/terminal.rs#L157)).
+([skel/src/terminal.rs:175](../../codex-rs/skel/src/terminal.rs#L175)).
 Errors do not. `EventMsg::Error` and `TurnComplete.error` become
-`bail!("{}", message)` ([terminal.rs:437, 440](../../codex-rs/skel/src/terminal.rs#L437)),
+`bail!("{}", message)` ([terminal.rs:479, 482](../../codex-rs/skel/src/terminal.rs#L479)),
 and `main` prints `skel: {err:#}` raw to stderr
-([main.rs:143](../../codex-rs/skel/src/main.rs#L143)). A hosted provider
+([main.rs:144](../../codex-rs/skel/src/main.rs#L144)). A hosted provider
 or local server that puts escape sequences in an error message, such as an
 OSC 52 clipboard write, reaches the user's terminal. This was confirmed by
 reading the code only.
+
+A scripted server later reproduced it on Linux and macOS, with an HTTP 400
+body and with a `response.failed` event. `main` now passes the error through
+`printable`, and the same probe on Linux shows the sequences as text. The
+probe is not in the repository, so no regression test covers this yet.
 
 ## Ranked test ideas
 
@@ -359,7 +365,7 @@ gaps have a probe showing that no test catches the behaviour.
 | 19 | `core/src/context_manager/normalize.rs:63`, `tool_journal.rs:282` | A Chat server reuses `call_0` every step and step 2 is interrupted before its result. Resume must refuse, not pair it with step 1's output. | I | History-wide pairing could mask a missing result | Suspected |
 | 20 | `core/src/client/chat.rs:160` | Arguments with duplicate keys (`{"cmd":"rm x","cmd":"ls"}`). Refuse the group, or show the same value in validation, approval, journal and execution. | U | Approval text and executed command could differ | Suspected |
 | 21 | `skel/src/main.rs:279` | Plant `skel-output/<other-thread>/x.txt`. Startup removes stale folders of threads that are not live, using the no-follow removal. | U | Secrets outlive their session | Confirmed (bug 14) |
-| 22 | `skel/src/terminal.rs:437`, `skel/src/main.rs:143` | An `Error` event containing ESC, OSC 52 and bidi characters prints escaped on stderr. | U | Terminal injection from a provider | Suspected (bug 15) |
+| 22 | `skel/src/terminal.rs:437`, `skel/src/main.rs:143` | An `Error` event containing ESC, OSC 52 and bidi characters prints escaped on stderr. | U | Terminal injection from a provider | Fixed, test still missing (bug 15) |
 | 23 | `codex-api/src/endpoint/responses_websocket.rs:1111-1212` | Run the strict frame sequences above through the WebSocket processor. | U | Same check, different framing, and no fixture reaches it | Suspected |
 | 24 | `skel/src/config.rs:158` (`isolate_home`) | Stock Codex at a custom `CODEX_HOME` and `SKEL_HOME` set inside it must be refused. Only `~/.codex` is checked today. | U | Skel writes into a stock home it does not recognise | Suspected |
 | 25 | `apply-patch/src/text_file.rs:46` | A lone CR in an LF file, CRLF on the first line only, and a CRLF file without a final newline. A BOM file is matched ignoring the BOM and keeps it on write. | I | Mixed endings corrupt files on either system | Confirmed (lone CR; BOM fails cleanly) |

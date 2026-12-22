@@ -64,8 +64,8 @@ The [completion structure](../../codex-rs/codex-api/src/sse/responses.rs#L111)
 omits status. [Core](../../codex-rs/core/src/session/turn.rs#L4158)
 records completion, [requests another step](../../codex-rs/core/src/session/turn.rs#L4262)
 and [releases deferred calls](../../codex-rs/core/src/session/turn.rs#L4426).
-The [summary consumer](../../codex-rs/core/src/compact.rs#L998) ignores the
-terminal distinction and [checks role and text](../../codex-rs/core/src/compact.rs#L932).
+The [summary consumer](../../codex-rs/core/src/compact.rs#L1320) ignores the
+terminal distinction and [checks role and text](../../codex-rs/core/src/compact.rs#L1254).
 
 Carry interruption separately from a legitimate request to
 continue. On Skel routes, require a consistent completed response and
@@ -99,7 +99,7 @@ disconnection must still discard all work from the abandoned attempt.
 
 ### 3. Batch validation stops short of parsing the actual tools
 
-The [Chat contract](README.md#L215) promises rejection of a whole invalid
+The [Chat contract](README.md#L450) promises rejection of a whole invalid
 batch. Each test sent a command to create `audit-marker`, followed by the
 call shown. The fixture returned `OK` if Skel requested another step.
 
@@ -116,7 +116,7 @@ does extra parsing for patches. [Responses routing](../../codex-rs/core/src/tool
 can construct a call for an unknown name. The [journal](../../codex-rs/history/src/tool_journal.rs#L102)
 checks an argument object and hashes it. Only during
 [sequential execution](../../codex-rs/core/src/session/turn.rs#L3426) does
-[`read`](../../codex-rs/skel/src/read.rs#L48) enforce unsigned offsets,
+[`read`](../../codex-rs/skel/src/read.rs#L105) enforce unsigned offsets,
 nonblank paths and the 1–200 limit. The earlier command has already finished.
 
 Give each direct handler a side-effect-free parse step
@@ -175,7 +175,7 @@ I saw no spontaneous disk corruption.
 The [restart scan](../../codex-rs/thread-store/src/local/live_writer.rs#L513)
 has both records. [Pairing](../../codex-rs/history/src/tool_journal.rs#L83)
 checks the result's call ID. The [step hash](../../codex-rs/history/src/tool_journal.rs#L214)
-covers the intents alone. The [existing damage test](../../scripts/verify_skel_recovery.py#L433)
+covers the intents alone. The [existing damage test](../../scripts/verify_skel_recovery.py#L717)
 changes arguments and metadata but leaves result content alone.
 
 During the existing scan compare a digest of the ordered
@@ -191,7 +191,7 @@ completion yielded `turn.completed`, exit 0 and no `message` event. A
 whitespace-only answer behaved the same way. Chat rejected both. An
 incomplete Responses message containing `PART` was displayed as the final answer.
 
-[Terminal completion](../../codex-rs/skel/src/terminal.rs#L238) treats
+[Terminal completion](../../codex-rs/skel/src/terminal.rs#L480) treats
 `last_agent_message` as optional and emits success regardless.
 [Chat](../../codex-rs/codex-api/src/sse/chat.rs#L227) already checks for
 nonblank content on a normal stop.
@@ -208,8 +208,8 @@ follow-up produced `turn.failed` and exit 1. The denial remained visible on
 stderr. A caller looking at the final record could retry a request the
 operator had already declined.
 
-[The terminal](../../codex-rs/skel/src/terminal.rs#L189) remembers denial
-in a local flag, then [returns on error](../../codex-rs/skel/src/terminal.rs#L236)
+[The terminal](../../codex-rs/skel/src/terminal.rs#L413) remembers denial
+in a local flag, then [returns on error](../../codex-rs/skel/src/terminal.rs#L468)
 before consulting it.
 
 Emit a structured denial when it occurs and preserve it in
@@ -239,7 +239,7 @@ changes to exercise the verifier, with no evidence a live model made them.
 With that synthetic grant, [logout](../../codex-rs/skel/src/chatgpt.rs#L397)
 took the `(None, _) => true` branch, erased local credentials and printed
 only local success. The next offline status marked the signed-out label
-with `*` before asking for sign-in. The [documented guidance](README.md#L446)
+with `*` before asking for sign-in. The [documented guidance](README.md#L806)
 tells users to disconnect in Settings when revocation is unconfirmed.
 
 Distinguish revoked, unconfirmed and unavailable. Show
@@ -251,7 +251,7 @@ or remote token state was tested.
 
 With an empty temporary HOME and `SKEL_HOME=$HOME/.codex/child`, even
 `skel --help` returned 1 and left both directories behind.
-[`isolate_home`](../../codex-rs/skel/src/config.rs#L83) creates the target
+[`isolate_home`](../../codex-rs/skel/src/config.rs#L165) creates the target
 before checking its canonical location. No existing file was overwritten.
 
 Resolve the nearest existing ancestor, validate the intended
