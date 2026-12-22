@@ -1109,8 +1109,27 @@ beginning `c244cf43fafa4343`, and all four passed.
 Each resume now adds 220 to 228 tokens to the last request's count, which
 is the three new items and nothing lost. The surveys themselves went as
 before: seven `checkpoint` calls at readings of 83% to 87%, all accepted,
-no fallback pass, and every summary held the ticket and the first key. The
-fallback's view was not exercised live, since no run reached the fallback.
+no fallback pass, and every summary held the ticket and the first key.
+
+The fallback's view was then checked on its own, with `--fallback`, which
+turns the setting off so that the fallback compacts the same survey. Two
+runs used the build from before the fix, beginning `2d131a269bf9ce7f`, and
+two the fixed build. All four passed, each with one fallback pass.
+
+| Build | Input tokens on cold resume | Cached |
+| --- | ---: | ---: |
+| Before the fix | 17,656 | 17,408 |
+| Before the fix | 17,512 | 17,280 |
+| Fixed | 16,542 | 16,256 |
+| Fixed | 17,816 | 17,536 |
+
+The fallback's view never had the miss, and the fix leaves it that way.
+The likely reason is where its summary sits: it is a user message after
+the kept step, so to DeepSeek the kept step is in an earlier turn from the
+first request on, and the resume changes nothing about it. Only a
+checkpoint view, whose summary is inside a call, left its kept steps in
+the open turn. The fallback's view still gains the reasoning DeepSeek's
+guide asks for.
 
 `--runs N` repeats the survey with one key prompt. `--trace DIR` keeps
 Skel's own trace of each run, which holds the requests it sent and the
@@ -1118,7 +1137,7 @@ model's text, and checks that the key is not in it. `--binary` and `--note`
 can be repeated to compare builds under one key prompt. `--real-size` uses
 the default window with the larger survey, `--then-real-size` adds one such
 run after the others, and `--stage-timeout` allows a stage more than its
-900 seconds.
+900 seconds. `--fallback` runs the survey with the setting off.
 
 ## Check a ChatGPT subscription
 

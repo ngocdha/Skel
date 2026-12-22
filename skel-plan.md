@@ -1093,7 +1093,13 @@ uncached.
        is, so the journal and its Stateright model did not change. Native
        remote compaction still drops the reasoning of its kept step. That
        path runs on the hosted OpenAI route, where no live resume was
-       checked. The fallback's view was not reached in a live run.
+       checked, so whether it misses OpenAI's cache is not known. The
+       fallback's view was checked live with the setting off, twice on
+       the build before the fix and twice after. It never had the miss:
+       its resumes cached all but about 250 tokens of 16,500 to 17,800
+       on both builds. Its summary is a user message after the kept step,
+       which likely puts that step in an earlier turn from the start. On
+       the device route the change is covered by fixtures only.
 
 **Fixtures.** Add these to the [recovery suite](scripts/verify_skel_recovery.py).
 The fallback cases run on both wires, since that behavior changes on Chat

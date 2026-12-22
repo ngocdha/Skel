@@ -22,6 +22,8 @@ Only numbers and yes-or-no facts are printed, never text the model wrote.
   --runs N       repeat the survey and its resume N times, asking for the key once
   --trace DIR    keep Skel's own trace of each run under DIR, to compare the
                  requests it sent. A trace holds the model's text. It stays local.
+  --fallback     turn the setting off and run the same survey, so the automatic
+                 fallback compacts instead; then the same cold resume
 """
 
 import argparse
@@ -250,15 +252,15 @@ def check_trace(trace, key):
             raise RuntimeError("trace: credential in the event log; the trace was deleted")
 
 
-def run(binary, root, key, effort, trigger, fixture=None, trace=None, size=None):
+def run(binary, root, key, effort, trigger, fixture=None, trace=None, size=None, fallback=False):
     try:
-        survey_and_resume(binary, root, key, effort, trigger, fixture, trace, size or {})
+        survey_and_resume(binary, root, key, effort, trigger, fixture, trace, size or {}, fallback)
     finally:
         if trace is not None and trace.exists():
             check_trace(trace, key)
 
 
-def survey_and_resume(binary, root, key, effort, trigger, fixture, trace, size):
+def survey_and_resume(binary, root, key, effort, trigger, fixture, trace, size, fallback):
     sections = size.get("sections", survey.SECTIONS)
     lines = size.get("lines", survey.LINES)
     env = fixture_env(root)
@@ -277,8 +279,10 @@ def survey_and_resume(binary, root, key, effort, trigger, fixture, trace, size):
             CODEX_CA_CERTIFICATE=str(fixture.ca),
         )
     env[KEY_NAME] = key
+    # With the setting off there is no tool, no meter and no cue, and the
+    # fallback alone keeps the survey inside the window.
     settings = window(trigger) + profile(
-        True, None, cwd, effort, False, skel_tools=True, skel_prompt=True, skel_checkpoint=True
+        True, None, cwd, effort, False, skel_tools=True, skel_prompt=True, skel_checkpoint=not fallback
     )
     (home / "trial.config.toml").write_text(settings)
     (home / "config.toml").write_text("")
@@ -292,7 +296,7 @@ def survey_and_resume(binary, root, key, effort, trigger, fixture, trace, size):
                 "reasoning_effort": effort,
                 "skel_tools": True,
                 "skel_prompt": True,
-                "skel_checkpoint": True,
+                "skel_checkpoint": not fallback,
                 "trigger": trigger or "default",
                 "sections": sections,
                 "lines_per_section": lines,
@@ -341,7 +345,8 @@ def survey_and_resume(binary, root, key, effort, trigger, fixture, trace, size):
         # still shows what the model did.
         print(json.dumps(report), flush=True)
         require(
-            meter["steps_with_meter"] == meter["steps"] and not meter["meters_on_other_results"],
+            meter["steps_with_meter"] == (0 if fallback else meter["steps"])
+            and not meter["meters_on_other_results"],
             stage,
             f"meter on {meter['steps_with_meter']} of {meter['steps']} steps",
         )
@@ -364,7 +369,13 @@ def survey_and_resume(binary, root, key, effort, trigger, fixture, trace, size):
                     f"survey: accepted, but the window never filled: {calls} checkpoint calls, "
                     f"last reading {facts['last_reading_percent']}%"
                 )
-            if installs[0] != "checkpoint":
+            if fallback:
+                require(
+                    set(installs) == {"fallback"} and not calls,
+                    stage,
+                    f"a checkpoint with the setting off: {installs}, {calls} calls",
+                )
+            elif installs[0] != "checkpoint":
                 raise RuntimeError(
                     f"survey: the fallback ran before any checkpoint was installed "
                     f"({calls} checkpoint calls)"
@@ -543,16 +554,17 @@ def stand_in():
     return Scripted
 
 
-def check_kept_reasoning(resumed):
+def check_kept_reasoning(resumed, checkpoint=True):
     """The view a cold resume sends keeps each kept step behind the reasoning
-    the model sent with it, and no reasoning stands on its own."""
+    the model sent with it, and no reasoning stands on its own. A checkpoint
+    view keeps two steps and the fallback's keeps one."""
     kinds = [item.get("type") for item in resumed]
     calls = [at for at, kind in enumerate(kinds) if kind == "function_call"]
     require(len(calls) >= 2, "self-check", f"the resumed view holds {len(calls)} calls")
     require(
-        resumed[calls[1]]["name"] == "checkpoint",
+        (resumed[calls[1]]["name"] == "checkpoint") == checkpoint,
         "self-check",
-        "the second kept call is not the checkpoint",
+        "the second call of the view is or is not a checkpoint, against the mode",
     )
     for at in calls:
         before = resumed[at - 1]
@@ -644,6 +656,26 @@ def self_check(binary):
                 report[case] = outcome or "passed"
                 if case == "checkpoint":
                     check_kept_reasoning(server.requests[-1]["input"])
+            # The same survey with the setting off: the fallback compacts,
+            # and its view keeps the reasoning of the step it keeps.
+            server.case, server.requests, server.attempts = "never", [], []
+            with tempfile.TemporaryDirectory() as tmp:
+                run(
+                    binary,
+                    Path(tmp).resolve(),
+                    "synthetic-deepseek-only",
+                    "high",
+                    SELF_CHECK_TRIGGER,
+                    server,
+                    fallback=True,
+                )
+            require(
+                not any("checkpoint" in str(r["tools"]) for r in server.requests),
+                "self-check",
+                "checkpoint declared with the setting off",
+            )
+            check_kept_reasoning(server.requests[-1]["input"], checkpoint=False)
+            report["fallback"] = "passed"
     print(json.dumps(report), flush=True)
 
 
@@ -672,6 +704,11 @@ def main():
         help="after the runs on the small window, run one survey at real size",
     )
     parser.add_argument("--stage-timeout", type=int, help="seconds to allow each stage")
+    parser.add_argument(
+        "--fallback",
+        action="store_true",
+        help="turn skel_checkpoint off, so the automatic fallback compacts instead",
+    )
     parser.add_argument("--skip-repair", action="store_true", help="run the survey only")
     parser.add_argument("--runs", type=int, default=1, help="repeat the survey this many times")
     parser.add_argument("--trace", type=Path, help="keep Skel's trace of each run under this directory")
@@ -731,6 +768,7 @@ def main():
                         None if real_size else args.trigger,
                         trace=trace,
                         size=REAL_SIZE if real_size else None,
+                        fallback=args.fallback,
                     )
             except subprocess.TimeoutExpired:
                 failures.append(f"{label} {number}: survey timed out")
