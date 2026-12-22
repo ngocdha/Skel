@@ -596,6 +596,8 @@ mod tests {
         // Neither side may hide a call that has no recorded outcome.
         assert!(check(&both[..3], &first).is_err());
         assert!(check(&both, &both[..3]).is_err());
+        let open_tail = [&second[..], &first[..1]].concat();
+        assert!(check(&both, &open_tail).is_err());
     }
 
     #[test]

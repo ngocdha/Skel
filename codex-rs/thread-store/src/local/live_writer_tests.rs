@@ -1,7 +1,19 @@
+use codex_protocol::ThreadId;
+use codex_protocol::protocol::SessionRoute;
+use codex_protocol::protocol::ThreadHistoryMode;
+use codex_protocol::protocol::ThreadMemoryMode;
+use codex_rollout::RolloutItem;
 use tempfile::TempDir;
+use uuid::Uuid;
 
 use super::check_tool_journal;
 use super::is_retried_copy;
+use crate::ResumeThreadParams;
+use crate::ThreadPersistenceMetadata;
+use crate::ThreadStore;
+use crate::local::LocalThreadStore;
+use crate::local::test_support::test_config;
+use crate::local::test_support::write_session_file_with_history_mode;
 
 // sha256 of `["custom",null,"apply_patch","x"]`, the journal identity of the
 // call below.
@@ -166,4 +178,66 @@ async fn a_record_written_again_after_a_failed_newline_is_read_once() {
         check(&home, &[&intent, &result, &intent_again]).await,
         "duplicate tool step",
     );
+}
+
+/// A process killed after writing a result, before syncing it, leaves a line
+/// that a power loss can still drop. Resume accepts the line, so it syncs it.
+#[cfg(unix)]
+#[tokio::test]
+async fn resuming_a_journaled_thread_syncs_what_it_accepted() {
+    let home = TempDir::new().unwrap();
+    let uuid = Uuid::from_u128(4040);
+    let path = write_session_file_with_history_mode(
+        home.path(),
+        "2025-01-03T13-00-09",
+        uuid,
+        ThreadHistoryMode::Legacy,
+    )
+    .unwrap();
+    let route = SessionRoute {
+        version: 1,
+        profile: "device".into(),
+        provider: "fixture".into(),
+        model: "fixture-model".into(),
+        wire_api: "responses".into(),
+        base_url: "http://127.0.0.1:9000/v1".into(),
+        credential_source: "none".into(),
+        policy_sha256: "a".repeat(64),
+    };
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut header = codex_rollout::parse_rollout_line(text.lines().next().unwrap()).unwrap();
+    let RolloutItem::SessionMeta(meta) = &mut header.item else {
+        panic!("missing session metadata");
+    };
+    meta.meta.route = Some(Box::new(route.clone()));
+    let header = serde_json::to_string(&header).unwrap();
+    let lines = [header, journal(T0, false), journal(T1, true)];
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+
+    let thread_id = ThreadId::from_u128(uuid.as_u128());
+    let store = LocalThreadStore::new(test_config(home.path()), /*state_db*/ None)
+        .with_session_route(route, /*allow_legacy*/ false);
+    store
+        .resume_thread(ResumeThreadParams {
+            thread_id,
+            rollout_path: Some(path.clone()),
+            history: None,
+            history_revision: None,
+            include_archived: false,
+            metadata: ThreadPersistenceMetadata {
+                cwd: Some(home.path().to_path_buf()),
+                model_provider: "fixture".into(),
+                memory_mode: ThreadMemoryMode::Disabled,
+            },
+        })
+        .await
+        .unwrap();
+
+    // A sync that is still pending would fail here: it opens the directory.
+    let day = path.parent().unwrap();
+    let moved = home.path().join("moved");
+    std::fs::rename(day, &moved).unwrap();
+    let flushed = store.flush_thread(thread_id).await;
+    std::fs::rename(moved, day).unwrap();
+    flushed.unwrap();
 }

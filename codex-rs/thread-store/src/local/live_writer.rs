@@ -194,6 +194,11 @@ pub(super) async fn resume_thread(
     .map_err(|err| ThreadStoreError::Internal {
         message: format!("failed to resume local thread recorder: {err}"),
     })?;
+    if store.route.is_some() {
+        // The journal check accepted these records from the page cache. Sync
+        // them before any turn, so a power loss cannot take back a result.
+        recorder.flush().await.map_err(thread_store_io_error)?;
+    }
     store
         .insert_live_recorder(
             params.thread_id,

@@ -1250,6 +1250,35 @@ async fn recovered_intent_and_each_result_require_separate_file_syncs() -> std::
 }
 
 #[cfg(unix)]
+#[tokio::test]
+async fn a_resumed_rollout_is_synced_by_its_first_flush() -> std::io::Result<()> {
+    let home = TempDir::new()?;
+    let path = home.path().join("day/rollout.jsonl");
+    fs::create_dir_all(path.parent().expect("parent"))?;
+    // A killed writer leaves complete lines that nothing has synced.
+    let mut state = deferred_writer(&path);
+    state.add_items(tool_records()?.to_vec());
+    state.persist().await?;
+    assert!(state.durable_sync_pending);
+    drop(state);
+
+    let config = test_config(home.path());
+    let recorder =
+        RolloutRecorder::new(&config, RolloutRecorderParams::resume(path.clone())).await?;
+    // The open file still flushes. Only the directory barrier sees the move.
+    let moved = home.path().join("moved");
+    fs::rename(home.path().join("day"), &moved)?;
+    assert_eq!(
+        recorder.flush().await.unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    fs::rename(moved, home.path().join("day"))?;
+    recorder.flush().await?;
+    assert_eq!(read_rollout_lines(&path)?.len(), 3);
+    recorder.shutdown().await
+}
+
+#[cfg(unix)]
 async fn check_directory_sync(record: RolloutItem) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 

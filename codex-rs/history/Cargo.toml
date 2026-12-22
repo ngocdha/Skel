@@ -26,3 +26,4 @@ sha2 = { workspace = true }
 codex-thread-context-ids-test-support = { workspace = true }
 anyhow = { workspace = true }
 pretty_assertions = { workspace = true }
+stateright = { workspace = true }

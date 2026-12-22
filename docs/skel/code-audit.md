@@ -172,7 +172,7 @@ metadata intact. Chat and Responses both resumed with exit 0 and sent the
 changed value to the model. This is a deliberately induced consistency fault.
 I saw no spontaneous disk corruption.
 
-The [restart scan](../../codex-rs/thread-store/src/local/live_writer.rs#L508)
+The [restart scan](../../codex-rs/thread-store/src/local/live_writer.rs#L513)
 has both records. [Pairing](../../codex-rs/history/src/tool_journal.rs#L83)
 checks the result's call ID. The [step hash](../../codex-rs/history/src/tool_journal.rs#L214)
 covers the intents alone. The [existing damage test](../../scripts/verify_skel_recovery.py#L433)

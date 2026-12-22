@@ -444,6 +444,7 @@ sqlx-macros = { version = "=0.9.0", default-features = false, features = ["deriv
 # Preserve the target driver's query-description support without building it on the host.
 sqlx-sqlite = { version = "=0.9.0", default-features = false, features = ["offline"] }
 starlark = { version = "0.14.2", default-features = false }
+stateright = "=0.31.0"
 string_cache = "0.11"
 strum = "0.27.2"
 strum_macros = "0.28.0"
