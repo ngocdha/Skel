@@ -980,39 +980,53 @@ uncached.
      ran first and a turn that ended early at 85%. The first rehearsal hung
      on a parsing mistake in the runner, which a paid run would have hit
      too.
-   - **It passed once on DeepSeek Flash, on Linux, on 22 December 2026.**
-     The [results](docs/skel/README.md#check-the-checkpoint-and-the-meter)
+   - **It ran five times on DeepSeek Flash, on Linux, on 22 December
+     2026. Four passed.** The
+     [results](docs/skel/README.md#check-the-checkpoint-and-the-meter)
      have the numbers. Against the questions above:
-     - The model called `checkpoint` before the fallback ran, once, at a
-       reading of 98% and after readings of 86%, 90% and 94%. The view was
-       installed and the fallback never ran. One more report would have
-       started it, so the model had the room this step asks for and used
-       all of it.
-     - The task completed with the early fact intact. The summary held the
-       ticket and the first key in 1,789 bytes, and the model wrote no
-       notes to files.
-     - A cold resume returned the ticket and sent about what the last
-       request sent, 19,939 input tokens after 20,077. Only 2,816 of them
-       were cached. Offline the resumed request repeats the last one item
-       for item, so this run does not say why. It may bear on the open
-       question below about what a cold resume renders.
-     - The model did not end its turn early in either run. The survey
-       ended at 84% and the repair at 2%.
+     - The model called `checkpoint` before the fallback ran in four runs
+       of five. In three of the four it called at a reading of 95% or 98%,
+       one report short of the fallback. One run called at 86% and again
+       at 83%. In the fifth it read 94%, 98% and 102% without calling, and
+       the fallback ran. So the model has the room this step asks for and
+       mostly waits until it is gone.
+     - The early fact was intact every time. All five summaries held the
+       ticket and the first key, the model wrote no notes to files, and
+       every survey was accepted, the fallback's included.
+     - A cold resume returned the ticket in all four and sent about what
+       the last request sent. Only its first 2,816 tokens were cached.
+       Skel's traces show the resumed request repeats the last one item
+       for item, so Skel does rebuild the same view, and the provider
+       decides the miss. A thread with no checkpoint resumes with the
+       cache. This does not bear on the open question below about what a
+       cold resume renders: the request is the same.
+     - The model did not end a turn early in any run.
      - The short repair passed with the meter on every step and no
        `checkpoint` call.
      - The summary request's cached tokens were settled on 21 December by
        the compaction trial, as step 1 records.
-   - **What one run does not show.** Whether the model calls this late
-     every time, how often it calls at all, and whether it would call on a
-     window of the real size, where 15% is about 37,000 tokens. Repeat the
-     run before the default changes. The first run cost about 1.5 cents at
+   - **What this means for the default.** The rule below keeps the
+     feature opt-in if DeepSeek Flash never calls `checkpoint`. It calls,
+     but one run in five it did not, and three in five it left no margin.
+     Keep it opt-in until the model calls with room to spare. Whether it
+     would call on a window of the real size, where 15% is about 37,000
+     tokens, is not shown either. The five surveys cost about 6 cents at
      the prices above.
-   - **Two things to look at.** If the model keeps calling at 95% or
-     later, name a point in the description that leaves room, or count the
-     reading against a mark below the trigger. The accepted result reads
-     low by the tool declarations, about 2,600 tokens, because Skel's
-     estimate of a view leaves them out. On the small window that was 9%
-     against 19% on the next response.
+   - **Three things to try.**
+     - Make the model call earlier. Name a point in the description that
+       leaves room, such as "between 85% and 90%", or state the reading
+       against a mark below the trigger, so that 100% is the point to
+       call by and the fallback sits above it.
+     - The accepted result reads low by the tool declarations, about 2,600
+       tokens, because Skel's estimate of a view leaves them out. On the
+       small window that was 7% to 9% against about 20% on the next
+       response. Add the declarations to the estimate, or carry the gap
+       between the last reported usage and the estimate into the new
+       reading.
+     - The resume's cache miss. One guess: the view keeps the two steps'
+       calls without the reasoning items the model sent with them, and the
+       provider may render such a call differently once its turn is over.
+       Keeping each kept step's reasoning item with it would test that.
 
 **Fixtures.** Add these to the [recovery suite](scripts/verify_skel_recovery.py).
 The fallback cases run on both wires, since that behavior changes on Chat

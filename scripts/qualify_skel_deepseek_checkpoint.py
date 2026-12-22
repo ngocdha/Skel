@@ -19,6 +19,9 @@ Only numbers and yes-or-no facts are printed, never text the model wrote.
                  models: one that checkpoints, one that never does, one that stops
   --live         run on DeepSeek, which costs money; then the short repair with
                  the setting on
+  --runs N       repeat the survey and its resume N times, asking for the key once
+  --trace DIR    keep Skel's own trace of each run under DIR, to compare the
+                 requests it sent. A trace holds the model's text. It stays local.
 """
 
 import argparse
@@ -220,8 +223,32 @@ def failure(stage, result, events):
     return RuntimeError(f"{stage} failed (exit {result.returncode}, {reason})")
 
 
-def run(binary, root, key, effort, trigger, fixture=None):
+def check_trace(trace, key):
+    """A trace records request bodies, never headers. Make sure of it."""
+    for shard in trace.rglob("*.zst"):
+        raw = subprocess.run(["zstd", "-dc", str(shard)], capture_output=True, check=True).stdout
+        if key.encode() in raw:
+            shutil.rmtree(trace)
+            raise RuntimeError("trace: credential in a recorded payload; the trace was deleted")
+    for path in trace.rglob("*.json*"):
+        if key in path.read_text(errors="replace"):
+            shutil.rmtree(trace)
+            raise RuntimeError("trace: credential in the event log; the trace was deleted")
+
+
+def run(binary, root, key, effort, trigger, fixture=None, trace=None):
+    try:
+        survey_and_resume(binary, root, key, effort, trigger, fixture, trace)
+    finally:
+        if trace is not None and trace.exists():
+            check_trace(trace, key)
+
+
+def survey_and_resume(binary, root, key, effort, trigger, fixture, trace):
     env = fixture_env(root)
+    if trace is not None:
+        trace.mkdir(parents=True, exist_ok=True)
+        env["CODEX_ROLLOUT_TRACE_ROOT"] = str(trace)
     env["PATH"] = f"{Path(sys.executable).resolve().parent}:/usr/bin:/bin"
     cwd, ticket, seed = checkout(root, env)
     before = snapshot(cwd.parent)
@@ -552,6 +579,8 @@ def main():
     parser.add_argument("--reasoning-effort", choices=("high", "low"), default="high")
     parser.add_argument("--trigger", type=int, default=TRIGGER, help="the fallback's trigger, in tokens")
     parser.add_argument("--skip-repair", action="store_true", help="run the survey only")
+    parser.add_argument("--runs", type=int, default=1, help="repeat the survey this many times")
+    parser.add_argument("--trace", type=Path, help="keep Skel's trace of each run under this directory")
     args = parser.parse_args()
     os.umask(0o077)
     binary = args.binary.resolve(strict=True) if args.binary else None
@@ -576,13 +605,17 @@ def main():
     if model["context_window"] != WINDOW:
         sys.exit(f"DeepSeek now reports a {model['context_window']}-token window, not {WINDOW}")
     failures = []
-    try:
-        with tempfile.TemporaryDirectory() as tmp:
-            run(binary, Path(tmp).resolve(), key, args.reasoning_effort, args.trigger)
-    except subprocess.TimeoutExpired:
-        failures.append("survey timed out")
-    except RuntimeError as error:
-        failures.append(str(error))
+    for number in range(1, args.runs + 1):
+        if args.runs > 1:
+            print(json.dumps({"run": number, "of": args.runs}), flush=True)
+        trace = args.trace.resolve() / f"run-{number}" if args.trace else None
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                run(binary, Path(tmp).resolve(), key, args.reasoning_effort, args.trigger, trace=trace)
+        except subprocess.TimeoutExpired:
+            failures.append(f"run {number}: survey timed out")
+        except RuntimeError as error:
+            failures.append(f"run {number}: {error}")
     if not args.skip_repair:
         # A short task that never fills the window must be unharmed by the
         # meter and the extra declaration.

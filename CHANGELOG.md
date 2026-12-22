@@ -10,8 +10,8 @@
   compaction trigger reads this count, with every setting, so it could fire
   one step early. Core edit: `session/turn.rs` moves the usage boundary once
   the step's items are recorded.
-- New optional setting `skel_checkpoint`, off by default. It passed one live
-  check on DeepSeek Flash on 22 December 2026. It adds a `checkpoint(summary)` tool, which lets the
+- New optional setting `skel_checkpoint`, off by default. It passed four of five
+  live runs on DeepSeek Flash on 22 December 2026. It adds a `checkpoint(summary)` tool, which lets the
   model replace the conversation before the call with its own summary, and a
   context meter, `context: 41,200 of 244,800 tokens (17%)`, as the last line
   of each step's last tool result. The handler builds and checks the new view
