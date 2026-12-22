@@ -10,8 +10,9 @@
   compaction trigger reads this count, with every setting, so it could fire
   one step early. Core edit: `session/turn.rs` moves the usage boundary once
   the step's items are recorded.
-- New optional setting `skel_checkpoint`, off by default. From 85% on the
-  meter also asks for the tool, with `Past 85%: call checkpoint.`, and with
+- New optional setting `skel_checkpoint`, off by default. The tool's
+  description asks for a call once the reading passes about 80%. From 85% on
+  the meter also asks for the tool, with `Past 85%: call checkpoint.`, and with
   that cue it passed twelve of twelve live runs on DeepSeek Flash on 22
   December 2026, two of them on the default window. It adds a `checkpoint(summary)` tool, which lets the
   model replace the conversation before the call with its own summary, and a

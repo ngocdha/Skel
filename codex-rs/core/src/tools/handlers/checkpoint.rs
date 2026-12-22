@@ -24,9 +24,11 @@ use crate::tools::registry::ToolExecutor;
 /// The outline names the user's rules and separates done from unresolved:
 /// summaries drop process rules far more often than feature requirements, and
 /// present open items as settled. The timing is here because a model with no
-/// instruction compacts much too early.
+/// instruction compacts much too early. It names a point five below the
+/// meter's cue, which starts at 85%: a model that goes by the description
+/// calls a little before the cue, and one that does not is cued.
 const DESCRIPTION: &str = "Replace the conversation before this call with your summary. Call it \
-alone. Consider it only once the context reading passes about 85%. Skel compacts on its own at \
+alone. Consider it only once the context reading passes about 80%. Skel compacts on its own at \
 the limit, so the reading is never a reason to stop. The user's messages and project \
 instructions stay. Include: the user's intent and rules; files touched, with key lines; errors \
 and fixes, verbatim; what is done and what is unresolved; running commands; the next step.";

@@ -379,7 +379,7 @@ instructions rendered again, the last step before the call in which
 something ran, and the call with its result. A rejected `checkpoint` call
 is not such a step, so a second attempt keeps the same work as the first. The summary stays in the call's arguments and is never
 a user message. The tool's description tells the model to consider it only
-once the reading passes about 85%, and the meter's cue starts there. In live
+once the reading passes about 80%, and the meter's cue starts at 85%. In live
 runs the cue is what the model acted on.
 
 An accepted call answers with the size of the view it built:
@@ -938,7 +938,7 @@ its input tokens cached. The first run's stages:
   before the fallback in four runs of five. In three of those it waited
   for a reading of 95% or 98%, one report short of the fallback. In run 4
   it read 94%, 98% and then 102% without calling, and the fallback ran.
-  Only run 3 called near the 85% the description asks for. Five runs are
+  Only run 3 called near the 85% the description then asked for. Five runs are
   too few for a rate.
 - **Every summary carried the facts.** All five held the ticket and the
   first key, in 643 to 1,789 bytes. Every survey was accepted with both,
@@ -988,7 +988,7 @@ thing in front of the model at each step, and it says nothing about
 Last, ten surveys ran with a cue in the meter line: from 85% on it ends
 with `Past 85%: call checkpoint.` Five used a description that said "about
 70%", SHA-256 beginning `93fc74b40c2904e6`, and five the description as it
-is, "about 85%", beginning `fe8e1e4ac41a09f6`. All ten passed.
+then was, "about 85%", beginning `fe8e1e4ac41a09f6`. All ten passed.
 
 | Description says | Cue | Runs | Called before the fallback | Reading before each call | Never called |
 | --- | --- | ---: | ---: | --- | ---: |
@@ -1001,8 +1001,7 @@ is, "about 85%", beginning `fe8e1e4ac41a09f6`. All ten passed.
   `checkpoint` on the first reading that carried it, twice in each survey,
   and the fallback never ran. All twenty calls were accepted.
 - **The number in the description hardly matters.** With the cue, the
-  70% wording brought one call of ten forward, to 68%. The description
-  stays at 85%, so that it and the cue agree.
+  70% wording brought one call of ten forward, to 68%.
 - **Nothing else changed for the worse.** All twenty summaries held the
   ticket and the first key, in 393 to 1,602 bytes. Every survey was
   accepted, every cold resume returned the ticket, and no turn ended
@@ -1038,6 +1037,11 @@ about 3,050 tokens each as DeepSeek counts them. Both passed.
   leaves out are about one point, as expected.
 - **The cold resume missed the cache again:** 2,816 tokens cached of about
   15,950.
+
+After these runs the description was set to "about 80%", five points under
+the cue, which stays at 85%. That pairing has not been run on DeepSeek. The
+runs on either side of it, 70% and 85% with the same cue, all passed, and at
+full size both called at 85%.
 
 `--runs N` repeats the survey with one key prompt. `--trace DIR` keeps
 Skel's own trace of each run, which holds the requests it sent and the

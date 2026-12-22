@@ -660,7 +660,7 @@ model no meter.
 | Where the summary sits | In the arguments of the retained `checkpoint` call, and nowhere else. | The journal digest of the call matches unchanged, the text appears once and it is never a user-role message. Other agents put it in a user message, and reports against Crush, Hermes and Claude Code show such summaries re-executed as instructions. Only Cline's legacy `condense` kept its summary in call arguments, and Cline removed it in June 2026, so this placement is barely tested elsewhere. |
 | Where the meter goes | The last line of each step's last tool result. | It is valid on every wire and append-only for the prompt cache. A separate system message raises an error on the Qwen3.5 chat template ([llama.cpp #20733](https://github.com/ggml-org/llama.cpp/issues/20733)), and a user message after tool results fails on Mistral templates. |
 | Scope of the fallback fixes | Unconditional on Skel's stateless routes, with no flag and no profile setting. Core already branches on stateless routes where the fallback runs. | They change only cases that fail or loop today. Phase 9 compares the setting on and off, and both arms must share the same fallback. |
-| Telling the model when | The tool description says to consider a checkpoint only once the reading passes about 85%. | Without a timing instruction, DeepSeek V4 Pro first compacted at about 40% of its budget and scored about 8 points below harness compaction ([Devoto et al.](https://arxiv.org/abs/2611.34147), small benchmarks, Pro and not Flash). The [prices](https://api-docs.deepseek.com/quick_start/pricing) point the same way, as the cost table below shows. |
+| Telling the model when | The tool description says to consider a checkpoint only once the reading passes about 80%, and from 85% on the meter line asks for one. The description said 85% and there was no cue until 22 December 2026, when the live check showed the model mostly ignoring the number. | Without a timing instruction, DeepSeek V4 Pro first compacted at about 40% of its budget and scored about 8 points below harness compaction ([Devoto et al.](https://arxiv.org/abs/2611.34147), small benchmarks, Pro and not Flash). The [prices](https://api-docs.deepseek.com/quick_start/pricing) point the same way, as the cost table below shows. |
 
 **What it costs on `deepseek-flash`.** These are off-peak prices of $0.003
 per million cached input tokens, $0.15 uncached and $0.60 for output, with
@@ -779,7 +779,7 @@ uncached.
    this, in about 70 words:
 
    > Replace the conversation before this call with your summary. Call it
-   > alone. Consider it only once the context reading passes about 85%.
+   > alone. Consider it only once the context reading passes about 80%.
    > Skel compacts on its own at the limit, so the reading is never a
    > reason to stop. The user's messages and project instructions stay.
    > Include: the user's intent and rules; files touched, with key lines;
@@ -1026,7 +1026,7 @@ uncached.
      in eight: three called on the last step before the fallback and five
      never did. The description sits at the start of the request and the
      meter line, which says nothing about `checkpoint`, is what the model
-     sees at each step. The wording stays at 85%.
+     sees at each step. The wording stayed at 85% for the next runs.
    - **A cue in the meter line did.** Ten more surveys ran the same
      day with `Past 85%: call checkpoint.` on the line from 85% on, five
      with "about 70%" in the description and five with "about 85%". All
@@ -1035,7 +1035,16 @@ uncached.
      fallback never ran. All twenty summaries held the ticket and the
      first key, and no turn ended early, so the cue was not read as the
      countdown this plan avoids. The 70% wording added one early call, at
-     68%, and nothing else, so the description stays at 85%.
+     68%, and nothing else.
+   - **The numbers chosen.** The description says "about 80%" and the cue
+     starts at 85%, decided on 22 December 2026 after these runs. On the
+     default window the cue leaves about 36,700 tokens before the
+     fallback, which no single tool result can cover. A model that goes by
+     the description calls up to five points earlier, at about 195,800
+     tokens. This pairing has not been run live. The runs on either side
+     of it, 70% and 85% with the same cue, all passed, and at full size
+     both called at 85%. A lower description alone, with no cue, made
+     things worse.
    - **What the cue changes about the design.** The model no longer
      chooses the moment: the meter does, and the model writes the
      summary. That is less than this stage set out to show. What a
@@ -1292,7 +1301,7 @@ design on this model.
   outline, and the groundwork for `from_step`.
 
 **Open.** Whether to show the meter only once the reading passes 50%.
-Below that it cannot change a decision under the 85% guidance, and hiding
+Below that it cannot change a decision under the 80% guidance, and hiding
 it removes any early-stop risk from short tasks.
 
 **Open.** Whether a cold resume renders the developer messages again, as
