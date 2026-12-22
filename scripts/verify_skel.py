@@ -50,6 +50,10 @@ EMPTY = ("empty", "blank", "empty-after-tool")
 # The turn fails or is cancelled after the approval was already declined.
 DENIED = ("denied", "denied-disconnect", "denied-cancel")
 STUDIO_FAILURES = ("studio-missing", "studio-wrong-key", "studio-redirect")
+# A server's error that tries to clear the screen and set the clipboard.
+HOSTILE = "\x1b[2J\x1b]52;c;ZXZpbA==\x07hostile-end"
+HOSTILE_SHOWN = rb"\u{1b}[2J\u{1b}]52;c;ZXZpbA==\u{7}hostile-end"
+CUT = b'data: {"type":"response.created","response":{"id":"cut"}}\n\n'
 # Writes a workspace-write policy must refuse, with a marker from each denial.
 OUTSIDE = {
     "outside": ("printf x > ../outside.txt", "outside.txt"),
@@ -195,7 +199,18 @@ class Scenario(Fixture):
             self.server.arrived.set()
             self.server.release.wait(timeout=20)
         if case == "disconnect" or (case == "denied-disconnect" and index == 2):
-            return 200, b'data: {"type":"response.created","response":{"id":"cut"}}\n\n'
+            return 200, CUT
+        if (case == "reconnect" and index <= 2) or (
+            case == "failed-prompt" and index == 1
+        ):
+            return 200, CUT
+        if case == "hostile-body" or (case == "failed-prompt" and index == 2):
+            return 400, HOSTILE.encode()
+        if case == "hostile-event":
+            error = {"code": "invalid_prompt", "message": HOSTILE}
+            failed = {"id": "failed", "status": "failed", "error": error}
+            event = {"type": "response.failed", "response": failed}
+            return 200, CUT + b"data: " + encode(event) + b"\n\n"
         if case == "code-mode-model" and index == 1:
             return 200, reply(True, index, patch=DIRECT_PATCH)
         if case == "read" and index == 1:
@@ -823,6 +838,119 @@ def blocked_prompt(cli, server, cwd, env):
     print(json.dumps({"case": "blocked-prompt", "exit": 0}), flush=True)
 
 
+def batch(cli, server, cwd, env, case):
+    """Run one unattended turn. Return its exit code, events and stderr."""
+    server.case = case
+    server.requests, server.arrivals = [], []
+    proc = subprocess.run(
+        cli.args(PROMPT),
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=25,
+        check=False,
+    )
+    require(b"\x1b" not in proc.stdout, "protocol", "raw escape on stdout")
+    events = [json.loads(line) for line in proc.stdout.splitlines()]
+    return proc.returncode, events, proc.stderr
+
+
+def hostile_error(cli, server, cwd, env):
+    """A server's error text must not reach the terminal as control characters."""
+    for case in ("hostile-body", "hostile-event"):
+        status, events, err = batch(cli, server, cwd, env, case)
+        require(
+            status == 1
+            and events[-1]["type"] == "turn.failed"
+            and HOSTILE_SHOWN in err
+            and b"\x1b" not in err
+            and b"\x07" not in err,
+            "protocol",
+            f"{case}: exit {status}: {err[-400:]!r}",
+        )
+    print(json.dumps({"case": "hostile-error", "exit": 1}), flush=True)
+
+
+def reconnect(cli, server, cwd, env):
+    """Each retry of a broken stream is reported while the turn goes on."""
+    status, events, _ = batch(cli, server, cwd, env, "reconnect")
+    kinds = [event["type"] for event in events]
+    counters = events[-1]["data"].get("counters", {})
+    require(
+        status == 0
+        and len(server.requests) == 3
+        and kinds
+        == [
+            "thread.started",
+            "turn.started",
+            "request.retrying",
+            "request.retrying",
+            "message",
+            "turn.completed",
+        ]
+        and all(e["data"]["message"].startswith("Reconnecting") for e in events[2:4])
+        and counters.get("reconnects") == 2
+        and counters["model_requests"] == 1,
+        "protocol",
+        f"reconnect: exit {status}, {len(server.requests)} requests: {kinds} {counters}",
+    )
+    print(json.dumps({"case": "reconnect", "exit": 0, "events": kinds}), flush=True)
+
+
+def failed_prompt(cli, server, cwd, env):
+    """A failed request shows its retry and error, then the prompt comes back."""
+    server.case = "failed-prompt"
+    server.requests, server.arrivals = [], []
+    again = "Try the same request again."
+    master, slave = pty.openpty()
+    try:
+        with subprocess.Popen(
+            [cli.binary, "--profile", "freehand"],
+            cwd=cwd,
+            env=env,
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+        ) as proc:
+            try:
+                os.write(master, (PROMPT + "\n").encode())
+                screen = wait_for_terminal(
+                    proc, master, b"hostile-end", b"Reconnecting"
+                )
+                require(
+                    HOSTILE_SHOWN in screen
+                    and b"\x1b[2J" not in screen
+                    and b"\x1b]52" not in screen,
+                    "protocol",
+                    f"raw error at the prompt: {screen[-400:]!r}",
+                )
+                os.write(master, (again + "\n").encode())
+                wait_for_terminal(proc, master, b"OK", b"OK")
+                os.write(master, b"\n")
+                require(proc.wait(timeout=15) == 0, "protocol", "failed-prompt exit")
+            except BaseException:
+                proc.kill()
+                raise
+    finally:
+        os.close(master)
+        os.close(slave)
+    history = json.dumps(server.requests[-1]["input"])
+    require(
+        len(server.requests) == 3 and PROMPT in history and again in history,
+        "protocol",
+        f"failed-prompt: {len(server.requests)} requests, or the thread was lost",
+    )
+    print(json.dumps({"case": "failed-prompt", "exit": 0}), flush=True)
+
+
+FAILED_REQUESTS = {
+    "hostile-error": hostile_error,
+    "reconnect": reconnect,
+    "failed-prompt": failed_prompt,
+}
+
+
 def run_case(cli, server, case):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
@@ -862,6 +990,9 @@ def run_case(cli, server, case):
         if case == "temperature-rejected":
             profile += "\n[responses]\ntemperature = 2\n"
             config = config.replace("max_retries = 0", "max_retries = 2")
+        if case in ("reconnect", "failed-prompt"):
+            retries = 2 if case == "reconnect" else 1
+            config = config.replace("max_retries = 0", f"max_retries = {retries}")
         if case == "text":
             config += f'[mcp_servers.unwanted]\ncommand = "/usr/bin/touch"\nargs = [{json.dumps(str(root / "unwanted"))}]\n'
         if case in ("redirect", "studio-redirect"):
@@ -901,6 +1032,11 @@ def run_case(cli, server, case):
         if case == "blocked-prompt":
             require(cli.kind == "skel", "protocol", f"{case} requires --cli skel")
             blocked_prompt(cli, server, cwd, env)
+            verify(cwd, before, False)
+            return
+        if case in FAILED_REQUESTS:
+            require(cli.kind == "skel", "protocol", f"{case} requires --cli skel")
+            FAILED_REQUESTS[case](cli, server, cwd, env)
             verify(cwd, before, False)
             return
         if case == "startup":
@@ -980,6 +1116,7 @@ def main():
             "temporary",
             *OUTSIDE,
             "blocked-prompt",
+            *FAILED_REQUESTS,
         ],
     )
     args = parser.parse_args()
@@ -1009,6 +1146,7 @@ def main():
                 "redirect",
                 "interactive",
                 "blocked-prompt",
+                *FAILED_REQUESTS,
                 "studio",
                 "studio-unauthorized",
                 "temperature-rejected",

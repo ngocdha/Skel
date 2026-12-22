@@ -36,7 +36,7 @@ policy, verified edits and safe resume.
 | 12 | Processes | A `setsid` background process survives Skel's exit on macOS | Documented, not fixed |
 | 13 | Saved output | The “full output” file is cut past the 1 MiB collection cap | Fixed |
 | 14 | Saved output | Output saved by a crashed run is never removed | Fixed |
-| 15 | Terminal | Provider error text reaches the terminal unescaped in interactive mode | Fixed later, no regression test |
+| 15 | Terminal | Provider error text reaches the terminal unescaped in interactive mode | Fixed later |
 
 ### Fixes
 
@@ -333,8 +333,9 @@ reading the code only.
 
 A scripted server later reproduced it on Linux and macOS, with an HTTP 400
 body and with a `response.failed` event. `main` now passes the error through
-`printable`, and the same probe on Linux shows the sequences as text. The
-probe is not in the repository, so no regression test covers this yet.
+`printable`. The `hostile-error` and `failed-prompt` cases of
+[verify_skel.py](../../scripts/verify_skel.py) cover a batch run and the
+prompt. Both fail without the fix.
 
 ## Ranked test ideas
 
@@ -365,7 +366,7 @@ gaps have a probe showing that no test catches the behaviour.
 | 19 | `core/src/context_manager/normalize.rs:63`, `tool_journal.rs:282` | A Chat server reuses `call_0` every step and step 2 is interrupted before its result. Resume must refuse, not pair it with step 1's output. | I | History-wide pairing could mask a missing result | Suspected |
 | 20 | `core/src/client/chat.rs:160` | Arguments with duplicate keys (`{"cmd":"rm x","cmd":"ls"}`). Refuse the group, or show the same value in validation, approval, journal and execution. | U | Approval text and executed command could differ | Suspected |
 | 21 | `skel/src/main.rs:279` | Plant `skel-output/<other-thread>/x.txt`. Startup removes stale folders of threads that are not live, using the no-follow removal. | U | Secrets outlive their session | Confirmed (bug 14) |
-| 22 | `skel/src/terminal.rs:437`, `skel/src/main.rs:143` | An `Error` event containing ESC, OSC 52 and bidi characters prints escaped on stderr. | U | Terminal injection from a provider | Fixed, test still missing (bug 15) |
+| 22 | `skel/src/terminal.rs:437`, `skel/src/main.rs:143` | An `Error` event containing ESC, OSC 52 and bidi characters prints escaped on stderr. | U | Terminal injection from a provider | Fixed and tested (bug 15) |
 | 23 | `codex-api/src/endpoint/responses_websocket.rs:1111-1212` | Run the strict frame sequences above through the WebSocket processor. | U | Same check, different framing, and no fixture reaches it | Suspected |
 | 24 | `skel/src/config.rs:158` (`isolate_home`) | Stock Codex at a custom `CODEX_HOME` and `SKEL_HOME` set inside it must be refused. Only `~/.codex` is checked today. | U | Skel writes into a stock home it does not recognise | Suspected |
 | 25 | `apply-patch/src/text_file.rs:46` | A lone CR in an LF file, CRLF on the first line only, and a CRLF file without a final newline. A BOM file is matched ignoring the BOM and keeps it on write. | I | Mixed endings corrupt files on either system | Confirmed (lone CR; BOM fails cleanly) |
