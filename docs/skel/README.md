@@ -186,6 +186,33 @@ commands or file contents.
 | 3 | A requested approval was denied, even if the turn failed afterwards |
 | 130 | Cancelled, including by SIGTERM or SIGHUP and after a denial |
 
+## Project permissions
+
+On every route, Skel refuses to start when a trusted project's `.codex` folder
+does one of the following, and names the file:
+
+- loosens the sandbox or turns on network access
+- changes approvals, the command environment or a feature that affects them
+- adds command rules, even ones that forbid commands
+
+A project may tighten the sandbox in ways that are certainly stricter: remove
+all write access with `sandbox_mode = "read-only"`, turn network access off, or
+add a sandbox to a profile that has none. Skel refuses other changes, such as
+removing one of several writable folders. Each writable folder protects its own
+`.codex`, so removing one inside another can leave that `.codex` writable.
+
+This is a design choice, not a fix for a Codex bug. Codex documents that a
+trusted project may choose these settings, and that the `.codex` folder closest
+to the working directory wins. The sandbox protects only the top-level
+`.codex`, so a command could write one in a subfolder and loosen the next run
+there. Skel gives up project-chosen permissions to rule that out.
+
+Put the settings in the Skel home instead. You can also set the project's
+`trust_level` to `"untrusted"` there, which ignores its `.codex` folders, but
+that has costs: Skel also ignores the project's `AGENTS.md`, and asks before
+more commands unless your profile sets `approval_policy`. An unattended run
+cannot answer, so there each request counts as a denial.
+
 ## Resume safely
 
 Run `skel resume --profile NAME THREAD_ID` from the original working directory.
@@ -477,11 +504,8 @@ Device inference requires a numeric loopback address, an explicit port and
 the HTTP path `/v1`. Requests bypass inherited proxies and reject redirects.
 Model metadata comes from the bundled or explicitly selected file catalog.
 Set the window to match the loaded model. Project configuration cannot change
-the provider, wire, model, catalog or window. On every route, a trusted
-project also cannot change the sandbox, approvals, network access, command
-environment or command rules: Skel refuses to start and names the file. Put
-such settings in the Skel home, or mark the project untrusted there to ignore
-its own. Device routes reject WebSockets,
+the provider, wire, model, catalog or window. [Project permissions](#project-permissions)
+are limited on every route. Device routes reject WebSockets,
 remote compaction, incremental tools and hosted search. On both device APIs Skel joins only leading
 plain developer messages to the base instructions for templates that accept
 one opening system message. Later instructions stay in order. The host waits
