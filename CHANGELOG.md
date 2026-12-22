@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A view that Skel builds keeps the reasoning the model sent with each step
+  it keeps: both steps of a checkpoint view and the one step of the summary
+  fallback's. DeepSeek asks for reasoning to be sent back with tool calls.
+  Without it the prompt DeepSeek built changed once the turn was over, and a
+  cold resume after a checkpoint got only the task from its cache: 2,816
+  tokens of about 5,000 to 20,000. Four live resumes now cache all but the
+  new items. Native remote compaction is unchanged. Core edit: `compact.rs`.
 - Skel's count of the context no longer counts a step's own output twice
   on route-bound threads. Those threads record a response's text and calls
   after its usage is applied, so both were estimated again on top of output

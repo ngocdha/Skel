@@ -386,9 +386,18 @@ def survey_and_resume(binary, root, key, effort, trigger, fixture, trace, size):
             )
             # A cold resume sends the installed view again, not the history
             # it replaced: about what the last request of stage one sent.
-            resumed = [u for u in usage if u != "compacted"][-1][0]
+            resumed, cached, _ = [u for u in usage if u != "compacted"][-1]
+            # The cached share is reported and not required: the provider's
+            # cache is best effort. A view whose kept steps lack their
+            # reasoning got only the task from the cache, about 2,800 tokens.
             print(
-                json.dumps({"resume_input_tokens": resumed, "last_survey_input_tokens": last_input}),
+                json.dumps(
+                    {
+                        "resume_input_tokens": resumed,
+                        "resume_cached_tokens": cached,
+                        "last_survey_input_tokens": last_input,
+                    }
+                ),
                 flush=True,
             )
             require(
@@ -405,9 +414,26 @@ def survey_and_resume(binary, root, key, effort, trigger, fixture, trace, size):
 def sse(index, item, tokens):
     response = {"id": f"resp_{index}"}
     usage = {"input_tokens": tokens, "output_tokens": 30, "total_tokens": tokens + 30}
+    # Reasoning comes before each call, as DeepSeek sends it: the text, and a
+    # short handle where OpenAI puts encrypted content.
+    thought = {"type": "reasoning_text", "text": f"thinking about step {index}"}
+    reasoning = {
+        "type": "reasoning",
+        "id": f"rs_{index}",
+        "summary": [],
+        "encrypted_content": f"handle-{index}",
+    }
     events = [
         {"type": "response.created", "response": response},
         {"type": "response.in_progress", "response": response},
+        {"type": "response.output_item.added", "item": {**reasoning, "content": []}},
+        {
+            "type": "response.reasoning_text.delta",
+            "item_id": reasoning["id"],
+            "content_index": 0,
+            "delta": thought["text"],
+        },
+        {"type": "response.output_item.done", "item": {**reasoning, "content": [thought]}},
         {"type": "response.output_item.done", "item": item},
         {"type": "response.completed", "response": {**response, "usage": usage}},
     ]
@@ -517,6 +543,38 @@ def stand_in():
     return Scripted
 
 
+def check_kept_reasoning(resumed):
+    """The view a cold resume sends keeps each kept step behind the reasoning
+    the model sent with it, and no reasoning stands on its own."""
+    kinds = [item.get("type") for item in resumed]
+    calls = [at for at, kind in enumerate(kinds) if kind == "function_call"]
+    require(len(calls) >= 2, "self-check", f"the resumed view holds {len(calls)} calls")
+    require(
+        resumed[calls[1]]["name"] == "checkpoint",
+        "self-check",
+        "the second kept call is not the checkpoint",
+    )
+    for at in calls:
+        before = resumed[at - 1]
+        require(
+            before.get("type") == "reasoning"
+            and before.get("encrypted_content", "").startswith("handle-")
+            and before.get("content"),
+            "self-check",
+            f"call {at} of the resumed view came back without its reasoning: {kinds}",
+        )
+    # Reasoning stays only with what it led to: a call, or the final answer.
+    stray = [
+        at
+        for at, kind in enumerate(kinds)
+        if kind == "reasoning"
+        and not (
+            kinds[at + 1] == "function_call" or resumed[at + 1].get("role") == "assistant"
+        )
+    ]
+    require(not stray, "self-check", f"reasoning on its own at {stray}: {kinds}")
+
+
 def check_tool():
     """The survey tool hands out the ticket once and takes sections only in order."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -584,6 +642,8 @@ def self_check(binary):
                     f"{case}: {outcome}",
                 )
                 report[case] = outcome or "passed"
+                if case == "checkpoint":
+                    check_kept_reasoning(server.requests[-1]["input"])
     print(json.dumps(report), flush=True)
 
 

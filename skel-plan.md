@@ -1075,19 +1075,25 @@ uncached.
        response. Add the declarations to the estimate, or carry the gap
        between the last reported usage and the estimate into the new
        reading.
-     - The resume's cache miss. The traces of 22 resumes explain it, as
-       the [guide](docs/skel/README.md#why-a-cold-resume-after-a-checkpoint-misses-the-cache)
-       sets out. The view keeps the two steps' calls without the reasoning
-       items the model sent with them. DeepSeek counts that reasoning
-       while the turn is open and not after it, so the prompt changes at
-       the first kept call and the cache stops there. Its thinking-mode
+     - The resume's cache miss. Fixed on 22 December 2026. The traces of
+       22 resumes explained it, as the
+       [guide](docs/skel/README.md#why-a-cold-resume-after-a-checkpoint-misses-the-cache)
+       sets out. The view kept the two steps' calls without the reasoning
+       items the model sent with them. DeepSeek counted that reasoning
+       while the turn was open and not after it, so the prompt changed at
+       the first kept call and the cache stopped there. Its thinking-mode
        guide says the reasoning of every step must be sent back when tools
-       are in use, and its Chat endpoint answers 400 otherwise, so this is
-       a rule the view breaks and the Responses endpoint tolerates. Keep
-       each kept step's reasoning item in the view, in the checkpoint's
-       builder and the fallback's, and check one live resume. The journal
-       tags calls and results only, so the resume check and the Stateright
-       model must allow an untagged reasoning item before a kept step.
+       are in use, and its Chat endpoint answers 400 otherwise, so this
+       was a rule the view broke and the Responses endpoint tolerated.
+       The checkpoint's builder and the summary fallback's now keep each
+       kept step's reasoning. Four live resumes then cached 5,376 of
+       5,607, 5,120 of 5,383, 6,400 of 6,734 and, on the default window,
+       19,200 of 19,505 tokens, where 2,816 was cached before. An untagged
+       reasoning item before a kept step passes the resume check as it
+       is, so the journal and its Stateright model did not change. Native
+       remote compaction still drops the reasoning of its kept step. That
+       path runs on the hosted OpenAI route, where no live resume was
+       checked. The fallback's view was not reached in a live run.
 
 **Fixtures.** Add these to the [recovery suite](scripts/verify_skel_recovery.py).
 The fallback cases run on both wires, since that behavior changes on Chat

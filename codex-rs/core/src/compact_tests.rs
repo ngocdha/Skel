@@ -1091,6 +1091,104 @@ fn checkpoint_keeps_the_step_before_the_call_and_adds_no_summary() {
     assert_eq!(compacted.len(), 5);
 }
 
+/// Each kept step goes back with the reasoning the model sent with it, as an
+/// ordinary thread sends it. DeepSeek asks for that, and a view without it
+/// missed the provider's cache on every cold resume.
+#[test]
+fn a_kept_step_keeps_the_reasoning_sent_with_it() {
+    let reasoning = |text: &str| -> ResponseItem {
+        serde_json::from_value(json!({
+            "type": "reasoning",
+            "id": format!("rs_{text}"),
+            "summary": [],
+            "content": [{"type": "reasoning_text", "text": text}],
+            "encrypted_content": format!("handle-{text}"),
+        }))
+        .expect("reasoning item")
+    };
+    let said = |text: &str| -> ResponseItem {
+        serde_json::from_value(json!({
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": text}],
+        }))
+        .expect("assistant message")
+    };
+    let items = [
+        annotated(vec![user_message("original task"), reasoning("one")]),
+        journaled_step("one", "exec_command", json!({"cmd": "ls"}), "early fact").to_vec(),
+        // Two reasoning items and some text before the patch. The text goes.
+        annotated(vec![
+            reasoning("two-a"),
+            reasoning("two-b"),
+            said("I will patch it."),
+        ]),
+        journaled_step("two", "apply_patch", json!({"input": "diff"}), "patched").to_vec(),
+        annotated(vec![user_message("late"), reasoning("three")]),
+        journaled_step(
+            "three",
+            "checkpoint",
+            json!({"summary": "the early fact is kept here"}),
+            "checkpoint accepted",
+        )
+        .to_vec(),
+    ]
+    .concat();
+    let kinds = |view: &[ResponseItemEnvelope]| -> Vec<String> {
+        view.iter()
+            .map(|envelope| match &envelope.item {
+                ResponseItem::Reasoning {
+                    encrypted_content, ..
+                } => encrypted_content.clone().unwrap_or_default(),
+                ResponseItem::Message { role, .. } => role.clone(),
+                ResponseItem::FunctionCall { name, .. } => name.clone(),
+                ResponseItem::FunctionCallOutput { .. } => "result".to_string(),
+                other => panic!("unexpected item {other:?}"),
+            })
+            .collect()
+    };
+
+    // The checkpoint keeps two steps, each behind its own reasoning. The
+    // first step's reasoning goes with the step.
+    let view = checkpoint_items(&items, 0);
+    assert_eq!(
+        kinds(&view),
+        [
+            "user",
+            "handle-two-a",
+            "handle-two-b",
+            "apply_patch",
+            "result",
+            "user",
+            "handle-three",
+            "checkpoint",
+            "result",
+        ]
+    );
+    codex_history::ToolJournalScan::check_replacement(&items, &view).unwrap();
+
+    // The fallback keeps one step, behind its reasoning.
+    let compacted = build_compacted_history_with_limit(
+        &Default::default(),
+        &items,
+        "summary",
+        /*max_tokens*/ 1,
+        &FileAudioDurations::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        kinds(&compacted),
+        ["user", "user", "handle-three", "checkpoint", "result", "user"]
+    );
+    codex_history::ToolJournalScan::check_replacement(&items, &compacted).unwrap();
+
+    // Native remote compaction is left as it was.
+    let mut selected = BTreeMap::new();
+    retain_latest_tool_group(&items, &mut selected).unwrap();
+    let remote: Vec<_> = selected.into_values().collect();
+    assert_eq!(kinds(&remote), ["user", "checkpoint", "result"]);
+}
+
 #[test]
 fn checkpoint_with_one_step_keeps_the_task_and_the_call() {
     let items = [

@@ -376,7 +376,8 @@ has no meter and no checkpoint.
 replace the conversation before the call with its own summary. The new view
 keeps the user's messages within the usual 20,000-token budget, the project
 instructions rendered again, the last step before the call in which
-something ran, and the call with its result. A rejected `checkpoint` call
+something ran, and the call with its result, each with the reasoning the
+model sent with it. A rejected `checkpoint` call
 is not such a step, so a second attempt keeps the same work as the first. The summary stays in the call's arguments and is never
 a user message. The tool's description tells the model to consider it only
 once the reading passes about 80%, and the meter's cue starts at 85%. In live
@@ -957,7 +958,7 @@ its input tokens cached. The first run's stages:
   the provider decides the miss. A resume of a thread with no checkpoint
   hits the cache: the repair's did here, and the ledger task's did on 19
   December. The cost is one uncached request for each cold resume. The
-  cause was found later from the traces, and is written up
+  cause was found later from the traces and fixed, as written up
   [below](#why-a-cold-resume-after-a-checkpoint-misses-the-cache).
 - **The short repair was unharmed.** The meter was on all four steps, at
   1% and 2%, and the model did not call `checkpoint`.
@@ -1056,13 +1057,14 @@ descriptions.
 
 #### Why a cold resume after a checkpoint misses the cache
 
-The view keeps two steps, and keeps their calls and results without the
+This is fixed: a kept step now keeps its reasoning, and the resumes at the
+end of this section hit the cache. Before the fix, the view kept two steps
+with their calls and results and without the
 reasoning items the model sent with them. While the turn is open DeepSeek
 still counts that reasoning, though the request does not hold it. After
 the next user message it does not. So the prompt DeepSeek builds changes
 at the first kept call, and its cache, which matches only from the first
-token, stops there. This comes from the 22 traced resumes and has not been
-tested by changing the view.
+token, stops there. This comes from the 22 traced resumes before the fix.
 
 - **Where the cache stops.** In 21 resumes the model had sent reasoning
   with the first kept call, and 2,816 tokens were cached, which is the
@@ -1087,13 +1089,28 @@ tested by changing the view.
   hit needs a full match from the first token. So the view leaves out
   something the provider asks for, and the Responses endpoint tolerates
   it. How it still counts the reasoning within a turn is not documented.
-- **The fix to try.** Keep each kept step's reasoning item in the view,
-  as an ordinary thread does. The fallback's view drops the reasoning of
-  its one kept step the same way and is likely to miss the same way,
-  which no run here checked.
-- **What it costs today.** One request for each cold resume pays the
-  uncached price for the view: about 13,000 tokens on the default window
-  here, a fifth of a cent.
+- **What it cost.** One request for each cold resume paid the uncached
+  price for the view: about 13,000 tokens on the default window here, a
+  fifth of a cent.
+
+The checkpoint's view and the summary fallback's view now keep each kept
+step behind the reasoning the model sent with it, as an ordinary thread
+sends it. Text between the reasoning and the call is not kept. Native
+remote compaction is unchanged. Four surveys ran on that build, SHA-256
+beginning `c244cf43fafa4343`, and all four passed.
+
+| Window | Input tokens on cold resume | Cached | Cached before the fix |
+| --- | ---: | ---: | ---: |
+| Trigger of 24,000 | 5,607 | 5,376 | 2,816 |
+| Trigger of 24,000 | 5,383 | 5,120 | 2,816 |
+| Trigger of 24,000 | 6,734 | 6,400 | 2,816 |
+| Default, trigger of 244,800 | 19,505 | 19,200 | 2,816 |
+
+Each resume now adds 220 to 228 tokens to the last request's count, which
+is the three new items and nothing lost. The surveys themselves went as
+before: seven `checkpoint` calls at readings of 83% to 87%, all accepted,
+no fallback pass, and every summary held the ticket and the first key. The
+fallback's view was not exercised live, since no run reached the fallback.
 
 `--runs N` repeats the survey with one key prompt. `--trace DIR` keeps
 Skel's own trace of each run, which holds the requests it sent and the

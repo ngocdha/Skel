@@ -1009,6 +1009,17 @@ pub(crate) fn retain_latest_tool_group(
     items: &[ResponseItemEnvelope],
     selected: &mut BTreeMap<usize, ResponseItemEnvelope>,
 ) -> CodexResult<()> {
+    retain_latest_step(items, selected, /*with_reasoning*/ false)
+}
+
+/// The latest journaled step for a view Skel builds itself, with the
+/// reasoning the model sent with it. Native remote compaction keeps its own
+/// rules and calls [`retain_latest_tool_group`].
+fn retain_latest_step(
+    items: &[ResponseItemEnvelope],
+    selected: &mut BTreeMap<usize, ResponseItemEnvelope>,
+    with_reasoning: bool,
+) -> CodexResult<()> {
     // A summary can omit a diff or a failing check. Carry the last journaled
     // step verbatim, in source order, without creating new execution records.
     let group = codex_history::ToolJournalEntry::latest_group(items).map_err(|reason| {
@@ -1016,6 +1027,9 @@ pub(crate) fn retain_latest_tool_group(
     })?;
     if !group.is_empty() {
         retain_tool_group(items, &group, selected);
+        if with_reasoning {
+            retain_step_reasoning(items, &group, selected);
+        }
         // The ordinary rolling user budget favors recent constraints. Keep
         // the original task even when later messages fill that budget.
         if let Some((pos, _)) = annotated_user_messages(items).next() {
@@ -1034,7 +1048,36 @@ fn retain_tool_group_before_latest(
 ) -> CodexResult<()> {
     let group = checkpoint_step_before_latest(items)?;
     retain_tool_group(items, &group, selected);
+    retain_step_reasoning(items, &group, selected);
     Ok(())
+}
+
+/// Keep the reasoning the model sent with a kept step, which is recorded just
+/// before the step's first call, with any text in between.
+///
+/// A provider that asks for reasoning to be sent back with tool calls is
+/// then sent a kept step the way an ordinary thread sends it. DeepSeek counted
+/// the reasoning of a call that came back without it while the turn was open
+/// and not afterwards, so the prompt it built changed at that call and a cold
+/// resume missed its cache from there. The text in between is not kept: it
+/// is the model's commentary, which the summary replaces.
+fn retain_step_reasoning(
+    items: &[ResponseItemEnvelope],
+    group: &[usize],
+    selected: &mut BTreeMap<usize, ResponseItemEnvelope>,
+) {
+    let Some(&first) = group.first() else {
+        return;
+    };
+    for position in (0..first).rev() {
+        match &items[position].item {
+            ResponseItem::Reasoning { .. } => {
+                selected.insert(position, items[position].clone());
+            }
+            ResponseItem::Message { role, .. } if role == "assistant" => {}
+            _ => break,
+        }
+    }
 }
 
 /// The step a checkpoint view keeps beside the call's own: the newest before
@@ -1093,7 +1136,7 @@ fn build_compacted_history_with_limit(
         ResponseItemEnvelope::is_always_retained,
         /*window_features*/ None,
     );
-    retain_latest_tool_group(items, &mut selected)?;
+    retain_latest_step(items, &mut selected, /*with_reasoning*/ true)?;
     let mut history = select_user_messages_and_active(active, items, selected, max_tokens);
 
     let summary_text = if summary_text.is_empty() {
@@ -1117,8 +1160,8 @@ fn build_compacted_history_with_limit(
 /// newest user messages within the 20,000-token budget and the active input
 /// context. Two journaled steps also stay whole: the latest, which is the
 /// `checkpoint` call and its result, and the one before it, which the call
-/// must not displace. The summary is the call's own argument, so no summary
-/// item is added.
+/// must not displace. Each keeps the reasoning the model sent with it. The
+/// summary is the call's own argument, so no summary item is added.
 ///
 /// With `start` at 0 the caller renders the instructions again from the
 /// current state, as compaction does. A later start keeps them as recorded.
@@ -1169,7 +1212,7 @@ fn build_checkpoint_history_with_limit(
     ) {
         selected.entry(position).or_insert(item);
     }
-    retain_latest_tool_group(items, &mut selected)?;
+    retain_latest_step(items, &mut selected, /*with_reasoning*/ true)?;
     retain_tool_group_before_latest(items, &mut selected)?;
     Ok(select_user_messages_and_active(
         active, items, selected, max_tokens,
