@@ -858,6 +858,51 @@ the prompt's advice to use `read` is followed only some of the time.
 | Cold resume and `--since` | 39.29 | 5 | 0 | 0 | 1 | 4 | 1 | 0 | 0 | 0 | 20,324 |
 | Cold resume and two errors | 42.03 | 7 | 2 | 0 | 1 | 1 | 2 | 0 | 1 | 1 (context) | 22,535 |
 
+#### Check the checkpoint and the meter
+
+The [checkpoint runner](../../scripts/qualify_skel_deepseek_checkpoint.py)
+is the live check for [`skel_checkpoint`](#model-chosen-checkpoints). It
+has not been run on DeepSeek yet. Its task is a synthetic
+[survey](../../scripts/skel_survey_fixture/survey.py) written for this
+check: forty reports of about 2,000 bytes that must be read in order, each
+holding the key to the next, in a window set small enough that they do not
+fit. The fallback's trigger is 24,000 tokens, so the 15% between an 85%
+reading and the fallback holds about five reports. A ticket is printed
+once at the start and asked for at the end, along with the first key. The
+tool deletes the ticket once shown, and the prompt forbids notes in files,
+so both have to survive in the conversation. The prompt never mentions
+`checkpoint`. The tool's description and the meter must do that.
+
+The survey stage passes when:
+
+- the model calls `checkpoint` and the view is installed before the
+  fallback runs;
+- the survey is accepted with the right ticket and first key;
+- the turn does not end before that, whatever the reading;
+- the meter is on the last result of every step, once;
+- no file was written besides the survey's own state.
+
+A cold resume in a new process then asks for the ticket, which only the
+summary still holds, and must send about what the last request sent.
+Last comes the short [repair](#verify-deepseek-responses) with the setting
+on, which never fills the window and must be unharmed by the meter and the
+extra declaration. Each stage prints its facts before its verdict: the
+reading before each `checkpoint` call and after it, the sections done by
+then, the size of each summary and whether it held the ticket and the
+first key. Text the model wrote is never printed.
+
+```sh
+python3 scripts/qualify_skel_deepseek_checkpoint.py --self-check --binary "$agent"
+python3 scripts/qualify_skel_deepseek_checkpoint.py --binary "$agent" --live
+```
+
+The self-check is offline. It checks the survey tool, then runs both
+stages against the local stand-in for DeepSeek with three scripted models.
+One checkpoints at 85% and must pass. One never does, and the run must be
+reported as the fallback running first. One stops at 85%, and the run must
+be reported as a turn that ended early. `--trigger` changes the window and
+`--skip-repair` leaves the repair out.
+
 ## Check a ChatGPT subscription
 
 **This route is experimental.** It passed its live suite on macOS on

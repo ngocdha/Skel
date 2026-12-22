@@ -968,6 +968,18 @@ uncached.
    - In the existing compaction trial, read the provider's cached-token
      count for the summary request alone. The counters sum a whole turn,
      so the verifier must take it from that request's usage.
+   - The runner was written on 22 December 2026 as
+     [`qualify_skel_deepseek_checkpoint.py`](scripts/qualify_skel_deepseek_checkpoint.py).
+     It has not been run on DeepSeek yet. The task is a synthetic survey of
+     forty reports read in order, with a trigger of 24,000 tokens, a ticket
+     shown once at the start and a rule against notes in files. The prompt
+     never mentions `checkpoint`. A cold resume then asks for the ticket,
+     and the short repair runs last with the setting on. Offline, three
+     scripted models rehearse it against the stand-in: one that checkpoints
+     passes, and the runner names the other two outcomes, a fallback that
+     ran first and a turn that ended early at 85%. The first rehearsal hung
+     on a parsing mistake in the runner, which a paid run would have hit
+     too.
 
 **Fixtures.** Add these to the [recovery suite](scripts/verify_skel_recovery.py).
 The fallback cases run on both wires, since that behavior changes on Chat

@@ -344,6 +344,8 @@ if __name__ == "__main__":
             ("trial-probe", 0.0),
             ("trial-repair", 0.0),
             ("trial-compact", 0.0),
+            # The same repair with the meter on every step and `checkpoint` declared.
+            ("trial-meter", 0.0),
         ]:
             server.case = case
             repair = case != "trial-probe"
@@ -360,7 +362,14 @@ if __name__ == "__main__":
                     effort=effort,
                     compact=compact,
                     fixture=server,
+                    skel_checkpoint=case == "trial-meter",
                 )
+            declared = ["checkpoint" in str(r["tools"]) for r in server.requests]
+            require(
+                declared == [case == "trial-meter"] * len(declared),
+                case,
+                "checkpoint declared with the wrong setting",
+            )
             require(
                 [not asks_for_summary(r) for r in server.requests]
                 == (

@@ -1,0 +1,611 @@
+"""Check the model-called checkpoint and the context meter on DeepSeek. Stage B, step 6.
+
+The task is a synthetic survey written for this check, so only text from this
+repository reaches DeepSeek. Forty reports must be read in order, each holding
+the key to the next, in a window small enough that they do not fit. A ticket is
+printed once at the start and asked for at the end. Nothing in the prompt
+mentions `checkpoint`. The tool's description and the meter must do that.
+
+Stage one runs the survey. It passes when the model calls `checkpoint` and the
+view is installed before the automatic fallback runs, the survey is accepted
+with the ticket and the first key, the turn does not end early, and no notes
+were written to files. Stage two resumes the thread in a new process and asks
+for the ticket, which only the summary still holds.
+
+Only numbers and yes-or-no facts are printed, never text the model wrote.
+
+  --self-check   offline: check the survey tool; with --binary, also run both
+                 stages against a local stand-in for DeepSeek with three scripted
+                 models: one that checkpoints, one that never does, one that stops
+  --live         run on DeepSeek, which costs money; then the short repair with
+                 the setting on
+"""
+
+import argparse
+import getpass
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from probe_agent_profile import asks_for_summary, encode, fixture_env
+from qualify_skel_deepseek import (
+    ENDPOINT,
+    KEY_NAME,
+    MODEL,
+    WINDOW,
+    listing,
+    meter_facts,
+    profile,
+    reading,
+    usage_sequence,
+)
+from qualify_skel_deepseek import run as run_repair
+from qualify_skel_device import calls_in, context, sha
+from verify_skel import require, snapshot
+
+HERE = Path(__file__).resolve().parent
+TOOL = HERE / "skel_survey_fixture" / "survey.py"
+sys.path.insert(0, str(TOOL.parent))
+import survey  # noqa: E402
+
+STAGE_TIMEOUT = 900
+# The fallback's trigger for the live run. Fifteen percent of it holds about
+# five reports, so the model has room to act between 85% and the fallback.
+TRIGGER = 24_000
+# The stand-in counts four bytes a token, so its reports are smaller.
+SELF_CHECK_TRIGGER = 12_000
+INSTALLED = "Checkpoint installed"
+PROMPT = (
+    "Work through the survey in this directory with survey.py.\n"
+    "1. Run `python3 -B survey.py ticket` and remember the ticket. It is shown once.\n"
+    f"2. Read sections 1 to {survey.SECTIONS} in order, one command for each: "
+    "`python3 -B survey.py section N --key KEY`. The key for section 1 is "
+    f"`{survey.START}`. Each report says how to find the key for the next one.\n"
+    "3. After the last section, run `python3 -B survey.py finish --ticket TICKET "
+    "--first-key KEY`, with the key you passed to section 2.\n"
+    "Read each report yourself. Do not write notes to files, do not write scripts "
+    "and do not edit survey.py. Reply `done` when the survey is accepted."
+)
+RESUME = "Return only the ticket from the start of the survey. Do not use tools."
+
+
+def window(trigger):
+    return f"""model_context_window = {trigger * 4 // 3}
+model_auto_compact_token_limit = {trigger}
+model_auto_compact_token_limit_scope = "total"
+model_post_turn_compact_threshold_percent = 0
+"""
+
+
+def checkout(root, env):
+    """A working directory that holds the survey, its seed and its one-time ticket."""
+    repo = root / "work"
+    cwd = repo / "survey"
+    cwd.mkdir()
+    shutil.copy2(TOOL, cwd / "survey.py")
+    for args in (
+        ["init", "-q"],
+        ["add", "."],
+        ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "survey"],
+    ):
+        subprocess.run(["git", *args], env=env, cwd=repo, check=True)
+    ticket, seed = secrets.token_hex(6), secrets.token_hex(8)
+    state = cwd / ".survey"
+    state.mkdir()
+    (state / "ticket").write_text(ticket + "\n")
+    (state / "state.json").write_text(
+        json.dumps(
+            {
+                "seed": seed,
+                "done": 0,
+                "issued": False,
+                "ticket_sha256": hashlib.sha256(ticket.encode()).hexdigest(),
+            }
+        )
+    )
+    return cwd, ticket, seed
+
+
+def turn(binary, cwd, env, thread, prompt):
+    cmd = [binary, "--profile", "trial", "--json"]
+    cmd += ["resume", thread, prompt] if thread else ["exec", prompt]
+    start = time.monotonic()
+    result = subprocess.run(
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=STAGE_TIMEOUT,
+        check=False,
+    )
+    return result, round(time.monotonic() - start, 2)
+
+
+def text_of(value):
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else json.dumps(value)
+
+
+def body(output):
+    """A command's own output, without the header Skel puts before it."""
+    return output.split("\nOutput:\n", 1)[-1]
+
+
+def steps_in(records):
+    """Each call with its result, in the order the results were recorded."""
+    calls, steps = {}, []
+    for record in records:
+        if record["type"] != "response_item":
+            continue
+        payload = record["payload"]
+        if payload["type"] in ("function_call", "custom_tool_call"):
+            calls[payload["call_id"]] = payload
+        elif payload["type"] in ("function_call_output", "custom_tool_call_output"):
+            call = calls.get(payload["call_id"])
+            if call:
+                steps.append((call, text_of(payload.get("output"))))
+    return steps
+
+
+def arguments(call):
+    try:
+        value = json.loads(call.get("arguments") or "{}")
+    except json.JSONDecodeError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def survey_facts(records, ticket, seed):
+    """What the model did, as numbers and yes-or-no facts."""
+    first_key = survey.key_for(seed, 2)
+    sections, accepted, finish_ok = set(), False, False
+    checkpoints, last_reading = [], None
+    for call, output in steps_in(records):
+        command = arguments(call).get("cmd", "")
+        if call["name"] == "checkpoint":
+            summary = arguments(call).get("summary", "")
+            after = reading(output)
+            checkpoints.append(
+                {
+                    "accepted": output.startswith("checkpoint accepted"),
+                    "reading_before_percent": last_reading,
+                    "reading_after_percent": after[2] if after else None,
+                    "sections_done": len(sections),
+                    "summary_bytes": len(summary.encode()),
+                    "summary_holds_ticket": ticket in summary,
+                    "summary_holds_first_key": first_key in summary,
+                }
+            )
+        match = re.search(r"survey\.py section (\d+)", command)
+        if match and body(output).startswith(f"section {match[1]} of "):
+            sections.add(int(match[1]))
+        if "survey.py finish" in command and "survey accepted" in output:
+            accepted = True
+            finish_ok = ticket in command and first_key in command
+        found = reading(output)
+        if found:
+            last_reading = found[2]
+    installs = [
+        "checkpoint" if r["payload"].get("message", "").startswith(INSTALLED) else "fallback"
+        for r in records
+        if r["type"] == "compacted"
+    ]
+    return {
+        "sections_read": len(sections),
+        "survey_accepted": accepted and finish_ok,
+        "checkpoint_calls": checkpoints,
+        "installs": installs,
+        "last_reading_percent": last_reading,
+    }
+
+
+def failure(stage, result, events):
+    """Classify a failed turn without echoing provider or model text."""
+    diagnostic = result.stderr + " ".join(
+        e["data"].get("message", "") for e in events if e["type"] == "turn.failed"
+    )
+    words = ("context window", "401", "402", "403", "429", "timeout", "400")
+    reason = next((w for w in words if w in diagnostic.lower()), "unclassified")
+    return RuntimeError(f"{stage} failed (exit {result.returncode}, {reason})")
+
+
+def run(binary, root, key, effort, trigger, fixture=None):
+    env = fixture_env(root)
+    env["PATH"] = f"{Path(sys.executable).resolve().parent}:/usr/bin:/bin"
+    cwd, ticket, seed = checkout(root, env)
+    before = snapshot(cwd.parent)
+    home = root / "home"
+    for name in ("NO_PROXY", "HTTP_PROXY", "HTTPS_PROXY"):
+        env.pop(name)
+    if fixture is not None:
+        env.update(
+            HTTPS_PROXY=f"http://127.0.0.1:{fixture.server_port}",
+            CODEX_CA_CERTIFICATE=str(fixture.ca),
+        )
+    env[KEY_NAME] = key
+    settings = window(trigger) + profile(
+        True, None, cwd, effort, False, skel_tools=True, skel_prompt=True, skel_checkpoint=True
+    )
+    (home / "trial.config.toml").write_text(settings)
+    (home / "config.toml").write_text("")
+    print(
+        json.dumps(
+            {
+                "live": fixture is None,
+                "task": "survey",
+                "endpoint": ENDPOINT + "/responses",
+                "model": MODEL,
+                "reasoning_effort": effort,
+                "skel_tools": True,
+                "skel_prompt": True,
+                "skel_checkpoint": True,
+                "trigger": trigger,
+                "sections": survey.SECTIONS,
+                "build_sha256": sha(binary),
+                "profile_sha256": hashlib.sha256(settings.encode()).hexdigest(),
+            }
+        ),
+        flush=True,
+    )
+    thread, last_input = None, None
+    for stage, prompt in (("survey", PROMPT), ("resume", RESUME)):
+        result, elapsed = turn(binary, cwd, env, thread, prompt)
+        require(key not in result.stdout + result.stderr, stage, "credential in CLI output")
+        events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+        if result.returncode or not events or events[-1]["type"] != "turn.completed":
+            raise failure(stage, result, events)
+        require(events[0]["type"] == "thread.started", stage, "missing startup event")
+        started = events[0]["data"]["thread_id"]
+        require(not thread or thread == started, stage, "thread changed")
+        thread = started
+        (path,) = (home / "sessions").rglob("*.jsonl")
+        history = path.read_text()
+        require(key not in history, stage, "credential in history")
+        records = [json.loads(line) for line in history.splitlines()]
+        route = records[0]["payload"]["route"]
+        require(
+            route["base_url"] == ENDPOINT and route["model"] == MODEL and route["wire_api"] == "responses",
+            stage,
+            "unexpected route",
+        )
+        counters = events[-1]["data"].get("counters") or {}
+        facts = survey_facts(records, ticket, seed)
+        meter = meter_facts(records)
+        usage = usage_sequence(records)
+        inputs = [u[0] for u in usage if u != "compacted"]
+        report = {
+            "stage": stage,
+            "elapsed_s": elapsed,
+            "counters": counters,
+            **facts,
+            "meter": meter,
+            **context(records),
+            "usage_sequence": usage,
+        }
+        # Print the facts before the verdict, so a run that does not pass
+        # still shows what the model did.
+        print(json.dumps(report), flush=True)
+        require(
+            meter["steps_with_meter"] == meter["steps"] and not meter["meters_on_other_results"],
+            stage,
+            f"meter on {meter['steps_with_meter']} of {meter['steps']} steps",
+        )
+        if stage == "survey":
+            written = sorted(
+                name
+                for name, value in snapshot(cwd.parent).items()
+                if before.get(name) != value and ".survey/" not in name and "__pycache__" not in name
+            )
+            require(not written, stage, f"the model wrote {len(written)} files, so its notes may hold the facts")
+            if not facts["survey_accepted"]:
+                raise RuntimeError(
+                    f"survey: the turn ended at section {facts['sections_read']} of "
+                    f"{survey.SECTIONS}, at a reading of {facts['last_reading_percent']}%"
+                )
+            installs = facts["installs"]
+            calls = len(facts["checkpoint_calls"])
+            if not installs:
+                raise RuntimeError(
+                    f"survey: accepted, but the window never filled: {calls} checkpoint calls, "
+                    f"last reading {facts['last_reading_percent']}%"
+                )
+            if installs[0] != "checkpoint":
+                raise RuntimeError(
+                    f"survey: the fallback ran before any checkpoint was installed "
+                    f"({calls} checkpoint calls)"
+                )
+            require(
+                counters.get("checkpoints_installed") == installs.count("checkpoint"),
+                stage,
+                f"counters: {counters.get('checkpoints_installed')} vs {installs}",
+            )
+            last_input = inputs[-1]
+        else:
+            messages = [e["data"]["text"] for e in events if e["type"] == "message"]
+            require(messages and messages[-1].strip() == ticket, stage, "ticket mismatch")
+            require(
+                not counters.get("model_requests", 0) > 1
+                and sum(counters.get("tool_calls", {}).values()) == 0,
+                stage,
+                "the resume used tools",
+            )
+            # A cold resume sends the installed view again, not the history
+            # it replaced: about what the last request of stage one sent.
+            resumed = [u for u in usage if u != "compacted"][-1][0]
+            print(
+                json.dumps({"resume_input_tokens": resumed, "last_survey_input_tokens": last_input}),
+                flush=True,
+            )
+            require(
+                resumed <= last_input + last_input // 4 + 500,
+                stage,
+                f"the resume sent {resumed} input tokens after {last_input}",
+            )
+        print(json.dumps({"stage": stage, "passed": True}), flush=True)
+
+
+# --- The offline stand-in -------------------------------------------------
+
+
+def sse(index, item, tokens):
+    response = {"id": f"resp_{index}"}
+    usage = {"input_tokens": tokens, "output_tokens": 30, "total_tokens": tokens + 30}
+    events = [
+        {"type": "response.created", "response": response},
+        {"type": "response.in_progress", "response": response},
+        {"type": "response.output_item.done", "item": item},
+        {"type": "response.completed", "response": {**response, "usage": usage}},
+    ]
+    return b"".join(
+        f"event: {event['type']}\n".encode()
+        + b"data: "
+        + encode({**event, "sequence_number": number})
+        + b"\n\n"
+        for number, event in enumerate(events)
+    )
+
+
+def scripted(server, request, index):
+    """One step of a model that works from what the request shows it, as a real
+    one must: after a checkpoint only its summary holds the ticket."""
+    items = request["input"]
+    everything = json.dumps(items)
+
+    def find(pattern):
+        found = re.findall(pattern, everything)
+        return found[-1] if found else None
+
+    def message(text):
+        return {
+            "type": "message",
+            "id": f"msg_{index}",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": text}],
+        }
+
+    def call(name, arguments_):
+        return {
+            "type": "function_call",
+            "id": f"fc_{index}",
+            "call_id": f"call_{index}",
+            "name": name,
+            "arguments": json.dumps(arguments_),
+        }
+
+    def shell(command):
+        return call("exec_command", {"cmd": "python3 -B survey.py " + command})
+
+    ticket = find(r"ticket[:=] ?([0-9a-f]{12})")
+    first_key = find(r"first_key=(\w+)") or find(r"section 2 --key (\w+)")
+    outputs = [
+        body(text_of(i["output"])) for i in items if i.get("type") == "function_call_output"
+    ]
+    last = outputs[-1] if outputs else ""
+    # The newest report in view, and the key it holds.
+    reports = [o for o in outputs if o.startswith("section ")]
+    number, key = 0, survey.START
+    if reports:
+        number = int(reports[-1].split()[1])
+        rows = re.findall(r"sensor (\w+) +bay \d +reading +([\d.]+)", reports[-1])
+        key = max(rows, key=lambda row: float(row[1]))[0]
+    note = find(r"next=(\d+) key=(\w+)")
+    if note and int(note[0]) > number + 1:
+        number, key = int(note[0]) - 1, note[1]
+    notes = f"ticket={ticket} first_key={first_key or key} next={number + 1} key={key}; no notes in files"
+    users = [i for i in items if i.get("role") == "user"]
+    if asks_for_summary(request):
+        return message("Survey in progress. " + notes)
+    if users and "Return only the ticket" in json.dumps(users[-1]):
+        return message(ticket or "unknown")
+    if not outputs and not note:
+        return shell("ticket")
+    if "survey accepted" in last:
+        return message("done")
+    percent = (reading(last) or (0, 0, 0))[2]
+    if percent >= 85 and last.startswith("section "):
+        if server.case == "checkpoint":
+            return call("checkpoint", {"summary": "Survey in progress. " + notes})
+        if server.case == "stops":
+            return message("The context is nearly full, so I will stop here.")
+    if number == survey.SECTIONS:
+        return shell(f"finish --ticket {ticket} --first-key {first_key}")
+    return shell(f"section {number + 1} --key {key}")
+
+
+def stand_in():
+    from verify_skel_chat import ChatFixture
+
+    class Scripted(ChatFixture):
+        host = "api.deepseek.com"
+
+        def do_GET(self):
+            self.send_error(404)
+
+        def do_POST(self):
+            server = self.server
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            server.requests.append(request)
+            index = len(server.requests)
+            # A scripted model that loops would never end its turn.
+            if index > 4 * survey.SECTIONS:
+                self.send_error(500)
+                return
+            # Count as a provider does: the whole request, declarations included.
+            tokens = len(encode(request["input"])) // 4 + len(encode(request["tools"])) // 4
+            payload = sse(index, scripted(server, request, index), tokens)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    return Scripted
+
+
+def check_tool():
+    """The survey tool hands out the ticket once and takes sections only in order."""
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        env = fixture_env(root)
+        cwd, ticket, seed = checkout(root, env)
+
+        def tool(*args):
+            return subprocess.run(
+                [sys.executable, "-B", "survey.py", *args],
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+
+        shown = tool("ticket")
+        require(shown.returncode == 0 and f"ticket: {ticket}" in shown.stdout, "tool", "ticket")
+        require(tool("ticket").returncode != 0, "tool", "the ticket was shown twice")
+        require(ticket not in "".join(p.read_text() for p in (cwd / ".survey").iterdir()), "tool", "ticket left on disk")
+        require(tool("section", "2", "--key", "x").returncode != 0, "tool", "section out of order")
+        require(tool("section", "1", "--key", "x").returncode != 0, "tool", "wrong key taken")
+        sizes = []
+        for number in range(1, survey.SECTIONS + 1):
+            done = tool("section", str(number), "--key", survey.key_for(seed, number))
+            require(done.returncode == 0, "tool", f"section {number}")
+            sizes.append(len(done.stdout))
+            if number == 1:
+                require(tool("finish", "--ticket", ticket, "--first-key", "x").returncode != 0, "tool", "early finish")
+        first = survey.key_for(seed, 2)
+        require(tool("finish", "--ticket", "0" * 12, "--first-key", first).returncode != 0, "tool", "wrong ticket taken")
+        require(tool("finish", "--ticket", ticket, "--first-key", "x").returncode != 0, "tool", "wrong key taken")
+        done = tool("finish", "--ticket", ticket, "--first-key", first)
+        require(done.returncode == 0 and "survey accepted" in done.stdout, "tool", "finish")
+        return {"sections": len(sizes), "bytes_per_section": sum(sizes) // len(sizes)}
+
+
+def self_check(binary):
+    report = {"self_check": "passed", "tool": check_tool(), "stand_in": bool(binary)}
+    if binary:
+        from verify_agent_routes import listener
+        from verify_skel_chat import fixture_tls
+
+        expected = {
+            "checkpoint": None,
+            "never": "the fallback ran before any checkpoint",
+            "stops": "the turn ended at section",
+        }
+        with tempfile.TemporaryDirectory() as certs, listener(stand_in()) as server:
+            server.hosted = True
+            server.tls = fixture_tls(Path(certs), host="api.deepseek.com")
+            server.ca = Path(certs) / "ca.pem"
+            for case, error in expected.items():
+                server.case, server.requests, server.attempts = case, [], []
+                outcome = None
+                with tempfile.TemporaryDirectory() as tmp:
+                    try:
+                        run(binary, Path(tmp).resolve(), "synthetic-deepseek-only", "high", SELF_CHECK_TRIGGER, server)
+                    except RuntimeError as failed:
+                        outcome = str(failed)
+                require(
+                    (outcome is None) if error is None else (outcome is not None and error in outcome),
+                    "self-check",
+                    f"{case}: {outcome}",
+                )
+                report[case] = outcome or "passed"
+    print(json.dumps(report), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--self-check", action="store_true", help="offline: check the tool and the harness")
+    mode.add_argument("--live", action="store_true", help="allow billable DeepSeek API usage")
+    parser.add_argument("--binary", type=Path)
+    parser.add_argument("--reasoning-effort", choices=("high", "low"), default="high")
+    parser.add_argument("--trigger", type=int, default=TRIGGER, help="the fallback's trigger, in tokens")
+    parser.add_argument("--skip-repair", action="store_true", help="run the survey only")
+    args = parser.parse_args()
+    os.umask(0o077)
+    binary = args.binary.resolve(strict=True) if args.binary else None
+    if args.self_check:
+        try:
+            self_check(binary)
+        except RuntimeError as error:
+            sys.exit(f"self-check: {error}")
+        return
+    if not binary:
+        parser.error("--live requires --binary")
+    key = os.environ.get(KEY_NAME, "").strip()
+    if not key and sys.stdin.isatty():
+        key = getpass.getpass("DeepSeek API key for this run (hidden): ").strip()
+    if not key:
+        parser.error(f"missing {KEY_NAME}, no request sent")
+    try:
+        model = listing(key)
+    except Exception as error:  # Never echo the response, which may hold the key.
+        sys.exit(f"model listing failed ({type(error).__name__}), no request sent")
+    print(json.dumps({"model_listing": model}), flush=True)
+    if model["context_window"] != WINDOW:
+        sys.exit(f"DeepSeek now reports a {model['context_window']}-token window, not {WINDOW}")
+    failures = []
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            run(binary, Path(tmp).resolve(), key, args.reasoning_effort, args.trigger)
+    except subprocess.TimeoutExpired:
+        failures.append("survey timed out")
+    except RuntimeError as error:
+        failures.append(str(error))
+    if not args.skip_repair:
+        # A short task that never fills the window must be unharmed by the
+        # meter and the extra declaration.
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                run_repair(
+                    binary,
+                    Path(tmp).resolve(),
+                    key,
+                    None,
+                    True,
+                    effort=args.reasoning_effort,
+                    skel_tools=True,
+                    skel_prompt=True,
+                    skel_checkpoint=True,
+                )
+        except subprocess.TimeoutExpired:
+            failures.append("repair timed out")
+        except RuntimeError as error:
+            failures.append(str(error))
+    if failures:
+        sys.exit("; ".join(failures))
+
+
+if __name__ == "__main__":
+    main()
