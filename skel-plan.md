@@ -800,14 +800,19 @@ uncached.
      and every Skel thread is journaled. So the `checkpoint` call is in
      history when its handler runs, and its result is not. The handler
      builds the candidate with the step 2 builder from that history plus
-     the exact result it is about to return. It renders the instructions
-     again and measures the view with the meter's own count. It rejects
-     the candidate with a reason when the summary is empty, nothing older
-     exists to replace, or the candidate is not under the low-water mark.
+     the exact result it is about to return. It must tag that result
+     itself, with `into_outcome` on the call's own journal entry, because
+     [the loop tags it](codex-rs/core/src/session/turn.rs#L3491) only after
+     the handler returns. The builder refuses an untagged result as an
+     unfinished step, so without the tag every checkpoint would fail. The
+     handler renders the instructions again and measures the view with the
+     meter's own count. It rejects the candidate with a reason when the
+     summary is empty, nothing older exists to replace, the candidate is
+     not under the low-water mark, or it fails the resume check. With the
+     tag that check can run here, before the model is told "accepted".
      A rejection leaves the view unchanged. When the cause is one the
      model cannot fix, such as retained messages that alone pass the mark,
-     the result says not to try again. The handler cannot run the resume
-     check itself, because that check refuses a step without its results.
+     the result says not to try again.
    - **Answer with the measured view.** An accepted call's result is one
      line that says what happened, what to do next and the new reading:
      `checkpoint accepted: your summary in this call replaces the earlier
@@ -821,20 +826,33 @@ uncached.
      the candidate in turn state with its call ID and the history length
      it was built from. After the result is written, the turn loop
      installs that same object, but only if history grew by exactly that
-     result, byte for byte. Otherwise it drops the candidate, and the
-     thread goes on with its full history, as after a crash. The check is
-     needed because the journal's step digest covers the calls and not the
-     text of their results. The install runs before the next request,
-     ahead of the fallback and before pending user input is recorded. It
-     goes through `replace_compacted_history`, which runs the resume check
-     and stores the view by value, so a cold resume replays exactly what
-     was validated. If that check fails, the turn fails and the earlier
-     history stays, as it does for compaction today. Every precedent
-     found keeps the measured view and the installed one identical this
-     way, by installing or saving the object it measured.
-   - **A crash before the install loses only the checkpoint.** The thread
-     resumes with its full history, and the next reading shows the real
-     size. Nothing installs it on resume. For one step the model then sees
+     result, with the same text byte for byte. Otherwise it drops the
+     candidate, and the thread goes on with its full history, as after a
+     crash. The check is needed because the journal's step digest covers
+     the calls and not the text of their results. The install runs before
+     the next request, ahead of the fallback and before pending user input
+     is recorded. It goes through `replace_compacted_history`, which runs
+     the resume check and stores the view by value, so a cold resume
+     replays exactly what was validated. If that check fails, the turn
+     fails and the earlier history stays, as it does for compaction today.
+     Every precedent found keeps the measured view and the installed one
+     identical this way, by installing or saving the object it measured.
+     - *Compare under the state lock.* `replace_compacted_history` waits on
+       other locks before it replaces anything, and an item recorded in that
+       gap would be dropped without a trace. Make the comparison part of a
+       new installation kind, checked where
+       [`AudioBudget`](codex-rs/core/src/session/mod.rs#L542) checks its
+       snapshot.
+     - *Install the recorded result.* Recording stamps the result with a
+       sequence and an ID that the handler's copy lacks. Once the text
+       matches, put the recorded item in the view, or the install stamps
+       the copy again as a new item. The fixture that compares the result's
+       reading with the next request's covers any difference this makes.
+   - **A crash or an interrupt before the install loses only the
+     checkpoint.** An interrupted turn ends without installing, and its
+     candidate goes with the turn state. The thread continues or resumes
+     with its full history, and the next reading shows the real size.
+     Nothing installs it on resume. For one step the model then sees
      "accepted" above the old history. If the live check shows the model
      acting on that line, install the checkpoint on resume from its
      durable call and result instead, as OpenHands treated a request that
@@ -902,6 +920,8 @@ too. The checkpoint and meter cases run on the Responses routes only.
 - a crash between the result and the install, which must resume with the
   full history, run no command twice and show the real size in the next
   reading;
+- an interrupt between the result and the install, which must leave the
+  same history and install nothing in the next turn;
 - a late user instruction that survives in order, with the superseded one
   still superseded;
 - an `AGENTS.md` rule that holds after a checkpoint, a fallback compaction
@@ -913,7 +933,9 @@ too. The checkpoint and meter cases run on the Responses routes only.
 - a Chat profile that names the setting, which must be refused at start.
 
 **Model check the journal with Stateright.** Proposed on 21 December 2026
-and made part of the exit check the same day. Write it before step 3.
+and made part of the exit check the same day. Written on 22 December 2026,
+before step 3, as
+[`journal_model.rs`](codex-rs/history/tests/journal_model.rs). It passes.
 The fixtures test the crash points someone listed. A
 [Stateright](https://github.com/stateright/stateright) model tries every
 order of the same actions within a small bound, and each
@@ -931,26 +953,51 @@ failure it finds is an action sequence that becomes a fixture. Allow about
   views into `RolloutItem::Compacted`. Then `ToolJournalScan` decides
   whether the thread may resume. The turn loop is modeled by hand, so the
   recovery fixtures still prove the code matches it. Torn and retried
-  rollout lines, which [`check_tool_journal`](codex-rs/thread-store/src/local/live_writer.rs#L508)
+  rollout lines, which [`check_tool_journal`](codex-rs/thread-store/src/local/live_writer.rs#L513)
   handles before the scan, stay with the fault-injection fixtures.
 - **Properties.** Always: no side effect runs twice; a resumed thread has
   no step without its results; every installed view passes
   `check_replacement`; a candidate is never installed after history grew
-  by anything but its result; and a cold resume rebuilds the installed
+  by anything but its result; a view keeps exactly the newest steps; no
+  user message is lost; a thread between steps can always resume; resume
+  refuses only a step cut short; and a cold resume rebuilds the installed
   view, apart from developer messages while that question below is open.
-  Sometimes: a checkpoint is installed, and a resume is refused, so the
-  model cannot pass vacuously. No `eventually`, which Stateright 0.31
+  Sometimes: a checkpoint is installed, a stale candidate is dropped, a
+  thread resumes from a checkpoint, and a resume is refused, so the model
+  cannot pass vacuously. No `eventually`, which Stateright 0.31
   checks only on acyclic paths and without fairness.
-- **Bound.** Three steps, two calls a step and two crashes: thousands of
-  states and a few seconds a run.
+- **Bound.** Three steps, two calls a step, two crashes, one user message
+  after the task and one fallback. That is about 340,000 distinct states and
+  5 seconds on a 10-core M4, unoptimized. The estimate was thousands. The
+  third step and the late user message cost the most.
+- **What it found.** No sequence runs a side effect twice or installs a
+  stale or unresumable view. One sequence refused a thread needlessly. A
+  process was killed after it wrote a step's last result and before it
+  synced it. The next process accepted that line without syncing it, so a
+  power loss could still drop it, and the thread was then refused as
+  uncertain. This was safe and needed both failures. Fixed on 22 December
+  2026: a resume now [syncs what it accepts](codex-rs/thread-store/src/local/live_writer.rs#L197)
+  before it takes a turn. Two unit tests cover it.
+- **Proof that it can fail.** Ten planted bugs in the modeled loop, such as
+  running a call before its record is synced or comparing only the history
+  length at install, must each break the named property on every run. Breaking
+  the real journal by hand also failed the model or a unit test in all eight
+  ways tried. One needed a new assertion.
+- **Limits.** The model compares and replaces the history in one action, so
+  it speaks for the code only if both happen under one lock. It has no
+  masked results and no token budget, which Core's compaction tests cover.
+  It has no interrupt either, which a fixture above covers.
 - **Where it lives.** An integration test,
   `codex-rs/history/tests/journal_model.rs`, with `stateright = "=0.31.0"`
   as a dev-dependency of `codex-history`. Core is not edited and the
-  `skel` binary's tree is unchanged. Four packages join the test graph:
-  `stateright`, `choice`, `id-set` and `nohash-hasher`. Every other
-  dependency is already locked. Regenerate `MODULE.bazel.lock`, fetch the
-  crates once for offline builds and run `cargo deny`, since `id-set`
-  gives its license as `MIT/Apache-2.0`.
+  `skel` binary's dependency tree is unchanged. Four packages join the
+  test graph: `stateright`, `choice`, `id-set` and `nohash-hasher`. Every other
+  dependency is already locked. `MODULE.bazel.lock` is not regenerated: it
+  was already 19 crates behind `Cargo.lock`, and
+  [Bazel is expected to fail](docs/skel/phase-6.md). All four licenses are
+  MIT or Apache-2.0, which [`deny.toml`](codex-rs/deny.toml) allows.
+  None had a RustSec advisory on 22 December 2026. `cargo deny` itself has
+  not been run.
 - **Pin.** Stateright's unreleased master replaces `Model::properties` and
   the checker builder. Port when 0.32 is released, not before.
 - **Later.** A second model in a Core unit test can call the real
@@ -961,7 +1008,7 @@ failure it finds is an action sequence that becomes a fixture. Allow about
 fixtures above pass: the fallback cases on both protocols, the rest on
 Responses. Earlier constraints survive, superseded instructions stay
 superseded and side effects occur once. The Stateright model passes: no
-`always` property fails, both `sometimes` properties are reached, and
+`always` property fails, every `sometimes` property is reached, and
 each failure it found along the way is now a fixture. With the setting
 off, a new thread has runtime-only behavior. The live check passes on
 DeepSeek Flash.
