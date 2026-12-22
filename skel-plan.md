@@ -931,6 +931,17 @@ uncached.
      A trailing text part can be dropped if that cut exhausts the result's
      budget first. A limit scoped to the tokens after the prefix has no
      meter, since the reading counts the whole request.
+   - The meter exposed a fault in the count itself, fixed on 22 December
+     2026. A journaled thread records a response's items after the
+     response's usage is applied, so the step's own text and calls were
+     estimated again on top of output tokens that already held them. The
+     excess lasted one step and was the size of that step's output: 50
+     tokens on a fixture step whose right reading was 135, and the size of
+     the patch or the summary on a step that sends a large one. The
+     fallback's trigger read the same count, so it could fire a step early.
+     The loop now moves the usage boundary past those items once they are
+     recorded. The fixtures check each reading exactly: the response's
+     usage plus the estimate of the step's results.
 5. **Count what happened.** `checkpoint` appears in the per-tool call
    counts the final JSONL record already has. Add one count of installed
    checkpoints and the fallback step that ran. `compactions` keeps counting

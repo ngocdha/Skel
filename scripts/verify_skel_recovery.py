@@ -1958,6 +1958,18 @@ def check_checkpoint(cli, server, root, env, cwd):
                 f"{key}: {results[key][-120:]!r}",
             )
 
+    def check_count(*step, tokens=100):
+        """The reading on a step's last result is the usage of the response that
+        asked for the step, plus Skel's estimate of the step's results: four
+        bytes a token, rounded up, over each result's text and call ID. The
+        calls themselves are in the usage already, as output tokens."""
+        results = seen()
+        expected = tokens + 1
+        for key in step:
+            expected += -(-(len(results[key].encode()) + len(key)) // 4)
+        used, _, _ = reading(results[step[-1]]) or (0, 0, 0)
+        require(used == expected, "reading", f"{step}: {used} vs {expected}")
+
     def names(request):
         return [name for name, _ in transcript(request["input"])]
 
@@ -2077,6 +2089,8 @@ def check_checkpoint(cli, server, root, env, cwd):
             str(names(requests[-1])),
         )
         check_meters(("first", "write", "empty", "missing", "large", "over"), ("sibling",))
+        for step in (("first",), ("sibling", "write"), ("empty",), ("large",), ("over",)):
+            check_count(*step)
         check_counters(events, 0)
         require(
             events[-1]["data"]["counters"]["tool_calls"]["checkpoint"] == 5,
@@ -2251,6 +2265,8 @@ def check_checkpoint(cli, server, root, env, cwd):
         str(tools),
     )
     check_meters(("old2", "test", "ckpt", "after"), ("prepare", "old1", "diff"))
+    for step in (("prepare", "old1", "old2"), ("diff", "test"), ("after",)):
+        check_count(*step)
     log = records()
     (at,) = [i for i, r in enumerate(log) if r["type"] == "compacted"]
     counts = [

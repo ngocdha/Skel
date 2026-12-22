@@ -3457,11 +3457,21 @@ pub(crate) fn set_pending_tool_group(sess: &Session, pending: bool) {
         .store(pending, Ordering::Release);
 }
 
+/// The provider's usage for a response already counts the items it sent as
+/// output tokens. A route-bound thread records those items after the usage,
+/// so without this they would be estimated again on top of it, until the
+/// next response. Call it once the response's own items are in history and
+/// before any tool result is.
+async fn mark_output_counted(sess: &Session) {
+    sess.state.lock().await.history.reset_last_usage_boundary();
+}
+
 async fn run_journaled_group(
     sess: &Arc<Session>,
     step: &StepContext,
     pending: &PendingToolGroup,
     mut items: Vec<(HandleOutputCtx, DeferredItem)>,
+    usage_covers_output: bool,
     cancellation: &CancellationToken,
 ) -> CodexResult<()> {
     let fatal = |message: &str| CodexErr::Fatal(message.to_owned());
@@ -3469,6 +3479,9 @@ async fn run_journaled_group(
         Ok(admitted) => admitted,
         Err(err) => {
             record_without_calls(sess, step, &mut items).await;
+            if usage_covers_output {
+                mark_output_counted(sess).await;
+            }
             // The answer was billed even though none of its calls can run.
             sess.send_token_count_event(&step.turn).await;
             return Err(err);
@@ -3490,6 +3503,9 @@ async fn run_journaled_group(
         .collect();
     sess.record_journal_items(step, records, super::HistorySource::Internal)
         .await?;
+    if usage_covers_output {
+        mark_output_counted(sess).await;
+    }
     // Constructing a tool future can already start its task. Even a shell
     // command advertised as parallel can mutate the checkout. Wait for its
     // durable result before admitting the next call, including on interrupt.
@@ -3852,6 +3868,9 @@ async fn try_run_sampling_request(
         Box<dyn ToolArgumentDiffConsumer>,
     )> = None;
     let mut should_emit_token_count = false;
+    // Whether this response's usage became the thread's count. A route-bound
+    // thread records the response's items only after that.
+    let mut usage_covers_output = false;
     const MAX_ANALYTICS_TOOL_CALL_IDS_PER_RESPONSE: usize = 256;
     let mut analytics_tool_call_ids = Vec::new();
     let reasoning_effort = step_context
@@ -4430,6 +4449,7 @@ async fn try_run_sampling_request(
                 .await;
                 let mut hook_output = hook_output;
                 response_work.accept_charge(&mut hook_output);
+                usage_covers_output = token_usage.is_some() && retry_prompt.is_none();
                 let budget_result = sess
                     .record_token_usage_info(
                         &turn_context,
@@ -4654,11 +4674,16 @@ async fn try_run_sampling_request(
             &step_context,
             &pending,
             deferred_items,
+            usage_covers_output,
             tool_cancellation,
         )
         .await?;
     } else {
+        let recorded = !deferred_items.is_empty();
         record_without_calls(&sess, &step_context, &mut deferred_items).await;
+        if recorded && usage_covers_output {
+            mark_output_counted(&sess).await;
+        }
     }
     if !in_flight.is_empty() || !completed_tools.is_empty() {
         let _tool_blocking_timing_guard = turn_context

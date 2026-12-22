@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Skel's count of the context no longer counts a step's own output twice
+  on route-bound threads. Those threads record a response's text and calls
+  after its usage is applied, so both were estimated again on top of output
+  tokens that already held them, until the next response. The excess was
+  the size of the step's output, which is large for a long patch. The
+  compaction trigger reads this count, with every setting, so it could fire
+  one step early. Core edit: `session/turn.rs` moves the usage boundary once
+  the step's items are recorded.
 - New optional setting `skel_checkpoint`, off by default and not yet checked
   against a live model. It adds a `checkpoint(summary)` tool, which lets the
   model replace the conversation before the call with its own summary, and a
