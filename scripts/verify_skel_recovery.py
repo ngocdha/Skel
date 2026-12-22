@@ -25,6 +25,7 @@ from probe_agent_profile import (
 from qualify_skel_deepseek import ENDPOINT, KEY_NAME, MODEL
 from verify_agent_routes import (
     DAMAGED,
+    ENDINGS,
     check_no_calls,
     damaged_reply,
     listener,
@@ -124,6 +125,53 @@ HUGE = {
 BIG_LATE = LATE + "\n" + "Keep this constraint in mind. " * 1750
 MASKED = "[Result masked to free context"
 FALLBACK_CASES = ("mask-results", "cut-newest", "context-full")
+# The `skel_checkpoint` cases. The checkpoint and the meter are checked on the
+# Responses routes only. A Chat profile that names the setting is refused.
+CHECKPOINT_CASES = (
+    "checkpoint-accepted",
+    "checkpoint-off",
+    "checkpoint-rejected",
+    "checkpoint-cutoff",
+    "checkpoint-crash",
+    "checkpoint-late",
+    "checkpoint-agents",
+    "checkpoint-sessions",
+    "checkpoint-fallback",
+)
+# One result of about 23,000 tokens, more than half of the trigger, so a view
+# that keeps it whole is over the low-water mark.
+LARGE = {
+    "cmd": "seq 1 6000 | sed 's/^/large line /'",
+    "login": False,
+    "yield_time_ms": 30000,
+    "max_output_tokens": 100000,
+}
+# A task of about 26,000 tokens. The 20,000 tokens of it that every view keeps
+# are over the low-water mark with the instructions, whatever the summary says.
+BIG_TASK = TASK + "\n" + "Keep this constraint in mind. " * 3500
+REJECTED = "checkpoint rejected: "
+# Threads these cases leave in the home. An ephemeral thread leaves none.
+CHECKPOINT_THREADS = {
+    "checkpoint-rejected": 2,
+    "checkpoint-sessions": 2,
+    "checkpoint-chat": 0,
+}
+STANDALONE = (
+    "checkpoint must be the only call in its step. No call in this group ran. "
+    "Resend the other calls first, then call checkpoint alone."
+)
+NO_RETRY = "Do not call checkpoint again in this task. Skel compacts on its own at the limit."
+CHECKPOINT_SUMMARY = (
+    "Intent: investigate the broken counter and keep unrelated changes. "
+    "Done: marked counter.py as inspected. Unresolved: test_counter.py fails. "
+    "Next: report the findings."
+)
+ANY_METER = re.compile(r"context: [\d,]+ of [\d,]+ tokens \(\d+%\)")
+METER = re.compile(r"context: ([\d,]+) of ([\d,]+) tokens \((\d+)%\)\Z")
+ACCEPTED = (
+    "checkpoint accepted: your summary in this call replaces the earlier "
+    "conversation; continue from its next step. "
+)
 # A failed patch is returned to the model. Its final text can still complete
 # the turn. Independently verify both the tool result and the worktree.
 APPROVALS = {
@@ -180,6 +228,7 @@ CASES = (
     "damaged-groups",
     "context-reset",
     *FALLBACK_CASES,
+    *CHECKPOINT_CASES,
     "interrupt",
     "sandbox-workspace",
     "sandbox-read-only",
@@ -464,6 +513,100 @@ def fallback_step(server, request, index):
     return 400, overflow(server)
 
 
+def reading(text):
+    """The meter at the end of a tool result: tokens in use, trigger, percent."""
+    match = METER.search(text)
+    return match and tuple(int(group.replace(",", "")) for group in match.groups())
+
+
+def checkpoint_call(key, summary=CHECKPOINT_SUMMARY):
+    return (key, "checkpoint", {"summary": summary})
+
+
+def checkpoint_step(server, request, index):
+    """Answers for the checkpoint cases."""
+    chat, case = server.chat, server.case
+    if asks_for_summary(request):
+        return 200, output(chat, index, SUMMARY)
+
+    def one(tool, tokens=100):
+        return 200, step(chat, index, "", [tool], tokens)
+
+    reading_ = (200, output(chat, index, "Reading.", [*PREPARE, *OLDER]))
+    checking = (200, output(chat, index, "Checking.", EVIDENCE))
+    after = (200, output(chat, index, "Continuing.", [("after", "git status --short")]))
+    done = (200, output(chat, index, "OK"))
+    if case == "checkpoint-rejected":
+        script = {
+            # Nothing older than the call exists yet.
+            1: one(checkpoint_call("first")),
+            # A sibling call: the whole group is refused and the write never runs.
+            2: (
+                200,
+                step(
+                    chat,
+                    index,
+                    "",
+                    [checkpoint_call("sibling"), ("write", "exec_command", WRITE)],
+                ),
+            ),
+            3: one(checkpoint_call("empty", " \n")),
+            4: one(("missing", "checkpoint", {})),
+            5: one(("large", "exec_command", LARGE)),
+            # The step before the call stays whole and is over the mark.
+            6: one(checkpoint_call("over")),
+            # A second thread, whose task alone is over the mark.
+            8: (200, output(chat, index, "Preparing.", PREPARE)),
+            9: checking,
+            10: one(checkpoint_call("pinned")),
+            # A third thread without a tool journal.
+            12: checking,
+            13: one(checkpoint_call("unjournaled")),
+        }
+        return script.get(index, done)
+    if case == "checkpoint-late":
+        # The second turn starts at the third request.
+        script = {1: reading_, 3: checking, 4: one(checkpoint_call("ckpt"))}
+        return script.get(index, done)
+    if case == "checkpoint-agents":
+        again = [("again", "python3 -B test_counter.py")]
+        script = {
+            1: reading_,
+            2: checking,
+            3: one(checkpoint_call("ckpt")),
+            # The next step fills the window, so the fallback runs as well.
+            4: (200, output(chat, index, "Again.", again, FALLBACK_TRIGGER + 500)),
+        }
+        return script.get(index, done)
+    if case == "checkpoint-fallback":
+        # The response that carries the call is itself over the trigger.
+        script = {
+            1: reading_,
+            2: checking,
+            3: one(checkpoint_call("ckpt"), FALLBACK_TRIGGER + 500),
+        }
+        return script.get(index, done)
+    if case == "checkpoint-cutoff":
+        if index == 3:
+            # The answer hits the output limit inside the call.
+            status, payload = one(checkpoint_call("ckpt"))
+            *frames, last = payload.strip().split(b"\n\n")
+            event = json.loads(last.removeprefix(b"data: "))
+            kind, changes = ENDINGS["length"]
+            event["type"] = kind
+            event["response"].update(changes)
+            return status, b"\n\n".join([*frames, b"data: " + encode(event)]) + b"\n\n"
+        return {1: reading_, 2: checking}.get(index, done)
+    # checkpoint-accepted, -off, -crash and -sessions share one first turn.
+    if case == "checkpoint-crash" and index == 4:
+        # The resumed process sends the full history. Report its real size, as
+        # a provider does, so the next reading can show it.
+        tokens = len(encode(request["input"])) // 4
+        return 200, output(chat, index, "Continuing.", [("after", "git status --short")], tokens)
+    script = {1: reading_, 2: checking, 3: one(checkpoint_call("ckpt")), 4: after}
+    return script.get(index, done)
+
+
 class RecoveryFixture(ChatFixture):
     def do_POST(self):
         server = self.server
@@ -511,6 +654,8 @@ class RecoveryFixture(ChatFixture):
             payload = poll_step(server, request, index)
         elif case in FALLBACK_CASES:
             status, payload = fallback_step(server, request, index)
+        elif case in CHECKPOINT_CASES:
+            status, payload = checkpoint_step(server, request, index)
         elif case == "ordered-text" and index in (1, 3):
             # The second group also fills the window, so compaction keeps it.
             payload = ordered_step(index, 100 if index == 1 else 12500)
@@ -641,7 +786,7 @@ def configure(server, root):
     if server.case == "sandbox-read-only":
         policy = ("read-only", "never")
     window = WINDOW
-    if server.case in ("mask-results", "cut-newest"):
+    if server.case in ("mask-results", "cut-newest", *CHECKPOINT_CASES):
         window = FALLBACK_WINDOW
     if server.remote:
         config = window + responses_config(server, env, *policy)
@@ -680,8 +825,11 @@ def configure(server, root):
     (home / "config.toml").write_text(config)
     # The custom route turns on Skel's Stage A settings unless a profile names
     # them. These cases check the Phase 4 behavior, so name both off.
+    features = ["skel_tools = false", "skel_prompt = false"] if server.custom else []
+    if server.case in (*CHECKPOINT_CASES, "checkpoint-chat"):
+        features.append(f"skel_checkpoint = {str(server.case != 'checkpoint-off').lower()}")
     (home / "freehand.config.toml").write_text(
-        "[features]\nskel_tools = false\nskel_prompt = false\n" if server.custom else ""
+        "\n".join(["[features]", *features, ""]) if features else ""
     )
     return env, cwd
 
@@ -1744,6 +1892,405 @@ def check_fallback(cli, server, root, env, cwd):
     )
 
 
+def check_checkpoint(cli, server, root, env, cwd):
+    """The model's own checkpoint replaces the view, or leaves it alone."""
+    case = server.case
+    requests = server.requests
+
+    def run(prompt, thread=None, failure=False, ephemeral=False, extra=None, code=None):
+        proc = subprocess.run(
+            cli.args(prompt, resume=thread, ephemeral=ephemeral),
+            cwd=cwd,
+            env={**env, **(extra or {})},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        events = [json.loads(line) for line in proc.stdout.splitlines()]
+        detail = f"{case}: {proc.returncode} {proc.stderr[-500:]} {proc.stdout[-800:]}"
+        if code is not None:
+            require(proc.returncode == code, "exit code", detail)
+            return events[0]["data"]["thread_id"], events
+        require(
+            proc.returncode == int(failure)
+            and events
+            and events[-1]["type"] == ("turn.failed" if failure else "turn.completed"),
+            "completion",
+            detail,
+        )
+        return events[0]["data"]["thread_id"], events
+
+    def records():
+        return [
+            json.loads(line)
+            for path in sorted((root / "home/sessions").rglob("*.jsonl"))
+            for line in path.read_text().splitlines()
+        ]
+
+    def compacted():
+        return [r["payload"] for r in records() if r["type"] == "compacted"]
+
+    def seen():
+        """Every tool result by call ID, as first sent."""
+        found = {}
+        for request in requests:
+            for key, text in results_for(request):
+                found.setdefault(key, text)
+        return found
+
+    def check_meters(metered, plain):
+        results = seen()
+        for key in metered:
+            used, trigger, percent = reading(results[key]) or (0, 0, -1)
+            require(
+                trigger == FALLBACK_TRIGGER
+                and percent == round(100 * used / trigger)
+                and len(ANY_METER.findall(results[key])) == 1,
+                "meter on the last result of a step",
+                f"{key}: {results[key][-120:]!r}",
+            )
+        for key in plain:
+            require(
+                not ANY_METER.search(results[key]),
+                "meter on an earlier result",
+                f"{key}: {results[key][-120:]!r}",
+            )
+
+    def names(request):
+        return [name for name, _ in transcript(request["input"])]
+
+    def users(request):
+        return [
+            part["text"]
+            for item in request["input"]
+            if item.get("role") == "user"
+            for part in item["content"]
+            if part["text"] in (TASK, LATE, "Confirm the findings.")
+        ]
+
+    def check_view(request, kept=("diff", "test"), call="ckpt"):
+        """The view an accepted call installs, as the next request sends it."""
+        view = request["input"]
+        accepted = results_by_call(request)[call]
+        used, _, _ = reading(accepted) or (0, 0, 0)
+        require(
+            accepted.startswith(ACCEPTED) and 0 < used <= FALLBACK_TRIGGER // 2,
+            "accepted result",
+            repr(accepted),
+        )
+        before = seen()
+        require(
+            names(request)
+            == [
+                *(f"function_call {key}" for key in kept),
+                *(f"function_call_output {key}" for key in kept),
+                f"function_call {call}",
+                f"function_call_output {call}",
+            ]
+            and str(view).count(CHECKPOINT_SUMMARY) == 1
+            and all(str(view).count(s) == 1 for s in ("ROOT_FIXTURE", "NESTED_FIXTURE"))
+            and TASK in str(view)
+            and "older output line" not in str(view)
+            and all(results_by_call(request)[key] == before[key] for key in kept),
+            "checkpoint view",
+            str(names(request)),
+        )
+        return used
+
+    def check_counters(events, checkpoints, compactions=0, summary=0):
+        counters = events[-1]["data"]["counters"]
+        require(
+            counters["checkpoints_installed"] == checkpoints
+            and counters["compactions"] == compactions
+            and counters["fallback"] == {"summary": summary, "masked": 0, "cut": 0},
+            "counters",
+            str(counters),
+        )
+        return counters
+
+    def check_resume(thread, installed):
+        """A cold resume sends the last request again, then what followed it."""
+        count, last = len(requests), requests[-1]["input"]
+        run("Confirm the findings.", thread)
+        resumed = requests[-1]["input"]
+        require(
+            len(requests) == count + 1
+            and resumed[: len(last)] == last
+            and len(compacted()) == installed,
+            "cold resume",
+            f"{len(requests) - count} requests: {names(requests[-1])}",
+        )
+
+    if case == "checkpoint-off":
+        # With the setting off there is no tool, no meter and no install.
+        thread, events = run(TASK)
+        refused = seen()["ckpt"]
+        require(
+            all("checkpoint" not in str(r["tools"]) for r in requests)
+            and "unsupported call: checkpoint" in refused
+            and not any(ANY_METER.search(text) for text in seen().values())
+            and not compacted()
+            and "older output line" in str(requests[-1]["input"]),
+            "setting off",
+            repr(refused),
+        )
+        check_counters(events, 0)
+        return
+
+    if case == "checkpoint-rejected":
+        thread, events = run(TASK)
+        results = seen()
+        target = f"{FALLBACK_TRIGGER // 2:,}"
+        expected = {
+            "first": REJECTED
+            + "nothing older than the last two steps exists to replace. Continue the task.",
+            "sibling": STANDALONE,
+            "write": STANDALONE,
+            "empty": REJECTED
+            + "the summary is empty. Write the summary in the `summary` argument.",
+            "missing": "checkpoint: missing parameter `summary`; parameters: summary (required)",
+        }
+        for key, text in expected.items():
+            require(results[key].startswith(text), "rejection", f"{key}: {results[key]!r}")
+        require(
+            re.match(
+                REJECTED
+                + rf"the new view would be [\d,]+ tokens, over the {target}-token target\. "
+                r"The last step's results stay whole\. Shorten the summary, or continue and "
+                r"let Skel compact\.\ncontext: ",
+                results["over"],
+            ),
+            "rejection over the mark",
+            repr(results["over"]),
+        )
+        # Every refused call and its result stays in the full history.
+        require(
+            not (cwd / "sentinel").exists()
+            and not compacted()
+            and names(requests[-1])[-2:]
+            == ["function_call over", "function_call_output over"]
+            and len(names(requests[-1])) == 14
+            and all(r["tools"] == requests[0]["tools"] for r in requests),
+            "rejections leave the view unchanged",
+            str(names(requests[-1])),
+        )
+        check_meters(("first", "write", "empty", "missing", "large", "over"), ("sibling",))
+        check_counters(events, 0)
+        require(
+            events[-1]["data"]["counters"]["tool_calls"]["checkpoint"] == 5,
+            "checkpoint calls counted",
+            str(events[-1]["data"]["counters"]["tool_calls"]),
+        )
+
+        # A second thread: what always stays is over the mark on its own.
+        count = len(requests)
+        run(BIG_TASK)
+        pinned = seen()["pinned"]
+        require(
+            len(requests) == count + 4
+            and pinned.startswith(
+                REJECTED
+                + f"the messages and instructions that always stay are over the {target}-token "
+                f"target on their own. {NO_RETRY}"
+            )
+            and reading(pinned)
+            and not compacted(),
+            "rejection the model cannot fix",
+            repr(pinned),
+        )
+
+        # A third thread keeps no journal. It has the meter and no checkpoint.
+        count = len(requests)
+        run(TASK, ephemeral=True)
+        later = {}
+        for request in requests[count:]:
+            later.update(results_for(request))
+        require(
+            len(requests) == count + 3
+            and later["unjournaled"].startswith(
+                REJECTED + "this thread keeps no tool journal, so a replacement cannot be "
+                f"checked. {NO_RETRY}"
+            )
+            and reading(later["unjournaled"])
+            and reading(later["test"])
+            and not ANY_METER.search(later["diff"]),
+            "thread without a journal",
+            repr(later["unjournaled"]),
+        )
+        return
+
+    if case == "checkpoint-cutoff":
+        # A response cut off inside the call runs nothing.
+        thread, events = run(TASK, failure=True)
+        require(
+            len(requests) == 3
+            and "max_output_tokens" in events[-1]["data"]["message"]
+            and not compacted()
+            and "ckpt" not in str(records()),
+            "cut-off call",
+            str(events[-1]["data"]),
+        )
+        run("Confirm the findings.", thread)
+        require(
+            len(requests) == 4
+            and "ckpt" not in str(requests[-1]["input"])
+            and names(requests[-1])[-2:]
+            == ["function_call_output diff", "function_call_output test"],
+            "cut-off call replayed",
+            str(names(requests[-1])),
+        )
+        return
+
+    if case == "checkpoint-crash":
+        # The process dies after the result is durable and before the install.
+        faults = journal_fault_env(server.ca.parent, case)
+        proc = subprocess.run(
+            cli.args(TASK),
+            cwd=cwd,
+            env={**env, **faults},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        require(
+            proc.returncode == 86 and len(requests) == 3 and not compacted(),
+            "crash before the install",
+            f"{proc.returncode} {proc.stderr[-500:]} {proc.stdout[-500:]}",
+        )
+        thread = json.loads(proc.stdout.splitlines()[0])["data"]["thread_id"]
+        marked = (cwd / "counter.py").read_text()
+        _, events = run("Continue.", thread)
+        accepted, after = seen()["ckpt"], seen()["after"]
+        # The thread resumes with its full history. Nothing installs the view,
+        # no command runs again and the next reading shows the real size.
+        require(
+            names(requests[3])[:6]
+            == [
+                "Reading.",
+                "function_call prepare",
+                "function_call old1",
+                "function_call old2",
+                "function_call_output prepare",
+                "function_call_output old1",
+            ]
+            and names(requests[3])[-2:]
+            == ["function_call ckpt", "function_call_output ckpt"]
+            and accepted.startswith(ACCEPTED)
+            and reading(after)[0] > 4 * reading(accepted)[0]
+            and not compacted()
+            and (cwd / "counter.py").read_text() == marked
+            and marked.count(MARKER) == 1,
+            "resume with the full history",
+            f"{names(requests[3])} {accepted!r} {after[-80:]!r}",
+        )
+        check_counters(events, 0)
+        return
+
+    if case == "checkpoint-late":
+        # A late instruction survives in order, after the one it supersedes.
+        thread, _ = run(TASK)
+        _, events = run(LATE, thread)
+        check_view(requests[4])
+        require(
+            users(requests[4]) == [TASK, LATE] and "Ready." not in str(requests[4]),
+            "late instruction",
+            str(users(requests[4])),
+        )
+        check_counters(events, 1)
+        check_resume(thread, 1)
+        require(
+            users(requests[-1]) == [TASK, LATE, "Confirm the findings."],
+            "late instruction after a cold resume",
+            str(users(requests[-1])),
+        )
+        return
+
+    if case == "checkpoint-agents":
+        # The project rules hold after a checkpoint, a fallback pass and a resume.
+        thread, events = run(TASK)
+        check_view(requests[3])
+        (summary,) = [i for i, r in enumerate(requests) if is_summary(server, r)]
+        require(summary == 4 and len(requests) == 6, "fallback pass", str(summary))
+        # Native remote compaction is not Skel's fallback and names no step.
+        check_counters(events, 1, compactions=1, summary=int(not server.remote))
+        check_resume(thread, 2)
+        for request in (requests[3], requests[5], requests[6]):
+            text = str(request["input"])
+            require(
+                all(text.count(s) == 1 for s in ("ROOT_FIXTURE", "NESTED_FIXTURE")),
+                "project rules",
+                str(names(request)),
+            )
+        return
+
+    if case == "checkpoint-fallback":
+        # The checkpoint is installed ahead of the fallback due in the same step.
+        thread, events = run(TASK)
+        check_view(requests[3])
+        require(
+            len(requests) == 4
+            and not any(is_summary(server, r) for r in requests)
+            and len(compacted()) == 1,
+            "no fallback pass after the install",
+            f"{len(requests)} requests",
+        )
+        check_counters(events, 1)
+        check_resume(thread, 1)
+        return
+
+    thread, events = run(TASK)
+    used = check_view(requests[3])
+    tools = [tool["name"] for tool in requests[0]["tools"]]
+    require(
+        "checkpoint" in tools and all(r["tools"] == requests[0]["tools"] for r in requests),
+        "unchanged tool declarations",
+        str(tools),
+    )
+    check_meters(("old2", "test", "ckpt", "after"), ("prepare", "old1", "diff"))
+    log = records()
+    (at,) = [i for i, r in enumerate(log) if r["type"] == "compacted"]
+    counts = [
+        r["payload"]["info"]["last_token_usage"]["total_tokens"]
+        for r in log[at:]
+        if r["type"] == "event_msg" and r["payload"]["type"] == "token_count"
+    ]
+    require(
+        log[at]["payload"]["message"] == "Checkpoint installed from the model's summary."
+        and counts[0] == used,
+        "the reading is Skel's count of the installed view",
+        f"{used} vs {counts[:1]}",
+    )
+    counters = check_counters(events, 1)
+    require(
+        counters["tool_calls"]["checkpoint"] == 1, "checkpoint call counted", str(counters)
+    )
+    if case == "checkpoint-sessions":
+        # Another thread in the same home never sees this one's checkpoint.
+        other, _ = run("Check the notes.")
+        run("Confirm the findings.", other)
+        require(
+            other != thread
+            and all(
+                CHECKPOINT_SUMMARY not in str(r) and "ckpt" not in str(r["input"])
+                for r in requests[-2:]
+            ),
+            "checkpoint in another thread",
+            str(names(requests[-1])),
+        )
+        run("Confirm the findings.", thread)
+        require(
+            str(requests[-1]["input"]).count(CHECKPOINT_SUMMARY) == 1,
+            "checkpoint lost from its own thread",
+            str(names(requests[-1])),
+        )
+        return
+    check_resume(thread, 1)
+
+
 def check(cli, server, case, root):
     server.case = case
     server.requests.clear()
@@ -1763,6 +2310,29 @@ def check(cli, server, case, root):
         return check_ordered_text(cli, server, root, env, cwd)
     if case in FALLBACK_CASES:
         return check_fallback(cli, server, root, env, cwd)
+    if case in CHECKPOINT_CASES:
+        return check_checkpoint(cli, server, root, env, cwd)
+    if case == "checkpoint-chat":
+        # Chat work is paused, so a Chat profile that names the setting is
+        # refused before anything is sent.
+        proc = subprocess.run(
+            cli.args(TASK),
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        require(
+            proc.returncode != 0
+            and "Chat routes cannot enable features.skel_checkpoint" in proc.stderr
+            and not server.requests,
+            "setting refused on a Chat route",
+            f"{proc.returncode} {proc.stderr[-500:]}",
+        )
+        return
     if case == "damaged-groups":
         return check_damaged_groups(cli, server, root, env, cwd)
     if case in BLOCKED:
@@ -1976,8 +2546,12 @@ def check(cli, server, case, root):
 
 
 def check_traffic(server, root):
-    (path,) = (root / "home/sessions").rglob("*.jsonl")
-    history = path.read_bytes()
+    # Most cases keep one thread. A few checkpoint cases start a second.
+    paths = sorted((root / "home/sessions").rglob("*.jsonl"))
+    require(
+        len(paths) == CHECKPOINT_THREADS.get(server.case, 1), "threads", str(len(paths))
+    )
+    history = b"".join(path.read_bytes() for path in paths)
     requests = str(server.requests)
     require(
         "tool_journal" not in requests
@@ -2065,8 +2639,18 @@ def run_suite(cli, args, parser):
         if route.endswith("-chat"):
             # Chat has no interrupted status. Its own suite covers finish reasons.
             # A Chat message always carries its text ahead of its calls.
-            responses_only = ("interrupted-summary", "ordered-text", "damaged-groups")
-            cases = (*(c for c in CASES if c not in responses_only), "estimate")
+            # The checkpoint and the meter are checked on Responses only.
+            responses_only = (
+                "interrupted-summary",
+                "ordered-text",
+                "damaged-groups",
+                *CHECKPOINT_CASES,
+            )
+            cases = (
+                *(c for c in CASES if c not in responses_only),
+                "estimate",
+                "checkpoint-chat",
+            )
         elif remote:
             # Hosted overflow is terminal. The built-in provider has a fixed
             # idle timeout, so its delayed headers are covered in Core tests.
@@ -2111,7 +2695,7 @@ def run_suite(cli, args, parser):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--case", choices=(*CASES, "estimate"))
+    parser.add_argument("--case", choices=(*CASES, "estimate", "checkpoint-chat"))
     parser.add_argument("--route", choices=ROUTES)
     parser.add_argument(
         "--standalone",

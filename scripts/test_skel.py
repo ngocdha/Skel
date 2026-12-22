@@ -27,6 +27,7 @@ CRATES = [
     "codex-claude-code",
     "codex-config",
     "codex-extension-api",
+    "codex-features",
     "codex-history",
     "codex-model-provider",
     "codex-model-provider-info",
