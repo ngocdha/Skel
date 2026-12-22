@@ -351,6 +351,8 @@ use self::turn::collect_explicit_app_ids_from_skill_items;
 use self::turn::realtime_text_for_event;
 use self::turn_context::TurnContext;
 #[cfg(test)]
+mod checkpoint_tests;
+#[cfg(test)]
 mod rollout_reconstruction_tests;
 
 use self::prompts::PendingRequestPermissions;
@@ -548,6 +550,13 @@ pub(crate) enum CompactedHistoryInstallation<'a> {
         Option<(&'a CompactionTraceContext, &'a ContextManager)>,
     ),
     Prefix(PrefixCompactionInstallation<'a>),
+    /// Install the view a `checkpoint` call built, if history has grown by
+    /// exactly that call's result since. The view comes from `pending`.
+    Checkpoint {
+        pending: &'a crate::checkpoint::PendingCheckpoint,
+        turn_context: &'a TurnContext,
+        started_item: &'a TurnItem,
+    },
 }
 
 impl From<CompactedHistoryMetadata> for CompactedHistoryInstallation<'_> {
@@ -5451,7 +5460,9 @@ impl Session {
                 (Some(&prefix.model_info.comp_hash), None)
             }
             // Audio compaction retains existing encrypted summaries and their producer hashes.
-            CompactedHistoryInstallation::AudioBudget { .. } => (None, None),
+            // A checkpoint view holds no compaction item of its own.
+            CompactedHistoryInstallation::AudioBudget { .. }
+            | CompactedHistoryInstallation::Checkpoint { .. } => (None, None),
         };
         if let Some(compaction_model_hash) = compaction_model_hash
             && let Some(checkpoint) = items.iter_mut().rev().find(|envelope| {
@@ -5493,6 +5504,36 @@ impl Session {
                         metadata: CompactedHistoryMetadata {
                             input_goal_ids: Default::default(),
                             message: String::new(),
+                            window_number,
+                            window_ids,
+                            compaction_response_id: None,
+                            compaction_model_hash: None,
+                            reviewer_compaction_hash: None,
+                        },
+                        started_item: Some((turn_context, started_item)),
+                    }
+                }
+                CompactedHistoryInstallation::Checkpoint {
+                    pending,
+                    turn_context,
+                    started_item,
+                } => {
+                    // Compare and replace under this one lock. An item recorded
+                    // between the two would be dropped without a trace.
+                    let Some(items) = pending.view_over(&state.history) else {
+                        return Ok(false);
+                    };
+                    let mut world_state_baseline = world_state_baseline;
+                    if let Some(previous) = state.history.world_state_baseline() {
+                        world_state_baseline.retain_input_context(previous);
+                    }
+                    let (window_number, window_ids) = state.advance_auto_compact_window();
+                    CompactedHistoryReplacement {
+                        items,
+                        world_state_baseline,
+                        metadata: CompactedHistoryMetadata {
+                            input_goal_ids: Default::default(),
+                            message: "Checkpoint installed from the model's summary.".to_string(),
                             window_number,
                             window_ids,
                             compaction_response_id: None,

@@ -9,6 +9,7 @@ use crate::tools::code_mode::code_mode_schema_options;
 use crate::tools::code_mode::execute_spec::create_code_mode_tool;
 use crate::tools::effective_tool_mode;
 use crate::tools::handlers::ApplyPatchHandler;
+use crate::tools::handlers::CheckpointHandler;
 use crate::tools::handlers::CodeModeExecuteHandler;
 use crate::tools::handlers::CodeModeWaitHandler;
 use crate::tools::handlers::ConfigTool;
@@ -1710,6 +1711,12 @@ fn add_core_utility_tools(
         if turn_context.supports_elicitation() {
             registry.add_with_exposure(ConfigTool::Update, ToolExposure::Deferred);
         }
+    }
+
+    // Skel's `skel_checkpoint` setting. A token-budget thread resets its
+    // window with `new_context` instead.
+    if features.enabled(Feature::SkelCheckpoint) && !features.enabled(Feature::TokenBudget) {
+        registry.add_with_exposure(CheckpointHandler, ToolExposure::DirectModelOnly);
     }
 
     if features.enabled(Feature::TokenBudget) {

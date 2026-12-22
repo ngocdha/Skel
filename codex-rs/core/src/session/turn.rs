@@ -706,6 +706,8 @@ pub(crate) async fn run_turn(
                 .instrument(trace_span!("run_turn.prepare_sampling_request_input"))
                 .await;
 
+            // A view no install picked up belongs to a step that failed.
+            crate::checkpoint::clear_pending(&step_context);
             let Some((output, notifications)) = run_sampling_request(
                 Arc::clone(&sess),
                 Arc::clone(&step_context),
@@ -730,6 +732,35 @@ pub(crate) async fn run_turn(
             Ok(None) => return Ok(None),
             Ok(Some((sampling_request_output, notify_messages, next))) => {
                 guardian_budget_compacted = false;
+                // Install the view of this step's accepted `checkpoint` call
+                // before anything else is recorded, and ahead of the fallback.
+                match crate::checkpoint::install_pending(&sess, &step_context, &cancellation_token)
+                    .await
+                {
+                    Ok(true) => {
+                        if run_pending_session_start_hooks(
+                            &sess,
+                            &turn_context,
+                            &cancellation_token,
+                        )
+                        .await
+                        {
+                            return Ok(None);
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(err) => {
+                        if crate::tasks::ends_turn_as_interrupted(&err) {
+                            return Err(err);
+                        }
+                        // The view failed the resume check. The earlier
+                        // history stays and the turn fails, as for compaction.
+                        let error = err.to_codex_protocol_error();
+                        sess.emit_turn_error_lifecycle(turn_context.as_ref(), error, err.details())
+                            .await;
+                        return Ok(None);
+                    }
+                }
 
                 let SamplingRequestResult {
                     needs_follow_up: model_needs_follow_up,
@@ -3464,6 +3495,7 @@ async fn run_journaled_group(
     // durable result before admitting the next call, including on interrupt.
     let mut entries = entries.into_iter();
     let mut refusals = refusals.map(Vec::into_iter);
+    let mut calls_left = items.iter().filter(|item| is_deferred_call(item)).count();
     for (ctx, deferred) in items {
         let (item, call) = match deferred {
             DeferredItem::Call(item, call) => (item, call),
@@ -3485,6 +3517,12 @@ async fn run_journaled_group(
         let mut envelope = future
             .await
             .map_err(|err| fatal(&format!("tool outcome uncertain: {err}")))?;
+        calls_left -= 1;
+        // The meter is the last line of the step's last result. An accepted
+        // checkpoint already ends with the reading of the view it built.
+        if calls_left == 0 && !crate::checkpoint::is_pending_result(step, &envelope.item) {
+            crate::checkpoint::append_meter(sess, step, &mut envelope.item).await;
+        }
         let outcome = entry.into_outcome(&envelope.item).map_err(fatal)?;
         envelope.metadata.get_or_insert_default().tool_journal = Some(Box::new(outcome));
         mark_thread_memory_mode_polluted_if_external_context(sess, &step.turn, &envelope.item)
@@ -3578,8 +3616,14 @@ fn group_refusals<'a>(
     calls: impl Iterator<Item = &'a crate::tools::router::ToolCall>,
 ) -> CodexResult<Option<Vec<String>>> {
     let mut invalid = false;
+    let mut has_checkpoint = false;
     let mut reasons = Vec::new();
     for call in calls {
+        // The provider may name the default namespace or leave it out. With
+        // the setting off the name belongs to whoever registered it.
+        has_checkpoint |= call.tool_name.is_default_namespace()
+            && call.tool_name.name == crate::checkpoint::CHECKPOINT_TOOL_NAME
+            && step.turn.config.features.enabled(Feature::SkelCheckpoint);
         reasons.push(match step.tool_router.check_call(sess, step, call) {
             Ok(()) => "not run because another call in this group is invalid".to_owned(),
             Err(FunctionCallError::Fatal(message)) => return Err(CodexErr::Fatal(message)),
@@ -3589,12 +3633,18 @@ fn group_refusals<'a>(
             }
         });
     }
+    if !invalid && reasons.len() > 1 && has_checkpoint {
+        let reason = crate::checkpoint::STANDALONE;
+        return Ok(Some(vec![reason.to_owned(); reasons.len()]));
+    }
     if !invalid {
         return Ok(None);
     }
     if reasons.len() > 1 {
         for reason in &mut reasons {
-            reason.push_str("\nNo call in this group ran. Correct the invalid call and resend.");
+            reason.push('\n');
+            reason.push_str(crate::checkpoint::NO_CALL_RAN);
+            reason.push_str(" Correct the invalid call and resend.");
         }
     }
     Ok(Some(reasons))
@@ -3603,14 +3653,22 @@ fn group_refusals<'a>(
 #[instrument(level = "trace", skip_all)]
 async fn drain_in_flight(
     in_flight: &mut (impl Stream<Item = CodexResult<ResponseItemEnvelope>> + Unpin),
+    mut results_left: usize,
     sess: Arc<Session>,
     step_context: &StepContext,
     tool_cancellation: &CancellationToken,
 ) {
     let turn_context = &step_context.turn;
     while let Some(res) = in_flight.next().await {
+        results_left = results_left.saturating_sub(1);
         match res {
-            Ok(envelope) => {
+            Ok(mut envelope) => {
+                // Under Skel's `skel_checkpoint` setting the step's last
+                // result carries the meter.
+                if results_left == 0 {
+                    crate::checkpoint::append_meter(sess.as_ref(), step_context, &mut envelope.item)
+                        .await;
+                }
                 mark_thread_memory_mode_polluted_if_external_context(
                     sess.as_ref(),
                     turn_context.as_ref(),
@@ -4612,9 +4670,11 @@ async fn try_run_sampling_request(
             conversation.id = %sess.thread_id,
             turn.id = %turn_context.sub_id,
         );
+        let results = completed_tools.len() + in_flight.len();
         let mut outputs = futures::stream::iter(completed_tools).chain(in_flight);
         drain_in_flight(
             &mut outputs,
+            results,
             Arc::clone(&sess),
             &step_context,
             tool_cancellation,

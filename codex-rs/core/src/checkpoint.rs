@@ -1,0 +1,590 @@
+//! Skel's `skel_checkpoint` setting: a `checkpoint` tool the model calls to
+//! replace older context with its own summary, and a context meter on the
+//! last tool result of every step.
+//!
+//! The handler builds and checks the replacement view once, while its call is
+//! in history and its result is not. The turn loop installs that same view
+//! after the result is written, and only if history grew by exactly that
+//! result. Anything else drops the view and the thread keeps its full history.
+
+use std::sync::Arc;
+
+use codex_features::Feature;
+use codex_history::ResponseItemEnvelope;
+use codex_history::ToolJournalEntry;
+use codex_history::ToolJournalScan;
+use codex_protocol::config_types::AutoCompactTokenLimitScope;
+use codex_protocol::error::CodexErr;
+use codex_protocol::error::Result as CodexResult;
+use codex_protocol::items::ContextCompactionItem;
+use codex_protocol::items::ContextCompactionKind;
+use codex_protocol::items::TurnItem;
+use codex_protocol::models::FunctionCallOutputBody;
+use codex_protocol::models::FunctionCallOutputContentItem;
+use codex_protocol::models::ResponseItem;
+use codex_protocol::protocol::TurnContextItem;
+use tokio_util::sync::CancellationToken;
+use tracing::info;
+use tracing::warn;
+
+use crate::compact::build_checkpoint_history;
+use crate::compact::build_compaction_replacement_history;
+use crate::compact::is_summary_message;
+use crate::compact_shrink::ShrinkLimits;
+use crate::compact_shrink::estimate_view;
+use crate::context::world_state::WorldStateSnapshot;
+use crate::context_manager::ContextManager;
+use crate::context_manager::estimate_item_token_count_with_audio;
+use crate::session::CompactedHistoryInstallation;
+use crate::session::FileAudioDurations;
+use crate::session::session::Session;
+use crate::session::step_context::StepContext;
+use crate::tools::context::FunctionToolOutput;
+use crate::tools::context::ToolOutput;
+use crate::tools::context::ToolPayload;
+
+pub(crate) const CHECKPOINT_TOOL_NAME: &str = "checkpoint";
+
+/// What an accepted call's result says before its reading.
+const ACCEPTED: &str = "checkpoint accepted: your summary in this call replaces the earlier \
+                        conversation; continue from its next step.";
+
+/// Every result of a refused group holds this sentence.
+pub(crate) const NO_CALL_RAN: &str = "No call in this group ran.";
+
+/// The result of each call in a group that holds `checkpoint` and another
+/// call. A checkpoint replaces everything before it, so it cannot share a
+/// step with a call whose result it would have to summarize unseen.
+pub(crate) const STANDALONE: &str = "checkpoint must be the only call in its step. No call in \
+                                     this group ran. Resend the other calls first, then call \
+                                     checkpoint alone.";
+
+/// Ends a rejection the model cannot fix by calling again.
+const DO_NOT_RETRY: &str =
+    "Do not call checkpoint again in this task. Skel compacts on its own at the limit.";
+
+/// The fallback's trigger, which the meter is stated against, when the
+/// setting is on. The reading counts the whole request, so a limit scoped to
+/// the tokens after the prefix has no meter and no checkpoint.
+pub(crate) fn trigger(step: &StepContext) -> Option<i64> {
+    let turn = &step.turn;
+    (turn.config.features.enabled(Feature::SkelCheckpoint)
+        && turn.config.model_auto_compact_token_limit_scope == AutoCompactTokenLimitScope::Total)
+        .then(|| turn.model_info().auto_compact_token_limit())
+        .flatten()
+        .filter(|trigger| *trigger > 0)
+}
+
+fn grouped(number: i64) -> String {
+    let digits = number.max(0).to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// The reading states tokens in use and never tokens remaining, which an
+/// agent can read as an order to stop.
+pub(crate) fn meter_line(used: i64, trigger: i64) -> String {
+    let used = used.max(0);
+    let percent = (i128::from(used) * 100 + i128::from(trigger) / 2) / i128::from(trigger.max(1));
+    format!(
+        "context: {} of {} tokens ({percent}%)",
+        grouped(used),
+        grouped(trigger)
+    )
+}
+
+/// The size `render` gives its item once the reading it is given is the
+/// item's own size plus `rest`. A longer number can add a token, so render
+/// and measure until the reading stops moving. It only grows, so it settles.
+fn settle(
+    rest: i64,
+    audio: &FileAudioDurations,
+    mut render: impl FnMut(i64) -> ResponseItem,
+) -> (i64, ResponseItem) {
+    let mut used = rest;
+    let mut item = render(used);
+    for _ in 0..8 {
+        let measured = rest.saturating_add(estimate_item_token_count_with_audio(&item, audio));
+        if measured == used {
+            break;
+        }
+        used = measured;
+        item = render(used);
+    }
+    (used, item)
+}
+
+fn is_tool_result(item: &ResponseItem) -> bool {
+    matches!(
+        item,
+        ResponseItem::FunctionCallOutput { .. } | ResponseItem::CustomToolCallOutput { .. }
+    )
+}
+
+fn with_trailing_line(mut item: ResponseItem, line: &str) -> ResponseItem {
+    let (ResponseItem::FunctionCallOutput { output, .. }
+    | ResponseItem::CustomToolCallOutput { output, .. }) = &mut item
+    else {
+        return item;
+    };
+    match &mut output.body {
+        FunctionCallOutputBody::Text(text) => {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(line);
+        }
+        // An image or audio result gets the line as a trailing text part.
+        FunctionCallOutputBody::ContentItems(parts) => {
+            parts.push(FunctionCallOutputContentItem::InputText {
+                text: line.to_string(),
+            });
+        }
+    }
+    item
+}
+
+/// Add the meter to the last tool result of a step, before it is recorded.
+///
+/// The first number is Skel's existing count, the provider's last reported
+/// usage plus an estimate of what was added since, with this result and its
+/// own line included. A result that history cuts when it records it reads
+/// high for one step.
+pub(crate) async fn append_meter(sess: &Session, step: &StepContext, item: &mut ResponseItem) {
+    let Some(trigger) = trigger(step) else {
+        return;
+    };
+    if !is_tool_result(item) {
+        return;
+    }
+    let rest = sess.get_total_token_usage().await;
+    let original = item.clone();
+    let (_, metered) = settle(rest, &FileAudioDurations::default(), |used| {
+        with_trailing_line(original.clone(), &meter_line(used, trigger))
+    });
+    *item = metered;
+}
+
+/// What history must look like for a built view to be installed.
+#[derive(Clone)]
+pub(crate) struct BuiltFrom {
+    /// The rewrite generation and length of the history the view was built
+    /// from, which then held the call and not its result.
+    history_version: u64,
+    len: usize,
+    /// The result as the handler returned it, tagged as its journal outcome.
+    result: ResponseItemEnvelope,
+}
+
+impl BuiltFrom {
+    /// The recorded result, if `history` is what the view was built from plus
+    /// exactly that result, with the same text byte for byte. Call this under
+    /// the state lock that replaces the history: an item recorded in between
+    /// would be dropped without a trace.
+    ///
+    /// The comparison is the journal's own, which the Stateright model in
+    /// `codex-history` runs in every order of calls, crashes and resumes.
+    /// The rewrite generation is checked here, since only a live history has
+    /// one.
+    fn recorded_result(&self, history: &ContextManager) -> Option<ResponseItemEnvelope> {
+        if history.history_version() != self.history_version {
+            return None;
+        }
+        ToolJournalEntry::recorded_result(history.annotated_items(), self.len, &self.result)
+            .cloned()
+    }
+}
+
+/// The view an accepted `checkpoint` call asked for, kept on the turn until
+/// the turn loop installs or drops it.
+#[derive(Clone)]
+pub(crate) struct PendingCheckpoint {
+    call_id: String,
+    built_from: BuiltFrom,
+    view: Vec<ResponseItemEnvelope>,
+    /// Where the call's result sits in `view`.
+    result_index: usize,
+    world_state_baseline: WorldStateSnapshot,
+    reference_context_item: TurnContextItem,
+}
+
+impl PendingCheckpoint {
+    /// The view to install over `history`, or `None` if history is no longer
+    /// what the view was built from plus the call's result. The recorded
+    /// result takes the place of the handler's copy: recording stamped it
+    /// with a sequence and an ID, and installing the copy would stamp it
+    /// again as a new item.
+    pub(crate) fn view_over(&self, history: &ContextManager) -> Option<Vec<ResponseItemEnvelope>> {
+        let recorded = self.built_from.recorded_result(history)?;
+        let mut view = self.view.clone();
+        *view.get_mut(self.result_index)? = recorded;
+        Some(view)
+    }
+}
+
+/// Whether `item` is the result of the call whose view is waiting on this
+/// turn. That result already ends with the reading of the new view.
+pub(crate) fn is_pending_result(step: &StepContext, item: &ResponseItem) -> bool {
+    let ResponseItem::FunctionCallOutput {
+        call_id: Some(call_id),
+        ..
+    } = item
+    else {
+        return false;
+    };
+    step.turn
+        .extension_data
+        .get::<PendingCheckpoint>()
+        .is_some_and(|pending| &pending.call_id == call_id)
+}
+
+/// Drop a view that no install picked up, so a later step cannot install it.
+pub(crate) fn clear_pending(step: &StepContext) {
+    if step
+        .turn
+        .extension_data
+        .remove::<PendingCheckpoint>()
+        .is_some()
+    {
+        warn!("dropped a checkpoint that was never installed");
+    }
+}
+
+/// Items a checkpoint can replace: what the model wrote, tool results and
+/// earlier summaries. User messages and rendered context are kept or rendered
+/// again, so they do not count.
+fn is_replaceable(item: &ResponseItem) -> bool {
+    match item {
+        ResponseItem::Message { role, .. } if role == "assistant" => true,
+        ResponseItem::Message { role, content, .. } if role == "user" => {
+            crate::compact::content_items_to_text(content)
+                .is_some_and(|text| is_summary_message(&text))
+        }
+        ResponseItem::Message { .. } => false,
+        ResponseItem::AdditionalTools { .. } => false,
+        _ => true,
+    }
+}
+
+fn is_checkpoint_call(item: &ResponseItem) -> bool {
+    matches!(
+        item,
+        ResponseItem::FunctionCall { name, namespace, .. }
+            if name == CHECKPOINT_TOOL_NAME
+                && namespace
+                    .as_deref()
+                    .is_none_or(|namespace| namespace.is_empty() || namespace == "functions")
+    )
+}
+
+/// Whether the journaled step at the positions `group` holds a `checkpoint`
+/// call and ran nothing: a call that was not accepted, or a group refused as
+/// a whole. Decided from the recorded text, so a resumed thread agrees.
+pub(crate) fn step_did_nothing(items: &[ResponseItemEnvelope], group: &[usize]) -> bool {
+    let of = |position: &usize| &items[*position].item;
+    if !group.iter().map(of).any(is_checkpoint_call) {
+        return false;
+    }
+    let calls = group
+        .iter()
+        .map(of)
+        .filter(|item| !is_tool_result(item))
+        .count();
+    let mut results = group.iter().map(of).filter_map(|item| match item {
+        ResponseItem::FunctionCallOutput { output, .. }
+        | ResponseItem::CustomToolCallOutput { output, .. } => {
+            Some(output.body.to_text().unwrap_or_default())
+        }
+        _ => None,
+    });
+    if calls == 1 {
+        results.all(|text| !text.starts_with(ACCEPTED))
+    } else {
+        results.all(|text| text.contains(NO_CALL_RAN))
+    }
+}
+
+/// Text or reasoning the model sent with a step, recorded just before its calls.
+fn is_step_preamble(item: &ResponseItem) -> bool {
+    matches!(item, ResponseItem::Reasoning { .. })
+        || matches!(item, ResponseItem::Message { role, .. } if role == "assistant")
+}
+
+/// How many items a checkpoint over `expected` could replace that are older
+/// than what its view keeps whole: its own step, the step before it, and the
+/// text or reasoning sent with the older of the two.
+fn older_replaceable(expected: &[ResponseItemEnvelope]) -> CodexResult<usize> {
+    let journal = |reason: &'static str| {
+        CodexErr::Fatal(format!("cannot safely compact tool journal: {reason}"))
+    };
+    let latest = ToolJournalEntry::latest_group(expected).map_err(journal)?;
+    let before = crate::compact::checkpoint_step_before_latest(expected)?;
+    let mut first = before
+        .first()
+        .or(latest.first())
+        .copied()
+        .unwrap_or(expected.len());
+    while first > 0 && is_step_preamble(&expected[first - 1].item) {
+        first -= 1;
+    }
+    Ok(expected[..first]
+        .iter()
+        .filter(|envelope| is_replaceable(&envelope.item))
+        .count())
+}
+
+fn result_item(call_id: &str, payload: &ToolPayload, text: String) -> ResponseItem {
+    FunctionToolOutput::from_text(text, Some(true))
+        .to_response_item(call_id, payload)
+        .into()
+}
+
+fn rejected(reason: impl std::fmt::Display) -> String {
+    format!("checkpoint rejected: {reason}")
+}
+
+/// Build and check the view for a `checkpoint` call. Returns the text of the
+/// call's result: the acceptance with the new reading, or the reason the view
+/// was rejected. A rejection leaves nothing behind.
+///
+/// The call has no side effect, so a failure inside it is a rejection too. A
+/// fatal error would leave its step without a result, and the thread would
+/// then refuse every later turn as if a command had been cut short.
+pub(crate) async fn prepare(
+    sess: &Session,
+    step: &Arc<StepContext>,
+    call_id: &str,
+    payload: &ToolPayload,
+    summary: &str,
+) -> String {
+    match build_and_check(sess, step, call_id, payload, summary).await {
+        Ok(text) => text,
+        Err(err) => {
+            warn!(error = %err, "checkpoint failed while building its view");
+            rejected(format!("{err}. {DO_NOT_RETRY}"))
+        }
+    }
+}
+
+async fn build_and_check(
+    sess: &Session,
+    step: &Arc<StepContext>,
+    call_id: &str,
+    payload: &ToolPayload,
+    summary: &str,
+) -> CodexResult<String> {
+    if !sess.allows_auto_compaction() {
+        return Ok(rejected(format!(
+            "context replacement is disabled for this thread. {DO_NOT_RETRY}"
+        )));
+    }
+    let Some((trigger, limits)) =
+        trigger(step).and_then(|trigger| Some((trigger, ShrinkLimits::new(trigger)?)))
+    else {
+        return Ok(rejected(format!(
+            "this thread has no context limit to measure against. {DO_NOT_RETRY}"
+        )));
+    };
+    if summary.trim().is_empty() {
+        return Ok(rejected(
+            "the summary is empty. Write the summary in the `summary` argument.",
+        ));
+    }
+    let history = sess.clone_history().await;
+    let items = history.annotated_items();
+    // The journal wrote this call before the handler ran. Call IDs can repeat
+    // from step to step, so take the newest.
+    let intent = items
+        .iter()
+        .rev()
+        .find_map(|envelope| match &envelope.item {
+            ResponseItem::FunctionCall { call_id: id, .. } if id == call_id => Some(
+                envelope
+                    .metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata.tool_journal.as_deref()),
+            ),
+            _ => None,
+        });
+    let Some(Some(intent)) = intent else {
+        return Ok(rejected(format!(
+            "this thread keeps no tool journal, so a replacement cannot be checked. {DO_NOT_RETRY}"
+        )));
+    };
+    // The loop tags the result only after the handler returns. An untagged
+    // result is an unfinished step, which the builder and the resume check
+    // both refuse.
+    let tagged = |item: ResponseItem| -> CodexResult<ResponseItemEnvelope> {
+        let outcome = intent.clone().into_outcome(&item).map_err(|reason| {
+            CodexErr::Fatal(format!("cannot tag the checkpoint result: {reason}"))
+        })?;
+        let mut envelope = ResponseItemEnvelope::new(item);
+        envelope.metadata.get_or_insert_default().tool_journal = Some(Box::new(outcome));
+        Ok(envelope)
+    };
+    let provisional = tagged(result_item(call_id, payload, ACCEPTED.to_string()))?;
+    let outcome_entry = provisional
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.tool_journal.clone());
+    let mut expected = items.to_vec();
+    expected.push(provisional);
+
+    let kept = build_checkpoint_history(&history, &expected, /*start*/ 0)?;
+    let replaceable =
+        |items: &[ResponseItemEnvelope]| items.iter().filter(|e| is_replaceable(&e.item)).count();
+    // The view always drops the text and reasoning sent with its own two
+    // steps, and any attempt that did nothing. Those alone are not a reason
+    // to replace the history.
+    if older_replaceable(&expected)? == 0 || replaceable(&kept) >= replaceable(&expected) {
+        return Ok(rejected(
+            "nothing older than the last two steps exists to replace. Continue the task.",
+        ));
+    }
+
+    // Render the instructions again from the current state, as compaction does.
+    let world_state = sess
+        .build_world_state_for_step(step, /*new_window*/ true)
+        .await?;
+    let (mut view, world_state_baseline) =
+        build_compaction_replacement_history(sess, step, &world_state, kept).await;
+    let Some(result_index) = view.iter().rposition(|envelope| {
+        envelope
+            .metadata
+            .as_ref()
+            .is_some_and(|metadata| metadata.tool_journal == outcome_entry)
+    }) else {
+        return Err(CodexErr::Fatal(
+            "checkpoint view lost the call's own result".to_string(),
+        ));
+    };
+
+    // Measure the view with the meter's own count, this line included.
+    let base_instructions = sess.get_base_instructions().await;
+    let audio = &history.file_audio_durations;
+    let rest = estimate_view(&view, &base_instructions, audio).saturating_sub(
+        estimate_item_token_count_with_audio(&view[result_index].item, audio),
+    );
+    let (used, item) = settle(rest, audio, |used| {
+        result_item(
+            call_id,
+            payload,
+            format!("{ACCEPTED} {}", meter_line(used, trigger)),
+        )
+    });
+    let result = tagged(item)?;
+    view[result_index] = result.clone();
+    if let Some(last) = expected.last_mut() {
+        *last = result.clone();
+    }
+
+    if used > limits.mark {
+        // What stays whatever the summary says: everything but the call that
+        // holds the summary and the step before it.
+        let steps: i64 = view
+            .iter()
+            .filter(|envelope| {
+                envelope
+                    .metadata
+                    .as_ref()
+                    .is_some_and(|metadata| metadata.tool_journal.is_some())
+            })
+            .map(|envelope| estimate_item_token_count_with_audio(&envelope.item, audio))
+            .sum();
+        let target = grouped(limits.mark);
+        let size = grouped(used);
+        return Ok(if used.saturating_sub(steps) > limits.mark {
+            rejected(format!(
+                "the messages and instructions that always stay are over the {target}-token \
+                 target on their own. {DO_NOT_RETRY}"
+            ))
+        } else {
+            rejected(format!(
+                "the new view would be {size} tokens, over the {target}-token target. The last \
+                 step's results stay whole. Shorten the summary, or continue and let Skel compact."
+            ))
+        });
+    }
+    if let Err(reason) = ToolJournalScan::check_replacement(&expected, &view) {
+        warn!(reason, "checkpoint view failed the resume check");
+        return Ok(rejected(format!(
+            "the new view could not be resumed ({reason}). {DO_NOT_RETRY}"
+        )));
+    }
+
+    let text = match &view[result_index].item {
+        ResponseItem::FunctionCallOutput { output, .. } => output.body.to_text(),
+        _ => None,
+    }
+    .ok_or_else(|| CodexErr::Fatal("checkpoint result has no text".to_string()))?;
+    step.turn.extension_data.insert(PendingCheckpoint {
+        call_id: call_id.to_string(),
+        built_from: BuiltFrom {
+            history_version: history.history_version(),
+            len: items.len(),
+            result,
+        },
+        view,
+        result_index,
+        world_state_baseline,
+        reference_context_item: step.to_turn_context_item(),
+    });
+    Ok(text)
+}
+
+/// Install the view of this step's accepted `checkpoint` call, if there is
+/// one and history grew by exactly its result. Returns whether a view was
+/// installed. Runs before the next request, ahead of the fallback and before
+/// pending user input is recorded.
+///
+/// An interrupted turn installs nothing: its view goes with the turn, and the
+/// thread continues with its full history, as after a crash.
+pub(crate) async fn install_pending(
+    sess: &Session,
+    step: &StepContext,
+    cancellation: &CancellationToken,
+) -> CodexResult<bool> {
+    let turn = &step.turn;
+    let Some(pending) = turn.extension_data.remove::<PendingCheckpoint>() else {
+        return Ok(false);
+    };
+    if cancellation.is_cancelled() {
+        info!("turn interrupted before its checkpoint was installed");
+        return Ok(false);
+    }
+    let item = TurnItem::ContextCompaction(
+        ContextCompactionItem::new()
+            .with_kind(ContextCompactionKind::Checkpoint, /*cut*/ false),
+    );
+    let installed = sess
+        .replace_compacted_history(
+            // The installer swaps in the recorded result under the state lock.
+            Vec::new(),
+            pending.reference_context_item.clone(),
+            pending.world_state_baseline.clone(),
+            /*rejected_audio_file_ids*/ Default::default(),
+            CompactedHistoryInstallation::Checkpoint {
+                pending: pending.as_ref(),
+                turn_context: turn,
+                started_item: &item,
+            },
+        )
+        .await?;
+    if !installed {
+        warn!("history changed after the checkpoint was built; keeping the full history");
+        return Ok(false);
+    }
+    sess.recompute_token_usage(turn).await;
+    sess.emit_turn_item_completed(turn, item).await;
+    Ok(true)
+}
+
+#[cfg(test)]
+#[path = "checkpoint_tests.rs"]
+mod tests;
