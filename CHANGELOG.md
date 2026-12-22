@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- New optional setting `skel_checkpoint`, off by default and not yet checked
+  against a live model. It adds a `checkpoint(summary)` tool, which lets the
+  model replace the conversation before the call with its own summary, and a
+  context meter, `context: 41,200 of 244,800 tokens (17%)`, as the last line
+  of each step's last tool result. The handler builds and checks the new view
+  once; the turn loop installs that same view after the result is written,
+  and only if history grew by exactly that result. A sibling call, an empty
+  summary, nothing to replace, a view over half of the trigger or one that
+  fails the resume rules is rejected with a reason. Skel refuses the setting
+  on Chat routes. The final JSONL record gains `checkpoints_installed`, a
+  `fallback` object that says which step of each fallback pass ran, and
+  `checkpoint` under `tool_calls`; `compactions` still counts the fallback
+  only. Core edits: the new `checkpoint.rs` and
+  `tools/handlers/checkpoint.rs`, a `Checkpoint` installation kind in
+  `session/mod.rs`, the standalone rule, meter and install in
+  `session/turn.rs`, and an optional `kind` and `cut` on the protocol's
+  `ContextCompactionItem`. The install comparison and the choice of the kept
+  step live in `codex-history`, so the Stateright model runs the same code
+  as Core. See
+  [Model-chosen checkpoints](docs/skel/README.md#model-chosen-checkpoints).
 - The local compaction fallback now always shrinks the request on stateless
   routes (device Responses, custom hosted Responses and Chat). A failed or
   invalid summary masks older tool results instead of ending the turn, an

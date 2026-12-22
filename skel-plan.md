@@ -866,6 +866,50 @@ uncached.
    - **Keep the request's tool declarations identical** on the checkpoint
      step and after it. The step is an ordinary model step, so nothing
      changes them.
+   - Implemented on 22 December 2026 in
+     [`checkpoint.rs`](codex-rs/core/src/checkpoint.rs), with the handler in
+     [`tools/handlers/checkpoint.rs`](codex-rs/core/src/tools/handlers/checkpoint.rs)
+     and a `Checkpoint` kind of
+     [`CompactedHistoryInstallation`](codex-rs/core/src/session/mod.rs).
+     Choices made along the way:
+     - The install compares three things under the state lock: the
+       history's rewrite generation, its length, and the last item against
+       the handler's tagged result, by call ID, text and journal entry. The
+       generation is an addition to the plan. It refuses a view after any
+       other replacement, whatever the length.
+     - "Nothing older to replace" counts what a checkpoint can drop: model
+       output, tool calls and results, and earlier summaries. If the view
+       keeps as many as the history holds, the call is rejected. User
+       messages and rendered context do not count, since they are kept or
+       rendered again.
+     - A view over the mark is a rejection the model cannot fix when
+       everything outside its two kept steps is over the mark alone. Only
+       then does the result say not to call again.
+     - The candidate lives on the turn. The loop also clears it before each
+       model request, so a step that fails after its handler accepted cannot
+       leave a view for a later step.
+     - The window number advances at the install, under the same lock, as
+       the audio installation does. The instructions are rendered in the
+       handler with the current window IDs, which only a token-budget
+       thread shows the model. `checkpoint` is not offered on such a
+       thread.
+     - The tool is also refused on a thread that keeps no journal, such as
+       an `--ephemeral` one, since the resume check has nothing to check.
+     - A review on 22 December 2026 changed four things. A rejected
+       `checkpoint` call, or a group refused as a whole, is passed over
+       when choosing the step before the call, so a second attempt keeps
+       the work and not the first attempt. "Nothing older" now looks only
+       before the kept steps and the text sent with them, so a call cannot
+       be accepted for dropping its own preamble or an earlier rejection.
+       A failure inside the handler is a rejection and not a fatal error,
+       which would have left the step without a result and blocked the
+       thread. The standalone rule applies only with the setting on.
+     - The refusal of a group that holds `checkpoint` and another call
+       matches the call by name in the default namespace. The router files
+       every plain call under `functions`, and an exact comparison with the
+       plain name never matched. The fixture found this. The journal had
+       already refused the half-finished step, so the call was rejected and
+       nothing was installed, but the sibling had run.
 4. **Add the meter.** It is part of the setting.
    - The line reads `context: 41,200 of 244,800 tokens (17%)`. It states
      tokens in use and never tokens remaining. goose removed a per-turn
@@ -878,10 +922,26 @@ uncached.
      Both Phase 9 arms then share one fallback point.
    - When the last result is not plain text, add the line as a trailing
      text part. Cover threads with and without a journal.
+   - Implemented on 22 December 2026 with step 3. The reading includes the
+     result it sits on and its own line: render, measure, render again
+     until the number stops moving, which it does because it only grows.
+     On a thread without a journal the loop counts the step's results as
+     they are recorded and adds the line to the last. Three limits. A
+     result that history cuts when it records it reads high for one step.
+     A trailing text part can be dropped if that cut exhausts the result's
+     budget first. A limit scoped to the tokens after the prefix has no
+     meter, since the reading counts the whole request.
 5. **Count what happened.** `checkpoint` appears in the per-tool call
    counts the final JSONL record already has. Add one count of installed
    checkpoints and the fallback step that ran. `compactions` keeps counting
    the fallback only. Cached input tokens are already reported.
+   - Implemented on 22 December 2026 as `checkpoints_installed` and a
+     `fallback` object with `summary`, `masked` and `cut`. The counters
+     read only events, and no event said which step ran, so the protocol's
+     `ContextCompactionItem` gained an optional `kind` and a `cut` flag,
+     set on the completed item. Both are left out when unset, and no
+     generated schema names the type. A pass that ends the turn installs
+     nothing and shows as the existing stop reason.
 6. **Check it through DeepSeek.**
    - Run one task at `high` effort with the window set small, but large
      enough that 15% of it holds several tool results, so the model has
@@ -901,6 +961,14 @@ uncached.
 **Fixtures.** Add these to the [recovery suite](scripts/verify_skel_recovery.py).
 The fallback cases run on both wires, since that behavior changes on Chat
 too. The checkpoint and meter cases run on the Responses routes only.
+The checkpoint cases were added on 22 December 2026 as nine
+`checkpoint-*` cases on the three Responses routes and `checkpoint-chat`
+on the two Chat routes. They pass on Linux. Two cannot be timed from
+outside the process, so they run against a real session in
+[`session/checkpoint_tests.rs`](codex-rs/core/src/session/checkpoint_tests.rs)
+instead: an item other than the result recorded after the call, and an
+interrupt between the result and the install. The reading check compares
+the result with the token count Skel records right after the install.
 
 - Fallback: a summary that fails, which must end in masked results under
   the mark;
@@ -951,14 +1019,19 @@ failure it finds is an action sequence that becomes a fixture. Allow about
 - **What runs for real.** On resume the model turns its rollout into real
   records with `ToolJournalEntry::group` and `into_outcome`, and installed
   views into `RolloutItem::Compacted`. Then `ToolJournalScan` decides
-  whether the thread may resume. The turn loop is modeled by hand, so the
-  recovery fixtures still prove the code matches it. Torn and retried
+  whether the thread may resume. Since 22 December 2026 two more pieces
+  are the code's own: the comparison that lets a view be installed,
+  `ToolJournalEntry::recorded_result`, and the choice of the step a
+  checkpoint keeps beside its own, `group_before_latest_skipping`. Core
+  calls the same two functions. The rest of the turn loop is modeled by
+  hand, so the recovery fixtures still prove the code matches it. Torn and retried
   rollout lines, which [`check_tool_journal`](codex-rs/thread-store/src/local/live_writer.rs#L513)
   handles before the scan, stay with the fault-injection fixtures.
 - **Properties.** Always: no side effect runs twice; a resumed thread has
   no step without its results; every installed view passes
   `check_replacement`; a candidate is never installed after history grew
-  by anything but its result; a view keeps exactly the newest steps; no
+  by anything but its result; a view keeps exactly the newest steps, where
+  a checkpoint's second step is the newest in which something ran; no
   user message is lost; a thread between steps can always resume; resume
   refuses only a step cut short; and a cold resume rebuilds the installed
   view, apart from developer messages while that question below is open.
@@ -969,7 +1042,10 @@ failure it finds is an action sequence that becomes a fixture. Allow about
 - **Bound.** Three steps, two calls a step, two crashes, one user message
   after the task and one fallback. That is about 340,000 distinct states and
   5 seconds on a 10-core M4, unoptimized. The estimate was thousands. The
-  third step and the late user message cost the most.
+  third step and the late user message cost the most. After the 22 December
+  changes it is about 390,000 distinct states, and the run that drops the
+  standalone rule is about 860,000. All three tests take about 5 seconds
+  on a 32-core Linux machine.
 - **What it found.** No sequence runs a side effect twice or installs a
   stale or unresumable view. One sequence refused a thread needlessly. A
   process was killed after it wrote a step's last result and before it
@@ -1003,6 +1079,54 @@ failure it finds is an action sequence that becomes a fixture. Allow about
 - **Later.** A second model in a Core unit test can call the real
   `build_checkpoint_history_with_limit`, as `compact_tests.rs` already
   does.
+- **In use, steps 3 to 5.** A tally kept on 22 December 2026 while the
+  tool, the meter and the counters were built.
+  - *It shaped the install.* The modeled `Finish` and its two planted
+    bugs, an install on the length alone and an install with no check,
+    are the contract the real install follows: same length plus one, the
+    same result, one lock.
+  - *It found no bug in this work.* The model passed before and after the
+    first version, unchanged.
+  - *Two real bugs were outside it.* A `checkpoint` beside another call
+    was not refused, because the comparison of tool names never matched.
+    The model writes that refusal by hand as its `Mixed` step, so it could
+    not see the code miss it. The `checkpoint-rejected` fixture did. A
+    review then found that a second attempt after a rejection kept the
+    rejected call as "the step before" and dropped the work the summary
+    describes. The model could not find that one either, because its own
+    property said the same thing: a view keeps the newest two steps. A
+    model checks the code against what the properties say, and here the
+    property was wrong.
+  - *The rule it checks contained the first bug.* The journal refused the
+    half-finished step, so the call was rejected and no view was
+    installed over a command still running.
+  - *What it never sees.* The token budget, the meter, the history's
+    rewrite generation and the interrupt. Those are covered by the unit
+    and session tests and the fixtures.
+- **Improved the same day,** to close what the tally showed.
+  - *More of the model is the code.* The install comparison and the choice
+    of the kept step moved into `codex-history`, where both Core and the
+    model call them. Breaking either function by hand now fails the model:
+    ignoring the result's text breaks "no candidate is installed after
+    other growth", ignoring the length breaks "no user message is lost",
+    and never passing over a step breaks "a view keeps exactly the newest
+    steps". A fourth break, ignoring the journal tag, is out of the
+    model's reach, since only a step's own result can follow its call
+    there. A unit test catches it.
+  - *Each bug found elsewhere is now a planted bug.* `MixedNotRefused` and
+    `KeepsStepThatDidNothing` must break the property they name, like the
+    ten before them.
+  - *One anecdote became a check.* The fixture showed the journal
+    containing the first bug in one run. A third test drops the standalone
+    rule and runs every order, with `checkpoint` first and last in its
+    group. Only "every view passes the resume rules" fails, which is the
+    journal refusing the view. No side effect runs twice, no stale view is
+    installed and every thread still resumes. With `checkpoint` last the
+    view is installed and keeps the other call's result as recorded.
+  - *Not done.* An interrupt action would only test rules the model
+    itself writes out. A model that calls Core's real builder needs
+    Stateright as a dev-dependency of Core and stays under "Later".
+  - *Cost.* About five seconds for the three tests.
 
 **Exit check.** Stage A has passed its check. On macOS and Linux, the
 fixtures above pass: the fallback cases on both protocols, the rest on

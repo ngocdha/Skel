@@ -144,8 +144,9 @@ counts, tool names, error codes and argument names, never message text, paths,
 commands or file contents.
 
 - `tool_calls`: calls by tool, as `exec_command`, `write_stdin`,
-  `wait_command`, `read`, `apply_patch` and `other`. A patch typed as a shell
-  command counts under `exec_command`.
+  `wait_command`, `read`, `apply_patch`, `checkpoint` and `other`. A patch
+  typed as a shell command counts under `exec_command`. A `checkpoint` call
+  counts whether it was accepted or not.
 - `reads`: `read_tool` counts `read` calls and `shell` counts files read by
   shell commands, as Core parses them. `reads_after_patch` counts the first
   read of a file after a patch changed it.
@@ -157,7 +158,16 @@ commands or file contents.
   non-compaction request, or null when that request reports no usage. It
   bounds the size of the prompt plus tool declarations from above, since it
   also holds the history and the user's message.
-- `compactions`: context compactions during the turn.
+- `compactions`: automatic context compactions during the turn. A
+  checkpoint the model asked for is not one.
+- `fallback`: which step of each [fallback pass](#when-the-context-fills)
+  built the installed view, as `summary` or `masked`, and `cut` for a pass
+  that also cut the newest results. A pass that found nothing to mask and
+  only cut counts under `cut` alone. A pass that ends the turn installs
+  nothing and shows as the `context_window_exceeded` stop reason. Native
+  remote compaction counts under `compactions` only.
+- `checkpoints_installed`: views installed from the model's own
+  [`checkpoint`](#model-chosen-checkpoints) calls.
 - `cut_outputs`: tool results the model sees shortened, either by the tool
   itself, found by the marker it writes into the text, or by the model's
   tool output limit when Core records the result in history. Text that only
@@ -336,16 +346,79 @@ Skel checks every checkpoint against the resume rules before installing it.
 If one would not survive a restart, the turn fails and the earlier history
 stays in place.
 
+### Model-chosen checkpoints
+
+`skel_checkpoint` is off by default and has not been checked against a live
+model. It adds two things on the Responses routes, and Skel refuses it on a
+Chat route at startup.
+
+```toml
+[features]
+skel_checkpoint = true
+```
+
+**A context meter.** The last tool result of every model step ends with one
+line, `context: 41,200 of 244,800 tokens (17%)`. The first number is Skel's
+count of the request: the provider's last reported usage plus an estimate, at
+four bytes a token, of what was added since. The second is the fallback's
+trigger above, which does not move. The line states tokens in use and never
+tokens left. A result that is not plain text gets the line as a trailing text
+part. A result that history cuts when it is recorded can read high for one
+step. A thread whose compaction limit counts only the tokens after the prefix
+has no meter and no checkpoint.
+
+**A `checkpoint(summary)` tool.** The model calls it, alone in its step, to
+replace the conversation before the call with its own summary. The new view
+keeps the user's messages within the usual 20,000-token budget, the project
+instructions rendered again, the last step before the call in which
+something ran, and the call with its result. A rejected `checkpoint` call
+is not such a step, so a second attempt keeps the same work as the first. The summary stays in the call's arguments and is never
+a user message. The tool's description tells the model to consider it only
+once the reading passes about 85%.
+
+An accepted call answers with the size of the view it built:
+
+```text
+checkpoint accepted: your summary in this call replaces the earlier conversation; continue from its next step. context: 9,800 of 244,800 tokens (4%)
+```
+
+Skel builds and checks the view while the call runs, and installs that same
+view once the result is written, before the next request and ahead of the
+fallback. It installs only if the history grew by exactly that result since
+the view was built. Otherwise the view is dropped and the thread goes on
+with its full history. A crash or an interrupt before the install loses only
+the checkpoint: the thread resumes with everything, and the next reading
+shows the real size.
+
+A call is rejected, with the reason in its result and the view unchanged, when:
+
+- it shares its step with another call, in which case no call of the step runs;
+- the summary is empty;
+- nothing older than the last two steps exists to replace;
+- the new view would still be over half of the trigger, the same low-water
+  mark the fallback aims for;
+- the view would not pass the resume rules;
+- the thread cannot compact or keeps no tool journal, as an `--ephemeral`
+  thread does.
+
+When the cause is one the model cannot fix, such as user messages and
+instructions that alone pass the mark, the result says not to call again.
+
+The setting is part of the thread's route. A thread started with it on
+resumes only with it on, and the rollout still holds everything a
+checkpoint replaced.
+
 ### Features and tools
 
-A profile can turn on stock default features and the eight listed as
+A profile can turn on stock default features and the nine listed as
 `OPTIONAL` in [config.rs](../../codex-rs/skel/src/config.rs). Skel refuses
 any other feature at startup and on resume, including `token_budget` and
 `context_management`, whether it comes from a profile, a project or managed
 policy. A model catalog cannot turn on context resets either.
 
 Skel offers at most `exec_command`, `write_stdin` (`wait_command` under
-`skel_tools`), `apply_patch`, `read` and `request_permissions`. The [list](../../codex-rs/skel/src/tools.rs) applies to
+`skel_tools`), `apply_patch`, `read`, `request_permissions` and, under
+`skel_checkpoint`, `checkpoint`. The [list](../../codex-rs/skel/src/tools.rs) applies to
 every request on new and resumed threads. A catalog entry cannot add to it.
 
 `skel_tools` holds the Phase 5 Stage A tool changes. They passed the live
