@@ -959,9 +959,32 @@ its input tokens cached. The first run's stages:
 - **The short repair was unharmed.** The meter was on all four steps, at
   1% and 2%, and the model did not call `checkpoint`.
 
+The same day five more surveys ran on a build whose description said
+"about 70%" in place of "about 85%", SHA-256 beginning `562e8105de740f25`.
+That wording was not kept.
+
+| Run | `checkpoint` calls | Reading before each call | Fallback passes | Highest reading | Survey accepted |
+| ---: | ---: | --- | ---: | ---: | --- |
+| 1 | 0 | | 1 | 101% | yes |
+| 2 | 0 | | 1 | 102% | yes |
+| 3 | 2 | 69%, 68% | 0 | 69% | yes |
+| 4 | 0 | | 1 | 103% | yes |
+| 5 | 0 | | 1 | 102% | yes |
+
+One run in five called, against four in five at 85%. Ten runs do not
+separate those two rates, but the lower number did not bring the calls
+forward. Across both wordings the model did one of two things. In two runs
+it called within two points of the number it was given: 86% and 83%, then
+69% and 68%. In the other eight it took no notice of the number: it called
+on the last step before the fallback in three and never in five. The
+description is read once, at the start of the task. The meter is the only
+thing in front of the model at each step, and it says nothing about
+`checkpoint`.
+
 `--runs N` repeats the survey with one key prompt. `--trace DIR` keeps
 Skel's own trace of each run, which holds the requests it sent and the
-model's text, and checks that the key is not in it.
+model's text, and checks that the key is not in it. `--note TEXT` labels a
+build in the results.
 
 ## Check a ChatGPT subscription
 

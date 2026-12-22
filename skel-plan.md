@@ -1012,11 +1012,24 @@ uncached.
      would call on a window of the real size, where 15% is about 37,000
      tokens, is not shown either. The five surveys cost about 6 cents at
      the prices above.
+   - **A lower number in the description did not help.** Five more
+     surveys ran the same day with "about 70%" in place of "about 85%".
+     One called, at 69% and 68%. The other four never called and the
+     fallback ran. Across the ten runs the model either called within two
+     points of the number it was given, in two runs, or ignored the number,
+     in eight: three called on the last step before the fallback and five
+     never did. The description sits at the start of the request and the
+     meter line, which says nothing about `checkpoint`, is what the model
+     sees at each step. The wording stays at 85%.
    - **Three things to try.**
-     - Make the model call earlier. Name a point in the description that
-       leaves room, such as "between 85% and 90%", or state the reading
-       against a mark below the trigger, so that 100% is the point to
-       call by and the fallback sits above it.
+     - Make the model call earlier. Since the number in the description
+       is mostly ignored, put the cue where the model looks: add a few
+       words to the meter line once the reading passes the mark, such as
+       "past 85%: call checkpoint", or state the reading against a mark
+       below the trigger, so that 100% is the point to call by and the
+       fallback sits above it. A cue to call is not the countdown this
+       plan avoids, which an agent read as an order to stop, but the live
+       check must show that it is not read that way.
      - The accepted result reads low by the tool declarations, about 2,600
        tokens, because Skel's estimate of a view leaves them out. On the
        small window that was 7% to 9% against about 20% on the next

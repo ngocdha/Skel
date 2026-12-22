@@ -581,6 +581,7 @@ def main():
     parser.add_argument("--skip-repair", action="store_true", help="run the survey only")
     parser.add_argument("--runs", type=int, default=1, help="repeat the survey this many times")
     parser.add_argument("--trace", type=Path, help="keep Skel's trace of each run under this directory")
+    parser.add_argument("--note", help="a label for this build, printed with the results")
     args = parser.parse_args()
     os.umask(0o077)
     binary = args.binary.resolve(strict=True) if args.binary else None
@@ -606,8 +607,9 @@ def main():
         sys.exit(f"DeepSeek now reports a {model['context_window']}-token window, not {WINDOW}")
     failures = []
     for number in range(1, args.runs + 1):
-        if args.runs > 1:
-            print(json.dumps({"run": number, "of": args.runs}), flush=True)
+        if args.runs > 1 or args.note:
+            note = {"note": args.note} if args.note else {}
+            print(json.dumps({"run": number, "of": args.runs, **note}), flush=True)
         trace = args.trace.resolve() / f"run-{number}" if args.trace else None
         try:
             with tempfile.TemporaryDirectory() as tmp:
