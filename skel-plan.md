@@ -1075,10 +1075,19 @@ uncached.
        response. Add the declarations to the estimate, or carry the gap
        between the last reported usage and the estimate into the new
        reading.
-     - The resume's cache miss. One guess: the view keeps the two steps'
-       calls without the reasoning items the model sent with them, and the
-       provider may render such a call differently once its turn is over.
-       Keeping each kept step's reasoning item with it would test that.
+     - The resume's cache miss. The traces of 22 resumes explain it, as
+       the [guide](docs/skel/README.md#why-a-cold-resume-after-a-checkpoint-misses-the-cache)
+       sets out. The view keeps the two steps' calls without the reasoning
+       items the model sent with them. DeepSeek counts that reasoning
+       while the turn is open and not after it, so the prompt changes at
+       the first kept call and the cache stops there. Its thinking-mode
+       guide says the reasoning of every step must be sent back when tools
+       are in use, and its Chat endpoint answers 400 otherwise, so this is
+       a rule the view breaks and the Responses endpoint tolerates. Keep
+       each kept step's reasoning item in the view, in the checkpoint's
+       builder and the fallback's, and check one live resume. The journal
+       tags calls and results only, so the resume check and the Stateright
+       model must allow an untagged reasoning item before a kept step.
 
 **Fixtures.** Add these to the [recovery suite](scripts/verify_skel_recovery.py).
 The fallback cases run on both wires, since that behavior changes on Chat

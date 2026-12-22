@@ -956,10 +956,9 @@ its input tokens cached. The first run's stages:
   request item for item and adds three, with every other field equal. So
   the provider decides the miss. A resume of a thread with no checkpoint
   hits the cache: the repair's did here, and the ledger task's did on 19
-  December. One guess, not tested: the new view keeps tool calls without
-  the reasoning items the model sent with them, and DeepSeek may render
-  such a call differently once its turn is over. The cost is one uncached
-  request for each cold resume.
+  December. The cost is one uncached request for each cold resume. The
+  cause was found later from the traces, and is written up
+  [below](#why-a-cold-resume-after-a-checkpoint-misses-the-cache).
 - **The short repair was unharmed.** The meter was on all four steps, at
   1% and 2%, and the model did not call `checkpoint`.
 
@@ -1054,6 +1053,47 @@ read 80%, 82%, 83% and 84% without calling and called at 85%. Every summary
 held the ticket and the first key, and every cold resume returned the
 ticket. That makes eighteen cued runs of eighteen across the three
 descriptions.
+
+#### Why a cold resume after a checkpoint misses the cache
+
+The view keeps two steps, and keeps their calls and results without the
+reasoning items the model sent with them. While the turn is open DeepSeek
+still counts that reasoning, though the request does not hold it. After
+the next user message it does not. So the prompt DeepSeek builds changes
+at the first kept call, and its cache, which matches only from the first
+token, stops there. This comes from the 22 traced resumes and has not been
+tested by changing the view.
+
+- **Where the cache stops.** In 21 resumes the model had sent reasoning
+  with the first kept call, and 2,816 tokens were cached, which is the
+  request up to the end of the task. In the one resume where it had sent
+  none with that call, 3,584 were cached, which reaches the `checkpoint`
+  call, the next call that had reasoning.
+- **What goes missing.** The resumed request adds the same three items
+  every time, yet DeepSeek's count grew by anything from -29 to 189
+  tokens. The growth falls in step with the size of the reasoning sent
+  with the two kept calls: about 211 tokens when there was none, less
+  one token for each 4.6 bytes of it, with a correlation of -0.96.
+- **Reasoning items that are sent are not affected.** A view that held 18
+  of them from later steps lost the same amount as one that held none,
+  and a thread with no checkpoint resumes with its cache.
+- **What DeepSeek documents.** Its
+  [Responses guide](https://api-docs.deepseek.com/guides/responses_api/)
+  calls the API stateless and says nothing of reasoning that is left
+  out. Its [thinking-mode guide](https://api-docs.deepseek.com/guides/thinking_mode/)
+  says that with tools the reasoning of every earlier step must be sent
+  back, and that Chat Completions answers 400 when it is not. Its
+  [cache guide](https://api-docs.deepseek.com/guides/kv_cache/) says a
+  hit needs a full match from the first token. So the view leaves out
+  something the provider asks for, and the Responses endpoint tolerates
+  it. How it still counts the reasoning within a turn is not documented.
+- **The fix to try.** Keep each kept step's reasoning item in the view,
+  as an ordinary thread does. The fallback's view drops the reasoning of
+  its one kept step the same way and is likely to miss the same way,
+  which no run here checked.
+- **What it costs today.** One request for each cold resume pays the
+  uncached price for the view: about 13,000 tokens on the default window
+  here, a fifth of a cent.
 
 `--runs N` repeats the survey with one key prompt. `--trace DIR` keeps
 Skel's own trace of each run, which holds the requests it sent and the
