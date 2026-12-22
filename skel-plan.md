@@ -1041,10 +1041,13 @@ uncached.
      default window the cue leaves about 36,700 tokens before the
      fallback, which no single tool result can cover. A model that goes by
      the description calls up to five points earlier, at about 195,800
-     tokens. This pairing has not been run live. The runs on either side
-     of it, 70% and 85% with the same cue, all passed, and at full size
-     both called at 85%. A lower description alone, with no cue, made
-     things worse.
+     tokens. A lower description alone, with no cue, made things worse.
+     Six surveys ran on this pairing the same day, five on the small
+     window and one on the default one, and all six passed. Ten of eleven
+     calls came on the first cued reading and one at 81%. On the default
+     window the model passed 80% to 84% without calling and called at
+     85%. With the cue that is eighteen runs of eighteen across the three
+     descriptions.
    - **What the cue changes about the design.** The model no longer
      chooses the moment: the meter does, and the model writes the
      summary. That is less than this stage set out to show. What a
@@ -1062,8 +1065,9 @@ uncached.
      sent about 7.3 million input tokens, 97% cached, for about 6 cents.
      Neither run called near 70%.
    - **What is still not shown.** A task with real work in it. The macOS
-     run. A rate: two runs at full size and ten on the small window. The
-     twenty-two surveys cost about 34 cents in all at the prices above.
+     run. A rate: three runs at full size and fifteen on the small window.
+     The twenty-eight surveys cost about 45 cents in all at the prices
+     above.
    - **Two things to try.**
      - The accepted result reads low by the tool declarations, about 2,600
        tokens, because Skel's estimate of a view leaves them out. On the

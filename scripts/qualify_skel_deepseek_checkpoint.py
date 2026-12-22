@@ -606,6 +606,11 @@ def main():
         help="use the default window, where the trigger is 244,800 tokens, with "
         f"{REAL_SIZE['sections']} reports of {REAL_SIZE['lines']} lines",
     )
+    parser.add_argument(
+        "--then-real-size",
+        action="store_true",
+        help="after the runs on the small window, run one survey at real size",
+    )
     parser.add_argument("--stage-timeout", type=int, help="seconds to allow each stage")
     parser.add_argument("--skip-repair", action="store_true", help="run the survey only")
     parser.add_argument("--runs", type=int, default=1, help="repeat the survey this many times")
@@ -647,12 +652,14 @@ def main():
     for build, binary in enumerate(binaries):
         note = notes[build] if notes else None
         label = f"{note}, run" if note else "run"
-        for number in range(1, args.runs + 1):
-            if args.runs > 1 or note:
-                print(
-                    json.dumps({"run": number, "of": args.runs, **({"note": note} if note else {})}),
-                    flush=True,
-                )
+        # Each run is its number and whether it uses the default window.
+        plan = [(number, args.real_size) for number in range(1, args.runs + 1)]
+        if args.then_real_size and not args.real_size:
+            plan.append((args.runs + 1, True))
+        for number, real_size in plan:
+            if len(plan) > 1 or note:
+                header = {"run": number, "of": len(plan), "real_size": real_size}
+                print(json.dumps({**header, **({"note": note} if note else {})}), flush=True)
             trace = args.trace.resolve() / f"build-{build + 1}" / f"run-{number}" if args.trace else None
             try:
                 with tempfile.TemporaryDirectory() as tmp:
@@ -661,9 +668,9 @@ def main():
                         Path(tmp).resolve(),
                         key,
                         args.reasoning_effort,
-                        None if args.real_size else args.trigger,
+                        None if real_size else args.trigger,
                         trace=trace,
-                        size=REAL_SIZE if args.real_size else None,
+                        size=REAL_SIZE if real_size else None,
                     )
             except subprocess.TimeoutExpired:
                 failures.append(f"{label} {number}: survey timed out")

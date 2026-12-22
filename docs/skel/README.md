@@ -349,9 +349,9 @@ stays in place.
 ### Model-chosen checkpoints
 
 `skel_checkpoint` is off by default. With the meter's cue it passed
-[twelve of twelve live runs](#check-the-checkpoint-and-the-meter) on
-DeepSeek Flash, ten on a small window and two on the default one. It adds
-two things on the Responses routes, and Skel refuses it on a
+[eighteen of eighteen live runs](#check-the-checkpoint-and-the-meter) on
+DeepSeek Flash, fifteen on a small window and three on the default one. It
+adds two things on the Responses routes, and Skel refuses it on a
 Chat route at startup.
 
 ```toml
@@ -1039,16 +1039,29 @@ about 3,050 tokens each as DeepSeek counts them. Both passed.
   15,950.
 
 After these runs the description was set to "about 80%", five points under
-the cue, which stays at 85%. That pairing has not been run on DeepSeek. The
-runs on either side of it, 70% and 85% with the same cue, all passed, and at
-full size both called at 85%.
+the cue, which stays at 85%. Six surveys then ran on that build, SHA-256
+beginning `2d131a269bf9ce7f`, five on the small window and one on the
+default one. All six passed.
+
+| Window | Runs | `checkpoint` calls | Reading before each call | Fallback passes | Surveys accepted |
+| --- | ---: | ---: | --- | ---: | ---: |
+| Trigger of 24,000 | 5 | 10 | 85% to 88% nine times, 81% once | 0 | 5 |
+| Default, trigger of 244,800 | 1 | 1 | 85% | 0 | 1 |
+
+Ten of the eleven calls came on the first reading that carried the cue. One
+came at 81%, as the description allows. On the default window the model
+read 80%, 82%, 83% and 84% without calling and called at 85%. Every summary
+held the ticket and the first key, and every cold resume returned the
+ticket. That makes eighteen cued runs of eighteen across the three
+descriptions.
 
 `--runs N` repeats the survey with one key prompt. `--trace DIR` keeps
 Skel's own trace of each run, which holds the requests it sent and the
 model's text, and checks that the key is not in it. `--binary` and `--note`
 can be repeated to compare builds under one key prompt. `--real-size` uses
-the default window with the larger survey, and `--stage-timeout` allows a
-stage more than its 900 seconds.
+the default window with the larger survey, `--then-real-size` adds one such
+run after the others, and `--stage-timeout` allows a stage more than its
+900 seconds.
 
 ## Check a ChatGPT subscription
 
