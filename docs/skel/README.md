@@ -31,7 +31,8 @@ absolute directory to isolate experiments. It overrides inherited
 credentials outside the project. When a sandboxed profile could write
 the home, for example when Skel runs from `~` or the home sits under `/tmp`,
 Skel keeps the home read-only to commands, as Codex does for `.codex`. A
-profile that lists the home itself as writable is refused. Threads saved
+profile that lists the home or a folder in it as writable is refused, and so
+is a sandboxed run that starts in one. Threads saved
 before this change in such a setup no longer match their recorded route. To use a running local Responses server
 with direct tool calls, put its provider in `$SKEL_HOME/config.toml`.
 
@@ -467,7 +468,11 @@ Device inference requires a numeric loopback address, an explicit port and
 the HTTP path `/v1`. Requests bypass inherited proxies and reject redirects.
 Model metadata comes from the bundled or explicitly selected file catalog.
 Set the window to match the loaded model. Project configuration cannot change
-the provider, wire, model, catalog or window. Device routes reject WebSockets,
+the provider, wire, model, catalog or window. On every route, a trusted
+project also cannot change the sandbox, approvals, network access, command
+environment or command rules: Skel refuses to start and names the file. Put
+such settings in the Skel home, or mark the project untrusted there to ignore
+its own. Device routes reject WebSockets,
 remote compaction, incremental tools and hosted search. On both device APIs Skel joins only leading
 plain developer messages to the base instructions for templates that accept
 one opening system message. Later instructions stay in order. The host waits
