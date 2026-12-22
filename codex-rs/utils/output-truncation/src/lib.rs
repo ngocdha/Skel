@@ -20,6 +20,7 @@ pub use codex_protocol::protocol::TruncationPolicy;
 
 mod lines;
 pub use lines::collapse_carriage_returns;
+pub use lines::recut_lines_head_tail;
 pub use lines::truncate_lines_head_tail;
 
 /// Bounds error details in a single context fragment or tool result.

@@ -432,10 +432,21 @@ async fn read_text_page(
     let rows = Rows::Tab { name };
     let (mut page, next) = scan_lines(input, offset, limit, budget, room, rows, str::len).await?;
     match next {
-        Some(next) => {
+        Next::Line(next) => {
             let _ = write!(page, "[More lines: continue with offset={next}]");
         }
-        None => page.push_str("[End of file]"),
+        Next::PastLimit(mut next) => {
+            // This note is longer than the one the page left room for.
+            let note = |next| {
+                format!("[Stopped at the 8 MiB scan limit: use the shell from line {next} on]")
+            };
+            while page.len() + note(next).len() > budget && page.pop().is_some() {
+                page.truncate(page.rfind('\n').map_or(0, |end| end + 1));
+                next -= 1;
+            }
+            page.push_str(&note(next));
+        }
+        Next::End => page.push_str("[End of file]"),
     }
     Ok(page)
 }
@@ -453,6 +464,10 @@ async fn read_page(
     let room = budget.saturating_sub(ENVELOPE);
     let (content, next) =
         scan_lines(input, offset, limit, budget, room, Rows::Legacy, json_size).await?;
+    let next = match next {
+        Next::Line(next) | Next::PastLimit(next) => Some(next),
+        Next::End => None,
+    };
     Ok(json!({"content": content, "next_offset": next}))
 }
 
@@ -501,8 +516,17 @@ fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-/// Number lines from `offset` until `limit` rows are taken or the next row's
-/// `size` exceeds `room`. Returns the rows and the next line, or `None` at EOF.
+/// What follows the rows of a page.
+enum Next {
+    End,
+    Line(usize),
+    /// This line runs past `MAX_SCAN`, so no page can show it.
+    PastLimit(usize),
+}
+
+/// Number lines from `offset` until `limit` rows are taken, the next row's
+/// `size` exceeds `room` or the scan limit is reached. A page that would start
+/// past the limit is an error.
 async fn scan_lines(
     input: impl AsyncRead + Unpin,
     offset: usize,
@@ -511,7 +535,7 @@ async fn scan_lines(
     mut room: usize,
     rows: Rows<'_>,
     size: impl Fn(&str) -> usize,
-) -> Result<(String, Option<usize>), FunctionCallError> {
+) -> Result<(String, Next), FunctionCallError> {
     // One extra byte distinguishes the scan boundary from EOF, even without a final newline.
     let mut reader = BufReader::new(input.take((MAX_SCAN + 1) as u64));
     let mut scanned = 0;
@@ -521,11 +545,14 @@ async fn scan_lines(
     while !reader.fill_buf().await.map_err(read_error)?.is_empty() {
         number += 1;
         if number >= offset && number - offset == limit {
-            return Ok((content, Some(number)));
+            return Ok((content, Next::Line(number)));
         }
         line.clear();
         scanned += reader.read_line(&mut line).await.map_err(read_error)?;
         if scanned > MAX_SCAN {
+            if !content.is_empty() {
+                return Ok((content, Next::PastLimit(number)));
+            }
             return Err(RespondToModel("read: exceeded the 8 MiB scan limit".into()));
         }
         if line.contains('\0') {
@@ -546,12 +573,12 @@ async fn scan_lines(
             if content.is_empty() {
                 return Err(rows.too_long(number, budget, room));
             }
-            return Ok((content, Some(number)));
+            return Ok((content, Next::Line(number)));
         }
         room -= row_size;
         content.push_str(&row);
     }
-    Ok((content, None))
+    Ok((content, Next::End))
 }
 
 /// Resolve `path` against the working directory. Dropping the segment before
@@ -676,6 +703,44 @@ mod tests {
         let huge = vec![b'a'; MAX_SCAN + 1];
         assert!(
             read_page(huge.as_slice(), 2, 1, MAX_RESPONSE)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_page_keeps_the_lines_before_the_scan_limit() {
+        let line = format!("{}\n", "x".repeat(99));
+        let file = line.repeat(MAX_SCAN / line.len() + 50);
+        let last = MAX_SCAN / line.len();
+        for budget in [MAX_RESPONSE, 1200] {
+            let page = read_text_page(file.as_bytes(), last - 4, 200, budget, "f")
+                .await
+                .unwrap();
+            assert!(page.len() <= budget);
+            let rows = page.lines().count() - 1;
+            assert_eq!(rows, 5);
+            let next = last + 1;
+            assert!(
+                page.ends_with(&format!(
+                    "\n[Stopped at the 8 MiB scan limit: use the shell from line {next} on]"
+                )),
+                "{page}"
+            );
+        }
+        // The note is longer than the usual one, so a full page gives up a row.
+        let budget = 5 * (last.to_string().len() + 1 + line.len()) + NOTE;
+        let page = read_text_page(file.as_bytes(), last - 4, 200, budget, "f")
+            .await
+            .unwrap();
+        assert!(page.len() <= budget);
+        assert!(
+            page.ends_with(&format!("use the shell from line {last} on]")),
+            "{page}"
+        );
+        // Nothing to show is still an error.
+        assert!(
+            read_text_page(file.as_bytes(), last + 1, 200, MAX_RESPONSE, "f")
                 .await
                 .is_err()
         );

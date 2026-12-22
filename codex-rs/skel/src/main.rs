@@ -140,7 +140,8 @@ fn main() -> ExitCode {
             let outcome = err.downcast_ref::<Outcome>();
             // A bare outcome was already reported. A denial can carry a failure.
             if outcome.is_none() || err.source().is_some() {
-                eprintln!("skel: {err:#}");
+                // The text can come from a server, as in a failed request.
+                eprintln!("skel: {}", terminal::printable(&format!("{err:#}")));
             }
             match outcome {
                 Some(Outcome::Denied) => ExitCode::from(3),
@@ -370,7 +371,7 @@ fn remove_saved_output(codex_home: &std::path::Path, thread_id: &ThreadId) {
 fn settle(result: anyhow::Result<()>, shutdown: anyhow::Result<()>) -> anyhow::Result<()> {
     match (result, shutdown) {
         (Err(err), Err(shutdown)) => {
-            eprintln!("skel: {shutdown:#}");
+            eprintln!("skel: {}", terminal::printable(&format!("{shutdown:#}")));
             Err(err)
         }
         (result, shutdown) => result.and(shutdown),

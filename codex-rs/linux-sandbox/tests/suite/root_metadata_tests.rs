@@ -16,6 +16,7 @@ use std::process::Command;
 #[tokio::test]
 async fn root_metadata_symlinks_cannot_reopen_approved_denials() {
     if should_skip_bwrap_tests().await {
+        eprintln!("skipping bwrap test: bwrap sandbox prerequisites are unavailable");
         return;
     }
     let Some(bwrap) = codex_sandboxing::find_system_bwrap_in_path(
@@ -239,6 +240,7 @@ async fn shared_tmpdir_metadata_cannot_restrict_the_workspace(
     use codex_protocol::permissions::FileSystemSpecialPath;
 
     if should_skip_bwrap_tests().await {
+        eprintln!("skipping bwrap test: bwrap sandbox prerequisites are unavailable");
         return;
     }
     let fixture = tempfile::tempdir().unwrap();

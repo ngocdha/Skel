@@ -315,6 +315,7 @@ async fn wsl_baseline_output(executable: &str, args: &[&str]) -> Option<Output> 
 async fn wsl_interop_cannot_run_windows_program_with_network_access() {
     let Some(powershell) = wsl_windows_executable(r"WindowsPowerShell\v1.0\powershell.exe").await
     else {
+        eprintln!("skipping WSL interop test: not running under WSL");
         return;
     };
     let args = [
@@ -350,6 +351,7 @@ async fn wsl_interop_cannot_run_windows_program_with_network_access() {
 async fn wsl_interop_bind_alias_cannot_run_windows_program() {
     let Some(powershell) = wsl_windows_executable(r"WindowsPowerShell\v1.0\powershell.exe").await
     else {
+        eprintln!("skipping WSL bind alias test: not running under WSL");
         return;
     };
     if wsl_baseline_output(
@@ -362,6 +364,7 @@ async fn wsl_interop_bind_alias_cannot_run_windows_program() {
         || !std::path::Path::new("/usr/bin/unshare").exists()
         || !std::path::Path::new("/usr/bin/mount").exists()
     {
+        eprintln!("skipping WSL bind alias test: prerequisites are unavailable");
         return;
     }
     let Ok(interop_socket) = std::env::var("WSL_INTEROP") else {
@@ -475,6 +478,7 @@ async fn wsl_interop_bind_alias_cannot_run_windows_program() {
 async fn wsl_no_proc_masks_inherited_procfs_and_windows_interop() {
     let Some(powershell) = wsl_windows_executable(r"WindowsPowerShell\v1.0\powershell.exe").await
     else {
+        eprintln!("skipping WSL procfs test: not running under WSL");
         return;
     };
     let args = [
@@ -484,6 +488,7 @@ async fn wsl_no_proc_masks_inherited_procfs_and_windows_interop() {
         "Write-Output interop-escaped",
     ];
     if wsl_baseline_output(&powershell, &args).await.is_none() || should_skip_bwrap_tests().await {
+        eprintln!("skipping WSL procfs test: prerequisites are unavailable");
         return;
     }
 
@@ -545,6 +550,7 @@ async fn wsl_no_proc_masks_inherited_procfs_and_windows_interop() {
 #[tokio::test]
 async fn wsl_interop_cannot_reenter_distro_as_root_with_network_access() {
     let Some(wsl) = wsl_windows_executable("wsl.exe").await else {
+        eprintln!("skipping WSL root test: not running under WSL");
         return;
     };
     let Ok(distro) = std::env::var("WSL_DISTRO_NAME") else {
@@ -2003,6 +2009,7 @@ async fn pinned_inner_helper_uses_saved_path_only_when_proc_is_hidden() {
     use std::os::unix::process::CommandExt;
 
     if should_skip_bwrap_tests().await {
+        eprintln!("skipping bwrap test: bwrap sandbox prerequisites are unavailable");
         return;
     }
     let temp = tempfile::tempdir().unwrap();

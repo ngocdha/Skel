@@ -33,10 +33,14 @@ CRATES = [
     "codex-models-manager",
     "codex-protocol",
     "codex-rollout",
+    "codex-rollout-trace",
     "codex-sandboxing",
+    "codex-secrets",
     "codex-state",
     "codex-thread-store",
     "codex-tools",
+    "codex-utils-output-truncation",
+    "codex-utils-pty",
 ]
 # These start the stock Code Mode host, a separate binary that Skel never runs.
 CORE_SKIP = "code_mode_host::"
@@ -96,16 +100,21 @@ def crate_for_path(path):
 
 def modified_crates(known):
     """Find workspace crates changed vs the base branch or working tree."""
-    base = f"origin/{os.environ.get('GITHUB_BASE_REF', 'main')}"
+    base = f"origin/{os.environ.get('GITHUB_BASE_REF') or 'main'}"
     diffs = [["git", "diff", "--name-only", "HEAD"]]
-    if subprocess.run(
-        ["git", "rev-parse", "--verify", "--quiet", base],
-        cwd=ROOT,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    ).returncode == 0:
-        diffs.insert(0, ["git", "diff", "--name-only", f"{base}...HEAD"])
+    # CI checks out a merge commit without the base branch. Its first parent
+    # is the base, as long as the checkout fetched two commits.
+    for ref, compared in ((base, f"{base}...HEAD"), ("HEAD^1", "HEAD^1")):
+        found = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", ref],
+            cwd=ROOT,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if found.returncode == 0:
+            diffs.insert(0, ["git", "diff", "--name-only", compared])
+            break
     extra = set()
     for cmd in diffs:
         proc = subprocess.run(
@@ -132,9 +141,11 @@ def rust_tests(suite, cargo):
     extra = modified_crates(set(packages))
     if extra:
         print(
-            f"\n== warning: modified crates not in CRATES: {', '.join(extra)}",
+            f"\n== modified crates not in CRATES: {', '.join(extra)}. "
+            "Add them, so that their tests run",
             flush=True,
         )
+        suite.results.append(("every modified crate is in CRATES", 1, 0))
     test = ["cargo", "test", *cargo, "--no-fail-fast"]
     selected = [flag for name in packages for flag in ("-p", name)]
     suite.run("changed crates", [*test, *selected], cwd=WORKSPACE, env=cargo_env())

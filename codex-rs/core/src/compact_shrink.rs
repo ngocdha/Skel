@@ -15,7 +15,7 @@ use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::ResponseItem;
 use codex_utils_output_truncation::approx_token_count;
-use codex_utils_output_truncation::truncate_lines_head_tail;
+use codex_utils_output_truncation::recut_lines_head_tail;
 
 use crate::context::BaseInstructionsFragment;
 use crate::context_manager::estimate_item_token_count_with_audio;
@@ -46,6 +46,31 @@ impl ShrinkLimits {
             stop: trigger.saturating_mul(9) / 10,
             group_floor: trigger / 8,
         })
+    }
+
+    /// Limits for a pass over a request that the server counted as `reported`
+    /// tokens and Skel estimates at `estimate`. The trigger compares the
+    /// server's count, the pass only its own estimate. Dense text such as long
+    /// numbers takes more tokens than the estimate says, so the limits shrink
+    /// by the same ratio. Otherwise a pass could stop early, free nothing and
+    /// run again at the next step.
+    pub(crate) fn for_request(trigger: i64, reported: i64, estimate: i64) -> Option<Self> {
+        if estimate <= 0 || reported <= estimate {
+            return Self::new(trigger);
+        }
+        // A token covers at least a byte. A larger gap is not the text but
+        // what the estimate leaves out, such as the tool declarations.
+        let scaled = i128::from(trigger) * i128::from(estimate) / i128::from(reported);
+        let floor = trigger / BYTES_PER_TOKEN as i64;
+        Self::new(i64::try_from(scaled).unwrap_or(trigger).max(floor))
+    }
+
+    /// These limits, with the stop that `trigger` gives without scaling.
+    pub(crate) fn with_stop_of(self, trigger: i64) -> Self {
+        Self {
+            stop: Self::new(trigger).map_or(self.stop, |limits| limits.stop),
+            ..self
+        }
     }
 }
 
@@ -148,8 +173,12 @@ fn result_body_mut(item: &mut ResponseItem) -> Option<&mut FunctionCallOutputBod
     }
 }
 
+/// The note must not ask for the call again: it may have been a patch or have
+/// started a server. Keep it short, since it replaces only longer results.
 fn masked_note(bytes: usize) -> String {
-    format!("[Result masked to free context: {bytes} bytes. Run the call again if you need it.]")
+    format!(
+        "[Result masked to free context: {bytes} bytes. Already ran: reread if needed, never redo a change.]"
+    )
 }
 
 fn body_bytes(body: &FunctionCallOutputBody) -> usize {
@@ -262,7 +291,7 @@ pub(crate) fn cut_newest_group(
     for pos in positions {
         for text in result_texts_mut(&mut items[pos].item) {
             if text.len() > cap {
-                *text = truncate_lines_head_tail(text, cap, /*full_output_path*/ None);
+                *text = recut_lines_head_tail(text, cap);
                 cut = true;
             }
         }

@@ -472,6 +472,13 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
         {
             command = command_with_path_prepends;
         }
+        if !environment_is_remote {
+            super::unset_excluded_env(
+                &mut command,
+                &requested_shell.shell_type,
+                prepared.turn_environment.shell_environment_policy(),
+            );
+        }
         let mut snapshot_used = false;
         if !environment_is_remote {
             let wrapped = maybe_wrap_shell_lc_with_snapshot(

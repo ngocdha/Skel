@@ -1,12 +1,15 @@
-"""Run the Linux sandbox tests and fail if any of them skipped itself.
+"""Run the Linux sandbox tests and fail if any skipped itself unexpectedly.
 
-The tests print a message and pass when bubblewrap, user namespaces or
+The tests print "skipping ..." and pass when bubblewrap, user namespaces or
 /dev/net/tun are missing. One needs root, so it runs a second time with sudo.
+Tests for WSL may skip. So may the bundled bubblewrap's tampering test, which
+needs a build that embeds that binary's digest. The summary lists both.
 """
 
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -14,7 +17,8 @@ from pathlib import Path
 WORKSPACE = Path(__file__).resolve().parents[1] / "codex-rs"
 PACKAGE = "codex-linux-sandbox"
 ROOT_TEST = "root_metadata_symlinks_cannot_reopen_approved_denials"
-WINDOWS = ("skipping WSL",)
+EXPECTED = ("skipping WSL", "skipping packaged bwrap test: this build has no")
+SKIP = re.compile(r"skipping .*", re.IGNORECASE)
 NEEDS_ROOT = ("skipping root metadata test: bwrap: setting up uid map",)
 
 
@@ -36,7 +40,7 @@ def build(cargo):
 
 
 def run(name, command, allowed):
-    """Run tests with their output shown. Return the problems found."""
+    """Run tests with their output shown. Return the problems and allowed skips."""
     print(f"\n== {name}", flush=True)
     proc = subprocess.run(
         command,
@@ -52,11 +56,10 @@ def run(name, command, allowed):
     if "test result: ok. 0 passed" in proc.stdout:
         problems.append("no test ran")
     # Parallel tests share the output, so a message can follow other text.
-    for line in proc.stdout.splitlines():
-        message = line[line.find("skipping ") :] if "skipping " in line else ""
-        if message and not message.startswith(allowed):
-            problems.append(message)
-    return [f"{name}: {problem}" for problem in problems]
+    skips = SKIP.findall(proc.stdout)
+    problems += [skip for skip in skips if not skip.startswith(allowed)]
+    expected = [skip for skip in skips if skip.startswith(EXPECTED)]
+    return [f"{name}: {problem}" for problem in problems], expected
 
 
 def main():
@@ -77,15 +80,21 @@ def main():
     tests, helper = build(cargo)
     env = ["env", f"CARGO_BIN_EXE_{PACKAGE}={helper}", f"PATH={os.environ['PATH']}"]
 
-    problems = run("ordinary user", [*env, tests, "--nocapture"], WINDOWS + NEEDS_ROOT)
-    problems += run(
-        "root", ["sudo", "-n", *env, tests, "--nocapture", ROOT_TEST], WINDOWS
+    problems, skips = run(
+        "ordinary user", [*env, tests, "--nocapture"], EXPECTED + NEEDS_ROOT
     )
+    root_problems, _ = run(
+        "root", ["sudo", "-n", *env, tests, "--nocapture", ROOT_TEST], ()
+    )
+    problems += root_problems
     print("\n== Summary")
+    for skip in skips:
+        print(f"SKIPPED {skip.removeprefix('skipping ')}")
     for problem in problems:
         print(f"FAILED  {problem}")
     if not problems:
-        print("Every sandbox test ran and passed, apart from any for WSL")
+        others = "Every other" if skips else "Every"
+        print(f"{others} sandbox test ran and passed")
     return int(bool(problems))
 
 

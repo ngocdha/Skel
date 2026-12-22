@@ -31,7 +31,8 @@ absolute directory to isolate experiments. It overrides inherited
 credentials outside the project. When a sandboxed profile could write
 the home, for example when Skel runs from `~` or the home sits under `/tmp`,
 Skel keeps the home read-only to commands, as Codex does for `.codex`. A
-profile that lists the home itself as writable is refused. Threads saved
+profile that lists the home or a folder in it as writable is refused, and so
+is a sandboxed run that starts in one. Threads saved
 before this change in such a setup no longer match their recorded route. To use a running local Responses server
 with direct tool calls, put its provider in `$SKEL_HOME/config.toml`.
 
@@ -84,7 +85,9 @@ Continue with `skel resume`.
 `exec`, `--json` and piped stdin select one unattended turn. Batch stdout
 carries JSONL objects with `version` equal to 1, a `type` and a `data` object.
 Read the ID from `thread.started.data.thread_id`. The final record is
-`turn.completed`, `turn.failed`, `turn.denied` or `turn.cancelled`. Startup
+`turn.completed`, `turn.failed`, `turn.denied` or `turn.cancelled`. A
+`request.retrying` record says that a request broke and is being sent again.
+At the prompt, a failed request prints its error and asks for the next line. Startup
 errors can exit before emitting any events. Diagnostics go to stderr.
 
 Under `skel_tools`, a server that a command starts with `&` outlives the
@@ -149,6 +152,7 @@ commands or file contents.
 - `model_requests` and `tokens` (`input`, `cached_input`, `output`,
   `reasoning`, `total`): the responses of this turn and the usage they
   reported, compaction requests included.
+- `reconnects`: requests sent again after the stream broke or the server failed.
 - `prompt_tokens_upper_bound`: the input tokens of the turn's first
   non-compaction request, or null when that request reports no usage. It
   bounds the size of the prompt plus tool declarations from above, since it
@@ -156,7 +160,8 @@ commands or file contents.
 - `compactions`: context compactions during the turn.
 - `cut_outputs`: tool results the model sees shortened, either by the tool
   itself, found by the marker it writes into the text, or by the model's
-  tool output limit when Core records the result in history.
+  tool output limit when Core records the result in history. Text that only
+  quotes a marker does not count.
 - `failed_patches`: patches refused for their `grammar`, because their
   `context` lines did not match, that failed while being applied (`apply`), or
   for another reason (`other`). A shell patch whose heredoc quoting breaks
@@ -168,7 +173,7 @@ commands or file contents.
   counts.
 - `rejected_arguments`: `count` of argument names a tool does not declare,
   their `names` when they look like identifiers, and `parse_errors`, the
-  results that start with `failed to parse function arguments`.
+  results that say the arguments were missing, malformed or of a wrong type.
 - `stop_reason`: `completed`, `failed`, `denied`, `cancelled` or
   `empty_answer`. A failure or cancellation with a known cause appends its
   code, as in `failed:context_window_exceeded` or `cancelled:interrupted`.
@@ -180,6 +185,33 @@ commands or file contents.
 | 2 | Argument parsing error |
 | 3 | A requested approval was denied, even if the turn failed afterwards |
 | 130 | Cancelled, including by SIGTERM or SIGHUP and after a denial |
+
+## Project permissions
+
+On every route, Skel refuses to start when a trusted project's `.codex` folder
+does one of the following, and names the file:
+
+- loosens the sandbox or turns on network access
+- changes approvals, the command environment or a feature that affects them
+- adds command rules, even ones that forbid commands
+
+A project may tighten the sandbox in ways that are certainly stricter: remove
+all write access with `sandbox_mode = "read-only"`, turn network access off, or
+add a sandbox to a profile that has none. Skel refuses other changes, such as
+removing one of several writable folders. Each writable folder protects its own
+`.codex`, so removing one inside another can leave that `.codex` writable.
+
+This is a design choice, not a fix for a Codex bug. Codex documents that a
+trusted project may choose these settings, and that the `.codex` folder closest
+to the working directory wins. The sandbox protects only the top-level
+`.codex`, so a command could write one in a subfolder and loosen the next run
+there. Skel gives up project-chosen permissions to rule that out.
+
+Put the settings in the Skel home instead. You can also set the project's
+`trust_level` to `"untrusted"` there, which ignores its `.codex` folders, but
+that has costs: Skel also ignores the project's `AGENTS.md`, and asks before
+more commands unless your profile sets `approval_policy`. An unattended run
+cannot answer, so there each request counts as a denial.
 
 ## Resume safely
 
@@ -283,7 +315,10 @@ the fallback does not fire again a few steps later.
 2. If the summary request fails, overflows or returns no valid summary, Skel
    masks older tool results instead, oldest first, until the request is
    under the mark. A masked result keeps its call and becomes a one-line
-   note. The rollout still holds the original.
+   note, which says that the call already ran. The rollout still holds the
+   original. When the server counted more tokens than the estimate of four
+   bytes each, the mark and the limits below shrink by the same ratio. If
+   there is nothing left to mask or cut, the turn ends.
 3. If the view is still over the mark, the results of the newest group are
    cut, head and tail, as shell output is. The largest results shrink
    first, so a short failing test beside a long log stays whole. The group
@@ -326,7 +361,8 @@ its number, a tab and the text, with a continuation note, and images on
 models that accept them. A line too long for a page gets a `sed` command
 that prints its start. The setting is part of the thread's route, so a
 thread started with it on does not resume with it off, or the other way
-round, without `--confirm-legacy-route`. A `hosted_responses` thread started
+round. Restore the setting to resume; `--confirm-legacy-route` does not
+override a recorded route. A `hosted_responses` thread started
 before the default changed was recorded with both off: set both to `false`
 in the profile to resume it as it was.
 
@@ -430,7 +466,8 @@ The result of `read` contains numbered UTF-8 text in `content` and a `next_offse
 to use for the next page, or `null` at EOF. The first line is 1. A page
 defaults to 200 lines. It stops at 200 lines, 16 KiB of JSON or the model's
 tool output limit, whichever comes first, so no line is cut from the middle.
-Each call scans at most 8 MiB plus one byte to detect overflow. A line too
+Each call scans at most 8 MiB plus one byte to detect overflow. A page that
+reaches the limit ends there and says so. A page that starts past it, a line too
 large to fit on its own, invalid UTF-8 or a NUL byte produces an error.
 
 **Both Chat routes are experimental** and new Chat work is
@@ -467,7 +504,8 @@ Device inference requires a numeric loopback address, an explicit port and
 the HTTP path `/v1`. Requests bypass inherited proxies and reject redirects.
 Model metadata comes from the bundled or explicitly selected file catalog.
 Set the window to match the loaded model. Project configuration cannot change
-the provider, wire, model, catalog or window. Device routes reject WebSockets,
+the provider, wire, model, catalog or window. [Project permissions](#project-permissions)
+are limited on every route. Device routes reject WebSockets,
 remote compaction, incremental tools and hosted search. On both device APIs Skel joins only leading
 plain developer messages to the base instructions for templates that accept
 one opening system message. Later instructions stay in order. The host waits
@@ -949,6 +987,8 @@ unnecessary.
 Copy the [example profile](studio.config.toml) once from the repository root.
 Match the model ID and port to the values Studio displays. Use a numeric
 loopback address in the URL. Keep the key out of TOML and shell startup files.
+Skel unsets every provider key it knows once a command's shell has started, but
+a command that may read a startup file can still print the key from it.
 
 ```sh
 mkdir -p -m 700 "${SKEL_HOME:-$HOME/.skel}"
@@ -1078,8 +1118,11 @@ The [Linux workflow](../../.github/workflows/skel-linux.yml) runs on GitHub's
 x86-64 Ubuntu 24.04 runner. Every pull request and push to `main` runs the
 suite above, unless only docs changed. It then runs
 [check_linux_sandbox.py](../../scripts/check_linux_sandbox.py), which fails if
-a sandbox test skipped itself. Tests for Windows Subsystem for Linux may skip.
-One test needs root, so the script runs it again with sudo.
+a sandbox test skipped itself unexpectedly. Tests for Windows Subsystem for
+Linux (WSL) may skip. So may `packaged_bwrap_rejects_tampering`, which needs a
+build with a bundled bubblewrap and its digest in `CODEX_BWRAP_SHA256`. This
+workflow has no such build, so it never runs that test. The summary lists every
+skip. One test needs root, so the script runs it again with sudo.
 
 Starting the workflow by hand also builds the release binary, records its
 SHA-256, runs the fixtures against it and runs Skel's release tests. That is
@@ -1230,16 +1273,19 @@ native x86-64 check.
 
 A rehearsal of the [Linux CI](#linux-ci) suite job passed the same day in an
 Ubuntu 24.04 ARM64 container with bubblewrap 0.9.0 and an empty build folder.
-All 12 steps of `test_skel.py` passed, including the two tests above, and no
-sandbox test skipped except one for WSL.
+All 12 steps of `test_skel.py` passed, including the two tests above. Of the
+sandbox tests that never ran, only one for WSL said so. The script missed those
+that skipped without a message: the other WSL tests and
+`packaged_bwrap_rejects_tampering`.
 
 The same job then passed on GitHub's native x86-64 runner, in
 [run 49753413752](https://github.com/ngocdha/Skel/actions/runs/49753413752).
-All 12 steps passed, including 131 recovery cases and 3,246 Core tests, and
-only the WSL sandbox test skipped. The runner had Ubuntu 24.04.5, Linux
-7.0.0-1020-azure, glibc 2.39, Rust 1.100.1, bubblewrap 0.9.0, 2 CPUs and 7.7 GB
-of memory. This was a development build without `--standalone`. The release
-job first ran for the [Phase 4 control](#phase-4-control).
+All 12 steps passed, including 131 recovery cases and 3,246 Core tests. The
+script again reported one WSL test and missed the same silent skips. The
+runner had Ubuntu 24.04.5, Linux 7.0.0-1020-azure, glibc 2.39, Rust 1.100.1,
+bubblewrap 0.9.0, 2 CPUs and 7.7 GB of memory. This was a development build
+without `--standalone`. The release job first ran for the
+[Phase 4 control](#phase-4-control).
 
 On 19 December the Phase 5 Stage A branch ran `python3 scripts/test_skel.py`
 on macOS 27.2.1 arm64 with Rust 1.100.1. All 14 steps passed, including

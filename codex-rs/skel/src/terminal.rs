@@ -42,6 +42,20 @@ impl fmt::Display for Outcome {
 
 impl std::error::Error for Outcome {}
 
+/// The model's side of a turn failed: the server refused, the stream broke for
+/// good or the context is full. The thread is intact, so someone at the prompt
+/// can go on.
+#[derive(Debug)]
+struct RequestFailed(String);
+
+impl fmt::Display for RequestFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RequestFailed {}
+
 /// What stopped the run from outside: Ctrl-C, or SIGTERM or SIGHUP by name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stop {
@@ -158,7 +172,7 @@ fn discard_typed_ahead() {}
 /// other than newline and tab, and invisible format characters such as bidi
 /// overrides, zero-width characters and tags. JSON and `Debug` leave the
 /// format characters as they are.
-fn printable(text: &str) -> String {
+pub fn printable(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         let hidden = matches!(c,
@@ -293,7 +307,15 @@ impl Terminal {
                 }
                 result = self.turn(thread, prompt, &mut denied, &mut running, &mut counters) => result,
             };
-            if let Err(err) = result {
+            // Someone at the prompt can try again, as after an empty answer.
+            let again = !self.batch
+                && !denied
+                && result.as_ref().is_err_and(|err| err.is::<RequestFailed>());
+            if let (true, Err(err)) = (again, &result) {
+                eprintln!("skel: {}", printable(&format!("{err:#}")));
+                // Settle the failed turn, but keep servers earlier turns started.
+                interrupt(thread, running, true, &mut counters).await;
+            } else if let Err(err) = result {
                 if !matches!(err.downcast_ref::<Outcome>(), Some(Outcome::Denied)) {
                     // SIGTERM and SIGHUP leave detached servers, as a failure does.
                     let keep = self.keep_background && stop != Some(Stop::CtrlC);
@@ -444,10 +466,20 @@ impl Terminal {
                 EventMsg::ElicitationRequest(_) => bail!("unsupported MCP elicitation"),
                 EventMsg::PermissionReplyError { message } => bail!("{message}"),
                 EventMsg::TurnAborted(_) => return Err(Outcome::Cancelled.into()),
-                EventMsg::Error(e) => bail!("{}", e.message),
+                EventMsg::StreamError(e) => {
+                    let mut message = e.message;
+                    if let Some(details) = e.additional_details {
+                        message = format!("{message}: {details}");
+                    }
+                    if !self.batch {
+                        eprintln!("{}", printable(&message));
+                    }
+                    self.emit("request.retrying", json!({"message":message}))?;
+                }
+                EventMsg::Error(e) => return Err(RequestFailed(e.message).into()),
                 EventMsg::TurnComplete(e) => {
                     if let Some(error) = e.error {
-                        bail!("{}", error.message);
+                        return Err(RequestFailed(error.message).into());
                     }
                     let answer = e.last_agent_message.filter(|m| !m.trim().is_empty());
                     if let Some(message) = &answer {

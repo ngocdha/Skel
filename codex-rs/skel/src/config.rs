@@ -8,6 +8,7 @@ use anyhow::bail;
 use anyhow::ensure;
 use codex_cloud_config::managed_config_bundle_loader_for_storage;
 use codex_config::ApplicationRequirementsToml;
+use codex_config::ConfigLayerSource;
 use codex_config::LoaderOverrides;
 use codex_config::NetworkDomainPermissionToml;
 use codex_config::ProfileV2Name;
@@ -446,7 +447,6 @@ pub async fn load(
         }
         None => AbsolutePathBuf::current_dir()?,
     };
-    let profile_file = format!("{profile}.config.toml");
     let claude = profile.to_string() == "claude";
     let chatgpt = profile.to_string() == "chatgpt";
     let path = resolve_profile_v2_config_path(&home, &profile);
@@ -567,20 +567,33 @@ pub async fn load(
         );
         Default::default()
     };
-    let mut config = ConfigBuilder::default()
-        .codex_home(home.to_path_buf())
-        .loader_overrides(loader)
-        .harness_overrides(ConfigOverrides {
-            cwd: Some(cwd.to_path_buf()),
-            codex_self_exe: paths.codex_self_exe,
-            codex_linux_sandbox_exe: paths.codex_linux_sandbox_exe,
-            ephemeral: Some(ephemeral),
-            ..Default::default()
-        })
-        .strict_config(true)
-        .cloud_config_bundle(cloud)
+    let builder = |loader: LoaderOverrides| {
+        ConfigBuilder::default()
+            .codex_home(home.to_path_buf())
+            .loader_overrides(loader)
+            .harness_overrides(ConfigOverrides {
+                cwd: Some(cwd.to_path_buf()),
+                codex_self_exe: paths.codex_self_exe.clone(),
+                codex_linux_sandbox_exe: paths.codex_linux_sandbox_exe.clone(),
+                ephemeral: Some(ephemeral),
+                ..Default::default()
+            })
+            .strict_config(true)
+            .cloud_config_bundle(cloud.clone())
+    };
+    let mut config = builder(loader.clone())
         .build_with_validation(|resolved, _, _| validate(resolved))
         .await?;
+    let projects = project_folders(&config);
+    if !projects.is_empty() {
+        let own = builder(LoaderOverrides {
+            ignore_project_config: true,
+            ..loader
+        })
+        .build()
+        .await?;
+        refuse_project_permissions(&config, &own, &projects)?;
+    }
     ensure!(
         config.responses_temperature == base.responses.as_ref().and_then(|r| r.temperature),
         "project configuration cannot change responses.temperature"
@@ -816,7 +829,7 @@ pub async fn load(
             }
         }
     }
-    protect_home(&mut config, &home, &profile_file)?;
+    protect_home(&mut config, &home)?;
     config.mcp_servers.set(Default::default())?;
     config.web_search_mode.set(WebSearchMode::Disabled)?;
     config.web_search_mode_was_explicit = true;
@@ -859,27 +872,131 @@ pub async fn load(
     Ok(config)
 }
 
-/// Paths under the home that a command could use to change the next run.
-const HOME_PROBES: &[&str] = &[
-    "",
-    "config.toml",
-    ".env",
-    "auth.json",
-    "sessions",
-    "shell_snapshots",
-    "skel-output",
-    "tmp",
-];
+/// The `.codex` folders of the project whose settings apply. An untrusted
+/// project has none.
+fn project_folders(config: &Config) -> Vec<AbsolutePathBuf> {
+    config
+        .config_layer_stack
+        .layers_low_to_high()
+        .filter(|layer| matches!(layer.name, ConfigLayerSource::Project { .. }))
+        .filter_map(|layer| layer.config_folder())
+        .collect()
+}
+
+/// Whether `project` certainly allows nothing that `user` refuses. It may drop
+/// all write access, turn the network off, or restrict a user without a
+/// sandbox. Dropping only some writable folders does not count: each one
+/// protects its own `.codex`, which a wider folder around it would not.
+fn is_stricter(project: &PermissionProfile, user: &PermissionProfile) -> bool {
+    let (
+        PermissionProfile::Managed { .. },
+        PermissionProfile::Managed { .. } | PermissionProfile::Disabled,
+    ) = (project, user)
+    else {
+        return false;
+    };
+    if matches!(user, PermissionProfile::Disabled) {
+        return true;
+    }
+    if project.network_sandbox_policy().is_enabled() && !user.network_sandbox_policy().is_enabled()
+    {
+        return false;
+    }
+    let project = project.file_system_sandbox_policy();
+    let user = user.file_system_sandbox_policy();
+    // Without write grants, dropping a read rule cannot uncover a writable
+    // folder. Dropping a deny rule could uncover a readable one.
+    project == user
+        || project.kind == user.kind
+            && project.glob_scan_max_depth == user.glob_scan_max_depth
+            && project
+                .entries
+                .iter()
+                .all(|entry| !entry.access.can_write() && user.entries.contains(entry))
+            && user
+                .entries
+                .iter()
+                .all(|entry| entry.access.can_read() || project.entries.contains(entry))
+}
+
+/// Whether the project only makes the sandbox stricter. Everything else in the
+/// permissions must be equal, since approvals and environments have no plain
+/// order.
+fn only_tightens_sandbox(config: &Config, own: &Config) -> bool {
+    let project = config.permissions.effective_permission_profile();
+    // Give both the same sandbox to compare the remaining settings.
+    let (mut left, mut right) = (config.permissions.clone(), own.permissions.clone());
+    is_stricter(&project, &own.permissions.effective_permission_profile())
+        && left.set_permission_profile(project.clone()).is_ok()
+        && right.set_permission_profile(project).is_ok()
+        && left == right
+}
+
+/// Refuse a project that loosens what commands may do. Codex lets a trusted
+/// project choose its sandbox, approvals and rules, and loads them from every
+/// `.codex` folder down to the working directory. Skel deliberately does not:
+/// commands can write such a folder below the top of a checkout, and a pull can
+/// bring one, so it could free the next run from its sandbox. One that is
+/// certainly stricter is accepted. `own` is the same configuration without the project.
+/// Comparing the two results covers every setting that reaches them.
+fn refuse_project_permissions(
+    config: &Config,
+    own: &Config,
+    projects: &[AbsolutePathBuf],
+) -> anyhow::Result<()> {
+    let changed_feature = OPTIONAL.iter().any(|feature| {
+        !STAGE_A_DEFAULTS.contains(feature)
+            && config.features.enabled(*feature) != own.features.enabled(*feature)
+    });
+    let mut rules = None;
+    for folder in projects {
+        let dir = folder.join("rules");
+        match std::fs::read_dir(dir.as_path()) {
+            Ok(entries) => {
+                for entry in entries {
+                    let path = entry
+                        .with_context(|| format!("read {}", dir.display()))?
+                        .path();
+                    if path.extension().is_some_and(|ext| ext == "rules") {
+                        rules = Some(path);
+                    }
+                }
+            }
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(err) => return Err(err).with_context(|| format!("read {}", dir.display())),
+        }
+    }
+    let source = match rules {
+        Some(path) => path.display().to_string(),
+        None if changed_feature
+            || (config.permissions != own.permissions && !only_tightens_sandbox(config, own)) =>
+        {
+            projects
+                .iter()
+                .map(|folder| folder.join("config.toml").display().to_string())
+                .collect::<Vec<_>>()
+                .join(" or ")
+        }
+        None => return Ok(()),
+    };
+    bail!(
+        "project settings cannot loosen the sandbox or network access, or change approvals, \
+         the command environment or command rules: see {source}. Move them to the Skel home. \
+         Setting the project's trust_level to \"untrusted\" there also works, but it ignores \
+         the project's AGENTS.md too and asks before more commands unless the profile sets \
+         approval_policy"
+    )
+}
 
 /// Keep Skel's home read-only to commands, as Core keeps `.codex`. A writable
 /// root such as the user's home, `/tmp` or `$TMPDIR` can contain it, and a
 /// command there could rewrite a profile or replace the patch helper.
 /// Profiles without a filesystem sandbox already grant everything.
-fn protect_home(
-    config: &mut Config,
-    home: &AbsolutePathBuf,
-    profile_file: &str,
-) -> anyhow::Result<()> {
+fn protect_home(config: &mut Config, home: &AbsolutePathBuf) -> anyhow::Result<()> {
     let profile = config.permissions.permission_profile().clone();
     let (mut fs, network) = profile.to_runtime_permissions();
     if fs.has_full_disk_write_access() {
@@ -892,19 +1009,15 @@ fn protect_home(
     {
         spellings.push(AbsolutePathBuf::from_absolute_path(resolved)?);
     }
+    // A path in the home is writable when the home is, or when a writable
+    // folder lies inside it, such as a working directory of `rules`.
     let writable = |fs: &FileSystemSandboxPolicy| {
+        let roots = fs.get_writable_roots_with_cwd(&cwd);
         spellings.iter().any(|home| {
-            HOME_PROBES
-                .iter()
-                .chain(std::iter::once(&profile_file))
-                .any(|name| {
-                    let path = if name.is_empty() {
-                        home.clone()
-                    } else {
-                        home.join(name)
-                    };
-                    fs.can_write_local_path_with_cwd(path.as_path(), &cwd)
-                })
+            fs.can_write_local_path_with_cwd(home.as_path(), &cwd)
+                || roots
+                    .iter()
+                    .any(|root| root.root.as_path().starts_with(home.as_path()))
         })
     };
     if !writable(&fs) {
@@ -929,7 +1042,7 @@ fn protect_home(
     ensure!(
         !writable(&config.permissions.file_system_sandbox_policy()),
         "the filesystem policy lets commands write the Skel home {}; \
-         remove it from writable_roots or move SKEL_HOME",
+         run from a folder outside it, remove it from writable_roots or move SKEL_HOME",
         home.display()
     );
     Ok(())
@@ -937,8 +1050,13 @@ fn protect_home(
 
 #[cfg(test)]
 mod tests {
+    use super::FileSystemAccessMode;
+    use super::FileSystemSandboxEntry;
+    use super::FileSystemSandboxPolicy;
+    use super::PermissionProfile;
     use super::Route;
     use super::create_home;
+    use super::is_stricter;
     use super::load;
     use super::loopback;
     use super::network_policy;
@@ -952,6 +1070,7 @@ mod tests {
     use codex_model_provider_info::ModelProviderInfo;
     use codex_model_provider_info::ValidatedRoute;
     use codex_model_provider_info::WireApi;
+    use codex_protocol::permissions::NetworkSandboxPolicy;
 
     #[cfg(unix)]
     #[test]
@@ -1376,6 +1495,212 @@ base_url = "http://127.0.0.1:9999/v1"
             );
             assert!(policy.can_read_local_path_with_cwd(path.as_path(), cwd.as_path()));
         }
+        Ok(())
+    }
+
+    /// Load a `workspace-write` profile for `cwd`, with extra user settings.
+    async fn load_workspace_write(
+        home: &AbsolutePathBuf,
+        cwd: &std::path::Path,
+        user: &str,
+    ) -> anyhow::Result<codex_core_api::Config> {
+        std::fs::create_dir_all(home)?;
+        std::fs::write(
+            home.join("config.toml"),
+            format!(
+                "[model_providers.fixture]\nname = 'fixture'\nbase_url = 'http://127.0.0.1:9999/v1'\n{user}"
+            ),
+        )?;
+        std::fs::write(
+            home.join("test.config.toml"),
+            "model = 'fixture'\nmodel_provider = 'fixture'\nsandbox_mode = 'workspace-write'\n",
+        )?;
+        Box::pin(load(
+            home.clone(),
+            "test".parse()?,
+            Arg0DispatchPaths::default(),
+            true,
+            Some(cwd.to_path_buf()),
+        ))
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_home_folder_cannot_be_the_working_directory() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let home = root.join(".skel");
+        for folder in ["", "rules", "skills/mine", "sessions/2026/12", "anything"] {
+            let cwd = home.as_path().join(folder);
+            std::fs::create_dir_all(&cwd)?;
+            let error = load_workspace_write(&home, &cwd, "")
+                .await
+                .expect_err(folder)
+                .to_string();
+            assert!(error.contains("write the Skel home"), "{folder}: {error}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_project_cannot_change_what_commands_may_do() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let home = root.join("home");
+        let work = root.join("work");
+        let sub = work.join("sub");
+        std::fs::create_dir_all(sub.join(".codex/rules"))?;
+        // Trust covers a subfolder only through a real repository.
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&work)
+            .status()?;
+        assert!(git.success());
+        let trust =
+            |level: &str| format!("[projects.'{}']\ntrust_level = '{level}'\n", work.display());
+        let settings = sub.join(".codex/config.toml");
+        for (project, allowed) in [
+            ("sandbox_mode = 'danger-full-access'\n", false),
+            ("approval_policy = 'never'\n", false),
+            ("[sandbox_workspace_write]\nwritable_roots = ['/']\n", false),
+            ("[sandbox_workspace_write]\nnetwork_access = true\n", false),
+            (
+                "[shell_environment_policy.set]\nLD_PRELOAD = '/x.so'\n",
+                false,
+            ),
+            ("[features]\nuse_legacy_landlock = true\n", false),
+            // A read-only sandbox applies, unless something else comes with it.
+            ("sandbox_mode = 'read-only'\n", true),
+            (
+                "[sandbox_workspace_write]\nexclude_slash_tmp = true\n",
+                false,
+            ),
+            (
+                "sandbox_mode = 'read-only'\napproval_policy = 'never'\n",
+                false,
+            ),
+            (
+                "[sandbox_workspace_write]\nexclude_slash_tmp = true\nwritable_roots = ['/opt']\n",
+                false,
+            ),
+            (
+                "[sandbox_workspace_write]\nexclude_slash_tmp = true\nnetwork_access = true\n",
+                false,
+            ),
+            // Settings that leave the permissions alone still apply.
+            ("[features]\nskel_tools = true\n", true),
+        ] {
+            std::fs::write(&settings, project)?;
+            let result = load_workspace_write(&home, sub.as_path(), &trust("trusted")).await;
+            match result {
+                Ok(config) => {
+                    assert!(allowed, "{project}");
+                    assert_eq!(super::project_folders(&config), [sub.join(".codex")]);
+                    // The stricter setting must take effect, not just load.
+                    let policy = config.permissions.file_system_sandbox_policy();
+                    let writable = |path: &std::path::Path| {
+                        policy.can_write_local_path_with_cwd(path, sub.as_path())
+                    };
+                    assert_eq!(
+                        writable(sub.join("x").as_path()),
+                        !project.contains("read-only"),
+                        "{project}"
+                    );
+                }
+                Err(error) => {
+                    let error = format!("{error:#}");
+                    assert!(!allowed, "{project}: {error}");
+                    assert!(error.contains("project settings cannot loosen"), "{error}");
+                }
+            }
+            // An untrusted project's settings are ignored.
+            load_workspace_write(&home, sub.as_path(), &trust("untrusted")).await?;
+        }
+        std::fs::remove_file(&settings)?;
+        load_workspace_write(&home, sub.as_path(), &trust("trusted")).await?;
+        std::fs::write(
+            sub.join(".codex/rules/allow.rules"),
+            "prefix_rule(pattern=['touch'], decision='allow')\n",
+        )?;
+        let error = load_workspace_write(&home, sub.as_path(), &trust("trusted"))
+            .await
+            .expect_err("project rules")
+            .to_string();
+        assert!(error.contains("allow.rules"), "{error}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_project_can_turn_the_network_off() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let work = root.join("work");
+        std::fs::create_dir_all(work.join(".codex"))?;
+        std::fs::write(
+            work.join(".codex/config.toml"),
+            "[sandbox_workspace_write]\nnetwork_access = false\n",
+        )?;
+        let user = format!(
+            "[sandbox_workspace_write]\nnetwork_access = true\n[projects.'{}']\ntrust_level = 'trusted'\n",
+            work.display()
+        );
+        let config = load_workspace_write(&root.join("home"), work.as_path(), &user).await?;
+        let profile = config.permissions.effective_permission_profile();
+        assert!(!profile.network_sandbox_policy().is_enabled());
+        Ok(())
+    }
+
+    #[test]
+    fn a_stricter_sandbox_never_adds_access() -> anyhow::Result<()> {
+        use FileSystemAccessMode::*;
+        let profile = |entries: &[(&str, FileSystemAccessMode)], network| {
+            let entries = entries
+                .iter()
+                .map(|(path, access)| {
+                    let path = AbsolutePathBuf::from_absolute_path(path)?;
+                    Ok(FileSystemSandboxEntry::new(path.into(), *access))
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            anyhow::Ok(PermissionProfile::from_runtime_permissions(
+                &FileSystemSandboxPolicy::restricted(entries),
+                network,
+            ))
+        };
+        let (on, off) = (
+            NetworkSandboxPolicy::Enabled,
+            NetworkSandboxPolicy::Restricted,
+        );
+        let read = profile(&[("/", Read)], off)?;
+        let user = profile(
+            &[("/", Read), ("/a", Write), ("/a/b", Write), ("/s", Deny)],
+            off,
+        )?;
+        for (project, expected) in [
+            (user.clone(), true),
+            (profile(&[("/", Read), ("/s", Deny)], off)?, true),
+            // Uncovers a denied folder.
+            (read.clone(), false),
+            // Leaves /a/b/.codex writable through /a.
+            (
+                profile(&[("/", Read), ("/a", Write), ("/s", Deny)], off)?,
+                false,
+            ),
+            // Adds a readable folder inside a denied one.
+            (
+                profile(&[("/", Read), ("/s", Deny), ("/s/x", Read)], off)?,
+                false,
+            ),
+            (profile(&[("/", Read), ("/s", Deny)], on)?, false),
+            (PermissionProfile::Disabled, false),
+        ] {
+            assert_eq!(is_stricter(&project, &user), expected, "{project:?}");
+        }
+        assert!(is_stricter(&read, &PermissionProfile::Disabled));
+        assert!(is_stricter(&read, &profile(&[("/", Read)], on)?));
+        assert!(!is_stricter(&PermissionProfile::Disabled, &read));
+        let external = PermissionProfile::External { network: off };
+        assert!(!is_stricter(&external, &user));
+        assert!(!is_stricter(&read, &external));
         Ok(())
     }
 
