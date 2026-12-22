@@ -970,7 +970,7 @@ uncached.
      so the verifier must take it from that request's usage.
    - The runner was written on 22 December 2026 as
      [`qualify_skel_deepseek_checkpoint.py`](scripts/qualify_skel_deepseek_checkpoint.py).
-     It has not been run on DeepSeek yet. The task is a synthetic survey of
+     The task is a synthetic survey of
      forty reports read in order, with a trigger of 24,000 tokens, a ticket
      shown once at the start and a rule against notes in files. The prompt
      never mentions `checkpoint`. A cold resume then asks for the ticket,
@@ -980,6 +980,39 @@ uncached.
      ran first and a turn that ended early at 85%. The first rehearsal hung
      on a parsing mistake in the runner, which a paid run would have hit
      too.
+   - **It passed once on DeepSeek Flash, on Linux, on 22 December 2026.**
+     The [results](docs/skel/README.md#check-the-checkpoint-and-the-meter)
+     have the numbers. Against the questions above:
+     - The model called `checkpoint` before the fallback ran, once, at a
+       reading of 98% and after readings of 86%, 90% and 94%. The view was
+       installed and the fallback never ran. One more report would have
+       started it, so the model had the room this step asks for and used
+       all of it.
+     - The task completed with the early fact intact. The summary held the
+       ticket and the first key in 1,789 bytes, and the model wrote no
+       notes to files.
+     - A cold resume returned the ticket and sent about what the last
+       request sent, 19,939 input tokens after 20,077. Only 2,816 of them
+       were cached. Offline the resumed request repeats the last one item
+       for item, so this run does not say why. It may bear on the open
+       question below about what a cold resume renders.
+     - The model did not end its turn early in either run. The survey
+       ended at 84% and the repair at 2%.
+     - The short repair passed with the meter on every step and no
+       `checkpoint` call.
+     - The summary request's cached tokens were settled on 21 December by
+       the compaction trial, as step 1 records.
+   - **What one run does not show.** Whether the model calls this late
+     every time, how often it calls at all, and whether it would call on a
+     window of the real size, where 15% is about 37,000 tokens. Repeat the
+     run before the default changes. The first run cost about 1.5 cents at
+     the prices above.
+   - **Two things to look at.** If the model keeps calling at 95% or
+     later, name a point in the description that leaves room, or count the
+     reading against a mark below the trigger. The accepted result reads
+     low by the tool declarations, about 2,600 tokens, because Skel's
+     estimate of a view leaves them out. On the small window that was 9%
+     against 19% on the next response.
 
 **Fixtures.** Add these to the [recovery suite](scripts/verify_skel_recovery.py).
 The fallback cases run on both wires, since that behavior changes on Chat

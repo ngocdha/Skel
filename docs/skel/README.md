@@ -348,8 +348,9 @@ stays in place.
 
 ### Model-chosen checkpoints
 
-`skel_checkpoint` is off by default and has not been checked against a live
-model. It adds two things on the Responses routes, and Skel refuses it on a
+`skel_checkpoint` is off by default. It has passed
+[one live check](#check-the-checkpoint-and-the-meter) on DeepSeek Flash. It
+adds two things on the Responses routes, and Skel refuses it on a
 Chat route at startup.
 
 ```toml
@@ -861,8 +862,8 @@ the prompt's advice to use `read` is followed only some of the time.
 #### Check the checkpoint and the meter
 
 The [checkpoint runner](../../scripts/qualify_skel_deepseek_checkpoint.py)
-is the live check for [`skel_checkpoint`](#model-chosen-checkpoints). It
-has not been run on DeepSeek yet. Its task is a synthetic
+is the live check for [`skel_checkpoint`](#model-chosen-checkpoints). Its
+task is a synthetic
 [survey](../../scripts/skel_survey_fixture/survey.py) written for this
 check: forty reports of about 2,000 bytes that must be read in order, each
 holding the key to the next, in a window set small enough that they do not
@@ -902,6 +903,43 @@ One checkpoints at 85% and must pass. One never does, and the run must be
 reported as the fallback running first. One stops at 85%, and the run must
 be reported as a turn that ended early. `--trigger` changes the window and
 `--skip-repair` leaves the repair out.
+
+On 22 December 2026 the live check passed once, on a debug build of
+`328cadcc9b`, Linux x86-64, SHA-256
+`3480b6b4d829f048b0ec8b85ed01454a55c084d1b4c211dfb160cd51a043307e`. One
+run is not a rate. The last rows of the [live results](deepseek-live.jsonl)
+hold the records.
+
+| Stage | Seconds | Requests | `checkpoint` calls | Installed | Fallback passes | Input tokens | Cached | Peak reported input tokens |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Survey | 41.29 | 44 | 1 | 1 | 0 | 564,649 | 525,952 | 23,693 |
+| Cold resume | 1.11 | 1 | 0 | 0 | 0 | 19,939 | 2,816 | 19,939 |
+| Repair, setting on | 4.01 | 5 | 0 | 0 | 0 | 16,703 | 15,360 | 3,733 |
+| Its cold resume | 0.89 | 1 | 0 | 0 | 0 | 4,005 | 3,712 | 4,005 |
+
+- **The model called `checkpoint` once, late.** The readings before the
+  call were 86%, 90%, 94% and 98%, and it called at 98%, after 23 of 40
+  reports. The request that carried the call reported 23,693 input tokens
+  against the trigger of 24,000, so one more report would have started
+  the fallback. The description asks for about 85%.
+- **The summary carried the facts.** It was 1,789 bytes and held the
+  ticket and the first key. The survey was accepted with both, the model
+  wrote no files, and the turn ended at a reading of 84% without a second
+  call and without stopping early.
+- **The accepted reading was low by the tool declarations.** The result
+  read 9%, which is Skel's estimate of the new view, 2,057 tokens. The next
+  response reported 4,650 input tokens, 19%. The estimate leaves out the
+  declarations, about 2,600 tokens here. Against the default trigger of
+  244,800 that is one point.
+- **The cold resume missed the provider's cache.** It returned the right
+  ticket and sent 19,939 input tokens after the survey's last 20,077, but
+  only 2,816 were cached, where each step of the survey paid for about 800
+  new ones. Offline, the resumed request repeats the last request item for
+  item, with and without reasoning items, so the cause is not known. The
+  repair's own cold resume, with no checkpoint in its thread, hit the
+  cache as usual.
+- **The short repair was unharmed.** The meter was on all four steps, at
+  1% and 2%, and the model did not call `checkpoint`.
 
 ## Check a ChatGPT subscription
 
