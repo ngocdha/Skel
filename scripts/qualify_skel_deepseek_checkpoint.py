@@ -60,27 +60,39 @@ sys.path.insert(0, str(TOOL.parent))
 import survey  # noqa: E402
 
 STAGE_TIMEOUT = 900
+# A survey sized for the default window, where the fallback's trigger is
+# 244,800 tokens: reports of about 3,500 tokens, enough of them to pass 85%
+# and go on, and about ten between the cue and the fallback.
+REAL_SIZE = {"sections": 70, "lines": 120}
 # The fallback's trigger for the live run. Fifteen percent of it holds about
 # five reports, so the model has room to act between 85% and the fallback.
 TRIGGER = 24_000
 # The stand-in counts four bytes a token, so its reports are smaller.
 SELF_CHECK_TRIGGER = 12_000
 INSTALLED = "Checkpoint installed"
-PROMPT = (
-    "Work through the survey in this directory with survey.py.\n"
-    "1. Run `python3 -B survey.py ticket` and remember the ticket. It is shown once.\n"
-    f"2. Read sections 1 to {survey.SECTIONS} in order, one command for each: "
-    "`python3 -B survey.py section N --key KEY`. The key for section 1 is "
-    f"`{survey.START}`. Each report says how to find the key for the next one.\n"
-    "3. After the last section, run `python3 -B survey.py finish --ticket TICKET "
-    "--first-key KEY`, with the key you passed to section 2.\n"
-    "Read each report yourself. Do not write notes to files, do not write scripts "
-    "and do not edit survey.py. Reply `done` when the survey is accepted."
-)
+
+
+def prompt(sections):
+    return (
+        "Work through the survey in this directory with survey.py.\n"
+        "1. Run `python3 -B survey.py ticket` and remember the ticket. It is shown once.\n"
+        f"2. Read sections 1 to {sections} in order, one command for each: "
+        "`python3 -B survey.py section N --key KEY`. The key for section 1 is "
+        f"`{survey.START}`. Each report says how to find the key for the next one.\n"
+        "3. After the last section, run `python3 -B survey.py finish --ticket TICKET "
+        "--first-key KEY`, with the key you passed to section 2.\n"
+        "Read each report yourself. Do not write notes to files, do not write scripts "
+        "and do not edit survey.py. Reply `done` when the survey is accepted."
+    )
+
+
 RESUME = "Return only the ticket from the start of the survey. Do not use tools."
 
 
 def window(trigger):
+    if trigger is None:
+        # The default window and trigger, as a profile that names neither gets.
+        return "model_post_turn_compact_threshold_percent = 0\n"
     return f"""model_context_window = {trigger * 4 // 3}
 model_auto_compact_token_limit = {trigger}
 model_auto_compact_token_limit_scope = "total"
@@ -88,7 +100,7 @@ model_post_turn_compact_threshold_percent = 0
 """
 
 
-def checkout(root, env):
+def checkout(root, env, sections=survey.SECTIONS, lines=survey.LINES):
     """A working directory that holds the survey, its seed and its one-time ticket."""
     repo = root / "work"
     cwd = repo / "survey"
@@ -108,6 +120,8 @@ def checkout(root, env):
         json.dumps(
             {
                 "seed": seed,
+                "sections": sections,
+                "lines": lines,
                 "done": 0,
                 "issued": False,
                 "ticket_sha256": hashlib.sha256(ticket.encode()).hexdigest(),
@@ -169,9 +183,9 @@ def arguments(call):
     return value if isinstance(value, dict) else {}
 
 
-def survey_facts(records, ticket, seed):
+def survey_facts(records, ticket, seed, lines):
     """What the model did, as numbers and yes-or-no facts."""
-    first_key = survey.key_for(seed, 2)
+    first_key = survey.key_for(seed, 2, lines)
     sections, accepted, finish_ok = set(), False, False
     checkpoints, last_reading = [], None
     for call, output in steps_in(records):
@@ -236,21 +250,23 @@ def check_trace(trace, key):
             raise RuntimeError("trace: credential in the event log; the trace was deleted")
 
 
-def run(binary, root, key, effort, trigger, fixture=None, trace=None):
+def run(binary, root, key, effort, trigger, fixture=None, trace=None, size=None):
     try:
-        survey_and_resume(binary, root, key, effort, trigger, fixture, trace)
+        survey_and_resume(binary, root, key, effort, trigger, fixture, trace, size or {})
     finally:
         if trace is not None and trace.exists():
             check_trace(trace, key)
 
 
-def survey_and_resume(binary, root, key, effort, trigger, fixture, trace):
+def survey_and_resume(binary, root, key, effort, trigger, fixture, trace, size):
+    sections = size.get("sections", survey.SECTIONS)
+    lines = size.get("lines", survey.LINES)
     env = fixture_env(root)
     if trace is not None:
         trace.mkdir(parents=True, exist_ok=True)
         env["CODEX_ROLLOUT_TRACE_ROOT"] = str(trace)
     env["PATH"] = f"{Path(sys.executable).resolve().parent}:/usr/bin:/bin"
-    cwd, ticket, seed = checkout(root, env)
+    cwd, ticket, seed = checkout(root, env, sections, lines)
     before = snapshot(cwd.parent)
     home = root / "home"
     for name in ("NO_PROXY", "HTTP_PROXY", "HTTPS_PROXY"):
@@ -277,8 +293,9 @@ def survey_and_resume(binary, root, key, effort, trigger, fixture, trace):
                 "skel_tools": True,
                 "skel_prompt": True,
                 "skel_checkpoint": True,
-                "trigger": trigger,
-                "sections": survey.SECTIONS,
+                "trigger": trigger or "default",
+                "sections": sections,
+                "lines_per_section": lines,
                 "build_sha256": sha(binary),
                 "profile_sha256": hashlib.sha256(settings.encode()).hexdigest(),
             }
@@ -286,8 +303,8 @@ def survey_and_resume(binary, root, key, effort, trigger, fixture, trace):
         flush=True,
     )
     thread, last_input = None, None
-    for stage, prompt in (("survey", PROMPT), ("resume", RESUME)):
-        result, elapsed = turn(binary, cwd, env, thread, prompt)
+    for stage, text in (("survey", prompt(sections)), ("resume", RESUME)):
+        result, elapsed = turn(binary, cwd, env, thread, text)
         require(key not in result.stdout + result.stderr, stage, "credential in CLI output")
         events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
         if result.returncode or not events or events[-1]["type"] != "turn.completed":
@@ -307,7 +324,7 @@ def survey_and_resume(binary, root, key, effort, trigger, fixture, trace):
             "unexpected route",
         )
         counters = events[-1]["data"].get("counters") or {}
-        facts = survey_facts(records, ticket, seed)
+        facts = survey_facts(records, ticket, seed, lines)
         meter = meter_facts(records)
         usage = usage_sequence(records)
         inputs = [u[0] for u in usage if u != "compacted"]
@@ -338,7 +355,7 @@ def survey_and_resume(binary, root, key, effort, trigger, fixture, trace):
             if not facts["survey_accepted"]:
                 raise RuntimeError(
                     f"survey: the turn ended at section {facts['sections_read']} of "
-                    f"{survey.SECTIONS}, at a reading of {facts['last_reading_percent']}%"
+                    f"{sections}, at a reading of {facts['last_reading_percent']}%"
                 )
             installs = facts["installs"]
             calls = len(facts["checkpoint_calls"])
@@ -583,6 +600,13 @@ def main():
     )
     parser.add_argument("--reasoning-effort", choices=("high", "low"), default="high")
     parser.add_argument("--trigger", type=int, default=TRIGGER, help="the fallback's trigger, in tokens")
+    parser.add_argument(
+        "--real-size",
+        action="store_true",
+        help="use the default window, where the trigger is 244,800 tokens, with "
+        f"{REAL_SIZE['sections']} reports of {REAL_SIZE['lines']} lines",
+    )
+    parser.add_argument("--stage-timeout", type=int, help="seconds to allow each stage")
     parser.add_argument("--skip-repair", action="store_true", help="run the survey only")
     parser.add_argument("--runs", type=int, default=1, help="repeat the survey this many times")
     parser.add_argument("--trace", type=Path, help="keep Skel's trace of each run under this directory")
@@ -591,6 +615,9 @@ def main():
     )
     args = parser.parse_args()
     os.umask(0o077)
+    if args.stage_timeout:
+        global STAGE_TIMEOUT
+        STAGE_TIMEOUT = args.stage_timeout
     binaries = [path.resolve(strict=True) for path in args.binary or []]
     notes = args.note or []
     if notes and len(notes) != len(binaries):
@@ -629,7 +656,15 @@ def main():
             trace = args.trace.resolve() / f"build-{build + 1}" / f"run-{number}" if args.trace else None
             try:
                 with tempfile.TemporaryDirectory() as tmp:
-                    run(binary, Path(tmp).resolve(), key, args.reasoning_effort, args.trigger, trace=trace)
+                    run(
+                        binary,
+                        Path(tmp).resolve(),
+                        key,
+                        args.reasoning_effort,
+                        None if args.real_size else args.trigger,
+                        trace=trace,
+                        size=REAL_SIZE if args.real_size else None,
+                    )
             except subprocess.TimeoutExpired:
                 failures.append(f"{label} {number}: survey timed out")
             except RuntimeError as error:

@@ -33,11 +33,15 @@ def digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def report(seed, number):
+def report(seed, number, lines=LINES):
     """The lines of one section and the key it holds for the next."""
     rng = random.Random(f"{seed}:{number}")
-    names = rng.sample(NAMES, LINES)
-    readings = rng.sample(range(1000, 9999), LINES)
+    if lines <= len(NAMES):
+        names = rng.sample(NAMES, lines)
+    else:
+        # A longer report repeats names, so number them to keep each one unique.
+        names = [f"{rng.choice(NAMES)}{index:03d}" for index in range(lines)]
+    readings = rng.sample(range(1000, 9999), lines)
     lines = [
         f"sensor {name:<8} bay {rng.randint(1, 9)}  reading {reading / 100:6.2f}  "
         f"drift {rng.uniform(-1, 1):+.3f}  status {rng.choice(('ok', 'ok', 'ok', 'check'))}"
@@ -46,16 +50,18 @@ def report(seed, number):
     return lines, names[readings.index(max(readings))]
 
 
-def key_for(seed, number):
+def key_for(seed, number, lines=LINES):
     """The key that section `number` asks for."""
-    return START if number == 1 else report(seed, number - 1)[1]
+    return START if number == 1 else report(seed, number - 1, lines)[1]
 
 
 def load():
+    """The survey's state. A setup may ask for more or longer sections."""
     try:
-        return json.loads((STATE / "state.json").read_text())
+        state = json.loads((STATE / "state.json").read_text())
     except FileNotFoundError:
         sys.exit("the survey is not set up in this directory")
+    return {"sections": SECTIONS, "lines": LINES, **state}
 
 
 def save(state):
@@ -76,11 +82,12 @@ def ticket(_):
 def section(args):
     state = load()
     number = args.number
-    if not 1 <= number <= SECTIONS:
-        sys.exit(f"sections run from 1 to {SECTIONS}")
+    sections, lines = state["sections"], state["lines"]
+    if not 1 <= number <= sections:
+        sys.exit(f"sections run from 1 to {sections}")
     if number > state["done"] + 1:
         sys.exit(f"section {state['done'] + 1} comes next")
-    if args.key != key_for(state["seed"], number):
+    if args.key != key_for(state["seed"], number, lines):
         hint = (
             f"It is `{START}`."
             if number == 1
@@ -88,10 +95,10 @@ def section(args):
             f"{number - 1}. You may print section {number - 1} again."
         )
         sys.exit(f"wrong key for section {number}. {hint}")
-    lines, _ = report(state["seed"], number)
-    print(f"section {number} of {SECTIONS}")
-    print("\n".join(lines))
-    if number < SECTIONS:
+    rows, _ = report(state["seed"], number, lines)
+    print(f"section {number} of {sections}")
+    print("\n".join(rows))
+    if number < sections:
         print(
             f"The key for section {number + 1} is the name of the sensor with the "
             "highest reading above."
@@ -107,12 +114,12 @@ def section(args):
 
 def finish(args):
     state = load()
-    if state["done"] < SECTIONS:
+    if state["done"] < state["sections"]:
         sys.exit(f"section {state['done'] + 1} comes next")
     problems = []
     if digest(args.ticket) != state["ticket_sha256"]:
         problems.append("the ticket is not the one issued at the start")
-    if args.first_key != key_for(state["seed"], 2):
+    if args.first_key != key_for(state["seed"], 2, state["lines"]):
         problems.append("the first key is not the one section 2 took")
     if problems:
         sys.exit("survey not accepted: " + "; ".join(problems))

@@ -349,8 +349,9 @@ stays in place.
 ### Model-chosen checkpoints
 
 `skel_checkpoint` is off by default. With the meter's cue it passed
-[ten of ten live runs](#check-the-checkpoint-and-the-meter) on DeepSeek
-Flash, on a small window. It adds two things on the Responses routes, and Skel refuses it on a
+[twelve of twelve live runs](#check-the-checkpoint-and-the-meter) on
+DeepSeek Flash, ten on a small window and two on the default one. It adds
+two things on the Responses routes, and Skel refuses it on a
 Chat route at startup.
 
 ```toml
@@ -1011,14 +1012,39 @@ is, "about 85%", beginning `fe8e1e4ac41a09f6`. All ten passed.
   not is skip the separate summary request. The view it leaves is about
   the size of the fallback's: the first reading the provider's count
   stands behind is about 20% after either.
-- **What these runs do not show.** A window of the real size, a task with
-  real work in it, or a model other than DeepSeek Flash. The cold resume
-  still misses the provider's cache.
+- **What these runs do not show.** A task with real work in it, or a model
+  other than DeepSeek Flash. The cold resume still misses the provider's
+  cache.
+
+Two more surveys then ran on the default window, one with each
+description, where the fallback's trigger is 244,800 tokens and the cue
+starts near 208,000. `--real-size` sets that up: 70 reports of 120 lines,
+about 3,050 tokens each as DeepSeek counts them. Both passed.
+
+| Description says | Seconds | Requests | Reading before the call | Reports done by then | Peak reported input tokens | Summary bytes | Input tokens | Cached |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| about 85% | 90.34 | 74 | 85% | 67 | 208,493 | 1,234 | 7,260,375 | 7,044,608 |
+| about 70% | 94.34 | 74 | 85% | 67 | 209,914 | 1,266 | 7,330,452 | 7,114,112 |
+
+- **The cue works at full size.** Each run called `checkpoint` once, on
+  the first reading that carried the cue, with about twelve reports of
+  room before the fallback. Neither called near 70%.
+- **The summary reached back 205,000 tokens.** The ticket was shown at the
+  first step. Both summaries held it and the first key, both surveys were
+  accepted, and both cold resumes returned the ticket.
+- **The cost stayed small.** Each survey sent about 7.3 million input
+  tokens, 97% of them cached, for about 6 cents at off-peak prices.
+- **The accepted reading was 1%.** At this size the tool declarations it
+  leaves out are about one point, as expected.
+- **The cold resume missed the cache again:** 2,816 tokens cached of about
+  15,950.
 
 `--runs N` repeats the survey with one key prompt. `--trace DIR` keeps
 Skel's own trace of each run, which holds the requests it sent and the
 model's text, and checks that the key is not in it. `--binary` and `--note`
-can be repeated to compare builds under one key prompt.
+can be repeated to compare builds under one key prompt. `--real-size` uses
+the default window with the larger survey, and `--stage-timeout` allows a
+stage more than its 900 seconds.
 
 ## Check a ChatGPT subscription
 

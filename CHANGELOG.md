@@ -12,8 +12,8 @@
   the step's items are recorded.
 - New optional setting `skel_checkpoint`, off by default. From 85% on the
   meter also asks for the tool, with `Past 85%: call checkpoint.`, and with
-  that cue it passed ten of ten live runs on DeepSeek Flash on 22 December
-  2026, on a small window. It adds a `checkpoint(summary)` tool, which lets the
+  that cue it passed twelve of twelve live runs on DeepSeek Flash on 22
+  December 2026, two of them on the default window. It adds a `checkpoint(summary)` tool, which lets the
   model replace the conversation before the call with its own summary, and a
   context meter, `context: 41,200 of 244,800 tokens (17%)`, as the last line
   of each step's last tool result. The handler builds and checks the new view

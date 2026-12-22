@@ -1016,8 +1016,8 @@ uncached.
      but one run in five it did not, and three in five it left no margin.
      Without a cue it stays opt-in. The runs below add one. Whether it
      would call on a window of the real size, where 15% is about 37,000
-     tokens, is not shown either. The five surveys cost about 6 cents at
-     the prices above.
+     tokens, was not shown by these five. The five surveys cost about 6
+     cents at the prices above.
    - **A lower number in the description did not help.** Five more
      surveys ran the same day with "about 70%" in place of "about 85%".
      One called, at 69% and 68%. The other four never called and the
@@ -1044,10 +1044,17 @@ uncached.
      `from_step`. Its view is not smaller: the first reading after either
      is about 20% once the provider has counted it. Whether those are worth a tool is for Phase 9 to
      measure.
-   - **What is still not shown.** A window of the real size, where the
-     cue starts at about 208,000 tokens. A task with real work in it. The
-     macOS run. The twenty surveys cost about 22 cents in all at the
-     prices above.
+   - **It holds on the default window.** Two more surveys ran the same
+     day with no window set, one with each description, on a survey of 70
+     larger reports. Each called `checkpoint` once, at the first cued
+     reading, 85% and about 208,000 tokens, with about twelve reports of
+     room before the fallback. Both summaries held the ticket, which was
+     shown 205,000 tokens earlier, and both surveys were accepted. Each
+     sent about 7.3 million input tokens, 97% cached, for about 6 cents.
+     Neither run called near 70%.
+   - **What is still not shown.** A task with real work in it. The macOS
+     run. A rate: two runs at full size and ten on the small window. The
+     twenty-two surveys cost about 34 cents in all at the prices above.
    - **Two things to try.**
      - The accepted result reads low by the tool declarations, about 2,600
        tokens, because Skel's estimate of a view leaves them out. On the
