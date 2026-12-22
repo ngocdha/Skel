@@ -3523,6 +3523,8 @@ async fn run_journaled_group(
         let entry = entries
             .next()
             .ok_or_else(|| fatal("missing tool journal entry"))?;
+        let is_checkpoint = call.tool_name.is_default_namespace()
+            && call.tool_name.name == crate::checkpoint::CHECKPOINT_TOOL_NAME;
         let future = crate::stream_events_utils::dispatch_journaled_call(
             &ctx,
             &item,
@@ -3537,7 +3539,9 @@ async fn run_journaled_group(
         // The meter is the last line of the step's last result. An accepted
         // checkpoint already ends with the reading of the view it built.
         if calls_left == 0 && !crate::checkpoint::is_pending_result(step, &envelope.item) {
-            crate::checkpoint::append_meter(sess, step, &mut envelope.item).await;
+            // A rejected call already says whether to call again.
+            let cue = !is_checkpoint;
+            crate::checkpoint::append_meter(sess, step, &mut envelope.item, cue).await;
         }
         let outcome = entry.into_outcome(&envelope.item).map_err(fatal)?;
         envelope.metadata.get_or_insert_default().tool_journal = Some(Box::new(outcome));
@@ -3682,8 +3686,16 @@ async fn drain_in_flight(
                 // Under Skel's `skel_checkpoint` setting the step's last
                 // result carries the meter.
                 if results_left == 0 {
-                    crate::checkpoint::append_meter(sess.as_ref(), step_context, &mut envelope.item)
-                        .await;
+                    // A thread without a journal has the meter and no
+                    // checkpoint, so nothing here asks for one.
+                    let cue = false;
+                    crate::checkpoint::append_meter(
+                        sess.as_ref(),
+                        step_context,
+                        &mut envelope.item,
+                        cue,
+                    )
+                    .await;
                 }
                 mark_thread_memory_mode_polluted_if_external_context(
                     sess.as_ref(),

@@ -575,16 +575,27 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--self-check", action="store_true", help="offline: check the tool and the harness")
     mode.add_argument("--live", action="store_true", help="allow billable DeepSeek API usage")
-    parser.add_argument("--binary", type=Path)
+    parser.add_argument(
+        "--binary",
+        type=Path,
+        action="append",
+        help="the Skel build to check. Repeat it, with a --note each, to compare builds",
+    )
     parser.add_argument("--reasoning-effort", choices=("high", "low"), default="high")
     parser.add_argument("--trigger", type=int, default=TRIGGER, help="the fallback's trigger, in tokens")
     parser.add_argument("--skip-repair", action="store_true", help="run the survey only")
     parser.add_argument("--runs", type=int, default=1, help="repeat the survey this many times")
     parser.add_argument("--trace", type=Path, help="keep Skel's trace of each run under this directory")
-    parser.add_argument("--note", help="a label for this build, printed with the results")
+    parser.add_argument(
+        "--note", action="append", help="a label for a build, printed with the results"
+    )
     args = parser.parse_args()
     os.umask(0o077)
-    binary = args.binary.resolve(strict=True) if args.binary else None
+    binaries = [path.resolve(strict=True) for path in args.binary or []]
+    notes = args.note or []
+    if notes and len(notes) != len(binaries):
+        parser.error("give one --note for each --binary, or none")
+    binary = binaries[0] if binaries else None
     if args.self_check:
         try:
             self_check(binary)
@@ -606,18 +617,24 @@ def main():
     if model["context_window"] != WINDOW:
         sys.exit(f"DeepSeek now reports a {model['context_window']}-token window, not {WINDOW}")
     failures = []
-    for number in range(1, args.runs + 1):
-        if args.runs > 1 or args.note:
-            note = {"note": args.note} if args.note else {}
-            print(json.dumps({"run": number, "of": args.runs, **note}), flush=True)
-        trace = args.trace.resolve() / f"run-{number}" if args.trace else None
-        try:
-            with tempfile.TemporaryDirectory() as tmp:
-                run(binary, Path(tmp).resolve(), key, args.reasoning_effort, args.trigger, trace=trace)
-        except subprocess.TimeoutExpired:
-            failures.append(f"run {number}: survey timed out")
-        except RuntimeError as error:
-            failures.append(f"run {number}: {error}")
+    for build, binary in enumerate(binaries):
+        note = notes[build] if notes else None
+        label = f"{note}, run" if note else "run"
+        for number in range(1, args.runs + 1):
+            if args.runs > 1 or note:
+                print(
+                    json.dumps({"run": number, "of": args.runs, **({"note": note} if note else {})}),
+                    flush=True,
+                )
+            trace = args.trace.resolve() / f"build-{build + 1}" / f"run-{number}" if args.trace else None
+            try:
+                with tempfile.TemporaryDirectory() as tmp:
+                    run(binary, Path(tmp).resolve(), key, args.reasoning_effort, args.trigger, trace=trace)
+            except subprocess.TimeoutExpired:
+                failures.append(f"{label} {number}: survey timed out")
+            except RuntimeError as error:
+                failures.append(f"{label} {number}: {error}")
+    binary = binaries[0]
     if not args.skip_repair:
         # A short task that never fills the window must be unharmed by the
         # meter and the extra declaration.

@@ -87,16 +87,35 @@ fn grouped(number: i64) -> String {
     out
 }
 
+fn percent(used: i64, trigger: i64) -> i128 {
+    (i128::from(used.max(0)) * 100 + i128::from(trigger) / 2) / i128::from(trigger.max(1))
+}
+
 /// The reading states tokens in use and never tokens remaining, which an
 /// agent can read as an order to stop.
 pub(crate) fn meter_line(used: i64, trigger: i64) -> String {
-    let used = used.max(0);
-    let percent = (i128::from(used) * 100 + i128::from(trigger) / 2) / i128::from(trigger.max(1));
     format!(
-        "context: {} of {} tokens ({percent}%)",
+        "context: {} of {} tokens ({}%)",
         grouped(used),
-        grouped(trigger)
+        grouped(trigger),
+        percent(used, trigger)
     )
+}
+
+/// From this reading on, the meter also says what to do about it.
+const CUE_PERCENT: i128 = 85;
+
+/// The meter, with a cue to call `checkpoint` once the reading is high. The
+/// description is read once, at the start of a task, and in live runs the
+/// model mostly ignored the number in it. This line is in front of the model
+/// at every step. The cue names the tool and never says to stop.
+fn meter_line_with_cue(used: i64, trigger: i64) -> String {
+    let line = meter_line(used, trigger);
+    if percent(used, trigger) >= CUE_PERCENT {
+        format!("{line}. Past {CUE_PERCENT}%: call checkpoint.")
+    } else {
+        line
+    }
 }
 
 /// The size `render` gives its item once the reading it is given is the
@@ -156,7 +175,16 @@ fn with_trailing_line(mut item: ResponseItem, line: &str) -> ResponseItem {
 /// usage plus an estimate of what was added since, with this result and its
 /// own line included. A result that history cuts when it records it reads
 /// high for one step.
-pub(crate) async fn append_meter(sess: &Session, step: &StepContext, item: &mut ResponseItem) {
+///
+/// `cue` adds the words that ask for a checkpoint once the reading is high.
+/// Leave it off where a call could not be accepted, and on the result of a
+/// `checkpoint` call, which already says what became of it.
+pub(crate) async fn append_meter(
+    sess: &Session,
+    step: &StepContext,
+    item: &mut ResponseItem,
+    cue: bool,
+) {
     let Some(trigger) = trigger(step) else {
         return;
     };
@@ -165,8 +193,13 @@ pub(crate) async fn append_meter(sess: &Session, step: &StepContext, item: &mut 
     }
     let rest = sess.get_total_token_usage().await;
     let original = item.clone();
+    let line = if cue && sess.allows_auto_compaction() {
+        meter_line_with_cue
+    } else {
+        meter_line
+    };
     let (_, metered) = settle(rest, &FileAudioDurations::default(), |used| {
-        with_trailing_line(original.clone(), &meter_line(used, trigger))
+        with_trailing_line(original.clone(), &line(used, trigger))
     });
     *item = metered;
 }

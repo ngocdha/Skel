@@ -348,10 +348,9 @@ stays in place.
 
 ### Model-chosen checkpoints
 
-`skel_checkpoint` is off by default. It passed
-[four of five live runs](#check-the-checkpoint-and-the-meter) on DeepSeek
-Flash, where the model mostly waited until the last step before the
-fallback to call. It adds two things on the Responses routes, and Skel refuses it on a
+`skel_checkpoint` is off by default. With the meter's cue it passed
+[ten of ten live runs](#check-the-checkpoint-and-the-meter) on DeepSeek
+Flash, on a small window. It adds two things on the Responses routes, and Skel refuses it on a
 Chat route at startup.
 
 ```toml
@@ -364,7 +363,10 @@ line, `context: 41,200 of 244,800 tokens (17%)`. The first number is Skel's
 count of the request: the provider's last reported usage plus an estimate, at
 four bytes a token, of what was added since. The second is the fallback's
 trigger above, which does not move. The line states tokens in use and never
-tokens left. A result that is not plain text gets the line as a trailing text
+tokens left. From 85% on it also asks for the tool, as
+`context: 208,100 of 244,800 tokens (85%). Past 85%: call checkpoint.` The
+cue is left off the result of a `checkpoint` call and on a thread that
+cannot take one. A result that is not plain text gets the line as a trailing text
 part. A result that history cuts when it is recorded can read high for one
 step. A thread whose compaction limit counts only the tokens after the prefix
 has no meter and no checkpoint.
@@ -376,7 +378,8 @@ instructions rendered again, the last step before the call in which
 something ran, and the call with its result. A rejected `checkpoint` call
 is not such a step, so a second attempt keeps the same work as the first. The summary stays in the call's arguments and is never
 a user message. The tool's description tells the model to consider it only
-once the reading passes about 85%.
+once the reading passes about 85%, and the meter's cue starts there. In live
+runs the cue is what the model acted on.
 
 An accepted call answers with the size of the view it built:
 
@@ -981,10 +984,41 @@ description is read once, at the start of the task. The meter is the only
 thing in front of the model at each step, and it says nothing about
 `checkpoint`.
 
+Last, ten surveys ran with a cue in the meter line: from 85% on it ends
+with `Past 85%: call checkpoint.` Five used a description that said "about
+70%", SHA-256 beginning `93fc74b40c2904e6`, and five the description as it
+is, "about 85%", beginning `fe8e1e4ac41a09f6`. All ten passed.
+
+| Description says | Cue | Runs | Called before the fallback | Reading before each call | Never called |
+| --- | --- | ---: | ---: | --- | ---: |
+| about 85% | none | 5 | 4 | 98%, 95%, 98%, and 86% then 83% | 1 |
+| about 70% | none | 5 | 1 | 69% then 68% | 4 |
+| about 70% | past 85% | 5 | 5 | 84% to 88%, and once 68% | 0 |
+| about 85% | past 85% | 5 | 5 | 85% to 88% | 0 |
+
+- **The cue is what the model acts on.** With it, every run called
+  `checkpoint` on the first reading that carried it, twice in each survey,
+  and the fallback never ran. All twenty calls were accepted.
+- **The number in the description hardly matters.** With the cue, the
+  70% wording brought one call of ten forward, to 68%. The description
+  stays at 85%, so that it and the cue agree.
+- **Nothing else changed for the worse.** All twenty summaries held the
+  ticket and the first key, in 393 to 1,602 bytes. Every survey was
+  accepted, every cold resume returned the ticket, and no turn ended
+  early: the cue was never read as a reason to stop.
+- **The model no longer chooses the moment.** It writes the summary, and
+  the meter says when. What a checkpoint still does that the fallback does
+  not is skip the separate summary request. The view it leaves is about
+  the size of the fallback's: the first reading the provider's count
+  stands behind is about 20% after either.
+- **What these runs do not show.** A window of the real size, a task with
+  real work in it, or a model other than DeepSeek Flash. The cold resume
+  still misses the provider's cache.
+
 `--runs N` repeats the survey with one key prompt. `--trace DIR` keeps
 Skel's own trace of each run, which holds the requests it sent and the
-model's text, and checks that the key is not in it. `--note TEXT` labels a
-build in the results.
+model's text, and checks that the key is not in it. `--binary` and `--note`
+can be repeated to compare builds under one key prompt.
 
 ## Check a ChatGPT subscription
 

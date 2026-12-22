@@ -150,6 +150,8 @@ LARGE = {
 # are over the low-water mark with the instructions, whatever the summary says.
 BIG_TASK = TASK + "\n" + "Keep this constraint in mind. " * 3500
 REJECTED = "checkpoint rejected: "
+# Past 85% the meter also asks for a checkpoint, in these words.
+CUE = ". Past 85%: call checkpoint."
 # Threads these cases leave in the home. An ephemeral thread leaves none.
 CHECKPOINT_THREADS = {
     "checkpoint-rejected": 2,
@@ -167,7 +169,7 @@ CHECKPOINT_SUMMARY = (
     "Next: report the findings."
 )
 ANY_METER = re.compile(r"context: [\d,]+ of [\d,]+ tokens \(\d+%\)")
-METER = re.compile(r"context: ([\d,]+) of ([\d,]+) tokens \((\d+)%\)\Z")
+METER = re.compile(r"context: ([\d,]+) of ([\d,]+) tokens \((\d+)%\)(?:\. Past \d+%: call checkpoint\.)?\Z")
 ACCEPTED = (
     "checkpoint accepted: your summary in this call replaces the earlier "
     "conversation; continue from its next step. "
@@ -2089,6 +2091,7 @@ def check_checkpoint(cli, server, root, env, cwd):
             str(names(requests[-1])),
         )
         check_meters(("first", "write", "empty", "missing", "large", "over"), ("sibling",))
+        require(not any(CUE in text for text in results.values()), "cue below 85%", "")
         for step in (("first",), ("sibling", "write"), ("empty",), ("large",), ("over",)):
             check_count(*step)
         check_counters(events, 0)
@@ -2231,6 +2234,16 @@ def check_checkpoint(cli, server, root, env, cwd):
         require(summary == 4 and len(requests) == 6, "fallback pass", str(summary))
         # Native remote compaction is not Skel's fallback and names no step.
         check_counters(events, 1, compactions=1, summary=int(not server.remote))
+        # The step that filled the window read over 85%, so its meter asked
+        # for a checkpoint. No reading below that does.
+        results = seen()
+        require(
+            results["again"].endswith(CUE)
+            and reading(results["again"])[2] > 100
+            and not any(text.endswith(CUE) for key, text in results.items() if key != "again"),
+            "cue past 85%",
+            repr(results["again"][-90:]),
+        )
         check_resume(thread, 2)
         for request in (requests[3], requests[5], requests[6]):
             text = str(request["input"])

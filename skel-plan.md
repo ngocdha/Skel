@@ -915,6 +915,12 @@ uncached.
      tokens in use and never tokens remaining. goose removed a per-turn
      countdown after an agent read it as an order to stop
      ([#12897](https://github.com/aaif-goose/goose/issues/12897)).
+   - From 85% on the line ends with `Past 85%: call checkpoint.` This
+     cue was added on 22 December 2026, after the live check showed the
+     model mostly ignoring the number in the description. It names the
+     tool and never says to stop. It is left off the result of a
+     `checkpoint` call, which already says what became of it, and off a
+     thread that cannot take one.
    - The first number is Skel's existing count: the provider's last
      reported usage plus an estimate of what was added since.
    - The second number is the fallback's trigger, which does not move: 90%
@@ -1008,7 +1014,7 @@ uncached.
    - **What this means for the default.** The rule below keeps the
      feature opt-in if DeepSeek Flash never calls `checkpoint`. It calls,
      but one run in five it did not, and three in five it left no margin.
-     Keep it opt-in until the model calls with room to spare. Whether it
+     Without a cue it stays opt-in. The runs below add one. Whether it
      would call on a window of the real size, where 15% is about 37,000
      tokens, is not shown either. The five surveys cost about 6 cents at
      the prices above.
@@ -1021,15 +1027,28 @@ uncached.
      never did. The description sits at the start of the request and the
      meter line, which says nothing about `checkpoint`, is what the model
      sees at each step. The wording stays at 85%.
-   - **Three things to try.**
-     - Make the model call earlier. Since the number in the description
-       is mostly ignored, put the cue where the model looks: add a few
-       words to the meter line once the reading passes the mark, such as
-       "past 85%: call checkpoint", or state the reading against a mark
-       below the trigger, so that 100% is the point to call by and the
-       fallback sits above it. A cue to call is not the countdown this
-       plan avoids, which an agent read as an order to stop, but the live
-       check must show that it is not read that way.
+   - **A cue in the meter line did.** Ten more surveys ran the same
+     day with `Past 85%: call checkpoint.` on the line from 85% on, five
+     with "about 70%" in the description and five with "about 85%". All
+     ten passed. Every run called `checkpoint` on the first reading that
+     carried the cue, at 84% to 88%, twice in each survey, and the
+     fallback never ran. All twenty summaries held the ticket and the
+     first key, and no turn ended early, so the cue was not read as the
+     countdown this plan avoids. The 70% wording added one early call, at
+     68%, and nothing else, so the description stays at 85%.
+   - **What the cue changes about the design.** The model no longer
+     chooses the moment: the meter does, and the model writes the
+     summary. That is less than this stage set out to show. What a
+     checkpoint still gives over the fallback is no separate summary
+     request, the outline in the model's own call, and the groundwork for
+     `from_step`. Its view is not smaller: the first reading after either
+     is about 20% once the provider has counted it. Whether those are worth a tool is for Phase 9 to
+     measure.
+   - **What is still not shown.** A window of the real size, where the
+     cue starts at about 208,000 tokens. A task with real work in it. The
+     macOS run. The twenty surveys cost about 22 cents in all at the
+     prices above.
+   - **Two things to try.**
      - The accepted result reads low by the tool declarations, about 2,600
        tokens, because Skel's estimate of a view leaves them out. On the
        small window that was 7% to 9% against about 20% on the next

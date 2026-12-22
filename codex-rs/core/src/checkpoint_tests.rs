@@ -78,6 +78,41 @@ fn the_reading_states_tokens_in_use_against_the_trigger() {
 }
 
 #[test]
+fn the_cue_starts_at_its_mark_and_names_the_tool() {
+    assert_eq!(meter_line_with_cue(20_000, 24_000), meter_line(20_000, 24_000));
+    assert_eq!(
+        meter_line_with_cue(20_400, 24_000),
+        "context: 20,400 of 24,000 tokens (85%). Past 85%: call checkpoint."
+    );
+    assert_eq!(
+        meter_line_with_cue(24_700, 24_000),
+        "context: 24,700 of 24,000 tokens (103%). Past 85%: call checkpoint."
+    );
+    // It asks for a tool call and never for an end.
+    assert!(!meter_line_with_cue(24_700, 24_000).contains("stop"));
+}
+
+#[test]
+fn a_reading_that_crosses_the_mark_counts_its_own_cue() {
+    let audio = FileAudioDurations::default();
+    // The line alone takes the reading across the mark, and the cue adds more.
+    for rest in [20_380, 20_390, 20_399] {
+        let (used, metered) = settle(rest, &audio, |used| {
+            with_trailing_line(result("ok"), &meter_line_with_cue(used, 24_000))
+        });
+        assert_eq!(
+            used,
+            rest + estimate_item_token_count_with_audio(&metered, &audio),
+            "rest {rest}"
+        );
+        assert!(
+            text_of(&metered).ends_with(&meter_line_with_cue(used, 24_000)),
+            "rest {rest}"
+        );
+    }
+}
+
+#[test]
 fn a_reading_counts_its_own_line() {
     let audio = FileAudioDurations::default();
     // Start just under a power of ten, where the line itself grows.

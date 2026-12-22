@@ -47,7 +47,7 @@ def listing(key):
 
 
 # The meter that `skel_checkpoint` puts at the end of a step's last tool result.
-METER = re.compile(r"context: ([\d,]+) of ([\d,]+) tokens \((\d+)%\)\Z")
+METER = re.compile(r"context: ([\d,]+) of ([\d,]+) tokens \((\d+)%\)(?:\. Past \d+%: call checkpoint\.)?\Z")
 
 
 def reading(text):
