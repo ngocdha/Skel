@@ -412,7 +412,7 @@ These looked risky but held up, so they need a regression test at most.
   hosts, IP literals, case changes and percent-encoded `..`, because the
   parsed URL must equal the configured string.
 - A torn rollout line is trimmed before a retry
-  ([rollout/src/recorder.rs:2113](../../codex-rs/rollout/src/recorder.rs#L2113)).
+  ([rollout/src/recorder.rs:2116](../../codex-rs/rollout/src/recorder.rs#L2116)).
   A complete intent that only lacks its newline is kept, which makes resume
   refuse. That is the conservative direction.
 - The fingerprint stays stable across processes even though each run gets a

@@ -1021,7 +1021,10 @@ impl RolloutRecorder {
                     writer: Some(JsonlWriter { file }),
                     deferred_creation: false,
                     pending_items: Vec::new(),
-                    durable_sync_pending: false,
+                    // The last process may have been killed between writing a
+                    // record and syncing it. This one relies on what it reads,
+                    // so its first flush must sync the file.
+                    durable_sync_pending: true,
                     #[cfg(unix)]
                     directories_to_sync: rollout_directories_to_sync(&path)?,
                     meta: None,
