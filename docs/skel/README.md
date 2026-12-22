@@ -164,8 +164,10 @@ commands or file contents.
   built the installed view, as `summary` or `masked`, and `cut` for a pass
   that also cut the newest results. A pass that found nothing to mask and
   only cut counts under `cut` alone. A pass that ends the turn installs
-  nothing and shows as the `context_window_exceeded` stop reason. Native
-  remote compaction counts under `compactions` only.
+  nothing and shows as the `context_window_exceeded` stop reason. The
+  fallback's steps exist only on the stateless routes, so a compaction
+  anywhere else, native remote compaction included, counts under
+  `compactions` only.
 - `checkpoints_installed`: views installed from the model's own
   [`checkpoint`](#model-chosen-checkpoints) calls.
 - `cut_outputs`: tool results the model sees shortened, either by the tool
@@ -348,9 +350,9 @@ stays in place.
 
 ### Model-chosen checkpoints
 
-`skel_checkpoint` is off by default. With the meter's cue it passed
-[eighteen of eighteen live runs](#check-the-checkpoint-and-the-meter) on
-DeepSeek Flash, fifteen on a small window and three on the default one. It
+`skel_checkpoint` is off by default. On builds with the meter's cue it passed
+[twenty-two of twenty-two live runs](#check-the-checkpoint-and-the-meter) on
+DeepSeek Flash, eighteen on a small window and four on the default one. It
 adds two things on the Responses routes, and Skel refuses it on a
 Chat route at startup.
 
@@ -907,7 +909,10 @@ The self-check is offline. It checks the survey tool, then runs both
 stages against the local stand-in for DeepSeek with three scripted models.
 One checkpoints at 85% and must pass. One never does, and the run must be
 reported as the fallback running first. One stops at 85%, and the run must
-be reported as a turn that ended early. `--trigger` changes the window and
+be reported as a turn that ended early. A fourth pass runs the survey with
+the setting off, where the fallback compacts and the run must pass. The
+stand-in sends reasoning with every call, and the view a cold resume sends
+must hold it before each call it keeps. `--trigger` changes the window and
 `--skip-repair` leaves the repair out.
 
 On 22 December 2026 the survey ran five times on DeepSeek Flash, on a debug
@@ -997,11 +1002,13 @@ then was, "about 85%", beginning `fe8e1e4ac41a09f6`. All ten passed.
 | about 70% | past 85% | 5 | 5 | 84% to 88%, and once 68% | 0 |
 | about 85% | past 85% | 5 | 5 | 85% to 88% | 0 |
 
-- **The cue is what the model acts on.** With it, every run called
-  `checkpoint` on the first reading that carried it, twice in each survey,
-  and the fallback never ran. All twenty calls were accepted.
-- **The number in the description hardly matters.** With the cue, the
-  70% wording brought one call of ten forward, to 68%.
+- **The cue is what the model acts on.** No reading that carried it was
+  passed over. Eighteen of the twenty calls came on the first such
+  reading, at 85% to 88%. The other two were one run on the 70% wording,
+  which called at 84% and at 68% and so never saw the cue. The fallback
+  never ran, and all twenty calls were accepted.
+- **The number in the description hardly matters.** With the cue in
+  place, the 70% wording changed that one run and nothing else.
 - **Nothing else changed for the worse.** All twenty summaries held the
   ticket and the first key, in 393 to 1,602 bytes. Every survey was
   accepted, every cold resume returned the ticket, and no turn ended
@@ -1012,8 +1019,9 @@ then was, "about 85%", beginning `fe8e1e4ac41a09f6`. All ten passed.
   the size of the fallback's: the first reading the provider's count
   stands behind is about 20% after either.
 - **What these runs do not show.** A task with real work in it, or a model
-  other than DeepSeek Flash. The cold resume still misses the provider's
-  cache.
+  other than DeepSeek Flash. In these runs the cold resume still missed
+  the provider's cache, which was fixed
+  [afterwards](#why-a-cold-resume-after-a-checkpoint-misses-the-cache).
 
 Two more surveys then ran on the default window, one with each
 description, where the fallback's trigger is 244,800 tokens and the cue
@@ -1052,8 +1060,10 @@ Ten of the eleven calls came on the first reading that carried the cue. One
 came at 81%, as the description allows. On the default window the model
 read 80%, 82%, 83% and 84% without calling and called at 85%. Every summary
 held the ticket and the first key, and every cold resume returned the
-ticket. That makes eighteen cued runs of eighteen across the three
-descriptions.
+ticket. That made eighteen runs of eighteen on builds with the cue, across
+the three descriptions, and the four after the fix below make twenty-two.
+Of their forty calls, thirty-six came on the first reading that carried
+the cue and four came before it, at 68%, 81%, 83% and 84%.
 
 #### Why a cold resume after a checkpoint misses the cache
 

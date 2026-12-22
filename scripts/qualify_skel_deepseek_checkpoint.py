@@ -63,8 +63,9 @@ import survey  # noqa: E402
 
 STAGE_TIMEOUT = 900
 # A survey sized for the default window, where the fallback's trigger is
-# 244,800 tokens: reports of about 3,500 tokens, enough of them to pass 85%
-# and go on, and about ten between the cue and the fallback.
+# 244,800 tokens: reports of about 3,050 tokens as DeepSeek counts them,
+# enough of them to pass 85% and go on, and about twelve between the cue and
+# the fallback.
 REAL_SIZE = {"sections": 70, "lines": 120}
 # The fallback's trigger for the live run. Fifteen percent of it holds about
 # five reports, so the model has room to act between 85% and the fallback.
