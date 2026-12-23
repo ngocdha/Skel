@@ -157,14 +157,15 @@ model_post_turn_compact_threshold_percent = 20
         )
     if temperature is not None:
         text += f"\n[responses]\ntemperature = {temperature}\n"
-    # Name both settings: hosted_responses turns them on when a profile is silent.
+    # Name every setting: hosted_responses turns them on when a profile is silent.
     text += "\n[features]\n" + "".join(
         f"{name} = {str(on).lower()}\n"
-        for name, on in (("skel_tools", skel_tools), ("skel_prompt", skel_prompt))
+        for name, on in (
+            ("skel_tools", skel_tools),
+            ("skel_prompt", skel_prompt),
+            ("skel_checkpoint", skel_checkpoint),
+        )
     )
-    # Left out when off, so profiles from before the setting keep their hash.
-    if skel_checkpoint:
-        text += "skel_checkpoint = true\n"
     return text
 
 

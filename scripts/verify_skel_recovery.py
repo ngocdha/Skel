@@ -831,13 +831,14 @@ def configure(server, root):
         config += WORKSPACE_ONLY
     home = root / "home"
     (home / "config.toml").write_text(config)
-    # The custom route turns on Skel's Stage A settings unless a profile names
-    # them. These cases check the Phase 4 behavior, so name both off.
+    # The custom route turns on Skel's Phase 5 settings unless a profile names
+    # them. These cases check the Phase 4 behavior, so name them off. The
+    # checkpoint cases leave `skel_checkpoint` out there, to check its default.
     features = ["skel_tools = false", "skel_prompt = false"] if server.custom else []
-    if server.case in (*CHECKPOINT_CASES, "checkpoint-chat"):
-        features.append(
-            f"skel_checkpoint = {str(server.case != 'checkpoint-off').lower()}"
-        )
+    checkpoint = server.case in (*CHECKPOINT_CASES, "checkpoint-chat")
+    checkpoint = checkpoint and server.case != "checkpoint-off"
+    if checkpoint != bool(server.custom):
+        features.append(f"skel_checkpoint = {str(checkpoint).lower()}")
     (home / "freehand.config.toml").write_text(
         "\n".join(["[features]", *features, ""]) if features else ""
     )

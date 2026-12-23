@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `skel_checkpoint` is now on by default for the `hosted_responses` route
+  (DeepSeek), after the live check passed on macOS as well as Linux. Other
+  routes keep it off, and Chat routes still refuse it. A profile that names
+  the setting keeps its value. It is part of the route fingerprint, so a
+  `hosted_responses` thread recorded with it off resumes only with
+  `skel_checkpoint = false` in its profile, which is also how to roll back.
 - Core tests that need `test_stdio_server` or `codex-message-board-mcp` run
   again. They had been ignored as if Skel had removed both programs. Run them
   with `python3 scripts/test_skel.py --integration`.
@@ -20,7 +26,7 @@
   compaction trigger reads this count, with every setting, so it could fire
   one step early. Core edit: `session/turn.rs` moves the usage boundary once
   the step's items are recorded.
-- New optional setting `skel_checkpoint`, off by default. The tool's
+- New optional setting `skel_checkpoint`, at first off by default. The tool's
   description asks for a call once the reading passes about 80%. From 85% on
   the meter also asks for the tool, with `Past 85%: call checkpoint.`, and
   on builds with that cue it passed twenty-two of twenty-two live runs on

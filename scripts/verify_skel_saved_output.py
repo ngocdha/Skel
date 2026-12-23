@@ -73,6 +73,7 @@ request_max_retries = 0
 stream_max_retries = 0
 [features]
 skel_tools = true
+skel_checkpoint = false
 """
         )
         (home / "config.toml").write_text("")
