@@ -545,7 +545,6 @@ async fn mcp_result_processing_precedes_completion(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn tool_start_receives_frozen_host_plugin_root() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "requires a native test_stdio_server");

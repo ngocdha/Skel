@@ -43,14 +43,14 @@ enum AccessCase {
     ApiKey,
 }
 
-#[test_case(AccessCase::InstalledStdio => ignore["needs the test_stdio_server binary, which Skel removed"]; "installed local plugin")]
-#[test_case(AccessCase::UndeclaredDaybreakName => ignore["needs the test_stdio_server binary, which Skel removed"]; "undeclared Daybreak tool name")]
-#[test_case(AccessCase::ExternalTokens => ignore["needs the test_stdio_server binary, which Skel removed"]; "external ChatGPT tokens")]
-#[test_case(AccessCase::UnownedStdio => ignore["needs the test_stdio_server binary, which Skel removed"]; "unowned local server")]
+#[test_case(AccessCase::InstalledStdio; "installed local plugin")]
+#[test_case(AccessCase::UndeclaredDaybreakName; "undeclared Daybreak tool name")]
+#[test_case(AccessCase::ExternalTokens; "external ChatGPT tokens")]
+#[test_case(AccessCase::UnownedStdio; "unowned local server")]
 #[test_case(AccessCase::InstalledHttp; "HTTP plugin in default environment")]
-#[test_case(AccessCase::MutableStdio => ignore["needs the test_stdio_server binary, which Skel removed"]; "mutable plugin tool")]
-#[test_case(AccessCase::NonemptyArguments => ignore["needs the test_stdio_server binary, which Skel removed"]; "nonempty arguments")]
-#[test_case(AccessCase::ApiKey => ignore["needs the test_stdio_server binary, which Skel removed"]; "API key session")]
+#[test_case(AccessCase::MutableStdio; "mutable plugin tool")]
+#[test_case(AccessCase::NonemptyArguments; "nonempty arguments")]
+#[test_case(AccessCase::ApiKey; "API key session")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn daybreak_metadata_follows_the_actual_plugin_call(case: AccessCase) -> Result<()> {
     skip_if_no_network!(Ok(()));
@@ -267,7 +267,6 @@ impl ExternalAuth for SelectedAuth {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn daybreak_discards_in_flight_account_changes_without_apps() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = responses::start_mock_server().await;

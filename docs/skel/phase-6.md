@@ -99,9 +99,17 @@ the V8 version is also gone.
 
 - **Core's Code Mode tests cannot run.** They need a host that is now deleted.
   They stay because [Core stays whole](../../skel-plan.md#keep-core-whole).
-  Since 18 December 2026 they are ignored, as are the tests that need
-  `test_stdio_server` or `codex-message-board-mcp`: 553 of Core's integration
-  tests and 6 of its library tests, each naming the binary it needs.
+  Since 18 December 2026 they are ignored, each naming the host.
+- **Some tests were ignored by mistake until 23 December 2026.** The change of
+  18 December also ignored the tests that start `test_stdio_server` or
+  `codex-message-board-mcp`, as if Skel had removed them. Both are still
+  built, but not by `cargo test -p codex-core`. 221 integration tests run
+  again, some of which named the Code Mode host without needing it. Run them
+  with `python3 scripts/test_skel.py --integration`, which builds both
+  programs first. On macOS arm64, 3,461 passed and 365 are ignored.
+- **Do not judge an ignored case by forcing it to run.** A `test_case` written
+  as `=> ignore["..."]` drops the test's result, so an error counts as a pass.
+  21 Code Mode cases pass that way without the host. Remove the ignore first.
 - **Core's Windows sandbox tests cannot run.** `windows_sandbox.rs` starts the old
   `codex`. They compile only on Windows, where Skel is not tested.
 - **Bazel is expected to fail.** Its files still name deleted crates. Nobody has

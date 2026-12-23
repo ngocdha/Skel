@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Core tests that need `test_stdio_server` or `codex-message-board-mcp` run
+  again. They had been ignored as if Skel had removed both programs. Run them
+  with `python3 scripts/test_skel.py --integration`.
 - A view that Skel builds keeps the reasoning the model sent with each step
   it keeps: both steps of a checkpoint view and the one step of the summary
   fallback's. DeepSeek asks for reasoning to be sent back with tool calls.

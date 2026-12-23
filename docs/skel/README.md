@@ -1420,6 +1420,9 @@ the fixtures. No check contacts a model or an account. Cargo may download
 locked crates unless you pass `--offline`. On an M4 Mac it takes about
 15 minutes, mostly compilation and the recovery suite. It leaves out the
 stock comparison, timing probes, live trials and Core's integration tests.
+Run those tests with `--integration`, which first builds the helper programs
+they start. Plain `cargo test -p codex-core` does not build them, so tests
+that need them fail.
 
 The tests use Python 3.11+, Git, a POSIX shell, a PTY and a loopback listener.
 The hosted Responses, Chat and recovery verifiers also need the OpenSSL CLI with `req -addext` support.

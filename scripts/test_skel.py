@@ -32,6 +32,7 @@ CRATES = [
     "codex-model-provider",
     "codex-model-provider-info",
     "codex-models-manager",
+    "codex-network-proxy",
     "codex-protocol",
     "codex-rollout",
     "codex-rollout-trace",
@@ -45,6 +46,9 @@ CRATES = [
 ]
 # These start the stock Code Mode host, a separate binary that Skel never runs.
 CORE_SKIP = "code_mode_host::"
+# Other crates' programs that Core's integration tests start. Cargo does not
+# build them for Core's tests, which then fail as if the programs were gone.
+CORE_HELPERS = ["codex-rmcp-client", "codex-message-board-mcp"]
 VERIFIERS = [
     ("verify_skel.py", "--cli", "skel"),
     ("verify_agent_routes.py",),
@@ -164,6 +168,37 @@ def rust_tests(suite, cargo):
     )
 
 
+def integration_tests(suite, cargo):
+    """Build the programs Core's integration tests start, then run the tests."""
+    name = "build core test helpers"
+    command = ["cargo", "build", *cargo, "--bins"]
+    command += [flag for helper in CORE_HELPERS for flag in ("-p", helper)]
+    print(f"\n== {name}", flush=True)
+    start = time.monotonic()
+    proc = subprocess.run(
+        [*command, "--message-format", "json-render-diagnostics"],
+        cwd=WORKSPACE,
+        stdout=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    suite.results.append((name, proc.returncode, time.monotonic() - start))
+    if proc.returncode:
+        return
+    env = cargo_env()
+    for message in map(json.loads, proc.stdout.splitlines()):
+        if message.get("executable"):
+            env[f"CARGO_BIN_EXE_{message['target']['name']}"] = message["executable"]
+    # Threads are capped because many of these tests time real processes.
+    test = ["cargo", "test", *cargo, "-p", "codex-core", "--test", "all"]
+    suite.run(
+        "core integration",
+        [*test, "--", "--test-threads", "6"],
+        cwd=WORKSPACE,
+        env=env,
+    )
+
+
 def build(suite, cargo, target, *features):
     """Build Skel and copy it, since the next build replaces the same file."""
     name = "build skel" + "".join(f" with {f}" for f in features)
@@ -209,6 +244,11 @@ def main():
     only.add_argument(
         "--fixtures", action="store_true", help="run only the fixture scripts"
     )
+    only.add_argument(
+        "--integration",
+        action="store_true",
+        help="run only Core's integration tests, which nothing else here runs",
+    )
     parser.add_argument(
         "--binary",
         type=Path,
@@ -218,7 +258,7 @@ def main():
         "--offline", action="store_true", help="do not let Cargo download crates"
     )
     args = parser.parse_args()
-    if args.binary and args.rust:
+    if args.binary and (args.rust or args.integration):
         parser.error("--binary only applies to the fixtures")
     if args.binary and not args.binary.is_file():
         parser.error(f"no such file: {args.binary}")
@@ -227,6 +267,9 @@ def main():
     if args.offline:
         cargo.append("--offline")
     suite = Suite()
+    if args.integration:
+        integration_tests(suite, cargo)
+        return suite.report()
     with tempfile.TemporaryDirectory() as tmp:
         if args.binary:
             print("Skipping Claude Code. Its offline checks need a fixture build.")

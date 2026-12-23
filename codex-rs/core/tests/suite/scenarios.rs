@@ -824,7 +824,6 @@ async fn heartbeat_compaction_after_answered_user_turn() -> Result<()> {
 #[test_case::test_case("PreToolUse"; "pre_tool_use")]
 #[test_case::test_case("PostToolUse"; "post_tool_use")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn hook_failure_blocks_tool_execution(event: &'static str) -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(
@@ -1051,7 +1050,6 @@ async fn persistent_deadline_honors_custom_and_disabled_intervals() -> Result<()
 }
 
 #[tokio::test]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn cached_stdio_stays_dormant_in_a_new_chat_until_first_use() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "requires a Windows test_stdio_server binary");
@@ -1237,7 +1235,7 @@ async fn unavailable_images_are_rechecked_without_rewriting_history() -> Result<
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_forwards_mixed_mcp_content() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "requires a Windows test_stdio_server binary");
@@ -1280,9 +1278,8 @@ async fn code_mode_mcp_schema_limits_preserve_explicit_overrides() -> Result<()>
 }
 
 #[test_case::test_case(ToolMode::Direct; "direct")]
-#[test_case::test_case(ToolMode::CodeModeOnly; "code_mode")]
+#[test_case::test_case(ToolMode::CodeModeOnly => ignore["needs the Code Mode host, which Skel removed"]; "code_mode")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn mcp_tool_discovery_in_same_turn(tool_mode: ToolMode) -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "requires a Windows test_stdio_server binary");
@@ -2330,7 +2327,7 @@ async fn multi_agent_catalog_parameters(
 
 #[cfg_attr(windows, ignore = "the fixture uses a Unix shell command")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn astra_settings_release_check_with_direct_and_code_mode_tools() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "the fixture uses a Unix shell command");
@@ -5718,7 +5715,6 @@ async fn catalog_plugin_guidance_follows_model_and_survives_resume() -> Result<(
 #[test_case::test_case(false, false; "apps_disabled")]
 #[test_case::test_case(true, true; "simplified_selection")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn catalog_selected_plugin_wording_preserves_capability_policy(
     apps_enabled: bool,
     simplified_selection: bool,

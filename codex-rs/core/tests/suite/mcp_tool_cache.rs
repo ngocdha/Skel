@@ -122,7 +122,6 @@ async fn wait_for_new_pid(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn mcp_calls_stay_bound_to_each_thread() -> anyhow::Result<()> {
     skip_if_wine_exec!(
         Ok(()),
@@ -1127,7 +1126,6 @@ pub(super) async fn cached_stdio_first_use_scenario() -> anyhow::Result<Vec<Valu
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn cached_stdio_negotiates_sharing_on_first_use() -> anyhow::Result<()> {
     const LEASE_OPEN_DELAY_MS: u64 = 100;
     skip_if_no_network!(Ok(()));

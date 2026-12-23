@@ -3259,7 +3259,6 @@ async fn captured_step_settings_and_history_reach_extensions(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn captured_step_controls_mcp_resource_output() -> Result<()> {
     skip_if_no_network!(Ok(()));
     core_test_support::skip_if_wine_exec!(Ok(()), "requires a Windows test_stdio_server binary");

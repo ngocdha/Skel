@@ -359,7 +359,6 @@ async fn tool_call_output_truncated_only_once() -> Result<()> {
 // Verifies that an MCP tool call result exceeding the model formatting limits
 // is truncated before being sent back to the model.
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn mcp_tool_call_output_exceeds_limit_truncated_for_model() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -468,7 +467,6 @@ async fn mcp_tool_call_output_exceeds_limit_truncated_for_model() -> Result<()> 
 // Verifies that an MCP image tool output is serialized as content_items array with
 // the image preserved and no truncation summary appended (since there are no text items).
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn mcp_image_output_preserves_image_and_no_text_summary() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -823,7 +821,6 @@ async fn call_mcp_echo(
 #[test_case(3_000, 13_000; "serialization allowance")]
 #[test_case(30_000, 116_000; "large override")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn mcp_tool_output_limit_preserves_output_that_fits(
     output_token_limit: usize,
     message_bytes: usize,
@@ -841,7 +838,6 @@ async fn mcp_tool_output_limit_preserves_output_that_fits(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn mcp_tool_output_limit_truncates_oversized_output() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "requires a Windows test_stdio_server binary");
@@ -863,7 +859,6 @@ async fn mcp_tool_output_limit_truncates_oversized_output() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn mcp_tool_output_limit_applies_to_hook_feedback() -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "requires a Windows test_stdio_server binary");
@@ -898,7 +893,6 @@ async fn mcp_tool_output_limit_applies_to_hook_feedback() -> Result<()> {
 #[test_case(None; "model default")]
 #[test_case(Some(30_000); "tool override")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn mcp_tool_output_limit_survives_resume(output_token_limit: Option<usize>) -> Result<()> {
     skip_if_no_network!(Ok(()));
     skip_if_wine_exec!(Ok(()), "requires a Windows test_stdio_server binary");

@@ -13,7 +13,7 @@ use pretty_assertions::assert_eq;
 #[test_case::test_case(ToolMode::CodeModeOnly, Some(false), true, false; "model_disables")]
 #[test_case::test_case(ToolMode::CodeMode, None, false, false; "with_direct_tools")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
+#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_all_tools_schema(
     tool_mode: ToolMode,
     model_override: Option<bool>,

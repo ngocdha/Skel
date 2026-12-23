@@ -721,7 +721,6 @@ printf 'STDIN_OK\n'
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn thread_disabled_plugins_filter_skills_and_tools_without_changing_shared_plugins()
 -> Result<()> {
     skip_if_no_network!(Ok(()));
@@ -1198,7 +1197,6 @@ enabled = true
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn agent_plugin_root_mcp_stdio_tool_round_trip_expands_reserved_paths_and_codex_env_overlay()
 -> Result<()> {
     skip_if_no_network!(Ok(()));
@@ -1606,7 +1604,6 @@ enabled = true
 #[test_case(true; "apps enabled")]
 #[test_case(false; "apps disabled without direct MCP fallback")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn curated_agent_plugin_app_routing_reaches_turns(apps_enabled: bool) -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
@@ -1699,7 +1696,6 @@ async fn curated_agent_plugin_app_routing_reaches_turns(apps_enabled: bool) -> R
 #[test_case("[apps.calendar]\nenabled = false", false; "disabled app")]
 #[test_case("[plugins.\"sample@test\".apps.calendar]\nenabled = false", false; "nested disabled app")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn explicit_plugin_mentions_use_apps_for_chatgpt_dual_surface_plugins(
     app_config: &str,
     app_enabled: bool,
@@ -1793,7 +1789,6 @@ async fn explicit_plugin_mentions_use_apps_for_chatgpt_dual_surface_plugins(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn explicit_plugin_mentions_keep_non_conflicting_mcp_for_chatgpt_auth() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
@@ -1861,7 +1856,6 @@ async fn explicit_plugin_mentions_keep_non_conflicting_mcp_for_chatgpt_auth() ->
 #[test_case(TrustLevel::Trusted, true, false, true, &[]; "trusted project disables system-enabled server")]
 #[test_case(TrustLevel::Untrusted, true, false, true, &["echo_tool"]; "untrusted project preserves system startup and user tool policy")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn system_marketplace_plugin_honors_layered_activation_and_mcp_policy(
     trust_level: TrustLevel,
     system_enabled: bool,
@@ -1983,7 +1977,6 @@ enum ExplicitMcpRequest {
 #[test_case(ExplicitMcpRequest::ServerMention; "MCP server mention")]
 #[test_case(ExplicitMcpRequest::LinkedServerMention; "linked MCP server mention")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn explicitly_requested_mcp_waits_for_startup(request: ExplicitMcpRequest) -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
