@@ -1853,11 +1853,16 @@ async fn pipe_group_graceful_stop_sends_term_after_leader_exits() -> anyhow::Res
 
 /// Leave a background job running `job` in the group, stop the group, and
 /// return how long the stop took, whether the job is gone, and its output.
+///
+/// The job waits on one child, and that child prints the marker, with the
+/// job's PID, once it runs as a shell of its own. A child still on its way
+/// there holds the job's trap and would swallow a TERM sent that early, then
+/// sleep through the stop until the kill.
 #[cfg(unix)]
 async fn stop_background_job(job: &str) -> anyhow::Result<(std::time::Duration, bool, String)> {
     let env_map: HashMap<String, String> = std::env::vars().collect();
     let marker = "__codex_bg_pid:";
-    let script = format!("sh -c '{job}; echo {marker}$$; sleep 30 & wait' & exit 0");
+    let script = format!("sh -c '{job}; sh -c \"echo {marker}$$; exec sleep 30\" & wait' & exit 0");
     let (program, args) = shell_command(&script);
     let spawned = spawn_pipe_process(&program, &args, Path::new("."), &env_map, &None, &[]).await?;
     let (session, mut output_rx, exit_rx) = combine_spawned_output(spawned);
