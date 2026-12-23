@@ -104,12 +104,13 @@ not been tested.
 
 Under the Linux sandbox the namespace's first process reports the command's
 exit and then stays until the server ends. A stop asks that process to send
-the server SIGTERM, so it gets the same short time to clean up as outside
-the sandbox. With network restricted the sandbox still refuses `bind`, so
-only a profile that allows network can serve a port. A `tty` command keeps
-its background processes too: a small process leads the terminal session in
-place of the shell, so the terminal does not hang the server up when the
-shell exits.
+the server SIGTERM, so it gets the same time to clean up as outside the
+sandbox: up to two seconds, after which Skel kills it. The stop returns as
+soon as the server has ended. With network restricted the sandbox still
+refuses `bind`, so only a profile that allows network can serve a port. A
+`tty` command keeps its background processes too: a small process leads the
+terminal session in place of the shell, so the terminal does not hang the
+server up when the shell exits.
 
 For an unattended run whose results are checked after Skel exits,
 `--background detached` leaves such servers running instead. Skel then starts

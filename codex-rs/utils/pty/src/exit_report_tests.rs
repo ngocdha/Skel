@@ -143,7 +143,7 @@ async fn launcher_killed_before_reporting_reports_its_own_exit() -> anyhow::Resu
 ///
 /// The far end is read through a copy the test keeps, and the launcher's TERM
 /// trap must not have run. The stop ends with SIGKILL to the group after a
-/// short grace period, so anything the launcher itself recorded after reading
+/// grace period, so anything the launcher itself recorded after reading
 /// the byte would race that kill.
 #[tokio::test]
 async fn graceful_group_stop_goes_through_the_stop_channel() -> anyhow::Result<()> {

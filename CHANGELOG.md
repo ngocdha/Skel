@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Stopping a background server under `skel_tools` gives it up to two seconds
+  to clean up after SIGTERM, and returns as soon as it has ended. The stop
+  used to kill it after a fixed 50 ms, which cut off slower servers and, on a
+  busy machine, some that had not yet run their signal handler. Commands
+  without `skel_tools` keep the 50 ms.
 - `skel_checkpoint` is now on by default for the `hosted_responses` route
   (DeepSeek), after the live check passed on macOS as well as Linux. Other
   routes keep it off, and Chat routes still refuse it. A profile that names

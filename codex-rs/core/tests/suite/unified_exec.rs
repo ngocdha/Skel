@@ -5580,9 +5580,10 @@ async fn skel_tools_stop_sends_term_to_a_server_in_linux_sandbox() -> Result<()>
     let unique = format!("3000.{}4", std::process::id());
     let pattern = format!(r"sleep {}$", unique.replace('.', r"\."));
     // The server waits on one sleep, so its trap runs as soon as TERM arrives.
+    // Its cleanup takes a while, as a real server's does.
     let start = json!({
         "cmd": format!(
-            "sh -c 'trap \"echo term > term.4; exit 0\" TERM; echo started > started.4; \
+            "sh -c 'trap \"sleep 0.3; echo term > term.4; exit 0\" TERM; echo started > started.4; \
              sleep {unique} & wait' & i=0; \
              while [ ! -s started.4 ] && [ $i -lt 40 ]; do sleep 0.05; i=$((i+1)); done"
         ),
@@ -5685,6 +5686,20 @@ fn output_drains() -> Result<Vec<String>> {
         .split_whitespace()
         .map(str::to_string)
         .collect())
+}
+
+/// Like `output_drains`, but wait up to five seconds for the first one. A
+/// launch returns a moment before the new process shows its command line, so
+/// one look on a busy machine can miss it.
+async fn wait_for_output_drains() -> Result<Vec<String>> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let drains = output_drains()?;
+        if !drains.is_empty() || std::time::Instant::now() >= deadline {
+            return Ok(drains);
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 /// The process's session ID. `ps -o sess=` prints 0 for every process on macOS,
@@ -5830,7 +5845,8 @@ async fn shutdown_with_background_writer(
 
     harness.test().codex.shutdown_and_wait().await?;
     let own_session = session_id(&std::process::id().to_string())?;
-    let drains_in_own_session = output_drains()?
+    let drains_in_own_session = wait_for_output_drains()
+        .await?
         .iter()
         .map(|pid| Ok(session_id(pid)? != own_session))
         .collect::<Result<Vec<bool>>>()?;
