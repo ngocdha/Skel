@@ -22,9 +22,9 @@ MODEL = "deepseek-flash"
 ENDPOINT = "https://api.deepseek.com"
 KEY_NAME = "HOSTED_RESPONSES_API_KEY"
 # Documented for deepseek-flash on 18 December 2026, served then by
-# DeepSeek-V4.1-Flash-1214. It counts input and output together. Skel still
-# runs this unknown model with its 272,000-token fallback window, which is
-# below this. A larger one needs a catalog entry for the model.
+# DeepSeek-V4.1-Flash-1214. It counts input and output together. Skel's
+# catalog entry keeps a 272,000-token default window, which is below this.
+# `model_context_window` can raise it to this value.
 WINDOW = 1_048_576
 
 

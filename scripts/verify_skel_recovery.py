@@ -15,9 +15,9 @@ import tempfile
 from pathlib import Path
 
 from probe_agent_profile import (
-    CATALOG,
     Cli,
     asks_for_summary,
+    catalog_models,
     encode,
     fixture_config,
     fixture_env,
@@ -1478,14 +1478,14 @@ def check_context_reset(cli, server, root, env, cwd):
     """Neither the model catalog nor a profile can turn on context resets."""
     home = root / "home"
     config = home / "config.toml"
-    models = json.loads(CATALOG.read_text())["models"]
+    models = catalog_models()
     model = next(m for m in models if not m.get("tool_mode"))
     model.update(
         slug=MODEL if server.custom else "fixture-model",
         shell_type="unified_exec",
         experimental_supported_tools=["clock", "send_message_to_user_async"],
     )
-    model.setdefault("model_messages", {})["token_budget"] = {
+    model["model_messages"]["token_budget"] = {
         "enabled": True,
         "reminder_threshold_tokens": 6144,
         "reminder_message_template": "{n_remaining} tokens left",

@@ -765,6 +765,10 @@ impl ModelsManager for OpenAiModelsManager {
                     model: model.into(),
                 })
             };
+            let remote = remote.or_else(|| match &self.catalog_source {
+                CatalogSource::Default => crate::popular::find(model),
+                CatalogSource::ExplicitProvider(_) => None,
+            });
             construct_model_info(model, remote, config)
         })
     }
@@ -1364,6 +1368,9 @@ pub(crate) fn construct_model_info_from_candidates(
         model: model.into(),
         origin,
     });
+    // A catalog that the user selects is complete as it stands.
+    let remote =
+        remote.or_else(|| (origin == ModelOrigin::Bundled).then(|| crate::popular::find(model))?);
     construct_model_info(model, remote, config)
 }
 

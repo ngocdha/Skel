@@ -24,14 +24,7 @@ Scenario: A worker inherits the parent prefix, then receives its own window hint
 02:message/developer[4]:
     [01] Coordinate the investigation.
     [02] <context_window_guidance>
-        For tasks that may span context windows, use `notes` to maintain a concise checkpoint of the goal, decis... notes, but writes are limited to the current thread. [hash=3eea124e6983e23d]
-
-        It is a good idea to take incremental notes while you work so that you do not miss any important info. Y...ver-run the context window without any documentation. [hash=6d014a8420d908e2]
-
-        If Previous context window id is present in `<context_window>`, it means a context reset occurred and th...tems`, or `search_contents` to locate the item first. [hash=e2d9878e9e72f8c8]
-
-        Treat notes and history as internal bookkeeping. Do not mention them in user-facing messages.
-
+        Keep notes in case the context window resets.
         </context_window_guidance>
     [03] <PERMISSIONS_INSTRUCTIONS>
     [04] <tools>
@@ -82,14 +75,7 @@ Scenario: A worker inherits the parent prefix, then receives its own window hint
 02:message/developer[4]:
     [01] Coordinate the investigation.
     [02] <context_window_guidance>
-        For tasks that may span context windows, use `notes` to maintain a concise checkpoint of the goal, decis... notes, but writes are limited to the current thread. [hash=3eea124e6983e23d]
-
-        It is a good idea to take incremental notes while you work so that you do not miss any important info. Y...ver-run the context window without any documentation. [hash=6d014a8420d908e2]
-
-        If Previous context window id is present in `<context_window>`, it means a context reset occurred and th...tems`, or `search_contents` to locate the item first. [hash=e2d9878e9e72f8c8]
-
-        Treat notes and history as internal bookkeeping. Do not mention them in user-facing messages.
-
+        Keep notes in case the context window resets.
         </context_window_guidance>
     [03] <PERMISSIONS_INSTRUCTIONS>
     [04] <tools>

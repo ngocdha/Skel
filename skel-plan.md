@@ -341,7 +341,8 @@ has already passed live repair, compaction and cold resume.
   272,000-token fallback, which is below the real window, so compaction
   comes early rather than late. It refuses a larger window for a model
   with no catalog entry, and that entry also carries instructions and
-  output limits, so it belongs with the Skel prompt. Skel sends no output
+  output limits, so it belongs with the Skel prompt. (Since 23 December 2026
+  the catalog has an entry, so a profile can raise the window.) Skel sends no output
   limit, so DeepSeek's default applies. The `/models` entry lists `low`,
   `high` and `max` as effort levels, without the `none` the guide accepts.
 - Pick the two live-check tasks from public repositories: a one-step repair
@@ -475,7 +476,8 @@ the command does not inherit.
      permission and compaction text. Replace only what Skel uses.
    - Check it through DeepSeek Flash, the only model this phase is tested
      on. Keep the bundled prompts selectable through the prompt setting
-     until Phase 9 has measured the new one.
+     until Phase 9 has measured the new one. Since the Phase 7 catalog trim
+     only the general prompt is left to select.
    - Then remove the rewrites of `functions.exec` and `apply_patch` guidance in
      [model_info.rs](codex-rs/models-manager/src/model_info.rs).
    - Name exactly the four tools below and no others. Add one line telling
@@ -1382,12 +1384,45 @@ The note was dropped on 18 December 2026 to keep Skel lean.
   Skel's configuration and registrations where possible.
 - **Trim the model catalog** once Skel's own prompt has passed Phase 5. The
   catalog sits outside Core, and the saved stock binary carries its own copy. Of the 739 KB in
-  [models.json](codex-rs/models-manager/models.json), about 302 KB is prompts,
+  [the old models.json](https://github.com/ngocdha/Skel/blob/99c311f2ad/codex-rs/models-manager/models.json), about 302 KB is prompts,
   380 KB is other model messages and 40 KB is metadata. Remove the prompts and
   the messages Skel does not use. Keep context windows, output limits, patch
   and image support and reasoning levels. Without them every model gets the
   272,000-token and 20,000-byte fallbacks and no patch tool. Leave the
   `*_prompt.md` files in [core](codex-rs/core/) alone.
+  **Done, 23 December 2026.** [models.json](codex-rs/models-manager/models.json)
+  went to 53 KB of metadata for the same 15 models. All message text is gone. Only
+  the empty strings with which `codex-auto-review` silences permission notes
+  stay. The [loader](codex-rs/models-manager/src/lib.rs) gives each model the
+  [general prompt](codex-rs/models-manager/prompt.md) that unknown models get.
+  An entry without a prompt is otherwise rejected, and a catalog that fails to
+  load counts as empty, so a test checks that every entry loads with its
+  limits. The first `hosted_responses` request was compared before and after
+  for DeepSeek and all 15 models. All 16 are identical with `skel_prompt` on,
+  that route's default. With it off, DeepSeek's is identical and the catalog
+  models get the general prompt in place of their own. That includes GPT models
+  on the experimental built-in OpenAI route, where the setting is off by default.
+  28 of Core's snapshots now show the general prompt or Core's own subagent
+  text, and four of its test files no longer read message text from the catalog.
+  **Leaderboard models added, 23 December 2026.** The catalog now also lists the
+  eight models in the
+  [Harness Leaderboard's data](https://huggingface.co/spaces/harness-hub/harness-leaderboard/blob/bbcf178bf14cb53e5df831d46a869b758195ff68/hlb/data/models.json),
+  by Hub ID, plus DeepSeek's own `deepseek-flash`. Inkling 2 Small is in that
+  data but not yet on the board. Limits, inputs and effort levels were checked
+  against model configs, router listings and provider docs. Each entry otherwise
+  matches the metadata for an unknown model, and a test holds it to that. In
+  the first `hosted_responses` request, the only change is one sentence in
+  `read`'s description, which now offers images on the models that take them.
+  The default window stays 272,000 tokens, or 262,144 for Flint and Ripple.
+  Raising it moves compaction, so that waits for live checks.
+  **Popular models added, 23 December 2026.** [popular-models.json](codex-rs/models-manager/popular-models.json)
+  brings the catalog to 100 models, added in order of the tokens OpenRouter
+  served in a week, and gives each its rank as the reason. A
+  [script](scripts/update_model_catalog.py) writes it from OpenRouter's rankings
+  and models.dev. It is run by hand and committed, as Pi's generator is, but
+  without Pi's refresh at runtime, because a changed window moves compaction.
+  Names match exactly and only after `models.json`, so no model that Skel
+  already knew changes.
 - Do not cut further into Core or the crates it needs. Reopen
   [that decision](#keep-core-whole) only if one subsystem has a measured cost in
   build time, startup or maintenance that matters to a user. List **all** of its
@@ -1936,7 +1971,7 @@ a regression on the hard ones.
   `apply_patch` as a tool. Skel rewrites that line to the shell form, which the
   patch handler [intercepts](codex-rs/core/src/tools/handlers/apply_patch.rs#L437).
   Test the edit path that actually runs.
-- **Counting top-level tools misses real input.** The [bundled Astra entry](codex-rs/models-manager/models.json#L3)
+- **Counting top-level tools misses real input.** The [bundled Astra entry](https://github.com/ngocdha/Skel/blob/99c311f2ad/codex-rs/models-manager/models.json#L3)
   selects Code Mode only and Responses Lite. [Model choice takes precedence](codex-rs/core/src/tools/mod.rs#L82)
   over feature defaults. [Request construction](codex-rs/core/src/client.rs#L1355)
   can put declarations in `input` as `additional_tools`. [Incremental declarations](codex-rs/core/src/session/world_state.rs#L273)
@@ -1975,7 +2010,9 @@ canned. No credentials, paid inference, real project contents or model weights a
 
 I used `codex-cli 0.177.1`, distinct from a build of this checkout. Both columns use the
 **same mock provider**. One selects an unknown slug. The other explicitly loads this
-checkout's `models.json` and selects `gpt-6.3-astra`. The 73-word prompt is an experimental
+checkout's `models.json`, [as it was then](https://github.com/ngocdha/Skel/blob/99c311f2ad/codex-rs/models-manager/models.json), and selects `gpt-6.3-astra`.
+Since the Phase 7 trim the probe loads that entry with the general prompt, so it no
+longer reproduces the Astra column. The 73-word prompt is an experimental
 replacement written for this test. The assessment supplies no prompt file.
 
 | First request | Synthetic model, bytes | Pinned Astra catalog, bytes | Of which embedded Astra tool declarations |

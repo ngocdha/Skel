@@ -11,9 +11,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from probe_agent_profile import (
-    CATALOG,
     Cli,
     asks_for_summary,
+    catalog_models,
     encode,
     fixture_config,
     fixture_env,
@@ -480,7 +480,7 @@ def check(cli, server, case, root):
         config = config.replace("stream_max_retries = 0", "stream_max_retries = 3")
     if case in ("patch", "invalid-patch", "read"):
         # Give this synthetic model an explicit native patch binding.
-        models = json.loads(CATALOG.read_text())["models"]
+        models = catalog_models()
         model = next(
             m
             for m in models

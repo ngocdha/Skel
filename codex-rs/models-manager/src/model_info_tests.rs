@@ -9,6 +9,7 @@ use codex_protocol::openai_models::CollaborationModeMessages;
 use codex_protocol::openai_models::ConfirmationPolicies;
 use codex_protocol::openai_models::GranularApprovalMessages;
 use codex_protocol::openai_models::GuardianV2ModelConfig;
+use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ModelTokenBudgetConfig;
 use codex_protocol::openai_models::MultiAgentMessages;
 use codex_protocol::openai_models::MultiAgentModeMessages;
@@ -294,13 +295,11 @@ fn direct_tools_removes_code_mode_from_every_bundled_model() {
         .models;
     let code_mode = |model: &ModelInfo| !matches!(model.tool_mode, None | Some(ToolMode::Direct));
     assert!(models.iter().any(code_mode));
-    let mut rewritten = 0;
     for model in models {
         let unchanged = with_config_overrides(model.clone(), &ModelsManagerConfig::default());
         assert_eq!(unchanged, model);
 
         let direct = with_config_overrides(model.clone(), &config);
-        let instructions = render_model_instructions(&direct);
         assert!(!code_mode(&direct), "{}", model.slug);
         assert!(!direct.use_responses_lite, "{}", model.slug);
         assert!(
@@ -308,17 +307,118 @@ fn direct_tools_removes_code_mode_from_every_bundled_model() {
             "{}",
             model.slug
         );
-        assert!(!instructions.contains("functions.exec"), "{}", model.slug);
-        if render_model_instructions(&model).contains("functions.exec") {
-            rewritten += 1;
-            assert_eq!(instructions.matches(DIRECT_BATCH_GUIDANCE).count(), 1);
+        let expected = if model.apply_patch_tool_type.is_some() {
+            BASE_INSTRUCTIONS.to_string()
         } else {
-            assert_eq!(instructions, render_model_instructions(&model));
-        }
+            BASE_INSTRUCTIONS.replace(PATCH_TOOL_GUIDANCE, PATCH_COMMAND_GUIDANCE)
+        };
+        assert_eq!(render_model_instructions(&direct), expected);
         // Saved threads hash the tool mode, so an unset one must stay unset.
         assert_eq!(direct.tool_mode.is_none(), model.tool_mode.is_none());
     }
-    assert!(rewritten > 0);
+}
+
+#[test]
+fn bundled_catalog_holds_metadata_and_no_message_text() {
+    let file: serde_json::Value =
+        serde_json::from_str(include_str!("../models.json")).expect("models.json");
+    let entries = file["models"].as_array().expect("models");
+    let models = crate::bundled_models_response()
+        .expect("bundled catalog")
+        .models;
+    // Callers treat a catalog that fails to load as an empty one.
+    assert!(!models.is_empty());
+    assert_eq!(models.len(), entries.len());
+    for (entry, model) in entries.iter().zip(models) {
+        let slug = &model.slug;
+        assert!(entry.get("base_instructions").is_none(), "{slug}");
+        // An empty string silences one of Core's messages. Anything longer is text.
+        let mut kept: Vec<_> = entry.get("model_messages").into_iter().collect();
+        while let Some(value) = kept.pop() {
+            match value {
+                serde_json::Value::Object(fields) => kept.extend(fields.values()),
+                value => assert_eq!(value, "", "{slug} has message text"),
+            }
+        }
+        // Every bundled model gets the prompt an unknown model gets.
+        assert_eq!(render_model_instructions(&model), BASE_INSTRUCTIONS);
+
+        // Without these a model falls back to the limits for unknown models.
+        assert_eq!(
+            entry["context_window"].as_i64(),
+            model.context_window,
+            "{slug}"
+        );
+        assert!(model.context_window.is_some(), "{slug}");
+        assert!(model.max_context_window >= model.context_window, "{slug}");
+        // Open-weight models are listed below with their own limits.
+        if model.visibility == ModelVisibility::None {
+            continue;
+        }
+        assert!(model.context_window >= Some(272_000), "{slug}");
+        assert_eq!(
+            model.truncation_policy,
+            TruncationPolicyConfig::tokens(/*limit*/ 10_000),
+            "{slug}"
+        );
+        assert_eq!(
+            model.apply_patch_tool_type,
+            Some(ApplyPatchToolType::Freeform),
+            "{slug}"
+        );
+        assert!(
+            model.input_modalities.contains(&InputModality::Image),
+            "{slug}"
+        );
+        assert!(!model.supported_reasoning_levels.is_empty(), "{slug}");
+    }
+}
+
+/// Every model on the Harness Leaderboard has an entry. Each differs from the
+/// metadata for an unknown model only in what the model itself supports, so
+/// adding one changes neither its tools nor when it compacts by default.
+#[test]
+fn bundled_catalog_covers_leaderboard_models() {
+    const MILLION: i64 = 1_048_576;
+    let models = crate::bundled_models_response()
+        .expect("bundled catalog")
+        .models;
+    let expected = [
+        ("deepseek-flash", 272_000, MILLION, true),
+        ("deepseek-ai/DeepSeek-V4.1-Flash", 272_000, MILLION, true),
+        ("zai-org/GLM-5.3-Flash", 272_000, MILLION, true),
+        ("RecursiveSI/flint", 262_144, 262_144, false),
+        ("ricursiveAI/Ripple-65B-Preview", 262_144, MILLION, false),
+        ("thinkingmachines/Inkling-2-Small", 272_000, MILLION, true),
+        ("thinkingmachines/Inkling-2-Mini", 272_000, MILLION, true),
+        ("Qwen/Qwen4-35B-A3B-FP8", 272_000, MILLION, true),
+        (
+            "mistralai/NemoChonk-Nano-95B-A7B-Preview",
+            272_000,
+            MILLION,
+            true,
+        ),
+    ];
+    let open_weight = models
+        .iter()
+        .filter(|model| model.visibility == ModelVisibility::None)
+        .count();
+    assert_eq!(open_weight, expected.len());
+    for (slug, window, max_window, images) in expected {
+        let model = models
+            .iter()
+            .find(|model| model.slug == slug)
+            .unwrap_or_else(|| panic!("{slug} has no entry"));
+        let mut unknown = model_info_from_slug(slug);
+        unknown.context_window = Some(window);
+        unknown.max_context_window = Some(max_window);
+        if !images {
+            unknown.input_modalities = vec![InputModality::Text];
+        }
+        unknown.display_name = model.display_name.clone();
+        unknown.supported_reasoning_levels = model.supported_reasoning_levels.clone();
+        assert_eq!(model, &unknown, "{slug}");
+    }
 }
 
 #[test]
@@ -404,14 +504,10 @@ fn declare_apply_patch_leaves_declared_models_and_the_default_alone() {
         declare_apply_patch: true,
         ..Default::default()
     };
-    let mut models = crate::bundled_models_response()
+    // GPT entries declare the tool. Open-weight entries do not.
+    let models = crate::bundled_models_response()
         .expect("bundled catalog")
         .models;
-    // Every bundled entry declares the tool, so add one that does not.
-    let mut undeclared = models.first().expect("a bundled model").clone();
-    undeclared.slug = "undeclared".to_string();
-    undeclared.apply_patch_tool_type = None;
-    models.push(undeclared);
     let mut filled = 0;
     for model in models {
         assert_eq!(
@@ -432,5 +528,5 @@ fn declare_apply_patch_leaves_declared_models_and_the_default_alone() {
             );
         }
     }
-    assert_eq!(filled, 1);
+    assert!(filled > 0);
 }

@@ -11,6 +11,7 @@ use codex_exec_server::LOCAL_FS;
 use codex_prompts::ResolvedModelMessages;
 use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::models::PermissionProfile;
+use codex_protocol::openai_models::AutoReviewMessages;
 use codex_protocol::protocol::AskForApproval;
 use core_test_support::context_snapshot;
 use core_test_support::context_snapshot::ContextSnapshotOptions;
@@ -113,15 +114,14 @@ guardian_extra_policy = "Draft reminders without sending them."
             let template = ResolvedModelMessages::bundled()
                 .auto_review()
                 .policy_template;
-            let auto_review = model
-                .model_messages
-                .as_mut()
-                .expect("reviewer model messages")
-                .auto_review
-                .as_mut()
-                .expect("reviewer policy");
-            auto_review.policy_template = Some(format!("{template}\n{catalog_instruction}").into());
-            auto_review.deny_threshold_basis_points = Some(10_000);
+            model.model_messages.get_or_insert_default().auto_review = Some(AutoReviewMessages {
+                policy_template: Some(format!("{template}\n{catalog_instruction}").into()),
+                deny_threshold_basis_points: Some(10_000),
+                policy: None,
+                node_repl_policy: None,
+                rejection_instructions: None,
+                timeout_instructions: None,
+            });
         })
         .with_model("gpt-5.5")
         .build_with_auto_env(&server)

@@ -7,9 +7,7 @@ use codex_core::config::Constrained;
 use codex_features::Feature;
 use codex_history::RolloutItem;
 use codex_login::CodexAuth;
-use codex_models_manager::bundled_models_response;
 use codex_models_manager::manager::RefreshStrategy;
-use codex_prompts::render_model_instructions;
 use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::ModeKind;
@@ -169,6 +167,16 @@ fn test_model_info(
     }
 }
 
+// The bundled models share one prompt, so give the model switched to its own.
+const SWITCHED_INSTRUCTIONS: &str = "Instructions for the switched model.";
+
+fn configure_switched_model(model: &mut ModelInfo) {
+    model
+        .model_messages
+        .get_or_insert_default()
+        .instructions_template = Some(SWITCHED_INSTRUCTIONS.into());
+}
+
 fn configure_model_switching_fixture(model: &mut ModelInfo) {
     // Exercise model selection and history without changing the request transport,
     // starting Code Mode, or compacting the mocked history on a model switch.
@@ -189,10 +197,11 @@ async fn first_turn_model_change_appends_model_instructions_developer_message(
     let server = MockServer::start().await;
     let resp_mock = mount_sse_once(&server, sse_completed("resp-1")).await;
 
-    let mut builder =
-        test_codex().with_model_info_override("gpt-5.6-terra", configure_model_switching_fixture);
-    let test = builder.build_with_auto_env(&server).await?;
     let next_model = "gpt-5.5";
+    let mut builder = test_codex()
+        .with_model_info_override(next_model, configure_switched_model)
+        .with_model_info_override("gpt-5.6-terra", configure_model_switching_fixture);
+    let test = builder.build_with_auto_env(&server).await?;
 
     submit_model_turn(
         &test.codex,
@@ -207,15 +216,9 @@ async fn first_turn_model_change_appends_model_instructions_developer_message(
     let request = resp_mock.single_request();
     assert_eq!(request.body_json()["model"], next_model);
     let developer_texts = request.message_input_texts("developer");
-    let expected_model = bundled_models_response()?
-        .models
-        .into_iter()
-        .find(|model| model.slug == next_model)
-        .expect("expected target model in bundled catalog");
-    let expected_instructions = render_model_instructions(&expected_model);
     assert!(
         developer_texts.iter().any(|text| {
-            text.contains("<model_switch>") && text.contains(&expected_instructions)
+            text.contains("<model_switch>") && text.contains(SWITCHED_INSTRUCTIONS)
         })
     );
     assert!(
@@ -244,6 +247,7 @@ async fn first_turn_after_empty_prefix_fork_preserves_inherited_base_instruction
 
     let initial_model = "gpt-5.6-terra";
     let mut builder = test_codex()
+        .with_model_info_override("gpt-5.5", configure_switched_model)
         .with_model_info_override(initial_model, configure_model_switching_fixture)
         .with_config(move |config| {
             config.base_instructions = custom_base_instructions.map(str::to_string);

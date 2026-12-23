@@ -3,6 +3,7 @@
 use super::super::guardian_retained_context::ForkTestLifecycle;
 use super::*;
 use codex_protocol::models::MessagePhase;
+use codex_protocol::openai_models::ModelTokenBudgetConfig;
 use codex_protocol::protocol::ThreadHistoryMode;
 use core_test_support::ThreadIdle;
 use core_test_support::responses;
@@ -175,6 +176,22 @@ async fn partial_answers_survive_forked_child_requests(
         .with_extensions(Arc::new(extensions.build()))
         .with_config(move |config| {
             configure_scenario_catalog(config);
+            // The worker's own window hint. The bundled catalog holds no message text.
+            for model in &mut config.model_catalog.as_mut().expect("catalog").models {
+                if model.slug == "gpt-5.6-sol" {
+                    model.model_messages.get_or_insert_default().token_budget =
+                        Some(ModelTokenBudgetConfig {
+                            enabled: false,
+                            use_history_notes_extension: false,
+                            reminder_threshold_tokens: 6_144,
+                            reminder_message_template: "{n_remaining} tokens remain.".into(),
+                            guidance_message: "Keep notes in case the context window resets."
+                                .into(),
+                            auto_compact_fallback_prompt: "Save your notes now.".into(),
+                            auto_compact_fallback_buffer_tokens: 16_384,
+                        });
+                }
+            }
             // Exercise the default for preserved forks and the explicit filtering opt-out.
             if !preserve_fork_prefix {
                 config.multi_agent_v2.preserve_fork_prefix = false;

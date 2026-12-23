@@ -933,6 +933,41 @@ async fn get_model_info_tracks_metadata_origin() {
 }
 
 #[tokio::test]
+async fn get_model_info_finds_popular_models_after_the_catalog() {
+    let codex_home = tempdir().expect("temp dir");
+    let config = ModelsManagerConfig::default();
+    let slug = "openai/gpt-oss-120b";
+    let refreshed = openai_manager_for_tests(
+        codex_home.path().to_path_buf(),
+        TestModelsEndpoint::new(Vec::new()),
+    );
+    // Skel's hosted and device routes use this one.
+    let bundled = StaticModelsManager::bundled();
+
+    for popular in [
+        refreshed.get_model_info(slug, &config).await,
+        bundled.get_model_info(slug, &config).await,
+    ] {
+        assert_eq!(popular.origin, ModelOrigin::Bundled);
+        assert_eq!(popular.slug, slug);
+        assert!(popular.context_window < Some(272_000));
+    }
+    // Model lists offer only what the catalog itself holds.
+    assert!(
+        !bundled
+            .get_remote_models()
+            .await
+            .iter()
+            .any(|model| model.slug == slug)
+    );
+
+    // A catalog that the user selects is complete as it stands.
+    let selected = static_manager_for_tests(ModelsResponse { models: Vec::new() });
+    let unknown = selected.get_model_info(slug, &config).await;
+    assert_eq!(unknown.origin, ModelOrigin::Synthetic);
+}
+
+#[tokio::test]
 async fn get_model_info_applies_long_context_override_to_bundled_gpt_5_6_models() {
     let codex_home = tempdir().expect("temp dir");
     let manager = openai_manager_for_tests(

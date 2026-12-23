@@ -493,7 +493,11 @@ async fn start(
     // The model and its wire are fixed for the session.
     extensions.tool_contributor(Arc::new(read::ReadTool {
         skel_tools: config.features.enabled(Feature::SkelTools),
-        images: read::accepts_images(&info, config.model_provider.wire_api),
+        images: read::accepts_images(
+            &info,
+            config.model_provider.wire_api,
+            config.model_provider.is_device(),
+        ),
     }));
     let manager = ThreadManager::new(
         &config,
