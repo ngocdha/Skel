@@ -1525,6 +1525,14 @@ kernel, toolchain and bubblewrap version.
 gh workflow run skel-linux.yml --repo ngocdha/Skel
 ```
 
+To run Core's integration tests on Linux instead, choose the `integration` job.
+It runs `test_skel.py --integration` and nothing else. Add `--ref` to test
+a branch:
+
+```sh
+gh workflow run skel-linux.yml --repo ngocdha/Skel -f job=integration --ref my-branch
+```
+
 The [setup action](../../.github/actions/setup-skel-linux/action.yml) lifts
 Ubuntu's AppArmor limit on user namespaces, which bubblewrap needs, and opens
 `/dev/net/tun`. Claude runs against its fixture only. No job has a secret or
