@@ -591,8 +591,7 @@ async fn run_compact_task_inner_impl(
             limits,
         )
         .await?;
-        compaction_item =
-            fallback_step(compaction_item, Some(ContextCompactionKind::Summary), cut);
+        compaction_item = fallback_step(compaction_item, Some(ContextCompactionKind::Summary), cut);
     }
     if defer_start {
         sess.emit_turn_item_started(&turn_context, &compaction_item)

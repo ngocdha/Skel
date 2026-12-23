@@ -132,7 +132,11 @@ def modified_crates(known):
             continue
         for line in proc.stdout.splitlines():
             name = crate_for_path(line)
-            if name and name not in known and name not in ("codex-core", "codex-linux-sandbox"):
+            if (
+                name
+                and name not in known
+                and name not in ("codex-core", "codex-linux-sandbox")
+            ):
                 extra.add(name)
     return sorted(extra)
 

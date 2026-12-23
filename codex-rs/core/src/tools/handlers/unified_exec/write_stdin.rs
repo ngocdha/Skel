@@ -180,7 +180,9 @@ impl WriteStdinHandler {
             .filter(|environment| !environment.environment().is_remote())
             .map(|environment| {
                 (
-                    environment.permission_profile().file_system_sandbox_policy(),
+                    environment
+                        .permission_profile()
+                        .file_system_sandbox_policy(),
                     environment.selection.cwd.to_path_buf(),
                 )
             });

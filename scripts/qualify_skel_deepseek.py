@@ -47,7 +47,9 @@ def listing(key):
 
 
 # The meter that `skel_checkpoint` puts at the end of a step's last tool result.
-METER = re.compile(r"context: ([\d,]+) of ([\d,]+) tokens \((\d+)%\)(?:\. Past \d+%: call checkpoint\.)?\Z")
+METER = re.compile(
+    r"context: ([\d,]+) of ([\d,]+) tokens \((\d+)%\)(?:\. Past \d+%: call checkpoint\.)?\Z"
+)
 
 
 def reading(text):
@@ -75,7 +77,9 @@ def meter_facts(records):
         if found:
             last += 1
             readings.append(found[2])
-        elsewhere += sum("\ncontext: " in text and bool(reading(text)) for text in run[:-1])
+        elsewhere += sum(
+            "\ncontext: " in text and bool(reading(text)) for text in run[:-1]
+        )
         run.clear()
 
     calls = 0
@@ -88,7 +92,9 @@ def meter_facts(records):
             run.append(output if isinstance(output, str) else json.dumps(output))
         else:
             close()
-            calls += payload["type"] == "function_call" and payload["name"] == "checkpoint"
+            calls += (
+                payload["type"] == "function_call" and payload["name"] == "checkpoint"
+            )
     close()
     return {
         "steps": steps,
@@ -242,7 +248,14 @@ def run(
         )
     env[KEY_NAME] = key
     settings = profile(
-        repair, temperature, cwd, effort, compact, skel_tools, skel_prompt, skel_checkpoint
+        repair,
+        temperature,
+        cwd,
+        effort,
+        compact,
+        skel_tools,
+        skel_prompt,
+        skel_checkpoint,
     )
     (home / "trial.config.toml").write_text(settings)
     (home / "config.toml").write_text("")
@@ -329,7 +342,9 @@ def run(
         require(key not in history, stage, "credential in history")
         records = [json.loads(line) for line in history.splitlines()]
         route = records[0]["payload"]["route"]
-        instructions = (records[0]["payload"].get("base_instructions") or {}).get("text", "")
+        instructions = (records[0]["payload"].get("base_instructions") or {}).get(
+            "text", ""
+        )
         require(
             instructions.startswith("You are Skel,") == skel_prompt,
             stage,
@@ -500,7 +515,9 @@ if __name__ == "__main__":
         sys.exit(f"model listing failed ({type(error).__name__}), no request sent")
     print(json.dumps({"model_listing": model}), flush=True)
     if model["context_window"] != WINDOW:
-        sys.exit(f"DeepSeek now reports a {model['context_window']}-token window, not {WINDOW}")
+        sys.exit(
+            f"DeepSeek now reports a {model['context_window']}-token window, not {WINDOW}"
+        )
     try:
         cases = (
             [(None, False), (0.0, False), (0.0, True)]

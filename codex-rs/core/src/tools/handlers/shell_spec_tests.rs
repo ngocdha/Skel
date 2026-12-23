@@ -295,10 +295,7 @@ fn skel_tools_drop_shell_login_and_output_tokens_and_point_at_wait_command() {
     assert_eq!(skel.description, SKEL_EXEC_COMMAND_DESCRIPTION);
     assert!(skel.description.contains("`wait_command`"));
     assert!(!skel.description.contains("write_stdin"));
-    assert_eq!(
-        keys(&skel),
-        ["cmd", "tty", "workdir", "yield_time_ms"]
-    );
+    assert_eq!(keys(&skel), ["cmd", "tty", "workdir", "yield_time_ms"]);
     assert_eq!(skel.parameters.required, stock.parameters.required);
     let stock_properties = stock.parameters.properties.as_ref().unwrap();
     for (name, schema) in skel.parameters.properties.as_ref().unwrap().iter() {

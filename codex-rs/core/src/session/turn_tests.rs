@@ -35,11 +35,7 @@ async fn journal_owner_drop_during_intent_recording_blocks_a_second_group() {
             "type":"function_call", "name":"read", "call_id":"a", "arguments":"{}"
         }))
         .unwrap();
-        let call = step
-            .tool_router
-            .build_tool_call(&item)
-            .unwrap()
-            .unwrap();
+        let call = step.tool_router.build_tool_call(&item).unwrap().unwrap();
         let ctx = HandleOutputCtx {
             sess: Arc::clone(&session),
             step_context: Arc::clone(&step),
@@ -83,11 +79,7 @@ async fn invalid_call_arguments_are_refused_instead_of_ending_the_turn() {
                 "call_id": format!("call-{index}"), "arguments": arguments
             }))
             .unwrap();
-            let call = step
-                .tool_router
-                .build_tool_call(&item)
-                .unwrap()
-                .unwrap();
+            let call = step.tool_router.build_tool_call(&item).unwrap().unwrap();
             let ctx = HandleOutputCtx {
                 sess: Arc::clone(&session),
                 step_context: Arc::clone(&step),
@@ -147,11 +139,7 @@ async fn missing_or_duplicate_call_ids_end_the_step_as_a_malformed_response() {
                 "call_id": id, "arguments": r#"{"cmd":"touch ran"}"#
             }))
             .unwrap();
-            let call = step
-                .tool_router
-                .build_tool_call(&item)
-                .unwrap()
-                .unwrap();
+            let call = step.tool_router.build_tool_call(&item).unwrap().unwrap();
             items.push((ctx(), DeferredItem::Call(item, call)));
         }
 

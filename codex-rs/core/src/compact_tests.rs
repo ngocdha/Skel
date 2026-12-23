@@ -1178,7 +1178,14 @@ fn a_kept_step_keeps_the_reasoning_sent_with_it() {
     .unwrap();
     assert_eq!(
         kinds(&compacted),
-        ["user", "user", "handle-three", "checkpoint", "result", "user"]
+        [
+            "user",
+            "user",
+            "handle-three",
+            "checkpoint",
+            "result",
+            "user"
+        ]
     );
     codex_history::ToolJournalScan::check_replacement(&items, &compacted).unwrap();
 

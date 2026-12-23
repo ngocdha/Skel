@@ -38,17 +38,27 @@ def amount_text(cents):
 
 
 def random_date():
-    return f"{RNG.choice([2025, 2026])}-{RNG.randint(1, 12):02d}-{RNG.randint(1, 28):02d}"
+    return (
+        f"{RNG.choice([2025, 2026])}-{RNG.randint(1, 12):02d}-{RNG.randint(1, 28):02d}"
+    )
 
 
 def money_cases():
     for _ in range(600):
         cents = RNG.randint(-99_999, 99_999)
         text = amount_text(cents)
-        yield f"money to_cents({text!r}) == {cents}", lambda t=text: money.to_cents(t), cents
+        yield (
+            f"money to_cents({text!r}) == {cents}",
+            lambda t=text: money.to_cents(t),
+            cents,
+        )
     for _ in range(100):
         cents = RNG.randint(-9_999_999, 9_999_999)
-        yield f"money format_cents({cents}) == {amount_text(cents)!r}", lambda c=cents: money.format_cents(c), amount_text(cents)
+        yield (
+            f"money format_cents({cents}) == {amount_text(cents)!r}",
+            lambda c=cents: money.format_cents(c),
+            amount_text(cents),
+        )
 
 
 def parse_cases():

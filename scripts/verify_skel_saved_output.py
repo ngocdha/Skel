@@ -88,14 +88,22 @@ skel_tools = true
         )
         require(result.returncode == 0, case, f"exit {result.returncode}")
         outputs = {
-            item["call_id"]: item["output"] if isinstance(item["output"], str) else json.dumps(item["output"])
+            item["call_id"]: item["output"]
+            if isinstance(item["output"], str)
+            else json.dumps(item["output"])
             for request in server.requests
             for item in request["input"]
             if item.get("type") == "function_call_output"
         }
         for saved in (root / "home" / "skel-output", root / "tmp" / "skel-output"):
-            left = [p for p in saved.rglob("*") if p.is_file()] if saved.exists() else []
-            require(not left, case, f"saved output left after exit in {saved}: {len(left)} files")
+            left = (
+                [p for p in saved.rglob("*") if p.is_file()] if saved.exists() else []
+            )
+            require(
+                not left,
+                case,
+                f"saved output left after exit in {saved}: {len(left)} files",
+            )
         return outputs
 
 
@@ -115,7 +123,11 @@ def main():
         outputs = run(binary, server, "workspace-write")
         match = re.search(MARKER, outputs["call_1"])
         require(match, "workspace-write", "marker does not name the saved file")
-        require(match[4] == match[1], "workspace-write", "offset is not the first omitted line")
+        require(
+            match[4] == match[1],
+            "workspace-write",
+            "offset is not the first omitted line",
+        )
         require(
             re.search(r"/home/skel-output/[^/]+/call_1-[0-9a-f]{16}\.txt$", match[3]),
             "workspace-write",

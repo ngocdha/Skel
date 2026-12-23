@@ -79,7 +79,10 @@ fn the_reading_states_tokens_in_use_against_the_trigger() {
 
 #[test]
 fn the_cue_starts_at_its_mark_and_names_the_tool() {
-    assert_eq!(meter_line_with_cue(20_000, 24_000), meter_line(20_000, 24_000));
+    assert_eq!(
+        meter_line_with_cue(20_000, 24_000),
+        meter_line(20_000, 24_000)
+    );
     assert_eq!(
         meter_line_with_cue(20_400, 24_000),
         "context: 20,400 of 24,000 tokens (85%). Past 85%: call checkpoint."

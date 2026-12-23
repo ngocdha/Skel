@@ -382,7 +382,8 @@ def monthly_table(entries, fill=False):
     if fill and totals:
         months = list(totals)
         totals = OrderedDict(
-            (month, totals.get(month, 0)) for month in months_between(months[0], months[-1])
+            (month, totals.get(month, 0))
+            for month in months_between(months[0], months[-1])
         )
     rows = [(month_name(month), format_cents(cents)) for month, cents in totals.items()]
     return render_table(("Month", "Total"), rows, align="lr")
