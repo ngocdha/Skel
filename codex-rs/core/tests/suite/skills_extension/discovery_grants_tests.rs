@@ -19,13 +19,13 @@ enum Discovery {
     StandaloneExecutorV1WithDisabledId,
 }
 
-#[test_case(Discovery::ExecutorV1, PermissionGrantScope::Session => ignore["needs the test_stdio_server binary, which Skel removed"]; "executor v1 session grant")]
-#[test_case(Discovery::ExecutorV1, PermissionGrantScope::Turn => ignore["needs the test_stdio_server binary, which Skel removed"]; "executor v1 turn grant")]
-#[test_case(Discovery::DisabledExecutorV1Plugin, PermissionGrantScope::Turn => ignore["needs the test_stdio_server binary, which Skel removed"]; "turn grant respects plugin disablement")]
-#[test_case(Discovery::DisabledExecutorV1UnreadablePlugin, PermissionGrantScope::Turn => ignore["needs the test_stdio_server binary, which Skel removed"]; "turn grant cannot bypass unreadable disabled plugin manifest")]
-#[test_case(Discovery::DisabledExecutorV1UnreadablePluginDirectory, PermissionGrantScope::Turn => ignore["needs the test_stdio_server binary, which Skel removed"]; "turn grant cannot bypass unreadable disabled plugin directory")]
-#[test_case(Discovery::DisabledExecutorV1UnreadableAncestorPlugin, PermissionGrantScope::Turn => ignore["needs the test_stdio_server binary, which Skel removed"]; "turn grant cannot bypass unreadable disabled ancestor plugin manifest")]
-#[test_case(Discovery::DisabledExecutorV1UnreadableAncestorPluginDirectory, PermissionGrantScope::Turn => ignore["needs the test_stdio_server binary, which Skel removed"]; "turn grant cannot bypass unreadable disabled ancestor plugin directory")]
+#[test_case(Discovery::ExecutorV1, PermissionGrantScope::Session; "executor v1 session grant")]
+#[test_case(Discovery::ExecutorV1, PermissionGrantScope::Turn; "executor v1 turn grant")]
+#[test_case(Discovery::DisabledExecutorV1Plugin, PermissionGrantScope::Turn; "turn grant respects plugin disablement")]
+#[test_case(Discovery::DisabledExecutorV1UnreadablePlugin, PermissionGrantScope::Turn; "turn grant cannot bypass unreadable disabled plugin manifest")]
+#[test_case(Discovery::DisabledExecutorV1UnreadablePluginDirectory, PermissionGrantScope::Turn; "turn grant cannot bypass unreadable disabled plugin directory")]
+#[test_case(Discovery::DisabledExecutorV1UnreadableAncestorPlugin, PermissionGrantScope::Turn; "turn grant cannot bypass unreadable disabled ancestor plugin manifest")]
+#[test_case(Discovery::DisabledExecutorV1UnreadableAncestorPluginDirectory, PermissionGrantScope::Turn; "turn grant cannot bypass unreadable disabled ancestor plugin directory")]
 #[test_case(Discovery::StandaloneExecutorV1WithDisabledId, PermissionGrantScope::Turn; "explicit plugin deny preserves a standalone root")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn executor_discovery_uses_current_environment_grants(

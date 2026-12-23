@@ -1360,7 +1360,6 @@ async fn code_mode_excludes_mcp_servers_using_their_configured_identity() -> Res
     [false, true]
 )]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn mcp_code_mode_exclusion_does_not_change_direct_mode_tool_exposure(
     omit_tools_from: &'static [&'static str],
     supports_search_tool: bool,
@@ -9832,7 +9831,6 @@ text(JSON.stringify({
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the Code Mode host, which Skel removed"]
 async fn code_mode_only_keeps_mcp_tools_direct_when_nested_exposure_is_omitted() -> Result<()> {
     skip_if_wine_exec!(
         Ok(()),

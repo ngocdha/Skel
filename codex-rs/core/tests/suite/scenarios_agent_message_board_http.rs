@@ -16,8 +16,8 @@ enum BoardMode {
     Feature,
 }
 
-#[test_case::test_case(BoardMode::Config => ignore["needs the codex-message-board-mcp binary, which Skel removed"]; "config")]
-#[test_case::test_case(BoardMode::Plugin => ignore["needs the codex-message-board-mcp binary, which Skel removed"]; "plugin")]
+#[test_case::test_case(BoardMode::Config; "config")]
+#[test_case::test_case(BoardMode::Plugin; "plugin")]
 #[test_case::test_case(BoardMode::InMemory; "in_memory")]
 #[test_case::test_case(BoardMode::Feature; "feature")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

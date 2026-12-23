@@ -621,7 +621,10 @@ mod tests {
         // Another item took its place, so the length alone would pass.
         assert_eq!(installable(&with(user())), None);
         // Another item followed it.
-        assert_eq!(installable(&[with(result.clone()), vec![user()]].concat()), None);
+        assert_eq!(
+            installable(&[with(result.clone()), vec![user()]].concat()),
+            None
+        );
 
         // The same tag on other text, which the step digest does not cover.
         let mut rewritten = result.clone();

@@ -20,7 +20,7 @@ use wiremock::matchers::path;
 #[test_case("exec_command")]
 #[test_case("apply_patch")]
 #[test_case("request_permissions")]
-#[test_case("mcp_tool_call" => ignore["needs the test_stdio_server binary, which Skel removed"]; "mcp_owner_does_not_reuse_primary_score")]
+#[test_case("mcp_tool_call"; "mcp_owner_does_not_reuse_primary_score")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guardian_reviews_target_environment_and_reuses_prefix(tool: &str) -> Result<()> {
     skip_if_no_network!(Ok(()));

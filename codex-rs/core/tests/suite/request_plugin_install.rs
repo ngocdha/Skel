@@ -762,7 +762,6 @@ async fn catalog_plugin_recommendations_use_receiving_model(case: &str) -> Resul
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn mcp_discovery_overlaps_endpoint_plugin_recommendations() -> Result<()> {
     skip_if_wine_exec!(
         Ok(()),
@@ -850,7 +849,6 @@ async fn mcp_discovery_overlaps_endpoint_plugin_recommendations() -> Result<()> 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn interrupting_concurrent_step_preparation_prevents_sampling() -> Result<()> {
     skip_if_wine_exec!(
         Ok(()),

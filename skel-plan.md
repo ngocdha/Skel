@@ -696,8 +696,8 @@ at all. The meter gains a step number in the same change. The check showed
 on 22 December 2026 that it calls when cued and mostly not otherwise.
 Whether to build `from_step` on that is not decided.
 
-**One setting.** `skel_checkpoint` is a ninth optional feature, off by
-default. It turns on the tool and the meter together, joins the route
+**One setting.** `skel_checkpoint` is a ninth optional feature. It was off by
+default until 23 December 2026 and is now on for `hosted_responses` only. It turns on the tool and the meter together, joins the route
 fingerprint as every optional feature does, and adds `checkpoint` to the
 [tool list](codex-rs/skel/src/tools.rs) only when on. Skel refuses it on
 Chat routes, since [Chat work is paused](#chat-work-is-paused). Core
@@ -1074,10 +1074,15 @@ uncached.
      shown 205,000 tokens earlier, and both surveys were accepted. Each
      sent about 7.3 million input tokens, 97% cached, for about 6 cents.
      Neither run called near 70%.
-   - **What is still not shown.** A task with real work in it. The macOS
-     run. A rate: four cued runs at full size and eighteen on the small
+   - **What is still not shown.** A task with real work in it. The
+     default window on macOS. A rate: four cued runs at full size and nineteen on the small
      window. The thirty-six surveys, with the four that checked the
      fallback, cost about 59 cents in all at the prices above.
+   - **It passed on macOS.** One run on 23 December 2026, on the small
+     window on macOS 27.3 arm64, passed every stage. The model called at
+     88% and 84%, the fallback never ran, and the cold resume cached 8,448
+     of 8,839 tokens. The [guide](docs/skel/README.md#check-the-checkpoint-and-the-meter)
+     has the figures.
    - **One thing to try, and one fixed.**
      - The accepted result reads low by the tool declarations, about 2,600
        tokens, because Skel's estimate of a view leaves them out. On the
@@ -1303,7 +1308,8 @@ with `skel_checkpoint = false`, as Stage A's threads do. The fallback fixes
 of step 1 are not part of the setting and are reverted by their commit.
 
 Turn the checkpoint and meter on by default for the DeepSeek profile once
-the exit check passes. Smaller models retain runtime-managed context by
+the exit check passes. **Done on 23 December 2026**, after the live check
+passed on macOS. The default covers `hosted_responses` only. Smaller models retain runtime-managed context by
 default. If DeepSeek Flash never calls `checkpoint`, or loses the early
 fact, keep the feature opt-in and retest when the release model changes,
 because the cause may be the model and not the idea. If it calls

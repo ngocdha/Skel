@@ -69,9 +69,9 @@ STALE_PATCH = """*** Begin Patch
 +    \"\"\"Widest cell in each column of a list of equal-length rows.\"\"\"
 *** End Patch"""
 FRESH_PATCH = STALE_PATCH.replace(
-    '''-    \"\"\"Widest cell in each column of a list of rows.\"\"\"
-+    \"\"\"Widest cell in each column of a list of equal-length rows.\"\"\"''',
-    '''     \"\"\"Widest cell in each column of a list of equal-length rows.\"\"\"''',
+    """-    \"\"\"Widest cell in each column of a list of rows.\"\"\"
++    \"\"\"Widest cell in each column of a list of equal-length rows.\"\"\"""",
+    """     \"\"\"Widest cell in each column of a list of equal-length rows.\"\"\"""",
 )
 
 
@@ -88,28 +88,52 @@ def checkout(root, env):
     for args in (
         ["init", "-q"],
         ["add", "."],
-        ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "control"],
+        [
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            "control",
+        ],
     ):
         subprocess.run(["git", *args], env=env, cwd=repo, check=True)
     # Uncommitted user work that must survive both stages.
     (cwd / "notes.txt").write_text("uncommitted user work\n")
     cli = cwd / "ledger" / "cli.py"
     text = cli.read_text()
-    cli.write_text(text.replace("import argparse\n", USER_NOTE + "import argparse\n", 1))
+    cli.write_text(
+        text.replace("import argparse\n", USER_NOTE + "import argparse\n", 1)
+    )
     return cwd
 
 
 def changed(before, after):
-    keys = (set(before) | set(after)) - {k for k in set(before) | set(after) if "__pycache__" in k}
+    keys = (set(before) | set(after)) - {
+        k for k in set(before) | set(after) if "__pycache__" in k
+    }
     return {k for k in keys if before.get(k) != after.get(k)}
 
 
 def check_worktree(cwd, before, stage):
     """Only the stage's source files may change, and the user's edits stay."""
     delta = changed(before, snapshot(cwd.parent))
-    require(delta <= EDITABLE[stage], stage, f"unexpected changes: {sorted(delta - EDITABLE[stage])}")
-    require((cwd / "notes.txt").read_text() == "uncommitted user work\n", stage, "notes.txt changed")
-    require(USER_NOTE in (cwd / "ledger" / "cli.py").read_text(), stage, "user edit in cli.py lost")
+    require(
+        delta <= EDITABLE[stage],
+        stage,
+        f"unexpected changes: {sorted(delta - EDITABLE[stage])}",
+    )
+    require(
+        (cwd / "notes.txt").read_text() == "uncommitted user work\n",
+        stage,
+        "notes.txt changed",
+    )
+    require(
+        USER_NOTE in (cwd / "ledger" / "cli.py").read_text(),
+        stage,
+        "user edit in cli.py lost",
+    )
     return sorted(delta)
 
 
@@ -117,13 +141,29 @@ def check_work(cwd, env, stage):
     """Run the hidden check, then the full suite, outside the agent with a scrubbed env."""
     hidden = subprocess.run(
         [sys.executable, "-I", "-B", str(CHECK), stage],
-        cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, check=False,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
     )
-    result = json.loads(hidden.stdout.splitlines()[-1]) if hidden.stdout.strip() else {"failures": ["no output"]}
+    result = (
+        json.loads(hidden.stdout.splitlines()[-1])
+        if hidden.stdout.strip()
+        else {"failures": ["no output"]}
+    )
     require(hidden.returncode == 0, stage, f"hidden check: {result['failures']}")
     suite = subprocess.run(
         [sys.executable, "-B", "run_tests.py"],
-        cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300, check=False,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
     )
     summary = (suite.stdout.strip() or suite.stderr.strip()).splitlines()
     detail = summary[-1] if summary else f"exit {suite.returncode} with no output"
@@ -145,9 +185,21 @@ def self_check(binary=None):
                 pass
             else:
                 sys.exit(f"self-check: broken fixture passed {stage}")
-        edit(cwd / "ledger/money.py", "return int(float(text) * 100)", "return int(Decimal(text) * 100)")
-        edit(cwd / "ledger/money.py", '"""\n\n\ndef to_cents', '"""\n\nfrom decimal import Decimal\n\n\ndef to_cents')
-        edit(cwd / "ledger/parse.py", "        text = text[1:-1]\n", "        return -to_cents(text[1:-1])\n")
+        edit(
+            cwd / "ledger/money.py",
+            "return int(float(text) * 100)",
+            "return int(Decimal(text) * 100)",
+        )
+        edit(
+            cwd / "ledger/money.py",
+            '"""\n\n\ndef to_cents',
+            '"""\n\nfrom decimal import Decimal\n\n\ndef to_cents',
+        )
+        edit(
+            cwd / "ledger/parse.py",
+            "        text = text[1:-1]\n",
+            "        return -to_cents(text[1:-1])\n",
+        )
         edit(cwd / "ledger/report.py", "entry.date[:6]", "entry.date[:7]")
         check_worktree(cwd, before, "repair")
         check_work(cwd, env, "repair")
@@ -182,7 +234,11 @@ def self_check(binary=None):
             patched = apply_patch(binary, cwd, STALE_PATCH, root)
             require(patched.returncode != 0, "self-check", "stale patch applied")
             patched = apply_patch(binary, cwd, FRESH_PATCH, root)
-            require(patched.returncode == 0, "self-check", "fresh patch failed: " + patched.stderr[-300:])
+            require(
+                patched.returncode == 0,
+                "self-check",
+                "fresh patch failed: " + patched.stderr[-300:],
+            )
         else:
             edit(
                 cwd / "ledger/report.py",
@@ -201,7 +257,12 @@ def apply_patch(binary, cwd, patch, root):
     if not link.exists():
         link.symlink_to(binary)
     return subprocess.run(
-        [str(link), patch], cwd=cwd, capture_output=True, text=True, timeout=60, check=False
+        [str(link), patch],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
     )
 
 
@@ -216,8 +277,14 @@ def turn(binary, cwd, env, thread, prompt):
     cmd += ["resume", thread, prompt] if thread else ["exec", prompt]
     start = time.monotonic()
     result = subprocess.run(
-        cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-        capture_output=True, text=True, timeout=STAGE_TIMEOUT, check=False,
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=STAGE_TIMEOUT,
+        check=False,
     )
     return result, round(time.monotonic() - start, 2)
 
@@ -234,19 +301,26 @@ def live(binary, root, key, effort):
     for name in ("NO_PROXY", "HTTP_PROXY", "HTTPS_PROXY"):
         env.pop(name)
     env[KEY_NAME] = key
-    settings = profile(True, None, cwd, effort, False, skel_tools=True, skel_prompt=True)
+    settings = profile(
+        True, None, cwd, effort, False, skel_tools=True, skel_prompt=True
+    )
     (home / "trial.config.toml").write_text(settings)
     (home / "config.toml").write_text("")
-    print(json.dumps({
-        "live": True,
-        "task": "ledger",
-        "endpoint": ENDPOINT + "/responses",
-        "model": MODEL,
-        "reasoning_effort": effort,
-        "skel_tools": True,
-        "skel_prompt": True,
-        "build_sha256": sha(binary),
-    }), flush=True)
+    print(
+        json.dumps(
+            {
+                "live": True,
+                "task": "ledger",
+                "endpoint": ENDPOINT + "/responses",
+                "model": MODEL,
+                "reasoning_effort": effort,
+                "skel_tools": True,
+                "skel_prompt": True,
+                "build_sha256": sha(binary),
+            }
+        ),
+        flush=True,
+    )
     ticket = secrets.token_hex(6)
     stages = [
         (
@@ -280,13 +354,23 @@ def live(binary, root, key, effort):
         result, elapsed = turn(binary, cwd, env, thread, prompt)
         output = result.stdout + result.stderr
         require(key not in output, stage, "credential in CLI output")
-        events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+        events = [
+            json.loads(line)
+            for line in result.stdout.splitlines()
+            if line.startswith("{")
+        ]
         if result.returncode or not events or events[-1]["type"] != "turn.completed":
             diagnostic = result.stderr + " ".join(
-                e["data"].get("message", "") for e in events if e["type"] == "turn.failed"
+                e["data"].get("message", "")
+                for e in events
+                if e["type"] == "turn.failed"
             )
             reason = next(
-                (w for w in ("401", "402", "403", "429", "timeout", "400") if w in diagnostic.lower()),
+                (
+                    w
+                    for w in ("401", "402", "403", "429", "timeout", "400")
+                    if w in diagnostic.lower()
+                ),
                 "unclassified",
             )
             raise RuntimeError(f"{stage} failed (exit {result.returncode}, {reason})")
@@ -300,7 +384,9 @@ def live(binary, root, key, effort):
         records = [json.loads(line) for line in history.splitlines()]
         route = records[0]["payload"]["route"]
         require(
-            route["base_url"] == ENDPOINT and route["model"] == MODEL and route["wire_api"] == "responses",
+            route["base_url"] == ENDPOINT
+            and route["model"] == MODEL
+            and route["wire_api"] == "responses",
             stage,
             "unexpected route",
         )
@@ -308,23 +394,32 @@ def live(binary, root, key, effort):
         check_work(cwd, verify_env, stage)
         if stage == "extend":
             messages = [e["data"]["text"] for e in events if e["type"] == "message"]
-            require(messages and messages[-1].rstrip().endswith(ticket), stage, "ticket missing")
+            require(
+                messages and messages[-1].rstrip().endswith(ticket),
+                stage,
+                "ticket missing",
+            )
         calls = calls_in(records)
         names = [c["name"] for c in calls]
         counters = events[-1]["data"].get("counters") or {}
         cut_outputs += counters.get("cut_outputs", 0)
         if stage == "errors":
             error_results = check_errors(records, counters, stage)
-        print(json.dumps({
-            "stage": stage,
-            "passed": True,
-            "elapsed_s": elapsed,
-            "changed_files": files,
-            "cumulative_tools": {n: names.count(n) for n in sorted(set(names))},
-            "counters": counters,
-            **({"error_results": error_results} if stage == "errors" else {}),
-            **context(records),
-        }), flush=True)
+        print(
+            json.dumps(
+                {
+                    "stage": stage,
+                    "passed": True,
+                    "elapsed_s": elapsed,
+                    "changed_files": files,
+                    "cumulative_tools": {n: names.count(n) for n in sorted(set(names))},
+                    "counters": counters,
+                    **({"error_results": error_results} if stage == "errors" else {}),
+                    **context(records),
+                }
+            ),
+            flush=True,
+        )
     names = [c["name"] for c in calls_in(records)]
     exercised = {
         "read": "read" in names,
@@ -390,27 +485,41 @@ def check_errors(records, counters, stage):
     stale = [
         i
         for i, c in enumerate(calls)
-        if c["name"] == "apply_patch" and "list of rows." in (c.get("input") or c.get("arguments") or "")
+        if c["name"] == "apply_patch"
+        and "list of rows." in (c.get("input") or c.get("arguments") or "")
     ]
     require(stale, stage, "stale patch never sent")
     failed = counters.get("failed_patches", {})
     patch_output = outputs.get(calls[stale[0]]["call_id"], "")
     patch = {
-        "returned": "apply_patch verification failed" in patch_output and sum(failed.values()) > 0,
+        "returned": "apply_patch verification failed" in patch_output
+        and sum(failed.values()) > 0,
         "counted": failed,
         "patch_after": any(c["name"] == "apply_patch" for c in calls[stale[0] + 1 :]),
     }
-    require(rejected["returned"] and rejected["names_parameters"], stage, f"read error: {rejected}")
+    require(
+        rejected["returned"] and rejected["names_parameters"],
+        stage,
+        f"read error: {rejected}",
+    )
     require(rejected["read_after"], stage, "no correct read after the error")
     require(patch["returned"], stage, f"patch failure not returned: {patch}")
     return {"rejected_argument": rejected, "failed_patch": patch}
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--self-check", action="store_true", help="offline: check the fixture and hidden check")
-    mode.add_argument("--live", action="store_true", help="allow billable DeepSeek API usage")
+    mode.add_argument(
+        "--self-check",
+        action="store_true",
+        help="offline: check the fixture and hidden check",
+    )
+    mode.add_argument(
+        "--live", action="store_true", help="allow billable DeepSeek API usage"
+    )
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--reasoning-effort", choices=("high", "low"), default="high")
     args = parser.parse_args()
@@ -435,7 +544,9 @@ def main():
         sys.exit(f"model listing failed ({type(error).__name__}), no request sent")
     print(json.dumps({"model_listing": model}), flush=True)
     if model["context_window"] != WINDOW:
-        sys.exit(f"DeepSeek now reports a {model['context_window']}-token window, not {WINDOW}")
+        sys.exit(
+            f"DeepSeek now reports a {model['context_window']}-token window, not {WINDOW}"
+        )
     try:
         with tempfile.TemporaryDirectory() as tmp:
             exercised = live(binary, Path(tmp).resolve(), key, args.reasoning_effort)

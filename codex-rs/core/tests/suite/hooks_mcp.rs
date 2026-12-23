@@ -68,7 +68,6 @@ const RMCP_ECHO_MESSAGE: &str = "hook e2e ping";
 #[test_case("PostToolUse", "block", RMCP_SERVER; "post_tool_error_blocks")]
 #[test_case("PostToolUse", "block", "unavailable-scanner"; "post_tool_unavailable_blocks")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn mcp_hook_failure_policy_controls_tool_execution(
     event: &'static str,
     policy: &'static str,
@@ -464,13 +463,11 @@ fn enable_hooks_and_rmcp_server(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn permission_request_hook_allows_mcp_tool_without_user_or_guardian_review() -> Result<()> {
     run_mcp_permission_request_hook_test(PermissionRequestHookOutcome::Allow).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn permission_request_hook_denies_mcp_tool_without_user_or_guardian_review() -> Result<()> {
     run_mcp_permission_request_hook_test(PermissionRequestHookOutcome::Deny(
         "MCP tool access denied by the integration-test hook",
@@ -589,7 +586,6 @@ async fn run_mcp_permission_request_hook_test(outcome: PermissionRequestHookOutc
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn mcp_tool_hook_interpolates_prompt_and_runs_without_tool_approval() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -647,7 +643,6 @@ async fn mcp_tool_hook_interpolates_prompt_and_runs_without_tool_approval() -> R
 #[test_case::test_case(McpStartupReadiness::Connection, "browser", "node_repl"; "connection")]
 #[test_case::test_case(McpStartupReadiness::Catalog, "unified-computer-use", "cua_repl"; "catalog")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn mcp_tool_hook_starts_cached_model_hidden_tools(
     startup_readiness: McpStartupReadiness,
     plugin: &'static str,
@@ -842,7 +837,6 @@ async fn mcp_tool_hook_starts_cached_model_hidden_tools(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn mcp_tool_hook_timeout_includes_cached_server_startup() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -981,7 +975,6 @@ async fn mcp_tool_hook_timeout_includes_cached_server_startup() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn mcp_tool_hook_marks_thread_memory_mode_polluted_when_configured() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -1037,7 +1030,6 @@ async fn mcp_tool_hook_marks_thread_memory_mode_polluted_when_configured() -> Re
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn mcp_tool_hook_blocks_model_tool_without_recursive_hooks_or_approval() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -1177,7 +1169,6 @@ async fn unavailable_mcp_hook_controls_sampling(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn pre_tool_use_blocks_mcp_tool_before_execution_with_legacy_prefixed_names() -> Result<()> {
     pre_tool_use_blocks_mcp_tool_before_execution(
         /*prefix_mcp_tool_names*/ true,
@@ -1187,7 +1178,6 @@ async fn pre_tool_use_blocks_mcp_tool_before_execution_with_legacy_prefixed_name
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn pre_tool_use_blocks_mcp_tool_before_execution_with_non_prefixed_names() -> Result<()> {
     pre_tool_use_blocks_mcp_tool_before_execution(
         /*prefix_mcp_tool_names*/ false,
@@ -1295,7 +1285,6 @@ async fn pre_tool_use_blocks_mcp_tool_before_execution(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn pre_tool_use_rewrites_mcp_tool_before_execution() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
@@ -1371,7 +1360,6 @@ async fn pre_tool_use_rewrites_mcp_tool_before_execution() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn post_tool_use_records_mcp_tool_payload_and_context_with_legacy_prefixed_names()
 -> Result<()> {
     post_tool_use_records_mcp_tool_payload_and_context(
@@ -1382,7 +1370,6 @@ async fn post_tool_use_records_mcp_tool_payload_and_context_with_legacy_prefixed
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn post_tool_use_records_mcp_tool_payload_and_context_with_non_prefixed_names() -> Result<()>
 {
     post_tool_use_records_mcp_tool_payload_and_context(

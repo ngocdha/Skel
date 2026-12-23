@@ -350,15 +350,17 @@ stays in place.
 
 ### Model-chosen checkpoints
 
-`skel_checkpoint` is off by default. On builds with the meter's cue it passed
-[twenty-two of twenty-two live runs](#check-the-checkpoint-and-the-meter) on
-DeepSeek Flash, eighteen on a small window and four on the default one. It
+`skel_checkpoint` is on by default for `hosted_responses` (DeepSeek) since
+23 December 2026, and off on every other route. On builds with the meter's cue it passed
+[twenty-three of twenty-three live runs](#check-the-checkpoint-and-the-meter) on
+DeepSeek Flash, nineteen on a small window and four on the default one. It
 adds two things on the Responses routes, and Skel refuses it on a
-Chat route at startup.
+Chat route at startup. A profile that names the setting keeps its value. To
+turn it off, or to resume a thread started with it off, use
 
 ```toml
 [features]
-skel_checkpoint = true
+skel_checkpoint = false
 ```
 
 **A context meter.** The last tool result of every model step ends with one
@@ -415,7 +417,9 @@ instructions that alone pass the mark, the result says not to call again.
 
 The setting is part of the thread's route. A thread started with it on
 resumes only with it on, and the rollout still holds everything a
-checkpoint replaced.
+checkpoint replaced. A `hosted_responses` thread recorded before the default
+changed has it off, so its profile must say `skel_checkpoint = false` to
+resume it. `--confirm-legacy-route` does not override that.
 
 ### Features and tools
 
@@ -445,7 +449,8 @@ that prints its start. The setting is part of the thread's route, so a
 thread started with it on does not resume with it off, or the other way
 round. Restore the setting to resume; `--confirm-legacy-route` does not
 override a recorded route. A `hosted_responses` thread started
-before the default changed was recorded with both off: set both to `false`
+before these defaults changed was recorded with both off, and with
+[`skel_checkpoint`](#model-chosen-checkpoints) off: set all three to `false`
 in the profile to resume it as it was.
 
 Under `skel_tools`, shell output that is cut is also saved whole, after
@@ -1065,6 +1070,26 @@ the three descriptions, and the four after the fix below make twenty-two.
 Of their forty calls, thirty-six came on the first reading that carried
 the cue and four came before it, at 68%, 81%, 83% and 84%.
 
+On 23 December 2026 the check ran once on macOS 27.3 arm64, on a debug
+build of `161863be21` with uncommitted formatting and test changes, SHA-256
+`c3d2f8a257cf61898fbfdb4b33ac99775f18749ba7fd7dee63ec2a47c4d8e639`. Every
+stage passed.
+
+| Stage | Seconds | Requests | Input tokens | Cached | Peak reported input tokens |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Survey | 49.79 | 45 | 513,132 | 474,368 | 21,301 |
+| Cold resume | 1.05 | 1 | 8,839 | 8,448 | 8,839 |
+| Repair, setting on | 5.85 | 6 | 23,745 | 21,632 | 4,590 |
+| Its cold resume | 1.02 | 1 | 5,014 | 4,608 | 5,014 |
+
+The model called `checkpoint` twice, at 88% after 19 reports and at 84%
+after 36. The first was the first reading that carried the cue, and the
+second came before it. The fallback never ran. The summaries were 1,196 and
+868 bytes, and both held the ticket and the first key. The meter was on all
+44 steps, and the cold resume kept its cache. This is one run on the small
+window. The default window has not been tried on macOS. It makes
+twenty-three runs of twenty-three on builds with the cue.
+
 #### Why a cold resume after a checkpoint misses the cache
 
 This is fixed: a kept step now keeps its reasoning, and the resumes at the
@@ -1420,6 +1445,9 @@ the fixtures. No check contacts a model or an account. Cargo may download
 locked crates unless you pass `--offline`. On an M4 Mac it takes about
 15 minutes, mostly compilation and the recovery suite. It leaves out the
 stock comparison, timing probes, live trials and Core's integration tests.
+Run those tests with `--integration`, which first builds the helper programs
+they start. Plain `cargo test -p codex-core` does not build them, so tests
+that need them fail.
 
 The tests use Python 3.11+, Git, a POSIX shell, a PTY and a loopback listener.
 The hosted Responses, Chat and recovery verifiers also need the OpenSSL CLI with `req -addext` support.
@@ -1495,6 +1523,14 @@ kernel, toolchain and bubblewrap version.
 
 ```sh
 gh workflow run skel-linux.yml --repo ngocdha/Skel
+```
+
+To run Core's integration tests on Linux instead, choose the `integration` job.
+It runs `test_skel.py --integration` and nothing else. Add `--ref` to test
+a branch:
+
+```sh
+gh workflow run skel-linux.yml --repo ngocdha/Skel -f job=integration --ref my-branch
 ```
 
 The [setup action](../../.github/actions/setup-skel-linux/action.yml) lifts

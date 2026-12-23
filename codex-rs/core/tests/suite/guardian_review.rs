@@ -1489,7 +1489,6 @@ async fn guardian_session_prewarms_and_is_reused_for_first_review(
 #[test_case("shell_then_nodes", "node_repl", Some("Catalog REPL policy."); "catalog_node_policy")]
 #[test_case("shell_then_nodes", "cua_repl", Some("Catalog REPL policy."); "catalog_cua_policy")]
 #[test_case("first_node", "node_repl", Some(""); "empty_catalog_policy")]
-#[ignore = "needs the test_stdio_server binary, which Skel removed"]
 async fn guardian_node_repl_policy_follows_production_approval_path(
     scenario: &str,
     repl_server: &'static str,

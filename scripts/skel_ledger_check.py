@@ -48,7 +48,13 @@ def repairs():
         parse.Entry("2026-12-31", "Income:Salary", 400),
         parse.Entry("2025-12-01", "Income:Salary", 500),
     ]
-    want = [("2025-12", 500), ("2026-01", 100), ("2026-10", 200), ("2026-11", 300), ("2026-12", 400)]
+    want = [
+        ("2025-12", 500),
+        ("2026-01", 100),
+        ("2026-10", 200),
+        ("2026-11", 300),
+        ("2026-12", 400),
+    ]
     if list(report.monthly_totals(rows).items()) != want:
         failures.append("monthly_totals")
     return failures
@@ -57,7 +63,9 @@ def repairs():
 def since():
     failures = []
     sample = "data/sample.ledger"
-    if summary_text(["summary", sample]) != Path("data/sample.expected").read_text(encoding="utf-8"):
+    if summary_text(["summary", sample]) != Path("data/sample.expected").read_text(
+        encoding="utf-8"
+    ):
         failures.append("summary without --since changed")
     entries = parse.parse_file(sample)
     for day in ("2026-11-01", "2026-11-14", "2026-12-23", "2027-01-01", "2020-01-01"):
@@ -80,7 +88,10 @@ def errors():
     rows = parse.parse_file("data/sample.ledger")
     if not hasattr(report, "net_total"):
         return ["net_total missing"]
-    if report.net_total(rows) != sum(e.cents for e in rows) or report.net_total([]) != 0:
+    if (
+        report.net_total(rows) != sum(e.cents for e in rows)
+        or report.net_total([]) != 0
+    ):
         return ["net_total"]
     return []
 

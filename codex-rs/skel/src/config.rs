@@ -75,7 +75,11 @@ pub(crate) const OPTIONAL: &[Feature] = &[
     Feature::SkelCheckpoint,
 ];
 /// On by default for `hosted_responses`, the route tuned for DeepSeek.
-pub(crate) const STAGE_A_DEFAULTS: &[Feature] = &[Feature::SkelTools, Feature::SkelPrompt];
+pub(crate) const DEEPSEEK_DEFAULTS: &[Feature] = &[
+    Feature::SkelTools,
+    Feature::SkelPrompt,
+    Feature::SkelCheckpoint,
+];
 const DEVICE_DISABLED: &[Feature] = &[Feature::SystemProxyFallback, Feature::RespectSystemProxy];
 
 fn supported(feature: Feature) -> bool {
@@ -760,12 +764,12 @@ pub async fn load(
         }
     }
     if route == Route::CustomResponses {
-        // The Phase 5 Stage A prompt and tools passed the live DeepSeek checks
-        // on this route, so they are its defaults. A profile, project or
-        // managed layer that names either setting keeps its own value.
+        // The Phase 5 prompt, tools and checkpoint passed the live DeepSeek
+        // checks on this route, so they are its defaults. A profile, project
+        // or managed layer that names one of the settings keeps its own value.
         let named = config.config_layer_stack.effective_config();
         let named = named.get("features").and_then(|f| f.as_table());
-        for feature in STAGE_A_DEFAULTS {
+        for feature in DEEPSEEK_DEFAULTS {
             if named.is_none_or(|features| !features.contains_key(feature.key())) {
                 config.features.set_enabled(*feature, true)?;
             }
@@ -959,7 +963,7 @@ fn refuse_project_permissions(
     projects: &[AbsolutePathBuf],
 ) -> anyhow::Result<()> {
     let changed_feature = OPTIONAL.iter().any(|feature| {
-        !STAGE_A_DEFAULTS.contains(feature)
+        !DEEPSEEK_DEFAULTS.contains(feature)
             && config.features.enabled(*feature) != own.features.enabled(*feature)
     });
     let mut rules = None;
@@ -1396,7 +1400,7 @@ stream_max_retries = 4
     }
 
     #[tokio::test]
-    async fn stage_a_is_on_by_default_only_for_hosted_responses() -> anyhow::Result<()> {
+    async fn phase_5_is_on_by_default_only_for_hosted_responses() -> anyhow::Result<()> {
         let hosted = r#"
 [model_providers.hosted_responses]
 name = "Hosted fixture"
@@ -1415,28 +1419,36 @@ base_url = "http://127.0.0.1:9999/v1"
             (
                 config.features.enabled(Feature::SkelTools),
                 config.features.enabled(Feature::SkelPrompt),
+                config.features.enabled(Feature::SkelCheckpoint),
             )
         };
         for (providers, id, profile, expected) in [
-            (hosted, "hosted_responses", "", (true, true)),
+            (hosted, "hosted_responses", "", (true, true, true)),
             (
                 hosted,
                 "hosted_responses",
                 "[features]\nskel_tools = false\n",
-                (false, true),
+                (false, true, true),
             ),
             (
                 hosted,
                 "hosted_responses",
                 "[features]\nskel_prompt = false\n",
-                (true, false),
+                (true, false, true),
             ),
-            (device, "fixture", "", (false, false)),
+            // Threads from before the checkpoint default resume with this.
+            (
+                hosted,
+                "hosted_responses",
+                "[features]\nskel_checkpoint = false\n",
+                (true, true, false),
+            ),
+            (device, "fixture", "", (false, false, false)),
             (
                 device,
                 "fixture",
                 "[features]\nskel_tools = true\n",
-                (true, false),
+                (true, false, false),
             ),
         ] {
             let temp = tempfile::tempdir()?;

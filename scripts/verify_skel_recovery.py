@@ -162,14 +162,18 @@ STANDALONE = (
     "checkpoint must be the only call in its step. No call in this group ran. "
     "Resend the other calls first, then call checkpoint alone."
 )
-NO_RETRY = "Do not call checkpoint again in this task. Skel compacts on its own at the limit."
+NO_RETRY = (
+    "Do not call checkpoint again in this task. Skel compacts on its own at the limit."
+)
 CHECKPOINT_SUMMARY = (
     "Intent: investigate the broken counter and keep unrelated changes. "
     "Done: marked counter.py as inspected. Unresolved: test_counter.py fails. "
     "Next: report the findings."
 )
 ANY_METER = re.compile(r"context: [\d,]+ of [\d,]+ tokens \(\d+%\)")
-METER = re.compile(r"context: ([\d,]+) of ([\d,]+) tokens \((\d+)%\)(?:\. Past \d+%: call checkpoint\.)?\Z")
+METER = re.compile(
+    r"context: ([\d,]+) of ([\d,]+) tokens \((\d+)%\)(?:\. Past \d+%: call checkpoint\.)?\Z"
+)
 ACCEPTED = (
     "checkpoint accepted: your summary in this call replaces the earlier "
     "conversation; continue from its next step. "
@@ -604,7 +608,9 @@ def checkpoint_step(server, request, index):
         # The resumed process sends the full history. Report its real size, as
         # a provider does, so the next reading can show it.
         tokens = len(encode(request["input"])) // 4
-        return 200, output(chat, index, "Continuing.", [("after", "git status --short")], tokens)
+        return 200, output(
+            chat, index, "Continuing.", [("after", "git status --short")], tokens
+        )
     script = {1: reading_, 2: checking, 3: one(checkpoint_call("ckpt")), 4: after}
     return script.get(index, done)
 
@@ -825,11 +831,14 @@ def configure(server, root):
         config += WORKSPACE_ONLY
     home = root / "home"
     (home / "config.toml").write_text(config)
-    # The custom route turns on Skel's Stage A settings unless a profile names
-    # them. These cases check the Phase 4 behavior, so name both off.
+    # The custom route turns on Skel's Phase 5 settings unless a profile names
+    # them. These cases check the Phase 4 behavior, so name them off. The
+    # checkpoint cases leave `skel_checkpoint` out there, to check its default.
     features = ["skel_tools = false", "skel_prompt = false"] if server.custom else []
-    if server.case in (*CHECKPOINT_CASES, "checkpoint-chat"):
-        features.append(f"skel_checkpoint = {str(server.case != 'checkpoint-off').lower()}")
+    checkpoint = server.case in (*CHECKPOINT_CASES, "checkpoint-chat")
+    checkpoint = checkpoint and server.case != "checkpoint-off"
+    if checkpoint != bool(server.custom):
+        features.append(f"skel_checkpoint = {str(checkpoint).lower()}")
     (home / "freehand.config.toml").write_text(
         "\n".join(["[features]", *features, ""]) if features else ""
     )
@@ -1641,7 +1650,10 @@ def check_damaged_groups(cli, server, root, env, cwd):
             len(server.requests) == before + 2
             and len(refused) == 2
             and all(text.endswith(REFUSAL) for text in refused)
-            and any(text.startswith("failed to parse function arguments") for text in refused)
+            and any(
+                text.startswith("failed to parse function arguments")
+                for text in refused
+            )
             and "tool_journal" not in str(server.requests),
             "refused group",
             f"{fault}: {refused}",
@@ -2067,7 +2079,9 @@ def check_checkpoint(cli, server, root, env, cwd):
             "missing": "checkpoint: missing parameter `summary`; parameters: summary (required)",
         }
         for key, text in expected.items():
-            require(results[key].startswith(text), "rejection", f"{key}: {results[key]!r}")
+            require(
+                results[key].startswith(text), "rejection", f"{key}: {results[key]!r}"
+            )
         require(
             re.match(
                 REJECTED
@@ -2090,9 +2104,17 @@ def check_checkpoint(cli, server, root, env, cwd):
             "rejections leave the view unchanged",
             str(names(requests[-1])),
         )
-        check_meters(("first", "write", "empty", "missing", "large", "over"), ("sibling",))
+        check_meters(
+            ("first", "write", "empty", "missing", "large", "over"), ("sibling",)
+        )
         require(not any(CUE in text for text in results.values()), "cue below 85%", "")
-        for step in (("first",), ("sibling", "write"), ("empty",), ("large",), ("over",)):
+        for step in (
+            ("first",),
+            ("sibling", "write"),
+            ("empty",),
+            ("large",),
+            ("over",),
+        ):
             check_count(*step)
         check_counters(events, 0)
         require(
@@ -2127,7 +2149,8 @@ def check_checkpoint(cli, server, root, env, cwd):
         require(
             len(requests) == count + 3
             and later["unjournaled"].startswith(
-                REJECTED + "this thread keeps no tool journal, so a replacement cannot be "
+                REJECTED
+                + "this thread keeps no tool journal, so a replacement cannot be "
                 f"checked. {NO_RETRY}"
             )
             and reading(later["unjournaled"])
@@ -2240,7 +2263,9 @@ def check_checkpoint(cli, server, root, env, cwd):
         require(
             results["again"].endswith(CUE)
             and reading(results["again"])[2] > 100
-            and not any(text.endswith(CUE) for key, text in results.items() if key != "again"),
+            and not any(
+                text.endswith(CUE) for key, text in results.items() if key != "again"
+            ),
             "cue past 85%",
             repr(results["again"][-90:]),
         )
@@ -2273,7 +2298,8 @@ def check_checkpoint(cli, server, root, env, cwd):
     used = check_view(requests[3])
     tools = [tool["name"] for tool in requests[0]["tools"]]
     require(
-        "checkpoint" in tools and all(r["tools"] == requests[0]["tools"] for r in requests),
+        "checkpoint" in tools
+        and all(r["tools"] == requests[0]["tools"] for r in requests),
         "unchanged tool declarations",
         str(tools),
     )
@@ -2288,14 +2314,17 @@ def check_checkpoint(cli, server, root, env, cwd):
         if r["type"] == "event_msg" and r["payload"]["type"] == "token_count"
     ]
     require(
-        log[at]["payload"]["message"] == "Checkpoint installed from the model's summary."
+        log[at]["payload"]["message"]
+        == "Checkpoint installed from the model's summary."
         and counts[0] == used,
         "the reading is Skel's count of the installed view",
         f"{used} vs {counts[:1]}",
     )
     counters = check_counters(events, 1)
     require(
-        counters["tool_calls"]["checkpoint"] == 1, "checkpoint call counted", str(counters)
+        counters["tool_calls"]["checkpoint"] == 1,
+        "checkpoint call counted",
+        str(counters),
     )
     if case == "checkpoint-sessions":
         # Another thread in the same home never sees this one's checkpoint.

@@ -22,7 +22,9 @@ from verify_skel import PROMPT, checkout, snapshot, verify
 
 TOKEN = "UNSLOTH_STUDIO_AUTH_TOKEN"
 ROOT = Path(__file__).resolve().parents[1]
-PROFILE = Path(os.environ.get("SKEL_HOME", Path.home() / ".skel")) / "studio.config.toml"
+PROFILE = (
+    Path(os.environ.get("SKEL_HOME", Path.home() / ".skel")) / "studio.config.toml"
+)
 
 
 def loaded_models(base_url, key):
@@ -63,7 +65,9 @@ def run(binary, key, model, source, timeout):
         env["PATH"] = f"{Path(sys.executable).parent}:/usr/bin:/bin"
         for name in ("HTTP_PROXY", "HTTPS_PROXY"):
             env.pop(name)
-        env.update({TOKEN: key, "NO_PROXY": "127.0.0.1,::1", "no_proxy": "127.0.0.1,::1"})
+        env.update(
+            {TOKEN: key, "NO_PROXY": "127.0.0.1,::1", "no_proxy": "127.0.0.1,::1"}
+        )
         cwd = checkout(root, env)
         before = snapshot(cwd.parent)
         home = root / "home"
@@ -85,7 +89,11 @@ def run(binary, key, model, source, timeout):
         except subprocess.TimeoutExpired:
             return {"passed": False, "reason": "timeout"}
         elapsed = round(time.monotonic() - start, 1)
-        events = [json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{")]
+        events = [
+            json.loads(line)
+            for line in proc.stdout.splitlines()
+            if line.startswith("{")
+        ]
         records = []
         for path in (home / "sessions").rglob("*.jsonl"):
             records += map(json.loads, path.read_text().splitlines())
@@ -105,7 +113,8 @@ def run(binary, key, model, source, timeout):
                     for c in calls
                 ),
                 "shell": sum(
-                    c["name"] == "exec_command" and "apply_patch" in c.get("arguments", "")
+                    c["name"] == "exec_command"
+                    and "apply_patch" in c.get("arguments", "")
                     for c in calls
                 ),
             },
@@ -114,14 +123,22 @@ def run(binary, key, model, source, timeout):
         }
         try:
             verify(cwd, before, True)
-            result["passed"] = proc.returncode == 0 and result["final"] == "turn.completed"
+            result["passed"] = (
+                proc.returncode == 0 and result["final"] == "turn.completed"
+            )
         except RuntimeError as error:
             result["passed"] = False
             result["reason"] = str(error)
         if not result["passed"] and "reason" not in result:
-            failed = [e["data"].get("message", "") for e in events if e["type"] == "turn.failed"]
+            failed = [
+                e["data"].get("message", "")
+                for e in events
+                if e["type"] == "turn.failed"
+            ]
             # A local server's error, not model output. Keep it short.
-            result["reason"] = (failed[-1] if failed else proc.stderr)[-300:].replace(key, "[redacted]")
+            result["reason"] = (failed[-1] if failed else proc.stderr)[-300:].replace(
+                key, "[redacted]"
+            )
         return result
 
 
@@ -141,12 +158,16 @@ def main():
         key = getpass.getpass("Unsloth Studio API key (hidden): ").strip()
     if not key:
         parser.error(f"set {TOKEN} or run from a terminal")
-    base_url = tomllib.loads(source.read_text())["model_providers"]["unsloth_api"]["base_url"]
+    base_url = tomllib.loads(source.read_text())["model_providers"]["unsloth_api"][
+        "base_url"
+    ]
     models = loaded_models(base_url, key)
     model = args.model or (models[0] if len(models) == 1 else None)
     if model not in models:
         parser.error(f"pick one with --model: {models}")
-    print(json.dumps({"studio": base_url, "model": model, "runs": args.runs}), flush=True)
+    print(
+        json.dumps({"studio": base_url, "model": model, "runs": args.runs}), flush=True
+    )
     results = []
     for _ in range(args.runs):
         result = run(binary, key, model, source, args.timeout)
@@ -168,6 +189,7 @@ def main():
         ),
         flush=True,
     )
+
 
 if __name__ == "__main__":
     main()
