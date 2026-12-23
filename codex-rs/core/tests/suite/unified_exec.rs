@@ -5688,6 +5688,20 @@ fn output_drains() -> Result<Vec<String>> {
         .collect())
 }
 
+/// Like `output_drains`, but wait up to five seconds for the first one. A
+/// launch returns a moment before the new process shows its command line, so
+/// one look on a busy machine can miss it.
+async fn wait_for_output_drains() -> Result<Vec<String>> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let drains = output_drains()?;
+        if !drains.is_empty() || std::time::Instant::now() >= deadline {
+            return Ok(drains);
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// The process's session ID. `ps -o sess=` prints 0 for every process on macOS,
 /// so ask the kernel instead. Windows has no sessions; the test is skipped there.
 #[cfg(unix)]
@@ -5831,7 +5845,8 @@ async fn shutdown_with_background_writer(
 
     harness.test().codex.shutdown_and_wait().await?;
     let own_session = session_id(&std::process::id().to_string())?;
-    let drains_in_own_session = output_drains()?
+    let drains_in_own_session = wait_for_output_drains()
+        .await?
         .iter()
         .map(|pid| Ok(session_id(pid)? != own_session))
         .collect::<Result<Vec<bool>>>()?;
