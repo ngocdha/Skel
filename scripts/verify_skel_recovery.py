@@ -107,6 +107,10 @@ model_post_turn_compact_threshold_percent = 0
 tool_output_token_limit = 100000
 """
 FALLBACK_TRIGGER = 40000
+# window-shrunk saves a thread with this window and resumes it with the one
+# above. The history the server counts fits the first and not the second.
+WIDE_WINDOW = FALLBACK_WINDOW.replace("65536", "200000").replace("40000", "180000")
+SHRUNK_TOKENS = 70000
 # Two older results, each cut to the shell's 10,000-token default. Masking
 # the first, after the small prepare result before it, is enough.
 OLDER = [
@@ -124,7 +128,7 @@ HUGE = {
 # A late instruction of about 13,000 tokens, more than 90% of the trigger.
 BIG_LATE = LATE + "\n" + "Keep this constraint in mind. " * 1750
 MASKED = "[Result masked to free context"
-FALLBACK_CASES = ("mask-results", "cut-newest", "context-full")
+FALLBACK_CASES = ("mask-results", "cut-newest", "context-full", "window-shrunk")
 # The `skel_checkpoint` cases. The checkpoint and the meter are checked on the
 # Responses routes only. A Chat profile that names the setting is refused.
 CHECKPOINT_CASES = (
@@ -503,6 +507,17 @@ def fallback_step(server, request, index):
             tokens = FALLBACK_TRIGGER + 500
             return 200, output(chat, index, "Checking.", EVIDENCE, tokens)
         return 200, output(chat, index, "Ready." if index == 2 else "OK")
+    if case == "window-shrunk":
+        if summary:
+            # The history no longer fits, so neither does a request to sum it up.
+            return 400, overflow(server)
+        if index == 1:
+            return 200, output(chat, index, "Reading.", [*PREPARE, *OLDER])
+        if index == 2:
+            return 200, output(chat, index, "Checking.", EVIDENCE)
+        if index == 3:
+            return 200, output(chat, index, "Ready.", tokens=SHRUNK_TOKENS)
+        return 200, output(chat, index, "OK")
     if case == "cut-newest":
         if summary:
             return 200, output(chat, index, SUMMARY)
@@ -796,6 +811,8 @@ def configure(server, root):
     window = WINDOW
     if server.case in ("mask-results", "cut-newest", *CHECKPOINT_CASES):
         window = FALLBACK_WINDOW
+    if server.case == "window-shrunk":
+        window = WIDE_WINDOW
     if server.remote:
         config = window + responses_config(server, env, *policy)
     else:
@@ -1861,6 +1878,46 @@ def check_fallback(cli, server, root, env, cwd):
             len(requests) == count + 1
             and results_by_call(requests[-1])["huge"] == huge,
             "cold resume",
+            f"{len(requests) - count} requests",
+        )
+        return
+
+    if case == "window-shrunk":
+        # A catalog update or a profile change made the window smaller.
+        config = root / "home/config.toml"
+        wide = config.read_text()
+        require(WIDE_WINDOW in wide, "configuration", case)
+        thread, _ = run(TASK)
+        require(len(requests) == 3 and not compacted(), "wide window", case)
+        config.write_text(wide.replace(WIDE_WINDOW, FALLBACK_WINDOW))
+        run(LATE, thread)
+        # Skel compacts before it sends the model a step. Chat measures the
+        # request itself and may not send a summary that cannot fit.
+        steps = [r for r in requests[3:] if not is_summary(server, r)]
+        require(
+            len(steps) == 1 and len(summaries()) <= 1 and requests[-1] is steps[0],
+            "compaction before the first step",
+            f"{len(requests)} requests, summaries {summaries()}",
+        )
+        view = results_by_call(steps[0])
+        require(
+            len(compacted()) == 1
+            and all(view[key].startswith(MASKED) for key in ("old1", "old2"))
+            and MARKER in str(steps[0])
+            and all(s in str(steps[0]) for s in (TASK, LATE))
+            and steps[0]["tools"] == requests[0]["tools"],
+            "view for the smaller window",
+            str({key: value[:80] for key, value in view.items()}),
+        )
+        # Growing it back changes nothing in the saved view.
+        config.write_text(wide)
+        count = len(requests)
+        run("Confirm the findings.", thread)
+        require(
+            len(requests) == count + 1
+            and results_by_call(requests[-1]) == view
+            and len(compacted()) == 1,
+            "larger window",
             f"{len(requests) - count} requests",
         )
         return

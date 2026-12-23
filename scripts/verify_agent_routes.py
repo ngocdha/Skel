@@ -418,7 +418,7 @@ def check_resume(cli, server, other):
         header = json.loads(first)
         route = header["payload"]["route"]
         require(
-            route["version"] == 1
+            route["version"] == 2
             and route["provider"] == "fixture"
             and route["profile"] == "freehand"
             and route["model"] == "fixture-model"
@@ -519,7 +519,6 @@ def check_resume(cli, server, other):
             base.replace('"responses"', '"chat"'),
             base.replace('"read-only"', '"workspace-write"'),
             base.replace('"never"', '"on-request"'),
-            "model_context_window = 8192\n" + base,
             "allow_login_shell = false\n" + base,
         ):
             run(changed, thread, confirm=True, error=mismatch)
@@ -528,6 +527,14 @@ def check_resume(cli, server, other):
         require(
             path.read_text() == original, "resume", "rejected resume changed history"
         )
+        # The window is not part of the route. A catalog update can change it.
+        require(
+            run("model_context_window = 200000\n" + base, thread) == thread
+            and "Resume marker" in str(server.requests[-1]["input"]),
+            "changed window",
+            "failed to restore history",
+        )
+        path.write_text(original)
         route["version"] += 1
         path.write_text(json.dumps(header) + "\n" + suffix)
         run(base, thread, confirm=True, error=mismatch)

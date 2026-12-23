@@ -1423,6 +1423,11 @@ The note was dropped on 18 December 2026 to keep Skel lean.
   without Pi's refresh at runtime, because a changed window moves compaction.
   Names match exactly and only after `models.json`, so no model that Skel
   already knew changes.
+  **Resume no longer compares the window, 23 December 2026.** It was part of the
+  [route digest](codex-rs/skel/src/route.rs), so each catalog update could lock
+  users out of saved threads. Resume now uses the current window and compacts
+  before the first step when the history does not fit. Routes, permissions and
+  tools are compared as before.
 - Do not cut further into Core or the crates it needs. Reopen
   [that decision](#keep-core-whole) only if one subsystem has a measured cost in
   build time, startup or maintenance that matters to a user. List **all** of its

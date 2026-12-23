@@ -1,5 +1,7 @@
 //! Persist only the destination and a fingerprint of the resolved execution policy.
 //! Credential rotation and transport retry settings do not change the destination.
+//! Neither does the context window. A catalog update can change it, and Core
+//! compacts before the next request when the history no longer fits.
 
 use std::collections::BTreeMap;
 
@@ -19,6 +21,11 @@ use codex_protocol::protocol::SessionRoute;
 use sha2::Digest;
 use sha2::Sha256;
 
+/// Version 1 hashed the context window too.
+const VERSION: u32 = 2;
+/// The window that every unlisted model had while version 1 was written.
+const UNLISTED_WINDOW: i64 = 272_000;
+
 pub fn identity(
     config: &Config,
     profile: &ProfileV2Name,
@@ -33,6 +40,48 @@ pub fn identity(
         (None, Some(auth)) => format!("builtin:{}", auth.api_auth_mode()),
         (None, None) => "none".to_string(),
     };
+    Ok(SessionRoute {
+        version: VERSION,
+        profile: profile.to_string(),
+        provider: config.model_provider_id.clone(),
+        model: config.model.clone().context("missing model")?,
+        wire_api: provider.wire_api.to_string(),
+        base_url: endpoint.base_url.trim_end_matches('/').to_string(),
+        credential_source,
+        policy_sha256: policy_digest(config, info, cached.as_ref(), /*window*/ None)?,
+    })
+}
+
+/// The version 1 records of the same route. A digest cannot be read back, so
+/// this tries the windows such a thread is likely to have had: the current one,
+/// and the one its model had before it was listed. A thread saved with another
+/// window still needs that window restored.
+pub fn earlier(
+    config: &Config,
+    info: &ModelInfo,
+    auth: &AuthManager,
+    route: &SessionRoute,
+) -> anyhow::Result<Vec<SessionRoute>> {
+    let cached = auth.auth_cached();
+    [info.context_window, Some(UNLISTED_WINDOW)]
+        .into_iter()
+        .map(|window| {
+            Ok(SessionRoute {
+                version: 1,
+                policy_sha256: policy_digest(config, info, cached.as_ref(), window)?,
+                ..route.clone()
+            })
+        })
+        .collect()
+}
+
+/// `window` is set only to rebuild a version 1 digest.
+fn policy_digest(
+    config: &Config,
+    info: &ModelInfo,
+    cached: Option<&CodexAuth>,
+    window: Option<i64>,
+) -> anyhow::Result<String> {
     // Hash an explicit, deterministic selection. Never serialize Config, headers,
     // tokens or the inherited process environment into session history.
     let permissions = &config.permissions;
@@ -68,13 +117,13 @@ pub fn identity(
             &info.apply_patch_tool_type,
             &info.tool_mode,
             &info.experimental_supported_tools,
-            info.context_window,
+            window,
             config.tool_output_token_limit,
             &config.tool_registry,
             config.sleep_tool_mode,
         ),
-        cached.as_ref().and_then(CodexAuth::get_account_id),
-        cached.as_ref().and_then(CodexAuth::get_chatgpt_user_id),
+        cached.and_then(CodexAuth::get_account_id),
+        cached.and_then(CodexAuth::get_chatgpt_user_id),
     );
     // Optional features can change tools, approvals and the sandbox. Hash
     // those not listed above only when on, so threads recorded with none of
@@ -91,16 +140,7 @@ pub fn identity(
     } else {
         serde_json::to_vec(&(&policy, &extra))?
     });
-    Ok(SessionRoute {
-        version: 1,
-        profile: profile.to_string(),
-        provider: config.model_provider_id.clone(),
-        model: config.model.clone().context("missing model")?,
-        wire_api: provider.wire_api.to_string(),
-        base_url: endpoint.base_url.trim_end_matches('/').to_string(),
-        credential_source,
-        policy_sha256: format!("{digest:x}"),
-    })
+    Ok(format!("{digest:x}"))
 }
 
 // Restricted profiles include the transient read-only alias directory
@@ -148,7 +188,9 @@ fn patterns(values: &[EnvironmentVariablePattern]) -> Vec<(String, bool)> {
 
 #[cfg(test)]
 mod tests {
+    use super::earlier;
     use super::identity;
+    use super::policy_digest;
     use codex_core::config::ConfigBuilder;
     use codex_core::config::ConfigOverrides;
     use codex_core_api::AuthManager;
@@ -190,6 +232,23 @@ mod tests {
         assert!(!serde_json::to_string(&api)?.contains("synthetic-only"));
         let rotated = AuthManager::from_auth_for_testing(CodexAuth::from_api_key("rotated"));
         assert_eq!(api, identity(&config, &profile, &info, &rotated)?);
+
+        // A catalog update can change the window, which must not block a resume.
+        let mut resized = codex_protocol::openai_models::ModelInfo::clone(&info);
+        resized.context_window = Some(65_536);
+        assert_eq!(api, identity(&config, &profile, &resized, &key)?);
+        // Threads saved earlier hashed it: either the current one, or the
+        // default from before the model was listed.
+        let old = |window| -> anyhow::Result<_> {
+            Ok(codex_protocol::protocol::SessionRoute {
+                version: 1,
+                policy_sha256: policy_digest(&config, &info, key.auth_cached().as_ref(), window)?,
+                ..api.clone()
+            })
+        };
+        let accepted = earlier(&config, &resized, &key, &api)?;
+        assert_eq!(accepted, vec![old(Some(65_536))?, old(Some(272_000))?]);
+        assert!(!accepted.contains(&old(Some(8_192))?));
 
         let login =
             AuthManager::from_auth_for_testing(CodexAuth::create_dummy_chatgpt_auth_for_testing());

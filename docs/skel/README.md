@@ -243,9 +243,17 @@ New Skel threads record a versioned route in the rollout's first `session_meta`
 record. Skel compares the selected profile, provider, model, wire API, base
 URL and credential source before replay. It also compares a SHA-256 digest
 of execution settings including project trust, approvals, sandbox permissions,
-shell policy, the optional features a profile turns on, model tool support,
-context window and available account identifiers.
+shell policy, the optional features a profile turns on, model tool support
+and available account identifiers.
 The route record contains no tokens or API keys.
+
+The context window is not compared. A catalog update or a profile change can
+make it larger or smaller, and resume uses the current one. If the history no
+longer fits, Skel [compacts](#when-the-context-fills) before the first model
+step. The `window-shrunk` recovery case covers this. Until 23 December 2026 the
+window was part of the digest. Threads from those builds resume if their window
+was the current one or 272,000 tokens. Otherwise set `model_context_window` to
+the old value.
 
 If the comparison fails, restore the original settings or start a fresh
 thread. Changing a provider's URL in place can otherwise send an existing

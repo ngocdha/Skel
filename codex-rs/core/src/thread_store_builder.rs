@@ -23,7 +23,7 @@ pub struct ThreadStoreBuilder<'config> {
     config: &'config Config,
     state_db: Option<StateDbHandle>,
     additional_cleanup: Option<Arc<AdditionalCleanup>>,
-    session_route: Option<(SessionRoute, bool)>,
+    session_route: Option<(SessionRoute, Vec<SessionRoute>, bool)>,
 }
 
 impl<'config> ThreadStoreBuilder<'config> {
@@ -36,9 +36,15 @@ impl<'config> ThreadStoreBuilder<'config> {
         }
     }
 
-    /// Opt into persisted route checks for a local store.
-    pub fn with_session_route(mut self, route: SessionRoute, allow_legacy: bool) -> Self {
-        self.session_route = Some((route, allow_legacy));
+    /// Opt into persisted route checks for a local store. `earlier` holds the
+    /// records that older versions of the host wrote for the same route.
+    pub fn with_session_route(
+        mut self,
+        route: SessionRoute,
+        earlier: Vec<SessionRoute>,
+        allow_legacy: bool,
+    ) -> Self {
+        self.session_route = Some((route, earlier, allow_legacy));
         self
     }
 
@@ -78,8 +84,8 @@ impl<'config> ThreadStoreBuilder<'config> {
                 let has_state_db = state_db.is_some();
                 let mut store =
                     LocalThreadStore::new(LocalThreadStoreConfig::from_config(config), state_db);
-                if let Some((route, allow_legacy)) = session_route {
-                    store = store.with_session_route(route, allow_legacy);
+                if let Some((route, earlier, allow_legacy)) = session_route {
+                    store = store.with_session_route(route, earlier, allow_legacy);
                 }
                 let store = Arc::new(store.with_thread_data_cleanup(move |thread_ids| {
                     let additional_cleanup = additional_cleanup.clone();
