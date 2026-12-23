@@ -144,8 +144,9 @@ counts, tool names, error codes and argument names, never message text, paths,
 commands or file contents.
 
 - `tool_calls`: calls by tool, as `exec_command`, `write_stdin`,
-  `wait_command`, `read`, `apply_patch` and `other`. A patch typed as a shell
-  command counts under `exec_command`.
+  `wait_command`, `read`, `apply_patch`, `checkpoint` and `other`. A patch
+  typed as a shell command counts under `exec_command`. A `checkpoint` call
+  counts whether it was accepted or not.
 - `reads`: `read_tool` counts `read` calls and `shell` counts files read by
   shell commands, as Core parses them. `reads_after_patch` counts the first
   read of a file after a patch changed it.
@@ -157,7 +158,18 @@ commands or file contents.
   non-compaction request, or null when that request reports no usage. It
   bounds the size of the prompt plus tool declarations from above, since it
   also holds the history and the user's message.
-- `compactions`: context compactions during the turn.
+- `compactions`: automatic context compactions during the turn. A
+  checkpoint the model asked for is not one.
+- `fallback`: which step of each [fallback pass](#when-the-context-fills)
+  built the installed view, as `summary` or `masked`, and `cut` for a pass
+  that also cut the newest results. A pass that found nothing to mask and
+  only cut counts under `cut` alone. A pass that ends the turn installs
+  nothing and shows as the `context_window_exceeded` stop reason. The
+  fallback's steps exist only on the stateless routes, so a compaction
+  anywhere else, native remote compaction included, counts under
+  `compactions` only.
+- `checkpoints_installed`: views installed from the model's own
+  [`checkpoint`](#model-chosen-checkpoints) calls.
 - `cut_outputs`: tool results the model sees shortened, either by the tool
   itself, found by the marker it writes into the text, or by the model's
   tool output limit when Core records the result in history. Text that only
@@ -336,16 +348,86 @@ Skel checks every checkpoint against the resume rules before installing it.
 If one would not survive a restart, the turn fails and the earlier history
 stays in place.
 
+### Model-chosen checkpoints
+
+`skel_checkpoint` is off by default. On builds with the meter's cue it passed
+[twenty-two of twenty-two live runs](#check-the-checkpoint-and-the-meter) on
+DeepSeek Flash, eighteen on a small window and four on the default one. It
+adds two things on the Responses routes, and Skel refuses it on a
+Chat route at startup.
+
+```toml
+[features]
+skel_checkpoint = true
+```
+
+**A context meter.** The last tool result of every model step ends with one
+line, `context: 41,200 of 244,800 tokens (17%)`. The first number is Skel's
+count of the request: the provider's last reported usage plus an estimate, at
+four bytes a token, of what was added since. The second is the fallback's
+trigger above, which does not move. The line states tokens in use and never
+tokens left. From 85% on it also asks for the tool, as
+`context: 208,100 of 244,800 tokens (85%). Past 85%: call checkpoint.` The
+cue is left off the result of a `checkpoint` call and on a thread that
+cannot take one. A result that is not plain text gets the line as a trailing text
+part. A result that history cuts when it is recorded can read high for one
+step. A thread whose compaction limit counts only the tokens after the prefix
+has no meter and no checkpoint.
+
+**A `checkpoint(summary)` tool.** The model calls it, alone in its step, to
+replace the conversation before the call with its own summary. The new view
+keeps the user's messages within the usual 20,000-token budget, the project
+instructions rendered again, the last step before the call in which
+something ran, and the call with its result, each with the reasoning the
+model sent with it. A rejected `checkpoint` call
+is not such a step, so a second attempt keeps the same work as the first. The summary stays in the call's arguments and is never
+a user message. The tool's description tells the model to consider it only
+once the reading passes about 80%, and the meter's cue starts at 85%. In live
+runs the cue is what the model acted on.
+
+An accepted call answers with the size of the view it built:
+
+```text
+checkpoint accepted: your summary in this call replaces the earlier conversation; continue from its next step. context: 9,800 of 244,800 tokens (4%)
+```
+
+Skel builds and checks the view while the call runs, and installs that same
+view once the result is written, before the next request and ahead of the
+fallback. It installs only if the history grew by exactly that result since
+the view was built. Otherwise the view is dropped and the thread goes on
+with its full history. A crash or an interrupt before the install loses only
+the checkpoint: the thread resumes with everything, and the next reading
+shows the real size.
+
+A call is rejected, with the reason in its result and the view unchanged, when:
+
+- it shares its step with another call, in which case no call of the step runs;
+- the summary is empty;
+- nothing older than the last two steps exists to replace;
+- the new view would still be over half of the trigger, the same low-water
+  mark the fallback aims for;
+- the view would not pass the resume rules;
+- the thread cannot compact or keeps no tool journal, as an `--ephemeral`
+  thread does.
+
+When the cause is one the model cannot fix, such as user messages and
+instructions that alone pass the mark, the result says not to call again.
+
+The setting is part of the thread's route. A thread started with it on
+resumes only with it on, and the rollout still holds everything a
+checkpoint replaced.
+
 ### Features and tools
 
-A profile can turn on stock default features and the eight listed as
+A profile can turn on stock default features and the nine listed as
 `OPTIONAL` in [config.rs](../../codex-rs/skel/src/config.rs). Skel refuses
 any other feature at startup and on resume, including `token_budget` and
 `context_management`, whether it comes from a profile, a project or managed
 policy. A model catalog cannot turn on context resets either.
 
 Skel offers at most `exec_command`, `write_stdin` (`wait_command` under
-`skel_tools`), `apply_patch`, `read` and `request_permissions`. The [list](../../codex-rs/skel/src/tools.rs) applies to
+`skel_tools`), `apply_patch`, `read`, `request_permissions` and, under
+`skel_checkpoint`, `checkpoint`. The [list](../../codex-rs/skel/src/tools.rs) applies to
 every request on new and resumed threads. A catalog entry cannot add to it.
 
 `skel_tools` holds the Phase 5 Stage A tool changes. They passed the live
@@ -784,6 +866,288 @@ the prompt's advice to use `read` is followed only some of the time.
 | Repair | 79.53 | 10 | 1 | 4 | 1 | 13 | 1 | 2 | 0 | 0 | 18,465 |
 | Cold resume and `--since` | 39.29 | 5 | 0 | 0 | 1 | 4 | 1 | 0 | 0 | 0 | 20,324 |
 | Cold resume and two errors | 42.03 | 7 | 2 | 0 | 1 | 1 | 2 | 0 | 1 | 1 (context) | 22,535 |
+
+#### Check the checkpoint and the meter
+
+The [checkpoint runner](../../scripts/qualify_skel_deepseek_checkpoint.py)
+is the live check for [`skel_checkpoint`](#model-chosen-checkpoints). Its
+task is a synthetic
+[survey](../../scripts/skel_survey_fixture/survey.py) written for this
+check: forty reports of about 2,000 bytes that must be read in order, each
+holding the key to the next, in a window set small enough that they do not
+fit. The fallback's trigger is 24,000 tokens, so the 15% between an 85%
+reading and the fallback holds about five reports. A ticket is printed
+once at the start and asked for at the end, along with the first key. The
+tool deletes the ticket once shown, and the prompt forbids notes in files,
+so both have to survive in the conversation. The prompt never mentions
+`checkpoint`. The tool's description and the meter must do that.
+
+The survey stage passes when:
+
+- the model calls `checkpoint` and the view is installed before the
+  fallback runs;
+- the survey is accepted with the right ticket and first key;
+- the turn does not end before that, whatever the reading;
+- the meter is on the last result of every step, once;
+- no file was written besides the survey's own state.
+
+A cold resume in a new process then asks for the ticket, which only the
+summary still holds, and must send about what the last request sent.
+Last comes the short [repair](#verify-deepseek-responses) with the setting
+on, which never fills the window and must be unharmed by the meter and the
+extra declaration. Each stage prints its facts before its verdict: the
+reading before each `checkpoint` call and after it, the sections done by
+then, the size of each summary and whether it held the ticket and the
+first key. Text the model wrote is never printed.
+
+```sh
+python3 scripts/qualify_skel_deepseek_checkpoint.py --self-check --binary "$agent"
+python3 scripts/qualify_skel_deepseek_checkpoint.py --binary "$agent" --live
+```
+
+The self-check is offline. It checks the survey tool, then runs both
+stages against the local stand-in for DeepSeek with three scripted models.
+One checkpoints at 85% and must pass. One never does, and the run must be
+reported as the fallback running first. One stops at 85%, and the run must
+be reported as a turn that ended early. A fourth pass runs the survey with
+the setting off, where the fallback compacts and the run must pass. The
+stand-in sends reasoning with every call, and the view a cold resume sends
+must hold it before each call it keeps. `--trigger` changes the window and
+`--skip-repair` leaves the repair out.
+
+On 22 December 2026 the survey ran five times on DeepSeek Flash, on a debug
+build of `328cadcc9b`, Linux x86-64, SHA-256
+`3480b6b4d829f048b0ec8b85ed01454a55c084d1b4c211dfb160cd51a043307e`. Four
+runs passed and one did not: the model never called `checkpoint` and the
+fallback ran. The short repair ran once, with the first survey, and passed.
+The last rows of the [live results](deepseek-live.jsonl) hold the records.
+
+| Run | `checkpoint` calls | Reading before each call | Reports done by then | Summary bytes | Fallback passes | Survey accepted | Cached of input on cold resume |
+| ---: | ---: | --- | --- | --- | ---: | --- | --- |
+| 1 | 1 | 98% | 23 | 1,789 | 0 | yes | 2,816 of 19,939 |
+| 2 | 1 | 95% | 23 | 643 | 0 | yes | 2,816 of 19,005 |
+| 3 | 2 | 86%, 83% | 20, 38 | 660, 652 | 0 | yes | 2,816 of 6,146 |
+| 4 | 0 | | | | 1 | yes | not run |
+| 5 | 1 | 98% | 23 | 1,005 | 0 | yes | 2,816 of 19,940 |
+
+Each survey took 36 to 41 seconds and 44 or 45 requests, with about 93% of
+its input tokens cached. The first run's stages:
+
+| Stage | Seconds | Requests | Input tokens | Cached | Peak reported input tokens |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Survey | 41.29 | 44 | 564,649 | 525,952 | 23,693 |
+| Cold resume | 1.11 | 1 | 19,939 | 2,816 | 19,939 |
+| Repair, setting on | 4.01 | 5 | 16,703 | 15,360 | 3,733 |
+| Its cold resume | 0.89 | 1 | 4,005 | 3,712 | 4,005 |
+
+- **The model usually calls `checkpoint`, and usually late.** It called
+  before the fallback in four runs of five. In three of those it waited
+  for a reading of 95% or 98%, one report short of the fallback. In run 4
+  it read 94%, 98% and then 102% without calling, and the fallback ran.
+  Only run 3 called near the 85% the description then asked for. Five runs are
+  too few for a rate.
+- **Every summary carried the facts.** All five held the ticket and the
+  first key, in 643 to 1,789 bytes. Every survey was accepted with both,
+  including run 4, where the fallback's summary carried them. The model
+  wrote no files and no turn ended early.
+- **The accepted reading is low by the tool declarations.** The result
+  reads 7% to 9%, which is Skel's estimate of the new view. The next
+  response reports about 20%. The estimate leaves out the declarations,
+  about 2,600 tokens here. Against the default trigger of 244,800 that is
+  one point.
+- **A cold resume after a checkpoint misses the provider's cache.** In all
+  four it returned the right ticket, and only the first 2,816 tokens were
+  cached, which is the prompt, the declarations and the task. Skel's own
+  traces of runs 2, 3 and 5 show that the resumed request repeats the last
+  request item for item and adds three, with every other field equal. So
+  the provider decides the miss. A resume of a thread with no checkpoint
+  hits the cache: the repair's did here, and the ledger task's did on 19
+  December. The cost is one uncached request for each cold resume. The
+  cause was found later from the traces and fixed, as written up
+  [below](#why-a-cold-resume-after-a-checkpoint-misses-the-cache).
+- **The short repair was unharmed.** The meter was on all four steps, at
+  1% and 2%, and the model did not call `checkpoint`.
+
+The same day five more surveys ran on a build whose description said
+"about 70%" in place of "about 85%", SHA-256 beginning `562e8105de740f25`.
+That wording was not kept.
+
+| Run | `checkpoint` calls | Reading before each call | Fallback passes | Highest reading | Survey accepted |
+| ---: | ---: | --- | ---: | ---: | --- |
+| 1 | 0 | | 1 | 101% | yes |
+| 2 | 0 | | 1 | 102% | yes |
+| 3 | 2 | 69%, 68% | 0 | 69% | yes |
+| 4 | 0 | | 1 | 103% | yes |
+| 5 | 0 | | 1 | 102% | yes |
+
+One run in five called, against four in five at 85%. Ten runs do not
+separate those two rates, but the lower number did not bring the calls
+forward. Across both wordings the model did one of two things. In two runs
+it called within two points of the number it was given: 86% and 83%, then
+69% and 68%. In the other eight it took no notice of the number: it called
+on the last step before the fallback in three and never in five. The
+description is read once, at the start of the task. The meter is the only
+thing in front of the model at each step, and it says nothing about
+`checkpoint`.
+
+Last, ten surveys ran with a cue in the meter line: from 85% on it ends
+with `Past 85%: call checkpoint.` Five used a description that said "about
+70%", SHA-256 beginning `93fc74b40c2904e6`, and five the description as it
+then was, "about 85%", beginning `fe8e1e4ac41a09f6`. All ten passed.
+
+| Description says | Cue | Runs | Called before the fallback | Reading before each call | Never called |
+| --- | --- | ---: | ---: | --- | ---: |
+| about 85% | none | 5 | 4 | 98%, 95%, 98%, and 86% then 83% | 1 |
+| about 70% | none | 5 | 1 | 69% then 68% | 4 |
+| about 70% | past 85% | 5 | 5 | 84% to 88%, and once 68% | 0 |
+| about 85% | past 85% | 5 | 5 | 85% to 88% | 0 |
+
+- **The cue is what the model acts on.** No reading that carried it was
+  passed over. Eighteen of the twenty calls came on the first such
+  reading, at 85% to 88%. The other two were one run on the 70% wording,
+  which called at 84% and at 68% and so never saw the cue. The fallback
+  never ran, and all twenty calls were accepted.
+- **The number in the description hardly matters.** With the cue in
+  place, the 70% wording changed that one run and nothing else.
+- **Nothing else changed for the worse.** All twenty summaries held the
+  ticket and the first key, in 393 to 1,602 bytes. Every survey was
+  accepted, every cold resume returned the ticket, and no turn ended
+  early: the cue was never read as a reason to stop.
+- **The model no longer chooses the moment.** It writes the summary, and
+  the meter says when. What a checkpoint still does that the fallback does
+  not is skip the separate summary request. The view it leaves is about
+  the size of the fallback's: the first reading the provider's count
+  stands behind is about 20% after either.
+- **What these runs do not show.** A task with real work in it, or a model
+  other than DeepSeek Flash. In these runs the cold resume still missed
+  the provider's cache, which was fixed
+  [afterwards](#why-a-cold-resume-after-a-checkpoint-misses-the-cache).
+
+Two more surveys then ran on the default window, one with each
+description, where the fallback's trigger is 244,800 tokens and the cue
+starts near 208,000. `--real-size` sets that up: 70 reports of 120 lines,
+about 3,050 tokens each as DeepSeek counts them. Both passed.
+
+| Description says | Seconds | Requests | Reading before the call | Reports done by then | Peak reported input tokens | Summary bytes | Input tokens | Cached |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| about 85% | 90.34 | 74 | 85% | 67 | 208,493 | 1,234 | 7,260,375 | 7,044,608 |
+| about 70% | 94.34 | 74 | 85% | 67 | 209,914 | 1,266 | 7,330,452 | 7,114,112 |
+
+- **The cue works at full size.** Each run called `checkpoint` once, on
+  the first reading that carried the cue, with about twelve reports of
+  room before the fallback. Neither called near 70%.
+- **The summary reached back 205,000 tokens.** The ticket was shown at the
+  first step. Both summaries held it and the first key, both surveys were
+  accepted, and both cold resumes returned the ticket.
+- **The cost stayed small.** Each survey sent about 7.3 million input
+  tokens, 97% of them cached, for about 6 cents at off-peak prices.
+- **The accepted reading was 1%.** At this size the tool declarations it
+  leaves out are about one point, as expected.
+- **The cold resume missed the cache again:** 2,816 tokens cached of about
+  15,950.
+
+After these runs the description was set to "about 80%", five points under
+the cue, which stays at 85%. Six surveys then ran on that build, SHA-256
+beginning `2d131a269bf9ce7f`, five on the small window and one on the
+default one. All six passed.
+
+| Window | Runs | `checkpoint` calls | Reading before each call | Fallback passes | Surveys accepted |
+| --- | ---: | ---: | --- | ---: | ---: |
+| Trigger of 24,000 | 5 | 10 | 85% to 88% nine times, 81% once | 0 | 5 |
+| Default, trigger of 244,800 | 1 | 1 | 85% | 0 | 1 |
+
+Ten of the eleven calls came on the first reading that carried the cue. One
+came at 81%, as the description allows. On the default window the model
+read 80%, 82%, 83% and 84% without calling and called at 85%. Every summary
+held the ticket and the first key, and every cold resume returned the
+ticket. That made eighteen runs of eighteen on builds with the cue, across
+the three descriptions, and the four after the fix below make twenty-two.
+Of their forty calls, thirty-six came on the first reading that carried
+the cue and four came before it, at 68%, 81%, 83% and 84%.
+
+#### Why a cold resume after a checkpoint misses the cache
+
+This is fixed: a kept step now keeps its reasoning, and the resumes at the
+end of this section hit the cache. Before the fix, the view kept two steps
+with their calls and results and without the
+reasoning items the model sent with them. While the turn is open DeepSeek
+still counts that reasoning, though the request does not hold it. After
+the next user message it does not. So the prompt DeepSeek builds changes
+at the first kept call, and its cache, which matches only from the first
+token, stops there. This comes from the 22 traced resumes before the fix.
+
+- **Where the cache stops.** In 21 resumes the model had sent reasoning
+  with the first kept call, and 2,816 tokens were cached, which is the
+  request up to the end of the task. In the one resume where it had sent
+  none with that call, 3,584 were cached, which reaches the `checkpoint`
+  call, the next call that had reasoning.
+- **What goes missing.** The resumed request adds the same three items
+  every time, yet DeepSeek's count grew by anything from -29 to 189
+  tokens. The growth falls in step with the size of the reasoning sent
+  with the two kept calls: about 211 tokens when there was none, less
+  one token for each 4.6 bytes of it, with a correlation of -0.96.
+- **Reasoning items that are sent are not affected.** A view that held 18
+  of them from later steps lost the same amount as one that held none,
+  and a thread with no checkpoint resumes with its cache.
+- **What DeepSeek documents.** Its
+  [Responses guide](https://api-docs.deepseek.com/guides/responses_api/)
+  calls the API stateless and says nothing of reasoning that is left
+  out. Its [thinking-mode guide](https://api-docs.deepseek.com/guides/thinking_mode/)
+  says that with tools the reasoning of every earlier step must be sent
+  back, and that Chat Completions answers 400 when it is not. Its
+  [cache guide](https://api-docs.deepseek.com/guides/kv_cache/) says a
+  hit needs a full match from the first token. So the view leaves out
+  something the provider asks for, and the Responses endpoint tolerates
+  it. How it still counts the reasoning within a turn is not documented.
+- **What it cost.** One request for each cold resume paid the uncached
+  price for the view: about 13,000 tokens on the default window here, a
+  fifth of a cent.
+
+The checkpoint's view and the summary fallback's view now keep each kept
+step behind the reasoning the model sent with it, as an ordinary thread
+sends it. Text between the reasoning and the call is not kept. Native
+remote compaction is unchanged. Four surveys ran on that build, SHA-256
+beginning `c244cf43fafa4343`, and all four passed.
+
+| Window | Input tokens on cold resume | Cached | Cached before the fix |
+| --- | ---: | ---: | ---: |
+| Trigger of 24,000 | 5,607 | 5,376 | 2,816 |
+| Trigger of 24,000 | 5,383 | 5,120 | 2,816 |
+| Trigger of 24,000 | 6,734 | 6,400 | 2,816 |
+| Default, trigger of 244,800 | 19,505 | 19,200 | 2,816 |
+
+Each resume now adds 220 to 228 tokens to the last request's count, which
+is the three new items and nothing lost. The surveys themselves went as
+before: seven `checkpoint` calls at readings of 83% to 87%, all accepted,
+no fallback pass, and every summary held the ticket and the first key.
+
+The fallback's view was then checked on its own, with `--fallback`, which
+turns the setting off so that the fallback compacts the same survey. Two
+runs used the build from before the fix, beginning `2d131a269bf9ce7f`, and
+two the fixed build. All four passed, each with one fallback pass.
+
+| Build | Input tokens on cold resume | Cached |
+| --- | ---: | ---: |
+| Before the fix | 17,656 | 17,408 |
+| Before the fix | 17,512 | 17,280 |
+| Fixed | 16,542 | 16,256 |
+| Fixed | 17,816 | 17,536 |
+
+The fallback's view never had the miss, and the fix leaves it that way.
+The likely reason is where its summary sits: it is a user message after
+the kept step, so to DeepSeek the kept step is in an earlier turn from the
+first request on, and the resume changes nothing about it. Only a
+checkpoint view, whose summary is inside a call, left its kept steps in
+the open turn. The fallback's view still gains the reasoning DeepSeek's
+guide asks for.
+
+`--runs N` repeats the survey with one key prompt. `--trace DIR` keeps
+Skel's own trace of each run, which holds the requests it sent and the
+model's text, and checks that the key is not in it. `--binary` and `--note`
+can be repeated to compare builds under one key prompt. `--real-size` uses
+the default window with the larger survey, `--then-real-size` adds one such
+run after the others, and `--stage-timeout` allows a stage more than its
+900 seconds. `--fallback` runs the survey with the setting off.
 
 ## Check a ChatGPT subscription
 

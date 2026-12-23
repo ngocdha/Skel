@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+- A view that Skel builds keeps the reasoning the model sent with each step
+  it keeps: both steps of a checkpoint view and the one step of the summary
+  fallback's. DeepSeek asks for reasoning to be sent back with tool calls.
+  Without it the prompt DeepSeek built changed once the turn was over, and a
+  cold resume after a checkpoint got only the task from its cache: 2,816
+  tokens of about 5,000 to 20,000. Four live resumes now cache all but the
+  new items. Native remote compaction is unchanged. Core edit: `compact.rs`.
+- Skel's count of the context no longer counts a step's own output twice
+  on route-bound threads. Those threads record a response's text and calls
+  after its usage is applied, so both were estimated again on top of output
+  tokens that already held them, until the next response. The excess was
+  the size of the step's output, which is large for a long patch. The
+  compaction trigger reads this count, with every setting, so it could fire
+  one step early. Core edit: `session/turn.rs` moves the usage boundary once
+  the step's items are recorded.
+- New optional setting `skel_checkpoint`, off by default. The tool's
+  description asks for a call once the reading passes about 80%. From 85% on
+  the meter also asks for the tool, with `Past 85%: call checkpoint.`, and
+  on builds with that cue it passed twenty-two of twenty-two live runs on
+  DeepSeek Flash on 22 December 2026, four of them on the default window. It adds a
+  `checkpoint(summary)` tool, which lets the
+  model replace the conversation before the call with its own summary, and a
+  context meter, `context: 41,200 of 244,800 tokens (17%)`, as the last line
+  of each step's last tool result. The handler builds and checks the new view
+  once; the turn loop installs that same view after the result is written,
+  and only if history grew by exactly that result. A sibling call, an empty
+  summary, nothing to replace, a view over half of the trigger or one that
+  fails the resume rules is rejected with a reason. Skel refuses the setting
+  on Chat routes. The final JSONL record gains `checkpoints_installed`, a
+  `fallback` object that says which step of each fallback pass ran, and
+  `checkpoint` under `tool_calls`; `compactions` still counts the fallback
+  only. Core edits: the new `checkpoint.rs` and
+  `tools/handlers/checkpoint.rs`, a `Checkpoint` installation kind in
+  `session/mod.rs`, the standalone rule, meter and install in
+  `session/turn.rs`, and an optional `kind` and `cut` on the protocol's
+  `ContextCompactionItem`. The install comparison and the choice of the kept
+  step live in `codex-history`, so the Stateright model runs the same code
+  as Core. See
+  [Model-chosen checkpoints](docs/skel/README.md#model-chosen-checkpoints).
 - The local compaction fallback now always shrinks the request on stateless
   routes (device Responses, custom hosted Responses and Chat). A failed or
   invalid summary masks older tool results instead of ending the turn, an

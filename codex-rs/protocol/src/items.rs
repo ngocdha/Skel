@@ -552,6 +552,27 @@ pub struct McpToolCallError {
 #[derive(Debug, Clone, Deserialize, Serialize, TS, JsonSchema)]
 pub struct ContextCompactionItem {
     pub id: String,
+    /// What replaced the history, set on the completed item when Core knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub kind: Option<ContextCompactionKind>,
+    /// Whether the results of the newest tool step were also cut to fit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
+}
+
+/// What a context replacement was built from.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, TS, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[ts(rename_all = "snake_case")]
+pub enum ContextCompactionKind {
+    /// The summary the model wrote in a `checkpoint` call.
+    Checkpoint,
+    /// The automatic fallback's summary request.
+    Summary,
+    /// The automatic fallback masked older tool results, after its summary
+    /// request failed.
+    Masked,
 }
 
 fn new_item_id() -> String {
@@ -560,7 +581,17 @@ fn new_item_id() -> String {
 
 impl ContextCompactionItem {
     pub fn new() -> Self {
-        Self { id: new_item_id() }
+        Self {
+            id: new_item_id(),
+            kind: None,
+            cut: false,
+        }
+    }
+
+    pub fn with_kind(mut self, kind: ContextCompactionKind, cut: bool) -> Self {
+        self.kind = Some(kind);
+        self.cut = cut;
+        self
     }
 }
 

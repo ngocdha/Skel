@@ -43,10 +43,70 @@ impl ToolJournalEntry {
     /// is installed, so this is the work the call summarizes. A window with
     /// fewer than two journaled steps has no such group.
     pub fn group_before_latest(items: &[ResponseItemEnvelope]) -> Result<Vec<usize>, &'static str> {
-        match Self::latest_group(items)?.first() {
-            Some(&first) => Self::last_group_before(items, first),
-            None => Ok(Vec::new()),
+        Self::group_before_latest_skipping(items, |_| false)
+    }
+
+    /// The newest complete step before the latest one that `skip` does not
+    /// pass over. A `checkpoint` call that was rejected is a complete step
+    /// too. Without the skip, a second attempt would keep the rejected call
+    /// and drop the work its summary describes.
+    pub fn group_before_latest_skipping(
+        items: &[ResponseItemEnvelope],
+        skip: impl Fn(&[usize]) -> bool,
+    ) -> Result<Vec<usize>, &'static str> {
+        let Some(&(mut end)) = Self::latest_group(items)?.first() else {
+            return Ok(Vec::new());
+        };
+        loop {
+            let group = Self::last_group_before(items, end)?;
+            match group.first() {
+                Some(&first) if skip(&group) => end = first,
+                _ => return Ok(group),
+            }
         }
+    }
+
+    /// The recorded result of a call, if `items` is the history a view was
+    /// built from, then `built_len` items long, plus exactly `result`: the
+    /// same call ID, name, output and journal outcome, and nothing after it.
+    /// The view a `checkpoint` call built may be installed only then.
+    ///
+    /// The length alone is not enough. Another item can take the result's
+    /// place, and the step digest covers the calls and not the text of their
+    /// results, so a result recorded with other text carries the same tag.
+    /// The caller must compare and replace under one lock.
+    pub fn recorded_result<'a>(
+        items: &'a [ResponseItemEnvelope],
+        built_len: usize,
+        result: &ResponseItemEnvelope,
+    ) -> Option<&'a ResponseItemEnvelope> {
+        if items.len() != built_len.checked_add(1)? {
+            return None;
+        }
+        let recorded = items.last()?;
+        let journal = |envelope: &'a ResponseItemEnvelope| {
+            envelope.metadata.as_ref()?.tool_journal.as_deref()
+        };
+        let outcome = journal(recorded).filter(|entry| entry.outcome)?;
+        let built = result.metadata.as_ref()?.tool_journal.as_deref()?;
+        let same = match (&recorded.item, &result.item) {
+            (
+                ResponseItem::FunctionCallOutput {
+                    call_id,
+                    name,
+                    output,
+                    ..
+                },
+                ResponseItem::FunctionCallOutput {
+                    call_id: built_call_id,
+                    name: built_name,
+                    output: built_output,
+                    ..
+                },
+            ) => call_id == built_call_id && name == built_name && output == built_output,
+            _ => false,
+        };
+        (same && outcome == built).then_some(recorded)
     }
 
     /// Whether a replacement starting at `at` would keep part of a journaled
@@ -504,6 +564,94 @@ mod tests {
         // An incomplete earlier step is refused like an incomplete latest one.
         let broken = [first[..1].to_vec(), second].concat();
         assert!(ToolJournalEntry::group_before_latest(&broken).is_err());
+    }
+
+    #[test]
+    fn the_step_before_the_latest_can_pass_over_steps() {
+        let first = envelopes(&pair("{}", "first"));
+        let second = envelopes(&pair(r#"{"x":1}"#, "second"));
+        let third = envelopes(&pair(r#"{"x":2}"#, "third"));
+        let fourth = envelopes(&pair(r#"{"x":3}"#, "fourth"));
+        let history = [first.clone(), second, third, fourth].concat();
+        let before = |skipped: &[usize]| {
+            ToolJournalEntry::group_before_latest_skipping(&history, |group| {
+                skipped.contains(&group[0])
+            })
+        };
+        assert_eq!(before(&[]), Ok(vec![4, 5]));
+        assert_eq!(before(&[4]), Ok(vec![2, 3]));
+        assert_eq!(before(&[4, 2]), Ok(vec![0, 1]));
+        // Every earlier step is passed over, so there is none.
+        assert_eq!(before(&[4, 2, 0]), Ok(vec![]));
+        // The latest step itself is never offered to the skip.
+        assert_eq!(before(&[6]), Ok(vec![4, 5]));
+
+        // A step that is passed over must still be complete.
+        let broken = [first[..1].to_vec(), history[2..].to_vec()].concat();
+        assert!(
+            ToolJournalEntry::group_before_latest_skipping(&broken, |group| group[0] != 0).is_err()
+        );
+    }
+
+    #[test]
+    fn a_view_installs_only_over_its_history_plus_its_own_result() {
+        let user = || {
+            ResponseItemEnvelope::new(
+                serde_json::from_value(json!({
+                    "type":"message", "role":"user",
+                    "content":[{"type":"input_text","text":"note"}]
+                }))
+                .unwrap(),
+            )
+        };
+        let [call, result] = envelopes(&pair("{}", "step")).try_into().unwrap();
+        let built = vec![user(), call.clone()];
+        let installable = |history: &[ResponseItemEnvelope]| {
+            ToolJournalEntry::recorded_result(history, built.len(), &result).cloned()
+        };
+        let with = |last: ResponseItemEnvelope| [built.clone(), vec![last]].concat();
+
+        // Exactly the result. The recorded item is returned, not the copy.
+        let mut recorded = result.clone();
+        recorded.metadata.get_or_insert_default().history_sequence = Some(7);
+        assert_eq!(installable(&with(recorded.clone())), Some(recorded));
+
+        // The result is not recorded yet.
+        assert_eq!(installable(&built), None);
+        // Another item took its place, so the length alone would pass.
+        assert_eq!(installable(&with(user())), None);
+        // Another item followed it.
+        assert_eq!(installable(&[with(result.clone()), vec![user()]].concat()), None);
+
+        // The same tag on other text, which the step digest does not cover.
+        let mut rewritten = result.clone();
+        let ResponseItem::FunctionCallOutput { output, .. } = &mut rewritten.item else {
+            unreachable!()
+        };
+        output.body = codex_protocol::models::FunctionCallOutputBody::Text("other".into());
+        assert_eq!(installable(&with(rewritten)), None);
+
+        // The same text with no tag, with the call's tag, or from another step.
+        let mut untagged = result.clone();
+        untagged.metadata = None;
+        assert_eq!(installable(&with(untagged)), None);
+        let mut intent = result.clone();
+        intent.metadata = call.metadata.clone();
+        assert_eq!(installable(&with(intent)), None);
+        let [_, foreign] = envelopes(&pair("{}", "another step")).try_into().unwrap();
+        assert_eq!(installable(&with(foreign)), None);
+
+        // A result that the handler never tagged cannot be matched at all.
+        let mut copy = result.clone();
+        copy.metadata = None;
+        assert_eq!(
+            ToolJournalEntry::recorded_result(&with(result.clone()), built.len(), &copy),
+            None
+        );
+        assert_eq!(
+            ToolJournalEntry::recorded_result(&with(result.clone()), usize::MAX, &result),
+            None
+        );
     }
 
     #[test]

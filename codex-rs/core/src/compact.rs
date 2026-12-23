@@ -64,6 +64,7 @@ use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::items::ContextCompactionItem;
+use codex_protocol::items::ContextCompactionKind;
 use codex_protocol::items::TurnItem;
 use codex_protocol::models::AgentMessageInputContent;
 use codex_protocol::models::BaseInstructions;
@@ -575,13 +576,14 @@ async fn run_compact_task_inner_impl(
     let (prefix, context) = split_prefix_updates(updates);
     let mut new_history =
         assemble_compaction_history(new_history, prefix, merge_world_state_updates(context));
+    let mut compaction_item = compaction_item;
     if let Some(limits) = shrink.zip(shrink_trigger).map(|(limits, trigger)| {
         // The summary already replaced the history. What the server counts
         // beyond the estimate may now be fixed content, such as the tool
         // declarations, so only the estimate itself can end the turn here.
         limits.with_stop_of(trigger)
     }) {
-        shrink_view_or_stop(
+        let cut = shrink_view_or_stop(
             &sess,
             &turn_context,
             &history_snapshot,
@@ -589,6 +591,8 @@ async fn run_compact_task_inner_impl(
             limits,
         )
         .await?;
+        compaction_item =
+            fallback_step(compaction_item, Some(ContextCompactionKind::Summary), cut);
     }
     if defer_start {
         sess.emit_turn_item_started(&turn_context, &compaction_item)
@@ -648,6 +652,17 @@ async fn shrink_view_or_stop(
     Ok(cut)
 }
 
+/// Say on the compaction item which step of the fallback pass built the view,
+/// for clients that count them.
+fn fallback_step(item: TurnItem, kind: Option<ContextCompactionKind>, cut: bool) -> TurnItem {
+    match item {
+        TurnItem::ContextCompaction(item) => {
+            TurnItem::ContextCompaction(ContextCompactionItem { kind, cut, ..item })
+        }
+        other => other,
+    }
+}
+
 /// Record that a pass replaced the view ahead of the next model step, so an
 /// overflow on that step ends the turn. A post-turn pass has no next step.
 fn mark_pass_installed(replacement_step_context: &StepContext, phase: CompactionPhase) {
@@ -692,6 +707,9 @@ async fn install_masked_view(
         return Err(context_full_error());
     }
     let message = format!("Older tool results masked: {masked}.");
+    // A pass that found nothing to mask and only cut is not a masking pass.
+    let kind = (masked > 0).then_some(ContextCompactionKind::Masked);
+    let compaction_item = fallback_step(compaction_item, kind, cut);
     let (window_number, window_ids) = sess.advance_auto_compact_window().await;
     if defer_start {
         sess.emit_turn_item_started(turn_context, &compaction_item)
@@ -991,6 +1009,17 @@ pub(crate) fn retain_latest_tool_group(
     items: &[ResponseItemEnvelope],
     selected: &mut BTreeMap<usize, ResponseItemEnvelope>,
 ) -> CodexResult<()> {
+    retain_latest_step(items, selected, /*with_reasoning*/ false)
+}
+
+/// The latest journaled step for a view Skel builds itself, with the
+/// reasoning the model sent with it. Native remote compaction keeps its own
+/// rules and calls [`retain_latest_tool_group`].
+fn retain_latest_step(
+    items: &[ResponseItemEnvelope],
+    selected: &mut BTreeMap<usize, ResponseItemEnvelope>,
+    with_reasoning: bool,
+) -> CodexResult<()> {
     // A summary can omit a diff or a failing check. Carry the last journaled
     // step verbatim, in source order, without creating new execution records.
     let group = codex_history::ToolJournalEntry::latest_group(items).map_err(|reason| {
@@ -998,6 +1027,9 @@ pub(crate) fn retain_latest_tool_group(
     })?;
     if !group.is_empty() {
         retain_tool_group(items, &group, selected);
+        if with_reasoning {
+            retain_step_reasoning(items, &group, selected);
+        }
         // The ordinary rolling user budget favors recent constraints. Keep
         // the original task even when later messages fill that budget.
         if let Some((pos, _)) = annotated_user_messages(items).next() {
@@ -1014,11 +1046,52 @@ fn retain_tool_group_before_latest(
     items: &[ResponseItemEnvelope],
     selected: &mut BTreeMap<usize, ResponseItemEnvelope>,
 ) -> CodexResult<()> {
-    let group = codex_history::ToolJournalEntry::group_before_latest(items).map_err(|reason| {
-        CodexErr::Fatal(format!("cannot safely compact tool journal: {reason}"))
-    })?;
+    let group = checkpoint_step_before_latest(items)?;
     retain_tool_group(items, &group, selected);
+    retain_step_reasoning(items, &group, selected);
     Ok(())
+}
+
+/// Keep the reasoning the model sent with a kept step, which is recorded just
+/// before the step's first call, with any text in between.
+///
+/// A provider that asks for reasoning to be sent back with tool calls is
+/// then sent a kept step the way an ordinary thread sends it. DeepSeek counted
+/// the reasoning of a call that came back without it while the turn was open
+/// and not afterwards, so the prompt it built changed at that call and a cold
+/// resume missed its cache from there. The text in between is not kept: it
+/// is the model's commentary, which the summary replaces.
+fn retain_step_reasoning(
+    items: &[ResponseItemEnvelope],
+    group: &[usize],
+    selected: &mut BTreeMap<usize, ResponseItemEnvelope>,
+) {
+    let Some(&first) = group.first() else {
+        return;
+    };
+    for position in (0..first).rev() {
+        match &items[position].item {
+            ResponseItem::Reasoning { .. } => {
+                selected.insert(position, items[position].clone());
+            }
+            ResponseItem::Message { role, .. } if role == "assistant" => {}
+            _ => break,
+        }
+    }
+}
+
+/// The step a checkpoint view keeps beside the call's own: the newest before
+/// it in which something ran. A rejected `checkpoint` call and a refused
+/// group are complete steps too. Keeping one of those would drop the work
+/// the summary describes on the model's second attempt, and would keep a
+/// summary that was rejected for its size.
+pub(crate) fn checkpoint_step_before_latest(
+    items: &[ResponseItemEnvelope],
+) -> CodexResult<Vec<usize>> {
+    codex_history::ToolJournalEntry::group_before_latest_skipping(items, |group| {
+        crate::checkpoint::step_did_nothing(items, group)
+    })
+    .map_err(|reason| CodexErr::Fatal(format!("cannot safely compact tool journal: {reason}")))
 }
 
 fn retain_tool_group(
@@ -1063,7 +1136,7 @@ fn build_compacted_history_with_limit(
         ResponseItemEnvelope::is_always_retained,
         /*window_features*/ None,
     );
-    retain_latest_tool_group(items, &mut selected)?;
+    retain_latest_step(items, &mut selected, /*with_reasoning*/ true)?;
     let mut history = select_user_messages_and_active(active, items, selected, max_tokens);
 
     let summary_text = if summary_text.is_empty() {
@@ -1087,19 +1160,23 @@ fn build_compacted_history_with_limit(
 /// newest user messages within the 20,000-token budget and the active input
 /// context. Two journaled steps also stay whole: the latest, which is the
 /// `checkpoint` call and its result, and the one before it, which the call
-/// must not displace. The summary is the call's own argument, so no summary
-/// item is added.
+/// must not displace. Each keeps the reasoning the model sent with it. The
+/// summary is the call's own argument, so no summary item is added.
 ///
 /// With `start` at 0 the caller renders the instructions again from the
 /// current state, as compaction does. A later start keeps them as recorded.
-#[expect(dead_code, reason = "the checkpoint tool calls this in Stage B step 3")]
+///
+/// `items` is `history` plus the result the `checkpoint` call is about to
+/// return, tagged as its journal outcome. The handler runs before that result
+/// is recorded, and a step without its result is refused as unfinished.
 pub(crate) fn build_checkpoint_history(
     history: &ContextManager,
+    items: &[ResponseItemEnvelope],
     start: usize,
 ) -> CodexResult<Vec<ResponseItemEnvelope>> {
     build_checkpoint_history_with_limit(
         &ActiveInputContext::from_history(history),
-        history.annotated_items(),
+        items,
         start,
         COMPACT_USER_MESSAGE_MAX_TOKENS,
         &history.file_audio_durations,
@@ -1135,7 +1212,7 @@ fn build_checkpoint_history_with_limit(
     ) {
         selected.entry(position).or_insert(item);
     }
-    retain_latest_tool_group(items, &mut selected)?;
+    retain_latest_step(items, &mut selected, /*with_reasoning*/ true)?;
     retain_tool_group_before_latest(items, &mut selected)?;
     Ok(select_user_messages_and_active(
         active, items, selected, max_tokens,

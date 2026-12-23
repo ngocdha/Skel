@@ -15,6 +15,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use codex_core_api::EventMsg;
+use codex_protocol::items::ContextCompactionKind;
 use codex_protocol::items::TurnItem;
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ResponseItem;
@@ -32,12 +33,13 @@ use codex_utils_output_truncation::with_serialization_allowance;
 use serde_json::Value;
 use serde_json::json;
 
-const TOOLS: [&str; 5] = [
+const TOOLS: [&str; 6] = [
     "exec_command",
     "write_stdin",
     "wait_command",
     "read",
     "apply_patch",
+    "checkpoint",
 ];
 
 /// Parameters each tool declares. A key outside these is a rejected argument.
@@ -60,6 +62,7 @@ fn declared(tool: &str) -> Option<&'static [&'static str]> {
         ],
         "write_stdin" => &["session_id", "chars", "yield_time_ms", "max_output_tokens"],
         "wait_command" => &["session_id", "wait", "input", "stop"],
+        "checkpoint" => &["summary"],
         _ => return None,
     })
 }
@@ -100,6 +103,15 @@ struct FailedPatches {
     other: u64,
 }
 
+/// Which step of a fallback pass built the installed view. A pass that also
+/// cut the newest results counts under `cut` as well.
+#[derive(Default)]
+struct FallbackSteps {
+    summary: u64,
+    masked: u64,
+    cut: u64,
+}
+
 /// Per-turn counters. Feed every event of the turn to [`Counters::observe`].
 #[derive(Default)]
 pub struct Counters {
@@ -123,7 +135,11 @@ pub struct Counters {
     first_request_seen: bool,
     first_request_input: Option<i64>,
     compacting: bool,
+    /// Passes of the automatic fallback. A checkpoint the model asked for is
+    /// counted on its own.
     compactions: u64,
+    checkpoints_installed: u64,
+    fallback: FallbackSteps,
     cut_outputs: u64,
     failed_patches: FailedPatches,
     /// Patches with a line that starts with a `read` or patch-result line
@@ -247,8 +263,21 @@ impl Counters {
                 self.compacting = true;
             }
             // Core also sends the legacy ContextCompacted for this item. Count one.
-            EventMsg::ItemCompleted(e) if matches!(e.item, TurnItem::ContextCompaction(_)) => {
+            EventMsg::ItemCompleted(e) => {
+                let TurnItem::ContextCompaction(item) = &e.item else {
+                    return;
+                };
                 self.compacting = false;
+                match item.kind {
+                    Some(ContextCompactionKind::Checkpoint) => {
+                        self.checkpoints_installed += 1;
+                        return;
+                    }
+                    Some(ContextCompactionKind::Summary) => self.fallback.summary += 1,
+                    Some(ContextCompactionKind::Masked) => self.fallback.masked += 1,
+                    None => {}
+                }
+                self.fallback.cut += u64::from(item.cut);
                 self.compactions += 1;
             }
             EventMsg::ExecCommandBegin(e) => {
@@ -490,6 +519,12 @@ impl Counters {
             },
             "prompt_tokens_upper_bound": self.first_request_input,
             "compactions": self.compactions,
+            "fallback": {
+                "summary": self.fallback.summary,
+                "masked": self.fallback.masked,
+                "cut": self.fallback.cut,
+            },
+            "checkpoints_installed": self.checkpoints_installed,
             "cut_outputs": self.cut_outputs,
             "failed_patches": {
                 "grammar": f.grammar,
@@ -632,8 +667,8 @@ mod tests {
         assert_eq!(
             value,
             json!({
-                "tool_calls": {"apply_patch":0,"exec_command":1,"other":0,"read":2,
-                    "wait_command":0,"write_stdin":0},
+                "tool_calls": {"apply_patch":0,"checkpoint":0,"exec_command":1,"other":0,
+                    "read":2,"wait_command":0,"write_stdin":0},
                 "reads": {"read_tool":2,"shell":0},
                 "reads_after_patch": 1,
                 "model_requests": 3,
@@ -641,6 +676,8 @@ mod tests {
                 "tokens": {"input":360,"cached_input":3,"output":15,"reasoning":0,"total":375},
                 "prompt_tokens_upper_bound": 100,
                 "compactions": 0,
+                "fallback": {"summary":0,"masked":0,"cut":0},
+                "checkpoints_installed": 0,
                 "cut_outputs": 0,
                 "failed_patches": {"grammar":0,"context":0,"apply":0,"other":0},
                 "patches_with_line_numbers": 0,
@@ -898,6 +935,40 @@ mod tests {
         assert_eq!(counters.compactions, 1);
         assert_eq!(counters.model_requests, 2);
         assert_eq!(counters.first_request_input, Some(300));
+    }
+
+    #[test]
+    fn a_checkpoint_and_each_fallback_step_are_counted_apart() {
+        let completed = |item: Value| {
+            let mut item = item;
+            item["type"] = json!("ContextCompaction");
+            item["id"] = json!("c");
+            event(json!({"type":"item_completed",
+                "thread_id":"00000000-0000-0000-0000-000000000000","turn_id":"t","item":item}))
+        };
+        let counters = feed(&[
+            call("c1", "checkpoint", json!({"summary": "s"})),
+            output(
+                "c1",
+                "checkpoint accepted: ... context: 9,800 of 244,800 tokens (4%)",
+            ),
+            compaction("item_started"),
+            completed(json!({"kind": "checkpoint"})),
+            // A rejected call is a tool call and nothing else.
+            call("c2", "checkpoint", json!({"summary": "", "extra": 1})),
+            output("c2", "checkpoint rejected: the summary is empty."),
+            completed(json!({"kind": "summary"})),
+            completed(json!({"kind": "summary", "cut": true})),
+            completed(json!({"kind": "masked", "cut": true})),
+            // Core's other compaction paths name no step.
+            completed(json!({})),
+        ]);
+        let value = counters.to_json("turn.completed");
+        assert_eq!(value["tool_calls"]["checkpoint"], 2);
+        assert_eq!(value["checkpoints_installed"], 1);
+        assert_eq!(value["compactions"], 4);
+        assert_eq!(value["fallback"], json!({"summary":2,"masked":1,"cut":2}));
+        assert_eq!(value["rejected_arguments"]["names"], json!(["extra"]));
     }
 
     #[test]

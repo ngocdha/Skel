@@ -27,6 +27,7 @@ CRATES = [
     "codex-claude-code",
     "codex-config",
     "codex-extension-api",
+    "codex-features",
     "codex-history",
     "codex-model-provider",
     "codex-model-provider-info",
@@ -51,6 +52,8 @@ VERIFIERS = [
     ("verify_skel_hosted_responses.py",),
     ("verify_skel_custom_responses.py",),
     ("verify_skel_saved_output.py",),
+    # The live checkpoint check, rehearsed against the stand-in for DeepSeek.
+    ("qualify_skel_deepseek_checkpoint.py", "--self-check"),
     ("verify_skel_chatgpt.py",),
     # Copies only Skel and hides other installed tools, like a clean install.
     ("verify_skel_recovery.py", "--standalone"),

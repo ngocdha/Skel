@@ -2,8 +2,9 @@
 //!
 //! The recovery fixtures test the crash points someone listed. This model tries
 //! every order of the same actions within a small bound. The records, their
-//! JSON form, the group lookups and the resume scan are the real ones. The turn
-//! loop is modeled by hand, so the fixtures still prove that the code matches it.
+//! JSON form, the group lookups, the resume scan and the comparison that lets a
+//! view be installed are the real ones. The rest of the turn loop is modeled by
+//! hand, so the fixtures still prove that the code matches it.
 //!
 //! What the model takes from the code:
 //! - Every record is appended to the rollout in order. Only an append that holds
@@ -17,7 +18,12 @@
 //! - A user message can be recorded at any point, even inside a step. Skel queues
 //!   most input while a turn runs, so this tries more orders than it can reach.
 //! - The install compares and replaces the history in one action. The code must
-//!   do both under one lock for the model to speak for it.
+//!   do both under one lock for the model to speak for it. The comparison is the
+//!   code's own, `ToolJournalEntry::recorded_result`.
+//! - A group that holds `checkpoint` and another call is refused by a rule the
+//!   model writes out. The model cannot see the code miss that rule, and the code
+//!   once did. `a_checkpoint_beside_another_call_is_contained` drops the rule to
+//!   show what the journal still guarantees then.
 //! - An interrupt has no action of its own. Calls that have not started are
 //!   answered as aborted, and a turn that ends before the install leaves what a
 //!   crash and a resume leave.
@@ -61,6 +67,7 @@ const INSTALLED: &str = "a checkpoint is installed";
 const DROPPED: &str = "a stale candidate is dropped";
 const RESUMED_VIEW: &str = "a thread resumes from a checkpoint";
 const REFUSED: &str = "a resume is refused";
+const BESIDE: &str = "a checkpoint that ran last beside another call is installed";
 
 /// The calls of one model step. A task is one side effect the model wants done
 /// once. It asks again for a task until the rollout holds that task's result.
@@ -73,26 +80,42 @@ enum Step {
         task: u8,
     },
     Checkpoint,
-    /// `checkpoint` beside another call. The group is refused and nothing runs.
-    Mixed,
+    /// `checkpoint` beside a call for `task`. The group is refused and nothing
+    /// runs, unless the loop has lost that rule.
+    Mixed {
+        task: u8,
+        checkpoint_last: bool,
+    },
 }
 
 impl Step {
     fn calls(self) -> u8 {
         match self {
             Step::One { .. } | Step::Checkpoint => 1,
-            Step::Two { .. } | Step::Mixed => 2,
+            Step::Two { .. } | Step::Mixed { .. } => 2,
+        }
+    }
+
+    /// Whether the call at `index` is a `checkpoint` call.
+    fn is_checkpoint(self, index: u8) -> bool {
+        match self {
+            Step::One { .. } | Step::Two { .. } => false,
+            Step::Checkpoint => true,
+            Step::Mixed {
+                checkpoint_last, ..
+            } => (index == 1) == checkpoint_last,
         }
     }
 
     /// Call IDs repeat from step to step, as a provider may repeat them.
     fn call(self, index: u8) -> ResponseItem {
-        let (name, arguments) = match (self, index) {
-            (Step::One { task } | Step::Two { task }, _) => {
+        let (name, arguments) = match self {
+            _ if self.is_checkpoint(index) => ("checkpoint", json!({"summary": "s"})),
+            Step::One { task } | Step::Two { task } => {
                 ("exec_command", json!({"task": task + index}))
             }
-            (Step::Checkpoint, _) | (Step::Mixed, 0) => ("checkpoint", json!({"summary": "s"})),
-            (Step::Mixed, _) => ("exec_command", json!({"refused": true})),
+            Step::Mixed { task, .. } => ("exec_command", json!({"task": task, "beside": true})),
+            Step::Checkpoint => unreachable!("its only call is a checkpoint"),
         };
         serde_json::from_value(json!({
             "type": "function_call",
@@ -264,16 +287,50 @@ fn replay_lines(rollout: &[Record]) -> Vec<ResponseItemEnvelope> {
     history
 }
 
-/// User messages and the last `steps` whole steps, in source order.
-fn retained(items: &[Item], steps: usize) -> Result<Vec<Item>, &'static str> {
+/// A result that says its call did nothing: a rejected `checkpoint`, or a call
+/// of a refused group.
+fn did_nothing(item: &Item) -> bool {
+    matches!(
+        item,
+        Item::Result {
+            output: Output::Rejected | Output::GroupRefused,
+            ..
+        }
+    )
+}
+
+/// The positions of the last `steps` whole steps. A checkpoint keeps two: its
+/// own, and the newest before it that did something, so that a second attempt
+/// after a rejection still keeps the work its summary describes.
+fn kept_positions(
+    items: &[Item],
+    steps: usize,
+    pass_over: bool,
+) -> Result<BTreeSet<usize>, &'static str> {
     let history = envelopes(items);
     let mut keep = BTreeSet::new();
     if steps > 0 {
         keep.extend(ToolJournalEntry::latest_group(&history)?);
     }
     if steps > 1 {
-        keep.extend(ToolJournalEntry::group_before_latest(&history)?);
+        let nothing_ran = |group: &[usize]| {
+            let mut results = group
+                .iter()
+                .map(|&position| &items[position])
+                .filter(|item| matches!(item, Item::Result { .. }));
+            pass_over && results.all(did_nothing)
+        };
+        keep.extend(ToolJournalEntry::group_before_latest_skipping(
+            &history,
+            nothing_ran,
+        )?);
     }
+    Ok(keep)
+}
+
+/// User messages and the last `steps` whole steps, in source order.
+fn retained(items: &[Item], steps: usize, pass_over: bool) -> Result<Vec<Item>, &'static str> {
+    let keep = kept_positions(items, steps, pass_over)?;
     Ok(items
         .iter()
         .enumerate()
@@ -282,19 +339,52 @@ fn retained(items: &[Item], steps: usize) -> Result<Vec<Item>, &'static str> {
         .collect())
 }
 
-/// The calls and results of the newest `steps` steps, found by ID and not by the
-/// journal, so that the journal's own lookup is checked against it.
-fn step_items(items: &[Item], steps: usize) -> Vec<Item> {
-    let id = |item: &Item| match item {
+/// Whether a checkpoint over `items` replaces anything: something the model
+/// wrote or a tool returned before the steps it keeps. A step that did nothing
+/// between the two kept steps does not count.
+fn replaces_something(items: &[Item], pass_over: bool) -> Result<bool, &'static str> {
+    let first = kept_positions(items, 2, pass_over)?
+        .first()
+        .copied()
+        .unwrap_or(0);
+    Ok(items[..first]
+        .iter()
+        .any(|item| !matches!(item, Item::User(_))))
+}
+
+fn step_id(item: &Item) -> Option<u8> {
+    match item {
         Item::Call { id, .. } | Item::Result { id, .. } => Some(*id),
         Item::User(_) | Item::Summary => None,
-    };
-    let ids: BTreeSet<_> = items.iter().filter_map(id).collect();
-    let newest: BTreeSet<_> = ids.into_iter().rev().take(steps).collect();
-    items
-        .iter()
-        .filter(|item| id(item).is_some_and(|id| newest.contains(&id)))
-        .copied()
+    }
+}
+
+/// Every call and result, in order.
+fn all_steps(items: &[Item]) -> Vec<Item> {
+    let is_step = |item: &&Item| step_id(item).is_some();
+    items.iter().filter(is_step).copied().collect()
+}
+
+/// The calls and results a view over `items` must keep, found by ID and not by
+/// the journal, so that the journal's own lookup is checked against it. Every
+/// view keeps the newest step. A checkpoint also keeps the newest step before
+/// it that did something.
+fn steps_to_keep(items: &[Item], checkpoint: bool) -> Vec<Item> {
+    let ids: BTreeSet<_> = items.iter().filter_map(step_id).collect();
+    let of = |id: u8| items.iter().filter(move |item| step_id(item) == Some(id));
+    let mut newest = ids.into_iter().rev();
+    let mut keep: BTreeSet<_> = newest.next().into_iter().collect();
+    if checkpoint {
+        let did_something = |id: &u8| {
+            !of(*id)
+                .filter(|item| matches!(item, Item::Result { .. }))
+                .all(did_nothing)
+        };
+        keep.extend(newest.find(did_something));
+    }
+    all_steps(items)
+        .into_iter()
+        .filter(|item| step_id(item).is_some_and(|id| keep.contains(&id)))
         .collect()
 }
 
@@ -363,6 +453,9 @@ enum Request {
     Two,
     Checkpoint,
     Mixed,
+    /// The same group with `checkpoint` as its last call. A refused group is the
+    /// same either way, so only a loop that runs the group asks for it.
+    MixedLast,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -402,6 +495,13 @@ enum Bug {
     FallbackKeepsTwoSteps,
     InstallWithoutRecord,
     ReuseStepId,
+    /// The bug the recovery fixtures found on 22 December 2026: the group is
+    /// not refused, so `checkpoint` runs beside another call.
+    MixedNotRefused,
+    /// The bug a review found the same day: a checkpoint keeps the step before
+    /// it even when that step did nothing, such as its own rejected first
+    /// attempt, and drops the work its summary describes.
+    KeepsStepThatDidNothing,
 }
 
 struct Thread {
@@ -508,6 +608,9 @@ impl Model for Thread {
                                 ]
                                 .map(Action::Begin),
                             );
+                            if self.has(Bug::MixedNotRefused) {
+                                actions.push(Action::Begin(Request::MixedLast));
+                            }
                         }
                         let has_step = history.iter().any(|i| matches!(i, Item::Call { .. }));
                         if state.fallbacks < MAX_FALLBACKS && has_step {
@@ -554,7 +657,10 @@ impl Model for Thread {
                     Request::One => Step::One { task },
                     Request::Two => Step::Two { task },
                     Request::Checkpoint => Step::Checkpoint,
-                    Request::Mixed => Step::Mixed,
+                    Request::Mixed | Request::MixedLast => Step::Mixed {
+                        task,
+                        checkpoint_last: request == Request::MixedLast,
+                    },
                 };
                 // Real steps have random IDs, so a lost step's ID never returns.
                 let id = if self.has(Bug::ReuseStepId) {
@@ -594,40 +700,48 @@ impl Model for Thread {
                 else {
                     return None;
                 };
-                group.output = Some(match group.step {
-                    Step::One { task } | Step::Two { task } => {
-                        state.effects[usize::from(task + group.index)] += 1;
-                        Output::Done
-                    }
-                    Step::Mixed => Output::GroupRefused,
-                    Step::Checkpoint => {
-                        // The handler sees its call in history and adds the
-                        // result it is about to return.
-                        let result = Item::Result {
-                            id: group.id,
-                            step: group.step,
-                            index: group.index,
-                            output: Output::Accepted,
-                        };
-                        let mut expected = history.clone();
-                        expected.push(result);
-                        match retained(&expected, 2) {
-                            Ok(view) if view.len() < expected.len() => {
-                                *candidate = Some(Candidate {
-                                    view,
-                                    built_at: history.len(),
-                                    result,
-                                    stale: false,
-                                });
-                                Output::Accepted
-                            }
-                            Ok(_) => Output::Rejected,
-                            Err(_) => {
-                                state.refused_view = true;
-                                Output::Rejected
-                            }
+                let refused =
+                    matches!(group.step, Step::Mixed { .. }) && !self.has(Bug::MixedNotRefused);
+                group.output = Some(if refused {
+                    Output::GroupRefused
+                } else if group.step.is_checkpoint(group.index) {
+                    // The handler sees its call in history and adds the
+                    // result it is about to return.
+                    let result = Item::Result {
+                        id: group.id,
+                        step: group.step,
+                        index: group.index,
+                        output: Output::Accepted,
+                    };
+                    let mut expected = history.clone();
+                    expected.push(result);
+                    let pass_over = !self.has(Bug::KeepsStepThatDidNothing);
+                    let view = retained(&expected, 2, pass_over)
+                        .and_then(|view| Ok((view, replaces_something(&expected, pass_over)?)));
+                    match view {
+                        Ok((view, true)) => {
+                            *candidate = Some(Candidate {
+                                view,
+                                built_at: history.len(),
+                                result,
+                                stale: false,
+                            });
+                            Output::Accepted
+                        }
+                        Ok((_, false)) => Output::Rejected,
+                        Err(_) => {
+                            state.refused_view = true;
+                            Output::Rejected
                         }
                     }
+                } else {
+                    let task = match group.step {
+                        Step::One { task } | Step::Two { task } => task + group.index,
+                        Step::Mixed { task, .. } => task,
+                        Step::Checkpoint => unreachable!("its only call is a checkpoint"),
+                    };
+                    state.effects[usize::from(task)] += 1;
+                    Output::Done
                 });
             }
             Action::RecordResult { rewritten } => {
@@ -666,7 +780,13 @@ impl Model for Thread {
                 *group = None;
                 if let Some(candidate) = candidate.take() {
                     let grew_by_one = history.len() == candidate.built_at + 1;
-                    let grew_by_result = grew_by_one && history.last() == Some(&candidate.result);
+                    // The code's own comparison, on the records it compares.
+                    let grew_by_result = ToolJournalEntry::recorded_result(
+                        &envelopes(history),
+                        candidate.built_at,
+                        &candidate.result.envelope(),
+                    )
+                    .is_some();
                     if grew_by_result
                         || self.has(Bug::InstallWithoutCheck)
                         || (grew_by_one && self.has(Bug::InstallOnLengthAlone))
@@ -698,7 +818,7 @@ impl Model for Thread {
                     Some(Bug::FallbackKeepsTwoSteps) => 2,
                     _ => 1,
                 };
-                let view = retained(history, steps);
+                let view = retained(history, steps, /*pass_over*/ true);
                 state.fallbacks += 1;
                 match view {
                     Ok(mut view) => {
@@ -747,7 +867,7 @@ impl Model for Thread {
     }
 
     fn properties(&self) -> Vec<Property<Self>> {
-        vec![
+        let mut properties = vec![
             Property::always(RUNS_ONCE, |_, state: &State| {
                 state.effects.iter().all(|&count| count <= 1)
             }),
@@ -773,10 +893,8 @@ impl Model for Thread {
                     let Record::View { items, checkpoint } = record else {
                         return true;
                     };
-                    let steps = if *checkpoint { 2 } else { 1 };
                     let replaced = replay(&state.rollout[..position]);
-                    step_items(items, steps) == step_items(items, usize::MAX)
-                        && step_items(items, steps) == step_items(&replaced, steps)
+                    all_steps(items) == steps_to_keep(&replaced, *checkpoint)
                 })
             }),
             Property::always(KEEPS_USER, |_, state: &State| {
@@ -822,7 +940,29 @@ impl Model for Thread {
             Property::sometimes(REFUSED, |_, state: &State| {
                 matches!(state.session, Session::Refused { .. })
             }),
-        ]
+        ];
+        if self.has(Bug::MixedNotRefused) {
+            // Reachable only when the group runs, so the correct loop does
+            // not list it.
+            properties.push(Property::sometimes(BESIDE, |_, state: &State| {
+                state.rollout.iter().any(|record| match record {
+                    Record::View {
+                        items,
+                        checkpoint: true,
+                    } => items.iter().any(|item| {
+                        matches!(
+                            item,
+                            Item::Call {
+                                step: Step::Mixed { .. },
+                                ..
+                            }
+                        )
+                    }),
+                    _ => false,
+                })
+            }));
+        }
+        properties
     }
 }
 
@@ -859,6 +999,8 @@ fn each_property_catches_its_bug() {
         (Bug::InstallOnLengthAlone, NOT_STALE),
         (Bug::InstallWithoutRecord, REBUILDS),
         (Bug::ReuseStepId, REFUSES_ONLY_UNCERTAIN),
+        (Bug::MixedNotRefused, VIEW_PASSES),
+        (Bug::KeepsStepThatDidNothing, KEEPS_NEWEST),
     ] {
         let checker = Thread { bug: Some(bug) }
             .checker()
@@ -869,5 +1011,55 @@ fn each_property_catches_its_bug() {
             .discovery(property)
             .unwrap_or_else(|| panic!("{bug:?} did not break \"{property}\""));
         println!("{bug:?} breaks \"{property}\": {:?}", path.into_actions());
+    }
+}
+
+/// The code once failed to refuse a group that held `checkpoint` and another
+/// call. One fixture run showed the journal refusing the view. This asks the
+/// same of every order of calls, crashes and resumes, and of both positions of
+/// the `checkpoint` call.
+#[test]
+fn a_checkpoint_beside_another_call_is_contained() {
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let checker = Thread {
+        bug: Some(Bug::MixedNotRefused),
+    }
+    .checker()
+    .threads(threads)
+    .spawn_bfs()
+    .join();
+    println!(
+        "{} states, {} unique, depth {}",
+        checker.state_count(),
+        checker.unique_state_count(),
+        checker.max_depth()
+    );
+    // With `checkpoint` first its step has no result for the other call yet,
+    // and the journal refuses to build the view. Nothing else goes wrong.
+    let path = checker
+        .discovery(VIEW_PASSES)
+        .expect("the journal refuses a view over an unfinished step");
+    println!("refused: {:?}", path.into_actions());
+    for property in [
+        RUNS_ONCE,
+        HAS_RESULTS,
+        KEEPS_NEWEST,
+        KEEPS_USER,
+        NOT_STALE,
+        REBUILDS,
+        CAN_RESUME,
+        REFUSES_ONLY_UNCERTAIN,
+    ] {
+        if let Some(path) = checker.discovery(property) {
+            panic!("\"{property}\" fails: {:?}", path.into_actions());
+        }
+    }
+    // With `checkpoint` last the step is whole. The view is installed and
+    // keeps the other call's result as recorded.
+    for property in [BESIDE, INSTALLED, DROPPED, RESUMED_VIEW, REFUSED] {
+        assert!(
+            checker.discovery(property).is_some(),
+            "\"{property}\" was never reached"
+        );
     }
 }

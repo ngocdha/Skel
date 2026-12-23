@@ -5,6 +5,7 @@ import getpass
 import hashlib
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -45,7 +46,69 @@ def listing(key):
     }
 
 
-def profile(repair, temperature, cwd, effort, compact, skel_tools=False, skel_prompt=False):
+# The meter that `skel_checkpoint` puts at the end of a step's last tool result.
+METER = re.compile(r"context: ([\d,]+) of ([\d,]+) tokens \((\d+)%\)(?:\. Past \d+%: call checkpoint\.)?\Z")
+
+
+def reading(text):
+    """Tokens in use, trigger and percent from a tool result that ends with the meter."""
+    match = METER.search(text)
+    return match and tuple(int(group.replace(",", "")) for group in match.groups())
+
+
+def meter_facts(records):
+    """Where the meter appeared and what it read. Numbers only.
+
+    A step is one run of calls and the results that follow. Its last result
+    must end with the meter and no other result may.
+    """
+    steps = last = elsewhere = 0
+    readings = []
+    run = []
+
+    def close():
+        nonlocal steps, last, elsewhere
+        if not run:
+            return
+        steps += 1
+        found = reading(run[-1])
+        if found:
+            last += 1
+            readings.append(found[2])
+        elsewhere += sum("\ncontext: " in text and bool(reading(text)) for text in run[:-1])
+        run.clear()
+
+    calls = 0
+    for record in records:
+        if record["type"] != "response_item":
+            continue
+        payload = record["payload"]
+        if payload["type"] in ("function_call_output", "custom_tool_call_output"):
+            output = payload.get("output")
+            run.append(output if isinstance(output, str) else json.dumps(output))
+        else:
+            close()
+            calls += payload["type"] == "function_call" and payload["name"] == "checkpoint"
+    close()
+    return {
+        "steps": steps,
+        "steps_with_meter": last,
+        "meters_on_other_results": elsewhere,
+        "readings_percent": readings,
+        "checkpoint_calls": calls,
+    }
+
+
+def profile(
+    repair,
+    temperature,
+    cwd,
+    effort,
+    compact,
+    skel_tools=False,
+    skel_prompt=False,
+    skel_checkpoint=False,
+):
     access = "write" if repair else "read"
     text = f"""model = "{MODEL}"
 model_provider = "hosted_responses"
@@ -93,6 +156,9 @@ model_post_turn_compact_threshold_percent = 20
         f"{name} = {str(on).lower()}\n"
         for name, on in (("skel_tools", skel_tools), ("skel_prompt", skel_prompt))
     )
+    # Left out when off, so profiles from before the setting keep their hash.
+    if skel_checkpoint:
+        text += "skel_checkpoint = true\n"
     return text
 
 
@@ -159,6 +225,7 @@ def run(
     fixture=None,
     skel_tools=False,
     skel_prompt=False,
+    skel_checkpoint=False,
 ):
     env = fixture_env(root)
     env["PATH"] = f"{Path(sys.executable).resolve().parent}:/usr/bin:/bin"
@@ -174,7 +241,9 @@ def run(
             CODEX_CA_CERTIFICATE=str(fixture.ca),
         )
     env[KEY_NAME] = key
-    settings = profile(repair, temperature, cwd, effort, compact, skel_tools, skel_prompt)
+    settings = profile(
+        repair, temperature, cwd, effort, compact, skel_tools, skel_prompt, skel_checkpoint
+    )
     (home / "trial.config.toml").write_text(settings)
     (home / "config.toml").write_text("")
     report = {
@@ -187,6 +256,7 @@ def run(
         "require_compaction": compact,
         "skel_tools": skel_tools,
         "skel_prompt": skel_prompt,
+        **({"skel_checkpoint": True} if skel_checkpoint else {}),
         "temperature": temperature,
         "build_sha256": sha(binary),
         "profile_sha256": hashlib.sha256(settings.encode()).hexdigest(),
@@ -276,6 +346,15 @@ def run(
         )
         calls = calls_in(records)
         verify(cwd, before, repair)
+        meter = meter_facts(records)
+        # The meter is on the last result of every step, once, and nowhere
+        # with the setting off.
+        require(
+            meter["steps_with_meter"] == (meter["steps"] if skel_checkpoint else 0)
+            and not meter["meters_on_other_results"],
+            stage,
+            f"meter on {meter['steps_with_meter']} of {meter['steps']} steps",
+        )
         if compact:
             # The fixture crosses the threshold in both stages. A live run may not.
             expected = {"repair": 1}.get(stage, 2) if fixture else None
@@ -350,6 +429,7 @@ def run(
                     ),
                     **context(records),
                     "usage_sequence": usage_sequence(records),
+                    **({"meter": meter} if skel_checkpoint else {}),
                 }
             ),
             flush=True,
@@ -393,6 +473,11 @@ if __name__ == "__main__":
         help="turn on skel_prompt, Skel's one short prompt",
     )
     parser.add_argument(
+        "--skel-checkpoint",
+        action="store_true",
+        help="turn on skel_checkpoint: the checkpoint tool and the context meter",
+    )
+    parser.add_argument(
         "--suite",
         action="store_true",
         help="probe default and zero, then verify repair and cold resume at zero",
@@ -434,6 +519,7 @@ if __name__ == "__main__":
                     compact=args.compact,
                     skel_tools=args.skel_tools,
                     skel_prompt=args.skel_prompt,
+                    skel_checkpoint=args.skel_checkpoint,
                 )
     except subprocess.TimeoutExpired:
         sys.exit("trial timed out")

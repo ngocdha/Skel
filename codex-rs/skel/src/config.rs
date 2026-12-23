@@ -72,6 +72,7 @@ pub(crate) const OPTIONAL: &[Feature] = &[
     Feature::UseLegacyLandlock,
     Feature::SkelTools,
     Feature::SkelPrompt,
+    Feature::SkelCheckpoint,
 ];
 /// On by default for `hosted_responses`, the route tuned for DeepSeek.
 pub(crate) const STAGE_A_DEFAULTS: &[Feature] = &[Feature::SkelTools, Feature::SkelPrompt];
@@ -423,6 +424,13 @@ impl Route {
                     && cfg.model_verbosity.is_none()
                     && cfg.service_tier.is_none(),
                 "Chat Completions cannot use Responses settings, reasoning, verbosity or service tiers"
+            );
+            // Chat work is paused, so the checkpoint and meter are checked on
+            // the Responses routes only.
+            ensure!(
+                features.get(Feature::SkelCheckpoint.key()) != Some(&true),
+                "Chat routes cannot enable features.{}",
+                Feature::SkelCheckpoint.key()
             );
         }
         Ok(())
@@ -869,6 +877,12 @@ pub async fn load(
             feature.key()
         );
     }
+    ensure!(
+        config.model_provider.wire_api != WireApi::Chat
+            || !config.features.enabled(Feature::SkelCheckpoint),
+        "Chat routes cannot enable features.{}",
+        Feature::SkelCheckpoint.key()
+    );
     Ok(config)
 }
 
@@ -1050,6 +1064,7 @@ fn protect_home(config: &mut Config, home: &AbsolutePathBuf) -> anyhow::Result<(
 
 #[cfg(test)]
 mod tests {
+    use super::Feature;
     use super::FileSystemAccessMode;
     use super::FileSystemSandboxEntry;
     use super::FileSystemSandboxPolicy;
@@ -1168,6 +1183,50 @@ mod tests {
                 .acquire(&"http://127.0.0.1:9999/v1/responses".parse()?)
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_chat_route_refuses_the_checkpoint_setting() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        std::fs::write(
+            home.join("config.toml"),
+            r#"
+[model_providers.hosted_chat]
+name = "Hosted fixture"
+base_url = "https://chat.fixture.invalid/v1/"
+wire_api = "chat"
+env_key = "HOSTED_CHAT_API_KEY"
+"#,
+        )?;
+        let profile = "model = 'fixture'\nmodel_provider = 'hosted_chat'\n";
+        let load_with = |features: &str| {
+            std::fs::write(
+                home.join("test.config.toml"),
+                format!("{profile}{features}"),
+            )
+            .map(|()| {
+                Box::pin(load(
+                    home.clone(),
+                    "test".parse().expect("profile name"),
+                    Arg0DispatchPaths::default(),
+                    true,
+                    None,
+                ))
+            })
+        };
+        let error = load_with("[features]\nskel_checkpoint = true\n")?
+            .await
+            .expect_err("Chat work is paused");
+        assert!(
+            format!("{error:#}").contains("Chat routes cannot enable features.skel_checkpoint"),
+            "{error:#}"
+        );
+        // Naming it off, or not at all, loads as before.
+        load_with("[features]\nskel_checkpoint = false\n")?.await?;
+        let config = load_with("")?.await?;
+        assert!(!config.features.enabled(Feature::SkelCheckpoint));
         Ok(())
     }
 

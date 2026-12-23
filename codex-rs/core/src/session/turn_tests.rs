@@ -55,11 +55,11 @@ async fn journal_owner_drop_during_intent_recording_blocks_a_second_group() {
     };
     // Block the intent before history publication and drop the owning future.
     let state = session.state.lock().await;
-    let first = run_journaled_group(&session, &step, &pending, group(), &cancel);
+    let first = run_journaled_group(&session, &step, &pending, group(), false, &cancel);
     assert!(first.now_or_never().is_none());
     drop(state);
     assert!(pending.0.load(Ordering::Acquire));
-    let err = run_journaled_group(&session, &step, &pending, group(), &cancel)
+    let err = run_journaled_group(&session, &step, &pending, group(), false, &cancel)
         .await
         .unwrap_err();
     assert!(
@@ -155,7 +155,7 @@ async fn missing_or_duplicate_call_ids_end_the_step_as_a_malformed_response() {
             items.push((ctx(), DeferredItem::Call(item, call)));
         }
 
-        let err = run_journaled_group(&session, &step, &pending, items, &cancel)
+        let err = run_journaled_group(&session, &step, &pending, items, false, &cancel)
             .await
             .unwrap_err();
         // A provider defect, as on the Chat path. Never a local fatal error,

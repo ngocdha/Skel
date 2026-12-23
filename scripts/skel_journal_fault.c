@@ -40,7 +40,9 @@ static ssize_t fixture_write(int fd, const void *buf, size_t len) {
             errno = EIO;
             return -1;
         }
-        if (result && ((!strcmp(fault, "crash-between") && first) ||
+        // The result of an accepted checkpoint is durable. Its view is not installed.
+        int accepted = !strcmp(fault, "checkpoint-crash") && contains("checkpoint accepted");
+        if (result && (accepted || (!strcmp(fault, "crash-between") && first) ||
                        (!strcmp(fault, "crash-complete") && second))) {
             if (real_write(fd, buf, len) == (ssize_t)len)
                 _exit(86);

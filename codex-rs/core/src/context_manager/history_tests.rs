@@ -1484,6 +1484,56 @@ fn legacy_inter_agent_assistant_messages_are_not_turn_boundaries() {
     assert!(!is_user_turn_boundary(&item));
 }
 
+/// A route-bound thread records a response's items after its usage. The
+/// provider already counted them as output tokens, so the count must match a
+/// thread that recorded them first.
+#[test]
+fn output_recorded_after_its_usage_is_counted_once() {
+    let call: ResponseItem = serde_json::from_value(serde_json::json!({
+        "type": "function_call",
+        "call_id": "call",
+        "name": "apply_patch",
+        "arguments": format!(r#"{{"input":"{}"}}"#, "+ a long patch line\\n".repeat(200)),
+    }))
+    .expect("function call");
+    let output = custom_tool_call_output("call", "patched");
+    let usage = TokenUsage {
+        input_tokens: 1_000,
+        output_tokens: 500,
+        total_tokens: 1_500,
+        ..Default::default()
+    };
+    let policy = TruncationPolicy::Tokens(10_000);
+    let count_after_result = |output_first: bool, realign: bool| {
+        let mut history = create_history_with_items(vec![user_msg("task")]);
+        let sent = history.raw_items().len();
+        if output_first {
+            history.record_items([&call], policy);
+        }
+        history.update_token_info(&usage, None, /*includes_reasoning*/ true, sent);
+        if !output_first {
+            history.record_items([&call], policy);
+        }
+        if realign {
+            history.reset_last_usage_boundary();
+        }
+        history.record_items([&output], policy);
+        history.get_total_token_usage()
+    };
+    let once = 1_500 + estimate_item_token_count(&output);
+    // As a streaming thread records it: the call, then its usage.
+    assert_eq!(count_after_result(true, false), once);
+    // Recorded after the usage and realigned, as a route-bound thread now does.
+    assert_eq!(count_after_result(false, true), once);
+    // Without the realignment the call is estimated on top of the usage that
+    // already holds it.
+    assert!(estimate_item_token_count(&call) > 900);
+    assert_eq!(
+        count_after_result(false, false),
+        once + estimate_item_token_count(&call)
+    );
+}
+
 #[test_case(false; "exclusive count")]
 #[test_case(true; "inclusive count")]
 fn total_token_usage_includes_all_items_since_last_usage(includes_reasoning: bool) {

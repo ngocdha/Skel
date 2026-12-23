@@ -635,7 +635,9 @@ as the control for [Phase 9](#phase-9-benchmark-and-release).
 #### Stage B. Model-managed context
 
 The model chooses when to replace older working context and what the
-replacement says. The runtime keeps the record, validates each replacement
+replacement says. That was the aim. Since 22 December 2026 the meter cues
+the call at 85%, as step 6 records, so the model writes the summary and
+the meter picks the moment. The runtime keeps the record, validates each replacement
 and rebuilds the same view after a restart. Automatic compaction stays as
 the fallback at its usual trigger. The meter is stated against that
 trigger, so the model always sees how far away the fallback is.
@@ -656,11 +658,11 @@ model no meter.
 
 | Choice | Decision | Reason |
 | --- | --- | --- |
-| Where the tool lives | A Core handler behind the setting. The handler builds and checks the candidate, and the turn loop installs it after the step's results are written, as the dormant [`new_context`](codex-rs/core/src/session/turn.rs#L853) defers its reset to the loop. Upstream Codex scoped that request to the run and window that made it on 18 December 2026 ([#69151](https://github.com/openai/codex/pull/69151)). Skel's 20 December backport deferred that change, so Skel's copy is unscoped. The checkpoint scopes its own candidate, as step 3 says. | Skel's extension tools get no session access, and the journal refuses a replacement inside a tool group. Codex's `new_context`, OpenHands, Letta and [FreeHand PR 660](https://github.com/microsoft/FreeHand/pull/660) all rewrite history in the loop, once every call of the step has its result. Legacy Cline moved its kept range inside the handler and needed [fix-ups for its own call](https://github.com/cline/cline/blob/864419d8b0c2467ec37ccb8837ddd08f96ea31f9/apps/vscode/src/core/task/tools/handlers/CondenseHandler.ts#L28-L74). It removed these tools in June 2026. |
+| Where the tool lives | A Core handler behind the setting. The handler builds and checks the candidate, and the turn loop installs it after the step's results are written, as the dormant [`new_context`](codex-rs/core/src/session/turn.rs#L884) defers its reset to the loop. Upstream Codex scoped that request to the run and window that made it on 18 December 2026 ([#69151](https://github.com/openai/codex/pull/69151)). Skel's 20 December backport deferred that change, so Skel's copy is unscoped. The checkpoint scopes its own candidate, as step 3 says. | Skel's extension tools get no session access, and the journal refuses a replacement inside a tool group. Codex's `new_context`, OpenHands, Letta and [FreeHand PR 660](https://github.com/microsoft/FreeHand/pull/660) all rewrite history in the loop, once every call of the step has its result. Legacy Cline moved its kept range inside the handler and needed [fix-ups for its own call](https://github.com/cline/cline/blob/864419d8b0c2467ec37ccb8837ddd08f96ea31f9/apps/vscode/src/core/task/tools/handlers/CondenseHandler.ts#L28-L74). It removed these tools in June 2026. |
 | Where the summary sits | In the arguments of the retained `checkpoint` call, and nowhere else. | The journal digest of the call matches unchanged, the text appears once and it is never a user-role message. Other agents put it in a user message, and reports against Crush, Hermes and Claude Code show such summaries re-executed as instructions. Only Cline's legacy `condense` kept its summary in call arguments, and Cline removed it in June 2026, so this placement is barely tested elsewhere. |
 | Where the meter goes | The last line of each step's last tool result. | It is valid on every wire and append-only for the prompt cache. A separate system message raises an error on the Qwen3.5 chat template ([llama.cpp #20733](https://github.com/ggml-org/llama.cpp/issues/20733)), and a user message after tool results fails on Mistral templates. |
 | Scope of the fallback fixes | Unconditional on Skel's stateless routes, with no flag and no profile setting. Core already branches on stateless routes where the fallback runs. | They change only cases that fail or loop today. Phase 9 compares the setting on and off, and both arms must share the same fallback. |
-| Telling the model when | The tool description says to consider a checkpoint only once the reading passes about 85%. | Without a timing instruction, DeepSeek V4 Pro first compacted at about 40% of its budget and scored about 8 points below harness compaction ([Devoto et al.](https://arxiv.org/abs/2611.34147), small benchmarks, Pro and not Flash). The [prices](https://api-docs.deepseek.com/quick_start/pricing) point the same way, as the cost table below shows. |
+| Telling the model when | The tool description says to consider a checkpoint only once the reading passes about 80%, and from 85% on the meter line asks for one. The description said 85% and there was no cue until 22 December 2026, when the live check showed the model mostly ignoring the number. | Without a timing instruction, DeepSeek V4 Pro first compacted at about 40% of its budget and scored about 8 points below harness compaction ([Devoto et al.](https://arxiv.org/abs/2611.34147), small benchmarks, Pro and not Flash). The [prices](https://api-docs.deepseek.com/quick_start/pricing) point the same way, as the cost table below shows. |
 
 **What it costs on `deepseek-flash`.** These are off-peak prices of $0.003
 per million cached input tokens, $0.15 uncached and $0.60 for output, with
@@ -690,7 +692,9 @@ since a point it names and leave everything earlier cached.
 and not merged, does the same with a count of leading entries to keep,
 `{"checkpoint": N, "summary": ...}`. The name `from_step` is Skel's.
 Expose it only after the live check shows DeepSeek Flash calls `checkpoint`
-at all. The meter gains a step number in the same change.
+at all. The meter gains a step number in the same change. The check showed
+on 22 December 2026 that it calls when cued and mostly not otherwise.
+Whether to build `from_step` on that is not decided.
 
 **One setting.** `skel_checkpoint` is a ninth optional feature, off by
 default. It turns on the tool and the meter together, joins the route
@@ -762,7 +766,7 @@ uncached.
    - With a later start point, items before it stay as recorded. Stage B
      covers this with unit tests only.
    - Add a journal helper that finds the group before the latest one. The
-     [resume rules](codex-rs/history/src/tool_journal.rs#L209) already
+     [resume rules](codex-rs/history/src/tool_journal.rs#L269) already
      accept several retained groups.
    - Implemented on 21 December 2026 as `build_checkpoint_history` in
      [`compact.rs`](codex-rs/core/src/compact.rs) and
@@ -779,7 +783,7 @@ uncached.
    this, in about 70 words:
 
    > Replace the conversation before this call with your summary. Call it
-   > alone. Consider it only once the context reading passes about 85%.
+   > alone. Consider it only once the context reading passes about 80%.
    > Skel compacts on its own at the limit, so the reading is never a
    > reason to stop. The user's messages and project instructions stay.
    > Include: the user's intent and rules; files touched, with key lines;
@@ -791,18 +795,19 @@ uncached.
    feature requirements ([one study](https://arxiv.org/abs/2610.31778))
    and present open items as settled ([CompAct-Bench](https://arxiv.org/abs/2611.25673)).
    - **Standalone.** A response that holds `checkpoint` and any other call
-     is refused as a group in [`group_refusals`](codex-rs/core/src/session/turn.rs#L3575).
+     is refused as a group in [`group_refusals`](codex-rs/core/src/session/turn.rs#L3633).
      Nothing in it runs and each call's result says why. A response cut
      off at the output limit already runs nothing.
    - **Build once, in the handler.** The journal writes every call of a
      step before any handler runs
-     ([`run_journaled_group`](codex-rs/core/src/session/turn.rs#L3429)),
-     and every Skel thread is journaled. So the `checkpoint` call is in
+     ([`run_journaled_group`](codex-rs/core/src/session/turn.rs#L3469)),
+     and every persistent Skel thread is journaled. An `--ephemeral` one
+     keeps no journal, and its call is rejected. So the `checkpoint` call is in
      history when its handler runs, and its result is not. The handler
      builds the candidate with the step 2 builder from that history plus
      the exact result it is about to return. It must tag that result
      itself, with `into_outcome` on the call's own journal entry, because
-     [the loop tags it](codex-rs/core/src/session/turn.rs#L3491) only after
+     [the loop tags it](codex-rs/core/src/session/turn.rs#L3546) only after
      the handler returns. The builder refuses an untagged result as an
      unfinished step, so without the tag every checkpoint would fail. The
      handler renders the instructions again and measures the view with the
@@ -818,7 +823,7 @@ uncached.
      `checkpoint accepted: your summary in this call replaces the earlier
      conversation; continue from its next step. context: 9,800 of 244,800
      tokens (4%)`. The number is the meter's count of the final candidate,
-     this line included: render, measure, then render once more. The
+     this line included: render and measure until the number stops moving. The
      result gets no second meter line. The continuation clause follows
      FreeHand PR 660, where GPT-6.3 Astra reread the log after a
      checkpoint and ran out of turns until a confirmation note was added.
@@ -841,7 +846,7 @@ uncached.
        other locks before it replaces anything, and an item recorded in that
        gap would be dropped without a trace. Make the comparison part of a
        new installation kind, checked where
-       [`AudioBudget`](codex-rs/core/src/session/mod.rs#L542) checks its
+       [`AudioBudget`](codex-rs/core/src/session/mod.rs#L543) checks its
        snapshot.
      - *Install the recorded result.* Recording stamps the result with a
        sequence and an ID that the handler's copy lacks. Once the text
@@ -866,11 +871,61 @@ uncached.
    - **Keep the request's tool declarations identical** on the checkpoint
      step and after it. The step is an ordinary model step, so nothing
      changes them.
+   - Implemented on 22 December 2026 in
+     [`checkpoint.rs`](codex-rs/core/src/checkpoint.rs), with the handler in
+     [`tools/handlers/checkpoint.rs`](codex-rs/core/src/tools/handlers/checkpoint.rs)
+     and a `Checkpoint` kind of
+     [`CompactedHistoryInstallation`](codex-rs/core/src/session/mod.rs).
+     Choices made along the way:
+     - The install compares three things under the state lock: the
+       history's rewrite generation, its length, and the last item against
+       the handler's tagged result, by call ID, text and journal entry. The
+       generation is an addition to the plan. It refuses a view after any
+       other replacement, whatever the length.
+     - "Nothing older to replace" counts what a checkpoint can drop: model
+       output, tool calls and results, and earlier summaries. If the view
+       keeps as many as the history holds, the call is rejected. User
+       messages and rendered context do not count, since they are kept or
+       rendered again.
+     - A view over the mark is a rejection the model cannot fix when
+       everything outside its two kept steps is over the mark alone. Only
+       then does the result say not to call again.
+     - The candidate lives on the turn. The loop also clears it before each
+       model request, so a step that fails after its handler accepted cannot
+       leave a view for a later step.
+     - The window number advances at the install, under the same lock, as
+       the audio installation does. The instructions are rendered in the
+       handler with the current window IDs, which only a token-budget
+       thread shows the model. `checkpoint` is not offered on such a
+       thread.
+     - The tool is also refused on a thread that keeps no journal, such as
+       an `--ephemeral` one, since the resume check has nothing to check.
+     - A review on 22 December 2026 changed four things. A rejected
+       `checkpoint` call, or a group refused as a whole, is passed over
+       when choosing the step before the call, so a second attempt keeps
+       the work and not the first attempt. "Nothing older" now looks only
+       before the kept steps and the text sent with them, so a call cannot
+       be accepted for dropping its own preamble or an earlier rejection.
+       A failure inside the handler is a rejection and not a fatal error,
+       which would have left the step without a result and blocked the
+       thread. The standalone rule applies only with the setting on.
+     - The refusal of a group that holds `checkpoint` and another call
+       matches the call by name in the default namespace. The router files
+       every plain call under `functions`, and an exact comparison with the
+       plain name never matched. The fixture found this. The journal had
+       already refused the half-finished step, so the call was rejected and
+       nothing was installed, but the sibling had run.
 4. **Add the meter.** It is part of the setting.
    - The line reads `context: 41,200 of 244,800 tokens (17%)`. It states
      tokens in use and never tokens remaining. goose removed a per-turn
      countdown after an agent read it as an order to stop
      ([#12897](https://github.com/aaif-goose/goose/issues/12897)).
+   - From 85% on the line ends with `Past 85%: call checkpoint.` This
+     cue was added on 22 December 2026, after the live check showed the
+     model mostly ignoring the number in the description. It names the
+     tool and never says to stop. It is left off the result of a
+     `checkpoint` call, which already says what became of it, and off a
+     thread that cannot take one.
    - The first number is Skel's existing count: the provider's last
      reported usage plus an estimate of what was added since.
    - The second number is the fallback's trigger, which does not move: 90%
@@ -878,10 +933,37 @@ uncached.
      Both Phase 9 arms then share one fallback point.
    - When the last result is not plain text, add the line as a trailing
      text part. Cover threads with and without a journal.
+   - Implemented on 22 December 2026 with step 3. The reading includes the
+     result it sits on and its own line: render, measure, render again
+     until the number stops moving, which it does because it only grows.
+     On a thread without a journal the loop counts the step's results as
+     they are recorded and adds the line to the last. Three limits. A
+     result that history cuts when it records it reads high for one step.
+     A trailing text part can be dropped if that cut exhausts the result's
+     budget first. A limit scoped to the tokens after the prefix has no
+     meter, since the reading counts the whole request.
+   - The meter exposed a fault in the count itself, fixed on 22 December
+     2026. A journaled thread records a response's items after the
+     response's usage is applied, so the step's own text and calls were
+     estimated again on top of output tokens that already held them. The
+     excess lasted one step and was the size of that step's output: 50
+     tokens on a fixture step whose right reading was 135, and the size of
+     the patch or the summary on a step that sends a large one. The
+     fallback's trigger read the same count, so it could fire a step early.
+     The loop now moves the usage boundary past those items once they are
+     recorded. The fixtures check each reading exactly: the response's
+     usage plus the estimate of the step's results.
 5. **Count what happened.** `checkpoint` appears in the per-tool call
    counts the final JSONL record already has. Add one count of installed
    checkpoints and the fallback step that ran. `compactions` keeps counting
    the fallback only. Cached input tokens are already reported.
+   - Implemented on 22 December 2026 as `checkpoints_installed` and a
+     `fallback` object with `summary`, `masked` and `cut`. The counters
+     read only events, and no event said which step ran, so the protocol's
+     `ContextCompactionItem` gained an optional `kind` and a `cut` flag,
+     set on the completed item. Both are left out when unset, and no
+     generated schema names the type. A pass that ends the turn installs
+     nothing and shows as the existing stop reason.
 6. **Check it through DeepSeek.**
    - Run one task at `high` effort with the window set small, but large
      enough that 15% of it holds several tool results, so the model has
@@ -897,10 +979,149 @@ uncached.
    - In the existing compaction trial, read the provider's cached-token
      count for the summary request alone. The counters sum a whole turn,
      so the verifier must take it from that request's usage.
+   - The runner was written on 22 December 2026 as
+     [`qualify_skel_deepseek_checkpoint.py`](scripts/qualify_skel_deepseek_checkpoint.py).
+     The task is a synthetic survey of
+     forty reports read in order, with a trigger of 24,000 tokens, a ticket
+     shown once at the start and a rule against notes in files. The prompt
+     never mentions `checkpoint`. A cold resume then asks for the ticket,
+     and the short repair runs last with the setting on. Offline, three
+     scripted models rehearse it against the stand-in: one that checkpoints
+     passes, and the runner names the other two outcomes, a fallback that
+     ran first and a turn that ended early at 85%. A fourth pass, added
+     with the reasoning fix, runs with the setting off, and the rehearsal
+     checks that a resumed view keeps the reasoning of the steps it keeps. The first rehearsal hung
+     on a parsing mistake in the runner, which a paid run would have hit
+     too.
+   - **It ran five times on DeepSeek Flash, on Linux, on 22 December
+     2026. Four passed.** The
+     [results](docs/skel/README.md#check-the-checkpoint-and-the-meter)
+     have the numbers. Against the questions above:
+     - The model called `checkpoint` before the fallback ran in four runs
+       of five. In three of the four it called at a reading of 95% or 98%,
+       one report short of the fallback. One run called at 86% and again
+       at 83%. In the fifth it read 94%, 98% and 102% without calling, and
+       the fallback ran. So the model has the room this step asks for and
+       mostly waits until it is gone.
+     - The early fact was intact every time. All five summaries held the
+       ticket and the first key, the model wrote no notes to files, and
+       every survey was accepted, the fallback's included.
+     - A cold resume returned the ticket in all four and sent about what
+       the last request sent. Only its first 2,816 tokens were cached.
+       Skel's traces show the resumed request repeats the last one item
+       for item, so Skel does rebuild the same view, and the provider
+       decides the miss. A thread with no checkpoint resumes with the
+       cache. This does not bear on the open question below about what a
+       cold resume renders: the request is the same.
+     - The model did not end a turn early in any run.
+     - The short repair passed with the meter on every step and no
+       `checkpoint` call.
+     - The summary request's cached tokens were settled on 21 December by
+       the compaction trial, as step 1 records.
+   - **What this means for the default.** The rule below keeps the
+     feature opt-in if DeepSeek Flash never calls `checkpoint`. It calls,
+     but one run in five it did not, and three in five it left no margin.
+     Without a cue it stays opt-in. The runs below add one. Whether it
+     would call on a window of the real size, where 15% is about 37,000
+     tokens, was not shown by these five. The five surveys cost about 6
+     cents at the prices above.
+   - **A lower number in the description did not help.** Five more
+     surveys ran the same day with "about 70%" in place of "about 85%".
+     One called, at 69% and 68%. The other four never called and the
+     fallback ran. Across the ten runs the model either called within two
+     points of the number it was given, in two runs, or ignored the number,
+     in eight: three called on the last step before the fallback and five
+     never did. The description sits at the start of the request and the
+     meter line, which says nothing about `checkpoint`, is what the model
+     sees at each step. The wording stayed at 85% for the next runs.
+   - **A cue in the meter line did.** Ten more surveys ran the same
+     day with `Past 85%: call checkpoint.` on the line from 85% on, five
+     with "about 70%" in the description and five with "about 85%". All
+     ten passed. No reading that carried the cue was passed over:
+     eighteen of twenty calls came on the first one, at 85% to 88%. One
+     run on the 70% wording called at 84% and at 68% and never saw the
+     cue. The fallback never ran. All twenty summaries held the ticket and
+     the first key, and no turn ended early, so the cue was not read as
+     the countdown this plan avoids. The 70% wording changed that one run
+     and nothing else.
+   - **The numbers chosen.** The description says "about 80%" and the cue
+     starts at 85%, decided on 22 December 2026 after these runs. On the
+     default window the cue leaves about 36,700 tokens before the
+     fallback, which no single tool result can cover. A model that goes by
+     the description calls up to five points earlier, at about 195,800
+     tokens. A lower description alone, with no cue, made things worse.
+     Six surveys ran on this pairing the same day, five on the small
+     window and one on the default one, and all six passed. Ten of eleven
+     calls came on the first cued reading and one at 81%. On the default
+     window the model passed 80% to 84% without calling and called at
+     85%. On builds with the cue that was eighteen runs of eighteen across
+     the three descriptions, and four more after the reasoning fix below
+     make twenty-two. Thirty-six of their forty calls came on the first
+     cued reading and four before it, at 68%, 81%, 83% and 84%.
+   - **What the cue changes about the design.** The model no longer
+     chooses the moment: the meter does, and the model writes the
+     summary. That is less than this stage set out to show. What a
+     checkpoint still gives over the fallback is no separate summary
+     request, the outline in the model's own call, and the groundwork for
+     `from_step`. Its view is not smaller: the first reading after either
+     is about 20% once the provider has counted it. Whether those are worth a tool is for Phase 9 to
+     measure.
+   - **It holds on the default window.** Two more surveys ran the same
+     day with no window set, one with each description, on a survey of 70
+     larger reports. Each called `checkpoint` once, at the first cued
+     reading, 85% and about 208,000 tokens, with about twelve reports of
+     room before the fallback. Both summaries held the ticket, which was
+     shown 205,000 tokens earlier, and both surveys were accepted. Each
+     sent about 7.3 million input tokens, 97% cached, for about 6 cents.
+     Neither run called near 70%.
+   - **What is still not shown.** A task with real work in it. The macOS
+     run. A rate: four cued runs at full size and eighteen on the small
+     window. The thirty-six surveys, with the four that checked the
+     fallback, cost about 59 cents in all at the prices above.
+   - **One thing to try, and one fixed.**
+     - The accepted result reads low by the tool declarations, about 2,600
+       tokens, because Skel's estimate of a view leaves them out. On the
+       small window that was 7% to 9% against about 20% on the next
+       response. Add the declarations to the estimate, or carry the gap
+       between the last reported usage and the estimate into the new
+       reading.
+     - The resume's cache miss. Fixed on 22 December 2026. The traces of
+       22 resumes explained it, as the
+       [guide](docs/skel/README.md#why-a-cold-resume-after-a-checkpoint-misses-the-cache)
+       sets out. The view kept the two steps' calls without the reasoning
+       items the model sent with them. DeepSeek counted that reasoning
+       while the turn was open and not after it, so the prompt changed at
+       the first kept call and the cache stopped there. Its thinking-mode
+       guide says the reasoning of every step must be sent back when tools
+       are in use, and its Chat endpoint answers 400 otherwise, so this
+       was a rule the view broke and the Responses endpoint tolerated.
+       The checkpoint's builder and the summary fallback's now keep each
+       kept step's reasoning. Four live resumes then cached 5,376 of
+       5,607, 5,120 of 5,383, 6,400 of 6,734 and, on the default window,
+       19,200 of 19,505 tokens, where 2,816 was cached before. An untagged
+       reasoning item before a kept step passes the resume check as it
+       is, so the journal and its Stateright model did not change. Native
+       remote compaction still drops the reasoning of its kept step. That
+       path runs on the hosted OpenAI route, where no live resume was
+       checked, so whether it misses OpenAI's cache is not known. The
+       fallback's view was checked live with the setting off, twice on
+       the build before the fix and twice after. It never had the miss:
+       its resumes cached all but about 250 tokens of 16,500 to 17,800
+       on both builds. Its summary is a user message after the kept step,
+       which likely puts that step in an earlier turn from the start. On
+       the device route the change is covered by fixtures only.
 
 **Fixtures.** Add these to the [recovery suite](scripts/verify_skel_recovery.py).
 The fallback cases run on both wires, since that behavior changes on Chat
 too. The checkpoint and meter cases run on the Responses routes only.
+The checkpoint cases were added on 22 December 2026 as nine
+`checkpoint-*` cases on the three Responses routes and `checkpoint-chat`
+on the two Chat routes. They pass on Linux. Two cannot be timed from
+outside the process, so they run against a real session in
+[`session/checkpoint_tests.rs`](codex-rs/core/src/session/checkpoint_tests.rs)
+instead: an item other than the result recorded after the call, and an
+interrupt between the result and the install. The reading check compares
+the result with the token count Skel records right after the install.
 
 - Fallback: a summary that fails, which must end in masked results under
   the mark;
@@ -951,14 +1172,19 @@ failure it finds is an action sequence that becomes a fixture. Allow about
 - **What runs for real.** On resume the model turns its rollout into real
   records with `ToolJournalEntry::group` and `into_outcome`, and installed
   views into `RolloutItem::Compacted`. Then `ToolJournalScan` decides
-  whether the thread may resume. The turn loop is modeled by hand, so the
-  recovery fixtures still prove the code matches it. Torn and retried
+  whether the thread may resume. Since 22 December 2026 two more pieces
+  are the code's own: the comparison that lets a view be installed,
+  `ToolJournalEntry::recorded_result`, and the choice of the step a
+  checkpoint keeps beside its own, `group_before_latest_skipping`. Core
+  calls the same two functions. The rest of the turn loop is modeled by
+  hand, so the recovery fixtures still prove the code matches it. Torn and retried
   rollout lines, which [`check_tool_journal`](codex-rs/thread-store/src/local/live_writer.rs#L513)
   handles before the scan, stay with the fault-injection fixtures.
 - **Properties.** Always: no side effect runs twice; a resumed thread has
   no step without its results; every installed view passes
   `check_replacement`; a candidate is never installed after history grew
-  by anything but its result; a view keeps exactly the newest steps; no
+  by anything but its result; a view keeps exactly the newest steps, where
+  a checkpoint's second step is the newest in which something ran; no
   user message is lost; a thread between steps can always resume; resume
   refuses only a step cut short; and a cold resume rebuilds the installed
   view, apart from developer messages while that question below is open.
@@ -969,7 +1195,10 @@ failure it finds is an action sequence that becomes a fixture. Allow about
 - **Bound.** Three steps, two calls a step, two crashes, one user message
   after the task and one fallback. That is about 340,000 distinct states and
   5 seconds on a 10-core M4, unoptimized. The estimate was thousands. The
-  third step and the late user message cost the most.
+  third step and the late user message cost the most. After the 22 December
+  changes it is about 390,000 distinct states, and the run that drops the
+  standalone rule is about 860,000. All three tests take about 5 seconds
+  on a 32-core Linux machine.
 - **What it found.** No sequence runs a side effect twice or installs a
   stale or unresumable view. One sequence refused a thread needlessly. A
   process was killed after it wrote a step's last result and before it
@@ -978,7 +1207,8 @@ failure it finds is an action sequence that becomes a fixture. Allow about
   uncertain. This was safe and needed both failures. Fixed on 22 December
   2026: a resume now [syncs what it accepts](codex-rs/thread-store/src/local/live_writer.rs#L197)
   before it takes a turn. Two unit tests cover it.
-- **Proof that it can fail.** Ten planted bugs in the modeled loop, such as
+- **Proof that it can fail.** Twelve planted bugs in the modeled loop, ten
+  at first and two added on 22 December 2026, such as
   running a call before its record is synced or comparing only the history
   length at install, must each break the named property on every run. Breaking
   the real journal by hand also failed the model or a unit test in all eight
@@ -986,10 +1216,12 @@ failure it finds is an action sequence that becomes a fixture. Allow about
 - **Limits.** The model compares and replaces the history in one action, so
   it speaks for the code only if both happen under one lock. It has no
   masked results and no token budget, which Core's compaction tests cover.
-  It has no interrupt either, which a fixture above covers.
+  It has no interrupt either, which a session test covers.
 - **Where it lives.** An integration test,
   `codex-rs/history/tests/journal_model.rs`, with `stateright = "=0.31.0"`
-  as a dev-dependency of `codex-history`. Core is not edited and the
+  as a dev-dependency of `codex-history`. Core gained no dependency, and
+  since 22 December 2026 it calls two functions of `codex-history` that
+  the model runs too. The
   `skel` binary's dependency tree is unchanged. Four packages join the
   test graph: `stateright`, `choice`, `id-set` and `nohash-hasher`. Every other
   dependency is already locked. `MODULE.bazel.lock` is not regenerated: it
@@ -1003,6 +1235,54 @@ failure it finds is an action sequence that becomes a fixture. Allow about
 - **Later.** A second model in a Core unit test can call the real
   `build_checkpoint_history_with_limit`, as `compact_tests.rs` already
   does.
+- **In use, steps 3 to 5.** A tally kept on 22 December 2026 while the
+  tool, the meter and the counters were built.
+  - *It shaped the install.* The modeled `Finish` and its two planted
+    bugs, an install on the length alone and an install with no check,
+    are the contract the real install follows: same length plus one, the
+    same result, one lock.
+  - *It found no bug in this work.* The model passed before and after the
+    first version, unchanged.
+  - *Two real bugs were outside it.* A `checkpoint` beside another call
+    was not refused, because the comparison of tool names never matched.
+    The model writes that refusal by hand as its `Mixed` step, so it could
+    not see the code miss it. The `checkpoint-rejected` fixture did. A
+    review then found that a second attempt after a rejection kept the
+    rejected call as "the step before" and dropped the work the summary
+    describes. The model could not find that one either, because its own
+    property said the same thing: a view keeps the newest two steps. A
+    model checks the code against what the properties say, and here the
+    property was wrong.
+  - *The rule it checks contained the first bug.* The journal refused the
+    half-finished step, so the call was rejected and no view was
+    installed over a command still running.
+  - *What it never sees.* The token budget, the meter, the history's
+    rewrite generation and the interrupt. Those are covered by the unit
+    and session tests and the fixtures.
+- **Improved the same day,** to close what the tally showed.
+  - *More of the model is the code.* The install comparison and the choice
+    of the kept step moved into `codex-history`, where both Core and the
+    model call them. Breaking either function by hand now fails the model:
+    ignoring the result's text breaks "no candidate is installed after
+    other growth", ignoring the length breaks "no user message is lost",
+    and never passing over a step breaks "a view keeps exactly the newest
+    steps". A fourth break, ignoring the journal tag, is out of the
+    model's reach, since only a step's own result can follow its call
+    there. A unit test catches it.
+  - *Each bug found elsewhere is now a planted bug.* `MixedNotRefused` and
+    `KeepsStepThatDidNothing` must break the property they name, like the
+    ten before them.
+  - *One anecdote became a check.* The fixture showed the journal
+    containing the first bug in one run. A third test drops the standalone
+    rule and runs every order, with `checkpoint` first and last in its
+    group. Only "every view passes the resume rules" fails, which is the
+    journal refusing the view. No side effect runs twice, no stale view is
+    installed and every thread still resumes. With `checkpoint` last the
+    view is installed and keeps the other call's result as recorded.
+  - *Not done.* An interrupt action would only test rules the model
+    itself writes out. A model that calls Core's real builder needs
+    Stateright as a dev-dependency of Core and stays under "Later".
+  - *Cost.* About five seconds for the three tests.
 
 **Exit check.** Stage A has passed its check. On macOS and Linux, the
 fixtures above pass: the fallback cases on both protocols, the rest on
@@ -1055,11 +1335,12 @@ design on this model.
 - Once the fallback has its low-water mark and, if needed, its tool
   declarations, a checkpoint near the trigger does much of what the
   fallback does: the same model summarizes the same history at a similar
-  price. What stays distinct is the model choosing the moment and the
-  outline, and the groundwork for `from_step`.
+  price. What stays distinct is the outline in the model's own call, no
+  separate summary request, and the groundwork for `from_step`. The
+  model no longer chooses the moment, since the meter cues it.
 
 **Open.** Whether to show the meter only once the reading passes 50%.
-Below that it cannot change a decision under the 85% guidance, and hiding
+Below that it cannot change a decision under the 80% guidance, and hiding
 it removes any early-stop risk from short tasks.
 
 **Open.** Whether a cold resume renders the developer messages again, as
@@ -1067,8 +1348,8 @@ upstream Codex appears to. If it does, a resumed view differs from the
 installed one in those messages, and the resume fixture compares the
 rest.
 
-Out of the plan: the `from_step` argument until the condition above is
-met, removal or masking of single results chosen by the model, a kept
+Out of the plan: the `from_step` argument, whose condition above was met
+with the cue and which is not built, removal or masking of single results chosen by the model, a kept
 tail the model sizes, pinning, the session note and cross-session memory.
 The note was dropped on 18 December 2026 to keep Skel lean.
 
@@ -1325,10 +1606,10 @@ Use these mappings for the initial text-and-tools contract.
 | --- | --- | --- |
 | Request | Existing `/responses` endpoint, `instructions` and ordered `input` items. Preserve native options when supported. | Append `/chat/completions` to the configured API base exactly once. Send `model`, ordered `messages`, `stream = true`, and the supported function tools. Request a single choice. |
 | Instructions | Keep the existing instruction and item placement. | Project base and trusted developer instructions in order to the configured developer or system role. Preserve user, assistant and tool roles. Never promote repository data, user content or tool output. |
-| Tool schemas | Preserve direct functions and native custom tools. Keep incremental declarations or Code Mode only for eligible routes. | Build the full stable catalog on every request using `{type:"function", function:{name, description, parameters}}`. Disable Responses Lite and [incremental tool placement](codex-rs/core/src/session/step_context.rs#L101) before [building the prompt](codex-rs/core/src/session/turn.rs#L2192). |
+| Tool schemas | Preserve direct functions and native custom tools. Keep incremental declarations or Code Mode only for eligible routes. | Build the full stable catalog on every request using `{type:"function", function:{name, description, parameters}}`. Disable Responses Lite and [incremental tool placement](codex-rs/core/src/session/step_context.rs#L101) before [building the prompt](codex-rs/core/src/session/turn.rs#L2223). |
 | Assistant calls | Keep original item IDs and `call_id`. | Group text and calls from one model answer into one assistant message with `tool_calls[]`. Use matching call IDs and JSON argument strings. Persist the grouping so a restart reconstructs it without guessing from adjacency. |
 | Results | Pair `function_call_output` or custom output with the original `call_id`. | Append one `role = "tool"` message per ID with `tool_call_id` and bounded text. Preserve call order, exit status, failures, denials and truncation. Never split a call/result group during compaction. |
-| Continuation | Preserve WebSocket reuse, native reasoning items and caching when supported. Replay full context for stateless servers. | Rebuild history from the last local compaction boundary. Omit Responses IDs, encrypted reasoning, continuation headers, unsupported sampling fields and remote compaction. Reuse [local compaction](codex-rs/core/src/compact.rs#L137) over the same provider. |
+| Continuation | Preserve WebSocket reuse, native reasoning items and caching when supported. Replay full context for stateless servers. | Rebuild history from the last local compaction boundary. Omit Responses IDs, encrypted reasoning, continuation headers, unsupported sampling fields and remote compaction. Reuse [local compaction](codex-rs/core/src/compact.rs#L138) over the same provider. |
 
 **Keep optional fields narrow.** Default Chat to text, streaming and direct
 functions. Only send `stream_options.include_usage`, a completion limit or a
@@ -1382,7 +1663,7 @@ following are the fork's conservative v1 rules for streaming Chat servers.
    and total counts separately. Cache and reasoning counts are subsets. Missing
    usage stays unknown. Never expose incomplete deltas as a successful answer.
 4. Preserve native Responses event handling. Audit [delivery buffering](codex-rs/core/src/client/response_delivery.rs#L67)
-   and [tool dispatch](codex-rs/core/src/session/turn.rs#L3686). For unproven
+   and [tool dispatch](codex-rs/core/src/session/turn.rs#L3772). For unproven
    endpoints use `responses.process_mode = "after_complete_response"` until tests
    establish safe overlap. Measure any latency cost. Keep HTTP and WebSocket
    retries inside their own protocol.
@@ -1537,11 +1818,11 @@ configuration and remove it if the predicted failure persists or quality drops.
 
 | Signal | Smallest experiment and code boundary | Required check | Days |
 | --- | --- | --- | ---: |
-| Unused declarations dominate **uncached** input and prefill is material | Use [`ToolPolicy::intersect`](codex-rs/ext/extension-api/src/tool_policy.rs#L62) before [router construction](codex-rs/core/src/tools/spec_plan.rs#L170). Allow the effective shell pair and supported editor. On eligible Responses builds retain `exec`/`wait` when Code Mode requires them. Check the resulting registry before exposing a preset. | Warmup, actual dispatch, direct, nested, deferred, resume and managed restrictions agree. Reject an empty editing surface. | 2–3 |
+| Unused declarations dominate **uncached** input and prefill is material | Use [`ToolPolicy::intersect`](codex-rs/ext/extension-api/src/tool_policy.rs#L62) before [router construction](codex-rs/core/src/tools/spec_plan.rs#L171). Allow the effective shell pair and supported editor. On eligible Responses builds retain `exec`/`wait` when Code Mode requires them. Check the resulting registry before exposing a preset. | Warmup, actual dispatch, direct, nested, deferred, resume and managed restrictions agree. Reject an empty editing surface. | 2–3 |
 | Two or more device repair failures involve quoting, invalid patches or stale edits | First compare a short shell patch example. Then trial a single JSON `edit(path, old, new)` for an exact unique replacement using a fresh file version. Reuse verified patch execution, diffs and approvals. The [native handler](codex-rs/core/src/tools/handlers/apply_patch.rs#L320) expects custom input. A JSON binding needs real validation. | No write on stale or ambiguous input, changed symlink, out-of-scope path, cancellation or denial. Test Unicode and CRLF. Require fewer failed edits on matched repairs. | 3–5 |
 | At least 10% of model calls are empty polls | First try explicit longer empty polls. If needed, permit a 120 s initial wait for noninteractive jobs in [unified exec](codex-rs/core/src/unified_exec/mod.rs#L211) and update [schema text](codex-rs/core/src/tools/handlers/shell_spec.rs#L33). Preserve resumability, a hard task deadline and short interactive waits. | A 60 s build needs one invocation. A stuck command is interruptible, a prompt still accepts stdin and child cleanup passes. Test the outer yield if Code Mode is retained. | 1–3 |
 | Truncation causes repeated work in two distinct tasks | Start with scoped reads or test flags. If needed, tee raw chunks at the [local and exec-server collectors](codex-rs/core/src/unified_exec/process.rs#L509) before either buffer drops bytes. Return a bounded head/tail plus an opaque reference. | Recover a middle marker beyond 1 MiB. Test mixed streams, partial writes, quota, disk full, cancellation and cleanup. | 3–5 |
-| Any silent context loss or recurrent overflow | Correct the configured window first. At [request preparation](codex-rs/core/src/session/turn.rs#L2350), include pending input and schemas in the estimate. Use [existing compaction](codex-rs/core/src/compact.rs#L104), preserve complete recent exchanges and permit one smaller retry only on diagnosed overflow before side effects. | Forced small windows, repeated overflow, new user input, interruption and [cold resume](codex-rs/core/tests/suite/compact_resume_fork.rs) preserve the task and prevent retry loops. | 2–4 |
+| Any silent context loss or recurrent overflow | Correct the configured window first. At [request preparation](codex-rs/core/src/session/turn.rs#L2381), include pending input and schemas in the estimate. Use [existing compaction](codex-rs/core/src/compact.rs#L105), preserve complete recent exchanges and permit one smaller retry only on diagnosed overflow before side effects. | Forced small windows, repeated overflow, new user input, interruption and [cold resume](codex-rs/core/tests/suite/compact_resume_fork.rs) preserve the task and prevent retry loops. | 2–4 |
 | Client startup or bookkeeping exceeds 10% of successful task time | Profile the slow span first. Defer only unused initialization or reuse immutable schema data keyed by model and policy. Compare against the smaller CLI baseline. | Faster first request in a release build, no stale policy after reload, no growth across repeated turns. | 1–3 |
 
 **Output recovery needs a storage policy.** A candidate cap is 8 MiB per command and
@@ -1668,7 +1949,7 @@ a regression on the hard ones.
 | Raise `background_terminal_max_timeout` or flip one flag | [Initial yield](codex-rs/core/src/unified_exec/mod.rs#L69) is capped at 30 s. Only [empty polls](codex-rs/core/src/unified_exec/process_manager.rs#L1155) use the configurable ceiling, 300 s by default. Yield preserves the process. [One-shot](codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs#L363) defaults to 10 s, kills on timeout and loses stdin. [Managed policy](codex-rs/core/src/config/managed_features.rs#L211) owns that selection. | Measure empty polls. Test longer initial waits on the resumable path before changing execution semantics. |
 | Save full output after truncation | [Two bounded buffers](codex-rs/core/src/unified_exec/process.rs#L47) can already have lost the middle. [Direct and nested output](codex-rs/core/src/tools/context.rs#L549) take different paths. Logs may contain secrets. | First use targeted output and a measured cap. If recovery matters, capture before loss with a quota and expiry. |
 | Turn off the 90% rule | [Total scope](codex-rs/protocol/src/openai_models.rs#L609) caps the normal threshold at 90%. [Body-after-prefix scope](codex-rs/core/src/session/context_window.rs#L64) has separate accounting and a full-window guard. [Token budget](codex-rs/core/src/session/token_budget.rs#L165) already has threshold reminders and fallback behavior. | Size the device window first. Keep automatic recovery. Test long sessions before changing thresholds. |
-| Allow JSON history rewrites and revert on API rejection | A syntactically valid edit can silently erase a user constraint, substitute evidence or split a call from its result. [History installation](codex-rs/core/src/session/mod.rs#L5418) also tracks model hashes, world state and persistence. A rollback cannot undo an executed command. | Preserve the session record. Compact a derived view at explicit boundaries. Never load shell-written messages as trusted history. |
+| Allow JSON history rewrites and revert on API rejection | A syntactically valid edit can silently erase a user constraint, substitute evidence or split a call from its result. [History installation](codex-rs/core/src/session/mod.rs#L5427) also tracks model hashes, world state and persistence. A rollback cannot undo an executed command. | Preserve the session record. Compact a derived view at explicit boundaries. Never load shell-written messages as trusted history. |
 | Add a meter to every step | [Exec usage](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/exec/src/exec_events.rs#L50) already exposes turn counts. A subscription percentage cannot price a task. Per-step text consumes context and changing earlier text can invalidate a cached prefix. | Measure outside the prompt. Only test a one-time low-budget hint if runs repeatedly hit a limit. |
 
 ## What I reproduced
