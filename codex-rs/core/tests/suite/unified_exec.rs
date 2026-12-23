@@ -5580,9 +5580,10 @@ async fn skel_tools_stop_sends_term_to_a_server_in_linux_sandbox() -> Result<()>
     let unique = format!("3000.{}4", std::process::id());
     let pattern = format!(r"sleep {}$", unique.replace('.', r"\."));
     // The server waits on one sleep, so its trap runs as soon as TERM arrives.
+    // Its cleanup takes a while, as a real server's does.
     let start = json!({
         "cmd": format!(
-            "sh -c 'trap \"echo term > term.4; exit 0\" TERM; echo started > started.4; \
+            "sh -c 'trap \"sleep 0.3; echo term > term.4; exit 0\" TERM; echo started > started.4; \
              sleep {unique} & wait' & i=0; \
              while [ ! -s started.4 ] && [ $i -lt 40 ]; do sleep 0.05; i=$((i+1)); done"
         ),

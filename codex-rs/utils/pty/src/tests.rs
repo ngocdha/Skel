@@ -1851,6 +1851,69 @@ async fn pipe_group_graceful_stop_sends_term_after_leader_exits() -> anyhow::Res
     Ok(())
 }
 
+/// Leave a background job running `job` in the group, stop the group, and
+/// return how long the stop took, whether the job is gone, and its output.
+#[cfg(unix)]
+async fn stop_background_job(job: &str) -> anyhow::Result<(std::time::Duration, bool, String)> {
+    let env_map: HashMap<String, String> = std::env::vars().collect();
+    let marker = "__codex_bg_pid:";
+    let script = format!("sh -c '{job}; echo {marker}$$; sleep 30 & wait' & exit 0");
+    let (program, args) = shell_command(&script);
+    let spawned = spawn_pipe_process(&program, &args, Path::new("."), &env_map, &None, &[]).await?;
+    let (session, mut output_rx, exit_rx) = combine_spawned_output(spawned);
+    let bg_pid = match wait_for_marker_pid(&mut output_rx, marker, /*timeout_ms*/ 2_000).await {
+        Ok(pid) => pid,
+        Err(err) => {
+            session.terminate();
+            return Err(err);
+        }
+    };
+    tokio::time::timeout(tokio::time::Duration::from_secs(5), exit_rx).await??;
+
+    let start = std::time::Instant::now();
+    session.terminate_group_gracefully().await;
+    let elapsed = start.elapsed();
+    let exited = wait_for_process_exit(bg_pid, /*timeout_ms*/ 3_000).await?;
+    if !exited {
+        let _ = unsafe { libc::kill(bg_pid, libc::SIGKILL) };
+    }
+    let mut output = Vec::new();
+    while let Ok(chunk) = output_rx.try_recv() {
+        output.extend(chunk);
+    }
+    Ok((elapsed, exited, String::from_utf8_lossy(&output).into()))
+}
+
+/// A server that needs a while to clean up gets it, and its last output
+/// arrives. The stop then returns without waiting out the grace period.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pipe_group_graceful_stop_waits_for_a_slow_cleanup() -> anyhow::Result<()> {
+    let (elapsed, exited, output) =
+        stop_background_job("trap \"sleep 0.5; echo cleaned; exit 0\" TERM").await?;
+
+    assert_eq!((exited, output.trim()), (true, "cleaned"));
+    assert!(
+        elapsed < std::time::Duration::from_millis(1_800),
+        "the stop outlasted the cleanup: {elapsed:?}"
+    );
+    Ok(())
+}
+
+/// A group that ignores TERM is killed once the grace period is over.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pipe_group_graceful_stop_kills_a_group_that_ignores_term() -> anyhow::Result<()> {
+    let (elapsed, exited, _) = stop_background_job("trap \"\" TERM").await?;
+
+    assert!(exited, "the group survived the stop");
+    assert!(
+        elapsed >= std::time::Duration::from_secs(2),
+        "the group was killed early: {elapsed:?}"
+    );
+    Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pipe_forget_empty_group_keeps_a_live_group_and_sends_nothing() -> anyhow::Result<()> {

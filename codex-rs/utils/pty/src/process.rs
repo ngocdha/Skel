@@ -10,6 +10,7 @@ use std::process::ExitStatus;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use anyhow::anyhow;
 #[cfg(not(unix))]
@@ -26,6 +27,11 @@ use tokio::task::AbortHandle;
 use tokio::task::JoinHandle;
 
 use crate::process_group::CANCELLATION_TERMINATION_GRACE_PERIOD;
+
+/// How long a stopped group may clean up after TERM before it is killed. The
+/// stop ends sooner once the group is gone, so only a slow group waits it out.
+const GROUP_STOP_GRACE_PERIOD: Duration = Duration::from_secs(2);
+const GROUP_STOP_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessSignal {
@@ -447,7 +453,8 @@ impl ProcessHandle {
 
     /// Like `terminate_gracefully`, but send TERM to the group even after the
     /// leader exits, so the processes it left running get time to clean up.
-    /// Then kill the group. It shares the permit with `terminate_gracefully`.
+    /// Wait up to `GROUP_STOP_GRACE_PERIOD` for the group to end, then kill what
+    /// is left. It shares the permit with `terminate_gracefully`.
     pub async fn terminate_group_gracefully(&self) {
         let Ok(_permit) = self.graceful_termination.acquire().await else {
             return;
@@ -459,7 +466,20 @@ impl ProcessHandle {
                     .is_some_and(ChildTerminator::request_group_exit)
             });
         if sent {
-            tokio::time::sleep(CANCELLATION_TERMINATION_GRACE_PERIOD).await;
+            let _ = tokio::time::timeout(GROUP_STOP_GRACE_PERIOD, async {
+                while self.process_group_alive() {
+                    tokio::time::sleep(GROUP_STOP_POLL_INTERVAL).await;
+                }
+            })
+            .await;
+            // `terminate` aborts the readers. Let them pass on what the group
+            // wrote last, unless a process outside it holds the output open.
+            let _ = tokio::time::timeout(CANCELLATION_TERMINATION_GRACE_PERIOD, async {
+                while !self.readers_finished() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await;
         }
         if let Ok(mut killer_opt) = self.killer.lock()
             && let Some(mut killer) = killer_opt.take()
@@ -468,6 +488,13 @@ impl ProcessHandle {
         }
         self.terminate();
         self.graceful_termination.close();
+    }
+
+    fn readers_finished(&self) -> bool {
+        [&self.stdout_reader, &self.stderr_reader]
+            .into_iter()
+            .flatten()
+            .all(JoinHandle::is_finished)
     }
 
     /// Stop the pipe readers and return their read ends, still open, so the
