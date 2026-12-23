@@ -216,7 +216,11 @@ async fn resuming_a_journaled_thread_syncs_what_it_accepted() {
 
     let thread_id = ThreadId::from_u128(uuid.as_u128());
     let store = LocalThreadStore::new(test_config(home.path()), /*state_db*/ None)
-        .with_session_route(route, /*allow_legacy*/ false);
+        .with_session_route(
+            route,
+            /*earlier*/ Vec::new(),
+            /*allow_legacy*/ false,
+        );
     store
         .resume_thread(ResumeThreadParams {
             thread_id,

@@ -162,6 +162,7 @@ pub use rollout_migration::RolloutMigrationStatus;
 #[derive(Clone)]
 pub struct LocalThreadStore {
     pub(super) route: Option<Box<SessionRoute>>,
+    earlier_routes: Vec<SessionRoute>,
     allow_legacy_route: bool,
     pub(super) config: LocalThreadStoreConfig,
     live_recorders: Arc<Mutex<HashMap<ThreadId, LiveRecorderEntry>>>,
@@ -308,6 +309,7 @@ impl LocalThreadStore {
         Self {
             config,
             route: None,
+            earlier_routes: Vec::new(),
             allow_legacy_route: false,
             live_recorders: Arc::new(Mutex::new(HashMap::new())),
             pending_thread_metadata:
@@ -326,8 +328,15 @@ impl LocalThreadStore {
     }
 
     /// Bind new rollouts and check the binding before loading model context.
-    pub fn with_session_route(mut self, route: SessionRoute, allow_legacy: bool) -> Self {
+    /// A thread may also match one of the `earlier` records of the same route.
+    pub fn with_session_route(
+        mut self,
+        route: SessionRoute,
+        earlier: Vec<SessionRoute>,
+        allow_legacy: bool,
+    ) -> Self {
         self.route = Some(Box::new(route));
+        self.earlier_routes = earlier;
         self.allow_legacy_route = allow_legacy;
         self
     }
@@ -337,7 +346,7 @@ impl LocalThreadStore {
             return Ok(());
         };
         match &meta.route {
-            Some(saved) if saved == expected => Ok(()),
+            Some(saved) if saved == expected || self.earlier_routes.contains(saved) => Ok(()),
             Some(_) => Err(ThreadStoreError::InvalidRequest {
                 message: "resume requires the original profile, route and tool policy. Restore them or start a new thread".into(),
             }),

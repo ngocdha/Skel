@@ -451,9 +451,10 @@ async fn start(
         let adapter = claude::Adapter::open(&mut route)?;
         extensions.model_request_contributor(Arc::new(adapter));
     }
+    let earlier = route::earlier(&config, &info, &auth, &route)?;
     let db = init_state_db(&config).await;
     let store = ThreadStoreBuilder::from_config(&config, db.clone())
-        .with_session_route(route, confirm_legacy_route)
+        .with_session_route(route, earlier, confirm_legacy_route)
         .build();
     let history = if let Some(thread_id) = resume {
         let saved = store
@@ -493,7 +494,11 @@ async fn start(
     // The model and its wire are fixed for the session.
     extensions.tool_contributor(Arc::new(read::ReadTool {
         skel_tools: config.features.enabled(Feature::SkelTools),
-        images: read::accepts_images(&info, config.model_provider.wire_api),
+        images: read::accepts_images(
+            &info,
+            config.model_provider.wire_api,
+            config.model_provider.is_device(),
+        ),
     }));
     let manager = ThreadManager::new(
         &config,

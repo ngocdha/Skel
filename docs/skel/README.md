@@ -243,9 +243,17 @@ New Skel threads record a versioned route in the rollout's first `session_meta`
 record. Skel compares the selected profile, provider, model, wire API, base
 URL and credential source before replay. It also compares a SHA-256 digest
 of execution settings including project trust, approvals, sandbox permissions,
-shell policy, the optional features a profile turns on, model tool support,
-context window and available account identifiers.
+shell policy, the optional features a profile turns on, model tool support
+and available account identifiers.
 The route record contains no tokens or API keys.
+
+The context window is not compared. A catalog update or a profile change can
+make it larger or smaller, and resume uses the current one. If the history no
+longer fits, Skel [compacts](#when-the-context-fills) before the first model
+step. The `window-shrunk` recovery case covers this. Until 23 December 2026 the
+window was part of the digest. Threads from those builds resume if their window
+was the current one or 272,000 tokens. Otherwise set `model_context_window` to
+the old value.
 
 If the comparison fails, restore the original settings or start a fresh
 thread. Changing a provider's URL in place can otherwise send an existing
@@ -481,8 +489,8 @@ it, the folder is gone after exit, and a sandbox that cannot read
 python3 scripts/verify_skel_saved_output.py --binary codex-rs/target/debug/skel
 ```
 
-A model with no catalog entry, such as DeepSeek, gets 20,000 bytes of shell
-output before the cut. Stock Codex gave such models 10,000 bytes, a quarter
+DeepSeek, every other model outside the GPT entries and any model with no entry
+get 20,000 bytes of shell output before the cut. Stock Codex gave such models 10,000 bytes, a quarter
 of what catalog models get. Set `tool_output_token_limit` in the profile to
 change it; at four bytes a token, 5,000 gives 20,000 bytes. That setting is
 part of the thread's route, so a thread started before a change does not
@@ -590,6 +598,31 @@ Chat has not run against a live provider.
 Device inference requires a numeric loopback address, an explicit port and
 the HTTP path `/v1`. Requests bypass inherited proxies and reject redirects.
 Model metadata comes from the bundled or explicitly selected file catalog.
+The bundled catalog holds limits and capabilities only. Besides the GPT models,
+it lists every model on the [Harness Leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard)
+by Hub ID, as of 23 December 2026.
+
+A second file, [popular-models.json](../../codex-rs/models-manager/popular-models.json),
+brings the total to 100 models. Each was added for its use: `reason` gives its
+rank and weekly tokens on [OpenRouter](https://openrouter.ai/rankings). Skel
+matches these by exact name: the OpenRouter ID, the Hub ID or the lab's own API
+name. The window is the one most hosts publish on [models.dev](https://models.dev),
+capped at the 272,000-token default, and `model_context_window` can raise it. A
+host that serves a smaller window needs that setting too. An entry says what a
+model can take, not that Skel has been tested with it. To update the file, run
+the script and review the diff:
+
+```bash
+python3 scripts/update_model_catalog.py
+```
+
+A listed model that accepts images can open them with `read` on a hosted
+Responses route. On a device route only a catalog you select turns that on,
+because a local build may lack vision.
+
+With `skel_prompt` off, models in either file get the same general prompt as a
+model with no entry. A catalog file
+you select with `model_catalog_json` must still give each model a prompt.
 Set the window to match the loaded model. Project configuration cannot change
 the provider, wire, model, catalog or window. [Project permissions](#project-permissions)
 are limited on every route. Device routes reject WebSockets,
@@ -719,8 +752,11 @@ history, so Skel resends the conversation and its thinking each time. It leaves
 out the installation ID and git details that Codex attaches for OpenAI. The
 prompt still includes the working directory and project instructions.
 
-Skel does not know this model, so it uses the general prompt and a
-272,000-token window. It declares `apply_patch` as a tool, which DeepSeek
+The [catalog](../../codex-rs/models-manager/models.json) lists this model with a
+272,000-token default window. DeepSeek documents 1,048,576, and
+`model_context_window` in the profile can raise it that far. The entry also says the model accepts images, so `read` opens them.
+DeepSeek [documents](https://api-docs.deepseek.com/guides/responses_api/) images
+in tool results, but no live run has sent one. Skel declares `apply_patch` as a tool, which DeepSeek
 accepted in a live repair on 18 December 2026. `model_reasoning_effort` accepts
 `none`, `low`, `high` or `max` on [DeepSeek](https://api-docs.deepseek.com/guides/thinking_mode/).
 

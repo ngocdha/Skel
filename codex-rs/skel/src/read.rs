@@ -72,10 +72,16 @@ pub(crate) struct ReadTool {
 /// images in tool output, so only Responses routes qualify. Fallback metadata
 /// for an unknown model lists image input by default, so the model must have a
 /// catalog entry: bundled, from the provider, or from explicit config (Skel's
-/// ChatGPT route builds its entry for GPT models, which accept images).
-pub(crate) fn accepts_images(model: &CatalogModel, wire: WireApi) -> bool {
+/// ChatGPT route builds its entry for GPT models, which accept images). A server
+/// on this device may run a build without vision, so there only a catalog the
+/// user selected counts.
+pub(crate) fn accepts_images(model: &CatalogModel, wire: WireApi, device: bool) -> bool {
     wire == WireApi::Responses
-        && model.origin != ModelOrigin::Synthetic
+        && match model.origin {
+            ModelOrigin::Synthetic => false,
+            ModelOrigin::Bundled => !device,
+            ModelOrigin::Provider | ModelOrigin::ExplicitConfig => true,
+        }
         && model.input_modalities.contains(&InputModality::Image)
 }
 
@@ -1178,12 +1184,26 @@ mod tests {
             ModelOrigin::Provider,
             ModelOrigin::ExplicitConfig,
         ] {
-            assert!(accepts_images(&model(origin, both()), WireApi::Responses));
-            assert!(!accepts_images(&model(origin, both()), WireApi::Chat));
+            assert!(accepts_images(
+                &model(origin, both()),
+                WireApi::Responses,
+                false
+            ));
+            assert!(!accepts_images(
+                &model(origin, both()),
+                WireApi::Chat,
+                false
+            ));
             assert!(!accepts_images(
                 &model(origin, vec![InputModality::Text]),
-                WireApi::Responses
+                WireApi::Responses,
+                false
             ));
+            // A local server may run the model without vision.
+            assert_eq!(
+                accepts_images(&model(origin, both()), WireApi::Responses, true),
+                origin != ModelOrigin::Bundled
+            );
         }
         // Fallback metadata for an unknown model claims image input.
         let unknown = CatalogModel {
@@ -1191,7 +1211,7 @@ mod tests {
             origin: ModelOrigin::Synthetic,
         };
         assert!(unknown.input_modalities.contains(&InputModality::Image));
-        assert!(!accepts_images(&unknown, WireApi::Responses));
+        assert!(!accepts_images(&unknown, WireApi::Responses, false));
     }
 
     #[test]

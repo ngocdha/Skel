@@ -62,7 +62,9 @@ async fn route_binding_survives_compaction_and_rejects_changed_destination() {
         policy_sha256: "a".repeat(64),
     };
     let store = LocalThreadStore::new(test_config(home.path()), None);
-    let bound = store.clone().with_session_route(route.clone(), false);
+    let bound = store
+        .clone()
+        .with_session_route(route.clone(), Vec::new(), false);
     assert!(matches!(
         bound.load_latest_model_context(params.clone()).await,
         Err(ThreadStoreError::InvalidRequest { .. })
@@ -83,13 +85,35 @@ async fn route_binding_survives_compaction_and_rejects_changed_destination() {
     assert!(matches!(context.items.as_slice(), [
         RolloutItem::SessionMeta(meta), RolloutItem::Compacted(_), RolloutItem::ResponseItem(_)
     ] if meta.meta.route.as_deref() == Some(&route)));
+    // An older record of the same route is accepted and left as it was.
+    let newer = SessionRoute {
+        version: 2,
+        policy_sha256: "b".repeat(64),
+        ..route.clone()
+    };
+    let context = store
+        .clone()
+        .with_session_route(newer.clone(), vec![route.clone()], false)
+        .load_latest_model_context(params.clone())
+        .await
+        .expect("earlier route");
+    assert!(matches!(&context.items[0],
+        RolloutItem::SessionMeta(meta) if meta.meta.route.as_deref() == Some(&route)));
+    assert!(matches!(
+        store
+            .clone()
+            .with_session_route(newer, Vec::new(), true)
+            .load_latest_model_context(params.clone())
+            .await,
+        Err(ThreadStoreError::InvalidRequest { .. })
+    ));
     let changed = SessionRoute {
         base_url: "http://127.0.0.1:9001/v1".into(),
         ..route
     };
     assert!(matches!(
         store
-            .with_session_route(changed, true)
+            .with_session_route(changed, Vec::new(), true)
             .load_latest_model_context(params)
             .await,
         Err(ThreadStoreError::InvalidRequest { .. })

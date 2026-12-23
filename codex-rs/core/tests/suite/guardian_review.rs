@@ -1155,26 +1155,16 @@ async fn guardian_session_prewarms_and_is_reused_for_first_review(
     let credits_enabled = auth.uses_codex_backend();
     let requests_parent_credits = credits_enabled && auth.is_chatgpt_auth();
     let bundled_models = codex_models_manager::bundled_models_response()?.models;
-    let catalog_auto_review = bundled_models
-        .iter()
-        .find(|model| model.slug == expected_model)
-        .and_then(|model| model.model_messages.as_ref())
-        .and_then(|messages| messages.auto_review.as_ref())
-        .expect("bundled auto-review model Guardian policy");
-    let catalog_policy = catalog_auto_review
-        .policy
-        .as_deref()
-        .expect("catalog Guardian policy");
-    let catalog_template = catalog_auto_review
-        .policy_template
-        .as_deref()
-        .expect("catalog Guardian policy template");
-    let expected_guardian_policy =
-        catalog_template.replace("{{ tenant_policy_config }}", catalog_policy.trim());
     let review_model = bundled_models
         .into_iter()
         .find(|model| model.slug == expected_model)
         .expect("bundled Guardian review model");
+    // The bundled entry has no policy of its own, so the reviewer gets Core's.
+    let policy = codex_prompts::ResolvedModelMessages::from_model(&review_model).auto_review();
+    let expected_guardian_policy = policy
+        .policy_template
+        .replace("{{ tenant_policy_config }}", policy.policy.trim())
+        .replace("{{ extra_policy }}", "");
     let use_responses_lite = review_model.use_responses_lite;
     if expected_model == "gpt-5.6-luna" {
         assert!(use_responses_lite, "Luna must use Responses Lite");
