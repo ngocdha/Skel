@@ -107,8 +107,8 @@ class Session:
         self.env = json.loads((root / "env.json").read_text())
         if term:
             self.env["TERM"] = term
-        if editor:
-            self.env["VISUAL"] = editor
+        # Never the machine's own, which would wait for a person.
+        self.env["VISUAL"] = editor or "true"
         if config:
             with (Path(self.env["SKEL_HOME"]) / "config.toml").open("a") as file:
                 file.write(config)

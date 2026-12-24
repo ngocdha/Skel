@@ -89,6 +89,10 @@ impl Git<'_> {
             "GIT_CONFIG_COUNT",
             (first + self.settings.len()).to_string(),
         );
+        // What the machine has set, such as Git LFS, must not decide a test.
+        #[cfg(test)]
+        git.env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null");
         git.output().context("run git")
     }
 
