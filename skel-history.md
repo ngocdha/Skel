@@ -251,7 +251,9 @@ but Qwen repeated blocked commands without end.
 The [sandbox review](skel-plan.md#development-sequence) due at this phase boundary was put
 off. The last one reached upstream `d073668a91`. Codex had 56 newer commits on
 17 December, three of them in sandbox or network code: `640b7d7031`,
-`5158940af5` and `f0f8af0cac`. The tag does not include them.
+`5158940af5` and `f0f8af0cac`. The tag does not include them. Reviews on 20,
+21 and 24 December caught up to upstream `968b740042`; the
+[changelog](CHANGELOG.md) lists what each one ported, deferred or skipped.
 
 The exit check passed with these limits. Live repairs on both release routes
 ran on macOS only. Linux has the release build, the fixtures and the sandbox

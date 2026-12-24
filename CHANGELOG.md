@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- Backported upstream Codex `0eeaeabf4c`
+  ([#70085](https://github.com/openai/codex/pull/70085)) on 24 December 2026.
+  The Linux sandbox no longer fails to start when a `deny_read` path is
+  missing and Bubblewrap cannot create its mount point. It skips that mask
+  only when another user owns the parent, the kernel denies creation there,
+  the parent and its ancestors are mount points and no other mount shows the
+  path. If the host creates the path later, a command that is already running
+  can read it where host permissions allow; the next sandbox masks it. The
+  pick applied without conflicts. Reviewed `e22a98b11e..968b740042` (through
+  #70431), which is the sandbox review for the Phase 5 boundary. Future
+  backports should start from `968b740042`.
+  - **No security fixes** in `sandboxing`, `linux-sandbox`, `bwrap`,
+    `execpolicy`, `process-hardening`, `network-proxy` or `arg0` in that
+    range.
+  - **Performance, also backported:** `38b5d37585`
+    ([#69891](https://github.com/openai/codex/pull/69891)) keeps one
+    filesystem read helper per sandbox launch plan, so two read policies in
+    one workspace no longer displace each other, and a read that waits too
+    long on a busy helper falls back to a one-shot launch. It also changes
+    `exec-server`. `927d8ba2f9`
+    ([#69938](https://github.com/openai/codex/pull/69938)) rechecks unreadable
+    globs in parallel. Both applied without conflicts. The
+    [suite](scripts/test_skel.py) now tests `codex-exec-server` as well,
+    so the cache's own tests run. On Linux it skips four of that crate's
+    shell-snapshot tests, which fail at the stock Codex commit Skel forked
+    from as well and pass on macOS.
+  - **Not applicable:** `896e6a6ae9`
+    ([#69908](https://github.com/openai/codex/pull/69908)), Windows MXC.
+  - **Not reviewed in depth:** the commits outside those crates. By subject,
+    none is a security fix. `7ada251c7e` (#69901, idle timeout on Responses
+    stream setup), `d2b390ba43` (#69968, rebuilding corrupt thread history
+    indexes) and `70f58da0de` (#69975, image sizes in the compaction
+    estimate) may be worth porting as correctness fixes.
 - Stopping a background server under `skel_tools` gives it up to two seconds
   to clean up after SIGTERM, and returns as soon as it has ended. The stop
   used to kill it after a fixed 50 ms, which cut off slower servers and, on a

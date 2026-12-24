@@ -26,6 +26,7 @@ CRATES = [
     "codex-arg0",
     "codex-claude-code",
     "codex-config",
+    "codex-exec-server",
     "codex-extension-api",
     "codex-features",
     "codex-history",
@@ -46,6 +47,16 @@ CRATES = [
 ]
 # These start the stock Code Mode host, a separate binary that Skel never runs.
 CORE_SKIP = "code_mode_host::"
+# Four `codex-exec-server` tests that run a shell snapshot under the Linux
+# sandbox. They fail on Linux at the stock Codex commit Skel forked from
+# (`e783d554bf`) too, on a GitHub Ubuntu runner and in a Debian container, and
+# pass on macOS. The names are whole test names, so no other test is skipped.
+EXEC_SERVER_LINUX_SKIP = [
+    "shell_snapshot_concurrent_replays_keep_independent_readers::blocked_descriptor_path",
+    "shell_snapshot_v2_capture_failure_falls_back_and_retries::remote_pipe_recovery",
+    "shell_snapshot_v2_capture_failure_falls_back_and_retries::remote_tty_recovery",
+    "shell_snapshot_v2_filters_profile_exports_and_stays_in_memory::remote_sandbox",
+]
 # Other crates' programs that Core's integration tests start. Cargo does not
 # build them for Core's tests, which then fail as if the programs were gone.
 CORE_HELPERS = ["codex-rmcp-client", "codex-message-board-mcp"]
@@ -159,6 +170,8 @@ def rust_tests(suite, cargo):
         suite.results.append(("every modified crate is in CRATES", 1, 0))
     test = ["cargo", "test", *cargo, "--no-fail-fast"]
     selected = [flag for name in packages for flag in ("-p", name)]
+    if sys.platform == "linux":
+        selected += ["--", *(f"--skip={name}" for name in EXEC_SERVER_LINUX_SKIP)]
     suite.run("changed crates", [*test, *selected], cwd=WORKSPACE, env=cargo_env())
     suite.run(
         "core library",
