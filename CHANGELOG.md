@@ -16,11 +16,14 @@
   - **No security fixes** in `sandboxing`, `linux-sandbox`, `bwrap`,
     `execpolicy`, `process-hardening`, `network-proxy` or `arg0` in that
     range.
-  - **Deferred, speed only:** `38b5d37585`
-    ([#69891](https://github.com/openai/codex/pull/69891)) caches filesystem
-    read helpers by launch plan, and `927d8ba2f9`
+  - **Performance, also backported:** `38b5d37585`
+    ([#69891](https://github.com/openai/codex/pull/69891)) keeps one
+    filesystem read helper per sandbox launch plan, so two read policies in
+    one workspace no longer displace each other, and a read that waits too
+    long on a busy helper falls back to a one-shot launch. It also changes
+    `exec-server`. `927d8ba2f9`
     ([#69938](https://github.com/openai/codex/pull/69938)) rechecks unreadable
-    globs in parallel.
+    globs in parallel. Both applied without conflicts.
   - **Not applicable:** `896e6a6ae9`
     ([#69908](https://github.com/openai/codex/pull/69908)), Windows MXC.
   - **Not reviewed in depth:** the commits outside those crates. By subject,
