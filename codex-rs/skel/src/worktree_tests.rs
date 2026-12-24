@@ -40,6 +40,7 @@ impl Repository {
             .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])
             .args(args)
             .current_dir(folder)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .output()
             .unwrap();
