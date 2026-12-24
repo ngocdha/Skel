@@ -2,6 +2,50 @@
 
 ## Unreleased
 
+- Removed stock Codex's build and release tooling on 24 December 2026, in
+  [Phase 7](skel-plan.md#phase-7-simplify-the-remaining-repository): 634
+  files and about 117,000 lines. Bazel, the npm workspace, `sdk`,
+  `codex-cli`, `patches`, the release scripts and actions under `.github`,
+  the archived upstream workflows, `scripts/codex_package`,
+  `scripts/install` and `scripts/mcp_conformance` are gone. `third_party`
+  keeps the WezTerm license. The last commit with all of it is
+  [`bdd6510c89`](https://github.com/ngocdha/Skel/tree/bdd6510c89).
+  - No crate was removed and the lock file is unchanged. `just` lost its
+    Bazel recipes, `write-app-server-schema` and `test-github-scripts`.
+    `just fmt` formats Rust, the justfile and the Python scripts only.
+  - `just argument-comment-lint` now always runs the prebuilt linter. The
+    Bazel aspect it used for whole-repository runs is gone.
+- Fixed a flaky test in `codex-exec-server`,
+  `helper_rechecks_deny_mask_after_parent_replacement`, which failed in 3 of
+  6 runs of its test file on a 32-core Linux machine and passes 20 of 20
+  now. The tests that count helper starts do so through a tracing
+  subscriber set for their own thread. While one subscriber is registered,
+  tracing-core decides whether a span is on by asking only the thread that
+  reaches it first, and keeps that answer for every thread. So a test
+  without a subscriber that started a helper first switched the span off,
+  and the count stayed at 0. The
+  [helper](codex-rs/exec-server/tests/file_system/shared.rs) now keeps a
+  second subscriber registered, which makes tracing-core ask them all. Only
+  the test changed. Upstream Codex has the same helper at `38b5d37585`.
+- Skel no longer copies the seven bundled skills into its home or scans the
+  skill folders at session start and before each turn. It never showed a
+  skill to the model, so requests are unchanged. A `[skills.bundled]` setting
+  is overridden.
+- New [startup fixture](scripts/verify_skel_startup.py), run with the suite.
+  A home with inherited settings for apps, plugins, hooks, an MCP server, a
+  notifier, analytics and skills must start none of them, connect only to
+  the route's endpoint and offer only Skel's tools. It logs every
+  `connect()` through a preloaded library.
+- The checkpoint fixture's self-check now asserts that a cold resume sends
+  the installed view unchanged, after a checkpoint and after the fallback.
+  This closes one of the two open Phase 5 questions. The other is decided:
+  the context meter stays on every step. The
+  [plan](skel-plan.md#stage-b-model-managed-context) has both.
+- New [build report](docs/skel/release.md#build-report) in each CI run's
+  summary: graph drift, startup time and waiting memory, and for the release
+  job the cold and repeat build times and the binary and archive sizes.
+  [skel-members.tsv](docs/skel/skel-members.tsv) lacked `skel-tui` and is
+  refreshed, as is the [dependency graph](docs/skel/dependency-graph.txt).
 - Added a [terminal interface](docs/skel/README.md#use-the-terminal-interface),
   now the default for `skel` and `skel resume` in a terminal. It shows
   calls and their output as they run, renders Markdown, folds thoughts, long
@@ -31,8 +75,8 @@
 - Cargo is now the documented release path, as of 24 December 2026.
   [Build, test, package and install](docs/skel/release.md) gives one command
   for each step, the prerequisites, the supported targets and how to audit
-  dependencies and upstream fixes. Nothing is removed yet: Bazel, the npm
-  workspace and the SDK are still in the repository.
+  dependencies and upstream fixes. Bazel, the npm workspace and the SDK
+  were still in the repository then, and were removed later the same day.
   - `python3 scripts/write_skel_schemas.py` regenerates the config, hook and
     protocol schemas with the stock generators. `--check` fails when a
     checked-in file changes, and CI runs it on every pull request.

@@ -547,6 +547,19 @@ any other feature at startup and on resume, including `token_budget` and
 `context_management`, whether it comes from a profile, a project or managed
 policy. A model catalog cannot turn on context resets either.
 
+Skel offers no skills. No extension in it shows one to the model, so it
+does not copy the bundled skills into its home or scan the skill folders,
+whatever `[skills]` says. The
+[startup fixture](../../scripts/verify_skel_startup.py) gives a home
+inherited settings for apps, plugins, hooks, an MCP server, a notifier,
+analytics and skills. It checks that every connection goes to the route's
+endpoint, that the model is offered only the tools below, and that nothing
+those settings name is started or written.
+
+```bash
+python3 scripts/verify_skel_startup.py --binary codex-rs/target/debug/skel
+```
+
 Skel offers at most `exec_command`, `write_stdin` (`wait_command` under
 `skel_tools`), `apply_patch`, `read`, `request_permissions` and, under
 `skel_checkpoint`, `checkpoint`. The [list](../../codex-rs/skel/src/tools.rs) applies to
@@ -1597,7 +1610,7 @@ that need them fail.
 
 The tests use Python 3.11+, Git, a POSIX shell, a PTY and a loopback listener.
 The hosted Responses, Chat and recovery verifiers also need the OpenSSL CLI with `req -addext` support.
-The recovery verifier compiles a test-only shared library with `cc`. On Linux,
+The recovery and startup verifiers each compile a test-only shared library with `cc`. On Linux,
 use a dynamically linked Skel build, bubblewrap with user namespaces, and
 a readable `/proc` with task children and `NSpid` for the interrupt checks.
 Run them from the repository root. Set `stock` to a pinned binary or use
@@ -1665,11 +1678,18 @@ build with a bundled bubblewrap and its digest in `CODEX_BWRAP_SHA256`. This
 workflow has no such build, so it never runs that test. The summary lists every
 skip. One test needs root, so the script runs it again with sudo.
 
+Each run ends with a [build report](release.md#build-report) in its summary:
+the packages Skel reaches against the recorded list, and the startup time
+and memory of the suite's build. A difference in the list is a warning, not
+a failure.
+
 Starting the workflow by hand also builds the release binary, records its
 SHA-256, [packs it](release.md#package) as the run's `skel-linux-x86_64`
 artifact, runs the fixtures against it and runs Skel's release tests. That is
-the build Phase 4 qualifies. The run summary lists the commit, distribution,
-kernel, toolchain and bubblewrap version.
+the build Phase 4 qualifies. Its report adds the cold build time, a rebuild
+after touching one file, and the sizes of the binary and the archive. The run
+summary lists the commit, distribution, kernel, toolchain and bubblewrap
+version.
 
 ```sh
 gh workflow run skel-linux.yml --repo ngocdha/Skel

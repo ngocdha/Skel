@@ -1,8 +1,10 @@
 # Build, test, package and install
 
 Cargo is Skel's release path. Each command below runs from a fresh checkout
-with the prerequisites listed here and nothing else. Bazel, Node, pnpm, uv
-and the Python SDK are not needed.
+with the prerequisites listed here and nothing else. Stock Codex's Bazel
+files, npm workspace, SDKs and release scripts were removed on 24 December
+2026. The last commit with them is
+[`bdd6510c89`](https://github.com/ngocdha/Skel/tree/bdd6510c89).
 
 | Task | Command, from the repository root | `just` |
 | --- | --- | --- |
@@ -59,9 +61,8 @@ write them:
 it exits 1 if anything did, which is what CI runs. It writes over the
 checked-in files either way, so use `git diff` to review and `git checkout`
 to discard. The TypeScript files are written without Prettier. The upstream
-recipes `just write-config-schema`, `write-hooks-schema` and
-`write-app-server-schema` still exist. The last also regenerates the Python
-SDK, which Skel does not ship.
+recipes `just write-config-schema` and `write-hooks-schema` still exist.
+`write-app-server-schema` went with the Python SDK it regenerated.
 
 ## Package
 
@@ -110,6 +111,37 @@ macOS arm64 in [Phase 6](phase-6.md#macos-results). On a 16 GB machine, close
 other builds first, or set `CARGO_PROFILE_RELEASE_LTO=false` for a trial
 build that is not the qualified one.
 
+## Build report
+
+`report_skel_build.py` measures what a build costs and prints a Markdown
+table. It fails on no number. Run it with any of:
+
+```sh
+python3 scripts/report_skel_build.py
+python3 scripts/report_skel_build.py --build
+python3 scripts/report_skel_build.py --rebuild --binary codex-rs/target/release/skel
+```
+
+- With no option it reports **graph drift**: the workspace packages and
+  outside crates Skel reaches on this machine's target, and each line that
+  differs from [skel-members.tsv](skel-members.tsv). After an intended
+  change, rewrite that file with
+  `python3 scripts/agent_dependency_graph.py --members skel > docs/skel/skel-members.tsv`.
+- `--build` times the release build as the target folder stands, and says
+  whether it was empty. `--rebuild` times it again after touching
+  `skel/src/main.rs`, which recompiles Skel and links.
+- `--binary` adds the binary's size, the time `skel --version` takes, the
+  time from launch to the first model request, and the resident memory two
+  seconds into waiting on the model. The times and the memory are medians
+  of five runs against a local stand-in on the device route. `--archive`
+  adds an archive's size.
+- `--out FILE` keeps the numbers as JSON and adds to a file that exists.
+
+The [Linux workflow](README.md#linux-ci) puts the report in each run's
+summary. Runs on pull requests measure the suite's unoptimized build. The
+release job measures the release binary and attaches the numbers as
+`skel-linux-x86_64-build-report`.
+
 ## Audit dependencies and security fixes
 
 Nothing below needs this repository's CI or its maintainer.
@@ -125,9 +157,10 @@ Nothing below needs this repository's CI or its maintainer.
   The second form shows why a crate is there.
   [Cargo.lock](../../codex-rs/Cargo.lock) pins every version and checksum,
   and every command here passes `--locked`.
-- **Graph drift.** `python3 scripts/agent_dependency_graph.py skel` recounts
-  the packages Skel reaches. Compare it with the
-  [recorded graph](dependency-graph.txt).
+- **Graph drift.** `python3 scripts/report_skel_build.py` compares the
+  packages Skel reaches with the [recorded list](skel-members.tsv) and
+  prints any difference. `python3 scripts/agent_dependency_graph.py skel`
+  recounts them against the [recorded graph](dependency-graph.txt).
 - **Known advisories.** With [cargo-deny](https://github.com/EmbarkStudios/cargo-deny)
   installed, `(cd codex-rs && cargo deny check advisories)` checks the lock
   file against the RustSec database. [deny.toml](../../codex-rs/deny.toml)
