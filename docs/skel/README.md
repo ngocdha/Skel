@@ -355,10 +355,9 @@ What such a process says on its error output goes to
 `SKEL_HOME/detached/ID.log`, which is removed when the session ends in order.
 
 The socket is no wall against commands that run without a sandbox, such as
-those you approved or an allow rule matched: they have your own rights. With
-network access on, a sandboxed command can also reach your other local
-services, and one that starts programs for it, such as systemd or tmux, gives
-it the same rights.
+those you approved or an allow rule matched: they have your own rights. On
+macOS with network access on, the same goes for sandboxed ones, which can reach
+[other local services](#local-services).
 
 ### Work on another machine
 
@@ -422,6 +421,36 @@ stops, approvals or commands, run it from `codex-rs`:
 ```sh
 cargo test --offline --locked --profile dev-small -p skel tui::model
 ```
+
+## Local services
+
+Programs on your machine listen on Unix sockets, and some start others for
+whoever asks: systemd, D-Bus, Docker, tmux. On Linux a sandboxed command cannot
+use such sockets, also with `network_access = true`. The internet and local TCP
+ports are not affected.
+
+This has a price in profiles with network access. In the sandbox these fail with
+"Operation not permitted":
+
+- your keyring, `gpg-agent` and SSH agents, the clipboard, and Docker
+- a server on a Unix socket that the command starts itself, as Python's
+  `multiprocessing.Manager`, a Node pipe server or a private D-Bus do
+
+A command that you approve to run outside the sandbox has all of them. To allow
+Unix sockets in the sandbox, add this to your own `config.toml` or to a profile:
+
+```toml
+[skel]
+allow_unix_sockets = true
+```
+
+**A sandboxed command with network access can then leave the sandbox**, so keep
+this to code you trust. It is all or nothing. A project's settings cannot turn it
+on, and a session saved without it does not resume with it. With the
+`network_proxy` feature on, that feature's own socket settings count instead.
+
+macOS is not covered yet: there, network access still includes every Unix socket.
+The [comparison](local-services.md) has the measurements and the other options.
 
 ## Project permissions
 

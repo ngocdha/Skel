@@ -1939,7 +1939,15 @@ and logins that would have been tried forever.
   [permissions.rs](codex-rs/protocol/src/permissions.rs), where the sandbox's
   writable folders are worked out. The stored profile is unchanged.
 - With network access on, a sandboxed command on Linux can reach the systemd
-  user manager and other local services of the user. This is older too.
+  user manager and other local services of the user, which can start programs
+  outside the sandbox. This was older too. **Fixed on Linux on 24 December
+  2026**: the sandbox refuses Unix sockets unless the user's own settings
+  [allow them](docs/skel/README.md#local-services). Open: a rule for macOS, and
+  Landlock on Linux 7.1 or later, which would give commands back the sockets they
+  make themselves. Skel can ask the kernel for its Landlock version, 9 or later,
+  and keep the ban otherwise. GitHub's Ubuntu 24.04 and 26.04 runners could not
+  test it: both had Linux 7.0 on 24 December 2026. The
+  [comparison](docs/skel/local-services.md) has both.
 
 ### Phase 8. Requalify context management after pruning
 

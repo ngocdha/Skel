@@ -940,23 +940,35 @@ pub struct Settings {
     pub alert: Option<AlertCommand>,
     /// Messages of a resumed session that are shown again.
     pub earlier: usize,
+    /// Whether sandboxed commands may use Unix sockets.
+    pub unix_sockets: bool,
 }
 
 /// Reads `[skel]` from the user's layers alone. The loader already drops it from a project's file,
 /// and a project must not name a command in any other way either.
 pub fn settings(config: &Config) -> anyhow::Result<Settings> {
-    let user = config.config_layer_stack.effective_user_config();
-    let own = match user.as_ref().and_then(|user| user.get("skel")) {
-        Some(own) => own.clone().try_into().context("read [skel]")?,
-        None => SkelToml::default(),
-    };
+    let own = own_settings(config)?;
     Ok(Settings {
+        unix_sockets: own.allow_unix_sockets.unwrap_or(false),
         alert: own
             .alert_command
             .map(|command| AlertCommand::new(command, config.codex_home.to_path_buf()))
             .transpose()?,
         earlier: own.earlier_messages.unwrap_or(EARLIER),
     })
+}
+
+fn own_settings(config: &Config) -> anyhow::Result<SkelToml> {
+    let user = config.config_layer_stack.effective_user_config();
+    match user.as_ref().and_then(|user| user.get("skel")) {
+        Some(own) => own.clone().try_into().context("read [skel]"),
+        None => Ok(SkelToml::default()),
+    }
+}
+
+/// See [`Settings::unix_sockets`].
+pub(crate) fn allows_unix_sockets(config: &Config) -> anyhow::Result<bool> {
+    Ok(own_settings(config)?.allow_unix_sockets.unwrap_or(false))
 }
 
 /// The `.codex` folders of the project whose settings apply. An untrusted
@@ -1755,22 +1767,24 @@ base_url = "http://127.0.0.1:9999/v1"
         let silent = super::Settings {
             alert: None,
             earlier: 12,
+            unix_sockets: false,
         };
         assert_eq!(super::settings(&load("").await?)?, silent);
-        let own = "[skel]\nalert_command = ['true', 'x']\nearlier_messages = 3\n";
+        let own = "[skel]\nalert_command = ['true', 'x']\nearlier_messages = 3\nallow_unix_sockets = true\n";
         let set = super::Settings {
             alert: Some(super::AlertCommand::new(
                 vec!["true".into(), "x".into()],
                 home.to_path_buf(),
             )?),
             earlier: 3,
+            unix_sockets: true,
         };
         assert_eq!(super::settings(&load(own).await?)?, set);
 
         // The project is trusted, and still names nothing.
         std::fs::write(
             work.join(".codex/config.toml"),
-            "[skel]\nalert_command = ['touch', 'ran']\nearlier_messages = 99\n",
+            "[skel]\nalert_command = ['touch', 'ran']\nearlier_messages = 99\nallow_unix_sockets = true\n",
         )?;
         for (own, expected) in [("", &silent), (own, &set)] {
             let config = load(own).await?;

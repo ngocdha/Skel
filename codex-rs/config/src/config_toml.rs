@@ -750,6 +750,9 @@ pub struct SkelToml {
     pub alert_command: Option<Vec<String>>,
     /// Messages of a resumed session that are shown again. Defaults to 12.
     pub earlier_messages: Option<usize>,
+    /// Let sandboxed commands on Linux use Unix sockets. They can then reach programs outside the
+    /// sandbox, and some of those start others for whoever asks. Defaults to false.
+    pub allow_unix_sockets: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]

@@ -11864,6 +11864,7 @@ dependencies = [
  "codex-models-manager",
  "codex-protocol",
  "codex-rollout",
+ "codex-sandboxing",
  "codex-thread-store",
  "codex-tools",
  "codex-uds",

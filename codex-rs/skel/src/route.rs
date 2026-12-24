@@ -129,12 +129,16 @@ fn policy_digest(
     // those not listed above only when on, so threads recorded with none of
     // them on keep their digest. A thread recorded with one on before this
     // was hashed (such as `skel_tools`) no longer matches.
-    let extra = crate::config::OPTIONAL
+    let mut extra = crate::config::OPTIONAL
         .iter()
         .filter(|feature| !features.iter().any(|(key, _)| *key == feature.key()))
         .filter(|feature| config.features.enabled(**feature))
         .map(|feature| feature.key())
         .collect::<Vec<_>>();
+    // Loosens the sandbox, so a thread recorded without it does not go on with it.
+    if crate::config::allows_unix_sockets(config)? {
+        extra.push("skel.allow_unix_sockets");
+    }
     let digest = Sha256::digest(if extra.is_empty() {
         serde_json::to_vec(&policy)?
     } else {
@@ -276,6 +280,22 @@ mod tests {
                 feature.key()
             );
         }
+        std::fs::write(
+            home.path().join("config.toml"),
+            "[skel]\nallow_unix_sockets = true\n",
+        )?;
+        let looser = ConfigBuilder::default()
+            .codex_home(home.path().to_path_buf())
+            .without_project_context()
+            .harness_overrides(ConfigOverrides {
+                model: Some("fixture-model".into()),
+                model_provider: Some("openai".into()),
+                ..Default::default()
+            })
+            .build()
+            .await?;
+        let route = identity(&looser, &profile, &info, &key)?;
+        assert!(seen.insert(route.policy_sha256));
         Ok(())
     }
 }

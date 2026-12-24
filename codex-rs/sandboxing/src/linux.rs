@@ -109,6 +109,15 @@ pub(crate) mod pinned {
 #[cfg(target_os = "linux")]
 pub use pinned::register_self_helper;
 
+/// Whether the user lets sandboxed commands use Unix sockets.
+static UNIX_SOCKETS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Lets every command that this process sandboxes use Unix sockets, and so reach programs outside
+/// the sandbox that act for whoever asks. Only the user's own settings may ask for it.
+pub fn allow_unix_sockets() {
+    UNIX_SOCKETS.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Managed proxy and socket grants belong to bubblewrap. Legacy Landlock is a compatibility mode.
 enum LinuxSandboxMode<'a> {
     Bubblewrap {
@@ -231,6 +240,9 @@ impl SandboxBackend for Linux<'_> {
         // Only the startup opt-in requires a helper that understands PID inheritance.
         if self.pid_namespace == LinuxSandboxPidNamespace::Inherit {
             args.insert(0, "--inherit-pid-namespace".to_owned());
+        }
+        if UNIX_SOCKETS.load(std::sync::atomic::Ordering::Relaxed) {
+            args.insert(0, "--allow-unix-sockets".to_owned());
         }
         if self
             .route

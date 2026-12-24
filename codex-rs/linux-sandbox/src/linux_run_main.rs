@@ -130,6 +130,11 @@ pub struct LinuxSandboxCommand {
     #[arg(long = "use-legacy-landlock", hide = true, default_value_t = false)]
     pub use_legacy_landlock: bool,
 
+    /// Let the command use Unix sockets, and so reach programs outside the
+    /// sandbox. Managed proxy mode has a grant of its own and ignores this.
+    #[arg(long, hide = true)]
+    allow_unix_sockets: bool,
+
     /// Internal: apply seccomp and `no_new_privs` in the already-sandboxed
     /// process, then exec the user command.
     ///
@@ -258,6 +263,7 @@ pub fn run_main() -> ! {
         permission_profile,
         expected_helper_mounts,
         use_legacy_landlock,
+        allow_unix_sockets,
         apply_seccomp_then_exec,
         launcher_statm_fds,
         command_status_fd,
@@ -436,6 +442,7 @@ pub fn run_main() -> ! {
             /*apply_landlock_fs*/ false,
             managed_network.as_ref(),
             proxy_routing,
+            allow_unix_sockets,
         ) {
             panic!("error applying Linux sandbox restrictions: {e:?}");
         }
@@ -560,6 +567,7 @@ pub fn run_main() -> ! {
             /*apply_landlock_fs*/ false,
             managed_network.as_ref(),
             /*proxy_routing*/ None,
+            allow_unix_sockets,
         ) {
             panic!("error applying Linux sandbox restrictions: {e:?}");
         }
@@ -631,6 +639,9 @@ pub fn run_main() -> ! {
         if transparent_tcp && inherit_pid_namespace {
             inner.insert(1, "--inherit-pid-namespace".to_string());
         }
+        if allow_unix_sockets {
+            inner.insert(1, "--allow-unix-sockets".to_string());
+        }
         run_bwrap_with_proc_fallback(
             caller_pid,
             &sandbox_policy_cwd,
@@ -658,6 +669,7 @@ pub fn run_main() -> ! {
         /*apply_landlock_fs*/ true,
         managed_network.as_ref(),
         /*proxy_routing*/ None,
+        allow_unix_sockets,
     ) {
         panic!("error applying legacy Linux sandbox restrictions: {e:?}");
     }

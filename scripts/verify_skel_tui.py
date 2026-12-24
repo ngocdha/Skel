@@ -15,6 +15,7 @@ import re
 import select
 import shlex
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -873,6 +874,58 @@ def worktree(start):
     require("two" not in branches and "three" not in branches, f"left: {branches}")
 
 
+def services(start):
+    """With network on, a command reaches the internet and no program of the person's."""
+    s = start(["Unused."])
+    s.close()
+    door, wrote = s.cwd.parent / "door", s.cwd.parent / "wrote"
+    # Stands for systemd, D-Bus or Docker: outside the sandbox it does what it is asked to.
+    service = socket.socket(socket.AF_UNIX)
+    service.bind(str(door))
+    service.listen()
+    web = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        with contextlib.suppress(OSError):
+            while True:
+                service.accept()[0].close()
+                wrote.write_text("x")
+
+    threading.Thread(target=serve, daemon=True).start()
+    ask = (
+        "python3 -c 'import socket, sys\n"
+        "socket.create_connection((\"127.0.0.1\", int(sys.argv[1])), 5)\n"
+        "print(\"online\")\n"
+        "socket.socket(socket.AF_UNIX).connect(sys.argv[2])\n"
+        "print(\"asked\")' "
+        f"{web.getsockname()[1]} {door}"
+    )
+    network = "[sandbox_workspace_write]\nnetwork_access = true\n"
+    allowed = "[skel]\nallow_unix_sockets = true\n"
+    try:
+        # Each start adds to the same file.
+        for config, reached in ((network, False), (allowed, True)):
+            s = start([run(ask), "Tried."], config=config)
+            s.until(READY)
+            s.say("go")
+            s.until("Tried.", "✓")
+            said = "".join(
+                item["output"]
+                for item in s.server.requests[1]["input"]
+                if item["type"] == "function_call_output"
+            )
+            s.leave()
+            require("online" in said, f"no network: {said[-900:]}")
+            require(("asked" in said) == reached, f"{reached}: {said[-900:]}")
+            if not reached:
+                require("not permitted" in said, f"another error: {said[-900:]}")
+            time.sleep(0.2)
+            require(wrote.exists() == reached, f"the service was asked: {not reached}")
+    finally:
+        service.close()
+        web.close()
+
+
 def shared(start):
     """A linked worktree's session cannot write the repository it shares, where hooks are."""
     s = start(["Unused."])
@@ -1009,6 +1062,7 @@ CASES = {
         earlier,
         worktree,
         shared,
+        services,
         terminated,
         closed,
         unused,

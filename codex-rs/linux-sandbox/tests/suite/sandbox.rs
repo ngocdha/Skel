@@ -33,6 +33,9 @@ mod wslg_tests;
 #[path = "nested_metadata_tests.rs"]
 mod nested_metadata_tests;
 
+#[path = "unix_sockets_tests.rs"]
+mod unix_sockets_tests;
+
 #[path = "root_metadata_tests.rs"]
 mod root_metadata_tests;
 

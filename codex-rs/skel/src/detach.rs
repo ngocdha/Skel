@@ -776,9 +776,9 @@ fn ending(mut stream: UnixStream, answer: &dyn Fn(Answer) -> Reply) -> io::Resul
 /// user's. The folder already keeps both out. This holds where a command finds another way to the
 /// socket.
 ///
-/// It is no wall for a command that has the network and may reach the user's other services: one
-/// that starts programs for it, such as systemd or tmux, gives it the rights of one without a
-/// sandbox.
+/// It is no wall for a command that may use Unix sockets, by the user's setting or on macOS with the
+/// network: a service that starts programs for it, such as systemd or tmux, gives it the rights of
+/// one without a sandbox.
 fn trusted(stream: &tokio::net::UnixStream) -> Option<bool> {
     let peer = stream.peer_cred().ok()?;
     // SAFETY: it only reads this process's user.

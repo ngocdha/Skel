@@ -710,7 +710,11 @@ def sandbox(begin, start):
         _, path = the_socket(s)
         return run(f"{sys.executable} knock.py {path} {control}")
 
-    network = "[sandbox_workspace_write]\nnetwork_access = true\n"
+    # Without the switch no socket is in reach at all, and this checks the hidden folder.
+    network = (
+        "[sandbox_workspace_write]\nnetwork_access = true\n"
+        "[skel]\nallow_unix_sockets = true\n"
+    )
     s = begin([knocks, "Tried."], config=network)
     s.say("try")
     s.until("Tried.")

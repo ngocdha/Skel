@@ -50,6 +50,16 @@
   in a folder below the top of any checkout. Both are read-only now. The stored
   permissions are unchanged, so older sessions resume and requests to the model
   are the same. Checked on Linux; the macOS rule has a test that has not run yet.
+- Sandboxed commands on Linux can no longer use
+  [Unix sockets](docs/skel/README.md#local-services). With network access on they
+  could reach systemd or D-Bus, which start programs outside the sandbox for
+  whoever asks. This too is as old as the fork. Without network access one-way
+  messages still got out, and no longer do.
+  - Profiles with network access lose what needs such a socket in the sandbox:
+    the keyring, `gpg-agent`, Docker, and servers on a Unix socket that a command
+    starts itself. `allow_unix_sockets = true` under `[skel]` brings them back.
+  - Older sessions resume, and requests to the model are the same.
+  - macOS is not covered.
 - Fixed a flaky test in `codex-exec-server`,
   `helper_rechecks_deny_mask_after_parent_replacement`, which failed in 3 of
   6 runs of its test file on a 32-core Linux machine and passes 20 of 20

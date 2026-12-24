@@ -94,6 +94,10 @@ commands that would enter the bubblewrap path.
   network policies block network syscalls; filesystem-restricted policies with
   otherwise unrestricted networking still block `AF_VSOCK` sockets. All filter
   modes block `io_uring` to prevent bypassing socket-family restrictions.
+- Skel only: these filters also block Unix sockets with any network policy,
+  since programs outside the sandbox answer on them. Connected pairs stay,
+  except datagram and raw ones, which can send to any address. The helper's
+  `--allow-unix-sockets` lifts this, apart from managed proxy mode.
 - When bubblewrap is active, the filesystem is read-only by default via `--ro-bind / /`.
 - When bubblewrap is active, writable roots are layered with `--bind <root> <root>`.
 - When bubblewrap is active, protected subpaths under writable roots (for
