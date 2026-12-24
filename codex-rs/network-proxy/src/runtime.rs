@@ -1222,6 +1222,12 @@ impl NetworkProxyState {
             return Ok(false);
         }
 
+        // The sandbox hides this folder from the command that asks, whatever its network may reach:
+        // a process behind one of its sockets acts outside the sandbox.
+        if names_daemon_socket(requested_path) {
+            return Ok(false);
+        }
+
         let guard = self.state.read().await;
         if guard
             .config
@@ -1591,6 +1597,25 @@ impl DomainListKind {
             Self::Allow => network.denied_domains().unwrap_or_default(),
             Self::Deny => network.allowed_domains().unwrap_or_default(),
         }
+    }
+}
+
+/// Whether `path` is in the folder for the sockets of privileged processes, under any name of it.
+fn names_daemon_socket(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(folder) = codex_uds::shared_daemon_socket_directory() else {
+            return true;
+        };
+        // A socket that is not there yet still has a folder that is.
+        let around = || Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?));
+        let resolved = path.canonicalize().ok().or_else(around);
+        path.starts_with(&folder) || resolved.is_some_and(|path| path.starts_with(&folder))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
     }
 }
 
@@ -2926,6 +2951,27 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_folder_of_daemon_sockets_is_known_by_any_name() {
+        let folder = codex_uds::prepare_shared_daemon_socket_directory().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let link = temp.path().join("link");
+        std::os::unix::fs::symlink(&folder, &link).unwrap();
+        for path in [
+            folder.join("x.sock"),
+            link.join("x.sock"),
+            folder
+                .join("../")
+                .join(folder.file_name().unwrap())
+                .join("x"),
+        ] {
+            assert!(names_daemon_socket(&path), "{}", path.display());
+        }
+        assert!(!names_daemon_socket(&temp.path().join("x.sock")));
+        assert!(!names_daemon_socket(Path::new("/no/such/x.sock")));
+    }
+
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn unix_socket_allowlist_resolves_symlinks() {
@@ -2958,6 +3004,10 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn unix_socket_allow_all_flag_bypasses_allowlist() {
+        // But not to the processes that act outside the sandbox.
+        let hidden = codex_uds::shared_daemon_socket_directory()
+            .unwrap()
+            .join("skel-x.sock");
         let state = network_proxy_state_for_policy({
             let mut network = network_settings(&["example.com"], &[]);
             network.dangerously_allow_all_unix_sockets = Some(true);
@@ -2965,6 +3015,8 @@ mod tests {
         });
 
         assert!(state.is_unix_socket_allowed("/tmp/any.sock").await.unwrap());
+        let hidden = hidden.to_str().unwrap();
+        assert!(!state.is_unix_socket_allowed(hidden).await.unwrap());
         assert!(!state.is_unix_socket_allowed("relative.sock").await.unwrap());
     }
 

@@ -151,6 +151,11 @@ impl Approval {
         self.quiet.get_or_insert(now + QUIET);
     }
 
+    /// The terminal that showed it is gone. The next one has yet to.
+    pub(crate) fn unseen(&mut self) {
+        self.quiet = None;
+    }
+
     pub(crate) fn settling(&self, now: Instant) -> bool {
         self.quiet.is_none_or(|until| now < until)
     }

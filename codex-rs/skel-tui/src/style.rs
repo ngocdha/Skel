@@ -5,6 +5,9 @@
 
 use std::fmt::Write as _;
 
+use serde::Deserialize;
+use serde::Serialize;
+
 use crate::text;
 use crate::text::Hue;
 use crate::text::Line;
@@ -46,7 +49,7 @@ pub(crate) const fn panel() -> Style {
 }
 
 /// How many colours the terminal shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Depth {
     None,
     Ansi,
@@ -55,7 +58,7 @@ pub(crate) enum Depth {
 }
 
 /// How styles are written for one terminal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Paint {
     pub(crate) depth: Depth,
     /// Whether the ground is light. `None` when the terminal did not say: then nothing is drawn

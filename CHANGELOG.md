@@ -15,6 +15,34 @@
     `just fmt` formats Rust, the justfile and the Python scripts only.
   - `just argument-comment-lint` now always runs the prebuilt linter. The
     Bazel aspect it used for whole-repository runs is gone.
+- Added the session features of
+  [Phase 7.5](skel-plan.md#phase-75-session-features-and-detach), after ideas
+  from [herdr](https://github.com/herdrdev/herdr). What Skel sends to a model
+  is unchanged. They are checked on Linux only so far.
+  - The window title shows whether Skel works, needs you, is done or failed.
+    It used to be lost after Ctrl+G and Ctrl+Z.
+  - [Alerts](docs/skel/README.md#get-called-back) when an approval waits or a
+    turn ends while the window is out of focus, by the inherited `[tui]`
+    settings, and a command of your own under the new `[skel]` table. An older
+    Skel refuses a home with that table in it.
+  - `skel resume` without an ID takes the latest session of the folder,
+    provider and model. The resume command that Skel prints now has `--cd` where
+    it is needed. `earlier_messages` sets how much is shown again.
+  - [`--worktree BRANCH`](docs/skel/README.md#work-in-a-worktree) works in a Git
+    worktree, and makes it if there is none.
+  - [`--detachable`](docs/skel/README.md#leave-a-session-running) starts a
+    session that outlives its terminal, with `skel resume` to come back and
+    `skel stop` to end it.
+  - [`--ssh HOST`](docs/skel/README.md#work-on-another-machine) works on another
+    machine and comes back to the same session after a lost connection.
+  - The interface's state moved out of the thread that has the terminal, in
+    every session. A slow terminal now gets fewer frames, and the session goes
+    on while your editor is open.
+  - The network proxy never forwards a command to the folder of sockets that
+    the sandboxes hide.
+  - Two new fixtures, [detach](scripts/verify_skel_detach.py) and
+    [SSH](scripts/verify_skel_ssh.py), and a
+    [Stateright model](codex-rs/skel/src/ssh_model.rs) of lost connections.
 - Fixed a flaky test in `codex-exec-server`,
   `helper_rechecks_deny_mask_after_parent_replacement`, which failed in 3 of
   6 runs of its test file on a 32-core Linux machine and passes 20 of 20

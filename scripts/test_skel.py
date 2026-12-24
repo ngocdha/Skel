@@ -65,6 +65,9 @@ CORE_HELPERS = ["codex-rmcp-client", "codex-message-board-mcp"]
 VERIFIERS = [
     ("verify_skel.py", "--cli", "skel"),
     ("verify_skel_tui.py",),
+    # The same, with sessions that outlive their terminal, and over a stand-in for SSH.
+    ("verify_skel_detach.py",),
+    ("verify_skel_ssh.py",),
     ("verify_agent_routes.py",),
     ("verify_skel_chat.py",),
     ("verify_skel_hosted_responses.py",),

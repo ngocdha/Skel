@@ -221,10 +221,11 @@ around the composer is redrawn.
 | Esc | Stop the turn and the command it is waiting for. Servers that earlier commands left running stay. |
 | Ctrl+O | Open or fold thoughts, long output and long diffs of the last turn. |
 | Ctrl+G | Write the prompt in `$VISUAL` or `$EDITOR`. |
+| Ctrl+Q | Leave a [session that can detach](#leave-a-session-running), which goes on. |
 | Ctrl+C twice, Ctrl+D | Leave. |
 
 Type `@` to name a project file and `/` for the commands: `/help`, `/status`,
-`/copy`, `/compact` and `/quit`.
+`/copy`, `/compact` and `/quit`. A session that can detach also has `/detach`.
 
 - **Answers.** Text and thoughts appear when a response is complete, not word
   by word. Skel processes a response only once all of it has arrived. Command
@@ -241,17 +242,177 @@ Type `@` to name a project file and `/` for the commands: `/help`, `/status`,
   the footer shows the branch without counts, because counting would run it.
 - **Colours.** They follow `COLORTERM`, `TERM` and `NO_COLOR`. Set
   `animations = false` under `[tui]` in `config.toml` to stop all motion.
+- **Window title.** It says what the session is at, then its folder:
+  `● working`, `▲ needs you`, `✓ done` or `✗ failed`. A key press turns the
+  last two back to `╱ skel`. GNU Screen gets plain ASCII.
 - **Plain prompt.** `--plain` keeps the line prompt. Skel also uses it when
   `TERM` is unset or `dumb`, or a standard stream is not a terminal. `skel
   exec`, `--json` and piped input are unchanged.
 
+### Get called back
+
+Skel alerts you when an approval waits for a second, and when a turn finishes
+or fails, but only while its window is out of focus. A turn that you stopped,
+or that a kept message follows at once, is no reason to call. Notifications
+name the folder and never a command or an answer.
+
+- **How.** Ghostty, iTerm2, kitty, WezTerm and Warp get a desktop
+  notification. Other terminals, tmux, Zellij and GNU Screen get the bell.
+- **Settings.** Skel reads the stock ones under `[tui]`:
+
+  | Setting | Values |
+  | --- | --- |
+  | `notifications` | `true` (default), `false`, or a list of `"approval-requested"` and `"agent-turn-complete"` |
+  | `notification_method` | `"auto"` (default), `"osc9"`, `"osc777"` or `"bel"` |
+  | `notification_condition` | `"unfocused"` (default) or `"always"` |
+
+- **While your editor is open** with Ctrl+G, only the command below calls you.
+- **When focus is unknown** Skel stays silent. Some terminals report the focus
+  only when it changes, so leave the window once and come back. tmux reports it
+  only with `set -g focus-events on`, set before you attach. Without that, use
+  `notification_condition = "always"`. A notification method that you choose
+  yourself needs `set -g allow-passthrough on` in tmux.
+- **A command of yours** can play a sound or message a phone. Name it in the
+  Skel home, in `config.toml` or a profile:
+
+  ```toml
+  [skel]
+  alert_command = ["sh", "-c", "notify-send Skel \"$SKEL_ALERT in $SKEL_ALERT_FOLDER\""]
+  ```
+
+  `SKEL_ALERT` is `needs-approval`, `finished` or `failed`. The command runs in
+  the Skel home, has ten seconds, and gets no inference credentials. Other
+  variables, such as `GITHUB_TOKEN`, stay. It ends when you leave Skel. With
+  `notifications = false` it still runs, and with `notifications = []` nothing
+  does.
+
+`[skel]` counts only in your own files. In a trusted project's
+`.codex/config.toml` it is ignored with a warning, and in `/etc/codex` without
+one. A trusted project can change the `[tui]` settings, so it can change when
+your command runs, but not which one. Alerts are for the terminal interface:
+`exec`, `--json` and `--plain` send none. A Skel from before this setting
+refuses a home that has `[skel]` in it.
+
+### Work in a worktree
+
+```sh
+skel --profile NAME --worktree BRANCH
+```
+
+This starts the session in the Git worktree that has `BRANCH` checked out, in
+the same subfolder you are in. If there is none, Skel makes one under
+`~/.skel-worktrees`, or beside `SKEL_HOME` if you moved that. A branch that
+does not exist is made too: from the one remote that has it, else from the
+current commit. Skel never deletes a worktree or a branch.
+
+- **Programs.** The repository's hooks do not run. If its own configuration
+  names a filter program that a checkout would run, as `git lfs install
+  --local` does, Skel stops and prints the `git worktree add` command for you.
+  Filters from your own Git configuration run as usual.
+- **Not supported.** Submodules, repositories kept apart from their files, and
+  files that a partial clone has yet to fetch. Git 2.36 or later is needed.
+- **Commits** ask for approval, as they do in the main checkout, because the
+  sandbox keeps Git's own folder read-only.
+
+### Leave a session running
+
+```sh
+skel --profile NAME --detachable
+```
+
+A session started this way goes on when its window closes, when the SSH
+connection drops or when you press Ctrl+Q. Other sessions still stop with their
+terminal.
+
+| Command | What it does |
+| --- | --- |
+| `skel resume --profile NAME [ID]` | Come back. The last messages, the last turn, a draft and any approval are there. Without an ID it is the latest session of the folder. |
+| `skel resume --profile NAME --take-over [ID]` | Move the session here from another terminal. One terminal has it at a time. |
+| `skel stop [ID]` | End it as Ctrl-C would. Without an ID it is the one session of this folder. `--cd DIR` names another folder. |
+
+- **Approvals wait.** Nothing answers one but a key in the terminal that shows
+  it. Your alert command still calls you.
+- **It ends by itself** once its turn is done, no message or draft waits and
+  every command it left running has ended. Then `skel resume` goes on from what
+  was saved. After a failed turn it waits, because only the screen shows why.
+- **A server that a command started keeps the session**, since ending it would
+  stop the server too. Use `skel stop`.
+- **The environment stays** as it was at the start. After a new SSH login a
+  forwarded agent has another socket, so `git push` over it can fail.
+- **Updates.** A session goes on with the Skel it was started with. A newer one
+  that cannot show it says so and leaves it running.
+- **Logout.** A system with `KillUserProcesses=yes` in `logind.conf` ends the
+  session with your login. Start it with `systemd-run --user --scope` there.
+
+Each session has one process, `skel --host`, and nothing else runs in the
+background. It is reached by a socket in `/tmp/codex-daemon-UID`, which only
+your user can open and which every sandbox hides from the commands it runs.
+What such a process says on its error output goes to
+`SKEL_HOME/detached/ID.log`, which is removed when the session ends in order.
+
+The socket is no wall against commands that run without a sandbox, such as
+those you approved or an allow rule matched: they have your own rights. With
+network access on, a sandboxed command can also reach your other local
+services, and one that starts programs for it, such as systemd or tmux, gives
+it the same rights.
+
+### Work on another machine
+
+Skel, its profiles, keys and sessions are on the other machine. This one only
+runs your own `ssh`.
+
+```sh
+skel --ssh HOST --profile NAME --cd project
+```
+
+`HOST` is what you would give `ssh`, and `--cd` is a folder there, taken from
+your home. The session [can detach](#leave-a-session-running). When the
+connection is lost, Skel connects again after half a second, then waits longer
+each time, up to two minutes. Enter tries at once and Ctrl+C stops trying; the
+session goes on there either way. It is always the same session, no command
+runs twice and no prompt is sent twice.
+
+- **Come back later** with `skel --ssh HOST --profile NAME resume [ID]`. With
+  an ID the folder is known. Without one, name it with `--cd`.
+- **What is not tried again:** a login that fails before the session was first
+  reached, a missing Skel there, and any end of the session itself.
+- **Logins, host keys and connection settings** are `ssh`'s. Skel adds only what
+  you did not set: a keepalive that notices a dead network in little over a minute, a
+  20-second limit to connect, and a command that says the login is done. If you
+  share connections (`ControlPath`) without a `ServerAliveInterval`, Skel logs
+  in on its own, since a shared one would not notice a dead network.
+- **Keys.** A command over SSH does not read your interactive shell's files, so
+  `export HOSTED_RESPONSES_API_KEY=…` in `.bashrc` may not count. Put the
+  variable in `SKEL_HOME/.env` there.
+- **Finding Skel.** It is looked for in `PATH`, `~/.local/bin`, `~/.cargo/bin`,
+  `/opt/homebrew/bin` and `/usr/local/bin`. Skel is never installed or updated
+  there, and nothing is copied.
+- **Attestations** such as `--verified-chatgpt-account` are for the account on
+  the other machine. They are sent again with each connection.
+- **To end a session there** use `skel --ssh HOST stop [ID]`. `exec`, `--json`
+  and `--plain` are not for `--ssh`. Use `ssh HOST skel …`.
+
+The plain form works too: `ssh -t HOST skel --profile NAME --detachable`. After
+a drop, run it again with `resume`. SSH passes on `TERM` but not the other
+variables that name the terminal, so only Ghostty, kitty and a WezTerm that
+sets its own `TERM` get notifications. The others get the bell.
+
+### How the interface is built
+
 The interface is the [`skel-tui`](../../codex-rs/skel-tui/src/lib.rs) crate.
 It knows the engine only through the events and requests in that file.
+Its state and its drawing stay with the session, and
+[`relay.rs`](../../codex-rs/skel-tui/src/relay.rs) is all that runs at the
+terminal: it writes what it is sent and passes on keys. In an ordinary session
+the two are threads of one process. In one that can detach a socket is between
+them ([`detach.rs`](../../codex-rs/skel/src/detach.rs)).
 [`skel/src/tui/bridge.rs`](../../codex-rs/skel/src/tui/bridge.rs) translates
 between them and Core, and [`skel/src/tui.rs`](../../codex-rs/skel/src/tui.rs)
 carries out what it says. A
 [model](../../codex-rs/skel/src/tui/model.rs) checks both in every order that
-keys and events can meet. After a change to either, or to how Core runs turns,
+keys and events can meet, also while the terminal goes and comes. A
+[second one](../../codex-rs/skel/src/ssh_model.rs) checks that no order of lost
+connections starts a session twice. After a change to either, or to how Core runs turns,
 stops, approvals or commands, run it from `codex-rs`:
 
 ```sh
@@ -288,11 +449,21 @@ cannot answer, so there each request counts as a denial.
 ## Resume safely
 
 Run `skel resume --profile NAME THREAD_ID` from the original working directory.
-From another directory, pass the original location explicitly.
+From another directory, pass the original location explicitly. Skel prints the
+whole command as you leave.
 
 ```sh
 skel resume --profile NAME --cd /path/to/original/directory THREAD_ID
 ```
+
+Without `THREAD_ID`, Skel resumes the session that last started a turn with this
+folder, provider and model. Unattended runs count too. If that one fails a check
+below or is open elsewhere, Skel says which it was and stops: it never takes an
+older one instead. This needs the terminal interface, and a prompt on the command
+line still needs an ID.
+
+A resumed session shows its last 12 messages. Change the number with
+`earlier_messages` under `[skel]` in your own `config.toml`.
 
 `--cd DIR` (or `-C DIR`) also works for new interactive and `exec` sessions.
 Skel resolves relative paths and symlinks before loading project settings,
@@ -1621,6 +1792,8 @@ python3 scripts/verify_skel.py --cli stock --binary "$stock"
 python3 scripts/verify_skel.py --cli skel --binary "$agent"
 python3 scripts/verify_skel.py --cli skel --binary "$agent" --case startup
 python3 scripts/verify_skel_tui.py --binary "$agent"
+python3 scripts/verify_skel_detach.py --binary "$agent"
+python3 scripts/verify_skel_ssh.py --binary "$agent"
 python3 scripts/verify_agent_routes.py --binary "$agent"
 python3 scripts/verify_skel_chat.py --binary "$agent"
 python3 scripts/verify_skel_hosted_responses.py --binary "$agent"

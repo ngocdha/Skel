@@ -17,11 +17,12 @@ use crate::tool::home;
 const NOTICE: Duration = Duration::from_secs(4);
 
 /// The commands `/` offers, each with what it does.
-pub(crate) const COMMANDS: [(&str, &str); 5] = [
+pub(crate) const COMMANDS: [(&str, &str); 6] = [
     ("help", "the keys and the commands"),
     ("status", "the session, its limits and how to resume it"),
     ("copy", "put the last answer in the clipboard"),
     ("compact", "replace older context with a summary now"),
+    ("detach", "leave; the session goes on without a terminal"),
     ("quit", "leave; the session can be resumed"),
 ];
 
@@ -35,6 +36,7 @@ ctrl+o         open or fold thoughts, long output and long diffs
 ctrl+g         write the prompt in $EDITOR
 ctrl+_         undo
 ctrl+z         suspend
+ctrl+q         leave a session started with --detachable, which goes on
 ctrl+c twice   leave
 
 @name          a file of the project
@@ -49,6 +51,16 @@ pub(crate) enum Offer {
 
 impl App {
     pub(crate) fn key(&mut self, key: KeyEvent, now: Instant) -> Option<Action> {
+        let action = self.pressed(key, now);
+        self.seen(now);
+        action
+    }
+
+    fn pressed(&mut self, key: KeyEvent, now: Instant) -> Option<Action> {
+        // Also while something waits for an answer, which is one reason to leave.
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('q') {
+            return self.detach(now);
+        }
         if let Some(approval) = self.approvals.front_mut() {
             if let Some(picked) = approval.key(key, now) {
                 self.picked(picked);
@@ -158,6 +170,7 @@ impl App {
                 Some(answer) => return Some(Action::Copy(answer.to_string())),
                 None => self.notice("no answer to copy yet".into(), now),
             },
+            "detach" => return self.detach(now),
             "compact" if self.turn.is_some() => {
                 self.notice("the turn is running: stop it first".into(), now);
             }
@@ -167,6 +180,17 @@ impl App {
             "compact" => self.outbox.push(Request::Compact),
             _ => return Some(Action::Quit),
         }
+        None
+    }
+
+    fn detach(&mut self, now: Instant) -> Option<Action> {
+        if self.session.detachable {
+            return Some(Action::Detach);
+        }
+        self.notice(
+            "only a session started with --detachable goes on".into(),
+            now,
+        );
         None
     }
 
@@ -188,10 +212,7 @@ impl App {
             tokens(usage.output)
         );
         let folder = home(&session.cwd);
-        let resume = format!(
-            "skel resume --profile {} {}",
-            session.profile, session.thread_id
-        );
+        let resume = session.resume();
         let rows = [
             ("version", session.version.as_str()),
             ("model", &model),
@@ -214,11 +235,12 @@ impl App {
         self.notice = Some((text, now + NOTICE));
     }
 
-    pub(crate) fn paste(&mut self, text: &str) {
+    pub(crate) fn paste(&mut self, text: &str, now: Instant) {
         match self.approvals.front_mut() {
             Some(approval) => approval.paste(text),
             None => self.composer.paste_text(text),
         }
+        self.seen(now);
     }
 
     /// The commands the composer's `/` could start, or the files its `@` word could name.
@@ -234,6 +256,7 @@ impl App {
         COMMANDS
             .iter()
             .filter(|(name, _)| name.starts_with(typed))
+            .filter(|(name, _)| self.session.detachable || *name != "detach")
             .map(|(name, does)| Offer::Command(name, does))
             .collect()
     }

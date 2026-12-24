@@ -88,6 +88,12 @@ async fn mount(server: &MockServer) -> Result<KeyPair> {
     Ok(pair)
 }
 
+/// The store, once nothing holds its lock. The tests share a process, and a program that another
+/// one starts has a copy of every open file for a moment, locks and all.
+fn opened(home: &Path) -> Result<Store> {
+    Store::open_waiting(home, Duration::from_secs(5))
+}
+
 #[test]
 fn validates_signature_issuer_audience_expiry_and_nonce() -> Result<()> {
     let (pair, jwks) = keys()?;
@@ -129,7 +135,7 @@ async fn exchange_refresh_catalog_and_revocation_use_only_registered_client() ->
     let server = MockServer::start().await;
     let api = fixture(&server);
     let pair = mount(&server).await?;
-    let mut store = Store::open(home.path())?;
+    let mut store = opened(home.path())?;
     let host = store.data.ext_agent_host_id.clone();
     assert!(Store::open(home.path()).is_err());
     token(
@@ -141,7 +147,7 @@ async fn exchange_refresh_catalog_and_revocation_use_only_registered_client() ->
     .await;
     api.exchange(&mut store, "work", grant()).await?;
     drop(store);
-    let mut store = Store::open(home.path())?;
+    let mut store = opened(home.path())?;
     assert_eq!(store.data.ext_agent_host_id, host);
     assert_eq!(store.data.active.as_deref(), Some("work"));
     token(&server,200,json!({"access_token":"rotated","refresh_token":"second","expires_in":3600,"token_type":"Bearer"})).await;
@@ -204,14 +210,14 @@ async fn exchange_refresh_catalog_and_revocation_use_only_registered_client() ->
 #[tokio::test]
 async fn failed_exchange_keeps_registration_and_does_not_replace_account() -> Result<()> {
     let home = tempfile::tempdir()?;
-    let mut store = Store::open(home.path())?;
+    let mut store = opened(home.path())?;
     let server = MockServer::start().await;
     let api = fixture(&server);
     let pair = mount(&server).await?;
     token(&server, 400, json!({"error":"invalid_grant"})).await;
     assert!(api.exchange(&mut store, "work", grant()).await.is_err());
     drop(store);
-    let mut store = Store::open(home.path())?;
+    let mut store = opened(home.path())?;
     assert_eq!(store.data.accounts["work"].client_id, CLIENT);
     assert!(store.data.active.is_none());
     for user in ["original", "other"] {
@@ -249,7 +255,7 @@ async fn failed_exchange_keeps_registration_and_does_not_replace_account() -> Re
 #[tokio::test]
 async fn only_terminal_refresh_failure_clears_the_selected_tokens() -> Result<()> {
     let home = tempfile::tempdir()?;
-    let mut store = Store::open(home.path())?;
+    let mut store = opened(home.path())?;
     let server = MockServer::start().await;
     let api = fixture(&server);
     let pair = mount(&server).await?;
@@ -288,7 +294,7 @@ async fn only_terminal_refresh_failure_clears_the_selected_tokens() -> Result<()
 #[tokio::test]
 async fn catalog_rejects_redirects_denial_and_quota_without_retry_or_fallback() -> Result<()> {
     let home = tempfile::tempdir()?;
-    let mut store = Store::open(home.path())?;
+    let mut store = opened(home.path())?;
     let server = MockServer::start().await;
     let api = fixture(&server);
     let pair = mount(&server).await?;
@@ -340,7 +346,7 @@ async fn catalog_rejects_redirects_denial_and_quota_without_retry_or_fallback() 
 #[tokio::test]
 async fn refresh_that_loses_plan_permission_stops_before_catalog() -> Result<()> {
     let home = tempfile::tempdir()?;
-    let mut store = Store::open(home.path())?;
+    let mut store = opened(home.path())?;
     let server = MockServer::start().await;
     let api = fixture(&server);
     let pair = mount(&server).await?;
@@ -382,7 +388,7 @@ async fn refresh_that_loses_plan_permission_stops_before_catalog() -> Result<()>
 #[tokio::test]
 async fn refresh_that_fails_validation_keeps_only_the_rotated_refresh_token() -> Result<()> {
     let home = tempfile::tempdir()?;
-    let mut store = Store::open(home.path())?;
+    let mut store = opened(home.path())?;
     let server = MockServer::start().await;
     let api = fixture(&server);
     let pair = mount(&server).await?;
@@ -409,7 +415,7 @@ async fn refresh_that_fails_validation_keeps_only_the_rotated_refresh_token() ->
         .context("untrusted identity")?;
     assert!(error.to_string().contains("identity token"), "{error}");
     drop(store);
-    let mut store = Store::open(home.path())?;
+    let mut store = opened(home.path())?;
     let creds = store.data.accounts["work"]
         .credentials
         .as_ref()
@@ -450,7 +456,7 @@ async fn refresh_that_fails_validation_keeps_only_the_rotated_refresh_token() ->
 #[tokio::test]
 async fn launch_refreshes_a_token_with_less_than_the_floor_left() -> Result<()> {
     let home = tempfile::tempdir()?;
-    let mut store = Store::open(home.path())?;
+    let mut store = opened(home.path())?;
     let server = MockServer::start().await;
     let api = fixture(&server);
     let pair = mount(&server).await?;
@@ -486,7 +492,7 @@ async fn launch_refreshes_a_token_with_less_than_the_floor_left() -> Result<()> 
 /// Sign in with a token that has `expires_in` seconds left, then release the lock.
 async fn signed_in(server: &MockServer, home: &Path, expires_in: i64) -> Result<()> {
     let pair = mount(server).await?;
-    let mut store = Store::open(home)?;
+    let mut store = opened(home)?;
     token(
         server,
         200,

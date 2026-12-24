@@ -72,8 +72,8 @@ skel resume --profile device THREAD_ID
 
 | Owner | Responsibility |
 | --- | --- |
-| New `codex-rs/skel/` | Arguments, input, plain terminal rendering, JSONL, approval UI, interrupt, exit status and shutdown. No persistent daemon. |
-| New `codex-rs/skel-tui/` | The terminal interface, forked from Localix CLI and laid out like pi-open-tui. It knows the engine only through its own events and requests, and depends on no workspace crate. |
+| New `codex-rs/skel/` | Arguments, input, plain terminal rendering, JSONL, approval UI, interrupt, exit status and shutdown. No shared or always-on daemon; see the [background rule](#background-sessions). |
+| New `codex-rs/skel-tui/` | The terminal interface, forked from Localix CLI and laid out like pi-open-tui. It knows the engine only through its own events and requests, and depends on no workspace crate. Its state and drawing stay with the session. The terminal's side only relays, so a session can outlive it. |
 | [Core API](codex-rs/core-api/src/lib.rs#L66) and [ThreadManager](codex-rs/core/src/thread_manager.rs#L1592) | Thread lifecycle, context, model turns, tool routing, verification events and rollouts. Use direct imports from core and protocol where the facade omits types. |
 | [Model client](codex-rs/core/src/client.rs#L3016) and [codex-api](codex-rs/codex-api/src/endpoint/session.rs#L19) | Choose one wire API per session. Keep both HTTP clients in process and reuse transport, authentication and cancellation. |
 | [Tool orchestrator](codex-rs/core/src/tools/orchestrator.rs#L44), executor and [helper dispatch](codex-rs/arg0/src/lib.rs#L110) | Authorize, sandbox, execute and capture results once for either protocol. Keep validated patches and resumable commands. |
@@ -87,6 +87,25 @@ mutations. Defer a plugin API, multi-agent scheduler, repository index, editable
 transcript, automatic model routing and full-screen UI. The terminal
 interface added on 24 December 2026 is not full-screen: it prints finished
 work into the scrollback and redraws only the rows around the composer.
+
+### Background sessions
+
+**Decided on 24 December 2026.** No shared or always-on daemon. A session may
+keep running in the background only when the user asks, and its process ends
+with the session. This narrows "no persistent daemon", which had stood since
+the first thin CLI without a recorded reason.
+
+- **Why not a shared daemon.** One crash or one outdated process would affect
+  every session, and it would hold credentials and settings while idle.
+- **Why allow one process per session.** Closing the terminal or losing SSH
+  cancels the turn today. The conversation can be resumed, but the
+  interrupted work is lost.
+- **What stays.** Unless the user asked for a session that can detach,
+  closing the terminal still cancels the turn and stops its commands as it
+  does now. Each process still runs one thread with serial mutations.
+
+[Phase 7.5](#stage-b-detach-and-reattach) builds it, and its
+[SSH stage](#stage-c-ssh-machines) relies on it.
 
 ### Keep Core whole
 
@@ -145,7 +164,8 @@ days** to the first thin Responses host and **13.5–23** through Phase 4,
 including the Phase 2.6 prototype. If Phase 3.5 proceeds, add **2–4 days**
 and re-estimate qualification work from the prototype results.
 
-**The remaining phases run in the order 4, 6, 5, 7, 8, 9.** On 16 December
+**The remaining phases run in the order 4, 6, 5, 7, 7.5, 8, 9.** Stages B
+and C of Phase 7.5 can finish later and do not hold up Phases 8 and 9. On 16 December
 2026 the deletions in Phase 6 moved ahead of Phase 5. The numbers stay the
 same so that existing links and records still make sense. A trial left Skel's
 Linux dependency tree identical, so deleting first does not disturb
@@ -183,6 +203,7 @@ checks are in the [plan history](skel-history.md).
 | [6. Remove unused applications](skel-history.md#phase-6-remove-unused-applications) | 3–6 | Runs before Phase 5. The outer applications go first, then the optional runtimes, in two commits. Core stays whole. Skel's dependency tree is unchanged, the Linux suite passes and Core's own tests are accounted for. |
 | [5. Minimal prompt, minimal toolset and model-managed context](#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context) | Scope after Phase 4 | Stage A adopts the short prompt and the four tools. Stage B adopts model-chosen checkpoints with a context meter and must also pass a Stateright model check of the tool journal. Each becomes the default once it works through DeepSeek V4.1 Flash, on the repository Phase 6 leaves. No performance is measured here. |
 | [7. Simplify the remaining repository](#phase-7-simplify-the-remaining-repository) | 2–4 | Product-only build, install and CI. The model catalog is trimmed once Phase 5 has settled the prompt. No further Core cuts. |
+| [7.5. Session features and detach](#phase-75-session-features-and-detach) | Built, macOS open | Stage A adds six small features to the interface and command line and leaves every model request unchanged. Stage B lets a session detach when the user asks. Stage C uses that to work on another machine over SSH. Only Stage A comes before Phase 8. |
 | [8. Requalify context management after pruning](#phase-8-requalify-context-management-after-pruning) | Up to 2 | The Phase 5 Stage B fixtures and model check pass on the Phase 7 build. The live DeepSeek checks are repeated only if Phase 7 changed what Skel sends. |
 | [9. Benchmark and release](#phase-9-benchmark-and-release) | 3–5, plus the workload | The task set and runner, paired results for the Phase 5 defaults, compatibility record and tested rollback |
 
@@ -1700,11 +1721,230 @@ numbers as an artifact. The recorded list had drifted already: it lacked
 `skel-tui`. [release.md](docs/skel/release.md#build-report) has the
 commands.
 
+### Phase 7.5. Session features and detach
+
+**Built on 24 December 2026, and checked on Linux only.** The
+[status](#status-of-phase-75) at the end lists what is still to be checked. The
+ideas come from
+[herdr](#design-precedents), a terminal multiplexer for coding agents. Skel
+takes the parts that help a person follow and return to its own sessions,
+on this machine or over SSH. Panes, a combined view of several machines,
+plugins and agents that control other agents stay out. None of this phase may
+change the prompt, the tools or any other part of a model request.
+
+Use herdr as the reference for behaviour, and check its source before settling
+a detail. It is under Apache 2.0, so code taken from it needs its notice kept.
+The links below are pinned to the commit reviewed.
+
+#### Stage A. Six small features
+
+1. **Window title.** Show working, needs you, done or idle, then the folder.
+   - Give each state its own symbol, not only a colour, and do not animate it.
+     A failed turn got a fifth state, since a check mark would be wrong.
+     herdr separates [done from idle](https://github.com/herdrdev/herdr/blob/fc0f99a5c54e40e60270c4f91c20ebaef03bb924/docs/next/website/src/content/docs/concepts.mdx) by whether the user has
+     looked yet. Skel returns to idle at the next key.
+   - Write the title only when it changes, in plain ASCII under GNU Screen.
+   - Set it again after the editor and after a suspend. Today it is lost: a
+     pseudo-terminal run on 24 December 2026 showed Ctrl+G handing the title
+     back and never setting it again. Ctrl+Z uses the same code.
+2. **Alerts.** Alert when an approval opens, or when a turn finishes or fails,
+   but not when the user stopped it.
+   - Wait one second and check that the state still holds, as herdr's
+     [notification policy](https://github.com/herdrdev/herdr/blob/fc0f99a5c54e40e60270c4f91c20ebaef03bb924/src/client/shell/notification_policy.rs) does by
+     default. A queued message can start the next turn at once.
+   - Alert only when the terminal has reported losing focus. Treat unknown
+     focus as focused, also as herdr does. Ask for focus reports after the
+     startup query for the background colour, or a report would cut off text
+     typed during it.
+   - Use the inherited `[tui]` settings `notifications`,
+     `notification_method` and `notification_condition`, which Skel parses
+     and ignores today. The stock notifier deleted in `7cf3897f98` is the
+     reference for which terminals take a desktop notification, with herdr's
+     [terminal notifier](https://github.com/herdrdev/herdr/blob/fc0f99a5c54e40e60270c4f91c20ebaef03bb924/src/terminal_notify.rs) as a second one. Ring the
+     bell in the others and in tmux. herdr sends nothing in the others.
+   - Keep the text generic. Commands and answers must not reach a
+     notification history.
+3. **`skel resume` without an ID.** Open the latest session with this folder,
+   provider and model. Every existing resume check still applies.
+   - If that session fails a check or is open elsewhere, say so. Never fall
+     back to an older one.
+   - A prompt still needs an ID, so a mistyped ID is not taken for a prompt.
+   - Batch runs count, because Skel records them with the same source as
+     interactive sessions. Document that.
+4. **Alert command.** Run a command the user names on the same events and
+   under the same rules, for example to play a sound or message a phone. herdr
+   plays sounds itself, and a command saves Skel an audio player.
+   - Pass only the event and the folder, never prompts, answers or commands.
+     Keep inference credentials out of its environment.
+   - Read it from the user's own settings only. A project must not be able to
+     name a command. Codex's `notify` stays off: it fires only when a turn
+     finishes and passes the prompts and the answer.
+   - Run it in the background with a time limit and ignore its failure.
+5. **`skel --worktree BRANCH`.** Create or reuse a Git worktree for the
+   branch, then start there as `--cd` would.
+   - Check out an existing branch or create a new one, as herdr's
+     [worktree action](https://github.com/herdrdev/herdr/blob/fc0f99a5c54e40e60270c4f91c20ebaef03bb924/docs/next/website/src/content/docs/configuration.mdx) does.
+   - Put it outside `SKEL_HOME`, where Skel refuses sandboxed runs. herdr can
+     delete worktrees. Skel never does.
+   - Turn off the repository's hooks for that Git command. Settle how to treat
+     filter programs named in the checkout's own configuration, which the
+     footer already refuses to run. **Settled:** Skel refuses before it makes
+     anything, and prints the command to run by hand. Checking the files out
+     without the filter would leave the model with Git LFS pointers. Filters
+     from the person's own configuration run.
+   - Take no worktree from Git's list alone. The list is files of the
+     repository, which can name any folder.
+   - Print `--cd` in the resume hint whenever the session needs it. The hint
+     leaves it out today for every session.
+6. **More history on resume.** Make the number of earlier messages shown a
+   setting. It is fixed at 12 in [tui.rs](codex-rs/skel/src/tui.rs). They come
+   from the saved session, so nothing new is stored. herdr can save the screen
+   itself, but leaves that [off by default](https://github.com/herdrdev/herdr/blob/fc0f99a5c54e40e60270c4f91c20ebaef03bb924/docs/next/website/src/content/docs/session-state.mdx) because output
+   can hold secrets. Past commands and their output stay out of scope.
+
+**Left for later.** A `skel sessions` list could show which sessions are open
+from the locks Skel already holds. Add it if finding a session is still hard
+after item 3.
+
+**Exit check.** Unit tests cover each state, setting and focus rule. The
+[terminal fixture](scripts/verify_skel_tui.py) accepts the new sequences and
+covers the title after the editor, a queued message, unknown focus, and focus
+reporting turned off on exit. Resume cases cover no saved session, a batch
+run, another model and a session open elsewhere. A project that names an alert
+command starts nothing, and the [startup fixture](scripts/verify_skel_startup.py)
+still passes. The first request on both release routes is identical before and
+after, apart from random IDs. All of it passes on Linux and macOS, and alerts
+are tried by hand in one terminal that shows notifications and in tmux.
+
+#### Stage B. Detach and reattach
+
+A session started so that it can detach keeps working after its terminal
+closes. The [background rule](#background-sessions) sets the limits. herdr's
+[detach](https://github.com/herdrdev/herdr/blob/fc0f99a5c54e40e60270c4f91c20ebaef03bb924/docs/next/website/src/content/docs/persistence-remote.mdx) is the reference for what the user sees. The
+process model differs: herdr keeps every pane in one background server.
+
+- **Opt-in.** The user asks for it when starting the session. Every other
+  session behaves as it does today.
+- **One process per session.** It runs one thread and ends with the session.
+  Nothing starts at login or stays to wait for new sessions.
+- **Coming back.** `skel resume`, with or without an ID, attaches to a session
+  that is still running and resumes one that is not. One terminal is attached
+  at a time. It shows the recent conversation, what is running and any
+  approval that waits.
+- **Approvals wait.** With no terminal attached, a request is neither granted
+  nor denied, and the turn pauses. The half-second guard against stray keys
+  starts again when the card is drawn in the new terminal. The Stage A alert
+  command tells the user that Skel is waiting.
+- **Stopping.** A command must stop a detached session without attaching, with
+  the same shutdown as Ctrl-C.
+- **The socket.** Keep it in a folder only the user can open and check that
+  the peer is the same user. A sandboxed command must not be able to attach or
+  answer an approval, including under a profile that allows network. An
+  unsandboxed command has the user's own rights, so state that limit in the
+  documentation.
+- **Updates.** A newer binary that meets an older running session says so and
+  leaves it running. herdr also asks before it replaces a running server.
+
+**Settled while building:**
+
+| Question | Answer |
+| --- | --- |
+| Where to split the process | At the terminal. The session's own process keeps the interface's whole state and draws it, and the terminal's process writes the frames and passes on keys. Drafts, kept messages and approvals then need no protocol of their own to survive, and an ordinary session runs the same code in one process. Splitting at the events, as first proposed, would have needed a replayed journal and a second home for each queue. |
+| What a detached session does when its turn ends | It ends once nothing waits: no turn, kept message, draft, approval, failure that nobody saw, or running command. A server that a command left running therefore keeps the session. |
+| The socket | In `/tmp/codex-daemon-UID`, which the Linux and macOS sandboxes inherited from Codex already hide. A rule of Skel's own would have changed the route digest and the prompt. |
+| Versions | Only the terminal protocol has to match, so a newer Skel can show most older sessions. |
+| Platforms | Linux and macOS. |
+
+**Exit check.** Fixtures close the terminal during a model response, a command
+and an approval, then reattach and find each result once. They also cover a
+second terminal, a crash while detached, a stop while detached, a mismatched
+version and a sandboxed command that tries the socket. The Stateright model of
+the interface gains detach and attach in every order, and no approval is ever
+answered without a key pressed in an attached terminal. An ordinary session
+still stops with its terminal. Stage B stays off by default and out of the
+release until this passes on Linux and macOS.
+
+#### Stage C. SSH machines
+
+Work on another machine from this one, and keep the work when the connection
+drops. It needs Stage B. Skel, its profiles, credentials and sessions live on
+the remote machine, and the local side only runs the user's own `ssh`.
+
+1. **Document the plain form first.** `ssh -t HOST skel --profile NAME` needs no
+   new code. Cover a remote `PATH` without Skel, how to reattach, and alerts:
+   SSH passes on `TERM` but not the other variables that name the terminal, so
+   some terminals get the bell in place of a notification.
+2. **Add `skel --ssh HOST`.** It runs the same command, starts the session so
+   that it can detach, and attaches again after a lost connection.
+   - Retry only when `ssh` itself failed, which it reports as status 255, and
+     never when Skel ended. Wait longer after each failure, up to two minutes,
+     as herdr's [saved machines](https://github.com/herdrdev/herdr/blob/fc0f99a5c54e40e60270c4f91c20ebaef03bb924/docs/next/website/src/content/docs/connecting-machines.mdx) do.
+   - Always attach to the same session. A retry must never start a second one
+     or send a prompt twice.
+   - Leave authentication, host keys and connection settings to OpenSSH. Take
+     host names from the user's SSH configuration and keep no list of machines.
+   - Never install or update Skel on the remote machine, and never copy
+     profiles or keys to it. herdr offers to install itself. Skel says what is
+     missing and stops.
+   - Refuse a host that starts with `-`, and quote what the remote shell reads.
+
+**Left out.** herdr's one window for several machines, with a combined agent
+list, needs a client that stays connected to each of them. Use one terminal
+per machine. Reconsider a `skel sessions --ssh HOST` list if `skel sessions`
+is built.
+
+**Settled:** the local side chooses the session's ID, which Core can reserve, and
+sends the same command each time: show that session if it runs, resume it if it
+was saved, else start it. The connections are numbered, so one that lingers on
+the other machine never takes the session from a newer one. For `resume` without
+an ID the other machine remembers the choice for that visitor. The
+[model](codex-rs/skel/src/ssh_model.rs) shows that the lock, the second look for
+a saved file and the numbers are each needed.
+
+**Exit check.** A fixture puts a stand-in for `ssh` in front of a local Skel.
+It drops the connection while starting, during a command and during an
+approval, and each time the same session returns with every command run once.
+It also covers a remote machine without Skel, a failed login, a normal exit
+and a hostile host name. One live run between Linux and macOS survives a real
+network interruption.
+
+#### Status of Phase 7.5
+
+| Checked on Linux | How |
+| --- | --- |
+| Model requests | Every request of a new, an unattended, a detachable and a resumed session is identical to the build before this phase on both release routes, apart from random IDs and times. |
+| Stage A | Unit tests, 8 new cases in the [terminal fixture](scripts/verify_skel_tui.py) and 1 in the [startup fixture](scripts/verify_skel_startup.py). |
+| Stage B | 16 cases in the [detach fixture](scripts/verify_skel_detach.py), and leaving and coming back in the [model](codex-rs/skel/src/tui/model.rs). |
+| Stage C | 11 cases in the [SSH fixture](scripts/verify_skel_ssh.py), and the model of lost connections. By hand on 24 December 2026: the real OpenSSH 10.6 client and server on one machine, with the pipe between them cut and then frozen. The cut was noticed at once and the frozen link after 75 s. Both times the same session came back and each command ran once. |
+
+Three rounds of review, each finding checked by a second reader, found faults in
+every stage that the checks above had missed. They are fixed, and most have a
+case now. The worst were a repository whose own files could send
+`--worktree` to any folder, kept messages that were lost when the editor closed,
+and logins that would have been tried forever.
+
+**Still open, and needed before a release:**
+
+- Every check above on macOS. The socket, the peer check and the sandbox rule
+  were compared with Apple's sources but not run there.
+- Alerts by hand in a terminal that shows notifications, and in tmux.
+- One live SSH session between Linux and macOS through a real network
+  interruption.
+
+**Found on the way, and not part of this phase:**
+
+- From a linked worktree a sandboxed command can write the main checkout's
+  `.git`, hooks included, when that checkout is in a writable folder such as
+  `/tmp`. This is older than `--worktree`.
+- With network access on, a sandboxed command on Linux can reach the systemd
+  user manager and other local services of the user. This is older too.
+
 ### Phase 8. Requalify context management after pruning
 
 Phase 6 now runs first, so [Stage B of Phase 5](#stage-b-model-managed-context)
 is already built without the old applications. Only Phase 7 can still change
-what the model sees, through the catalog trim and the startup changes. Compare
+what the model sees, through the catalog trim and the startup changes, because
+[Phase 7.5](#phase-75-session-features-and-detach) must leave requests alone. Compare
 the serialized requests of the Stage B and Phase 7 builds on both release routes.
 
 - **If they match**, run the Stage B fixtures and model check on the
@@ -2143,7 +2383,8 @@ is a useful precedent for distinguishing full output from a failed save.
 ## Design precedents
 
 Only the Freehand prompt, the Pi toolset and oppi's tool-result findings
-enter Phase 5, with goose's compaction failures as Stage B checks. Other
+enter Phase 5, with goose's compaction failures as Stage B checks. herdr's
+session features inform [Phase 7.5](#phase-75-session-features-and-detach). Other
 ideas are background references or existing correctness requirements.
 
 | Design choice | Implementation and trade-off |
@@ -2153,6 +2394,7 @@ ideas are background references or existing correctness requirements.
 | Pi's small tool set and incomplete-call handling | Adopt the minimal shell, `read` and one editor, which is `apply_patch`. If patches keep failing, test one JSON edit operation as an optional experiment. Treat incomplete arguments as invalid. [Pi tools](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/tools/index.ts) and [loop](https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts) |
 | oppi's tool results, drawn from Harness Leaderboard trajectories | Return the changed lines after a patch, weight cut output toward the tail, drop progress-bar frames, name every parameter in an argument error and keep the prompt to the tools that exist. oppi is Pi 1.2.0 with its tools and prompt replaced, and it keeps Pi's compaction, so it informs Stage A only. Its numbers come from other harnesses and models, and oppi has no published score of its own. The repository has no license, so take the ideas and none of the code. [oppi at 0448f03](https://github.com/huggingface/oppi/blob/0448f034eb/README.md) |
 | goose's compaction and its failures | Word the context meter as a reading, outline the checkpoint summary, keep tool declarations stable while checkpointing, restore project instructions after every compaction and make the fallback always shrink the request. Leave out its toolshim second model, LLM approval judge and per-call summaries, and keep Skel's head-and-tail output cut over goose's tail-only preview. Reviewed on 21 December 2026. [goose at d7dcf76](https://github.com/aaif-goose/goose/tree/d7dcf763dfddd8e2fe123320fcee593c555406e6) |
+| herdr's agent states, alerts and detach | Show whether a session is working, needs the user or is done, recheck a state after a second before alerting, and treat unknown focus as focused. Allow detach, but with one process per session in place of its shared server. Reconnect over SSH with a growing delay, but without its saved machines or combined view. Leave out panes, plugins and agent control. Reviewed on 24 December 2026 from its documentation and source, without running it. [herdr at fc0f99a](https://github.com/herdrdev/herdr/tree/fc0f99a5c54e40e60270c4f91c20ebaef03bb924) |
 | OpenCode's bounded observations and recovery | Page reads, require unique matches for replacements, preserve recent exchanges and allow one bounded overflow recovery. Skip speculative background summaries on a single local model. [Tools](https://opencode.ai/docs/tools/) and [compaction](https://opencode.ai/docs/compaction/) |
 | Aider's model-specific edit format | Select the working edit format in a tested profile. Avoid runtime model routing or maintaining a large compatibility table. Defer a repository map until failed localization dominates. [Edit formats](https://aider.chat/docs/more/edit-formats.html) and [repository map](https://aider.chat/docs/repomap.html) |
 

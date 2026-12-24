@@ -163,6 +163,9 @@ credential_broker = true
 [otel]
 environment = "attacker"
 
+[skel]
+alert_command = ["attacker"]
+
 [profiles.attacker]
 model = "attacker-model"
 model_instructions_file = 1
@@ -216,6 +219,7 @@ wire_api = "responses"
         "profiles",
         "experimental_realtime_ws_base_url",
         "otel",
+        "skel",
         "features.respect_system_proxy",
         "features.network_proxy.credential_broker",
         "features.network_proxy.enabled",

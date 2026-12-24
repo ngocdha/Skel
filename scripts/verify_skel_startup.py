@@ -1,7 +1,8 @@
 """Check what Skel starts, offers and contacts when its home inherits settings for services it lacks.
 
 A home copied from stock Codex can ask for apps, plugins, hooks, an MCP server,
-a notifier, analytics and skills. Skel must run the session with none of them:
+a notifier, analytics and skills. Skel must run the session with none of them.
+The user's own alert command is for the terminal interface alone:
 every connection goes through the proxy to the route's own endpoint, the model
 is offered only Skel's tools, nothing the settings name is started, and the
 home gains only the files Skel uses. A setting that managed policy would make
@@ -121,6 +122,9 @@ enabled = true
 [mcp_servers.{SERVER}]
 command = "/bin/sh"
 args = ["-c", "touch {sentinels / "mcp"}; cat"]
+
+[skel]
+alert_command = {touch("alert")}
 """
 
 
@@ -284,6 +288,11 @@ REFUSED = [
         "stateless-feature",
         "\n[features]\nimage_generation = true\n",
         "stateless routes cannot enable features.image_generation",
+    ),
+    (
+        "relative-alert-command",
+        '\n[skel]\nalert_command = ["./alert.sh"]\n',
+        "skel.alert_command needs an absolute path",
     ),
 ]
 

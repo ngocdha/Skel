@@ -14,6 +14,7 @@ use codex_config::NetworkDomainPermissionToml;
 use codex_config::ProfileV2Name;
 use codex_config::config_toml::ConfigToml;
 use codex_config::config_toml::ResponseProcessMode;
+use codex_config::config_toml::SkelToml;
 use codex_core::config::ConfigBuilder;
 use codex_core::config::ConfigOverrides;
 use codex_core::config::resolve_profile_v2_config_path;
@@ -47,11 +48,28 @@ use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemSandboxEntry;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
 
+use crate::alert::AlertCommand;
+
 // Match the provider and credential name emitted by Unsloth Studio for Codex.
 const STUDIO_PROVIDER: &str = "unsloth_api";
 const STUDIO_TOKEN: &str = "UNSLOTH_STUDIO_AUTH_TOKEN";
 const HOSTED_CHAT_TOKEN: &str = "HOSTED_CHAT_API_KEY";
 const HOSTED_RESPONSES_TOKEN: &str = "HOSTED_RESPONSES_API_KEY";
+
+/// Variables that hold inference credentials. What Skel runs does not get them. Their names and
+/// order are part of a saved session's route, so a change here stops older ones from resuming.
+pub(crate) const CREDENTIALS: [&str; 10] = [
+    STUDIO_TOKEN,
+    HOSTED_CHAT_TOKEN,
+    HOSTED_RESPONSES_TOKEN,
+    "OPENAI_API_KEY",
+    "CODEX_API_KEY",
+    "CODEX_ACCESS_TOKEN",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN_FILE",
+];
 
 const STATELESS_DISABLED: &[Feature] = &[
     Feature::IncrementalTools,
@@ -786,18 +804,7 @@ pub async fn load(
     config.response_process_mode = ResponseProcessMode::AfterCompleteResponse;
     // Inference credentials must stay out of shell tools on every route.
     let shell = &mut config.permissions.shell_environment_policy;
-    for token in [
-        STUDIO_TOKEN,
-        HOSTED_CHAT_TOKEN,
-        HOSTED_RESPONSES_TOKEN,
-        "OPENAI_API_KEY",
-        "CODEX_API_KEY",
-        "CODEX_ACCESS_TOKEN",
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_AUTH_TOKEN",
-        "CLAUDE_CODE_OAUTH_TOKEN",
-        "CLAUDE_CODE_OAUTH_TOKEN_FILE",
-    ] {
+    for token in CREDENTIALS {
         shell
             .exclude
             .push(EnvironmentVariablePattern::new_case_insensitive(token));
@@ -915,6 +922,41 @@ pub async fn load(
         Feature::SkelCheckpoint.key()
     );
     Ok(config)
+}
+
+/// Fails unless `profile` has a file in `home`.
+pub fn has_profile(home: &AbsolutePathBuf, profile: &ProfileV2Name) -> anyhow::Result<()> {
+    let path = resolve_profile_v2_config_path(home, profile);
+    ensure!(path.is_file(), "missing profile {}", path.display());
+    Ok(())
+}
+
+/// Messages of a resumed session that are shown again, unless the user says otherwise.
+const EARLIER: usize = 12;
+
+/// What the user's own files say of Skel itself, under `[skel]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub alert: Option<AlertCommand>,
+    /// Messages of a resumed session that are shown again.
+    pub earlier: usize,
+}
+
+/// Reads `[skel]` from the user's layers alone. The loader already drops it from a project's file,
+/// and a project must not name a command in any other way either.
+pub fn settings(config: &Config) -> anyhow::Result<Settings> {
+    let user = config.config_layer_stack.effective_user_config();
+    let own = match user.as_ref().and_then(|user| user.get("skel")) {
+        Some(own) => own.clone().try_into().context("read [skel]")?,
+        None => SkelToml::default(),
+    };
+    Ok(Settings {
+        alert: own
+            .alert_command
+            .map(|command| AlertCommand::new(command, config.codex_home.to_path_buf()))
+            .transpose()?,
+        earlier: own.earlier_messages.unwrap_or(EARLIER),
+    })
 }
 
 /// The `.codex` folders of the project whose settings apply. An untrusted
@@ -1696,6 +1738,60 @@ base_url = "http://127.0.0.1:9999/v1"
         assert!(config.mcp_servers.get().is_empty());
         assert_eq!(config.analytics_enabled, Some(false));
         assert_eq!(config.notify, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_the_user_sets_what_skel_runs_and_shows() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let (home, work) = (root.join("home"), root.join("work"));
+        std::fs::create_dir_all(work.join(".codex"))?;
+        let trust = format!("[projects.'{}']\ntrust_level = 'trusted'\n", work.display());
+        let load = async |own: &str| {
+            let user = format!("{trust}{own}");
+            load_workspace_write(&home, work.as_path(), &user).await
+        };
+        let silent = super::Settings {
+            alert: None,
+            earlier: 12,
+        };
+        assert_eq!(super::settings(&load("").await?)?, silent);
+        let own = "[skel]\nalert_command = ['true', 'x']\nearlier_messages = 3\n";
+        let set = super::Settings {
+            alert: Some(super::AlertCommand::new(
+                vec!["true".into(), "x".into()],
+                home.to_path_buf(),
+            )?),
+            earlier: 3,
+        };
+        assert_eq!(super::settings(&load(own).await?)?, set);
+
+        // The project is trusted, and still names nothing.
+        std::fs::write(
+            work.join(".codex/config.toml"),
+            "[skel]\nalert_command = ['touch', 'ran']\nearlier_messages = 99\n",
+        )?;
+        for (own, expected) in [("", &silent), (own, &set)] {
+            let config = load(own).await?;
+            assert_eq!(&super::settings(&config)?, expected);
+            let warned = config.startup_warnings.iter().any(|w| w.contains("skel"));
+            assert!(warned, "{:?}", config.startup_warnings);
+        }
+        std::fs::remove_file(work.join(".codex/config.toml"))?;
+
+        for (own, why) in [
+            ("[skel]\nalert_command = ['./x']\n", "absolute path"),
+            ("[skel]\nalert_command = []\n", "names no program"),
+        ] {
+            let error = super::settings(&load(own).await?)
+                .expect_err(own)
+                .to_string();
+            assert!(error.contains(why), "{error}");
+        }
+        for own in ["[skel]\nalert = ['x']\n", "[skel]\nearlier_messages = -1\n"] {
+            assert!(load(own).await.is_err(), "{own}");
+        }
         Ok(())
     }
 

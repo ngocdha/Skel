@@ -20,6 +20,8 @@ use crate::Usage;
 use crate::answer::Answer;
 use crate::approval::Approval;
 use crate::approval::Picked;
+use crate::attention::Attention;
+use crate::attention::Watch;
 use crate::cells;
 use crate::cells::Tally;
 use crate::composer::Composer;
@@ -33,6 +35,7 @@ use crate::thought;
 use crate::thought::Thought;
 use crate::tool;
 use crate::tool::Running;
+use crate::wire::Look;
 
 /// How long a first Ctrl+C at the prompt waits for a second.
 pub(crate) const AGAIN: Duration = Duration::from_secs(2);
@@ -47,6 +50,8 @@ pub(crate) enum Action {
     Suspend,
     /// The turn's blocks are drawn again on an empty screen.
     TurnPage,
+    /// The terminal leaves, and the session goes on.
+    Detach,
     Quit,
 }
 
@@ -70,8 +75,10 @@ pub(crate) struct App {
     pub(crate) width: usize,
     pub(crate) height: usize,
     pub(crate) session: Arc<Session>,
-    /// Whether the terminal can draw a panel behind text.
-    pub(crate) panels: bool,
+    /// Whether the terminal can draw a panel behind text, and whether it has room for the framed
+    /// header: read by the blocks as they are drawn, since another terminal can draw them again.
+    panels: Arc<AtomicBool>,
+    tall: Arc<AtomicBool>,
     pub(crate) began: Instant,
     /// The header is in the transcript.
     pub(crate) greeted: bool,
@@ -80,6 +87,18 @@ pub(crate) struct App {
     /// Finished blocks not printed yet, and those of the last turn, to be drawn again.
     pending: Vec<Block>,
     page: Vec<Block>,
+    /// What was said in the last turn, and the last of what was said before it, for a terminal
+    /// that comes later.
+    /// Each message is the blocks it was printed in.
+    said: Vec<Vec<Block>>,
+    past: VecDeque<Vec<Block>>,
+    /// The last message is an answer that is still written.
+    writing: bool,
+    /// The draft as the person's editor got it.
+    lent: Option<String>,
+    /// A terminal showed the session already, and none does now.
+    shown: bool,
+    away: bool,
     /// Whether folded rows show: read by the blocks as they are drawn.
     open: Arc<AtomicBool>,
     pub(crate) composer: Composer,
@@ -104,6 +123,9 @@ pub(crate) struct App {
     pub(crate) approvals: VecDeque<Approval>,
     pub(crate) usage: Usage,
     pub(crate) last: Option<(bool, Duration)>,
+    /// How the last turn ended, until a key says that the person saw it.
+    unseen: Option<Attention>,
+    pub(crate) watch: Watch,
     last_answer: Option<String>,
     pub(crate) quitting: Option<Instant>,
     /// A word for the person in the composer's border, and until when.
@@ -121,12 +143,19 @@ impl App {
         let mut app = Self {
             width: usize::from(width).max(1),
             height: usize::from(height).max(1),
-            panels,
+            panels: Arc::new(AtomicBool::new(panels)),
+            tall: Arc::new(AtomicBool::new(usize::from(height) >= TALL)),
             began: now,
             greeted: false,
             held: vec![],
             pending: vec![],
             page: vec![],
+            said: vec![],
+            past: VecDeque::new(),
+            writing: false,
+            lent: None,
+            shown: false,
+            away: false,
             open: Arc::default(),
             composer: Composer::default(),
             offered: 0,
@@ -145,6 +174,8 @@ impl App {
             approvals: VecDeque::new(),
             usage: session.usage,
             last: None,
+            unseen: None,
+            watch: Watch::new(session.alerts),
             last_answer: None,
             quitting: None,
             notice: None,
@@ -152,12 +183,13 @@ impl App {
             session: Arc::new(session),
         };
         app.open_session(now);
+        app.seen(now);
         app
     }
 
     fn open_session(&mut self, now: Instant) {
         let session = Arc::clone(&self.session);
-        if !session.earlier.is_empty() {
+        if session.resumed {
             self.greet();
         }
         for said in &session.earlier {
@@ -166,10 +198,11 @@ impl App {
                 Said::Model(text) => {
                     self.last_answer = Some(text.clone());
                     self.push_markdown(text.clone());
+                    self.writing = false;
                 }
             }
         }
-        if !session.earlier.is_empty() {
+        if session.resumed {
             self.note("resumed".into());
         }
         for note in &session.notes {
@@ -182,7 +215,7 @@ impl App {
 
     /// Whether the window has room for the framed header.
     pub(crate) fn tall(&self) -> bool {
-        self.height >= TALL
+        self.tall.load(Ordering::Relaxed)
     }
 
     /// The header goes into the transcript, its logo whole.
@@ -190,13 +223,19 @@ impl App {
         if std::mem::replace(&mut self.greeted, true) {
             return;
         }
-        let (session, tall) = (Arc::clone(&self.session), self.tall());
-        self.pending.push(Block::new(move |width| {
-            header::rows(&session, width, logo::DRAWN_IN, tall)
-        }));
+        let header = self.header();
+        self.pending.push(header);
         for note in std::mem::take(&mut self.held) {
             self.note(note);
         }
+    }
+
+    fn header(&self) -> Block {
+        let (session, tall) = (Arc::clone(&self.session), Arc::clone(&self.tall));
+        Block::new(move |width| {
+            let tall = tall.load(Ordering::Relaxed);
+            header::rows(&session, width, logo::DRAWN_IN, tall)
+        })
     }
 
     pub(crate) fn push(&mut self, block: Block) {
@@ -206,14 +245,38 @@ impl App {
     }
 
     fn push_person(&mut self, text: String) {
-        let panel = self.panels;
-        self.push(Block::new(move |width| cells::person(&text, width, panel)));
+        self.writing = false;
+        let panels = Arc::clone(&self.panels);
+        self.push_said(Block::new(move |width| {
+            cells::person(&text, width, panels.load(Ordering::Relaxed))
+        }));
     }
 
     fn push_markdown(&mut self, text: String) {
         if !text.trim().is_empty() {
-            self.push(Block::new(move |width| markdown::render(&text, width)));
+            self.push_said(Block::new(move |width| markdown::render(&text, width)));
+            self.writing = true;
         }
+    }
+
+    fn push_said(&mut self, block: Block) {
+        match self.said.last_mut().filter(|_| self.writing) {
+            Some(answer) => answer.push(block.clone()),
+            None => self.said.push(vec![block.clone()]),
+        }
+        self.push(block);
+    }
+
+    /// The next turn's blocks are those to draw again from here on.
+    fn next_page(&mut self) {
+        // What nobody has seen yet is all shown to the one who comes back.
+        if self.away {
+            return;
+        }
+        self.page.clear();
+        self.past.extend(self.said.drain(..));
+        let over = self.past.len().saturating_sub(self.session.keep);
+        self.past.drain(..over);
     }
 
     pub(crate) fn note(&mut self, text: String) {
@@ -257,7 +320,7 @@ impl App {
         if self.turn.is_some() {
             self.told.push_back(text.clone());
         } else {
-            self.page.clear();
+            self.next_page();
             self.push_person(text.clone());
             self.opening.push(text.clone());
             self.begin(now);
@@ -267,6 +330,7 @@ impl App {
 
     fn begin(&mut self, now: Instant) {
         self.last = None;
+        self.unseen = None;
         self.turn = Some(Turn {
             since: now,
             started: false,
@@ -287,6 +351,33 @@ impl App {
     }
 
     pub(crate) fn event(&mut self, event: Event, now: Instant) -> Option<Action> {
+        let action = self.happened(event, now);
+        self.look(now);
+        action
+    }
+
+    fn look(&mut self, now: Instant) {
+        self.watch.at(self.attention(), self.front_card(), now);
+    }
+
+    /// The person pressed a key or pasted, so they saw what is on the screen.
+    pub(crate) fn seen(&mut self, now: Instant) {
+        self.unseen = None;
+        self.look(now);
+    }
+
+    /// What the session is at.
+    fn attention(&self) -> Attention {
+        if !self.approvals.is_empty() {
+            Attention::Asked
+        } else if self.turn.is_some() {
+            Attention::Working
+        } else {
+            self.unseen.unwrap_or_default()
+        }
+    }
+
+    fn happened(&mut self, event: Event, now: Instant) -> Option<Action> {
         // Whatever comes next, the request got through.
         if !matches!(event, Event::Retrying(_) | Event::Usage(_) | Event::Note(_)) {
             self.retrying = None;
@@ -317,6 +408,7 @@ impl App {
                     None => text.clone(),
                 };
                 self.push_markdown(rest);
+                self.writing = false;
                 self.last_answer = Some(text);
             }
             Event::Started { id, tool } => {
@@ -457,6 +549,7 @@ impl App {
             let text = answer.text().to_string();
             let rest = answer.end(&text);
             self.push_markdown(rest);
+            self.writing = false;
             self.last_answer = Some(text);
         }
     }
@@ -498,6 +591,11 @@ impl App {
             };
             self.push(Block::new(move |width| cells::tally(&tally, width)));
             self.last = Some((end == End::Done, took));
+            self.unseen = match end {
+                End::Done => Some(Attention::Done),
+                End::Failed => Some(Attention::Failed),
+                End::Stopped => None,
+            };
         }
         self.stale = true;
         // What the turn did not read is the person's again. Anything else told was sent as the
@@ -557,11 +655,105 @@ impl App {
         }
     }
 
-    /// What was drawn is on the screen now, the card in front with it.
-    pub(crate) fn card_drawn(&mut self, now: Instant) {
-        if let Some(front) = self.approvals.front_mut() {
+    /// The approval in front, by its number.
+    pub(crate) fn front_card(&self) -> Option<u64> {
+        self.approvals.front().map(|card| card.ask.id)
+    }
+
+    /// What was drawn is on the screen now, the approval `card` with it.
+    pub(crate) fn card_drawn(&mut self, card: Option<u64>, now: Instant) {
+        if let Some(front) = self.approvals.front_mut()
+            && Some(front.ask.id) == card
+        {
             front.drawn(now);
         }
+    }
+
+    /// The session is shown in the terminal `look` from here on. One that comes later has nothing
+    /// of it in its scrollback, so what was said last is printed there again, and the last turn.
+    pub(crate) fn shown_on(&mut self, look: &Look, now: Instant) {
+        self.resized(look.size);
+        self.panels.store(look.paint.panels(), Ordering::Relaxed);
+        self.watch.focused = None;
+        self.away = false;
+        if self.approvals.is_empty() && !look.typed.is_empty() {
+            match self.composer.is_empty() {
+                true => self.composer.set(&look.typed),
+                false => self.composer.paste_text(&look.typed),
+            }
+        }
+        if !std::mem::replace(&mut self.shown, true) {
+            self.began = now;
+        } else if self.greeted {
+            let again = self.past.iter().flatten().chain(&self.page).cloned();
+            self.pending = std::iter::once(self.header()).chain(again).collect();
+        }
+    }
+
+    pub(crate) fn resized(&mut self, (width, height): (u16, u16)) {
+        self.width = usize::from(width).max(1);
+        self.height = usize::from(height).max(1);
+        self.tall.store(self.height >= TALL, Ordering::Relaxed);
+    }
+
+    /// The draft, for the person's editor. What comes back to the composer meanwhile waits there.
+    pub(crate) fn lend(&mut self) -> String {
+        let text = self.composer.text();
+        self.composer.clear();
+        self.lent = Some(text.clone());
+        text
+    }
+
+    /// The draft as the editor left it.
+    pub(crate) fn edited(&mut self, text: &str) {
+        self.lent = None;
+        let meanwhile = self.composer.text();
+        self.composer.restore(text.trim_end_matches('\n'));
+        if !meanwhile.is_empty() {
+            self.give_back(&[meanwhile]);
+        }
+    }
+
+    /// The same, from a terminal that lost the session while its editor was open and `original`
+    /// was put back.
+    pub(crate) fn edited_late(&mut self, original: &str, text: &str) {
+        let text = text.trim_end_matches('\n');
+        if self.composer.text() == original {
+            self.composer.restore(text);
+        } else if text != original {
+            self.give_back(&[text.to_string()]);
+        }
+    }
+
+    /// No terminal shows the session any more, so nobody looks at it. The draft that its editor
+    /// had, if it had one, which is here again.
+    pub(crate) fn left(&mut self) -> Option<String> {
+        let lent = self.lent.take();
+        if let Some(text) = &lent {
+            self.edited(text);
+        }
+        self.away = true;
+        self.watch.focused = Some(false);
+        self.quitting = None;
+        self.notice = None;
+        for card in &mut self.approvals {
+            card.unseen();
+        }
+        lent
+    }
+
+    /// Whether nothing here waits for the person or for Core: the session can end, and `skel
+    /// resume` brings it back as it is. A failure is only shown here, and so is what was typed.
+    pub(crate) fn resting(&self) -> bool {
+        self.turn.is_none()
+            && self.approvals.is_empty()
+            && self.told.is_empty()
+            && self.opening.is_empty()
+            && self.later.is_empty()
+            && self.composer.is_empty()
+            && self.outbox.is_empty()
+            && self.unseen != Some(Attention::Failed)
+            && !self.watch.pending()
     }
 
     /// The answer `/copy` takes.
@@ -625,15 +817,20 @@ impl App {
         drawing || settling || self.turn.is_some()
     }
 
+    /// What is said to a person who leaves a session that goes on.
+    pub(crate) fn detached(&self) -> String {
+        format!(
+            "The session goes on without this terminal.\nCome back: {}\nEnd it:    {}",
+            self.session.resume(),
+            self.session.stop()
+        )
+    }
+
     /// What is said once the terminal is the person's again.
     pub(crate) fn farewell(&self) -> Option<String> {
         // Before the first prompt there is nothing to come back to.
-        self.greeted.then(|| {
-            format!(
-                "Resume this session: skel resume --profile {} {}",
-                self.session.profile, self.session.thread_id
-            )
-        })
+        self.greeted
+            .then(|| format!("Resume this session: {}", self.session.resume()))
     }
 }
 

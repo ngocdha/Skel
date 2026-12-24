@@ -16,12 +16,14 @@ use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 use crossterm::event::KeyModifiers;
 
-use crate::ui::Input;
+use crate::wire::Up;
 
 /// The person's title is kept aside, bracketed paste is on, and keys are reported so that
 /// Shift+Enter differs from Enter where the terminal can.
 const ENTER: &str = "\x1b[22;0t\x1b[?2004h\x1b[>1u";
-const LEAVE: &str = "\x1b[<1u\x1b[?2004l\x1b[?25h\x1b[23;0t";
+const LEAVE: &str = "\x1b[?1004l\x1b[<1u\x1b[?2004l\x1b[?25h\x1b[23;0t";
+/// The terminal says when it gets the focus and when it loses it.
+const FOCUS: &str = "\x1b[?1004h";
 
 pub(crate) fn enter() -> io::Result<()> {
     crossterm::terminal::enable_raw_mode()?;
@@ -30,16 +32,52 @@ pub(crate) fn enter() -> io::Result<()> {
 }
 
 /// The terminal as it was: cooked, the cursor shown, nothing more reported.
-pub(crate) fn restore() {
+pub fn restore() {
+    // First, or a report of the focus could come once keys are echoed again.
+    say(LEAVE);
     let _ = crossterm::terminal::disable_raw_mode();
-    let mut out = io::stdout();
-    let _ = out.write_all(LEAVE.as_bytes()).and_then(|()| out.flush());
 }
 
-/// Names the window. `title` must hold no control character.
-pub(crate) fn title(title: &str) {
+/// As [`restore`], for a terminal that another machine drew on until its connection was lost, maybe
+/// in the middle of a sequence. The modes of its line are the caller's.
+pub fn recover() {
+    // The end of a title or a question, of a frame, and of a colour.
+    const ENDS: &str = "\x1b\\\x1b[?2026l\x1b[0m";
+    // What the person's editor may have set there: a screen of its own, the mouse, the arrow keys
+    // and the keypad, and the rows that scroll. The first and the last move the cursor to where it
+    // was saved, so it is saved right before.
+    const EDITOR: &str =
+        "\x1b7\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1l\x1b>\x1b7\x1b[r\x1b8";
+    say(&format!("{ENDS}{EDITOR}{LEAVE}\r\n\x1b[J"));
+}
+
+/// Takes back what a session of another machine asked of this terminal, or asks for it again: for
+/// a while in which the shell has it.
+pub fn lend(to_shell: bool) {
+    if to_shell {
+        say(LEAVE);
+    } else {
+        say(&format!("{ENTER}{FOCUS}"));
+    }
+}
+
+/// Asks for the focus. A report would cut off what is typed before [`ground`] has its answers, so
+/// this comes after it.
+pub(crate) fn report_focus() {
+    say(FOCUS);
+}
+
+/// What names the window. `title` must hold no control character.
+pub(crate) fn titled(title: &str) -> String {
+    format!("\x1b]0;{title}\x07")
+}
+
+/// Sends the terminal `sequence`, which draws nothing.
+fn say(sequence: &str) {
     let mut out = io::stdout();
-    let _ = write!(out, "\x1b]0;{title}\x07").and_then(|()| out.flush());
+    let _ = out
+        .write_all(sequence.as_bytes())
+        .and_then(|()| out.flush());
 }
 
 /// Where frames are written: a descriptor of its own, so that a frame goes out in one write
@@ -288,7 +326,7 @@ impl Late {
 
 /// The terminal's keys, pastes and sizes, read as they come, until `take` wants no more. `late`
 /// says the terminal has yet to answer what it was asked.
-pub(crate) fn read_keys(late: bool, take: impl Fn(Input) -> bool) {
+pub(crate) fn read_keys(late: bool, take: impl Fn(Up) -> bool) {
     let mut late = Late {
         until: late.then(|| Instant::now() + LATE),
         held: vec![],
@@ -298,21 +336,62 @@ pub(crate) fn read_keys(late: bool, take: impl Fn(Input) -> bool) {
         let Ok(event) = crossterm::event::read() else {
             return;
         };
-        let input = match event {
+        let mut ups = vec![];
+        match event {
             Terminal::Key(key) if key.kind != KeyEventKind::Release => {
-                let keys = late.key(key, Instant::now());
-                if keys.into_iter().all(|key| take(Input::Key(key))) {
-                    continue;
+                let keys = late.key(key, Instant::now()).into_iter();
+                ups.extend(keys.map(Up::Key));
+                if key.code == KeyCode::Esc {
+                    ups.extend(after_escape(|| {
+                        let there = crossterm::event::poll(Duration::ZERO);
+                        there
+                            .is_ok_and(|there| there)
+                            .then(crossterm::event::read)?
+                            .ok()
+                    }));
                 }
-                return;
             }
-            Terminal::Paste(text) => Input::Paste(text),
-            Terminal::Resize(width, height) => Input::Resize(width, height),
-            _ => continue,
-        };
-        if !take(input) {
+            other => ups.extend(plain(other)),
+        }
+        if !ups.into_iter().all(&take) {
             return;
         }
+    }
+}
+
+/// What an event that is no key means.
+fn plain(event: Terminal) -> Option<Up> {
+    match event {
+        Terminal::Key(key) if key.kind != KeyEventKind::Release => Some(Up::Key(key)),
+        Terminal::Paste(text) => Some(Up::Paste(text)),
+        Terminal::Resize(width, height) => Some(Up::Resize(width, height)),
+        Terminal::FocusGained => Some(Up::Focus(true)),
+        Terminal::FocusLost => Some(Up::Focus(false)),
+        _ => None,
+    }
+}
+
+/// What came in one read with an Esc, from `next`. A terminal that sends Esc as the byte alone can
+/// have its report of the focus right behind it, which crossterm then reads as Esc, `[` and `O`.
+fn after_escape(mut next: impl FnMut() -> Option<Terminal>) -> Vec<Up> {
+    let typed = |event: &Terminal, c| {
+        matches!(event, Terminal::Key(key) if key.code == KeyCode::Char(c)
+            && !key.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::CONTROL))
+    };
+    let Some(first) = next() else {
+        return vec![];
+    };
+    if !typed(&first, '[') {
+        return plain(first).into_iter().collect();
+    }
+    match next() {
+        Some(second) if typed(&second, 'O') => vec![Up::Focus(false)],
+        Some(second) if typed(&second, 'I') => vec![Up::Focus(true)],
+        second => [Some(first), second]
+            .into_iter()
+            .flatten()
+            .filter_map(plain)
+            .collect(),
     }
 }
 
@@ -323,6 +402,7 @@ fn handed_over<T>(during: impl FnOnce() -> T) -> T {
     restore();
     let result = during();
     let _ = enter();
+    report_focus();
     KEYS.give_back();
     result
 }
@@ -476,6 +556,24 @@ mod tests {
         }
         let typed = vec![alt(']'), plain('1'), plain('x'), bell];
         assert_eq!(passed(typed.clone()), typed);
+    }
+
+    #[test]
+    fn a_focus_report_behind_an_escape_is_not_typed() {
+        let key = |c| Terminal::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        let after = |events: &[Terminal]| {
+            let mut events = events.iter().cloned();
+            after_escape(|| events.next())
+        };
+        let typed =
+            |text: &str| -> Vec<Up> { text.chars().filter_map(|c| plain(key(c))).collect() };
+        assert_eq!(after(&[key('['), key('O')]), [Up::Focus(false)]);
+        assert_eq!(after(&[key('['), key('I')]), [Up::Focus(true)]);
+        assert_eq!(after(&[key('['), key('x')]), typed("[x"));
+        assert_eq!(after(&[key('[')]), typed("["));
+        assert_eq!(after(&[key('a')]), typed("a"));
+        assert_eq!(after(&[Terminal::FocusLost]), [Up::Focus(false)]);
+        assert_eq!(after(&[]), []);
     }
 
     #[test]

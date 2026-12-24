@@ -84,7 +84,8 @@ impl Person {
             assert!(line_width(row) <= width.max(28), "{width}: {}", row.plain());
         }
         assert!(cursor.is_none_or(|cursor| cursor.row < rows.len()));
-        self.app.card_drawn(self.now);
+        let front = self.app.front_card();
+        self.app.card_drawn(front, self.now);
         let rows: Vec<String> = rows.iter().map(Line::plain).collect();
         rows.join("\n")
     }
@@ -540,4 +541,68 @@ fn a_refused_prompt_leaves_the_turn_that_runs() {
     person.tell(refused("second"));
     assert!(person.app.turn.is_none() && person.app.later.is_empty());
     assert_eq!(person.app.composer.text(), "second\nlater");
+}
+
+#[test]
+fn the_window_says_what_the_session_is_at() {
+    let mut person = Person::new();
+    let at = |person: &Person| person.app.watch.state;
+    assert_eq!(at(&person), Attention::Idle);
+    person.enter("go");
+    assert_eq!(at(&person), Attention::Working);
+    person.tell(Event::TurnStarted);
+    person.ask(1, "make");
+    person.ask(2, "make install");
+    assert_eq!(at(&person), Attention::Asked);
+    person.draw();
+    person.wait(600);
+    person.hit(KeyCode::Char('1'));
+    assert_eq!(at(&person), Attention::Asked);
+    person.draw();
+    person.wait(600);
+    person.hit(KeyCode::Char('1'));
+    assert_eq!(at(&person), Attention::Working);
+    person.tell(ended(End::Done));
+    assert_eq!(at(&person), Attention::Done);
+    // Any key says that the person is back.
+    person.hit(KeyCode::Left);
+    assert_eq!(at(&person), Attention::Idle);
+
+    for (end, then) in [
+        (End::Failed, Attention::Failed),
+        (End::Stopped, Attention::Idle),
+    ] {
+        person.enter("again");
+        person.tell(Event::TurnStarted);
+        person.tell(ended(end));
+        assert_eq!(at(&person), then);
+    }
+    person.app.paste("words", person.now);
+    assert_eq!(at(&person), Attention::Idle);
+}
+
+#[test]
+fn a_message_kept_for_after_the_turn_leaves_nothing_to_tell() {
+    let mut person = Person::new();
+    let alerts = crate::Alerts {
+        ended: true,
+        ..Default::default()
+    };
+    person.app.watch = Watch::new(alerts);
+    person.app.watch.focused = Some(false);
+    person.enter("first");
+    person.tell(Event::TurnStarted);
+    person.tell(Event::Heard("first".into()));
+    person.app.composer.set("second");
+    person.hit(KeyCode::Tab);
+    person.tell(ended(End::Done));
+    person.wait(1_500);
+    assert_eq!(person.app.watch.due(person.now), None);
+    person.tell(Event::TurnStarted);
+    person.tell(ended(End::Done));
+    person.wait(1_500);
+    assert_eq!(
+        person.app.watch.due(person.now),
+        Some(crate::Alert::Finished)
+    );
 }

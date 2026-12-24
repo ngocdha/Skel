@@ -5384,6 +5384,25 @@
       },
       "type": "object"
     },
+    "SkelToml": {
+      "additionalProperties": false,
+      "properties": {
+        "alert_command": {
+          "description": "Command to run, as a list of arguments, when Skel alerts a user who looks elsewhere.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "earlier_messages": {
+          "description": "Messages of a resumed session that are shown again. Defaults to 12.",
+          "format": "uint",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "SkillCatalogLayout": {
       "description": "How skills are presented in the model-visible catalog.",
       "enum": [
@@ -9772,6 +9791,14 @@
     "show_raw_agent_reasoning": {
       "description": "When set to `true`, `AgentReasoningRawContentEvent` events will be shown in the UI/output. Defaults to `false`.",
       "type": "boolean"
+    },
+    "skel": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/SkelToml"
+        }
+      ],
+      "description": "Settings that only Skel reads, from the user's own files and never from a project."
     },
     "skills": {
       "allOf": [

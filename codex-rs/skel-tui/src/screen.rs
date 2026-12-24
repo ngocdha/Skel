@@ -255,7 +255,6 @@ impl<W: Write> Screen<W> {
         self.out.flush()
     }
 
-    #[cfg(test)]
     pub(crate) fn output(&mut self) -> &mut W {
         &mut self.out
     }
