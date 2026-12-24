@@ -6,7 +6,8 @@
 //! ```
 //!
 //! A prompt that names a scene plays it, and any other plays them all. Set `DEMO_STILL=1` to see
-//! it as with `animations = false`.
+//! it as with `animations = false`, and `DEMO_THEME` to `dark`, `light` or `terminal` for the
+//! other colours.
 
 use std::collections::VecDeque;
 use std::io;
@@ -28,6 +29,7 @@ use skel_tui::Finish;
 use skel_tui::Request;
 use skel_tui::Session;
 use skel_tui::Subject;
+use skel_tui::Theme;
 use skel_tui::Tool;
 use skel_tui::Ui;
 use skel_tui::Usage;
@@ -81,6 +83,11 @@ const DIFF: &str = "\
 +    println!(\"hello, {name}\");
  }
  
+@@ -31,3 +32,3 @@
+ fn server() -> Server {
+-    Server::connect(\"localhost\", 8080).retries(3) // plain
++    Server::connect(\"localhost\", 8443).retries(3) // plain
+ }
 ";
 
 /// Why a scene did not play to its end.
@@ -122,6 +129,12 @@ fn main() -> io::Result<()> {
         cue: Some(85),
         notes: vec![format!("this is a demo. Scenes: {names}")],
         motion: std::env::var_os("DEMO_STILL").is_none(),
+        theme: match std::env::var("DEMO_THEME").as_deref() {
+            Ok("dark") => Theme::Dark,
+            Ok("light") => Theme::Light,
+            Ok("terminal") => Theme::Terminal,
+            _ => Theme::Auto,
+        },
         prompt: (!prompt.is_empty()).then_some(prompt),
         alerts: Alerts {
             asked: true,

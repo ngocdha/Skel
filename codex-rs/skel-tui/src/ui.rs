@@ -285,7 +285,7 @@ pub fn host(session: Session, send: impl Fn(Request) + Send + 'static) -> io::Re
     let listed = inbox.clone();
     let files = Files::new(
         session.cwd.clone(),
-        Box::new(move |list| {
+        Arc::new(move |list| {
             let _ = listed.send(Input::Files(list));
         }),
     );
@@ -512,7 +512,8 @@ fn run(
                     }
                     None
                 }
-                Input::Up(number, Up::Here(look), down) => {
+                Input::Up(number, Up::Here(mut look), down) => {
+                    look.paint = look.paint.themed(app.session.theme);
                     // One that lost its place before it was ready is told so.
                     let holds = door.door().holder.as_ref().map(|(holder, _)| *holder);
                     if holds == Some(number) {

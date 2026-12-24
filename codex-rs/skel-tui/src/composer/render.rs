@@ -22,15 +22,7 @@ impl Composer {
     ) -> (Vec<Line>, (usize, usize)) {
         let indent = columns(&prompt.content);
         let room = width.saturating_sub(indent).max(1);
-        // A file's name or the editor's text can hold anything: what could drive the terminal is
-        // drawn as a stand-in as wide as one character, and still sent as it is.
-        let drawn = |c: &char| match *c {
-            '\n' => '\n',
-            '\t' => ' ',
-            c if unprintable(c) => '\u{fffd}',
-            c => c,
-        };
-        let text: Vec<char> = self.text.iter().map(drawn).collect();
+        let text = self.drawn();
         let (places, end) = places(&text, room);
         let mut rows: Vec<Vec<Span>> = vec![Vec::new(); end.0 + 1];
         let selection = self.selection();
@@ -51,11 +43,7 @@ impl Composer {
                 row.push(Span::styled(character.to_string(), appearance));
             }
         }
-        // On a space past the edge, or a line's end, the cursor stands where the next goes.
-        let (row, column) = match places.get(self.at) {
-            Some(Place::Shown(row, column) | Place::Hanging(row, column)) => (*row, *column),
-            None => end,
-        };
+        let (row, column) = places.get(self.at).map_or(end, |place| place.cursor());
         let cursor = (row, indent + column);
         let pad = " ".repeat(indent);
         let lines = rows
@@ -78,6 +66,28 @@ impl Composer {
             .collect();
         (lines, cursor)
     }
+
+    /// The characters as they are drawn. A file's name or the editor's text can hold anything:
+    /// what could drive the terminal is drawn as a stand-in as wide as one character, and still
+    /// sent as it is.
+    fn drawn(&self) -> Vec<char> {
+        let drawn = |c: &char| match *c {
+            '\n' => '\n',
+            '\t' => ' ',
+            c if unprintable(c) => '\u{fffd}',
+            c => c,
+        };
+        self.text.iter().map(drawn).collect()
+    }
+
+    /// Where the cursor stands on each character and after the last, in the rows drawn.
+    pub(super) fn cursors(&self) -> Vec<(usize, usize)> {
+        // Where the width is not known only its own lines are rows.
+        let room = self.room.unwrap_or(usize::MAX / 2);
+        let (places, end) = places(&self.drawn(), room);
+        let places = places.iter().map(|place| place.cursor());
+        places.chain(std::iter::once(end)).collect()
+    }
 }
 
 /// Where a character goes: on a row at a column, or nowhere drawn (a line break, a space that
@@ -86,6 +96,14 @@ impl Composer {
 enum Place {
     Shown(usize, usize),
     Hanging(usize, usize),
+}
+
+impl Place {
+    /// On a space past the edge, or a line's end, the cursor stands where the next goes.
+    fn cursor(self) -> (usize, usize) {
+        let (Self::Shown(row, column) | Self::Hanging(row, column)) = self;
+        (row, column)
+    }
 }
 
 /// Where each of `text`'s characters goes at `room` columns, and where its end is: a word moves

@@ -12,6 +12,11 @@ use crate::Request;
 use crate::app::Action;
 use crate::app::App;
 use crate::cells::tokens;
+use crate::composer::plainly;
+use crate::help;
+use crate::live;
+use crate::printable::printable;
+use crate::screen::Block;
 use crate::tool::home;
 
 const NOTICE: Duration = Duration::from_secs(4);
@@ -25,22 +30,6 @@ pub(crate) const COMMANDS: [(&str, &str); 6] = [
     ("detach", "leave; the session goes on without a terminal"),
     ("quit", "leave; the session can be resumed"),
 ];
-
-const HELP: &str = "\
-enter          send, or tell the running turn now
-tab            keep it for after the turn
-shift+enter    a new line (also ctrl+j, or a line that ends in \\)
-↑ ↓            earlier prompts · ctrl+r finds one with the words typed
-esc            stop the turn
-ctrl+o         open or fold thoughts, long output and long diffs
-ctrl+g         write the prompt in $EDITOR
-ctrl+_         undo
-ctrl+z         suspend
-ctrl+q         leave a session started with --detachable, which goes on
-ctrl+c twice   leave
-
-@name          a file of the project
-/status  /copy  /compact  /quit";
 
 /// One thing the composer offers to put in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,12 +61,29 @@ impl App {
             return self.ctrl_c(now);
         }
         self.quitting = None;
+        // Held down to delete, Ctrl+D goes on for a while after the last character.
+        let deletes = ctrl && key.code == KeyCode::Char('d');
+        let deleted = std::mem::replace(&mut self.deleting, deletes);
+        if deletes && self.composer.is_empty() {
+            if !deleted {
+                return Some(Action::Quit);
+            }
+            self.notice("ctrl+c twice to leave".into(), now);
+            return None;
+        }
+        let key = plainly(key);
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let offers = self.offers();
         match key.code {
-            KeyCode::Char('d') if ctrl && self.composer.is_empty() => return Some(Action::Quit),
             KeyCode::Char('z') if ctrl => return Some(Action::Suspend),
             KeyCode::Char('g') if ctrl => return Some(Action::Editor),
             KeyCode::Char('o') if ctrl => return self.toggle_open(),
+            KeyCode::Char('l') if ctrl => return Some(Action::TurnPage),
+            KeyCode::Char('r') if ctrl => {
+                if !self.composer.search_back() {
+                    self.notice("no earlier prompt with these words".into(), now);
+                }
+            }
             KeyCode::Up if !offers.is_empty() => {
                 self.offered = self.offered.saturating_sub(1);
             }
@@ -94,9 +100,12 @@ impl App {
                     Offer::File(_) => self.complete(&offers),
                 }
             }
+            KeyCode::Esc if self.keys_shown() => self.composer.clear(),
             KeyCode::Esc if self.composer.text().starts_with('/') && !offers.is_empty() => {
                 self.composer.clear();
             }
+            // The list closes. Another Esc stops the turn.
+            KeyCode::Esc if !offers.is_empty() => self.dismissed = true,
             KeyCode::Esc => self.interrupt(),
             // Kept for after the turn, instead of told to it now.
             KeyCode::Tab if self.turn.is_some() && !self.composer.is_empty() => {
@@ -108,10 +117,17 @@ impl App {
                 }
             }
             KeyCode::Tab | KeyCode::BackTab => {}
-            _ => {
-                if key.code == KeyCode::Char('@') {
-                    self.files.load();
+            // What was kept for after the turn, the last first, before the earlier prompts.
+            KeyCode::Up
+                if self.composer.is_empty() && !self.composer.walks() && !self.later.is_empty() =>
+            {
+                if let Some(text) = self.later.pop_back() {
+                    self.composer.restore(&text);
                 }
+            }
+            _ => {
+                self.dismissed = false;
+                self.composer.drawn_at(live::typing_width(self.width));
                 let sent = self.composer.key(key);
                 self.offered = 0;
                 if let Some(text) = sent {
@@ -146,6 +162,9 @@ impl App {
         if text.trim().is_empty() {
             return None;
         }
+        if text.trim() == "?" {
+            return self.command("help", now);
+        }
         if let Some(name) = text.trim().strip_prefix('/') {
             if name == "exit" || COMMANDS.iter().any(|(known, _)| *known == name) {
                 return self.command(name, now);
@@ -164,8 +183,14 @@ impl App {
     fn command(&mut self, name: &str, now: Instant) -> Option<Action> {
         self.offered = 0;
         match name {
-            "help" => self.note(HELP.into()),
-            "status" => self.note(self.status()),
+            "help" => {
+                let detachable = self.session.detachable;
+                self.push(Block::new(move |width| help::whole(detachable, width)));
+            }
+            "status" => {
+                let rows = self.status();
+                self.push(Block::new(move |width| help::pairs(&rows, 7, width)));
+            }
             "copy" => match self.last_answer() {
                 Some(answer) => return Some(Action::Copy(answer.to_string())),
                 None => self.notice("no answer to copy yet".into(), now),
@@ -194,7 +219,7 @@ impl App {
         None
     }
 
-    fn status(&self) -> String {
+    fn status(&self) -> Vec<(String, String)> {
         let session = &self.session;
         let usage = &self.usage;
         let model = match &session.effort {
@@ -224,11 +249,9 @@ impl App {
             ("tokens", &used),
             ("resume", &resume),
         ];
-        let rows: Vec<String> = rows
-            .iter()
-            .map(|(name, value)| format!("{name:<9}{value}"))
-            .collect();
-        rows.join("\n")
+        let rows = rows.into_iter();
+        rows.map(|(name, value)| (name.to_string(), printable(value)))
+            .collect()
     }
 
     pub(crate) fn notice(&mut self, text: String, now: Instant) {
@@ -245,6 +268,9 @@ impl App {
 
     /// The commands the composer's `/` could start, or the files its `@` word could name.
     pub(crate) fn offers(&self) -> Vec<Offer> {
+        if self.dismissed {
+            return vec![];
+        }
         if let Some((_, query)) = self.composer.mention() {
             let found = self.files.matching(&query);
             return found.into_iter().map(Offer::File).collect();
@@ -253,12 +279,28 @@ impl App {
         let Some(typed) = text.strip_prefix('/') else {
             return vec![];
         };
-        COMMANDS
-            .iter()
+        help::commands(self.session.detachable)
             .filter(|(name, _)| name.starts_with(typed))
-            .filter(|(name, _)| self.session.detachable || *name != "detach")
             .map(|(name, does)| Offer::Command(name, does))
             .collect()
+    }
+
+    /// Whether the keys show under the composer: while `?` is all there is in it. It is typed as
+    /// any other character, so a prompt can begin with it.
+    pub(crate) fn keys_shown(&self) -> bool {
+        self.composer.is("?")
+    }
+
+    /// Why an `@` offers nothing.
+    pub(crate) fn no_files(&self) -> Option<&'static str> {
+        let (_, query) = self.composer.mention().filter(|_| !self.dismissed)?;
+        if !self.files.matching(&query).is_empty() {
+            return None;
+        }
+        Some(match self.files.known() {
+            true => "no file matches",
+            false => "reading the files…",
+        })
     }
 
     fn complete(&mut self, offers: &[Offer]) {

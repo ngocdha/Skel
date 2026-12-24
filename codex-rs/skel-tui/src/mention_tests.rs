@@ -61,7 +61,7 @@ fn the_list_is_read_off_the_interface_s_thread_and_arrives_once() {
     let (arrive, arrived) = mpsc::sync_channel(2);
     let mut files = Files::new(
         dir.path().to_path_buf(),
-        Box::new(move |list| {
+        std::sync::Arc::new(move |list| {
             let _ = arrive.send(list);
         }),
     );
@@ -73,6 +73,13 @@ fn the_list_is_read_off_the_interface_s_thread_and_arrives_once() {
     assert!(files.matching("out").is_empty(), "build output is left out");
     files.load();
     assert!(arrived.recv_timeout(Duration::from_millis(200)).is_err());
+    // A command ran: the next `@` reads it again, the old one offered meanwhile.
+    std::fs::write(dir.path().join("src/new.rs"), "").unwrap();
+    files.changed();
+    files.load();
+    assert_eq!(files.matching("main"), ["src/Main.rs"]);
+    files.loaded(arrived.recv_timeout(Duration::from_secs(10)).unwrap());
+    assert_eq!(files.matching("new"), ["src/new.rs"]);
 }
 
 #[test]

@@ -13,8 +13,14 @@ pub(crate) enum Hue {
     Brick,
     /// Code, paths and names.
     Slate,
-    /// The ground behind what the person said. Drawn only as a background.
+    /// The ground behind what the person said. Drawn only as a background, as are the next four.
     Panel,
+    /// The ground of a line a change adds, and of the words in it that are new.
+    Added,
+    AddedWords,
+    /// The same for a line it takes away.
+    Removed,
+    RemovedWords,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

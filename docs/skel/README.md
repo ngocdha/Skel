@@ -216,16 +216,20 @@ around the composer is redrawn.
 | Key | What it does |
 | --- | --- |
 | Enter | Send. While a turn runs, tell it now: it stops writing to read the message, or reads it after the command it waits for. |
-| Tab | Keep the message for after the turn. |
+| Tab | Keep the message for after the turn. With nothing typed, Up takes the last one back. |
 | Shift+Enter, Ctrl+J | Start a new line. |
-| Esc | Stop the turn and the command it is waiting for. Servers that earlier commands left running stay. |
+| Up, Down | Move between the rows of the prompt, then through earlier prompts. After a resume those shown again are among them. Ctrl+R finds the last one with the words typed. |
+| Esc | Close the list of files or commands. With none open, stop the turn and the command it is waiting for. Servers that earlier commands left running stay. |
 | Ctrl+O | Open or fold thoughts, long output and long diffs of the last turn. |
+| Ctrl+L | Draw the last turn again on an empty screen. |
 | Ctrl+G | Write the prompt in `$VISUAL` or `$EDITOR`. |
 | Ctrl+Q | Leave a [session that can detach](#leave-a-session-running), which goes on. |
 | Ctrl+C twice, Ctrl+D | Leave. |
 
 Type `@` to name a project file and `/` for the commands: `/help`, `/status`,
 `/copy`, `/compact` and `/quit`. A session that can detach also has `/detach`.
+A `?` alone shows the main keys, and `/help` lists more. The composer
+also takes a shell's editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
 
 - **Answers.** Text and thoughts appear when a response is complete, not word
   by word. Skel processes a response only once all of it has arrived. Command
@@ -240,8 +244,25 @@ Type `@` to name a project file and `/` for the commands: `/help`, `/status`,
   the model is asked for a [checkpoint](#model-chosen-checkpoints).
 - **Git state.** When the checkout's own configuration names a filter program,
   the footer shows the branch without counts, because counting would run it.
-- **Colours.** They follow `COLORTERM`, `TERM` and `NO_COLOR`. Set
-  `animations = false` under `[tui]` in `config.toml` to stop all motion.
+- **Changes.** Added and removed lines have a background of their own, and what
+  changed within a line is marked. That needs 24-bit colour and a background
+  that Skel knows. Elsewhere the lines are coloured. Each has its sign anyway.
+- **Colours.** They follow `COLORTERM`, `TERM` and `NO_COLOR`, and there are
+  shades for a dark and for a light background. Skel asks the terminal which it
+  has. If the answer is missing or wrong, set it in the Skel home, in
+  `config.toml` or a profile:
+
+  ```toml
+  [skel]
+  theme = "light"
+  ```
+
+  `auto` is the default. `dark` and `light` are Skel's colours for that
+  background. `terminal` uses the sixteen colours of your terminal's own theme
+  and no backgrounds. A Skel from before this setting refuses a home that has
+  it.
+- **Motion.** Set `animations = false` under `[tui]` in `config.toml` to stop
+  all of it.
 - **Window title.** It says what the session is at, then its folder:
   `● working`, `▲ needs you`, `✓ done` or `✗ failed`. A key press turns the
   last two back to `╱ skel`. GNU Screen gets plain ASCII.
@@ -427,7 +448,9 @@ the [demo](../../codex-rs/skel-tui/examples/demo.rs) from `codex-rs`. It plays a
 script in place of the engine: no model is asked, no command is run and no file
 is changed. Name a scene (`answer`, `tools`, `approval`, `background` or
 `error`) on the command line or as a prompt. Any other prompt plays them all.
-`DEMO_STILL=1` stops all motion.
+`DEMO_STILL=1` stops all motion, and `DEMO_THEME` takes a [theme](#use-the-terminal-interface).
+What other interfaces do, and what of it fits here, is in the
+[research note](terminal-interface-research.md).
 
 ```sh
 cargo run --offline --locked --profile dev-small -p skel-tui --example demo -- tools

@@ -9,6 +9,7 @@
 //!   └ done · 46 lines · 6.4s
 //! ```
 
+use std::ops::Range;
 use std::path::Path;
 use std::time::Duration;
 
@@ -22,6 +23,7 @@ use crate::printable::one_row;
 use crate::printable::output_row;
 use crate::printable::printable;
 use crate::style;
+use crate::text::Hue;
 use crate::text::Line;
 use crate::text::Span;
 use crate::text::Style;
@@ -35,6 +37,8 @@ use crate::wrap::width as columns;
 /// The rows of output a finished call keeps while folded.
 const HEAD: usize = 2;
 const TAIL: usize = 4;
+/// The last rows of one that failed, which say why.
+const FAILED_TAIL: usize = 8;
 /// The rows of a command's own text.
 const COMMAND: usize = 4;
 /// The rows of a diff.
@@ -134,12 +138,13 @@ pub(crate) fn finished(
     width: usize,
     open: bool,
 ) -> Vec<Line> {
-    let look = match finish {
+    // Each its own mark, as at the end of a turn: colour alone would not say it to everyone.
+    let (mark, look) = match finish {
         Finish::Ran { code: 0, .. } | Finish::Read(_) | Finish::Patched | Finish::Done(_) => {
-            style::done()
+            (style::BULLET, style::done())
         }
-        Finish::Ran { .. } | Finish::Failed(_) => style::failed(),
-        Finish::Declined | Finish::Stopped(_) => style::waiting(),
+        Finish::Ran { .. } | Finish::Failed(_) => ("✗ ", style::failed()),
+        Finish::Declined | Finish::Stopped(_) => ("■ ", style::waiting()),
     };
     if let (Tool::Patch { changes }, Finish::Patched) = (tool, finish) {
         return changes
@@ -148,8 +153,8 @@ pub(crate) fn finished(
             .collect();
     }
     let mut rows = head(tool, cwd, width, open);
-    if let Some(mark) = rows.first_mut().and_then(|row| row.spans.first_mut()) {
-        mark.style = look;
+    if let Some(first) = rows.first_mut().and_then(|row| row.spans.first_mut()) {
+        *first = Span::styled(mark, look);
     }
     match finish {
         Finish::Ran {
@@ -158,7 +163,8 @@ pub(crate) fn finished(
             millis,
         } => {
             let printed: Vec<&str> = output.trim_end().lines().collect();
-            rows.extend(folded(&printed, width, open));
+            let tail = if *code == 0 { TAIL } else { FAILED_TAIL };
+            rows.extend(folded(&printed, tail, width, open));
             let how = match code {
                 0 => "done".to_string(),
                 code => format!("exit {code}"),
@@ -169,7 +175,16 @@ pub(crate) fn finished(
             };
             let took = cells::duration(Duration::from_millis(*millis));
             let quiet = if *code == 0 { style::dim() } else { look };
-            rows.push(last(&format!("{how} · {lines} · {took}"), quiet, width));
+            // A row left out says it itself, where the rows are.
+            let whole = printed.len() > HEAD + tail + 1;
+            let wide = |row: &&str| columns(&output_row(row)) > width.saturating_sub(4);
+            let more = if !open && !whole && printed.iter().any(wide) {
+                " · ctrl+o shows whole rows"
+            } else {
+                ""
+            };
+            let said = format!("{how} · {lines} · {took}{more}");
+            rows.push(last(&said, quiet, width));
         }
         Finish::Read(what) => {
             // One row for a read: many come one after another.
@@ -183,16 +198,20 @@ pub(crate) fn finished(
         Finish::Patched => {}
         Finish::Done(said) => {
             let said: Vec<&str> = said.trim_end().lines().collect();
-            rows.extend(folded(&said, width, open));
+            rows.extend(folded(&said, TAIL, width, open));
         }
         Finish::Failed(why) => {
-            let why: Vec<&str> = why.trim_end().lines().collect();
-            rows.extend(folded(&why, width, open));
+            // Often one long line, whose end says what went wrong.
+            let room = width.saturating_sub(4).max(1);
+            let why = why.trim_end().lines();
+            let why: Vec<String> = why.flat_map(|row| hard(&output_row(row), room)).collect();
+            let why: Vec<&str> = why.iter().map(String::as_str).collect();
+            rows.extend(folded(&why, FAILED_TAIL, width, open));
             rows.push(last("failed", look, width));
         }
         Finish::Stopped(output) => {
             let printed: Vec<&str> = output.trim_end().lines().collect();
-            rows.extend(folded(&printed, width, open));
+            rows.extend(folded(&printed, TAIL, width, open));
             rows.push(last("stopped", look, width));
         }
         Finish::Declined => rows.push(last("you said no", look, width)),
@@ -304,8 +323,8 @@ fn last(text: &str, look: Style, width: usize) -> Line {
     ])
 }
 
-/// Output behind the call's rule: its first and last rows, or all of them.
-fn folded(printed: &[&str], width: usize, open: bool) -> Vec<Line> {
+/// Output behind the call's rule: its first rows and its last `tail`, or all of them.
+fn folded(printed: &[&str], tail: usize, width: usize, open: bool) -> Vec<Line> {
     let quiet = style::dim();
     if open {
         let room = width.saturating_sub(4).max(1);
@@ -316,17 +335,17 @@ fn folded(printed: &[&str], width: usize, open: bool) -> Vec<Line> {
             .collect();
     }
     let row = |row: &&str| behind(&output_row(row), quiet, width);
-    if printed.len() <= HEAD + TAIL + 1 {
+    if printed.len() <= HEAD + tail + 1 {
         return printed.iter().map(row).collect();
     }
-    let hidden = printed.len() - HEAD - TAIL;
+    let hidden = printed.len() - HEAD - tail;
     let mut out: Vec<Line> = printed[..HEAD].iter().map(row).collect();
     out.push(behind(
         &format!("… {hidden} more rows · ctrl+o"),
         quiet,
         width,
     ));
-    out.extend(printed[printed.len() - TAIL..].iter().map(row));
+    out.extend(printed[printed.len() - tail..].iter().map(row));
     out
 }
 
@@ -377,13 +396,18 @@ pub(crate) fn changed(
         head.push(Span::styled(format!(" −{removed}"), style::failed()));
     }
     let mut rows = fit(Line::from(head), width);
+    let language = highlight::of_file(change.moved_to.as_ref().unwrap_or(&change.path));
     let mut body = match &change.edit {
-        Edit::Changed(diff) => numbered(diff.lines(), width),
+        Edit::Changed(diff) => numbered(diff.lines(), language, width),
         Edit::Added(text) => {
             let header = format!("@@ -0,0 +1,{added} @@");
             let lines: Vec<String> = text.lines().map(|line| format!("+{line}")).collect();
             let lines = lines.iter().map(String::as_str);
-            numbered(std::iter::once(header.as_str()).chain(lines), width)
+            numbered(
+                std::iter::once(header.as_str()).chain(lines),
+                language,
+                width,
+            )
         }
         // What is gone is said by its count.
         Edit::Removed(_) => vec![],
@@ -398,16 +422,31 @@ pub(crate) fn changed(
     rows
 }
 
-/// A diff's hunks: each line after its number in the new file (the old one, for a line taken
-/// away), its sign and code coloured; `⋯` between two hunks.
-fn numbered<'a>(diff: impl Iterator<Item = &'a str>, width: usize) -> Vec<Line> {
+/// A line of a diff.
+enum Row<'a> {
+    /// Lines left out between two hunks.
+    Gap,
+    /// `\ No newline at end of file`.
+    Remark(&'a str),
+    Line {
+        number: usize,
+        sign: char,
+        code: String,
+        /// The characters that differ from the line it took the place of.
+        differs: Range<usize>,
+    },
+}
+
+/// The rows of a diff's hunks, each line with its number in the new file, or in the old one for a
+/// line taken away.
+fn parsed<'a>(diff: impl Iterator<Item = &'a str>) -> Vec<Row<'a>> {
     let (mut old, mut new) = (0usize, 0usize);
-    let mut out: Vec<Line> = vec![];
+    let mut out: Vec<Row> = vec![];
     let mut inside = false;
     for line in diff {
         if let Some(header) = line.strip_prefix("@@ -") {
             if inside {
-                out.push(Line::styled("       ⋯", style::dim()));
+                out.push(Row::Gap);
             }
             inside = true;
             let mut parts = header.split_whitespace();
@@ -424,46 +463,173 @@ fn numbered<'a>(diff: impl Iterator<Item = &'a str>, width: usize) -> Vec<Line> 
         if !inside {
             continue;
         }
-        let (number, look) = match line.as_bytes().first() {
-            Some(b'+') => {
-                new += 1;
-                (new - 1, style::done())
-            }
-            Some(b'-') => {
-                old += 1;
-                (old - 1, style::failed())
-            }
-            // `\ No newline at end of file`.
-            Some(b'\\') => {
-                out.extend(fit(
-                    Line::styled(format!("         {}", printable(line)), style::dim()),
-                    width,
-                ));
+        let sign = line.chars().next().unwrap_or(' ');
+        let number = match sign {
+            '\\' => {
+                out.push(Row::Remark(line));
                 continue;
             }
-            _ => {
-                old += 1;
-                new += 1;
-                (new - 1, style::dim())
-            }
+            '-' => old,
+            _ => new,
         };
-        let sign = line.chars().next().unwrap_or(' ');
-        let code = printable(&untabbed(line.get(1..).unwrap_or_default()));
-        let room = width.saturating_sub(9).max(1);
-        for (at, code) in hard(&code, room).into_iter().enumerate() {
-            let lead = match at {
+        old += usize::from(sign != '+');
+        new += usize::from(sign != '-');
+        out.push(Row::Line {
+            number,
+            sign,
+            code: printable(&untabbed(line.get(1..).unwrap_or_default())),
+            differs: 0..0,
+        });
+    }
+    out
+}
+
+/// Marks what changed within a line, where as many lines were added as were taken away right
+/// before: only then is it plain which one took the place of which.
+fn compare(rows: &mut [Row]) {
+    let sign_at = |rows: &[Row], at: usize| match rows.get(at) {
+        Some(Row::Line { sign, .. }) => Some(*sign),
+        _ => None,
+    };
+    let mut at = 0;
+    while at < rows.len() {
+        let from = at;
+        while sign_at(rows, at) == Some('-') {
+            at += 1;
+        }
+        let middle = at;
+        while sign_at(rows, at) == Some('+') {
+            at += 1;
+        }
+        if at == from {
+            at += 1;
+        }
+        let (gone, come) = rows[from..].split_at_mut(middle - from);
+        if gone.len() != at.saturating_sub(middle) {
+            continue;
+        }
+        for (gone, come) in gone.iter_mut().zip(come) {
+            if let (
+                Row::Line {
+                    code: old,
+                    differs: left,
+                    ..
+                },
+                Row::Line {
+                    code: new,
+                    differs: right,
+                    ..
+                },
+            ) = (gone, come)
+            {
+                (*left, *right) = apart(old, new);
+            }
+        }
+    }
+}
+
+/// The characters of `old` and of `new` between what both begin and what both end with, in whole
+/// words. Nothing when little is the same: then the line is another one.
+fn apart(old: &str, new: &str) -> (Range<usize>, Range<usize>) {
+    let (old, new): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
+    let word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric() || *c == '_');
+    let inside = |of: &[char], at: usize| at > 0 && word(of.get(at - 1)) && word(of.get(at));
+    let mut start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    while inside(&old, start) || inside(&new, start) {
+        start -= 1;
+    }
+    let ends = old[start..].iter().rev().zip(new[start..].iter().rev());
+    let mut end = ends.take_while(|(a, b)| a == b).count();
+    while end > 0 && (inside(&old, old.len() - end) || inside(&new, new.len() - end)) {
+        end -= 1;
+    }
+    let same = old[..start].iter().chain(&old[old.len() - end..]);
+    let same = same.filter(|c| !c.is_whitespace()).count();
+    let whole = old.iter().filter(|c| !c.is_whitespace()).count();
+    if same * 3 < whole || same == 0 {
+        return (0..0, 0..0);
+    }
+    (start..old.len() - end, start..new.len() - end)
+}
+
+/// A diff's hunks: each line after its number and its sign, on the ground of what happened to it,
+/// its code coloured as `language` and what changed in it marked; `⋯` between two hunks.
+fn numbered<'a>(diff: impl Iterator<Item = &'a str>, language: &str, width: usize) -> Vec<Line> {
+    let mut rows = parsed(diff);
+    compare(&mut rows);
+    let mut out: Vec<Line> = vec![];
+    for row in &rows {
+        let (number, sign, code, differs) = match row {
+            Row::Gap => {
+                out.push(Line::styled("       ⋯", style::dim()));
+                continue;
+            }
+            Row::Remark(text) => {
+                let text = format!("         {}", printable(text));
+                out.extend(fit(Line::styled(text, style::dim()), width));
+                continue;
+            }
+            Row::Line {
+                number,
+                sign,
+                code,
+                differs,
+            } => (number, *sign, code, differs),
+        };
+        let (ground, words, look) = match sign {
+            '+' => (style::added(), Hue::AddedWords, style::done()),
+            '-' => (style::removed(), Hue::RemovedWords, style::failed()),
+            _ => (Style::new(), Hue::Panel, Style::new()),
+        };
+        let code = if ground == Style::new() {
+            Line::styled(code.as_str(), look)
+        } else {
+            // What changed is in the terminal's own colour, which reads best on its ground.
+            let marked = ground.on(words);
+            restyled(
+                &highlight::line(code, language).under(ground),
+                differs,
+                marked,
+            )
+        };
+        let sign_look = ground.patch(look).patch(style::bold());
+        for (at, code) in fit(code, width.saturating_sub(9).max(1))
+            .into_iter()
+            .enumerate()
+        {
+            let mut row = Line::from(match at {
                 0 => vec![
                     Span::styled(format!("  {number:>4} "), style::dim()),
-                    Span::styled(format!("{sign} "), look),
+                    Span::styled(format!("{sign} "), sign_look),
                 ],
-                _ => vec![Span::raw(" ".repeat(9))],
-            };
-            let mut row = Line::from(lead);
-            row.spans.push(Span::styled(code, look));
+                _ => vec![Span::raw(" ".repeat(7)), Span::styled("  ", ground)],
+            });
+            row.spans.extend(code.spans);
             out.extend(fit(row, width));
         }
     }
     out
+}
+
+/// `line` with the characters in `range` in `look` instead.
+fn restyled(line: &Line, range: &Range<usize>, look: Style) -> Line {
+    let mut out: Vec<Span> = vec![];
+    let mut at = 0;
+    for span in &line.spans {
+        for c in span.content.chars() {
+            let style = if range.contains(&at) {
+                look
+            } else {
+                span.style
+            };
+            match out.last_mut() {
+                Some(last) if last.style == style => last.content.push(c),
+                _ => out.push(Span::styled(c, style)),
+            }
+            at += 1;
+        }
+    }
+    Line::from(out)
 }
 
 #[cfg(test)]
@@ -492,7 +658,7 @@ mod tests {
         let shown = |open| plain(&finished(&run("make"), &finish, Path::new("/w"), 60, open));
         assert_eq!(
             shown(false),
-            "● Run(make)\n  │ row 1\n  │ row 2\n  │ … 24 more rows · ctrl+o\n  │ row 27\n  │ row 28\n  │ row 29\n  │ row 30\n  └ exit 1 · 30 lines · 6.4s"
+            "✗ Run(make)\n  │ row 1\n  │ row 2\n  │ … 20 more rows · ctrl+o\n  │ row 23\n  │ row 24\n  │ row 25\n  │ row 26\n  │ row 27\n  │ row 28\n  │ row 29\n  │ row 30\n  └ exit 1 · 30 lines · 6.4s"
         );
         assert!(shown(true).contains("row 15"));
     }
@@ -512,6 +678,68 @@ mod tests {
             plain(&rows),
             "● Edit(src/a.rs) +2 −2\n     9   a\n    10 - b\n    10 + c\n    11   d\n       ⋯\n    40 - x\n    40 + y"
         );
+    }
+
+    #[test]
+    fn a_failure_is_read_whole_and_a_cut_row_says_so() {
+        let why = format!("could not apply: {}the end", "x".repeat(90));
+        let failed = Finish::Failed(why);
+        let rows = plain(&finished(
+            &run("patch"),
+            &failed,
+            Path::new("/w"),
+            40,
+            false,
+        ));
+        assert!(
+            rows.starts_with("✗ Run(patch)") && rows.contains("he end"),
+            "{rows}"
+        );
+        let finish = Finish::Ran {
+            code: 0,
+            output: "x".repeat(90),
+            millis: 5,
+        };
+        let shown = |open| plain(&finished(&run("a"), &finish, Path::new("/w"), 60, open));
+        assert!(
+            shown(false).ends_with("5ms · ctrl+o shows whole rows"),
+            "{}",
+            shown(false)
+        );
+        assert!(shown(true).ends_with("5ms"));
+    }
+
+    #[test]
+    fn what_changed_in_a_line_is_marked_in_whole_words() {
+        let marked = |old: &str, new: &str| {
+            let (left, right) = apart(old, new);
+            let of = |text: &str, range: Range<usize>| -> String {
+                text.chars().skip(range.start).take(range.len()).collect()
+            };
+            (of(old, left), of(new, right))
+        };
+        let pair = |old: &str, new: &str| (old.to_string(), new.to_string());
+        assert_eq!(
+            marked("let größe = one(a);", "let größe = other(a);"),
+            pair("one", "other")
+        );
+        assert_eq!(marked("f(a)", "f(a, b)"), pair("", ", b"));
+        // Another line, and the same one.
+        assert_eq!(marked("return x", "}"), pair("", ""));
+        assert_eq!(marked("same", "same"), pair("", ""));
+
+        let marks = |diff: &str| {
+            let rows = numbered(diff.lines(), "rs", 60);
+            let spans = rows.into_iter().flat_map(|row| row.spans);
+            let grounds = [Some(Hue::AddedWords), Some(Hue::RemovedWords)];
+            let marked = spans.filter(|span| grounds.contains(&span.style.bg));
+            marked.map(|span| span.content).collect::<Vec<_>>()
+        };
+        assert_eq!(marks("@@ -1 +1 @@\n-f(old);\n+f(new);\n"), ["old", "new"]);
+        // Two for one: which took its place is a guess.
+        assert!(marks("@@ -1 +1,2 @@\n-f(old);\n+f(new);\n+f(more);\n").is_empty());
+        // Added before it is taken away, and so not in its place.
+        assert!(marks("@@ -1 +1 @@\n+f(new);\n-f(old);\n").is_empty());
     }
 
     #[test]

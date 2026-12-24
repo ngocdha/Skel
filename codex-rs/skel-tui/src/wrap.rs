@@ -236,6 +236,29 @@ pub(crate) fn fit(line: Line, columns: usize) -> Vec<Line> {
     rows
 }
 
+/// The first of `texts` that fits `columns`, else the last.
+pub(crate) fn fitting<'a>(texts: &[&'a str], columns: usize) -> &'a str {
+    let fits = texts.iter().find(|text| width(text) <= columns);
+    fits.or(texts.last()).copied().unwrap_or_default()
+}
+
+/// `text` cut to `columns` at its start, where a path says least.
+pub(crate) fn cut_start(text: &str, columns: usize) -> String {
+    if width(text) <= columns {
+        return text.to_string();
+    }
+    let mut kept = text.len();
+    let mut used = 1;
+    for (at, c) in text.char_indices().rev() {
+        used += cell(c);
+        if used > columns {
+            break;
+        }
+        kept = at;
+    }
+    format!("…{}", &text[kept..])
+}
+
 /// `text` cut to `columns`, ending in `…` when cut.
 pub(crate) fn cut(text: &str, columns: usize) -> String {
     if width(text) <= columns {

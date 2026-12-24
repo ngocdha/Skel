@@ -1,10 +1,12 @@
 //! `@` in the composer: the workspace's files, found by the letters typed after it, so a file is
-//! named by its path and the agent reads it. The list is read once, when `@` is first typed, on a
-//! thread of its own: the interface draws on meanwhile, and the files show when it arrives.
+//! named by its path and the agent reads it. The list is read when an `@` is first there, and
+//! again at a later one once something ran that may have changed it, on a thread of its own: the
+//! interface draws on meanwhile, and the files show when it arrives.
 
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -18,13 +20,15 @@ const SHOWN: usize = 8;
 const GIT_WAIT: Duration = Duration::from_secs(3);
 
 /// Where the list goes once read: to the interface's thread, as an input that wakes it.
-pub(crate) type Arrive = Box<dyn FnOnce(Vec<String>) + Send + Sync>;
+pub(crate) type Arrive = Arc<dyn Fn(Vec<String>) + Send + Sync>;
 
 #[derive(Default)]
 pub(crate) struct Files {
     root: Option<PathBuf>,
-    /// Taken when the list is first wanted.
     arrive: Option<Arrive>,
+    /// The list is as the files are, as far as is known here; and it is being read.
+    fresh: bool,
+    reading: bool,
     /// Each path read, with its lower case: made once, not at every key.
     list: Vec<(String, String)>,
 }
@@ -37,6 +41,7 @@ impl Clone for Files {
             root: self.root.clone(),
             arrive: None,
             list: self.list.clone(),
+            ..Self::default()
         }
     }
 }
@@ -46,23 +51,38 @@ impl Files {
         Self {
             root: Some(root),
             arrive: Some(arrive),
-            list: vec![],
+            ..Self::default()
         }
     }
 
-    /// Starts reading the list the first time it is wanted, off the interface's thread; it comes
-    /// back through the [`Arrive`] given, to be [`Files::loaded`].
+    /// Starts reading the list where it is not known, off the interface's thread; it comes back
+    /// through the [`Arrive`] given, to be [`Files::loaded`]. An older one is offered meanwhile.
     pub(crate) fn load(&mut self) {
-        let (Some(root), Some(arrive)) = (self.root.clone(), self.arrive.take()) else {
+        let (Some(root), Some(arrive)) = (self.root.clone(), self.arrive.clone()) else {
             return;
         };
+        if self.fresh || self.reading {
+            return;
+        }
+        self.fresh = true;
         let reader = thread::Builder::new().name("skel-files".into());
         // No thread to read it: no files are offered.
-        let _ = reader.spawn(move || arrive(list(&root)));
+        self.reading = reader.spawn(move || arrive(list(&root))).is_ok();
+    }
+
+    /// Something ran that may have made a file or taken one away.
+    pub(crate) fn changed(&mut self) {
+        self.fresh = false;
+    }
+
+    /// Whether a file that is not in the list is none as far as is known here.
+    pub(crate) fn known(&self) -> bool {
+        self.fresh && !self.reading
     }
 
     /// The list, read.
     pub(crate) fn loaded(&mut self, list: Vec<String>) {
+        self.reading = false;
         let lowered = list.into_iter().map(|path| (path.to_lowercase(), path));
         self.list = lowered.collect();
     }
@@ -91,6 +111,7 @@ impl Files {
     pub(crate) fn with(list: Vec<String>) -> Self {
         let mut files = Self::default();
         files.loaded(list);
+        files.fresh = true;
         files
     }
 }

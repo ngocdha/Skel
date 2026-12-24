@@ -4,10 +4,11 @@
 //!
 //! Enter sends; Shift+Enter, Alt+Enter or Ctrl+J start a new line, as does a line ending in `\`;
 //! a paste keeps its lines. Left and right move by character, with Alt (or Ctrl) by word; Home,
-//! End, Ctrl+A and Ctrl+E go to the line's ends; Up and Down move between lines, and past the
-//! first or the last one walk the earlier entries; Ctrl+R finds an earlier one with the words
-//! typed. Ctrl+U, Ctrl+K and Ctrl+W delete to the start, to the end and the word before; Ctrl+_
-//! undoes the last edit (`undo.rs`). Shift with Left, Right, Home or End selects; Backspace or
+//! End, Ctrl+A and Ctrl+E go to the line's ends; Up and Down move between the rows as they are
+//! drawn, and past the first or the last one walk the earlier entries; Ctrl+R finds an earlier one
+//! with the words typed. Ctrl+U, Ctrl+K, Ctrl+W and Alt+D delete to the start, to the end, the
+//! word before and the word after, and Ctrl+Y puts the last of these back; Ctrl+_ undoes the last
+//! edit (`undo.rs`). Ctrl+B, F, P, N, H and D are Left, Right, Up, Down, Backspace and Delete. Shift with Left, Right, Home or End selects; Backspace or
 //! Delete takes the selection away, and what is typed or pasted replaces it.
 
 use crossterm::event::KeyCode;
@@ -36,6 +37,29 @@ pub(crate) struct Composer {
     /// Clipboard text hidden behind a mark until the entry is sent.
     pastes: Vec<(String, String)>,
     undo: undo::Undo,
+    /// What the keys that cut took last, and whether a mark in it was turned back into its paste.
+    cut: (String, bool),
+    /// The walk began as a search, so what was typed before it are words to find.
+    searching: bool,
+    /// The columns the text is drawn in, for the keys that go by its rows.
+    room: Option<usize>,
+}
+
+/// The key that does the same as a Ctrl letter of the shells' own.
+pub(crate) fn plainly(key: KeyEvent) -> KeyEvent {
+    if key.modifiers != KeyModifiers::CONTROL {
+        return key;
+    }
+    let code = match key.code {
+        KeyCode::Char('b') => KeyCode::Left,
+        KeyCode::Char('f') => KeyCode::Right,
+        KeyCode::Char('p') => KeyCode::Up,
+        KeyCode::Char('n') => KeyCode::Down,
+        KeyCode::Char('h') => KeyCode::Backspace,
+        KeyCode::Char('d') => KeyCode::Delete,
+        _ => return key,
+    };
+    KeyEvent::new(code, KeyModifiers::NONE)
 }
 
 impl Composer {
@@ -45,6 +69,16 @@ impl Composer {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.text.is_empty()
+    }
+
+    /// The text is drawn at `width`, the two columns of its prompt among them.
+    pub(crate) fn drawn_at(&mut self, width: usize) {
+        self.room = Some(width.saturating_sub(2).max(1));
+    }
+
+    /// Whether `text` is all there is.
+    pub(crate) fn is(&self, text: &str) -> bool {
+        self.text.iter().copied().eq(text.chars())
     }
 
     pub(crate) fn clear(&mut self) {
@@ -61,7 +95,7 @@ impl Composer {
 
     /// `entry`, as the person would see it again, among the earlier entries unless it is blank
     /// or the last one.
-    fn remember(&mut self, entry: &str) {
+    pub(crate) fn remember(&mut self, entry: &str) {
         let remembered = unpasted(entry, &self.pastes);
         if !remembered.trim().is_empty() && self.earlier.last() != Some(&remembered) {
             self.earlier.push(remembered);
@@ -105,6 +139,7 @@ impl Composer {
 
     /// The text, when the key sent it; else the key edited it, or was not one the composer takes.
     pub(crate) fn key(&mut self, key: KeyEvent) -> Option<String> {
+        let key = plainly(key);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
@@ -132,17 +167,26 @@ impl Composer {
             KeyCode::Enter => return self.send(),
             KeyCode::Char('a') if ctrl => self.at = self.line_start(),
             KeyCode::Char('e') if ctrl => self.at = self.line_end(),
-            KeyCode::Char('u') if ctrl => self.delete(self.line_start(), self.at),
-            KeyCode::Char('k') if ctrl => self.delete(self.at, self.line_end()),
-            KeyCode::Char('w') if ctrl => self.delete(self.word_back(), self.at),
-            KeyCode::Char('r') if ctrl => self.search_back(),
+            KeyCode::Char('u') if ctrl => self.cut(self.line_start(), self.at),
+            KeyCode::Char('k') if ctrl => self.cut(self.at, self.line_end()),
+            KeyCode::Char('w') if ctrl => self.cut(self.word_back(), self.at),
+            KeyCode::Char('d') if alt => self.cut(self.at, self.word_forward()),
+            KeyCode::Char('y') if ctrl => match self.cut.clone() {
+                (text, false) => self.insert_str(&text),
+                (text, true) => self.paste_text(&text),
+            },
+            KeyCode::Char('r') if ctrl => {
+                self.search_back();
+            }
             KeyCode::Char('b') if alt => self.at = self.word_back(),
             KeyCode::Char('f') if alt => self.at = self.word_forward(),
             // Ctrl+_ is the byte 0x1f, read as Ctrl+7 where the terminal reports no more.
             KeyCode::Char('_' | '-' | '7') if ctrl => self.undo(),
-            KeyCode::Char(_) if ctrl => return None,
+            // A shortcut that means nothing here types nothing. AltGr can come as both.
+            KeyCode::Char(_) if ctrl != alt => return None,
             KeyCode::Char(c) => self.insert(c),
-            KeyCode::Backspace if alt || ctrl => self.delete(self.word_back(), self.at),
+            KeyCode::Backspace if alt || ctrl => self.cut(self.word_back(), self.at),
+            KeyCode::Delete if alt || ctrl => self.cut(self.at, self.word_forward()),
             KeyCode::Backspace => self.delete(self.back(), self.at),
             KeyCode::Delete => self.delete(self.at, self.forward()),
             KeyCode::Left if alt || ctrl => self.at = self.word_back(),
@@ -168,7 +212,10 @@ impl Composer {
         }
         let text = self.text();
         self.clear();
-        self.walking = None;
+        // An earlier entry is sent, and what was typed before it was found is not lost.
+        if let Some((_, typed)) = self.walking.take().filter(|_| !self.searching) {
+            self.remember(&typed);
+        }
         self.remember(&text);
         Some(text)
     }
@@ -219,6 +266,18 @@ impl Composer {
             self.text.drain(from..to);
             self.at = from;
         }
+    }
+
+    /// As [`Self::delete`], kept to be put back elsewhere.
+    fn cut(&mut self, from: usize, to: usize) {
+        if from < to {
+            // The mark of a paste stands for nothing once the prompt it is in was sent.
+            let text: String = self.text[from..to].iter().collect();
+            let whole = unpasted(&text, &self.pastes);
+            let marked = whole != text;
+            self.cut = (whole, marked);
+        }
+        self.delete(from, to);
     }
 
     fn line_start(&self) -> usize {
@@ -291,10 +350,12 @@ impl Composer {
     }
 
     /// Ctrl-R: the next earlier entry with the words typed before the search in it, as a
-    /// shell's reverse search finds them; again for the one before.
-    fn search_back(&mut self) {
-        let (from, typed) =
-            (self.walking.take()).unwrap_or_else(|| (self.earlier.len(), self.text()));
+    /// shell's reverse search finds them; again for the one before. Whether there is one.
+    pub(crate) fn search_back(&mut self) -> bool {
+        let (from, typed) = self.walking.take().unwrap_or_else(|| {
+            self.searching = true;
+            (self.earlier.len(), self.text())
+        });
         let found = self.earlier[..from]
             .iter()
             .rposition(|entry| entry.contains(typed.trim()));
@@ -307,21 +368,50 @@ impl Composer {
             None if from < self.earlier.len() => self.walking = Some((from, typed)),
             None => {}
         }
+        found.is_some()
+    }
+
+    /// Whether an earlier entry is shown, and what was typed waits.
+    pub(crate) fn walks(&self) -> bool {
+        self.walking.is_some()
+    }
+
+    /// The cursor one drawn row up or down, near the column it is at, and past a row that a mark
+    /// takes whole. Whether there is such a row.
+    fn step(&mut self, down: bool) -> bool {
+        let places = self.cursors();
+        let (mut row, column) = places[self.at];
+        let last = places[places.len() - 1].0;
+        loop {
+            row = match (down, row) {
+                (true, row) if row < last => row + 1,
+                (false, row) if row > 0 => row - 1,
+                _ => return false,
+            };
+            let on_row = |at: &usize| places[*at].0 == row && self.mark_around(*at).is_none();
+            // The last on that row that is not past the column.
+            let near = (0..places.len())
+                .rfind(|at| on_row(at) && places[*at].1 <= column)
+                .or_else(|| (0..places.len()).find(on_row));
+            if let Some(near) = near {
+                self.at = near;
+                return true;
+            }
+        }
     }
 
     fn up(&mut self) {
-        let start = self.line_start();
-        if start > 0 {
-            let column = self.at - start;
-            self.at = (self.line_start_at(start - 1) + column).min(start - 1);
-            self.leave_mark();
+        if self.step(false) {
             return;
         }
         let next = match &self.walking {
             Some((0, _)) => return,
             Some((at, _)) => at - 1,
             None if self.earlier.is_empty() => return,
-            None => self.earlier.len() - 1,
+            None => {
+                self.searching = false;
+                self.earlier.len() - 1
+            }
         };
         let typed = self
             .walking
@@ -332,11 +422,7 @@ impl Composer {
     }
 
     fn down(&mut self) {
-        let end = self.line_end();
-        if end < self.text.len() {
-            let column = self.at - self.line_start();
-            self.at = (end + 1 + column).min(self.line_end_at(end + 1));
-            self.leave_mark();
+        if self.step(true) {
             return;
         }
         match self.walking.take() {
