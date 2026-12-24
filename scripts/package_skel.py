@@ -1,0 +1,142 @@
+"""Build Skel for release and pack it with its licenses into one archive.
+
+The archive holds the `skel` binary exactly as Cargo linked it, the licenses,
+the notice, the README and a list of every third-party crate in the build
+with its license. Beside it goes a `.sha256` file. Only the host target is
+built. The binary is not stripped or signed.
+"""
+
+import argparse
+import gzip
+import hashlib
+import io
+import json
+import subprocess
+import sys
+import tarfile
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKSPACE = ROOT / "codex-rs"
+DOCUMENTS = ["LICENSE", "LICENSE-MITNC", "NOTICE", "README.md"]
+THIRD_PARTY = "THIRD-PARTY.tsv"
+
+
+def output(command, cwd=ROOT):
+    return subprocess.run(
+        command, cwd=cwd, stdout=subprocess.PIPE, text=True, check=True
+    ).stdout
+
+
+def build(cargo):
+    """Build the release binary and return the path Cargo reports for it."""
+    proc = subprocess.run(
+        ["cargo", "build", *cargo, "--release", "-p", "skel"]
+        + ["--message-format", "json-render-diagnostics"],
+        cwd=WORKSPACE,
+        stdout=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+    if proc.returncode:
+        sys.exit(proc.returncode)
+    built = [
+        message["executable"]
+        for message in map(json.loads, proc.stdout.splitlines())
+        if message.get("executable") and message["target"]["name"] == "skel"
+    ]
+    return Path(built[-1])
+
+
+def third_party(cargo, target):
+    """List the crates from outside this repository that the build uses."""
+    lines = output(
+        ["cargo", "tree", *cargo, "-p", "skel", "--target", target]
+        + ["-e", "normal,build", "--prefix", "none", "--format", "{p}\t{l}\t{r}"],
+        cwd=WORKSPACE,
+    ).splitlines()
+    rows = set()
+    for line in lines:
+        # Cargo marks a crate it has already printed.
+        package, license, repository = line.removesuffix(" (*)").split("\t")
+        name, version, *rest = package.split(" ")
+        # Workspace crates show their path. They are covered by LICENSE and NOTICE.
+        if any(part.startswith("(/") for part in rest):
+            continue
+        rows.add((name, version.removeprefix("v"), license, repository))
+    missing = sorted(
+        f"{name} {version}" for name, version, license, _ in rows if not license
+    )
+    if missing:
+        sys.exit(f"no license recorded for: {', '.join(missing)}")
+    table = ["crate\tversion\tlicense\trepository"]
+    table += ["\t".join(row) for row in sorted(rows)]
+    return "\n".join(table) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--binary",
+        type=Path,
+        help="pack this Skel build instead of building one. It must come from this commit",
+    )
+    parser.add_argument(
+        "--out", type=Path, default=ROOT / "dist", help="where to write the archive"
+    )
+    parser.add_argument(
+        "--offline", action="store_true", help="do not let Cargo download crates"
+    )
+    args = parser.parse_args()
+    if args.binary and not args.binary.is_file():
+        parser.error(f"no such file: {args.binary}")
+
+    cargo = ["--locked"] + (["--offline"] if args.offline else [])
+    target = next(
+        line.removeprefix("host: ")
+        for line in output(["rustc", "-vV"], cwd=WORKSPACE).splitlines()
+        if line.startswith("host: ")
+    )
+    with (WORKSPACE / "Cargo.toml").open("rb") as handle:
+        version = tomllib.load(handle)["workspace"]["package"]["version"]
+    commit = output(["git", "rev-parse", "--short=10", "HEAD"]).strip()
+    if output(["git", "status", "--porcelain", "--untracked-files=no"]):
+        commit += "-dirty"
+    when = int(output(["git", "log", "-1", "--format=%ct"]))
+
+    binary = (args.binary or build(cargo)).resolve()
+    reported = output([binary, "--version"]).strip()
+    if reported != f"skel {version}":
+        sys.exit(f"{binary} reports {reported!r}, expected 'skel {version}'")
+
+    name = f"skel-{version}-{commit}-{target}"
+    files = [("skel", binary.read_bytes(), 0o755)]
+    files += [(doc, (ROOT / doc).read_bytes(), 0o644) for doc in DOCUMENTS]
+    files.append((THIRD_PARTY, third_party(cargo, target).encode(), 0o644))
+
+    # The same commit and binary always give the same archive bytes.
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as archive:
+        for path, data, mode in sorted(files):
+            info = tarfile.TarInfo(f"{name}/{path}")
+            info.size, info.mode, info.mtime = len(data), mode, when
+            archive.addfile(info, io.BytesIO(data))
+    args.out.mkdir(parents=True, exist_ok=True)
+    packed = args.out / f"{name}.tar.gz"
+    with packed.open("wb") as handle:
+        with gzip.GzipFile(fileobj=handle, mode="wb", mtime=0, filename="") as zipped:
+            zipped.write(raw.getvalue())
+    digest = hashlib.sha256(packed.read_bytes()).hexdigest()
+    packed.with_name(packed.name + ".sha256").write_text(f"{digest}  {packed.name}\n")
+
+    print(
+        f"binary   {hashlib.sha256(files[0][1]).hexdigest()}  {len(files[0][1]):,} bytes"
+    )
+    print(f"archive  {digest}  {packed.stat().st_size:,} bytes")
+    print(packed)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

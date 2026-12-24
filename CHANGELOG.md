@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- Cargo is now the documented release path, as of 24 December 2026.
+  [Build, test, package and install](docs/skel/release.md) gives one command
+  for each step, the prerequisites, the supported targets and how to audit
+  dependencies and upstream fixes. Nothing is removed yet: Bazel, the npm
+  workspace and the SDK are still in the repository.
+  - `python3 scripts/write_skel_schemas.py` regenerates the config, hook and
+    protocol schemas with the stock generators. `--check` fails when a
+    checked-in file changes, and CI runs it on every pull request.
+  - `python3 scripts/package_skel.py` builds the release binary and writes
+    `dist/skel-VERSION-COMMIT-TARGET.tar.gz` with a `.sha256` beside it. The
+    archive holds the binary as linked, the licenses, the notice, the README
+    and `THIRD-PARTY.tsv`, which lists every outside crate with its license.
+    The Linux workflow's release job attaches it to the run.
+  - New `just` recipes: `build`, `release`, `schema`, `package` and
+    `install`. The old `just install`, which only fetched the toolchain and
+    crates, is now `just fetch`.
+  - **Fixed a stale schema.** The protocol's stored export of the rollout
+    line schema had not been regenerated since the tool journal was added, so
+    it lacked `tool_journal`, the compaction kind and `step_number`. Nothing
+    Skel runs reads that export. The [suite](scripts/test_skel.py) now tests
+    `codex-app-server-protocol`.
 - Backported upstream Codex `0eeaeabf4c`
   ([#70085](https://github.com/openai/codex/pull/70085)) on 24 December 2026.
   The Linux sandbox no longer fails to start when a `deny_read` path is
