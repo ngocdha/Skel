@@ -25,7 +25,9 @@
     ([#69938](https://github.com/openai/codex/pull/69938)) rechecks unreadable
     globs in parallel. Both applied without conflicts. The
     [suite](scripts/test_skel.py) now tests `codex-exec-server` as well,
-    so the cache's own tests run.
+    so the cache's own tests run. On Linux it skips four of that crate's
+    shell-snapshot tests, which fail at the stock Codex commit Skel forked
+    from as well and pass on macOS.
   - **Not applicable:** `896e6a6ae9`
     ([#69908](https://github.com/openai/codex/pull/69908)), Windows MXC.
   - **Not reviewed in depth:** the commits outside those crates. By subject,
