@@ -1537,6 +1537,15 @@ fn track_helper_spawns() -> (tracing::subscriber::DefaultGuard, impl Fn() -> usi
         }
     }
 
+    // While at most one subscriber is registered, tracing-core decides whether a
+    // span is enabled by asking only the default of the thread that reaches it
+    // first, and caches the answer for every thread. A test without a subscriber
+    // that starts a helper first then hides `fs.sandbox_spawn` from the test
+    // counting it. A second registered subscriber makes tracing-core ask them all.
+    static SECOND_SUBSCRIBER: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+    SECOND_SUBSCRIBER
+        .get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default()));
+
     let count = Arc::new(AtomicUsize::new(0));
     let subscriber = tracing_subscriber::registry().with(SpawnCounter(Arc::clone(&count)));
     let guard = tracing::subscriber::set_default(subscriber);

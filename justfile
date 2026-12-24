@@ -38,7 +38,7 @@ install *args:
 file-search *args:
     cargo run --bin codex-file-search -- {args}
 
-# Format the justfile, Rust, Bazel/Starlark, Python SDK code, and Python scripts.
+# Format the justfile, Rust and Python scripts.
 fmt:
     @{{ python }} ../scripts/format.py
 
@@ -90,12 +90,6 @@ test *args:
 test-skel *args:
     {{ python }} {{ justfile_directory() }}/scripts/test_skel.py "$@"
 
-# Run from the repository root so scripts that resolve paths from `cwd` see
-# the same layout they use in GitHub Actions.
-[no-cd]
-test-github-scripts:
-    {{ python }} -m unittest discover -s {{ justfile_directory() }}/.github/scripts -p 'test_*.py'
-
 # Run explicit workspace benchmark targets.
 bench *args:
     cargo bench --workspace --bench '*' {args}
@@ -104,53 +98,19 @@ bench *args:
 bench-smoke:
     just bench -- --test
 
-[no-cd]
-bazel-lock-update:
-    bazel mod deps --lockfile_mode=update
-
-[no-cd]
-[unix]
-bazel-lock-check:
-    {{ justfile_directory() }}/scripts/check-module-bazel-lock.sh
-
-[windows]
-bazel-lock-check:
-    bazel mod deps --lockfile_mode=error; if ($LASTEXITCODE -ne 0) { Write-Error "Unable to verify MODULE.bazel.lock; see the Bazel error above. If Bazel reports an out-of-date lockfile, run 'just bazel-lock-update' and commit the updated lockfile."; exit 1 }
-
-bazel-test:
-    bazel test --test_tag_filters=-argument-comment-lint //... --keep_going
-
-[no-cd]
-[unix]
-bazel-clippy:
-    bazel_targets="$({{ justfile_directory() }}/scripts/list-bazel-clippy-targets.sh)" && bazel build --config=clippy -- ${bazel_targets}
-
-[no-cd]
-[unix]
-bazel-argument-comment-lint:
-    bazel build --config=argument-comment-lint -- $({{ justfile_directory() }}/tools/argument-comment-lint/list-bazel-targets.sh)
-
 # Regenerate the json schema for config.toml from the current config types.
 write-config-schema:
     cargo run -p codex-config-schema --bin codex-write-config-schema
-
-# Regenerate app-server protocol schemas and the Python SDK derived from them.
-write-app-server-schema *args:
-    {{ python }} app-server-protocol/scripts/write_schema_fixtures.py {args}
 
 [no-cd]
 write-hooks-schema:
     cargo run --manifest-path {{ justfile_directory() }}/codex-rs/Cargo.toml -p codex-hooks --bin write_hooks_schema_fixtures
 
-# Run the argument-comment Dylint checks across codex-rs.
+# Run the prebuilt argument-comment Dylint checks across codex-rs. Needs dotslash.
 [no-cd]
 [unix]
 argument-comment-lint *args:
-    if [ "$#" -eq 0 ]; then \
-      bazel build --config=argument-comment-lint -- $({{ justfile_directory() }}/tools/argument-comment-lint/list-bazel-targets.sh); \
-    else \
-      {{ justfile_directory() }}/tools/argument-comment-lint/run-prebuilt-linter.py "$@"; \
-    fi
+    {{ justfile_directory() }}/tools/argument-comment-lint/run-prebuilt-linter.py "$@"
 
 [no-cd]
 argument-comment-lint-from-source *args:

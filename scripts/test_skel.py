@@ -70,6 +70,8 @@ VERIFIERS = [
     ("verify_skel_hosted_responses.py",),
     ("verify_skel_custom_responses.py",),
     ("verify_skel_saved_output.py",),
+    # Inherited settings for services Skel lacks start and contact nothing.
+    ("verify_skel_startup.py",),
     # The live checkpoint check, rehearsed against the stand-in for DeepSeek.
     ("qualify_skel_deepseek_checkpoint.py", "--self-check"),
     ("verify_skel_chatgpt.py",),
@@ -77,6 +79,9 @@ VERIFIERS = [
     ("verify_skel_recovery.py", "--standalone"),
 ]
 MAC_VERIFIERS = [("verify_skel_device_network.py",)]
+# Files inside a crate's folder that Cargo never reads. Phase 7 removed Skel's
+# own, and a change to one does not mean the crate's tests must run.
+NOT_BUILT = ("BUILD.bazel", ".bzl", ".py")
 CLAUDE_VERIFIER = ("verify_skel_claude.py",)
 
 
@@ -149,6 +154,8 @@ def modified_crates(known):
         if proc.returncode != 0:
             continue
         for line in proc.stdout.splitlines():
+            if line.endswith(NOT_BUILT):
+                continue
             name = crate_for_path(line)
             if (
                 name

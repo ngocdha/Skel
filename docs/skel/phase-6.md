@@ -112,13 +112,18 @@ the V8 version is also gone.
   21 Code Mode cases pass that way without the host. Remove the ignore first.
 - **Core's Windows sandbox tests cannot run.** `windows_sandbox.rs` starts the old
   `codex`. They compile only on Windows, where Skel is not tested.
-- **Bazel is expected to fail.** Its files still name deleted crates. Nobody has
-  tried it, and Skel does not use it.
+- **Bazel was expected to fail.** Its files still named deleted crates. Nobody
+  tried it, and Phase 7 removed it on 24 December 2026.
 
 ## Left for Phase 7
 
 Bazel files, `sdk`, `codex-cli`, `third_party`, the npm workspace, the release
-scripts in `.github` and `scripts/codex_package` still refer to deleted crates.
-So do a few ignore and size lists. `scripts/mcp_conformance` and
-`codex-rs/windows-sandbox-rs/sandbox_smoketests.py` test the `codex` program, so
-neither can run here.
+scripts in `.github` and `scripts/codex_package` still referred to deleted crates.
+So did a few ignore and size lists. `scripts/mcp_conformance` and
+`codex-rs/windows-sandbox-rs/sandbox_smoketests.py` tested the `codex` program, so
+neither could run here.
+
+**All of it was removed on 24 December 2026**, and the lists were trimmed.
+`third_party` keeps the WezTerm license. The
+[plan](../../skel-plan.md#phase-7-simplify-the-remaining-repository) lists
+what went and what stayed.

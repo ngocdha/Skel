@@ -133,3 +133,4 @@ codex-windows-sandbox-test-support	0	0	windows-sandbox-rs/tests/support/Cargo.to
 codex-workload-identity	1	1	workload-identity/Cargo.toml
 core_test_support	0	0	core/tests/common/Cargo.toml
 skel	1	1	skel/Cargo.toml
+skel-tui	1	1	skel-tui/Cargo.toml

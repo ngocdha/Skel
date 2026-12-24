@@ -1240,7 +1240,9 @@ failure it finds is an action sequence that becomes a fixture. Allow about
   a checkpoint's second step is the newest in which something ran; no
   user message is lost; a thread between steps can always resume; resume
   refuses only a step cut short; and a cold resume rebuilds the installed
-  view, apart from developer messages while that question below is open.
+  view. This property used to set developer messages aside. A
+  [check on the stand-in](#stage-b-model-managed-context) has since found
+  them unchanged across a cold resume.
   Sometimes: a checkpoint is installed, a stale candidate is dropped, a
   thread resumes from a checkpoint, and a resume is refused, so the model
   cannot pass vacuously. No `eventually`, which Stateright 0.31
@@ -1279,7 +1281,8 @@ failure it finds is an action sequence that becomes a fixture. Allow about
   test graph: `stateright`, `choice`, `id-set` and `nohash-hasher`. Every other
   dependency is already locked. `MODULE.bazel.lock` is not regenerated: it
   was already 19 crates behind `Cargo.lock`, and
-  [Bazel is expected to fail](docs/skel/phase-6.md). All four licenses are
+  [Bazel was expected to fail](docs/skel/phase-6.md) until Phase 7 removed
+  it. All four licenses are
   MIT or Apache-2.0, which [`deny.toml`](codex-rs/deny.toml) allows.
   None had a RustSec advisory on 22 December 2026. `cargo deny` itself has
   not been run.
@@ -1521,14 +1524,26 @@ design on this model.
   separate summary request, and the groundwork for `from_step`. The
   model no longer chooses the moment, since the meter cues it.
 
-**Open.** Whether to show the meter only once the reading passes 50%.
-Below that it cannot change a decision under the 80% guidance, and hiding
-it removes any early-stop risk from short tasks.
+**Decided on 24 December 2026: the meter stays on every step.** Hiding it
+below 50% was considered, since below that it cannot change a decision
+under the 80% guidance and hiding it would remove any early-stop risk from
+short tasks. It stays because no run of the live check ended a turn early,
+the short repair passed with the meter on every step, `from_step` reads
+its step numbers off the line, and a threshold would change what the
+model sees and so repeat the Stage B live checks. Phase 9 may still
+measure a threshold as an optional arm.
 
-**Open.** Whether a cold resume renders the developer messages again, as
-upstream Codex appears to. If it does, a resumed view differs from the
-installed one in those messages, and the resume fixture compares the
-rest.
+**Settled, 24 December 2026: a cold resume does not render the developer
+messages again.** On the DeepSeek stand-in, after a checkpoint and after
+the fallback, the resumed request repeats the last request item for item,
+IDs included, with the same two developer messages at its head and every
+other field equal. It then adds the model's last reasoning and answer, one
+user-role `<environment_context>` message with the date, time zone and
+filesystem, and the new prompt. A thread with no checkpoint or compaction
+resumes without that message. So the resumed view equals the installed one,
+developer messages included, and the only addition sits after it, where it
+cannot break the provider's cache. The checkpoint fixture's self-check
+asserts it for both cases.
 
 Out of the plan: removal or masking of single results chosen by the model, a kept
 tail the model sizes, pinning, the session note and cross-session memory.
@@ -1561,9 +1576,29 @@ The note was dropped on 18 December 2026 to keep Skel lean.
   arm64. On macOS the commands were run from an empty build folder with the
   development profile. The release profile was not built there, so the
   release build, package and install are confirmed only once the Linux
-  workflow's release job has run. Next: retire Bazel, the npm workspace,
-  `sdk`, `codex-cli`, `third_party` and the stock release scripts, which
-  [still name deleted crates](docs/skel/phase-6.md#left-for-phase-7).
+  workflow's release job has run.
+  **Confirmed on Linux, 24 December 2026.**
+  [Run 51579896305](https://github.com/ngocdha/Skel/actions/runs/51579896305)
+  on `bdd6510c89` built the release binary (SHA-256 beginning
+  `a2615df45dd48219`, 815 MiB), packed it into a 201 MiB archive attached
+  as `skel-linux-x86_64`, passed all ten fixtures against it and passed
+  Skel's release tests. That job does not run `cargo install`. Run by hand
+  on x86-64 Linux with a `--root`, it installed a `skel` that reports its
+  version. The same run's suite job failed on a flaky `codex-exec-server`
+  test, fixed the same day as the [changelog](CHANGELOG.md) describes.
+  **Retired, 24 December 2026.** Bazel, the npm workspace, `sdk`,
+  `codex-cli`, `patches`, the stock release scripts and actions under
+  `.github`, the archived upstream workflows, `scripts/codex_package`,
+  `scripts/install`, `scripts/mcp_conformance` and the Windows sandbox smoke
+  test are gone, as the [Phase 6 record](docs/skel/phase-6.md#left-for-phase-7)
+  listed. `third_party` keeps only the
+  [WezTerm license](third_party/wezterm/LICENSE), for the Windows PTY code
+  copied from it. The last commit that has all of it is
+  [`bdd6510c89`](https://github.com/ngocdha/Skel/tree/bdd6510c89). The
+  `justfile`, the formatter, Dependabot and the ignore and size lists no
+  longer name any of it. Still here and untouched: the Nix flake, the
+  argument-comment lint's source and its prebuilt wrapper, the upstream docs
+  under `docs`, and Bazel mentions inside the crates Core needs.
 - Exclude unused startup work and registrations for apps, MCP, plugins, remote
   environments, analytics, model downloads and background services. Test the
   effective registry and outbound connections with inherited configuration.
@@ -1572,6 +1607,27 @@ The note was dropped on 18 December 2026 to keep Skel lean.
   Preserve managed controls. If mandatory policy requires an unavailable service,
   refuse the incompatible session with a clear reason. Make these changes from
   Skel's configuration and registrations where possible.
+  **Done, 24 December 2026.** A run on the
+  DeepSeek stand-in was traced with a preloaded library that logs every
+  `connect()`. Skel already made no connection but the model's and offered
+  only its own tools. One piece of unused work was left: Core copied seven
+  bundled skills into the home and scanned the skill folders at session
+  start and before each turn, though no extension in Skel shows a skill to
+  the model. [config.rs](codex-rs/skel/src/config.rs) now turns bundled
+  skills off and sets `skip_host_skill_discovery`. The requests are the same
+  as before apart from their random message IDs.
+  [verify_skel_startup.py](scripts/verify_skel_startup.py) runs with the
+  suite. It gives a home inherited settings for apps, plugins, hooks, an MCP
+  server, a notifier, analytics and skills, then checks on a new and a
+  resumed thread that every socket goes to the proxy, every request goes to
+  the route's endpoint, the model is offered exactly the route's five tools,
+  nothing the settings name is started, and the home gains no entry outside
+  a fixed list. Three settings that Skel refuses must fail before anything
+  is contacted. The device route was traced once by hand and made one
+  connection, to the model; the fixture covers the hosted route only.
+  Neither check has run on macOS. Core still creates its `goals`, `memories` and
+  `queue` databases in the home, each empty, because the state store opens
+  them together.
 - **Trim the model catalog** once Skel's own prompt has passed Phase 5. The
   catalog sits outside Core, and the saved stock binary carries its own copy. Of the 739 KB in
   [the old models.json](https://github.com/ngocdha/Skel/blob/99c311f2ad/codex-rs/models-manager/models.json), about 302 KB is prompts,
@@ -1630,6 +1686,19 @@ suite and install using only documented prerequisites. CI reports graph drift,
 artifact size, cold and incremental build times, startup and idle memory. Track
 the retained package count as a diagnostic. A smaller count alone earns no
 performance claim.
+
+**The CI report exists since 24 December 2026.**
+[report_skel_build.py](scripts/report_skel_build.py) writes it into the run
+summary and fails on no number. Every run of the
+[Linux workflow](.github/workflows/skel-linux.yml) compares the packages
+Skel reaches with [skel-members.tsv](docs/skel/skel-members.tsv), counts
+them, and measures the suite's build: the time from launch to the first
+model request and the resident memory while it waits on the model. The
+release job adds the cold release build time, a rebuild after touching one
+of Skel's files, and the sizes of the binary and the archive, and keeps the
+numbers as an artifact. The recorded list had drifted already: it lacked
+`skel-tui`. [release.md](docs/skel/release.md#build-report) has the
+commands.
 
 ### Phase 8. Requalify context management after pruning
 

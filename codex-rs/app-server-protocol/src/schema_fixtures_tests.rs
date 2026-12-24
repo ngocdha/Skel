@@ -122,7 +122,7 @@ fn bundled_dynamic_tool_response_resolves_content_items_branch() -> Result<()> {
 }
 
 #[test]
-#[ignore = "invoked by `just write-app-server-schema`"]
+#[ignore = "invoked by `just schema`"]
 fn write_schema_fixtures_from_env() -> Result<()> {
     crate::schema_fixtures::write_schema_fixtures_from_env()
 }
@@ -189,7 +189,7 @@ fn assert_schema_trees_match(
 
         panic!(
             "Vendored {label} app-server schema fixture file set doesn't match freshly generated output. \
-Run `just write-app-server-schema` to overwrite with your changes.\n\n{diff}"
+Run `just schema` to overwrite with your changes.\n\n{diff}"
         );
     }
 
@@ -210,7 +210,7 @@ Run `just write-app-server-schema` to overwrite with your changes.\n\n{diff}"
             .to_string();
         panic!(
             "Vendored {label} app-server schema fixture {} differs from generated output. \
-Run `just write-app-server-schema` to overwrite with your changes.\n\n{diff}",
+Run `just schema` to overwrite with your changes.\n\n{diff}",
             path.display()
         );
     }
