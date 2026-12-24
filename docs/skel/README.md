@@ -422,6 +422,17 @@ stops, approvals or commands, run it from `codex-rs`:
 cargo test --offline --locked --profile dev-small -p skel tui::model
 ```
 
+To see a change to how the interface looks or moves without building Skel, run
+the [demo](../../codex-rs/skel-tui/examples/demo.rs) from `codex-rs`. It plays a
+script in place of the engine: no model is asked, no command is run and no file
+is changed. Name a scene (`answer`, `tools`, `approval`, `background` or
+`error`) on the command line or as a prompt. Any other prompt plays them all.
+`DEMO_STILL=1` stops all motion.
+
+```sh
+cargo run --offline --locked --profile dev-small -p skel-tui --example demo -- tools
+```
+
 ## Local services
 
 Programs on your machine listen on Unix sockets, and some start others for

@@ -60,6 +60,9 @@
     starts itself. `allow_unix_sockets = true` under `[skel]` brings them back.
   - Older sessions resume, and requests to the model are the same.
   - macOS is not covered.
+- New [demo](codex-rs/skel-tui/examples/demo.rs) of the terminal interface: a
+  `skel-tui` example that plays scripted scenes without building Skel or
+  asking a model.
 - Fixed a flaky test in `codex-exec-server`,
   `helper_rechecks_deny_mask_after_parent_replacement`, which failed in 3 of
   6 runs of its test file on a 32-core Linux machine and passes 20 of 20
