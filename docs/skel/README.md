@@ -63,7 +63,11 @@ printf '%s\n' "Explain the failing test" | "$agent" exec --profile device-respon
 "$agent" resume --profile device-responses THREAD_ID
 ```
 
-The interactive prompt reads one line per turn. A blank line after a turn
+In a terminal this opens the [terminal interface](#use-the-terminal-interface).
+`--plain` selects the line prompt instead, which the rest of this section
+describes.
+
+The plain prompt reads one line per turn. A blank line after a turn
 or EOF closes the session. Only a terminal can grant an approval. Approvals
 cover one command or patch, or the requested permissions for one turn.
 Text typed before an approval prompt appears is discarded, so it cannot
@@ -199,8 +203,60 @@ commands or file contents.
 | 0 | Turn completed. Verify the work separately. |
 | 1 | Configuration, runtime, model or unsupported request error |
 | 2 | Argument parsing error |
-| 3 | A requested approval was denied, even if the turn failed afterwards |
+| 3 | A requested approval was denied, even if the turn failed afterwards. The terminal interface goes on instead. |
 | 130 | Cancelled, including by SIGTERM or SIGHUP and after a denial |
+
+## Use the terminal interface
+
+In a terminal, `skel --profile NAME` and `skel resume` open an interface with
+a composer at the bottom. Finished work is printed into the terminal's own
+scrollback, so scrolling, selecting and copying work as usual. Only the area
+around the composer is redrawn.
+
+| Key | What it does |
+| --- | --- |
+| Enter | Send. While a turn runs, tell it now: it stops writing to read the message, or reads it after the command it waits for. |
+| Tab | Keep the message for after the turn. |
+| Shift+Enter, Ctrl+J | Start a new line. |
+| Esc | Stop the turn and the command it is waiting for. Servers that earlier commands left running stay. |
+| Ctrl+O | Open or fold thoughts, long output and long diffs of the last turn. |
+| Ctrl+G | Write the prompt in `$VISUAL` or `$EDITOR`. |
+| Ctrl+C twice, Ctrl+D | Leave. |
+
+Type `@` to name a project file and `/` for the commands: `/help`, `/status`,
+`/copy`, `/compact` and `/quit`.
+
+- **Answers.** Text and thoughts appear when a response is complete, not word
+  by word. Skel processes a response only once all of it has arrived. Command
+  output is shown as it comes.
+- **Approvals.** A card shows the whole request and takes yes, no, or no with
+  a reason, which the model receives. It ignores keys until the keyboard has
+  been quiet for half a second, so text typed as it opens cannot answer it. A
+  request too long for the card is printed whole above it. After a denial the
+  turn goes on, and the session does not exit with code 3.
+- **Context.** The meter counts against the limit at which Skel compacts, as
+  the model's own meter does. The slanted mark is the 85% reading from which
+  the model is asked for a [checkpoint](#model-chosen-checkpoints).
+- **Git state.** When the checkout's own configuration names a filter program,
+  the footer shows the branch without counts, because counting would run it.
+- **Colours.** They follow `COLORTERM`, `TERM` and `NO_COLOR`. Set
+  `animations = false` under `[tui]` in `config.toml` to stop all motion.
+- **Plain prompt.** `--plain` keeps the line prompt. Skel also uses it when
+  `TERM` is unset or `dumb`, or a standard stream is not a terminal. `skel
+  exec`, `--json` and piped input are unchanged.
+
+The interface is the [`skel-tui`](../../codex-rs/skel-tui/src/lib.rs) crate.
+It knows the engine only through the events and requests in that file.
+[`skel/src/tui/bridge.rs`](../../codex-rs/skel/src/tui/bridge.rs) translates
+between them and Core, and [`skel/src/tui.rs`](../../codex-rs/skel/src/tui.rs)
+carries out what it says. A
+[model](../../codex-rs/skel/src/tui/model.rs) checks both in every order that
+keys and events can meet. After a change to either, or to how Core runs turns,
+stops, approvals or commands, run it from `codex-rs`:
+
+```sh
+cargo test --offline --locked --profile dev-small -p skel tui::model
+```
 
 ## Project permissions
 
@@ -1551,6 +1607,7 @@ Run them from the repository root. Set `stock` to a pinned binary or use
 python3 scripts/verify_skel.py --cli stock --binary "$stock"
 python3 scripts/verify_skel.py --cli skel --binary "$agent"
 python3 scripts/verify_skel.py --cli skel --binary "$agent" --case startup
+python3 scripts/verify_skel_tui.py --binary "$agent"
 python3 scripts/verify_agent_routes.py --binary "$agent"
 python3 scripts/verify_skel_chat.py --binary "$agent"
 python3 scripts/verify_skel_hosted_responses.py --binary "$agent"

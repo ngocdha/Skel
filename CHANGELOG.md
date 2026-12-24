@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- Added a [terminal interface](docs/skel/README.md#use-the-terminal-interface),
+  now the default for `skel` and `skel resume` in a terminal. It shows
+  calls and their output as they run, renders Markdown, folds thoughts, long
+  output and long diffs, takes messages while a turn runs, and shows the
+  context meter, tokens and git state under the composer. Answers and thoughts
+  appear when each response is complete, because Skel's engine hands a response
+  on only then.
+  - The new crate `codex-rs/skel-tui` is forked from
+    [Localix CLI](https://github.com/localixai/localix-cli) (MIT) and laid out
+    like [pi-open-tui](https://github.com/OldSuns/pi-open-tui) (MIT). The
+    [notice](NOTICE) holds both. It adds four outside crates: `crossterm`,
+    `signal-hook`, `signal-hook-mio` and `unicode-width` 0.2.
+  - `--plain` keeps the line prompt, which is also used when `TERM` is unset
+    or `dumb`. `skel exec`, `--json` and piped input are unchanged.
+  - In the interface a denied approval no longer ends the session, a denial
+    can carry a reason for the model, and Esc stops a turn without leaving.
+  - Core streams a command's output from its first byte. It used to drop what
+    a command printed before its start was recorded, so the interface missed
+    the first line until the command ended.
+  - A second [Stateright model](codex-rs/skel/src/tui/model.rs) runs the
+    interface and its bridge to Core in every order that keys and events can
+    meet, within a small bound. It found seven faults, now fixed. The
+    [plan](skel-plan.md#stage-b-model-managed-context) describes them and how
+    useful the models have been.
+  - [`verify_skel_tui.py`](scripts/verify_skel_tui.py) drives the binary in a
+    pseudo-terminal and runs with the suite.
 - Cargo is now the documented release path, as of 24 December 2026.
   [Build, test, package and install](docs/skel/release.md) gives one command
   for each step, the prerequisites, the supported targets and how to audit

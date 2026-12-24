@@ -1,0 +1,553 @@
+//! What the model writes, as styled rows: paragraphs wrapped at words, headings by their weight,
+//! lists with their markers hanging, quotes behind a rule, code between two rules (its own rows
+//! hold nothing but code, so a copied one is clean), tables in columns and a link's address
+//! after its text.
+
+use std::iter::Peekable;
+
+use pulldown_cmark::CodeBlockKind;
+use pulldown_cmark::Event;
+use pulldown_cmark::HeadingLevel;
+use pulldown_cmark::Options;
+use pulldown_cmark::Parser;
+use pulldown_cmark::Tag;
+
+use crate::printable::printable;
+use crate::style;
+use crate::text;
+use crate::text::Line;
+use crate::text::Span;
+use crate::text::Style;
+use crate::wrap::NO_BREAK;
+use crate::wrap::fit;
+use crate::wrap::line_width;
+use crate::wrap::untabbed;
+use crate::wrap::width as columns;
+use crate::wrap::wrap;
+
+pub(crate) mod highlight;
+mod table;
+
+/// The columns a nested block must leave to write in. Past this depth the nesting is no longer
+/// drawn, and the text still is.
+const MIN_ROOM: usize = 12;
+/// Blocks inside blocks that are walked as such; deeper ones are drawn as their text.
+const DEEPEST: usize = 24;
+/// A list's bullet by how deep the list is.
+const BULLETS: [&str; 2] = ["• ", "◦ "];
+
+fn options() -> Options {
+    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
+}
+
+/// `text` as rows of at most `width` columns.
+pub(crate) fn render(text: &str, width: usize) -> Vec<Line> {
+    let parser = Parser::new_ext(text, options());
+    let mut named: Vec<(usize, String, String)> = parser
+        .reference_definitions()
+        .iter()
+        .map(|(label, link)| (link.span.start, label.to_string(), link.dest.to_string()))
+        .collect();
+    named.sort();
+    let mut walker = Walker {
+        events: parser.peekable(),
+        used: vec![],
+        width: width.max(1),
+        rows: vec![],
+        first: None,
+        rest: Line::default(),
+        gap: None,
+        lists: 0,
+        depth: 0,
+    };
+    walker.blocks();
+    // An address whose link is in a part of the answer printed apart.
+    named.retain(|(_, label, _)| !walker.used.contains(&label.to_lowercase()));
+    walker.blank(!named.is_empty());
+    for (_, label, address) in named {
+        let row = printable(&format!("[{label}]: {address}"));
+        walker.put(&Line::styled(row, style::dim()));
+    }
+    walker.rows
+}
+
+/// Where the last top-level block of `text` starts, when it holds more than one: those before it
+/// can no longer change as more is written.
+pub(crate) fn last_block(text: &str) -> Option<usize> {
+    let (mut depth, mut starts) = (0usize, 0);
+    let mut last = 0;
+    for (event, range) in Parser::new_ext(text, options()).into_offset_iter() {
+        let opens = matches!(event, Event::Start(_));
+        if depth == 0 && !matches!(event, Event::End(_)) {
+            // An HTML block comes as its lines, and touching ones are one block.
+            starts += 1;
+            // Its line's own spaces go with it: they can be what makes it code.
+            last = text[..range.start].rfind('\n').map_or(0, |at| at + 1);
+        }
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth = depth.saturating_sub(1),
+            _ => debug_assert!(!opens),
+        }
+    }
+    (starts > 1 && last > 0).then_some(last)
+}
+
+struct Walker<'a> {
+    events: Peekable<Parser<'a>>,
+    width: usize,
+    rows: Vec<Line>,
+    /// What the next row starts with, where it is not what the others do: a list's marker.
+    first: Option<Line>,
+    /// What every row starts with: a quote's rule, an item's indent.
+    rest: Line,
+    /// A blank row owed before the next row, if one comes.
+    gap: Option<Line>,
+    lists: usize,
+    depth: usize,
+    /// The labels of the links written by one, in lower case.
+    used: Vec<String>,
+}
+
+/// Whether `event` is part of a paragraph's text.
+fn is_inline(event: &Event<'_>) -> bool {
+    use pulldown_cmark::TagEnd;
+    match event {
+        Event::Start(tag) => matches!(
+            tag,
+            Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. } | Tag::Image { .. }
+        ),
+        Event::End(tag) => matches!(
+            tag,
+            TagEnd::Emphasis
+                | TagEnd::Strong
+                | TagEnd::Strikethrough
+                | TagEnd::Link
+                | TagEnd::Image
+        ),
+        Event::Html(_) | Event::Rule => false,
+        _ => true,
+    }
+}
+
+impl Walker<'_> {
+    /// The blocks up to the end of the one they are in, its end taken too.
+    fn blocks(&mut self) {
+        // What came before in this container: a list right under an item's text stays close to it.
+        let mut before = Before::Nothing;
+        while let Some(event) = self.events.peek() {
+            if is_inline(event) {
+                let lines = self.inlines(Style::new());
+                self.blank(before == Before::Block);
+                self.put_all(lines);
+                before = Before::Text;
+                continue;
+            }
+            let Some(event) = self.events.next() else {
+                return;
+            };
+            if matches!(event, Event::End(_)) {
+                // A blank row asked for here and never drawn is not owed to what comes after.
+                self.gap = None;
+                return;
+            }
+            let close = before == Before::Text && matches!(event, Event::Start(Tag::List(_)));
+            let more_html = before == Before::Html && matches!(event, Event::Html(_));
+            self.blank(before != Before::Nothing && !close && !more_html);
+            before = if matches!(event, Event::Html(_)) {
+                Before::Html
+            } else {
+                Before::Block
+            };
+            self.depth += 1;
+            if self.depth > DEEPEST && matches!(event, Event::Start(_)) {
+                self.flat();
+            } else {
+                self.block(event);
+            }
+            self.depth -= 1;
+        }
+    }
+
+    fn block(&mut self, event: Event<'_>) {
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => {
+                let look = match level {
+                    HeadingLevel::H1 => style::brand().patch(style::bold()),
+                    HeadingLevel::H2 => style::bold(),
+                    HeadingLevel::H3 => style::bold().patch(style::italic()),
+                    _ => style::italic(),
+                };
+                let lines = self.inlines(look);
+                self.events.next();
+                self.put_all(lines);
+            }
+            Event::Start(Tag::BlockQuote) => {
+                let rule = Span::styled("│ ", style::dim());
+                self.within(rule.clone(), rule, Self::blocks);
+            }
+            Event::Start(Tag::CodeBlock(kind)) => self.code(&kind),
+            Event::Start(Tag::List(start)) => self.list(start),
+            Event::Start(Tag::Table(aligns)) => self.table(aligns),
+            Event::Start(Tag::HtmlBlock) => self.blocks(),
+            Event::Start(_) => {
+                let lines = self.inlines(Style::new());
+                self.events.next();
+                self.put_all(lines);
+            }
+            Event::Rule => {
+                let rule = "─".repeat(self.room().min(40));
+                self.exact(Line::styled(rule, style::dim()));
+            }
+            Event::Html(html) => {
+                for line in html.lines() {
+                    self.exact(Line::from(printable(&untabbed(line))));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A block too deep to walk: its text, up to its end.
+    fn flat(&mut self) {
+        let (mut depth, mut said) = (1, String::new());
+        for event in self.events.by_ref() {
+            match event {
+                Event::Start(_) => depth += 1,
+                Event::End(_) => depth -= 1,
+                Event::Text(text) | Event::Code(text) | Event::Html(text) => {
+                    said.push_str(&text);
+                    said.push(' ');
+                }
+                _ => {}
+            }
+            if depth == 0 {
+                break;
+            }
+        }
+        self.put(&Line::from(printable(&said)));
+    }
+
+    /// The text up to the next block or end, a line for each hard break.
+    fn inlines(&mut self, base: Style) -> Vec<Line> {
+        let mut lines = vec![Line::default()];
+        let mut styles = vec![base];
+        // Each link open: its address, and where its text starts.
+        let mut links: Vec<(String, usize, usize)> = vec![];
+        while let Some(event) = self.events.next_if(is_inline) {
+            let look = styles.last().copied().unwrap_or_default();
+            let mut push = |text: String, look: Style| {
+                if let Some(line) = lines.last_mut() {
+                    line.spans.push(Span::styled(text, look));
+                }
+            };
+            match event {
+                Event::Text(text) | Event::InlineHtml(text) => push(printable(&text), look),
+                // Code keeps to one row where a row holds it.
+                Event::Code(code) => {
+                    let code = printable(&code).replace(' ', NO_BREAK.encode_utf8(&mut [0; 4]));
+                    push(code, look.patch(style::code()));
+                }
+                Event::SoftBreak => push(" ".into(), look),
+                Event::HardBreak => lines.push(Line::default()),
+                Event::TaskListMarker(done) => {
+                    let (mark, look) = if done {
+                        ("✓ ", style::done())
+                    } else {
+                        ("☐ ", style::dim())
+                    };
+                    push(mark.into(), look);
+                }
+                Event::Start(tag) => styles.push(match tag {
+                    Tag::Emphasis => look.patch(style::italic()),
+                    Tag::Strong => look.patch(style::bold()),
+                    Tag::Strikethrough => look.with(text::STRUCK),
+                    Tag::Link { dest_url, id, .. } | Tag::Image { dest_url, id, .. } => {
+                        self.used.push(id.to_lowercase());
+                        let at = lines.last().map_or(0, |line| line.spans.len());
+                        links.push((dest_url.to_string(), lines.len(), at));
+                        look.with(text::UNDERLINED)
+                    }
+                    _ => look,
+                }),
+                Event::End(tag) => {
+                    styles.pop();
+                    use pulldown_cmark::TagEnd;
+                    if matches!(tag, TagEnd::Link | TagEnd::Image)
+                        && let Some((address, line, from)) = links.pop()
+                    {
+                        let from = if lines.len() == line { from } else { 0 };
+                        let shown: String = lines
+                            .last()
+                            .and_then(|line| line.spans.get(from..))
+                            .unwrap_or_default()
+                            .iter()
+                            .map(|span| span.content.as_str())
+                            .collect();
+                        let address = printable(&address);
+                        let said = shown.replace(NO_BREAK, " ");
+                        if !address.is_empty()
+                            && said != address
+                            && !address.starts_with('#')
+                            && let Some(line) = lines.last_mut()
+                        {
+                            line.spans
+                                .push(Span::styled(format!(" ({address})"), style::dim()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        lines
+    }
+
+    fn list(&mut self, start: Option<u64>) {
+        let bullet = BULLETS[self.lists % BULLETS.len()];
+        self.lists += 1;
+        let mut index = 0u64;
+        // The list's own end is the first event that is not an item's start.
+        while matches!(self.events.next(), Some(Event::Start(Tag::Item))) {
+            let loose = matches!(self.events.peek(), Some(Event::Start(Tag::Paragraph)));
+            self.blank(loose && index > 0);
+            let marker = match start {
+                Some(start) => format!("{}. ", start.saturating_add(index)),
+                None => bullet.to_string(),
+            };
+            index += 1;
+            let pad = " ".repeat(columns(&marker));
+            // The item's own end is taken with its blocks.
+            self.within(
+                Span::styled(marker, style::brand()),
+                Span::raw(pad),
+                Self::blocks,
+            );
+        }
+        self.lists -= 1;
+    }
+
+    fn code(&mut self, kind: &CodeBlockKind<'_>) {
+        let info = match kind {
+            CodeBlockKind::Fenced(info) => info.trim(),
+            CodeBlockKind::Indented => "",
+        };
+        let language = info.split([' ', ',', '{']).next().unwrap_or_default();
+        let mut code = String::new();
+        for event in self.events.by_ref() {
+            match event {
+                Event::Text(text) => code.push_str(&text),
+                Event::End(_) => break,
+                _ => {}
+            }
+        }
+        let room = self.room().min(60);
+        let label = printable(info);
+        let named = columns(&label);
+        let rule = if label.is_empty() || named + 5 > room {
+            "─".repeat(room)
+        } else {
+            format!("── {label} {}", "─".repeat(room - named - 4))
+        };
+        self.exact(Line::styled(rule, style::dim()));
+        for line in code.trim_end_matches('\n').lines() {
+            let line = printable(&untabbed(line));
+            self.exact(highlight::line(&line, language));
+        }
+        self.exact(Line::styled("─".repeat(room), style::dim()));
+    }
+
+    fn table(&mut self, aligns: Vec<pulldown_cmark::Alignment>) {
+        let mut table = table::Table::new(aligns);
+        while let Some(event) = self.events.next() {
+            match event {
+                Event::Start(Tag::TableHead | Tag::TableRow) => table.rows.push(vec![]),
+                Event::Start(Tag::TableCell) => {
+                    let lines = self.inlines(Style::new());
+                    self.events.next();
+                    let spans = lines.into_iter().flat_map(|line| line.spans);
+                    if let Some(row) = table.rows.last_mut() {
+                        row.push(Line::from(spans.collect::<Vec<_>>()));
+                    }
+                }
+                Event::End(pulldown_cmark::TagEnd::Table) => break,
+                _ => {}
+            }
+        }
+        let (first, rest) = self.edges();
+        for row in table.render(self.width, &first, &rest) {
+            self.emit(row);
+        }
+    }
+
+    /// The columns left of the row's prefix.
+    fn room(&self) -> usize {
+        self.width.saturating_sub(line_width(&self.rest)).max(1)
+    }
+
+    /// What the next row starts with, and the rows it wraps onto.
+    fn edges(&mut self) -> (Line, Line) {
+        let first = self.first.take();
+        let rest = self.rest.clone();
+        (first.unwrap_or_else(|| rest.clone()), rest)
+    }
+
+    fn put_all(&mut self, lines: Vec<Line>) {
+        for line in lines {
+            self.put(&line);
+        }
+    }
+
+    /// `line` wrapped into rows behind their prefixes. A line with nothing to read draws nothing.
+    fn put(&mut self, line: &Line) {
+        if line.spans.iter().all(|span| span.content.trim().is_empty()) {
+            return;
+        }
+        let (first, rest) = self.edges();
+        for row in wrap(line, self.width, &first, &rest) {
+            self.emit(row);
+        }
+    }
+
+    /// `line` as it is, cut where the row ends: what is aligned by its columns, not its words.
+    fn exact(&mut self, line: Line) {
+        for row in fit(line, self.room()) {
+            let (mut first, _) = self.edges();
+            first.spans.extend(row.spans);
+            self.emit(first);
+        }
+    }
+
+    /// Asks for a blank row when `wanted`: behind what the rows here start with, less the spaces
+    /// at its end.
+    fn blank(&mut self, wanted: bool) {
+        if !wanted || self.gap.is_some() {
+            return;
+        }
+        let mut blank = self.rest.clone();
+        while let Some(last) = blank.spans.last_mut() {
+            last.content.truncate(last.content.trim_end().len());
+            if !last.content.is_empty() {
+                break;
+            }
+            blank.spans.pop();
+        }
+        self.gap = Some(blank);
+    }
+
+    fn emit(&mut self, row: Line) {
+        let gap = self.gap.take().filter(|_| !self.rows.is_empty());
+        self.rows.extend(gap);
+        self.rows.push(row);
+    }
+
+    /// What `body` draws, behind `first` on its first row and `rest` on the others.
+    fn within(&mut self, first: Span, rest: Span, body: fn(&mut Self)) {
+        // No room left to nest in: the text is drawn where it is, without the mark.
+        if line_width(&self.rest) + columns(&rest.content) + MIN_ROOM > self.width {
+            return body(self);
+        }
+        let outer = self.rest.clone();
+        let mut opening = self.first.take().unwrap_or_else(|| outer.clone());
+        opening.spans.push(first);
+        self.first = Some(opening);
+        self.rest.spans.push(rest);
+        body(self);
+        // Nothing was drawn: the marker stands alone.
+        if let Some(alone) = self.first.take() {
+            self.emit(alone);
+        }
+        self.rest = outer;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Before {
+    Nothing,
+    Text,
+    Html,
+    Block,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shown(text: &str, width: usize) -> String {
+        let rows = render(text, width);
+        for row in &rows {
+            assert!(line_width(row) <= width, "{row:?}");
+        }
+        let rows: Vec<String> = rows.iter().map(Line::plain).collect();
+        rows.join("\n")
+    }
+
+    #[test]
+    fn a_reply_reads_without_its_markup() {
+        let text = "# Fix\n\nThe **median** of `a b` is [here](https://x.y).\n\n\
+                    - one\n- two\n  1. deep\n  2. deeper\n- [x] checked\n\n> said\n> so\n";
+        assert_eq!(
+            shown(text, 60),
+            "Fix\n\nThe median of a b is here (https://x.y).\n\n\
+             • one\n• two\n  1. deep\n  2. deeper\n• ✓ checked\n\n│ said so"
+        );
+    }
+
+    #[test]
+    fn code_keeps_its_columns_between_two_rules() {
+        assert_eq!(
+            shown("Run:\n\n```sh\nif x\n\ty\n```\nthen", 20),
+            "Run:\n\n── sh ──────────────\nif x\n    y\n────────────────────\n\nthen"
+        );
+    }
+
+    #[test]
+    fn loose_items_are_apart_and_a_table_has_columns() {
+        assert_eq!(shown("1. a\n\n2. b\n\n   c", 20), "1. a\n\n2. b\n\n   c");
+        assert_eq!(
+            shown("| a | b |\n|---|--:|\n| x | 10 |", 30),
+            "│ a │  b │\n├───┼────┤\n│ x │ 10 │"
+        );
+    }
+
+    #[test]
+    fn nesting_without_end_neither_overflows_nor_widens() {
+        let quotes = format!("{}deep", "> ".repeat(5_000));
+        assert!(shown(&quotes, 30).contains("deep"));
+        let lists: String = (0..200)
+            .map(|n| format!("{}- x\n", "  ".repeat(n)))
+            .collect();
+        assert!(shown(&lists, 30).contains('x'));
+    }
+
+    #[test]
+    fn what_could_drive_the_terminal_is_escaped() {
+        let text = "a\u{1b}[2J `\u{1b}]0;x\u{7}` [l](http://\u{202e}x)\n\n```\n\u{1b}c\n```";
+        assert!(!shown(text, 80).contains(['\u{1b}', '\u{7}', '\u{202e}']));
+    }
+
+    #[test]
+    fn an_address_is_shown_with_its_link_or_alone() {
+        assert_eq!(
+            shown("See [docs][A].\n\n[a]: http://x.y", 40),
+            "See docs (http://x.y)."
+        );
+        assert_eq!(
+            shown("One.\n\n[a]: http://x.y", 40),
+            "One.\n\n[a]: http://x.y"
+        );
+        assert_eq!(
+            shown("[b]: http://z\n[a]: http://x", 40),
+            "[b]: http://z\n[a]: http://x"
+        );
+    }
+
+    #[test]
+    fn the_last_block_is_the_one_that_may_change() {
+        assert_eq!(last_block("one"), None);
+        assert_eq!(last_block("one\n\ntwo"), Some(5));
+        assert_eq!(last_block("- a\n- b\n\n  c"), None);
+        assert_eq!(last_block("one\n\n    code"), Some(5));
+        let text = "one\n\n```\na\n\nb";
+        assert_eq!(last_block(text), Some(5));
+    }
+}

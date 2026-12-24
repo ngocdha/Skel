@@ -192,6 +192,42 @@ async fn completed_output_preserves_bytes_before_subscription(
 }
 
 #[tokio::test]
+async fn streaming_output_starts_with_bytes_before_subscription() -> anyhow::Result<()> {
+    let StreamingOutputHarness {
+        process,
+        stdout_tx,
+        exit_tx,
+        output_buffer: _,
+        context,
+        rx_event,
+    } = streaming_output_harness().await?;
+
+    // The command prints while its begin event is still being written.
+    let collected = process.output_handles().output_notify.notified();
+    tokio::pin!(collected);
+    collected.as_mut().enable();
+    stdout_tx.send(b"early\n".to_vec())?;
+    collected.await;
+    start_streaming_output(&process, &context);
+    stdout_tx.send(b"late\n".to_vec())?;
+
+    let mut streamed = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while streamed.len() < b"early\nlate\n".len() {
+            if let EventMsg::ExecCommandOutputDelta(delta) = rx_event.recv().await?.msg {
+                streamed.extend(delta.chunk);
+            }
+        }
+        Ok::<_, async_channel::RecvError>(())
+    })
+    .await??;
+    assert_eq!(streamed, b"early\nlate\n");
+    drop(stdout_tx);
+    exit_tx.send(0).expect("send exit");
+    Ok(())
+}
+
+#[tokio::test]
 async fn streaming_output_preserves_multibyte_characters_across_chunks() -> anyhow::Result<()> {
     let StreamingOutputHarness {
         process,

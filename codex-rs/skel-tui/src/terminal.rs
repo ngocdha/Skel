@@ -1,0 +1,493 @@
+//! The terminal itself: its modes, the ground it draws on, the keys read from it, and what has
+//! it for a while (the person's editor, a suspend).
+
+use std::io;
+use std::io::Write;
+use std::sync::Condvar;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
+use std::time::Duration;
+use std::time::Instant;
+
+use crossterm::event::Event as Terminal;
+use crossterm::event::KeyCode;
+use crossterm::event::KeyEvent;
+use crossterm::event::KeyEventKind;
+use crossterm::event::KeyModifiers;
+
+use crate::ui::Input;
+
+/// The person's title is kept aside, bracketed paste is on, and keys are reported so that
+/// Shift+Enter differs from Enter where the terminal can.
+const ENTER: &str = "\x1b[22;0t\x1b[?2004h\x1b[>1u";
+const LEAVE: &str = "\x1b[<1u\x1b[?2004l\x1b[?25h\x1b[23;0t";
+
+pub(crate) fn enter() -> io::Result<()> {
+    crossterm::terminal::enable_raw_mode()?;
+    let mut out = io::stdout();
+    out.write_all(ENTER.as_bytes()).and_then(|()| out.flush())
+}
+
+/// The terminal as it was: cooked, the cursor shown, nothing more reported.
+pub(crate) fn restore() {
+    let _ = crossterm::terminal::disable_raw_mode();
+    let mut out = io::stdout();
+    let _ = out.write_all(LEAVE.as_bytes()).and_then(|()| out.flush());
+}
+
+/// Names the window. `title` must hold no control character.
+pub(crate) fn title(title: &str) {
+    let mut out = io::stdout();
+    let _ = write!(out, "\x1b]0;{title}\x07").and_then(|()| out.flush());
+}
+
+/// Where frames are written: a descriptor of its own, so that a frame goes out in one write
+/// instead of a line at a time.
+#[cfg(unix)]
+pub(crate) fn out() -> Box<dyn Write + Send> {
+    use std::os::fd::AsFd;
+    match io::stdout().as_fd().try_clone_to_owned() {
+        Ok(own) => Box::new(std::fs::File::from(own)),
+        Err(_) => Box::new(io::stdout()),
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn out() -> Box<dyn Write + Send> {
+    Box::new(io::stdout())
+}
+
+/// What the terminal said of itself, and what the person typed meanwhile.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Ground {
+    pub(crate) light: Option<bool>,
+    pub(crate) typed: String,
+    /// It said its name, which it says last.
+    pub(crate) answered: bool,
+}
+
+/// How long the terminal may take to answer. Every one in use answers the second question, so
+/// only a very slow line waits this long.
+#[cfg(unix)]
+const ANSWERS: Duration = Duration::from_millis(600);
+
+/// Asks the terminal, in raw mode and before the keys are read, for its background (OSC 11),
+/// then for its name, which ends the wait where it knows no background.
+#[cfg(unix)]
+pub(crate) fn ground() -> Ground {
+    let mut out = io::stdout();
+    let asked = out
+        .write_all(b"\x1b]11;?\x1b\\\x1b[c")
+        .and_then(|()| out.flush());
+    if asked.is_err() {
+        return Ground::default();
+    }
+    let deadline = Instant::now() + ANSWERS;
+    let mut got = vec![];
+    while device(&got).is_none() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let mut poll = libc::pollfd {
+            fd: 0,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `poll` is one valid pollfd that outlives the call.
+        let ready = unsafe { libc::poll(&mut poll, 1, left.as_millis() as libc::c_int) };
+        if ready <= 0 {
+            break;
+        }
+        let mut bytes = [0u8; 256];
+        // SAFETY: the buffer is valid for its length and outlives the call.
+        let read = unsafe { libc::read(0, bytes.as_mut_ptr().cast(), bytes.len()) };
+        match usize::try_from(read) {
+            Ok(read) if read > 0 => got.extend_from_slice(&bytes[..read]),
+            _ => break,
+        }
+    }
+    answered(&got)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn ground() -> Ground {
+    Ground::default()
+}
+
+/// Where the terminal's name, `ESC [ ? … c`, is in `got`.
+#[cfg(unix)]
+fn device(got: &[u8]) -> Option<std::ops::Range<usize>> {
+    let start = got.windows(3).position(|three| three == b"\x1b[?")?;
+    let end = got[start + 3..]
+        .iter()
+        .position(|b| !(b.is_ascii_digit() || *b == b';'))?;
+    Some(start..start + 3 + end + 1)
+}
+
+/// Reads the answers in `got`; what is left and can be read is what the person typed.
+#[cfg(unix)]
+fn answered(got: &[u8]) -> Ground {
+    let mut rest = got.to_vec();
+    let name = device(&rest);
+    let answered = name.is_some();
+    if let Some(range) = name {
+        rest.drain(range);
+    }
+    let mut light = None;
+    let open = b"\x1b]11;";
+    if let Some(start) = rest.windows(open.len()).position(|five| five == open) {
+        let body = &rest[start + open.len()..];
+        let end = body.iter().position(|b| matches!(b, 0x07 | 0x1b));
+        let said = String::from_utf8_lossy(&body[..end.unwrap_or(body.len())]).into_owned();
+        light = brightness(&said);
+        // The end is BEL, or ESC and a backslash.
+        let after = end.map_or(body.len(), |end| {
+            end + 1 + usize::from(body.get(end) == Some(&0x1b))
+        });
+        let stop = (start + open.len() + after).min(rest.len());
+        rest.drain(start..stop);
+    }
+    let typed = String::from_utf8_lossy(&rest);
+    // A key that is no text (an arrow) is let go with what follows it.
+    let typed = typed.split('\u{1b}').next().unwrap_or_default();
+    let typed = typed.chars().filter(|c| !c.is_control()).collect();
+    Ground {
+        light,
+        typed,
+        answered,
+    }
+}
+
+/// Whether `rgb:RRRR/GGGG/BBBB` is a light colour.
+#[cfg(unix)]
+fn brightness(said: &str) -> Option<bool> {
+    let said = said.strip_prefix("rgb:").or(said.strip_prefix("rgba:"))?;
+    let mut parts = said.split('/').map(|part| {
+        let most = 16f64.powi(i32::try_from(part.len()).ok()?) - 1.0;
+        Some(f64::from(u32::from_str_radix(part, 16).ok()?) / most)
+    });
+    let mut next = || parts.next().flatten();
+    let (red, green, blue) = (next()?, next()?, next()?);
+    Some(0.299 * red + 0.587 * green + 0.114 * blue > 0.5)
+}
+
+/// Who reads the terminal's keys: the reader thread, or for a while the person's editor.
+static KEYS: Keys = Keys::new();
+
+/// How long the editor waits for the reader to give way: it does at once, unless it reads no
+/// more.
+const GIVE_WAY: Duration = Duration::from_secs(1);
+
+struct Keys {
+    turn: Mutex<Turn>,
+    changed: Condvar,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    /// The reader's: it waits on the terminal.
+    Reader,
+    /// The editor wants the terminal: the reader gives way once out of its read.
+    Asked,
+    /// The editor's: the reader waits until it is given back.
+    Editor,
+}
+
+impl Keys {
+    const fn new() -> Self {
+        Self {
+            turn: Mutex::new(Turn::Reader),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn turn(&self) -> MutexGuard<'_, Turn> {
+        self.turn.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The reader's, between two reads: while the editor wants the terminal or has it, nothing
+    /// is read until it is given back.
+    fn between(&self) {
+        let mut turn = self.turn();
+        if *turn == Turn::Asked {
+            *turn = Turn::Editor;
+            self.changed.notify_all();
+        }
+        let given = self.changed.wait_while(turn, |turn| *turn != Turn::Reader);
+        drop(given.unwrap_or_else(PoisonError::into_inner));
+    }
+
+    /// The editor's: the terminal, once the reader gave way; `wake` gets it out of its read.
+    fn take(&self, wake: impl FnOnce()) {
+        *self.turn() = Turn::Asked;
+        wake();
+        let asked = self.turn();
+        let given = self
+            .changed
+            .wait_timeout_while(asked, GIVE_WAY, |turn| *turn == Turn::Asked);
+        drop(given.unwrap_or_else(PoisonError::into_inner));
+    }
+
+    fn give_back(&self) {
+        *self.turn() = Turn::Reader;
+        self.changed.notify_all();
+    }
+}
+
+/// How long after the start an answer that missed its wait may still come.
+const LATE: Duration = Duration::from_secs(10);
+
+/// The answer about the background, come late: crossterm reads it as keys, Alt+`]` first. Its
+/// end can be Ctrl+G, which would open the editor.
+struct Late {
+    until: Option<Instant>,
+    /// The keys that may be the answer.
+    held: Vec<KeyEvent>,
+}
+
+impl Late {
+    /// The keys to pass on, now that `key` came.
+    fn key(&mut self, key: KeyEvent, now: Instant) -> Vec<KeyEvent> {
+        const OPENS: &str = "]11;";
+        let Some(until) = self.until else {
+            return vec![key];
+        };
+        let alone = key.modifiers == KeyModifiers::ALT;
+        if self.held.is_empty() {
+            if now >= until {
+                self.until = None;
+            } else if alone && key.code == KeyCode::Char(']') {
+                self.held.push(key);
+                return vec![];
+            }
+            return vec![key];
+        }
+        let ends = (alone && key.code == KeyCode::Char('\\'))
+            || (key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('g'));
+        let opened = self.held.len() >= OPENS.len();
+        if ends && opened {
+            *self = Self {
+                until: None,
+                held: vec![],
+            };
+            return vec![];
+        }
+        self.held.push(key);
+        let expected = OPENS.chars().nth(self.held.len() - 1);
+        let fits = match key.code {
+            KeyCode::Char(c) => {
+                expected.map_or(c.is_ascii_hexdigit() || "rgba:/".contains(c), |e| e == c)
+            }
+            _ => false,
+        };
+        if fits && self.held.len() < 40 {
+            return vec![];
+        }
+        std::mem::take(&mut self.held)
+    }
+}
+
+/// The terminal's keys, pastes and sizes, read as they come, until `take` wants no more. `late`
+/// says the terminal has yet to answer what it was asked.
+pub(crate) fn read_keys(late: bool, take: impl Fn(Input) -> bool) {
+    let mut late = Late {
+        until: late.then(|| Instant::now() + LATE),
+        held: vec![],
+    };
+    loop {
+        KEYS.between();
+        let Ok(event) = crossterm::event::read() else {
+            return;
+        };
+        let input = match event {
+            Terminal::Key(key) if key.kind != KeyEventKind::Release => {
+                let keys = late.key(key, Instant::now());
+                if keys.into_iter().all(|key| take(Input::Key(key))) {
+                    continue;
+                }
+                return;
+            }
+            Terminal::Paste(text) => Input::Paste(text),
+            Terminal::Resize(width, height) => Input::Resize(width, height),
+            _ => continue,
+        };
+        if !take(input) {
+            return;
+        }
+    }
+}
+
+/// `during` with the terminal handed over: nothing reads its keys meanwhile, and it is as it was
+/// before Skel took it.
+fn handed_over<T>(during: impl FnOnce() -> T) -> T {
+    KEYS.take(wake_reader);
+    restore();
+    let result = during();
+    let _ = enter();
+    KEYS.give_back();
+    result
+}
+
+/// Gets the reader out of its read: crossterm also wakes on SIGWINCH, and reads it as a resize
+/// to the size the terminal has, which changes nothing.
+fn wake_reader() {
+    #[cfg(unix)]
+    // SAFETY: raise only sends this thread a signal, and crossterm handles SIGWINCH.
+    unsafe {
+        libc::raise(libc::SIGWINCH);
+    }
+}
+
+/// The terminal given back and the process stopped (Ctrl+Z) until the shell continues it.
+pub(crate) fn suspend() {
+    #[cfg(unix)]
+    handed_over(|| {
+        // SAFETY: raise only sends this thread a signal. SIGTSTP is not handled here, so its
+        // default action stops the process, and the call returns after SIGCONT.
+        unsafe { libc::raise(libc::SIGTSTP) };
+    });
+}
+
+/// `text` written in `$VISUAL` or `$EDITOR`; the text as saved, or as it was when the editor
+/// could not run.
+pub(crate) fn editor(text: &str) -> String {
+    let Ok(path) = draft(&std::env::temp_dir(), text) else {
+        return text.to_string();
+    };
+    let command = std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .unwrap_or_else(|_| "vi".into());
+    let ran = handed_over(|| {
+        let mut editor = std::process::Command::new("sh");
+        editor.arg("-c").arg(format!("{command} \"$0\"")).arg(&path);
+        undisturbed(editor)
+    });
+    let edited = ran
+        .ok()
+        .filter(std::process::ExitStatus::success)
+        .and_then(|_| std::fs::read_to_string(&path).ok());
+    let _ = std::fs::remove_file(&path);
+    edited.unwrap_or_else(|| text.to_string())
+}
+
+/// Runs `editor` to its end. Ctrl+C there is the editor's, as it is under git: it reaches every
+/// process of the terminal's foreground, and would end Skel and lose the draft.
+#[cfg(unix)]
+fn undisturbed(mut editor: std::process::Command) -> io::Result<std::process::ExitStatus> {
+    use std::os::unix::process::CommandExt;
+    const SIGNALS: [libc::c_int; 2] = [libc::SIGINT, libc::SIGQUIT];
+    // SAFETY: between fork and exec it only calls `signal`, which is async-signal-safe.
+    unsafe {
+        editor.pre_exec(|| {
+            for signal in SIGNALS {
+                libc::signal(signal, libc::SIG_DFL);
+            }
+            Ok(())
+        });
+    }
+    // SAFETY: a sigaction is integers and a mask, for which all zero is a value. Each call reads
+    // and writes only the structs given, which outlive it.
+    let before = unsafe {
+        let mut ignored: libc::sigaction = std::mem::zeroed();
+        ignored.sa_sigaction = libc::SIG_IGN;
+        SIGNALS.map(|signal| {
+            let mut before: libc::sigaction = std::mem::zeroed();
+            libc::sigaction(signal, &ignored, &mut before);
+            before
+        })
+    };
+    let status = editor.status();
+    for (signal, before) in SIGNALS.iter().zip(&before) {
+        // SAFETY: `before` is what the same call gave for this signal.
+        unsafe { libc::sigaction(*signal, before, std::ptr::null_mut()) };
+    }
+    status
+}
+
+#[cfg(not(unix))]
+fn undisturbed(mut editor: std::process::Command) -> io::Result<std::process::ExitStatus> {
+    editor.status()
+}
+
+/// `text` in a new file in `dir` that only the person can read. It is made new, which follows no
+/// link: in a shared `/tmp` a name the pid gives away may already be taken.
+fn draft(dir: &std::path::Path, text: &str) -> io::Result<std::path::PathBuf> {
+    let mut taken = io::Error::from(io::ErrorKind::AlreadyExists);
+    for attempt in 1..=8 {
+        let name = format!("skel-prompt-{}-{attempt}.md", std::process::id());
+        let path = dir.join(name);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        match options.open(&path) {
+            Ok(mut file) => return file.write_all(text.as_bytes()).map(|()| path),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => taken = error,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(taken)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ground_is_read_from_among_what_was_typed() {
+        let ground = |got: &str| answered(got.as_bytes());
+        assert_eq!(
+            ground("fi\x1b]11;rgb:1111/1111/0f0f\x1b\\x \x1b[?62;4cit"),
+            Ground {
+                light: Some(false),
+                typed: "fix it".into(),
+                answered: true,
+            }
+        );
+        assert_eq!(ground("\x1b]11;rgb:ff/fa/f0\x07\x1b[?1c").light, Some(true));
+        let silent = Ground {
+            answered: true,
+            ..Ground::default()
+        };
+        assert_eq!(ground("\x1b[?1;2c\x1b[A"), silent);
+        assert_eq!(ground("\x1b]11;rgb:zz\x07"), Ground::default());
+        assert_eq!(ground("\x1b]11;rgb:ffff"), Ground::default());
+    }
+
+    #[test]
+    fn a_late_answer_is_not_typed() {
+        let now = Instant::now();
+        let alt = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT);
+        let plain = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        let bell = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL);
+        let passed = |keys: Vec<KeyEvent>| {
+            let until = Some(now + LATE);
+            let mut late = Late {
+                until,
+                held: vec![],
+            };
+            let passed = keys.into_iter().flat_map(|key| late.key(key, now));
+            passed.collect::<Vec<_>>()
+        };
+        for end in [alt('\\'), bell] {
+            let mut keys = vec![plain('a'), alt(']')];
+            keys.extend("11;rgb:1212/12ff/1010".chars().map(plain));
+            keys.extend([end, plain('b'), bell]);
+            assert_eq!(passed(keys), [plain('a'), plain('b'), bell]);
+        }
+        let typed = vec![alt(']'), plain('1'), plain('x'), bell];
+        assert_eq!(passed(typed.clone()), typed);
+    }
+
+    #[test]
+    fn a_draft_follows_no_link_and_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("skel-draft-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = draft(&dir, "a").unwrap();
+        let second = draft(&dir, "b").unwrap();
+        assert_ne!(first, second);
+        let mode = std::fs::metadata(&first).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

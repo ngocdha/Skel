@@ -23,6 +23,7 @@ use codex_protocol::request_permissions::PermissionGrantScope;
 use codex_protocol::request_permissions::RequestPermissionsResponse;
 use serde_json::Value;
 use serde_json::json;
+pub use skel_tui::printable;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
@@ -65,7 +66,7 @@ pub enum Stop {
 
 impl Stop {
     /// Both cancel. A signal names itself, since no one at the terminal sent it.
-    fn into_error(self) -> anyhow::Error {
+    pub fn into_error(self) -> anyhow::Error {
         match self {
             Stop::CtrlC => Outcome::Cancelled.into(),
             Stop::Signal(name) => {
@@ -97,7 +98,7 @@ impl Signals {
         })
     }
 
-    async fn recv(&mut self) -> Stop {
+    pub async fn recv(&mut self) -> Stop {
         tokio::select! {
             _ = self.interrupt.recv() => Stop::CtrlC,
             _ = self.terminate.recv() => Stop::Signal("SIGTERM"),
@@ -115,7 +116,7 @@ impl Signals {
         Ok(Self)
     }
 
-    async fn recv(&mut self) -> Stop {
+    pub async fn recv(&mut self) -> Stop {
         match tokio::signal::ctrl_c().await {
             Ok(()) => Stop::CtrlC,
             Err(_) => std::future::pending().await,
@@ -167,26 +168,6 @@ fn discard_typed_ahead() {
 
 #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
 fn discard_typed_ahead() {}
-
-/// Escape what could drive the terminal or hide text: control characters
-/// other than newline and tab, and invisible format characters such as bidi
-/// overrides, zero-width characters and tags. JSON and `Debug` leave the
-/// format characters as they are.
-pub fn printable(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        let hidden = matches!(c,
-            '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
-            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-            | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}');
-        if hidden || (c.is_control() && c != '\n' && c != '\t') {
-            out.push_str(&format!("\\u{{{:x}}}", c as u32));
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
 
 fn decision(allow: bool) -> ReviewDecision {
     if allow {
@@ -509,11 +490,17 @@ impl Terminal {
     }
 }
 
+/// Say `text` on stderr. The terminal may be gone, and `eprintln!` would then
+/// panic in the middle of an orderly shutdown.
+pub fn complain(text: &str) {
+    let _ = writeln!(std::io::stderr(), "{}", printable(text));
+}
+
 /// Stop the turn if it is `running`. Unless `keep_background` is set, also
 /// stop every command and the servers commands left running. With it set they
 /// stay for the shutdown, which stops running commands and hands the servers
 /// over. The turn's last events, such as its usage, still go to `counters`.
-async fn interrupt(
+pub async fn interrupt(
     thread: &CodexThread,
     running: bool,
     keep_background: bool,
@@ -544,7 +531,7 @@ async fn interrupt(
         Ok::<_, anyhow::Error>(())
     };
     if !matches!(timeout(Duration::from_secs(3), drain).await, Ok(Ok(()))) {
-        eprintln!("interrupt drain incomplete, shutting down thread");
+        complain("interrupt drain incomplete, shutting down thread");
     }
 }
 

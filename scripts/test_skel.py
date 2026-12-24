@@ -21,6 +21,7 @@ PROFILE = "dev-small"
 # Crates whose sources differ from stock Codex. Core is tested separately.
 CRATES = [
     "skel",
+    "skel-tui",
     "codex-api",
     "codex-apply-patch",
     "codex-arg0",
@@ -63,6 +64,7 @@ EXEC_SERVER_LINUX_SKIP = [
 CORE_HELPERS = ["codex-rmcp-client", "codex-message-board-mcp"]
 VERIFIERS = [
     ("verify_skel.py", "--cli", "skel"),
+    ("verify_skel_tui.py",),
     ("verify_agent_routes.py",),
     ("verify_skel_chat.py",),
     ("verify_skel_hosted_responses.py",),

@@ -1,0 +1,282 @@
+//! Code coloured by what most languages share: comments, strings, numbers and keywords, a line
+//! at a time. No grammar is loaded, so a language it does not know still reads.
+
+use crate::style;
+use crate::text::Line;
+use crate::text::Span;
+use crate::text::Style;
+
+const KEYWORDS: &[&str] = &[
+    "abstract",
+    "and",
+    "as",
+    "async",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "def",
+    "default",
+    "defer",
+    "del",
+    "do",
+    "done",
+    "elif",
+    "else",
+    "elsif",
+    "end",
+    "enum",
+    "esac",
+    "except",
+    "export",
+    "extends",
+    "extern",
+    "fi",
+    "final",
+    "finally",
+    "fn",
+    "for",
+    "from",
+    "func",
+    "function",
+    "go",
+    "if",
+    "impl",
+    "implements",
+    "import",
+    "in",
+    "interface",
+    "is",
+    "lambda",
+    "let",
+    "loop",
+    "match",
+    "mod",
+    "module",
+    "move",
+    "mut",
+    "new",
+    "nil",
+    "none",
+    "not",
+    "null",
+    "or",
+    "package",
+    "pass",
+    "private",
+    "protected",
+    "pub",
+    "public",
+    "raise",
+    "ref",
+    "return",
+    "select",
+    "self",
+    "static",
+    "struct",
+    "super",
+    "switch",
+    "then",
+    "this",
+    "throw",
+    "trait",
+    "true",
+    "false",
+    "try",
+    "type",
+    "union",
+    "unless",
+    "unsafe",
+    "until",
+    "use",
+    "using",
+    "var",
+    "void",
+    "where",
+    "while",
+    "with",
+    "yield",
+    "None",
+    "True",
+    "False",
+    "Self",
+];
+
+/// Languages where `#` begins a comment.
+const HASH: &[&str] = &[
+    "sh",
+    "bash",
+    "zsh",
+    "shell",
+    "console",
+    "fish",
+    "py",
+    "python",
+    "rb",
+    "ruby",
+    "toml",
+    "yaml",
+    "yml",
+    "make",
+    "makefile",
+    "dockerfile",
+    "perl",
+    "r",
+    "conf",
+    "ini",
+    "nix",
+    "elixir",
+];
+/// Languages where `//` does.
+const SLASHES: &[&str] = &[
+    "rust",
+    "rs",
+    "c",
+    "h",
+    "cpp",
+    "cc",
+    "java",
+    "js",
+    "jsx",
+    "ts",
+    "tsx",
+    "javascript",
+    "typescript",
+    "go",
+    "swift",
+    "kotlin",
+    "kt",
+    "scala",
+    "php",
+    "cs",
+    "csharp",
+    "zig",
+    "dart",
+    "jsonc",
+    "scss",
+];
+const DASHES: &[&str] = &["sql", "lua", "haskell", "hs", "ada"];
+/// Text with no code in it.
+const PLAIN: &[&str] = &[
+    "", "text", "txt", "plain", "output", "log", "tree", "md", "markdown",
+];
+
+/// `line`, coloured as `language`.
+pub(crate) fn line(line: &str, language: &str) -> Line {
+    let language = language.to_ascii_lowercase();
+    let language = language.as_str();
+    if language == "diff" || language == "patch" {
+        return Line::styled(line, changed(line));
+    }
+    if PLAIN.contains(&language) {
+        return Line::from(line);
+    }
+    let comment = if HASH.contains(&language) {
+        "#"
+    } else if SLASHES.contains(&language) {
+        "//"
+    } else if DASHES.contains(&language) {
+        "--"
+    } else {
+        ""
+    };
+    let mut spans: Vec<Span> = vec![];
+    let mut push = |text: &str, look: Style| match spans.last_mut() {
+        Some(last) if last.style == look => last.content.push_str(text),
+        _ => spans.push(Span::styled(text, look)),
+    };
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut rest = line;
+    let mut before = ' ';
+    while let Some(c) = rest.chars().next() {
+        // `#` begins a comment only as a word's start: `$#` and `a#b` do not.
+        if !comment.is_empty()
+            && rest.starts_with(comment)
+            && (comment != "#" || before.is_whitespace())
+        {
+            push(rest, style::dim().patch(style::italic()));
+            break;
+        }
+        let (taken, look) = if matches!(c, '"' | '`') || (c == '\'' && !word(before)) {
+            match string(rest, c) {
+                Some(end) => (end, style::done()),
+                None => (c.len_utf8(), Style::new()),
+            }
+        } else if word(c) {
+            let end = rest.find(|c| !word(c)).unwrap_or(rest.len());
+            let look = if c.is_ascii_digit() {
+                style::waiting()
+            } else if KEYWORDS.contains(&&rest[..end]) {
+                style::brand()
+            } else {
+                Style::new()
+            };
+            (end, look)
+        } else {
+            (c.len_utf8(), Style::new())
+        };
+        let (text, after) = rest.split_at(taken);
+        push(text, look);
+        before = text.chars().last().unwrap_or(' ');
+        rest = after;
+    }
+    Line::from(spans)
+}
+
+/// Where the string `quote` opens at the start of `text` ends; `None` when this line does not
+/// close it.
+fn string(text: &str, quote: char) -> Option<usize> {
+    let mut escaped = false;
+    for (at, c) in text.char_indices().skip(1) {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            c if c == quote => return Some(at + c.len_utf8()),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// What a line of a diff is drawn in.
+fn changed(line: &str) -> Style {
+    match line.as_bytes().first() {
+        Some(b'@') => style::dim(),
+        Some(b'+') => style::done(),
+        Some(b'-') => style::failed(),
+        _ => Style::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn coloured(text: &str, language: &str) -> Vec<(String, Style)> {
+        let line = line(text, language);
+        assert_eq!(line.plain(), text);
+        let spans = line.spans.into_iter();
+        spans
+            .filter(|span| span.style != Style::new())
+            .map(|span| (span.content, span.style))
+            .collect()
+    }
+
+    #[test]
+    fn comments_strings_numbers_and_keywords_stand_out() {
+        assert_eq!(
+            coloured(r#"let x = f("a\"b", 42); // é"#, "rust"),
+            [
+                ("let".into(), style::brand()),
+                (r#""a\"b""#.into(), style::done()),
+                ("42".into(), style::waiting()),
+                ("// é".into(), style::dim().patch(style::italic())),
+            ]
+        );
+        assert_eq!(coloured("echo $# it's 'é'", "sh").len(), 1);
+        assert!(coloured("if 1", "text").is_empty());
+    }
+}
