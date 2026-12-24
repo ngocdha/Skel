@@ -234,6 +234,9 @@ pub enum Feature {
     /// Skel's Phase 5 Stage B: the model-called `checkpoint` tool and the
     /// context meter on tool results. Only Skel turns it on.
     SkelCheckpoint,
+    /// Skel's `from_step` argument of `checkpoint`, with a step number on the
+    /// context meter. It needs `SkelCheckpoint`. Only Skel turns it on.
+    SkelFromStep,
     /// Experimental shell snapshotting.
     ShellSnapshot,
     /// Restore bundled tools to PATH after Codex's login shell starts.
@@ -1786,6 +1789,12 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::SkelCheckpoint,
         key: "skel_checkpoint",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::SkelFromStep,
+        key: "skel_from_step",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
     },

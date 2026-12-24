@@ -1223,6 +1223,49 @@ fn checkpoint_start_point_keeps_earlier_items_as_recorded() {
     assert_eq!(checkpoint_items(&items, items.len()), items);
 }
 
+/// A later start renders no instructions again, so context the harness
+/// recorded past it stays where it is. From the start of the history it is
+/// dropped, because the caller renders it again.
+#[test]
+fn a_later_start_keeps_the_context_recorded_after_it() {
+    let developer = |text: &str| -> ResponseItem {
+        serde_json::from_value(json!({
+            "type": "message",
+            "role": "developer",
+            "content": [{"type": "input_text", "text": text}],
+        }))
+        .expect("developer message")
+    };
+    let said: ResponseItem = serde_json::from_value(json!({
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "output_text", "text": "I will look."}],
+    }))
+    .expect("assistant message");
+    let summary = user_message(&format!("{SUMMARY_PREFIX}\nan earlier summary"));
+    let items = [
+        annotated(vec![user_message("original task")]),
+        journaled_step("one", "exec_command", json!({"cmd": "ls"}), "early fact").to_vec(),
+        annotated(vec![developer("the sandbox changed"), summary, said]),
+        journaled_step("two", "exec_command", json!({"cmd": "pwd"}), "replaced").to_vec(),
+        journaled_step("three", "apply_patch", json!({"input": "diff"}), "patched").to_vec(),
+        journaled_step("four", "checkpoint", json!({"summary": "s"}), "accepted").to_vec(),
+    ]
+    .concat();
+
+    // From step two on: its preamble, the earlier summary and the step go.
+    // The developer message stays, with the two kept steps.
+    let view = checkpoint_items(&items, 3);
+    assert_eq!(
+        view,
+        [0, 1, 2, 3, 8, 9, 10, 11].map(|pos| items[pos].clone())
+    );
+    codex_history::ToolJournalScan::check_replacement(&items, &view).unwrap();
+
+    let view = checkpoint_items(&items, 0);
+    assert_eq!(view, [0, 8, 9, 10, 11].map(|pos| items[pos].clone()));
+}
+
 #[test]
 fn checkpoint_refuses_a_bad_start_or_an_incomplete_step() {
     let items = checkpoint_fixture();

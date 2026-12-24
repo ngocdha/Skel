@@ -696,9 +696,49 @@ and not merged, does the same with a count of leading entries to keep,
 Expose it only after the live check shows DeepSeek Flash calls `checkpoint`
 at all. The meter gains a step number in the same change. The check showed
 on 22 December 2026 that it calls when cued and mostly not otherwise.
-Whether to build `from_step` on that is not decided.
 
-**One setting.** `skel_checkpoint` is a ninth optional feature. It was off by
+**`from_step` was built on 24 December 2026,** behind its own setting,
+`skel_from_step`, which is off on every route. With it off Skel sends what
+it sent before, so the Stage B live checks still stand. The
+[guide](docs/skel/README.md#replace-from-a-named-step) describes it.
+
+- **A step has a number, stored with its records.** The turn loop gives
+  each journaled step one past the highest number in the history and writes
+  it on every call and result of the step, beside the journal entry and
+  outside its digest. A view that drops steps leaves the other numbers
+  alone. The number is never a step's place in the history, which changes
+  with every view. Every view keeps the latest step, so the highest number
+  is always present and none is given twice.
+- **The meter shows it.** The line ends `, step 31`, ahead of the cue. An
+  accepted result's reading carries the number of the call's own step.
+- **The call names it.** `checkpoint(summary, from_step)` replaces from the
+  named step on, starting at the text or reasoning sent with that step.
+  The builder of step 2 already took a start point. Two things were added
+  to it. Past a later start it keeps the context Skel recorded there, such
+  as a settings change, since nothing renders the instructions again. And
+  the handler leaves the comparison baseline and the reference context as
+  they are, where a full replacement renders both anew.
+- **The low-water mark still applies.** A view that keeps so many earlier
+  steps that it is over half of the trigger is rejected, and the result
+  says to name an earlier step. So near the trigger the model can keep at
+  most about half of the trigger as a prefix.
+- **Three rejections** were added: no step has the number, the step is one
+  of the last two, and the view is over the mark with the earlier steps
+  kept. The same sentence starts every accepted result, so a resumed
+  thread still tells an accepted call from a rejected one.
+- **Tests.** Unit tests in the journal and the builder, four session tests
+  in [`session/checkpoint_tests.rs`](codex-rs/core/src/session/checkpoint_tests.rs),
+  a config test and the `checkpoint-from-step` fixture, which compares the
+  request before the call with the one after it item for item up to the
+  named step and then resumes cold. The model check below was extended.
+- **Not shown.** No live run. Whether DeepSeek Flash names a step at all,
+  and names a useful one, is unknown, and its cached input is cheap enough
+  that the saving is small. It stays off until a live check passes, and
+  turning it on changes what Skel sends, so Phase 8 would then repeat the
+  Stage B live checks.
+
+**One setting.** `skel_checkpoint` is a ninth optional feature, and
+`skel_from_step`, which needs it, a tenth. It was off by
 default until 23 December 2026 and is now on for `hosted_responses` only. It turns on the tool and the meter together, joins the route
 fingerprint as every optional feature does, and adds `checkpoint` to the
 [tool list](codex-rs/skel/src/tools.rs) only when on. Skel refuses it on
@@ -1123,7 +1163,9 @@ The fallback cases run on both wires, since that behavior changes on Chat
 too. The checkpoint and meter cases run on the Responses routes only.
 The checkpoint cases were added on 22 December 2026 as nine
 `checkpoint-*` cases on the three Responses routes and `checkpoint-chat`
-on the two Chat routes. They pass on Linux. Two cannot be timed from
+on the two Chat routes. They pass on Linux. A tenth,
+`checkpoint-from-step`, was added on 24 December 2026 and passes on macOS
+on the three Responses routes. Two cannot be timed from
 outside the process, so they run against a real session in
 [`session/checkpoint_tests.rs`](codex-rs/core/src/session/checkpoint_tests.rs)
 instead: an item other than the result recorded after the call, and an
@@ -1290,6 +1332,38 @@ failure it finds is an action sequence that becomes a fixture. Allow about
     itself writes out. A model that calls Core's real builder needs
     Stateright as a dev-dependency of Core and stays under "Later".
   - *Cost.* About five seconds for the three tests.
+- **Extended for `from_step`, 24 December 2026.**
+  - *What was added.* Every modeled step has a number, taken from the
+    code's own `next_step_number` and written on its records. A
+    `checkpoint` call may name any number the model has been shown, in or
+    out of the history, or one it never was. The step is found by the
+    code's own `numbered_step`, and the code's `splits_group` checks where
+    it starts. Core calls the same three functions.
+  - *Two properties.* A view from a step keeps everything before it as
+    recorded, which is what leaves the start of the request alone. And no
+    two steps of a history share a number. "A view keeps exactly the
+    newest steps" now also expects every step before the named one.
+  - *Two bounds.* The first bound has too few steps for a view that keeps
+    earlier steps. That takes four: one to keep, one to replace, the one
+    before the call and the call. A second such view over the first takes
+    five. So a second run has five steps of one call each, one crash, and
+    no fallback or late message. It must reach a view that keeps earlier
+    steps, one installed over an earlier checkpoint, and a call that names
+    a step a view has replaced.
+  - *Four planted bugs,* sixteen in all. A start one record into the named
+    step breaks "every view passes the resume rules". A view built from
+    the start of the history all the same breaks the first new property.
+    Reading the number as a place in the history breaks it too, once a
+    view has dropped a step. Numbering by counting the steps in the
+    history breaks the second.
+  - *What it found.* Nothing in the code. The model has no text or
+    reasoning sent with a step, no token budget and no rendered context,
+    so the walk back over a step's preamble, the mark and the kept
+    context are covered by the session and builder tests.
+  - *Cost.* About 1,134,000 distinct states for the first run, where it
+    was 390,000, and 281,000 for the second. All four tests take about 32
+    seconds on a 10-core M4. The run that drops the standalone rule names
+    no step and is unchanged.
 
 **Exit check.** Stage A has passed its check. On macOS and Linux, the
 fixtures above pass: the fallback cases on both protocols, the rest on
@@ -1356,8 +1430,7 @@ upstream Codex appears to. If it does, a resumed view differs from the
 installed one in those messages, and the resume fixture compares the
 rest.
 
-Out of the plan: the `from_step` argument, whose condition above was met
-with the cue and which is not built, removal or masking of single results chosen by the model, a kept
+Out of the plan: removal or masking of single results chosen by the model, a kept
 tail the model sizes, pinning, the session note and cross-session memory.
 The note was dropped on 18 December 2026 to keep Skel lean.
 

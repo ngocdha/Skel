@@ -1462,6 +1462,9 @@
             "skel_checkpoint": {
               "type": "boolean"
             },
+            "skel_from_step": {
+              "type": "boolean"
+            },
             "skel_prompt": {
               "type": "boolean"
             },
@@ -9165,6 +9168,9 @@
           "type": "boolean"
         },
         "skel_checkpoint": {
+          "type": "boolean"
+        },
+        "skel_from_step": {
           "type": "boolean"
         },
         "skel_prompt": {

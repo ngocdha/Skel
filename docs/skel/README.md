@@ -430,9 +430,59 @@ checkpoint replaced. A `hosted_responses` thread recorded before the default
 changed has it off, so its profile must say `skel_checkpoint = false` to
 resume it. `--confirm-legacy-route` does not override that.
 
+#### Replace from a named step
+
+`skel_from_step` is a separate setting, off on every route. It has passed
+the unit tests, the [fixture](#verify-without-a-model) and the model check,
+and no live run. It needs `skel_checkpoint`, and Skel refuses it alone.
+
+```toml
+[features]
+skel_checkpoint = true
+skel_from_step = true
+```
+
+With it on, every model step has a number. The meter shows it after the
+reading, ahead of the cue:
+
+```text
+context: 208,100 of 244,800 tokens (85%), step 31. Past 85%: call checkpoint.
+```
+
+The tool becomes `checkpoint(summary, from_step)`. A call that names a step
+replaces only the steps from that one on. Everything before it stays exactly
+as recorded, the instructions included, so the next request starts with the
+same items as the last one and the provider's cache still covers them. From
+the named step on, the usual rules choose what stays: the user's messages
+within the budget, the last step before the call in which something ran, and
+the call with its result. Context that Skel recorded after the named step,
+such as a settings change, stays too, because nothing renders the
+instructions again. A call without `from_step` works as before.
+
+```text
+checkpoint accepted: your summary in this call replaces the conversation from step 12 on, and earlier steps stay; continue from its next step. context: 61,400 of 244,800 tokens (25%), step 31
+```
+
+A step keeps its number for as long as it is in the context. A later
+checkpoint names it by the same number, however many steps a view has
+dropped in between, and a number is never given to a second step. Three more
+rejections apply:
+
+- no step in the context has the number, as after a view replaced it;
+- the step is one of the last two, which stay whole, so nothing from it on
+  can be replaced;
+- the view would be over half of the trigger with the earlier steps kept.
+  The result says to name an earlier step or to leave `from_step` out.
+
+The setting is part of the thread's route, like the others. The number is
+stored with each step's records in the rollout and is never part of the
+journal's digest, so a thread recorded with the setting off resumes with it
+off as before. Steps recorded before the setting was on have no number and
+cannot be named.
+
 ### Features and tools
 
-A profile can turn on stock default features and the nine listed as
+A profile can turn on stock default features and the ten listed as
 `OPTIONAL` in [config.rs](../../codex-rs/skel/src/config.rs). Skel refuses
 any other feature at startup and on resume, including `token_budget` and
 `context_management`, whether it comes from a profile, a project or managed

@@ -73,6 +73,7 @@ pub(crate) const OPTIONAL: &[Feature] = &[
     Feature::SkelTools,
     Feature::SkelPrompt,
     Feature::SkelCheckpoint,
+    Feature::SkelFromStep,
 ];
 /// On by default for `hosted_responses`, the route tuned for DeepSeek.
 pub(crate) const DEEPSEEK_DEFAULTS: &[Feature] = &[
@@ -887,6 +888,15 @@ pub async fn load(
         "Chat routes cannot enable features.{}",
         Feature::SkelCheckpoint.key()
     );
+    // `from_step` is an argument of the `checkpoint` tool and reads its step
+    // numbers off the meter, so it has nothing to work with on its own.
+    ensure!(
+        !config.features.enabled(Feature::SkelFromStep)
+            || config.features.enabled(Feature::SkelCheckpoint),
+        "features.{} needs features.{}",
+        Feature::SkelFromStep.key(),
+        Feature::SkelCheckpoint.key()
+    );
     Ok(config)
 }
 
@@ -1467,6 +1477,58 @@ base_url = "http://127.0.0.1:9999/v1"
             ))
             .await?;
             assert_eq!(on(&config), expected, "{id} with {profile:?}");
+            // No route turns on `from_step`.
+            assert!(!config.features.enabled(Feature::SkelFromStep));
+        }
+
+        // `skel_from_step` is an argument of `checkpoint`, so it needs it.
+        let from_step = "[features]\nskel_from_step = true\n";
+        for (providers, id, profile, loads) in [
+            (hosted, "hosted_responses", from_step.to_string(), true),
+            (
+                hosted,
+                "hosted_responses",
+                format!("{from_step}skel_checkpoint = false\n"),
+                false,
+            ),
+            (device, "fixture", from_step.to_string(), false),
+            (
+                device,
+                "fixture",
+                format!("{from_step}skel_checkpoint = true\n"),
+                true,
+            ),
+        ] {
+            let temp = tempfile::tempdir()?;
+            let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+            std::fs::write(home.join("config.toml"), providers)?;
+            std::fs::write(
+                home.join("test.config.toml"),
+                format!("model = 'fixture'\nmodel_provider = '{id}'\n{profile}"),
+            )?;
+            let loaded = Box::pin(load(
+                home,
+                "test".parse()?,
+                Arg0DispatchPaths::default(),
+                true,
+                None,
+            ))
+            .await;
+            match loaded {
+                Ok(config) => {
+                    assert!(loads, "{id} with {profile:?}");
+                    assert!(config.features.enabled(Feature::SkelFromStep));
+                    assert!(config.features.enabled(Feature::SkelCheckpoint));
+                }
+                Err(error) => {
+                    assert!(!loads, "{id} with {profile:?}: {error:#}");
+                    assert!(
+                        format!("{error:#}")
+                            .contains("features.skel_from_step needs features.skel_checkpoint"),
+                        "{error:#}"
+                    );
+                }
+            }
         }
         Ok(())
     }

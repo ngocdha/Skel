@@ -6108,6 +6108,12 @@ impl Session {
         state.clone_history()
     }
 
+    /// The number Skel's `skel_from_step` gives the next journaled step.
+    pub(crate) async fn next_journal_step_number(&self) -> u32 {
+        let state = self.state.lock().await;
+        codex_history::ToolJournalEntry::next_step_number(state.history.annotated_items())
+    }
+
     /// Captures the history lifetime without exposing mutable session state.
     pub(crate) async fn history_reset(&self) -> (u64, CancellationToken) {
         let state = self.state.lock().await;

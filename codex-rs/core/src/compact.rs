@@ -1163,7 +1163,10 @@ fn build_compacted_history_with_limit(
 /// summary is the call's own argument, so no summary item is added.
 ///
 /// With `start` at 0 the caller renders the instructions again from the
-/// current state, as compaction does. A later start keeps them as recorded.
+/// current state, as compaction does. A later start keeps them as recorded,
+/// and nothing renders them again. So context recorded from `start` on stays
+/// too, such as a settings change: the comparison baseline already counts it
+/// as delivered, and dropping it would leave the model without it.
 ///
 /// `items` is `history` plus the result the `checkpoint` call is about to
 /// return, tagged as its journal outcome. The handler runs before that result
@@ -1211,11 +1214,32 @@ fn build_checkpoint_history_with_limit(
     ) {
         selected.entry(position).or_insert(item);
     }
+    if start > 0 {
+        for (position, envelope) in items.iter().enumerate().skip(start) {
+            if is_recorded_context(&envelope.item) {
+                selected.entry(position).or_insert_with(|| envelope.clone());
+            }
+        }
+    }
     retain_latest_step(items, &mut selected, /*with_reasoning*/ true)?;
     retain_tool_group_before_latest(items, &mut selected)?;
     Ok(select_user_messages_and_active(
         active, items, selected, max_tokens,
     ))
+}
+
+/// Context the harness rendered into history: a message that neither the
+/// model nor the user wrote and that is no summary, or a tool list.
+fn is_recorded_context(item: &ResponseItem) -> bool {
+    match item {
+        ResponseItem::Message { role, .. } if role == "assistant" => false,
+        ResponseItem::Message { .. } => !matches!(
+            crate::event_mapping::parse_turn_item(item),
+            Some(TurnItem::UserMessage(_))
+        ),
+        ResponseItem::AdditionalTools { .. } => true,
+        _ => false,
+    }
 }
 
 /// Add the newest user messages within `max_tokens`, newest first, and the

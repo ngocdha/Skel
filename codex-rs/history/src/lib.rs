@@ -89,6 +89,13 @@ pub struct CodexHarnessMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_journal: Option<Box<ToolJournalEntry>>,
 
+    /// Skel's number for the journaled step this record belongs to, on every
+    /// call and result of the step. The context meter shows it, and a
+    /// `checkpoint` call names it in `from_step`. Absent unless
+    /// `skel_from_step` was on when the step ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_number: Option<u32>,
+
     /// Realtime provenance for an accepted ordinary turn input. Never model-visible.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub realtime_handoff: Option<Box<RealtimeHandoffMetadata>>,

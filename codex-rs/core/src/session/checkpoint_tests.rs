@@ -66,6 +66,17 @@ fn finished_step(step: &str, id: &str, text: &str) -> [ResponseItemEnvelope; 2] 
     [call, outcome(&entry, result(id, text))]
 }
 
+/// The records of one step with its number, as `skel_from_step` stamps them.
+fn numbered<const N: usize>(
+    number: u32,
+    mut records: [ResponseItemEnvelope; N],
+) -> [ResponseItemEnvelope; N] {
+    for record in &mut records {
+        record.metadata.get_or_insert_default().step_number = Some(number);
+    }
+    records
+}
+
 struct Thread {
     sess: Arc<Session>,
     step: Arc<StepContext>,
@@ -79,34 +90,9 @@ impl Thread {
     /// A thread with the setting on, two finished steps and a `checkpoint`
     /// call that has no result yet, as its handler finds it.
     async fn new(first_result: &str) -> Self {
-        let (sess, turn, events) =
-            crate::session::tests::make_session_and_context_with_auth_and_config_and_rx(
-                CodexAuth::from_api_key("Test API Key"),
-                Vec::new(),
-                |config| {
-                    config.model_context_window = Some(65_536);
-                    config.model_auto_compact_token_limit = Some(TRIGGER);
-                    config.features.enable(Feature::SkelCheckpoint).unwrap();
-                    config.features.disable(Feature::TokenBudget).unwrap();
-                },
-            )
-            .await;
-        let step = sess
-            .capture_step_context(turn, &CancellationToken::new())
-            .await
-            .expect("capture step");
-        assert_eq!(checkpoint::trigger(&step), Some(TRIGGER));
         let arguments = json!({"summary": "the summary"});
         let (call, entry) = intent("three", call(CALL_ID, "checkpoint", arguments.clone()));
-        let thread = Self {
-            sess,
-            step,
-            events,
-            entry,
-            payload: ToolPayload::Function {
-                arguments: arguments.to_string(),
-            },
-        };
+        let thread = Self::empty(/*from_step*/ false, entry, arguments).await;
         let mut items = vec![user("Fix the counter.")];
         items.extend(finished_step("one", "old", first_result));
         items.extend(finished_step(
@@ -119,7 +105,85 @@ impl Thread {
         thread
     }
 
+    /// A thread with no history, the setting on and `skel_from_step` as given.
+    async fn empty(from_step: bool, entry: ToolJournalEntry, arguments: serde_json::Value) -> Self {
+        let (sess, turn, events) =
+            crate::session::tests::make_session_and_context_with_auth_and_config_and_rx(
+                CodexAuth::from_api_key("Test API Key"),
+                Vec::new(),
+                move |config| {
+                    config.model_context_window = Some(65_536);
+                    config.model_auto_compact_token_limit = Some(TRIGGER);
+                    config.features.enable(Feature::SkelCheckpoint).unwrap();
+                    config
+                        .features
+                        .set_enabled(Feature::SkelFromStep, from_step)
+                        .unwrap();
+                    config.features.disable(Feature::TokenBudget).unwrap();
+                },
+            )
+            .await;
+        let step = sess
+            .capture_step_context(turn, &CancellationToken::new())
+            .await
+            .expect("capture step");
+        assert_eq!(checkpoint::trigger(&step), Some(TRIGGER));
+        Self {
+            sess,
+            step,
+            events,
+            entry,
+            payload: ToolPayload::Function {
+                arguments: arguments.to_string(),
+            },
+        }
+    }
+
+    /// A thread under `skel_from_step`: the task, three finished steps
+    /// numbered 1 to 3 and a `checkpoint` call as step 4 with no result yet.
+    /// The instructions count as delivered, as on a thread that has run.
+    async fn numbered(first_result: &str) -> Self {
+        let arguments = json!({"summary": "the summary", "from_step": 2});
+        let (call, entry) = intent("four", call(CALL_ID, "checkpoint", arguments.clone()));
+        let thread = Self::empty(/*from_step*/ true, entry, arguments).await;
+        let world_state = thread
+            .sess
+            .build_world_state_for_step(&thread.step, /*new_window*/ false)
+            .await
+            .expect("world state");
+        let (_, baseline) = thread
+            .sess
+            .build_initial_context_with_world_state(&thread.step, &world_state)
+            .await;
+        // An earlier turn rendered the context the history is compared with.
+        let mut reference = thread.step.to_turn_context_item();
+        reference.turn_id = Some("an-earlier-turn".to_string());
+        {
+            let mut state = thread.sess.state.lock().await;
+            state.history.set_world_state_baseline(baseline);
+            state.history.set_reference_context_item(Some(reference));
+        }
+        let mut items = vec![user("Fix the counter.")];
+        items.extend(numbered(1, finished_step("one", "first", first_result)));
+        items.extend(numbered(
+            2,
+            finished_step("two", "old", "an early result the summary replaces"),
+        ));
+        items.extend(numbered(
+            3,
+            finished_step("three", "diff", "the diff the summary describes"),
+        ));
+        items.extend(numbered(4, [call]));
+        thread.record(items).await;
+        thread
+    }
+
     async fn record(&self, mut items: Vec<ResponseItemEnvelope>) {
+        // A recorded item has its ID, so an install has none to hand out.
+        for envelope in &mut items {
+            self.sess
+                .assign_missing_response_item_id(&mut envelope.item);
+        }
         let mut state = self.sess.state.lock().await;
         state
             .history
@@ -127,7 +191,29 @@ impl Thread {
     }
 
     async fn prepare(&self, summary: &str) -> String {
-        checkpoint::prepare(&self.sess, &self.step, CALL_ID, &self.payload, summary).await
+        self.prepare_from(summary, /*from_step*/ None).await
+    }
+
+    async fn prepare_from(&self, summary: &str, from_step: Option<u32>) -> String {
+        let (sess, step) = (&self.sess, &self.step);
+        checkpoint::prepare(sess, step, CALL_ID, &self.payload, summary, from_step).await
+    }
+
+    /// The model calls `checkpoint` again as the step numbered `number`.
+    async fn call_again_numbered(self, step: &str, number: u32) -> Self {
+        let arguments = json!({"summary": "the summary"});
+        let (again, entry) = intent(step, call(CALL_ID, "checkpoint", arguments));
+        self.record(numbered(number, [again]).to_vec()).await;
+        Self { entry, ..self }
+    }
+
+    /// Record the call's result as the turn loop does under `skel_from_step`.
+    async fn record_numbered_result(&self, text: &str, number: u32) {
+        let item = FunctionToolOutput::from_text(text.to_string(), Some(true))
+            .to_response_item(CALL_ID, &self.payload)
+            .into();
+        let result = numbered(number, [outcome(&self.entry, item)]);
+        self.record(result.to_vec()).await;
     }
 
     /// The model calls `checkpoint` again, in a new step, under the same call
@@ -445,4 +531,184 @@ async fn a_thread_that_cannot_compact_refuses_the_tool() {
         "{text}"
     );
     assert!(!thread.install().await);
+}
+
+const NUMBERED: [&str; 7] = [
+    "call first",
+    "result first",
+    "call old",
+    "result old",
+    "call diff",
+    "result diff",
+    "call ckpt",
+];
+
+#[tokio::test]
+async fn a_checkpoint_from_a_step_keeps_what_came_before_as_recorded() {
+    let thread = Thread::numbered("a result from before the named step").await;
+    assert_eq!(
+        checkpoint::next_step_number(&thread.sess, &thread.step).await,
+        Some(5)
+    );
+    let before = thread.history().await;
+    let reference = thread.sess.clone_history().await.reference_context_item();
+    let text = thread.prepare_from("the summary", Some(2)).await;
+    assert!(
+        text.starts_with(
+            "checkpoint accepted: your summary in this call replaces the conversation from \
+             step 2 on, and earlier steps stay; continue from its next step. context: "
+        ),
+        "{text}"
+    );
+    // The reading ends with the number of the call's own step.
+    assert!(text.ends_with(", step 4"), "{text}");
+    assert_eq!(thread.call_ids().await, NUMBERED);
+
+    thread.record_numbered_result(&text, 4).await;
+    assert!(thread.install().await);
+
+    // The task and step 1 are the records they were, so a request built from
+    // them starts with the same items. Nothing was rendered again: the view
+    // holds them, the step before the call, and the call with its result.
+    let after = thread.history().await;
+    assert_eq!(after[..3], before[..3]);
+    assert_eq!(after.len(), 7);
+    assert_eq!(
+        thread.call_ids().await,
+        [
+            "call first",
+            "result first",
+            "call diff",
+            "result diff",
+            "call ckpt",
+            "result ckpt"
+        ]
+    );
+    let texts = format!("{after:?}");
+    assert!(texts.contains("a result from before the named step"));
+    assert!(!texts.contains("an early result the summary replaces"));
+    // What the next step's context is compared against did not move.
+    assert_eq!(
+        thread.sess.clone_history().await.reference_context_item(),
+        reference
+    );
+    assert_eq!(reading_of(&text), thread.sess.get_total_token_usage().await);
+    assert_eq!(thread.installs(), [Some(ContextCompactionKind::Checkpoint)]);
+
+    // A second checkpoint over that view. Step 2 is gone, so it names
+    // nothing. Step 3 is still step 3, though it is now the second step.
+    thread
+        .record(numbered(5, finished_step("five", "more", "more work")).to_vec())
+        .await;
+    assert_eq!(
+        checkpoint::next_step_number(&thread.sess, &thread.step).await,
+        Some(6)
+    );
+    let thread = thread.call_again_numbered("six", 6).await;
+    assert_eq!(
+        thread.prepare_from("the summary", Some(2)).await,
+        "checkpoint rejected: no step 2 is in the context. Name a step from a context reading \
+         that is still there, or leave from_step out."
+    );
+    let before = thread.history().await;
+    let text = thread.prepare_from("the summary", Some(3)).await;
+    assert!(text.starts_with("checkpoint accepted"), "{text}");
+    assert!(text.ends_with(", step 6"), "{text}");
+    thread.record_numbered_result(&text, 6).await;
+    assert!(thread.install().await);
+    let after = thread.history().await;
+    assert_eq!(after[..3], before[..3]);
+    assert_eq!(
+        thread.call_ids().await,
+        [
+            "call first",
+            "result first",
+            "call more",
+            "result more",
+            "call ckpt",
+            "result ckpt"
+        ]
+    );
+    assert_eq!(reading_of(&text), thread.sess.get_total_token_usage().await);
+}
+
+#[tokio::test]
+async fn a_step_that_cannot_start_a_replacement_is_rejected() {
+    let thread = Thread::numbered("a result from before the named step").await;
+    // No step has the number.
+    for missing in [0, 5, 40] {
+        assert_eq!(
+            thread.prepare_from("the summary", Some(missing)).await,
+            format!(
+                "checkpoint rejected: no step {missing} is in the context. Name a step from a \
+                 context reading that is still there, or leave from_step out."
+            )
+        );
+    }
+    // The step before the call and the call itself stay whole, so nothing
+    // from either of them on can be replaced.
+    for kept in [3, 4] {
+        assert_eq!(
+            thread.prepare_from("the summary", Some(kept)).await,
+            format!(
+                "checkpoint rejected: nothing from step {kept} on is older than the last two \
+                 steps, which stay. Name an earlier step, or continue the task."
+            )
+        );
+    }
+    assert!(!thread.install().await);
+    assert_eq!(thread.call_ids().await, NUMBERED);
+
+    // Naming the first step replaces as much as a call without the argument.
+    let text = thread.prepare_from("the summary", Some(1)).await;
+    assert!(text.starts_with("checkpoint accepted"), "{text}");
+    thread.record_numbered_result(&text, 4).await;
+    assert!(thread.install().await);
+    assert_eq!(
+        thread.call_ids().await,
+        ["call diff", "result diff", "call ckpt", "result ckpt"]
+    );
+}
+
+#[tokio::test]
+async fn steps_kept_before_the_named_step_count_toward_the_target() {
+    let large = "large line\n".repeat(9_000);
+    let thread = Thread::numbered(&large).await;
+    let text = thread.prepare_from("the summary", Some(2)).await;
+    assert!(
+        text.starts_with("checkpoint rejected: the new view would be ")
+            && text.ends_with(
+                "over the 20,000-token target. The steps before step 2 stay whole. Name an \
+                 earlier step, or leave from_step out."
+            ),
+        "{text}"
+    );
+    assert!(!thread.install().await);
+
+    // An earlier step, or none, fits.
+    for from_step in [Some(1), None] {
+        let text = thread.prepare_from("the summary", from_step).await;
+        assert!(text.starts_with("checkpoint accepted"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn from_step_needs_its_setting_and_numbered_steps() {
+    // With the setting off no step has a number and the argument is refused.
+    let thread = Thread::new("an early result the summary replaces").await;
+    assert_eq!(
+        checkpoint::next_step_number(&thread.sess, &thread.step).await,
+        None
+    );
+    assert_eq!(
+        thread.prepare_from("the summary", Some(1)).await,
+        "checkpoint rejected: from_step is not available on this thread. Call checkpoint \
+         without it."
+    );
+    assert!(!thread.install().await);
+    // The call still works as it did.
+    let text = thread.prepare("the summary").await;
+    assert!(!text.contains(", step "), "{text}");
+    thread.record_result(&text).await;
+    assert!(thread.install().await);
 }

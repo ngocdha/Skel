@@ -61,38 +61,69 @@ fn text_of(item: &ResponseItem) -> String {
 #[test]
 fn the_reading_states_tokens_in_use_against_the_trigger() {
     assert_eq!(
-        meter_line(41_200, 244_800),
+        meter_line(41_200, 244_800, None),
         "context: 41,200 of 244,800 tokens (17%)"
     );
     assert_eq!(
-        meter_line(9_800, 244_800),
+        meter_line(9_800, 244_800, None),
         "context: 9,800 of 244,800 tokens (4%)"
     );
-    assert_eq!(meter_line(0, 999), "context: 0 of 999 tokens (0%)");
+    assert_eq!(meter_line(0, 999, None), "context: 0 of 999 tokens (0%)");
     assert_eq!(
-        meter_line(1_234_567, 1_000_000),
+        meter_line(1_234_567, 1_000_000, None),
         "context: 1,234,567 of 1,000,000 tokens (123%)"
     );
     // Never a count of what is left.
-    assert!(!meter_line(100, 200).contains("remaining"));
+    assert!(!meter_line(100, 200, None).contains("remaining"));
 }
 
 #[test]
 fn the_cue_starts_at_its_mark_and_names_the_tool() {
     assert_eq!(
-        meter_line_with_cue(20_000, 24_000),
-        meter_line(20_000, 24_000)
+        meter_line_with_cue(20_000, 24_000, None),
+        meter_line(20_000, 24_000, None)
     );
     assert_eq!(
-        meter_line_with_cue(20_400, 24_000),
+        meter_line_with_cue(20_400, 24_000, None),
         "context: 20,400 of 24,000 tokens (85%). Past 85%: call checkpoint."
     );
     assert_eq!(
-        meter_line_with_cue(24_700, 24_000),
+        meter_line_with_cue(24_700, 24_000, None),
         "context: 24,700 of 24,000 tokens (103%). Past 85%: call checkpoint."
     );
     // It asks for a tool call and never for an end.
-    assert!(!meter_line_with_cue(24_700, 24_000).contains("stop"));
+    assert!(!meter_line_with_cue(24_700, 24_000, None).contains("stop"));
+}
+
+#[test]
+fn the_reading_ends_with_its_step_number_ahead_of_the_cue() {
+    assert_eq!(
+        meter_line(41_200, 244_800, Some(12)),
+        "context: 41,200 of 244,800 tokens (17%), step 12"
+    );
+    assert_eq!(
+        meter_line_with_cue(20_400, 24_000, Some(12)),
+        "context: 20,400 of 24,000 tokens (85%), step 12. Past 85%: call checkpoint."
+    );
+    // The reading counts the number it carries, like the rest of its line.
+    let audio = FileAudioDurations::default();
+    for rest in [0, 9_990, 20_390] {
+        let (used, metered) = settle(rest, &audio, |used| {
+            with_trailing_line(
+                result("ok"),
+                &meter_line_with_cue(used, 24_000, Some(1_000)),
+            )
+        });
+        assert_eq!(
+            used,
+            rest + estimate_item_token_count_with_audio(&metered, &audio),
+            "rest {rest}"
+        );
+        assert!(
+            text_of(&metered).ends_with(&meter_line_with_cue(used, 24_000, Some(1_000))),
+            "rest {rest}"
+        );
+    }
 }
 
 #[test]
@@ -101,7 +132,7 @@ fn a_reading_that_crosses_the_mark_counts_its_own_cue() {
     // The line alone takes the reading across the mark, and the cue adds more.
     for rest in [20_380, 20_390, 20_399] {
         let (used, metered) = settle(rest, &audio, |used| {
-            with_trailing_line(result("ok"), &meter_line_with_cue(used, 24_000))
+            with_trailing_line(result("ok"), &meter_line_with_cue(used, 24_000, None))
         });
         assert_eq!(
             used,
@@ -109,7 +140,7 @@ fn a_reading_that_crosses_the_mark_counts_its_own_cue() {
             "rest {rest}"
         );
         assert!(
-            text_of(&metered).ends_with(&meter_line_with_cue(used, 24_000)),
+            text_of(&metered).ends_with(&meter_line_with_cue(used, 24_000, None)),
             "rest {rest}"
         );
     }
@@ -121,7 +152,7 @@ fn a_reading_counts_its_own_line() {
     // Start just under a power of ten, where the line itself grows.
     for rest in [0, 7, 95, 992, 9_990, 99_985, 1_000_000] {
         let (used, metered) = settle(rest, &audio, |used| {
-            with_trailing_line(result("ok"), &meter_line(used, 244_800))
+            with_trailing_line(result("ok"), &meter_line(used, 244_800, None))
         });
         assert_eq!(
             used,
@@ -129,7 +160,7 @@ fn a_reading_counts_its_own_line() {
             "rest {rest}"
         );
         assert!(
-            text_of(&metered).ends_with(&meter_line(used, 244_800)),
+            text_of(&metered).ends_with(&meter_line(used, 244_800, None)),
             "rest {rest}"
         );
     }
@@ -137,7 +168,7 @@ fn a_reading_counts_its_own_line() {
 
 #[test]
 fn the_line_is_the_last_line_of_text_or_a_trailing_text_part() {
-    let line = meter_line(10, 100);
+    let line = meter_line(10, 100, None);
     assert_eq!(
         text_of(&with_trailing_line(result("output"), &line)),
         format!("output\n{line}")
@@ -252,7 +283,7 @@ fn a_step_that_did_nothing_is_told_from_the_recorded_text() {
         step_did_nothing(&items, &group)
     };
     let checkpoint = || ResponseItemEnvelope::new(checkpoint_call());
-    let meter = meter_line(10, 100);
+    let meter = meter_line(10, 100, None);
 
     // One `checkpoint` call: anything but an acceptance did nothing.
     for text in [
