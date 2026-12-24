@@ -26,6 +26,7 @@ CRATES = [
     "codex-arg0",
     "codex-claude-code",
     "codex-config",
+    "codex-exec-server",
     "codex-extension-api",
     "codex-features",
     "codex-history",
