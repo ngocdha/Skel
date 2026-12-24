@@ -7,6 +7,22 @@
   used to kill it after a fixed 50 ms, which cut off slower servers and, on a
   busy machine, some that had not yet run their signal handler. Commands
   without `skel_tools` keep the 50 ms.
+- Added `from_step` to the `checkpoint` tool, behind a new setting,
+  `skel_from_step`, which is off on every route and needs `skel_checkpoint`.
+  With it on, every model step has a number, the context meter ends with it
+  (`context: 41,200 of 244,800 tokens (17%), step 12`), and a call that
+  names a step replaces only the steps from that one on. Everything before
+  it stays as recorded, so the next request starts with the same items. A
+  call is rejected when no step has the number, when the step is one of the
+  last two, or when the view would be over half of the trigger with the
+  earlier steps kept. With the setting off Skel sends what it sent before.
+  The number is stored with each step's records in the rollout, outside the
+  journal's digest. The Stateright model now numbers its steps and lets a
+  call name one, with two new properties, a second bound of five steps and
+  four more planted bugs. It has not been checked against a live model. See
+  [Replace from a named step](docs/skel/README.md#replace-from-a-named-step).
+  Core edits: `checkpoint.rs`, its handler, the builder in `compact.rs`,
+  the step number in `session/turn.rs` and one accessor in `session/mod.rs`.
 - `skel_checkpoint` is now on by default for the `hosted_responses` route
   (DeepSeek), after the live check passed on macOS as well as Linux. Other
   routes keep it off, and Chat routes still refuse it. A profile that names

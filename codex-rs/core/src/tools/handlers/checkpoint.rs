@@ -33,19 +33,39 @@ the limit, so the reading is never a reason to stop. The user's messages and pro
 instructions stay. Include: the user's intent and rules; files touched, with key lines; errors \
 and fixes, verbatim; what is done and what is unresolved; running commands; the next step.";
 
+/// Added to the description under `skel_from_step`. The model reads step
+/// numbers off the context readings, so the sentence says where they are.
+const FROM_STEP_DESCRIPTION: &str = " Each context reading ends with its step number. With \
+from_step, only the steps from that number on are replaced, and everything before them stays \
+as it is.";
+
 #[derive(Deserialize)]
 struct CheckpointArgs {
     summary: String,
+    #[serde(default)]
+    from_step: Option<u32>,
 }
 
-pub(crate) fn create_checkpoint_tool() -> ToolSpec {
-    let properties = BTreeMap::from([(
+/// The declaration, with the `from_step` argument under `skel_from_step`.
+/// Without it the declaration is the one Stage B was checked with.
+pub(crate) fn create_checkpoint_tool(from_step: bool) -> ToolSpec {
+    let mut properties = BTreeMap::from([(
         "summary".to_string(),
         JsonSchema::string(Some("What replaces the earlier conversation.".to_string())),
     )]);
+    let mut description = DESCRIPTION.to_string();
+    if from_step {
+        properties.insert(
+            "from_step".to_string(),
+            JsonSchema::integer(Some(
+                "Optional. The first step to replace. Earlier steps stay.".to_string(),
+            )),
+        );
+        description.push_str(FROM_STEP_DESCRIPTION);
+    }
     ToolSpec::Function(ResponsesApiTool {
         name: CHECKPOINT_TOOL_NAME.to_string(),
-        description: DESCRIPTION.to_string(),
+        description,
         strict: false,
         defer_loading: None,
         parameters: JsonSchema::object(
@@ -57,16 +77,22 @@ pub(crate) fn create_checkpoint_tool() -> ToolSpec {
     })
 }
 
-pub struct CheckpointHandler;
+pub struct CheckpointHandler {
+    /// Whether the call takes `from_step`, which is Skel's `skel_from_step`.
+    pub from_step: bool,
+}
 
-fn arguments(payload: &ToolPayload) -> Result<CheckpointArgs, FunctionCallError> {
-    let ToolPayload::Function { arguments } = payload else {
-        return Err(FunctionCallError::RespondToModel(format!(
-            "{CHECKPOINT_TOOL_NAME} handler received unsupported payload"
-        )));
-    };
-    check_declared_arguments(&create_checkpoint_tool(), arguments)?;
-    parse_arguments(arguments)
+impl CheckpointHandler {
+    fn arguments(&self, payload: &ToolPayload) -> Result<CheckpointArgs, FunctionCallError> {
+        let ToolPayload::Function { arguments } = payload else {
+            return Err(FunctionCallError::RespondToModel(format!(
+                "{CHECKPOINT_TOOL_NAME} handler received unsupported payload"
+            )));
+        };
+        // Without the setting `from_step` is an unknown parameter.
+        check_declared_arguments(&create_checkpoint_tool(self.from_step), arguments)?;
+        parse_arguments(arguments)
+    }
 }
 
 impl ToolExecutor<ToolInvocation> for CheckpointHandler {
@@ -75,22 +101,23 @@ impl ToolExecutor<ToolInvocation> for CheckpointHandler {
     }
 
     fn spec(&self) -> ToolSpec {
-        create_checkpoint_tool()
+        create_checkpoint_tool(self.from_step)
     }
 
     fn check_arguments(&self, payload: &ToolPayload) -> Result<(), FunctionCallError> {
-        arguments(payload).map(|_| ())
+        self.arguments(payload).map(|_| ())
     }
 
     fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
         Box::pin(async move {
-            let args = arguments(&invocation.payload)?;
+            let args = self.arguments(&invocation.payload)?;
             let text = crate::checkpoint::prepare(
                 invocation.session.as_ref(),
                 &invocation.step_context,
                 invocation.call_id.as_str(),
                 &invocation.payload,
                 &args.summary,
+                args.from_step,
             )
             .await;
             let accepted = !text.starts_with("checkpoint rejected");

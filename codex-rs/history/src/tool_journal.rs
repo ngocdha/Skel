@@ -125,6 +125,50 @@ impl ToolJournalEntry {
         before.is_some() && before == after
     }
 
+    /// The number for the next journaled step: one past the highest in
+    /// `items`, and 1 when no step has a number.
+    ///
+    /// Every view keeps the latest step, so the highest number is always in
+    /// the history, and a number is never given to two steps of one history.
+    /// A step lost in a crash never reached the model, so its number is free.
+    pub fn next_step_number(items: &[ResponseItemEnvelope]) -> u32 {
+        items
+            .iter()
+            .filter_map(Self::step_number)
+            .max()
+            .map_or(1, |highest| highest.saturating_add(1))
+    }
+
+    /// Where the step numbered `number` starts: the position of its first
+    /// record. `None` when no step in `items` has the number, which is the
+    /// case for a step an earlier view replaced, or when the number's records
+    /// are not one step.
+    ///
+    /// The number is the one recorded with the step, never its place in
+    /// `items`: a view that drops steps leaves the numbers of the rest alone.
+    pub fn numbered_step(items: &[ResponseItemEnvelope], number: u32) -> Option<usize> {
+        fn step(envelope: &ResponseItemEnvelope) -> Option<(&str, &str)> {
+            let entry = envelope.metadata.as_ref()?.tool_journal.as_deref()?;
+            Some((entry.turn.as_str(), entry.step.as_str()))
+        }
+        let mut numbered = items
+            .iter()
+            .enumerate()
+            .filter(|(_, envelope)| Self::step_number(envelope) == Some(number));
+        let (first, envelope) = numbered.next()?;
+        let key = step(envelope)?;
+        numbered
+            .all(|(_, envelope)| step(envelope) == Some(key))
+            .then_some(first)
+    }
+
+    /// The step number recorded with a journal record.
+    fn step_number(envelope: &ResponseItemEnvelope) -> Option<u32> {
+        let metadata = envelope.metadata.as_ref()?;
+        metadata.tool_journal.as_ref()?;
+        metadata.step_number
+    }
+
     fn last_group_before(
         items: &[ResponseItemEnvelope],
         end: usize,
@@ -655,6 +699,67 @@ mod tests {
             ToolJournalEntry::recorded_result(&with(result.clone()), usize::MAX, &result),
             None
         );
+    }
+
+    /// One journaled step with `number` on both of its records, read back
+    /// from its rollout lines.
+    fn numbered(step: &str, number: u32) -> Vec<ResponseItemEnvelope> {
+        let [call, result] = pair(&json!({ "step": step }).to_string(), step);
+        let stamp = |record: RolloutItem| {
+            let RolloutItem::ResponseItem(mut envelope) = record else {
+                unreachable!()
+            };
+            envelope.metadata.get_or_insert_default().step_number = Some(number);
+            record_line(envelope)
+        };
+        vec![stamp(call), stamp(result)]
+    }
+
+    fn record_line(envelope: ResponseItemEnvelope) -> ResponseItemEnvelope {
+        let wire = serde_json::to_string(&RolloutItem::ResponseItem(envelope)).unwrap();
+        let RolloutItem::ResponseItem(envelope) = serde_json::from_str(&wire).unwrap() else {
+            unreachable!()
+        };
+        envelope
+    }
+
+    #[test]
+    fn a_step_is_found_by_its_recorded_number_and_never_by_its_place() {
+        let unnumbered = envelopes(&pair("{}", "legacy"));
+        assert_eq!(ToolJournalEntry::next_step_number(&unnumbered), 1);
+        assert_eq!(ToolJournalEntry::numbered_step(&unnumbered, 1), None);
+
+        let history = [
+            unnumbered,
+            numbered("one", 1),
+            numbered("two", 2),
+            numbered("three", 3),
+        ]
+        .concat();
+        assert_eq!(ToolJournalEntry::next_step_number(&history), 4);
+        assert_eq!(ToolJournalEntry::numbered_step(&history, 1), Some(2));
+        assert_eq!(ToolJournalEntry::numbered_step(&history, 3), Some(6));
+        assert_eq!(ToolJournalEntry::numbered_step(&history, 0), None);
+        assert_eq!(ToolJournalEntry::numbered_step(&history, 4), None);
+
+        // A view that dropped step 2 leaves the other numbers alone, and the
+        // next step still takes a number no kept step has.
+        let view = [numbered("one", 1), numbered("three", 3)].concat();
+        assert_eq!(ToolJournalEntry::numbered_step(&view, 3), Some(2));
+        assert_eq!(ToolJournalEntry::numbered_step(&view, 2), None);
+        assert_eq!(ToolJournalEntry::next_step_number(&view), 4);
+
+        // A number without a journal record names nothing.
+        let mut untagged = numbered("one", 1);
+        for envelope in &mut untagged {
+            envelope.metadata.get_or_insert_default().tool_journal = None;
+        }
+        assert_eq!(ToolJournalEntry::numbered_step(&untagged, 1), None);
+        assert_eq!(ToolJournalEntry::next_step_number(&untagged), 1);
+
+        // Two steps with one number name nothing either.
+        let repeated = [numbered("one", 1), numbered("two", 1)].concat();
+        assert_eq!(ToolJournalEntry::numbered_step(&repeated, 1), None);
     }
 
     #[test]

@@ -1716,7 +1716,10 @@ fn add_core_utility_tools(
     // Skel's `skel_checkpoint` setting. A token-budget thread resets its
     // window with `new_context` instead.
     if features.enabled(Feature::SkelCheckpoint) && !features.enabled(Feature::TokenBudget) {
-        registry.add_with_exposure(CheckpointHandler, ToolExposure::DirectModelOnly);
+        let handler = CheckpointHandler {
+            from_step: features.enabled(Feature::SkelFromStep),
+        };
+        registry.add_with_exposure(handler, ToolExposure::DirectModelOnly);
     }
 
     if features.enabled(Feature::TokenBudget) {

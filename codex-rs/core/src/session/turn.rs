@@ -3487,6 +3487,8 @@ async fn run_journaled_group(
             return Err(err);
         }
     };
+    // Under `skel_from_step` the step has a number, on each of its records.
+    let number = crate::checkpoint::next_step_number(sess, step).await;
     // Write the whole step in model order. Text can explain the call before it.
     let mut intents = entries.iter();
     let records = items
@@ -3495,8 +3497,9 @@ async fn run_journaled_group(
             let (DeferredItem::Call(item, _) | DeferredItem::Other(item, _)) = deferred;
             let mut envelope = crate::stream_events_utils::completed_envelope(sess, step, item);
             if matches!(deferred, DeferredItem::Call(..)) {
-                envelope.metadata.get_or_insert_default().tool_journal =
-                    intents.next().cloned().map(Box::new);
+                let metadata = envelope.metadata.get_or_insert_default();
+                metadata.tool_journal = intents.next().cloned().map(Box::new);
+                metadata.step_number = number;
             }
             envelope
         })
@@ -3541,10 +3544,12 @@ async fn run_journaled_group(
         if calls_left == 0 && !crate::checkpoint::is_pending_result(step, &envelope.item) {
             // A rejected call already says whether to call again.
             let cue = !is_checkpoint;
-            crate::checkpoint::append_meter(sess, step, &mut envelope.item, cue).await;
+            crate::checkpoint::append_meter(sess, step, &mut envelope.item, cue, number).await;
         }
         let outcome = entry.into_outcome(&envelope.item).map_err(fatal)?;
-        envelope.metadata.get_or_insert_default().tool_journal = Some(Box::new(outcome));
+        let metadata = envelope.metadata.get_or_insert_default();
+        metadata.tool_journal = Some(Box::new(outcome));
+        metadata.step_number = number;
         mark_thread_memory_mode_polluted_if_external_context(sess, &step.turn, &envelope.item)
             .await;
         sess.record_journal_items(
@@ -3687,13 +3692,15 @@ async fn drain_in_flight(
                 // result carries the meter.
                 if results_left == 0 {
                     // A thread without a journal has the meter and no
-                    // checkpoint, so nothing here asks for one.
+                    // checkpoint, so nothing here asks for one or numbers
+                    // the step.
                     let cue = false;
                     crate::checkpoint::append_meter(
                         sess.as_ref(),
                         step_context,
                         &mut envelope.item,
                         cue,
+                        /*number*/ None,
                     )
                     .await;
                 }

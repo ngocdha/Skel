@@ -141,6 +141,7 @@ CHECKPOINT_CASES = (
     "checkpoint-agents",
     "checkpoint-sessions",
     "checkpoint-fallback",
+    "checkpoint-from-step",
 )
 # One result of about 23,000 tokens, more than half of the trigger, so a view
 # that keeps it whole is over the low-water mark.
@@ -181,6 +182,16 @@ METER = re.compile(
 ACCEPTED = (
     "checkpoint accepted: your summary in this call replaces the earlier "
     "conversation; continue from its next step. "
+)
+# The same under `skel_from_step`, for a call that names step 2. There every
+# reading also ends with the number of its step.
+ACCEPTED_FROM = (
+    "checkpoint accepted: your summary in this call replaces the conversation "
+    "from step 2 on, and earlier steps stay; continue from its next step. "
+)
+STEP_METER = re.compile(
+    r"context: ([\d,]+) of ([\d,]+) tokens \((\d+)%\), step (\d+)"
+    r"(?:\. Past \d+%: call checkpoint\.)?\Z"
 )
 # A failed patch is returned to the model. Its final text can still complete
 # the turn. Independently verify both the tool result and the worktree.
@@ -607,6 +618,18 @@ def checkpoint_step(server, request, index):
             3: one(checkpoint_call("ckpt"), FALLBACK_TRIGGER + 500),
         }
         return script.get(index, done)
+    if case == "checkpoint-from-step":
+        # Four steps: one to keep, one to replace, the one before the call and
+        # the call, which names the second.
+        named = {"summary": CHECKPOINT_SUMMARY, "from_step": 2}
+        script = {
+            1: (200, output(chat, index, "Preparing.", PREPARE)),
+            2: (200, output(chat, index, "Reading.", OLDER)),
+            3: checking,
+            4: one(("ckpt", "checkpoint", named)),
+            5: after,
+        }
+        return script.get(index, done)
     if case == "checkpoint-cutoff":
         if index == 3:
             # The answer hits the output limit inside the call.
@@ -856,6 +879,8 @@ def configure(server, root):
     checkpoint = checkpoint and server.case != "checkpoint-off"
     if checkpoint != bool(server.custom):
         features.append(f"skel_checkpoint = {str(checkpoint).lower()}")
+    if server.case == "checkpoint-from-step":
+        features.append("skel_from_step = true")
     (home / "freehand.config.toml").write_text(
         "\n".join(["[features]", *features, ""]) if features else ""
     )
@@ -2334,6 +2359,86 @@ def check_checkpoint(cli, server, root, env, cwd):
                 "project rules",
                 str(names(request)),
             )
+        return
+
+    if case == "checkpoint-from-step":
+        # A call that names a step replaces from that step on. The request
+        # before the call and the one after it start with the same items.
+        thread, events = run(TASK)
+        require(len(requests) == 6, "requests", str(len(requests)))
+        before, view = requests[3]["input"], requests[4]["input"]
+        accepted = results_by_call(requests[4])["ckpt"]
+        # Step 2 starts at the text the model sent with it.
+        (start,) = [
+            i for i, item in enumerate(before) if item.get("call_id") == "old1"
+        ][:1]
+        while before[start - 1].get("role") == "assistant":
+            start -= 1
+        steps = {
+            key: STEP_METER.search(text) and int(STEP_METER.search(text)[4])
+            for key, text in seen().items()
+        }
+        used = int((STEP_METER.search(accepted) or [0, "0"])[1].replace(",", ""))
+        kept = [
+            "Preparing.",
+            "function_call prepare",
+            "function_call_output prepare",
+            "function_call diff",
+            "function_call test",
+            "function_call_output diff",
+            "function_call_output test",
+            "function_call ckpt",
+            "function_call_output ckpt",
+        ]
+        require(
+            accepted.startswith(ACCEPTED_FROM)
+            and 0 < used <= FALLBACK_TRIGGER // 2
+            and steps
+            == {
+                "prepare": 1,
+                "old1": None,
+                "old2": 2,
+                "diff": None,
+                "test": 3,
+                "ckpt": 4,
+                "after": 5,
+            },
+            "accepted result and step numbers",
+            f"{accepted!r} {steps}",
+        )
+        require(
+            start > 2
+            and view[:start] == before[:start]
+            and names(requests[4]) == kept
+            and str(view).count(CHECKPOINT_SUMMARY) == 1
+            and all(str(view).count(s) == 1 for s in ("ROOT_FIXTURE", "NESTED_FIXTURE"))
+            and "older output line" not in str(view)
+            and "older output line" in str(before),
+            "view that keeps the earlier step as recorded",
+            f"{start}: {names(requests[4])}",
+        )
+        (declared,) = [t for t in requests[0]["tools"] if t["name"] == "checkpoint"]
+        require(
+            "from_step" in declared["parameters"]["properties"]
+            and declared["parameters"]["required"] == ["summary"]
+            and all(r["tools"] == requests[0]["tools"] for r in requests),
+            "declared argument",
+            str(declared),
+        )
+        log = records()
+        (at,) = [i for i, r in enumerate(log) if r["type"] == "compacted"]
+        counts = [
+            r["payload"]["info"]["last_token_usage"]["total_tokens"]
+            for r in log[at:]
+            if r["type"] == "event_msg" and r["payload"]["type"] == "token_count"
+        ]
+        require(
+            counts[0] == used,
+            "the reading is Skel's count of the installed view",
+            f"{used} vs {counts[:1]}",
+        )
+        check_counters(events, 1)
+        check_resume(thread, 1)
         return
 
     if case == "checkpoint-fallback":

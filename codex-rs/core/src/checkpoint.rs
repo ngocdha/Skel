@@ -2,6 +2,11 @@
 //! replace older context with its own summary, and a context meter on the
 //! last tool result of every step.
 //!
+//! Under `skel_from_step` every journaled step also has a number, which the
+//! meter shows, and the call can name one in `from_step`. The steps before
+//! it then stay as recorded, so the request still starts with the same
+//! items, and only the steps from it on are replaced.
+//!
 //! The handler builds and checks the replacement view once, while its call is
 //! in history and its result is not. The turn loop installs that same view
 //! after the result is written, and only if history grew by exactly that
@@ -45,9 +50,21 @@ use crate::tools::context::ToolPayload;
 
 pub(crate) const CHECKPOINT_TOOL_NAME: &str = "checkpoint";
 
+/// How the result of every accepted call starts. A resumed thread tells an
+/// accepted call from a rejected one by these words.
+const ACCEPTED_PREFIX: &str = "checkpoint accepted:";
+
 /// What an accepted call's result says before its reading.
 const ACCEPTED: &str = "checkpoint accepted: your summary in this call replaces the earlier \
                         conversation; continue from its next step.";
+
+/// The same for a call that named `from_step`.
+fn accepted_from(number: u32) -> String {
+    format!(
+        "{ACCEPTED_PREFIX} your summary in this call replaces the conversation from step \
+         {number} on, and earlier steps stay; continue from its next step."
+    )
+}
 
 /// Every result of a refused group holds this sentence.
 pub(crate) const NO_CALL_RAN: &str = "No call in this group ran.";
@@ -75,6 +92,23 @@ pub(crate) fn trigger(step: &StepContext) -> Option<i64> {
         .filter(|trigger| *trigger > 0)
 }
 
+/// Whether steps are numbered and `checkpoint` takes `from_step`.
+fn numbers_steps(step: &StepContext) -> bool {
+    let features = &step.turn.config.features;
+    features.enabled(Feature::SkelCheckpoint) && features.enabled(Feature::SkelFromStep)
+}
+
+/// The number of the journaled step about to be recorded, under
+/// `skel_from_step`. Every call and result of the step carries it, so a view
+/// that drops other steps leaves it alone. The journal admits one step at a
+/// time, so no other step can take the number in between.
+pub(crate) async fn next_step_number(sess: &Session, step: &StepContext) -> Option<u32> {
+    if !numbers_steps(step) {
+        return None;
+    }
+    Some(sess.next_journal_step_number().await)
+}
+
 fn grouped(number: i64) -> String {
     let digits = number.max(0).to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
@@ -92,14 +126,19 @@ fn percent(used: i64, trigger: i64) -> i128 {
 }
 
 /// The reading states tokens in use and never tokens remaining, which an
-/// agent can read as an order to stop.
-pub(crate) fn meter_line(used: i64, trigger: i64) -> String {
-    format!(
+/// agent can read as an order to stop. `step` is the number of the step the
+/// reading sits on, which a later `checkpoint` call can name in `from_step`.
+pub(crate) fn meter_line(used: i64, trigger: i64, step: Option<u32>) -> String {
+    let mut line = format!(
         "context: {} of {} tokens ({}%)",
         grouped(used),
         grouped(trigger),
         percent(used, trigger)
-    )
+    );
+    if let Some(step) = step {
+        line.push_str(&format!(", step {step}"));
+    }
+    line
 }
 
 /// From this reading on, the meter also says what to do about it.
@@ -109,8 +148,8 @@ const CUE_PERCENT: i128 = 85;
 /// description is read once, at the start of a task, and in live runs the
 /// model mostly ignored the number in it. This line is in front of the model
 /// at every step. The cue names the tool and never says to stop.
-fn meter_line_with_cue(used: i64, trigger: i64) -> String {
-    let line = meter_line(used, trigger);
+fn meter_line_with_cue(used: i64, trigger: i64, step: Option<u32>) -> String {
+    let line = meter_line(used, trigger, step);
     if percent(used, trigger) >= CUE_PERCENT {
         format!("{line}. Past {CUE_PERCENT}%: call checkpoint.")
     } else {
@@ -179,11 +218,14 @@ fn with_trailing_line(mut item: ResponseItem, line: &str) -> ResponseItem {
 /// `cue` adds the words that ask for a checkpoint once the reading is high.
 /// Leave it off where a call could not be accepted, and on the result of a
 /// `checkpoint` call, which already says what became of it.
+///
+/// `number` is the step's number from [`next_step_number`], if it has one.
 pub(crate) async fn append_meter(
     sess: &Session,
     step: &StepContext,
     item: &mut ResponseItem,
     cue: bool,
+    number: Option<u32>,
 ) {
     let Some(trigger) = trigger(step) else {
         return;
@@ -199,7 +241,7 @@ pub(crate) async fn append_meter(
         meter_line
     };
     let (_, metered) = settle(rest, &FileAudioDurations::default(), |used| {
-        with_trailing_line(original.clone(), &line(used, trigger))
+        with_trailing_line(original.clone(), &line(used, trigger, number))
     });
     *item = metered;
 }
@@ -337,7 +379,7 @@ pub(crate) fn step_did_nothing(items: &[ResponseItemEnvelope], group: &[usize]) 
         _ => None,
     });
     if calls == 1 {
-        results.all(|text| !text.starts_with(ACCEPTED))
+        results.all(|text| !text.starts_with(ACCEPTED_PREFIX))
     } else {
         results.all(|text| text.contains(NO_CALL_RAN))
     }
@@ -349,10 +391,21 @@ fn is_step_preamble(item: &ResponseItem) -> bool {
         || matches!(item, ResponseItem::Message { role, .. } if role == "assistant")
 }
 
-/// How many items a checkpoint over `expected` could replace that are older
-/// than what its view keeps whole: its own step, the step before it, and the
-/// text or reasoning sent with the older of the two.
-fn older_replaceable(expected: &[ResponseItemEnvelope]) -> CodexResult<usize> {
+/// Where a replacement from the step numbered `number` starts: at the text
+/// or reasoning the model sent with that step, which goes with it. `None`
+/// when the history holds no such step, as after a view that replaced it.
+fn start_of_step(expected: &[ResponseItemEnvelope], number: u32) -> Option<usize> {
+    let mut start = ToolJournalEntry::numbered_step(expected, number)?;
+    while start > 0 && is_step_preamble(&expected[start - 1].item) {
+        start -= 1;
+    }
+    Some(start)
+}
+
+/// How many items a checkpoint over `expected` could replace from `start` on
+/// that are older than what its view keeps whole: its own step, the step
+/// before it, and the text or reasoning sent with the older of the two.
+fn older_replaceable(expected: &[ResponseItemEnvelope], start: usize) -> CodexResult<usize> {
     let journal = |reason: &'static str| {
         CodexErr::Fatal(format!("cannot safely compact tool journal: {reason}"))
     };
@@ -366,7 +419,7 @@ fn older_replaceable(expected: &[ResponseItemEnvelope]) -> CodexResult<usize> {
     while first > 0 && is_step_preamble(&expected[first - 1].item) {
         first -= 1;
     }
-    Ok(expected[..first]
+    Ok(expected[start.min(first)..first]
         .iter()
         .filter(|envelope| is_replaceable(&envelope.item))
         .count())
@@ -389,14 +442,18 @@ fn rejected(reason: impl std::fmt::Display) -> String {
 /// The call has no side effect, so a failure inside it is a rejection too. A
 /// fatal error would leave its step without a result, and the thread would
 /// then refuse every later turn as if a command had been cut short.
+///
+/// `from_step` is the number of the first step to replace. Without it the
+/// replacement starts at the start of the history.
 pub(crate) async fn prepare(
     sess: &Session,
     step: &Arc<StepContext>,
     call_id: &str,
     payload: &ToolPayload,
     summary: &str,
+    from_step: Option<u32>,
 ) -> String {
-    match build_and_check(sess, step, call_id, payload, summary).await {
+    match build_and_check(sess, step, call_id, payload, summary, from_step).await {
         Ok(text) => text,
         Err(err) => {
             warn!(error = %err, "checkpoint failed while building its view");
@@ -411,7 +468,13 @@ async fn build_and_check(
     call_id: &str,
     payload: &ToolPayload,
     summary: &str,
+    from_step: Option<u32>,
 ) -> CodexResult<String> {
+    if from_step.is_some() && !numbers_steps(step) {
+        return Ok(rejected(
+            "from_step is not available on this thread. Call checkpoint without it.",
+        ));
+    }
     if !sess.allows_auto_compaction() {
         return Ok(rejected(format!(
             "context replacement is disabled for this thread. {DO_NOT_RETRY}"
@@ -433,19 +496,19 @@ async fn build_and_check(
     let items = history.annotated_items();
     // The journal wrote this call before the handler ran. Call IDs can repeat
     // from step to step, so take the newest.
-    let intent = items
+    let call = items
         .iter()
         .rev()
         .find_map(|envelope| match &envelope.item {
-            ResponseItem::FunctionCall { call_id: id, .. } if id == call_id => Some(
-                envelope
-                    .metadata
-                    .as_ref()
-                    .and_then(|metadata| metadata.tool_journal.as_deref()),
-            ),
+            ResponseItem::FunctionCall { call_id: id, .. } if id == call_id => {
+                Some(envelope.metadata.as_ref())
+            }
             _ => None,
-        });
-    let Some(Some(intent)) = intent else {
+        })
+        .flatten();
+    // The number of this call's own step, for the reading in its result.
+    let number = call.and_then(|metadata| metadata.step_number);
+    let Some(intent) = call.and_then(|metadata| metadata.tool_journal.as_deref()) else {
         return Ok(rejected(format!(
             "this thread keeps no tool journal, so a replacement cannot be checked. {DO_NOT_RETRY}"
         )));
@@ -458,7 +521,9 @@ async fn build_and_check(
             CodexErr::Fatal(format!("cannot tag the checkpoint result: {reason}"))
         })?;
         let mut envelope = ResponseItemEnvelope::new(item);
-        envelope.metadata.get_or_insert_default().tool_journal = Some(Box::new(outcome));
+        let metadata = envelope.metadata.get_or_insert_default();
+        metadata.tool_journal = Some(Box::new(outcome));
+        metadata.step_number = number;
         Ok(envelope)
     };
     let provisional = tagged(result_item(call_id, payload, ACCEPTED.to_string()))?;
@@ -469,24 +534,58 @@ async fn build_and_check(
     let mut expected = items.to_vec();
     expected.push(provisional);
 
-    let kept = build_checkpoint_history(&history, &expected, /*start*/ 0)?;
+    let start = match from_step {
+        None => 0,
+        Some(named) => match start_of_step(&expected, named) {
+            Some(start) => start,
+            None => {
+                return Ok(rejected(format!(
+                    "no step {named} is in the context. Name a step from a context reading \
+                     that is still there, or leave from_step out."
+                )));
+            }
+        },
+    };
+    let kept = build_checkpoint_history(&history, &expected, start)?;
     let replaceable =
         |items: &[ResponseItemEnvelope]| items.iter().filter(|e| is_replaceable(&e.item)).count();
     // The view always drops the text and reasoning sent with its own two
     // steps, and any attempt that did nothing. Those alone are not a reason
     // to replace the history.
-    if older_replaceable(&expected)? == 0 || replaceable(&kept) >= replaceable(&expected) {
-        return Ok(rejected(
-            "nothing older than the last two steps exists to replace. Continue the task.",
-        ));
+    if older_replaceable(&expected, start)? == 0 || replaceable(&kept) >= replaceable(&expected) {
+        return Ok(rejected(match from_step {
+            None => "nothing older than the last two steps exists to replace. Continue the task."
+                .to_string(),
+            Some(named) => format!(
+                "nothing from step {named} on is older than the last two steps, which stay. \
+                 Name an earlier step, or continue the task."
+            ),
+        }));
     }
 
-    // Render the instructions again from the current state, as compaction does.
-    let world_state = sess
-        .build_world_state_for_step(step, /*new_window*/ true)
-        .await?;
-    let (mut view, world_state_baseline) =
-        build_compaction_replacement_history(sess, step, &world_state, kept).await;
+    let (mut view, world_state_baseline, reference_context_item) = if start == 0 {
+        // Render the instructions again from the current state, as compaction does.
+        let world_state = sess
+            .build_world_state_for_step(step, /*new_window*/ true)
+            .await?;
+        let (view, baseline) =
+            build_compaction_replacement_history(sess, step, &world_state, kept).await;
+        (view, baseline, step.to_turn_context_item())
+    } else {
+        // The kept steps come after the instructions as they were recorded.
+        // Rendering them again would change the start of the request, which
+        // is what `from_step` leaves alone. So what the history compares the
+        // next step's context against stays as it is too.
+        let Some(baseline) = history.world_state_baseline().cloned() else {
+            return Ok(rejected(
+                "from_step is not available on this thread. Call checkpoint without it.",
+            ));
+        };
+        let reference = history
+            .reference_context_item()
+            .unwrap_or_else(|| step.to_turn_context_item());
+        (kept, baseline, reference)
+    };
     let Some(result_index) = view.iter().rposition(|envelope| {
         envelope
             .metadata
@@ -504,11 +603,12 @@ async fn build_and_check(
     let rest = estimate_view(&view, &base_instructions, audio).saturating_sub(
         estimate_item_token_count_with_audio(&view[result_index].item, audio),
     );
+    let accepted = from_step.map_or_else(|| ACCEPTED.to_string(), accepted_from);
     let (used, item) = settle(rest, audio, |used| {
         result_item(
             call_id,
             payload,
-            format!("{ACCEPTED} {}", meter_line(used, trigger)),
+            format!("{accepted} {}", meter_line(used, trigger, number)),
         )
     });
     let result = tagged(item)?;
@@ -536,6 +636,11 @@ async fn build_and_check(
             rejected(format!(
                 "the messages and instructions that always stay are over the {target}-token \
                  target on their own. {DO_NOT_RETRY}"
+            ))
+        } else if let Some(named) = from_step {
+            rejected(format!(
+                "the new view would be {size} tokens, over the {target}-token target. The steps \
+                 before step {named} stay whole. Name an earlier step, or leave from_step out."
             ))
         } else {
             rejected(format!(
@@ -566,7 +671,7 @@ async fn build_and_check(
         view,
         result_index,
         world_state_baseline,
-        reference_context_item: step.to_turn_context_item(),
+        reference_context_item,
     });
     Ok(text)
 }
