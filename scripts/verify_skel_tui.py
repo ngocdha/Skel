@@ -35,6 +35,7 @@ from probe_agent_profile import (
     reply,
     select_cli,
 )
+from verify_skel import linux_descendants
 
 SIZE = (30, 100)
 READY = "Ask, or / for commands"
@@ -105,6 +106,7 @@ class Session:
         self.cwd = root / "work"
         self.server = server
         self.raw = b""
+        self.found = []
         self.master, self.slave = pty.openpty()
         fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", *SIZE, 0, 0))
         self.modes = termios.tcgetattr(self.slave)
@@ -227,13 +229,27 @@ def alive(pid):
     return True
 
 
-def pid_in(path, timeout=10):
+def pid_in(session, name, timeout=10):
+    """The process that a command wrote its ID of, by the ID it has here.
+
+    Bubblewrap can give a command a PID namespace of its own. Two commands can then have the
+    same ID, so one that was found before is passed over.
+    """
+    path = session.cwd / f"{name}.pid"
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         with contextlib.suppress(OSError, ValueError):
-            return int(path.read_text())
+            inner = int(path.read_text())
+            if sys.platform != "linux":
+                return inner
+            for child in linux_descendants(session.proc.pid):
+                status = Path(f"/proc/{child}/status").read_text()
+                ids = re.search(r"^NSpid:(.*)$", status, re.MULTILINE)[1].split()
+                if int(ids[-1]) == inner and child not in session.found:
+                    session.found.append(child)
+                    return child
         time.sleep(0.02)
-    raise RuntimeError(f"no {path.name}")
+    raise RuntimeError(f"no process for {path.name}")
 
 
 def stopped(pid, timeout=8):
@@ -315,7 +331,7 @@ def stop(start):
     s.until(READY)
     s.say("wait")
     s.until("│ ticking")
-    child = pid_in(s.cwd / "child.pid")
+    child = pid_in(s, "child")
     s.say("and then this")
     s.until("↳ and then this")
     s.key("\x1b")
@@ -376,10 +392,10 @@ def background(start):
     s.until(READY)
     s.say("serve")
     s.until("goes on in the background", "It is up.", "1 command in the background")
-    server = pid_in(s.cwd / "server.pid")
+    server = pid_in(s, "server")
     s.forget()
     s.say("wait")
-    child = pid_in(s.cwd / "child.pid")
+    child = pid_in(s, "child")
     s.until("│ ticking")
     s.key("\x1b")
     s.until("stopped after")
@@ -402,7 +418,7 @@ def waiting(start):
     s.until(READY)
     s.say("wait")
     s.until("goes on in the background", "Wait(")
-    child = pid_in(s.cwd / "child.pid")
+    child = pid_in(s, "child")
     s.pump(0.5)
     s.key("\x1b")
     s.until("stopped after")
@@ -532,7 +548,7 @@ def terminated(start):
         s.until(READY)
         s.say("wait")
         s.until("│ ticking")
-        child = pid_in(s.cwd / f"{name}.pid")
+        child = pid_in(s, name)
         s.proc.send_signal(getattr(signal, name))
         s.exit(code)
         stopped(child)
@@ -544,7 +560,7 @@ def closed(start):
     s = start([run(WAIT.format("child"))], owned=True)
     s.until(READY)
     s.say("wait")
-    child = pid_in(s.cwd / "child.pid")
+    child = pid_in(s, "child")
     s.hang_up()
     code = s.proc.wait(timeout=20)
     require(code == 130, f"a lost terminal: exit {code}, not 130")
@@ -570,7 +586,7 @@ def still(start):
         s = start([run(WAIT.format("child"))], config=config)
         s.until(READY)
         s.say("wait")
-        pid_in(s.cwd / "child.pid")
+        pid_in(s, "child")
         s.until("Working")
         s.pump(0.5)
         s.forget()
