@@ -718,6 +718,27 @@ def check_tool():
         return {"sections": len(sizes), "bytes_per_section": sum(sizes) // len(sizes)}
 
 
+def check_resumed_view(requests):
+    """A cold resume sends the installed view again, developer messages included.
+
+    The request before the resume is the last one of the first process. The
+    resumed request must start with it item for item and add no developer
+    message after it, so the provider's cache still matches from the first token.
+    """
+    last, resumed = requests[-2]["input"], requests[-1]["input"]
+    require(
+        resumed[: len(last)] == last,
+        "self-check",
+        "the resumed request does not start with the last request",
+    )
+    added = [item.get("role") for item in resumed[len(last) :]]
+    require(
+        "developer" not in added and added[-1] == "user",
+        "self-check",
+        f"the resume added {added}",
+    )
+
+
 def self_check(binary):
     report = {"self_check": "passed", "tool": check_tool(), "stand_in": bool(binary)}
     if binary:
@@ -758,6 +779,7 @@ def self_check(binary):
                 report[case] = outcome or "passed"
                 if case == "checkpoint":
                     check_kept_reasoning(server.requests[-1]["input"])
+                    check_resumed_view(server.requests)
             # The same survey with the setting off: the fallback compacts,
             # and its view keeps the reasoning of the step it keeps.
             server.case, server.requests, server.attempts = "never", [], []
@@ -777,6 +799,7 @@ def self_check(binary):
                 "checkpoint declared with the setting off",
             )
             check_kept_reasoning(server.requests[-1]["input"], checkpoint=False)
+            check_resumed_view(server.requests)
             report["fallback"] = "passed"
     print(json.dumps(report), flush=True)
 
