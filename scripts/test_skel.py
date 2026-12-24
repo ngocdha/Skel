@@ -70,6 +70,8 @@ VERIFIERS = [
     ("verify_skel_hosted_responses.py",),
     ("verify_skel_custom_responses.py",),
     ("verify_skel_saved_output.py",),
+    # Inherited settings for services Skel lacks start and contact nothing.
+    ("verify_skel_startup.py",),
     # The live checkpoint check, rehearsed against the stand-in for DeepSeek.
     ("qualify_skel_deepseek_checkpoint.py", "--self-check"),
     ("verify_skel_chatgpt.py",),

@@ -592,6 +592,12 @@ pub async fn load(
                 ..Default::default()
             })
             .strict_config(true)
+            // Skel registers no skills extension, so the model never sees a
+            // skill. Do not copy the bundled ones into the home either.
+            .cli_overrides(vec![(
+                "skills.bundled.enabled".to_string(),
+                codex_config::TomlValue::Boolean(false),
+            )])
             .cloud_config_bundle(cloud.clone())
     };
     let mut config = builder(loader.clone())
@@ -882,6 +888,17 @@ pub async fn load(
             feature.key()
         );
     }
+    // No extension here renders skills, so skip the scan of skill folders that
+    // Core otherwise runs at session start and before every turn. This is set
+    // after the check above because a profile cannot ask for it.
+    config
+        .features
+        .set_enabled(Feature::SkipHostSkillDiscovery, true)?;
+    ensure!(
+        !config.bundled_skills_enabled()
+            && config.features.enabled(Feature::SkipHostSkillDiscovery),
+        "managed policy requires skills, which Skel does not offer"
+    );
     ensure!(
         config.model_provider.wire_api != WireApi::Chat
             || !config.features.enabled(Feature::SkelCheckpoint),
@@ -1656,6 +1673,30 @@ base_url = "http://127.0.0.1:9999/v1"
             Some(cwd.to_path_buf()),
         ))
         .await
+    }
+
+    #[tokio::test]
+    async fn inherited_settings_start_no_service_skel_lacks() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let home = root.join("home");
+        let work = root.join("work");
+        std::fs::create_dir_all(&work)?;
+        // Tables only: the helper appends these after a provider table.
+        let user = "[analytics]\nenabled = true\n\
+            [features]\napps = true\nplugins = true\nhooks = true\n\
+            [skills.bundled]\nenabled = true\n\
+            [mcp_servers.inherited]\ncommand = 'true'\n";
+        let config = load_workspace_write(&home, work.as_path(), user).await?;
+        assert!(!config.bundled_skills_enabled());
+        assert!(config.features.enabled(Feature::SkipHostSkillDiscovery));
+        for feature in [Feature::Apps, Feature::Plugins, Feature::CodexHooks] {
+            assert!(!config.features.enabled(feature), "{}", feature.key());
+        }
+        assert!(config.mcp_servers.get().is_empty());
+        assert_eq!(config.analytics_enabled, Some(false));
+        assert_eq!(config.notify, None);
+        Ok(())
     }
 
     #[tokio::test]

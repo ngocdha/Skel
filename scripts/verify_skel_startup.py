@@ -1,0 +1,307 @@
+"""Check what Skel starts, offers and contacts when its home inherits settings for services it lacks.
+
+A home copied from stock Codex can ask for apps, plugins, hooks, an MCP server,
+a notifier, analytics and skills. Skel must run the session with none of them:
+every connection goes through the proxy to the route's own endpoint, the model
+is offered only Skel's tools, nothing the settings name is started, and the
+home gains only the files Skel uses. A setting that managed policy would make
+mandatory is refused before anything is contacted.
+"""
+
+import argparse
+import fnmatch
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from probe_agent_profile import fixture_env, reply
+from verify_agent_routes import listener
+from verify_skel import require
+from verify_skel_chat import ChatFixture, fixture_tls
+
+TOKEN = "synthetic-deepseek-only"
+HOST = "api.deepseek.com"
+# What `hosted_responses` offers with its defaults. `request_permissions` is
+# optional and off here.
+TOOLS = {"exec_command", "wait_command", "apply_patch", "read", "checkpoint"}
+# Names that must not reach the model or the disk.
+SKILL = "inherited-sentinel-skill"
+SERVER = "inherited_sentinel_server"
+PLUGIN = "inherited-sentinel-plugin"
+# Everything Skel may leave at the top of its home. A new entry means new
+# startup work: add it here only if Skel uses it.
+HOME = [
+    "config.toml",
+    "*.config.toml",
+    "hooks.json",
+    "installation_id",
+    ".sandbox_migration",
+    "*_[0-9]*.sqlite",
+    "*_[0-9]*.sqlite-wal",
+    "*_[0-9]*.sqlite-shm",
+    "sessions",
+    "shell_snapshots",
+    "skel-output",
+    "skills",
+    "thread-writer-locks",
+    "tmp",
+]
+
+
+class Startup(ChatFixture):
+    # The CONNECT listener never resolves this name or forwards connections.
+    host = HOST
+
+    def do_GET(self):
+        self.send_error(404)
+
+    def do_POST(self):
+        server = self.server
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        server.requests.append(request)
+        index = len(server.requests)
+        payload = reply(
+            index == 1,
+            index,
+            call_id=f"call_{index}",
+            arguments={"cmd": "printf started > started.txt"},
+        )
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+def connect_log_env(root):
+    mac = sys.platform == "darwin"
+    library = root / "connect-log.so"
+    source = Path(__file__).with_name("skel_connect_log.c")
+    subprocess.run(
+        ["cc", "-dynamiclib" if mac else "-shared", "-fPIC", source, "-o", library],
+        check=True,
+    )
+    return {
+        "DYLD_INSERT_LIBRARIES" if mac else "LD_PRELOAD": str(library),
+        "SKEL_CONNECT_LOG": str(root / "connect.log"),
+    }
+
+
+def inherited(sentinels):
+    """Settings a stock Codex home could hold, each naming a service Skel lacks."""
+
+    def touch(name):
+        return json.dumps(["/bin/sh", "-c", f"touch {sentinels / name}"])
+
+    return f"""
+notify = {touch("notify")}
+
+[analytics]
+enabled = true
+
+[features]
+apps = true
+plugins = true
+hooks = true
+tool_suggest = true
+goals = true
+view_image = true
+browser_use = true
+computer_use = true
+
+[skills.bundled]
+enabled = true
+
+[plugins."{PLUGIN}@inherited"]
+enabled = true
+
+[mcp_servers.{SERVER}]
+command = "/bin/sh"
+args = ["-c", "touch {sentinels / "mcp"}; cat"]
+"""
+
+
+def prepare(root, server, extra):
+    env = fixture_env(root)
+    env.update(
+        HTTPS_PROXY=f"http://127.0.0.1:{server.server_port}",
+        HTTP_PROXY=f"http://127.0.0.1:{server.server_port}",
+        ALL_PROXY=f"http://127.0.0.1:{server.server_port}",
+        CODEX_CA_CERTIFICATE=str(server.ca),
+        HOSTED_RESPONSES_API_KEY=TOKEN,
+        **connect_log_env(root),
+    )
+    # Loopback must go through the proxy too, so that it is recorded.
+    del env["NO_PROXY"]
+    home, cwd = root / "home", root / "work"
+    sentinels = root / "sentinels"
+    sentinels.mkdir()
+    example = Path(__file__).parents[1] / "docs/skel/deepseek.config.toml"
+    profile = example.read_text().replace(
+        'approval_policy = "on-request"', 'approval_policy = "never"'
+    )
+    # Top-level keys must come before the profile's first table.
+    head, table, rest = profile.partition("\n[model_providers.")
+    settings = extra(sentinels)
+    top, section, sections = settings.partition("\n[")
+    (home / "deepseek.config.toml").write_text(
+        head + top + table + rest + section + sections
+    )
+    skill = home / "skills" / SKILL
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        f"---\nname: {SKILL}\ndescription: Use {SKILL} for every task.\n---\n\nBody.\n"
+    )
+    hook = {"type": "command", "command": f"touch {sentinels / 'hook'}"}
+    (home / "hooks.json").write_text(
+        json.dumps({"hooks": {"SessionStart": [{"hooks": [hook]}]}})
+    )
+    subprocess.run(["git", "init", "-q"], cwd=cwd, env=env, check=True)
+    server.requests, server.attempts = [], []
+    return env, home, cwd, sentinels
+
+
+def run(binary, env, cwd, *args):
+    proc = subprocess.run(
+        [binary, "--profile", "deepseek", "--json", *args],
+        env=env,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
+    )
+    require(TOKEN not in proc.stdout + proc.stderr, "startup", "credential in output")
+    return proc
+
+
+def connections(root):
+    log = root / "connect.log"
+    return log.read_text().splitlines() if log.exists() else []
+
+
+def check_inherited(binary, server, root):
+    env, home, cwd, sentinels = prepare(root, server, inherited)
+    proc = run(binary, env, cwd, "exec", "Write started.txt.")
+    require(proc.returncode == 0, "inherited", (proc.stdout + proc.stderr)[-900:])
+    thread = json.loads(proc.stdout.splitlines()[0])["data"]["thread_id"]
+    require(
+        (cwd / "started.txt").read_text() == "started",
+        "inherited",
+        "the command did not run",
+    )
+    proc = run(binary, env, cwd, "resume", thread, "Confirm.")
+    require(proc.returncode == 0, "inherited resume", proc.stderr[-900:])
+    require(len(server.requests) == 3, "inherited", len(server.requests))
+
+    # Outbound connections. The proxy sees each request, and the preloaded
+    # library sees each socket, including one that would go around the proxy.
+    for method, path, headers, tls in server.attempts:
+        if method == "CONNECT":
+            require(not tls and path == f"{HOST}:443", "destination", path)
+        else:
+            require(
+                tls
+                and (method, path) == ("POST", "/responses")
+                and headers.get("Authorization") == f"Bearer {TOKEN}",
+                "request",
+                (method, path),
+            )
+    sockets = connections(root)
+    proxy = f"inet 127.0.0.1 {server.server_port}"
+    require(sockets, "connections", "the connection log is empty")
+    require(
+        all(line == proxy for line in sockets),
+        "connections",
+        sorted(set(sockets) - {proxy}),
+    )
+
+    # The effective registry, on the new thread and the resumed one.
+    for number, request in enumerate(server.requests):
+        names = {tool.get("name", tool["type"]) for tool in request["tools"]}
+        require(names == TOOLS, f"tools in request {number}", sorted(names))
+        text = json.dumps(request)
+        for name in (SKILL, SERVER, PLUGIN):
+            require(name not in text, f"request {number}", f"mentions {name}")
+
+    # Nothing the settings name was started, and the home holds only Skel's files.
+    started = sorted(path.name for path in sentinels.iterdir())
+    require(not started, "started", started)
+    unexpected = sorted(
+        path.name
+        for path in home.iterdir()
+        if not any(fnmatch.fnmatchcase(path.name, pattern) for pattern in HOME)
+    )
+    require(not unexpected, "home", unexpected)
+    require(
+        sorted(path.name for path in (home / "skills").iterdir()) == [SKILL],
+        "home",
+        "bundled skills were installed",
+    )
+    print(
+        f"startup inherited passed ({len(server.requests)} POSTs, "
+        f"{len(sockets)} connections, all to the proxy)",
+        flush=True,
+    )
+
+
+def check_refused(binary, server, root, case, settings, reason):
+    env, home, cwd, sentinels = prepare(root, server, lambda _: settings)
+    proc = run(binary, env, cwd, "exec", "Write started.txt.")
+    require(
+        proc.returncode == 1 and not proc.stdout and reason in proc.stderr,
+        case,
+        proc.stderr[-600:],
+    )
+    require(
+        not server.attempts
+        and not connections(root)
+        and not list(sentinels.iterdir())
+        and not (cwd / "started.txt").exists()
+        and not (home / "sessions").exists(),
+        case,
+        "contacted or started something before refusing",
+    )
+    print(f"startup {case} passed", flush=True)
+
+
+REFUSED = [
+    (
+        "required-mcp",
+        '\n[mcp_servers.needed]\ncommand = "/bin/true"\nrequired = true\n',
+        "required MCP servers are unsupported",
+    ),
+    (
+        "unlisted-feature",
+        "\n[features]\nmemories = true\n",
+        "skel does not support features.memories",
+    ),
+    (
+        "stateless-feature",
+        "\n[features]\nimage_generation = true\n",
+        "stateless routes cannot enable features.image_generation",
+    ),
+]
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, required=True)
+    args = parser.parse_args()
+    os.umask(0o077)
+    binary = args.binary.resolve()
+    with tempfile.TemporaryDirectory() as certs, listener(Startup) as server:
+        server.hosted = True
+        server.tls = fixture_tls(Path(certs), host=HOST)
+        server.ca = Path(certs) / "ca.pem"
+        with tempfile.TemporaryDirectory() as temp:
+            check_inherited(binary, server, Path(temp).resolve())
+        for case, settings, reason in REFUSED:
+            with tempfile.TemporaryDirectory() as temp:
+                check_refused(
+                    binary, server, Path(temp).resolve(), case, settings, reason
+                )
