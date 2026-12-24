@@ -1,0 +1,151 @@
+# Build, test, package and install
+
+Cargo is Skel's release path. Each command below runs from a fresh checkout
+with the prerequisites listed here and nothing else. Bazel, Node, pnpm, uv
+and the Python SDK are not needed.
+
+| Task | Command, from the repository root | `just` |
+| --- | --- | --- |
+| Build for development | `(cd codex-rs && cargo build --locked -p skel)` | `just build` |
+| Build for release | `(cd codex-rs && cargo build --locked --release -p skel)` | `just release` |
+| Regenerate schemas | `python3 scripts/write_skel_schemas.py` | `just schema` |
+| Run the suite | `python3 scripts/test_skel.py` | `just test-skel` |
+| Package | `python3 scripts/package_skel.py` | `just package` |
+| Install | `(cd codex-rs && cargo install --locked --path skel)` | `just install` |
+
+Run Cargo from inside `codex-rs`, as the subshells do. That is where rustup
+finds the pinned toolchain and Cargo finds the
+[workspace settings](../../codex-rs/.cargo/config.toml). The scripts do this
+themselves. Add `--offline` to any command once the crates are downloaded.
+`just` is optional: every recipe runs the command beside it.
+
+## Prerequisites
+
+- **rustup.** The [toolchain file](../../codex-rs/rust-toolchain.toml) pins
+  Rust 1.100.1, and rustup installs it on first use.
+- **A C toolchain.** On macOS, the Xcode command line tools. On Debian or
+  Ubuntu, the packages the [CI setup](../../.github/actions/setup-skel-linux/action.yml)
+  installs: `build-essential clang cmake libcap-dev libssl-dev pkg-config`.
+- **Git.**
+- **For the suite and the scripts:** Python 3.11 or later, a POSIX shell and
+  the OpenSSL command line tool.
+  [Verify without a model](README.md#verify-without-a-model) lists what each
+  fixture uses.
+- **To run Skel on Linux:** bubblewrap with unprivileged user namespaces
+  allowed. CI also installs `ripgrep` and `zsh` for the suite.
+
+## Supported targets
+
+| Target | Status |
+| --- | --- |
+| `aarch64-apple-darwin` | Built and tested on an M4 Mac, including live repairs. |
+| `x86_64-unknown-linux-gnu` | Built and tested by [CI](README.md#linux-ci) on Ubuntu 24.04 with glibc, dynamically linked. |
+| `aarch64-unknown-linux-gnu` | The suite [passed once](README.md#phase-4-qualification) in an Ubuntu 24.04 container. No CI and no live trial. |
+| Windows, musl | Not built or tested. |
+
+Each command builds for the host only. Nothing here cross-compiles.
+
+## Schemas
+
+Skel keeps three generated schema sets, and stock Codex's own generators
+write them:
+
+- [config.schema.json](../../codex-rs/core/config.schema.json) for `config.toml`;
+- the [hook schemas](../../codex-rs/hooks/schema);
+- the [protocol schemas](../../codex-rs/app-server-protocol/schema), including
+  the two compressed exports under `precomputed`.
+
+`write_skel_schemas.py` runs all three and lists what changed. With `--check`
+it exits 1 if anything did, which is what CI runs. It writes over the
+checked-in files either way, so use `git diff` to review and `git checkout`
+to discard. The TypeScript files are written without Prettier. The upstream
+recipes `just write-config-schema`, `write-hooks-schema` and
+`write-app-server-schema` still exist. The last also regenerates the Python
+SDK, which Skel does not ship.
+
+## Package
+
+`package_skel.py` builds the release binary and writes two files to `dist/`:
+
+```text
+skel-VERSION-COMMIT-TARGET.tar.gz
+skel-VERSION-COMMIT-TARGET.tar.gz.sha256
+```
+
+The archive holds `skel`, [LICENSE](../../LICENSE),
+[LICENSE-MITNC](../../LICENSE-MITNC), [NOTICE](../../NOTICE), the README and
+`THIRD-PARTY.tsv`. That table names every crate from outside this repository
+that the build uses, with its version, license and repository, as Cargo
+reports them. It lists licenses and does not copy their texts.
+
+- The binary is packed as Cargo linked it, neither stripped nor signed, so
+  its SHA-256 is the one the qualification records cite.
+- The same commit and binary always give the same archive bytes.
+- `COMMIT` ends in `-dirty` when tracked files have uncommitted changes.
+- `--binary PATH` packs an existing build of the same commit and skips the
+  build. CI uses it to pack the binary it has just tested.
+
+Starting the [Linux workflow](README.md#linux-ci) by hand builds the release
+binary, packs it and attaches the archive to the run as `skel-linux-x86_64`.
+
+## Install
+
+`cargo install` builds with the release profile and copies `skel` to
+`~/.cargo/bin`. Pass `--root DIR` to install under `DIR/bin` instead. To
+install from an archive, check it and copy the binary anywhere on your path:
+
+```sh
+shasum -a 256 -c skel-*.tar.gz.sha256
+tar -xzf skel-*.tar.gz
+install -m 755 skel-*/skel ~/.local/bin/skel
+```
+
+Skel is one executable with no companion files. It stores profiles and
+sessions in `~/.skel`, or in `SKEL_HOME`. Installing does not touch a stock
+`codex` or its sessions. To remove Skel, delete the binary, and `~/.skel` if
+you also want the sessions gone.
+
+The release link is heavy. With thin LTO it produced a 208 MB binary on
+macOS arm64 in [Phase 6](phase-6.md#macos-results). On a 16 GB machine, close
+other builds first, or set `CARGO_PROFILE_RELEASE_LTO=false` for a trial
+build that is not the qualified one.
+
+## Audit dependencies and security fixes
+
+Nothing below needs this repository's CI or its maintainer.
+
+- **What is in the build.** `THIRD-PARTY.tsv` in an archive, or from a
+  checkout:
+
+  ```sh
+  (cd codex-rs && cargo tree --locked -p skel -e normal,build)
+  (cd codex-rs && cargo tree --locked -p skel -i CRATE)
+  ```
+
+  The second form shows why a crate is there.
+  [Cargo.lock](../../codex-rs/Cargo.lock) pins every version and checksum,
+  and every command here passes `--locked`.
+- **Graph drift.** `python3 scripts/agent_dependency_graph.py skel` recounts
+  the packages Skel reaches. Compare it with the
+  [recorded graph](dependency-graph.txt).
+- **Known advisories.** With [cargo-deny](https://github.com/EmbarkStudios/cargo-deny)
+  installed, `(cd codex-rs && cargo deny check advisories)` checks the lock
+  file against the RustSec database. [deny.toml](../../codex-rs/deny.toml)
+  lists each accepted advisory with its reason. That list came from stock
+  Codex and still names crates Skel has deleted.
+- **Upstream fixes.** Skel forked from OpenAI Codex at `e783d554bf`. The
+  [changelog](../../CHANGELOG.md) records each upstream review with the last
+  commit it reached and what was ported. To repeat or extend one:
+
+  ```sh
+  git remote add upstream https://github.com/openai/codex.git
+  git fetch upstream
+  git log --oneline LAST_REVIEWED..upstream/main -- \
+    codex-rs/sandboxing codex-rs/linux-sandbox codex-rs/bwrap codex-rs/execpolicy \
+    codex-rs/process-hardening codex-rs/network-proxy codex-rs/arg0
+  ```
+
+  A commit ported whole keeps its upstream author and message and ends with
+  `(cherry picked from commit ...)`, so `git log --grep 'cherry picked'`
+  lists those. A fix ported in part or by hand names its upstream commit in
+  the message instead.

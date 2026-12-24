@@ -1448,6 +1448,23 @@ The note was dropped on 18 December 2026 to keep Skel lean.
   same result. Replace links to removed sources with pinned revision references.
   Preserve licenses, notices and third-party attribution. Record
   supported targets and how to audit dependency or security fixes independently.
+  **The commands exist since 24 December 2026; nothing is retired yet.**
+  [release.md](docs/skel/release.md) gives one command each for build,
+  schemas, tests, package and install, with prerequisites, supported targets
+  and how to audit. [write_skel_schemas.py](scripts/write_skel_schemas.py)
+  runs the three stock generators without Node, Prettier, uv or the SDK and
+  reproduces every checked-in schema file. The one exception was stale: the
+  protocol's stored export of the rollout schema lacked the tool journal and
+  later fields, because no test in the suite covered that crate. It is
+  regenerated, and the suite and CI now check it.
+  [package_skel.py](scripts/package_skel.py) packs the binary as linked with
+  the licenses, the notice and a table of the 825 third-party crates on macOS
+  arm64. On macOS the commands were run from an empty build folder with the
+  development profile. The release profile was not built there, so the
+  release build, package and install are confirmed only once the Linux
+  workflow's release job has run. Next: retire Bazel, the npm workspace,
+  `sdk`, `codex-cli`, `third_party` and the stock release scripts, which
+  [still name deleted crates](docs/skel/phase-6.md#left-for-phase-7).
 - Exclude unused startup work and registrations for apps, MCP, plugins, remote
   environments, analytics, model downloads and background services. Test the
   effective registry and outbound connections with inherited configuration.

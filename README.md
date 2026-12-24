@@ -38,6 +38,8 @@ agent=codex-rs/target/debug/skel
 "$agent" resume --profile studio THREAD_ID
 ```
 
+[Build, test, package and install](docs/skel/release.md) lists the
+prerequisites, the supported targets and the release commands.
 Replace `THREAD_ID` with the ID from the `thread.started` event. Skel stores
 profiles and sessions in `~/.skel` unless you set `SKEL_HOME` to an absolute
 path. It leaves stock Codex and its sessions in place.

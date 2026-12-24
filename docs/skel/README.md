@@ -16,6 +16,9 @@ From the repository root, run the following commands. The subshell enters
 agent=codex-rs/target/debug/skel
 ```
 
+[Build, test, package and install](release.md) covers the prerequisites,
+the release build, the schemas, packaging and installing.
+
 The frozen Phase 1 binaries remain at `.local-control/bin/local-agent`
 and `.local-control/bin/codex`. Use the new Skel binary for current checks.
 The [control record](baseline/README.md) describes the isolated build when
@@ -1597,14 +1600,17 @@ The [Linux workflow](../../.github/workflows/skel-linux.yml) runs on GitHub's
 x86-64 Ubuntu 24.04 runner. Every pull request and push to `main` runs the
 suite above, unless only docs changed. It then runs
 [check_linux_sandbox.py](../../scripts/check_linux_sandbox.py), which fails if
-a sandbox test skipped itself unexpectedly. Tests for Windows Subsystem for
+a sandbox test skipped itself unexpectedly, and
+[regenerates the schemas](release.md#schemas), failing if a checked-in file
+changes. Tests for Windows Subsystem for
 Linux (WSL) may skip. So may `packaged_bwrap_rejects_tampering`, which needs a
 build with a bundled bubblewrap and its digest in `CODEX_BWRAP_SHA256`. This
 workflow has no such build, so it never runs that test. The summary lists every
 skip. One test needs root, so the script runs it again with sudo.
 
 Starting the workflow by hand also builds the release binary, records its
-SHA-256, runs the fixtures against it and runs Skel's release tests. That is
+SHA-256, [packs it](release.md#package) as the run's `skel-linux-x86_64`
+artifact, runs the fixtures against it and runs Skel's release tests. That is
 the build Phase 4 qualifies. The run summary lists the commit, distribution,
 kernel, toolchain and bubblewrap version.
 

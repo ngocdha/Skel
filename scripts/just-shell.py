@@ -47,7 +47,7 @@ def run_powershell(command: str, recipe_name: str, recipe_args: list[str]) -> in
     if pwsh is None:
         print(
             "PowerShell ('pwsh') is required for Windows just recipes. "
-            "Run 'just install' to install it.",
+            "Run 'just fetch' to install it.",
             file=sys.stderr,
         )
         return 1

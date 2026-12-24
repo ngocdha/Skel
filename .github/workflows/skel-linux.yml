@@ -44,6 +44,9 @@ jobs:
       - name: Check that no sandbox test was skipped
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: python3 scripts/check_linux_sandbox.py --offline
+      - name: Check that the schemas are current
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: python3 scripts/write_skel_schemas.py --check --offline
 
   # Core's integration tests, which the suite leaves out. Start this by hand from
   # the Actions tab and choose "integration".
@@ -87,6 +90,14 @@ jobs:
       # Cargo may replace the binary while it builds the tests.
       - name: Keep the recorded binary
         run: cp codex-rs/target/release/skel "$RUNNER_TEMP/skel"
+      - name: Pack it with its licenses
+        shell: bash # so that a failure before the pipe fails the step
+        run: python3 scripts/package_skel.py --offline --binary "$RUNNER_TEMP/skel" --out "$RUNNER_TEMP/dist" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: skel-linux-x86_64
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
       - name: Run the fixtures against it
         run: python3 scripts/test_skel.py --binary "$RUNNER_TEMP/skel"
       - name: Run Skel's release tests

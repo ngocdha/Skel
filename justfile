@@ -12,6 +12,28 @@ python := if os_family() == "windows" { "python" } else { "python3" }
 help:
     just -l
 
+# Build the development binary at codex-rs/target/debug/skel.
+build *args:
+    cargo build --locked -p skel {args}
+
+# Build the release binary at codex-rs/target/release/skel.
+release *args:
+    cargo build --locked --release -p skel {args}
+
+# Regenerate the config, hook and protocol schemas. Pass --check to only compare.
+[no-cd]
+schema *args:
+    {{ python }} {{ justfile_directory() }}/scripts/write_skel_schemas.py {args}
+
+# Build the release binary and pack it with its licenses into dist/.
+[no-cd]
+package *args:
+    {{ python }} {{ justfile_directory() }}/scripts/package_skel.py {args}
+
+# Build the release binary and copy it to Cargo's bin directory.
+install *args:
+    cargo install --locked --path skel {args}
+
 # Run the CLI version of the file-search crate.
 file-search *args:
     cargo run --bin codex-file-search -- {args}
@@ -30,13 +52,14 @@ fix *args:
 clippy *args:
     cargo clippy --tests {args}
 
+# Install the pinned toolchain and download the locked crates.
 [unix]
-install:
+fetch:
     rustup show active-toolchain
-    cargo fetch
+    cargo fetch --locked
 
 [windows]
-install:
+fetch:
     #!powershell.exe -File
     $pwsh = Get-Command pwsh.exe -ErrorAction SilentlyContinue
     if (-not $pwsh) {
