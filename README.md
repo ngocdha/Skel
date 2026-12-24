@@ -46,8 +46,8 @@ path. It leaves stock Codex and its sessions in place.
 
 ## Design
 
-Skel keeps the terminal interface small and runs Codex Core through
-`ThreadManager`. The same engine handles the turn loop, shell commands,
+Skel has a small [terminal interface](docs/skel/README.md#use-the-terminal-interface)
+of its own and runs Codex Core through `ThreadManager`. The same engine handles the turn loop, shell commands,
 patch verification, sandbox, approvals and session history across providers.
 
 - **Routing.** A profile selects the model, protocol and destination. Skel
@@ -109,6 +109,8 @@ has a [Stateright](https://github.com/stateright/stateright) model of the
 tool journal. Within a small bound, it tries every order of tool calls,
 crashes, resumes and checkpoint installs against the real journal check.
 It is a test dependency only, and Stage B cannot finish until it passes.
+A second model does the same for the terminal interface: keys, messages,
+approvals, stops and commands in every order.
 
 See the [changelog](CHANGELOG.md), [contributor guide](docs/contributing.md)
 and [security policy](SECURITY.md).

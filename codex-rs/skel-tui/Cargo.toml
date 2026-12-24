@@ -1,0 +1,29 @@
+[package]
+name = "skel-tui"
+version.workspace = true
+edition.workspace = true
+license = "MIT AND LicenseRef-MITNC-1.0"
+publish = false
+description = "Skel's terminal interface. Knows the engine only through its own events and requests."
+
+[lib]
+doctest = false
+
+[features]
+# The interface without a terminal, for the model in the `skel` crate's tests.
+headless = []
+
+[dependencies]
+crossterm = { workspace = true }
+pulldown-cmark = { workspace = true }
+unicode-width = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+vt100 = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

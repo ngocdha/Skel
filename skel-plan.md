@@ -42,8 +42,8 @@ dependency counts below describe what we retain and build.
 ## What to keep
 
 The [original control](docs/skel/baseline/README.md) had 181 workspace packages.
-The [current graph](docs/skel/dependency-graph.txt) has 136
-since [Phase 6](docs/skel/phase-6.md), down from 183 with Skel and its Claude Code transport.
+The [current graph](docs/skel/dependency-graph.txt) has 137, down from 183 with Skel and its
+Claude Code transport. [Phase 6](docs/skel/phase-6.md) left 136, and the terminal interface added one.
 [Native Chat](codex-dependency-assessment.md#what-native-chat-costs) added
 no Cargo dependencies. The Responses-only and dual-protocol Skel builds
 reached the same 115 local and 826 external macOS packages with the same
@@ -73,6 +73,7 @@ skel resume --profile device THREAD_ID
 | Owner | Responsibility |
 | --- | --- |
 | New `codex-rs/skel/` | Arguments, input, plain terminal rendering, JSONL, approval UI, interrupt, exit status and shutdown. No persistent daemon. |
+| New `codex-rs/skel-tui/` | The terminal interface, forked from Localix CLI and laid out like pi-open-tui. It knows the engine only through its own events and requests, and depends on no workspace crate. |
 | [Core API](codex-rs/core-api/src/lib.rs#L66) and [ThreadManager](codex-rs/core/src/thread_manager.rs#L1592) | Thread lifecycle, context, model turns, tool routing, verification events and rollouts. Use direct imports from core and protocol where the facade omits types. |
 | [Model client](codex-rs/core/src/client.rs#L3016) and [codex-api](codex-rs/codex-api/src/endpoint/session.rs#L19) | Choose one wire API per session. Keep both HTTP clients in process and reuse transport, authentication and cancellation. |
 | [Tool orchestrator](codex-rs/core/src/tools/orchestrator.rs#L44), executor and [helper dispatch](codex-rs/arg0/src/lib.rs#L110) | Authorize, sandbox, execute and capture results once for either protocol. Keep validated patches and resumable commands. |
@@ -83,7 +84,9 @@ Require the advertised tools to agree with
 the effective model, managed policy and registry. Preserve trusted instructions,
 permission guidance and user changes. Keep one foreground thread and serial
 mutations. Defer a plugin API, multi-agent scheduler, repository index, editable
-transcript, automatic model routing and full-screen UI.
+transcript, automatic model routing and full-screen UI. The terminal
+interface added on 24 December 2026 is not full-screen: it prints finished
+work into the scrollback and redraws only the rows around the composer.
 
 ### Keep Core whole
 
@@ -1365,6 +1368,102 @@ failure it finds is an action sequence that becomes a fixture. Allow about
     was 390,000, and 281,000 for the second. All four tests take about 32
     seconds on a 10-core M4. The run that drops the standalone rule names
     no step and is unchanged.
+
+**A second model: the interface and its bridge, 24 December 2026.** It is
+[`tui/model.rs`](codex-rs/skel/src/tui/model.rs), a unit test of the `skel`
+crate. It tries every order in which keys, requests, operations and Core's
+events can meet, within a small bound.
+
+- **What is real.** The interface, without its terminal
+  (`skel_tui::headless`, behind a feature only the tests turn on), the
+  [bridge](codex-rs/skel/src/tui/bridge.rs) and Core's event types. For this
+  the bridge's decisions were split from the calls that carry them out, so it
+  takes one event or request and says what is to be done.
+- **What is written by hand.** Core: its operation queue, turns, stops,
+  approvals and commands, from a reading of its code. The file lists what was
+  taken and what was left out.
+- **What it found.** The bridge had passed its unit tests, the pseudo-terminal
+  check, a review by eight agents and, in an earlier build, a live DeepSeek run.
+  The model's first run, on that behavior unchanged, broke 8 of 13 properties,
+  each in 10 to 23 steps. With the bounds widened later, these were the faults:
+  1. *Overlapping turns.* Core frees a turn's place before it says the turn is
+     complete, so the next turn can start first. The interface then showed no
+     turn while one ran, a card could vanish while its request waited, and Esc
+     could leave a command running. A message could be both read and given back.
+  2. *Esc as a command yields.* A server the turn had just left running was
+     stopped with it, or was shown as stopped while it ran.
+  3. *A result before its command's end.* A command that had finished was said
+     to go on in the background.
+  4. *A stop as a command starts* showed the command twice.
+  5. *A message refused during `/compact`* showed no turn while the compaction
+     ran.
+  6. *The same words sent twice.* Esc lost the second message.
+  7. *A call ID used again.* The late end of the first command hid the second
+     from Esc. The journal already allowed for such providers.
+- **What it could not find.** Two faults of the same day were outside it, and
+  the pseudo-terminal check caught both. Core dropped what a command printed
+  before its output was subscribed to, and a closed window could exit with 0
+  instead of 130, in 3 of 24 tries. The model has no output and no end of a
+  session. It knows Core only as far as the reading was right.
+- **Where the reading was wrong.** A live DeepSeek run showed that a message
+  cuts short the answer being written, and the turn reads it at once. The
+  model had it wait for the answer. That path was added. A call the answer
+  still makes then comes back as not run, and taking it for a stopped one would
+  have let a later Esc end a server. The bridge did not make that mistake, but
+  it showed such a call as failed, in Core's internal words. It now says
+  stopped, and the mix-up is a planted fault.
+  With that in, the live run passed all 13 checks on DeepSeek Flash.
+- **What was wrong in the model.** Three properties were too strict and were
+  corrected. Two judged a stop and a card before the earlier turn had said it
+  was complete. One did not let a command that ends just as the stop comes be
+  called stopped. Two expectations of what a planted fault breaks were wrong.
+- **What it found that was not there.** An eighth fault, in Core: a yes for one
+  network request reaching another command's request for the same host. The
+  model gave both requests one ID, from a misreading of Core. Only the automatic
+  reviewer sees that ID. A person's request has its own. The model proved the
+  fault that had been built into it, and a change to Core was written before a
+  test of the real Core disproved it. The change was removed. A finding about
+  Core needs a test of Core before anything is changed.
+- **Not shown on the real Core.** The orders behind faults 1 and 3 were read from
+  its code, not seen in a run. The fixes hold in either order.
+- **Proof that it can fail.** Fifteen faults planted between the real parts must
+  each break the property they name. Fourteen lines of the real bridge and
+  interface were also broken by hand, one at a time. The model caught 13. The
+  last strands a message kept for later after a refusal that is not about
+  compaction, which the model does not have, and a unit test catches it.
+- **It also checked the fixes.** One of those 14 went unseen at first, so a
+  property was added: what is shown as unread is what the turn has not read. It
+  failed at once, on a fault in the fix for the sixth.
+- **Cost.** Most of the work was reading Core and splitting the bridge, not the
+  model. The file is about 1,400 lines. Its six tests try about 1,900,000
+  distinct states in 25 seconds on a 10-core M4, unoptimized. `stateright` is a
+  dev-dependency of `skel` too. It adds no package to the lock file and nothing
+  to the binary.
+
+**How useful Stateright has been.** Judged on both models:
+
+| | Journal model | Interface model |
+| --- | --- | --- |
+| Faults found in code that was thought done | 1, safe but needlessly strict | 7, all fixed |
+| Faults of the same work it missed | 2 | 2 |
+| Faults it reported that were not there | none | 1 |
+| What it did best | Shaped the install before it was written, and guards it | Found orders no one had thought of |
+
+- *Worth it* where several parts run at once and talk through queues, and the
+  rule can be said in one sentence: read once or given back, stopped or left
+  running. Tests, review and live runs try the likely orders. The faults were in
+  the unlikely ones, and each came with the exact steps to it.
+- *Worth most* when it runs the real code. That took a split into decisions and
+  effects, which also made the bridge easier to read.
+- *Reading for the model finds faults too.* The overlapping turns were seen while
+  Core was read for it. The model confirmed them and showed what followed.
+- *Not worth it* for drawing, text, widths, terminal modes, or whether another
+  program behaves as described. It checks the code against the properties and
+  against its picture of Core. If either is wrong, it can miss a
+  fault or report one that is not there, so the
+  fixtures and the pseudo-terminal check stay.
+- *Next time* write the model with the code, not after it. Then change its
+  picture of Core whenever Core's turn, stop or approval code is updated.
 
 **Exit check.** Stage A has passed its check. On macOS and Linux, the
 fixtures above pass: the fallback cases on both protocols, the rest on

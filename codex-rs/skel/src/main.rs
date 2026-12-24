@@ -7,6 +7,7 @@ mod read;
 mod route;
 mod terminal;
 mod tools;
+mod tui;
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -74,6 +75,10 @@ struct Args {
     /// Write versioned JSON lines. Disables interactive approvals.
     #[arg(long, global = true)]
     json: bool,
+    /// Use the plain line prompt instead of the terminal interface. It is also
+    /// used when TERM is unset or `dumb`, or a standard stream is not a terminal.
+    #[arg(long, global = true)]
+    plain: bool,
     /// At exit, stop the processes commands left in the background (session),
     /// or leave unsandboxed ones running (detached, unattended runs only).
     #[arg(
@@ -141,7 +146,7 @@ fn main() -> ExitCode {
             // A bare outcome was already reported. A denial can carry a failure.
             if outcome.is_none() || err.source().is_some() {
                 // The text can come from a server, as in a failed request.
-                eprintln!("skel: {}", terminal::printable(&format!("{err:#}")));
+                terminal::complain(&format!("skel: {err:#}"));
             }
             match outcome {
                 Some(Outcome::Denied) => ExitCode::from(3),
@@ -229,17 +234,28 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     // so the processes its commands left running are stopped too. Listen
     // before the thread starts, so a signal during startup is not lost.
     let mut signals = Signals::new()?;
+    let resumed = resume.is_some();
+    let interface = !batch && !args.plain && tui::available();
     let prompt = match prompt {
-        Some(text) => text,
-        None => ui
-            .read_prompt(&mut signals)
-            .await?
-            .context("no prompt on stdin")?,
+        Some(text) => Some(text),
+        // The interface has a composer of its own.
+        None if interface => None,
+        None => Some(
+            ui.read_prompt(&mut signals)
+                .await?
+                .context("no prompt on stdin")?,
+        ),
     };
-    ensure!(!prompt.trim().is_empty(), "empty prompt");
+    ensure!(
+        prompt.as_ref().is_none_or(|text| !text.trim().is_empty()),
+        "empty prompt"
+    );
+    let described = interface.then(|| tui::describe(&config, &profile.to_string()));
     let skel_tools = config.features.enabled(Feature::SkelTools);
-    for warning in &config.startup_warnings {
-        eprintln!("warning: {warning}");
+    if !interface {
+        for warning in &config.startup_warnings {
+            eprintln!("warning: {warning}");
+        }
     }
     let codex_home = config.codex_home.to_path_buf();
     let (
@@ -248,19 +264,32 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
             thread_id, thread, ..
         },
         truncation,
+        limit,
     ) = start(config, &profile, resume, confirm_legacy_route, subscription).await?;
     let _saved_output_guard = SavedOutputGuard::new(codex_home, thread_id);
-    let result = ui
-        .session(
-            &thread,
-            thread_id,
-            prompt,
-            temperature,
-            truncation,
-            skel_tools,
-            &mut signals,
-        )
-        .await;
+    let result = match described {
+        Some(described) => {
+            let session = skel_tui::Session {
+                thread_id: thread_id.to_string(),
+                limit,
+                prompt,
+                ..described
+            };
+            tui::session(&thread, session, resumed, &mut signals).await
+        }
+        None => {
+            ui.session(
+                &thread,
+                thread_id,
+                prompt.unwrap_or_default(),
+                temperature,
+                truncation,
+                skel_tools,
+                &mut signals,
+            )
+            .await
+        }
+    };
     let shutdown = timeout(Duration::from_secs(10), async {
         let result = thread.shutdown_and_wait().await;
         manager.remove_thread(&thread_id).await;
@@ -362,7 +391,10 @@ fn remove_stale_saved_output(codex_home: &std::path::Path, own: &ThreadId) {
 fn remove_saved_output(codex_home: &std::path::Path, thread_id: &ThreadId) {
     if let Err(err) = codex_core_api::remove_skel_output_dir(codex_home, thread_id) {
         let dir = codex_core_api::skel_output_dir(codex_home, thread_id);
-        eprintln!("warning: could not remove {}: {err}", dir.display());
+        terminal::complain(&format!(
+            "warning: could not remove {}: {err}",
+            dir.display()
+        ));
     }
 }
 
@@ -371,7 +403,7 @@ fn remove_saved_output(codex_home: &std::path::Path, thread_id: &ThreadId) {
 fn settle(result: anyhow::Result<()>, shutdown: anyhow::Result<()>) -> anyhow::Result<()> {
     match (result, shutdown) {
         (Err(err), Err(shutdown)) => {
-            eprintln!("skel: {}", terminal::printable(&format!("{shutdown:#}")));
+            terminal::complain(&format!("skel: {shutdown:#}"));
             Err(err)
         }
         (result, shutdown) => result.and(shutdown),
@@ -384,7 +416,7 @@ async fn start(
     resume: Option<ThreadId>,
     confirm_legacy_route: bool,
     subscription: Option<String>,
-) -> anyhow::Result<(ThreadManager, NewThread, TruncationPolicy)> {
+) -> anyhow::Result<(ThreadManager, NewThread, TruncationPolicy, Option<u64>)> {
     ensure!(
         !config.codex_home.join("environments.toml").exists(),
         "configured remote environments are unsupported"
@@ -529,7 +561,12 @@ async fn start(
                 .await?
         }
     };
-    Ok((manager, thread, info.truncation_policy.into()))
+    // Core's own meter counts against this limit too.
+    let limit = info
+        .auto_compact_token_limit()
+        .and_then(|limit| u64::try_from(limit).ok());
+    let truncation = info.truncation_policy.into();
+    Ok((manager, thread, truncation, limit))
 }
 
 #[cfg(test)]

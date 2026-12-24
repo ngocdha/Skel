@@ -1,0 +1,144 @@
+//! Styled text: the few types the interface draws with.
+
+/// The interface's colours by what they mean. [`crate::style::Paint`] picks the shades.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Hue {
+    /// The axis of Skel's logo: the brand and whatever has focus.
+    Rust,
+    /// Done, added.
+    Moss,
+    /// Waiting on the person.
+    Ochre,
+    /// Failed, removed.
+    Brick,
+    /// Code, paths and names.
+    Slate,
+    /// The ground behind what the person said. Drawn only as a background.
+    Panel,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Style {
+    pub(crate) fg: Option<Hue>,
+    pub(crate) bg: Option<Hue>,
+    /// A set of the constants below.
+    pub(crate) marks: u8,
+}
+
+pub(crate) const BOLD: u8 = 1;
+pub(crate) const DIM: u8 = 1 << 1;
+pub(crate) const ITALIC: u8 = 1 << 2;
+pub(crate) const UNDERLINED: u8 = 1 << 3;
+pub(crate) const REVERSED: u8 = 1 << 4;
+pub(crate) const STRUCK: u8 = 1 << 5;
+
+impl Style {
+    pub(crate) const fn new() -> Self {
+        Self {
+            fg: None,
+            bg: None,
+            marks: 0,
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn fg(mut self, hue: Hue) -> Self {
+        self.fg = Some(hue);
+        self
+    }
+
+    #[must_use]
+    pub(crate) const fn on(mut self, hue: Hue) -> Self {
+        self.bg = Some(hue);
+        self
+    }
+
+    #[must_use]
+    pub(crate) const fn with(mut self, marks: u8) -> Self {
+        self.marks |= marks;
+        self
+    }
+
+    /// `over` laid on this style: its colours win, and the marks of both stay.
+    #[must_use]
+    pub(crate) fn patch(self, over: Self) -> Self {
+        Self {
+            fg: over.fg.or(self.fg),
+            bg: over.bg.or(self.bg),
+            marks: self.marks | over.marks,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Span {
+    pub(crate) content: String,
+    pub(crate) style: Style,
+}
+
+impl Span {
+    pub(crate) fn styled(content: impl Into<String>, style: Style) -> Self {
+        Self {
+            content: content.into(),
+            style,
+        }
+    }
+
+    pub(crate) fn raw(content: impl Into<String>) -> Self {
+        Self::styled(content, Style::new())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Line {
+    pub(crate) spans: Vec<Span>,
+}
+
+impl Line {
+    pub(crate) fn styled(content: impl Into<String>, style: Style) -> Self {
+        Span::styled(content, style).into()
+    }
+
+    /// The text without its styles.
+    pub(crate) fn plain(&self) -> String {
+        self.spans
+            .iter()
+            .map(|span| span.content.as_str())
+            .collect()
+    }
+
+    /// The line with `style` under every span.
+    #[must_use]
+    pub(crate) fn under(mut self, style: Style) -> Self {
+        for span in &mut self.spans {
+            span.style = style.patch(span.style);
+        }
+        self
+    }
+}
+
+impl From<Span> for Line {
+    fn from(span: Span) -> Self {
+        Self { spans: vec![span] }
+    }
+}
+
+impl From<Vec<Span>> for Line {
+    fn from(spans: Vec<Span>) -> Self {
+        Self { spans }
+    }
+}
+
+impl From<String> for Line {
+    fn from(text: String) -> Self {
+        // An empty line has no span, as one that was never written to.
+        let spans = (!text.is_empty()).then(|| Span::raw(text));
+        spans.map(Self::from).unwrap_or_default()
+    }
+}
+
+impl From<&str> for Line {
+    fn from(text: &str) -> Self {
+        text.to_string().into()
+    }
+}
