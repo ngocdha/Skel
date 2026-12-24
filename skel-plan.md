@@ -1933,9 +1933,11 @@ and logins that would have been tried forever.
 
 **Found on the way, and not part of this phase:**
 
-- From a linked worktree a sandboxed command can write the main checkout's
-  `.git`, hooks included, when that checkout is in a writable folder such as
-  `/tmp`. This is older than `--worktree`.
+- From a linked worktree a sandboxed command could write the main checkout's
+  `.git`, hooks included, when that checkout was in a writable folder such as
+  `/tmp`. This was older than `--worktree`. **Fixed on 24 December 2026** in
+  [permissions.rs](codex-rs/protocol/src/permissions.rs), where the sandbox's
+  writable folders are worked out. The stored profile is unchanged.
 - With network access on, a sandboxed command on Linux can reach the systemd
   user manager and other local services of the user. This is older too.
 

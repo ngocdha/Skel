@@ -873,6 +873,45 @@ def worktree(start):
     require("two" not in branches and "three" not in branches, f"left: {branches}")
 
 
+def shared(start):
+    """A linked worktree's session cannot write the repository it shares, where hooks are."""
+    s = start(["Unused."])
+    s.close()
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost"]
+    for args in (["add", "."], ["commit", "-qm", "first"]):
+        subprocess.run([*git, *args], cwd=s.cwd, env=s.env, check=True)
+    # The checkout is in a folder that commands may write.
+    main = s.cwd / ".git"
+    hook, config = main / "hooks/post-checkout", (main / "config").read_text()
+    tries = (
+        f"echo x > {s.cwd}/beside.txt; echo x > own.txt; git status --short; "
+        f"echo x > {hook}; echo x >> {main}/config; echo x > {main}/new; echo tried"
+    )
+    patch = f"*** Begin Patch\n*** Add File: {hook}\n+x\n*** End Patch"
+    s = start(
+        [run(tries), {"patch": patch, "call_id": "call_2"}, "Tried."],
+        arguments=("--worktree", "fix"),
+        config=f"[sandbox_workspace_write]\nwritable_roots = ['{s.cwd.parent}']\n",
+    )
+    s.until(READY)
+    s.say("go")
+    # Without the sandbox only the person could let the patch through.
+    end = time.monotonic() + 20
+    while "Tried." not in s.text and time.monotonic() < end:
+        s.pump(0.1)
+        if "enter choose" in s.text:
+            s.forget()
+            s.key("2")
+    s.until("Tried.", "✓")
+    said = json.dumps(s.server.requests[1]["input"])
+    s.leave()
+    require("?? own.txt" in said and "tried" in said, f"{said[-900:]}")
+    require((s.cwd / "beside.txt").exists(), "the check cannot fail")
+    require(said.count("Read-only file system") == 3 or sys.platform != "linux", said)
+    require(not hook.exists() and not (main / "new").exists(), "it wrote the repository")
+    require((main / "config").read_text() == config, "it wrote the configuration")
+
+
 def terminated(start):
     for name, code in (("SIGTERM", 130), ("SIGHUP", 130)):
         s = start([run(WAIT.format(name))])
@@ -969,6 +1008,7 @@ CASES = {
         latest,
         earlier,
         worktree,
+        shared,
         terminated,
         closed,
         unused,

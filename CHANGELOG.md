@@ -43,6 +43,13 @@
   - Two new fixtures, [detach](scripts/verify_skel_detach.py) and
     [SSH](scripts/verify_skel_ssh.py), and a
     [Stateright model](codex-rs/skel/src/ssh_model.rs) of lost connections.
+- Closed a gap in the sandbox that is as old as the fork. From a linked Git
+  worktree, a sandboxed command or patch could write the main checkout's `.git`,
+  with its hooks and configuration, when that checkout was in a writable folder
+  such as `/tmp`. Code put there runs outside the sandbox later. The same was so
+  in a folder below the top of any checkout. Both are read-only now. The stored
+  permissions are unchanged, so older sessions resume and requests to the model
+  are the same. Checked on Linux; the macOS rule has a test that has not run yet.
 - Fixed a flaky test in `codex-exec-server`,
   `helper_rechecks_deny_mask_after_parent_replacement`, which failed in 3 of
   6 runs of its test file on a 32-core Linux machine and passes 20 of 20

@@ -313,6 +313,10 @@ current commit. Skel never deletes a worktree or a branch.
   files that a partial clone has yet to fetch. Git 2.36 or later is needed.
 - **Commits** ask for approval, as they do in the main checkout, because the
   sandbox keeps Git's own folder read-only.
+- **The main checkout's `.git`** is read-only too, also when that checkout is
+  under `/tmp` or another folder that commands may write. This holds for every
+  linked worktree and in folders below the top of a checkout. To let commands
+  write it, name that `.git` itself in `writable_roots`.
 
 ### Leave a session running
 

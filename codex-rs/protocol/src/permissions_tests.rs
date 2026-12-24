@@ -62,6 +62,186 @@ fn writable_roots_protect_gitdir_target_outside_alias_root() {
     );
 }
 
+/// A checkout with a linked worktree beside it, as `git worktree add` lays them out.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct LinkedWorktree {
+    _temp: TempDir,
+    base: PathBuf,
+    common: PathBuf,
+    gitdir: PathBuf,
+    worktree: PathBuf,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl LinkedWorktree {
+    fn new() -> Self {
+        let temp = TempDir::new().expect("tempdir");
+        let base = temp.path().canonicalize().expect("canonical tempdir");
+        let common = base.join("main/.git");
+        let gitdir = common.join("worktrees/feature");
+        let worktree = base.join("feature");
+        fs::create_dir_all(common.join("hooks")).expect("create hooks");
+        fs::create_dir_all(&gitdir).expect("create gitdir");
+        fs::create_dir_all(worktree.join("sub")).expect("create worktree");
+        fs::write(gitdir.join("commondir"), "../..\n").expect("write commondir");
+        fs::write(
+            gitdir.join("gitdir"),
+            format!("{}/.git\n", worktree.display()),
+        )
+        .expect("write the way back");
+        fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", gitdir.display()),
+        )
+        .expect("write Git pointer");
+        Self {
+            _temp: temp,
+            base,
+            common,
+            gitdir,
+            worktree,
+        }
+    }
+
+    /// Whether a sandbox made for `cwd` lets a command write `path`, with `base` writable too.
+    fn writes(&self, cwd: &Path, path: &Path) -> bool {
+        let policy = Self::policy(&[&self.base]);
+        Self::roots(&policy, cwd)
+            .iter()
+            .any(|root| root.is_path_writable(path))
+    }
+
+    fn policy(writable: &[&Path]) -> FileSystemSandboxPolicy {
+        let writable: Vec<_> = writable
+            .iter()
+            .map(|path| AbsolutePathBuf::from_absolute_path(path).expect("absolute root"))
+            .collect();
+        FileSystemSandboxPolicy::workspace_write(&writable, true, true)
+    }
+
+    fn roots(policy: &FileSystemSandboxPolicy, cwd: &Path) -> Vec<WritableRoot> {
+        if cfg!(target_os = "macos") {
+            policy.get_writable_roots_with_cwd_preserving_mutable_paths(cwd)
+        } else {
+            policy.get_writable_roots_with_cwd(cwd)
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_linked_worktree_protects_the_repository_it_shares() {
+    let own = LinkedWorktree::new();
+    for cwd in [own.worktree.clone(), own.worktree.join("sub")] {
+        for path in [
+            own.common.join("hooks/post-checkout"),
+            own.common.join("config"),
+            own.common.join("new"),
+            own.gitdir.join("HEAD"),
+            own.worktree.join(".git"),
+        ] {
+            assert!(!own.writes(&cwd, &path), "{cwd:?} writes {path:?}");
+        }
+        for path in [
+            own.base.join("main/file"),
+            own.worktree.join("file"),
+            own.base.join("other/.git/config"),
+        ] {
+            assert!(own.writes(&cwd, &path), "{cwd:?} cannot write {path:?}");
+        }
+    }
+    // The main checkout's own folders are held to the same, also behind a `.git` that a command
+    // left on the way.
+    let deep = own.base.join("main/sub/deep");
+    fs::create_dir_all(&deep).expect("create folders");
+    assert!(!own.writes(&deep, &own.common.join("config")));
+    fs::create_dir(own.base.join("main/sub/.git")).expect("create a planted folder");
+    assert!(!own.writes(&deep, &own.common.join("config")));
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_worktree_names_no_folder_but_the_one_it_is_registered_in() {
+    let own = LinkedWorktree::new();
+    let elsewhere = own.base.join("elsewhere");
+    fs::create_dir(&elsewhere).expect("create folder");
+    for commondir in [
+        format!("{}\n", elsewhere.display()),
+        own.base.display().to_string(),
+        "..".into(),
+        "/".into(),
+        String::new(),
+        "no/such/folder".into(),
+    ] {
+        fs::write(own.gitdir.join("commondir"), &commondir).expect("write commondir");
+        for path in [
+            elsewhere.join("file"),
+            own.base.join("file"),
+            own.worktree.join("file"),
+        ] {
+            assert!(own.writes(&own.worktree, &path), "{commondir:?}: {path:?}");
+        }
+        // What the pointer itself names stays protected.
+        assert!(!own.writes(&own.worktree, &own.gitdir.join("HEAD")));
+    }
+}
+
+/// A command can leave a `.git` in a folder it may write, above another session's project.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_git_file_left_above_a_project_restricts_nothing() {
+    let own = LinkedWorktree::new();
+    let shared = own.base.join("shared");
+    let project = shared.join("project");
+    // Laid out as a repository inside the project, with all that belongs to one.
+    let inside = project.join("src/worktrees/x");
+    fs::create_dir_all(&inside).expect("create folders");
+    fs::write(inside.join("commondir"), "../..\n").expect("write commondir");
+    let back = format!("{}/.git\n", shared.display());
+    fs::write(inside.join("gitdir"), back).expect("write the way back");
+    let dot_git = shared.join(".git");
+    let open = |what: &str| {
+        for path in [project.join("src/main.rs"), project.join("file")] {
+            assert!(own.writes(&project, &path), "{what}: {path:?}");
+        }
+    };
+    for named in [&inside, &project, &own.gitdir, &own.base.join("gone")] {
+        fs::write(&dot_git, format!("gitdir: {}\n", named.display())).expect("write Git pointer");
+        open(&format!("{named:?}"));
+    }
+    // The last but one belongs to another worktree, and says so.
+    fs::write(&dot_git, format!("gitdir: {}\n", own.gitdir.display())).expect("write pointer");
+    assert!(own.writes(&project, &own.common.join("config")));
+    fs::remove_file(&dot_git).expect("remove Git pointer");
+    symlink_dir(&project, &dot_git).expect("link into the project");
+    open("a link");
+    fs::remove_file(&dot_git).expect("remove link");
+    fs::create_dir(&dot_git).expect("create folder");
+    open("a folder");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_shared_repository_that_the_user_makes_writable_stays_so() {
+    let own = LinkedWorktree::new();
+    let policy = LinkedWorktree::policy(&[&own.base, &own.common]);
+    let roots = LinkedWorktree::roots(&policy, &own.worktree);
+    let writes = |path: &Path| roots.iter().any(|root| root.is_path_writable(path));
+    assert!(writes(&own.common.join("refs/heads/feature")));
+    assert!(!writes(&own.gitdir.join("HEAD")));
+}
+
+/// Saved sessions are compared with the stored profile, and the model is shown it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn the_shared_repository_is_in_no_stored_profile() {
+    let own = LinkedWorktree::new();
+    let policy = LinkedWorktree::policy(&[&own.worktree]).with_workspace_write_cwd(&own.worktree);
+    let common = AbsolutePathBuf::from_absolute_path(&own.common).expect("absolute path");
+    let named = |entry: &FileSystemSandboxEntry| entry.path == common.clone().into();
+    assert!(!policy.entries.iter().any(named), "{:?}", policy.entries);
+}
+
 #[test]
 fn permission_paths_preserve_native_strings_across_path_conventions() {
     for path in [
