@@ -225,8 +225,9 @@ Done on macOS arm64, 14 December 2026. The route has been experimental since
 Done, 17 December 2026. Commit `6c9397f1e2` is tagged `skel-phase4`, the
 [control](docs/skel/README.md#phase-4-control) and rollback point for later
 phases. Live repairs on both release routes ran on macOS only. The sandbox
-review due at this boundary was put off; the history lists the upstream
-commits it skipped. [Steps, limits and exit check](skel-history.md#phase-4-qualify-both-protocols).
+review due at this boundary was put off and caught up on 20, 21 and 24
+December; the [changelog](CHANGELOG.md) has each range and what was ported.
+The last one reached upstream `968b740042`. [Steps, limits and exit check](skel-history.md#phase-4-qualify-both-protocols).
 
 #### Subscription-only qualification
 
