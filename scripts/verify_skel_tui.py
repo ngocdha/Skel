@@ -74,6 +74,16 @@ def run(command, call_id="call_1", **more):
     return call("exec_command", {"cmd": command, **more}, call_id)
 
 
+def modes(fd):
+    """The terminal's modes, without what macOS notes among them for itself."""
+    found = termios.tcgetattr(fd)
+    if sys.platform == "darwin":
+        # PENDIN: line mode was turned back on, and input is to be looked at again.
+        # The kernel sets it and clears it at the next read. Linux only defines it.
+        found[3] &= ~0x20000000
+    return found
+
+
 class Model(Fixture):
     """Answers each request with the next step of the case's script."""
 
@@ -121,7 +131,7 @@ class Session:
         self.found = []
         self.master, self.slave = pty.openpty()
         fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", *SIZE, 0, 0))
-        self.modes = termios.tcgetattr(self.slave)
+        self.modes = modes(self.slave)
         command = [cli.binary, *arguments]
         if profile:
             command += ["--profile", profile]
@@ -198,7 +208,7 @@ class Session:
             f"exit {self.proc.poll()}, not {code}: {self.text[-600:]!r}",
         )
         require(
-            termios.tcgetattr(self.slave) == self.modes,
+            modes(self.slave) == self.modes,
             "the terminal's modes were not restored",
         )
         for on, off in (
@@ -818,7 +828,9 @@ def earlier(start):
         s.pump(0.3)
         s.forget()
     s.leave()
-    s = start(["Unused."], arguments=("resume",), config="[skel]\nearlier_messages = 1\n")
+    s = start(
+        ["Unused."], arguments=("resume",), config="[skel]\nearlier_messages = 1\n"
+    )
     s.until("Answer two.", "resumed", READY)
     require("ask two" not in s.text, "more than one message showed")
     s.leave()
@@ -837,7 +849,9 @@ def worktree(start):
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost"]
     for args in (["add", "."], ["commit", "-qm", "first"]):
         subprocess.run([*git, *args], cwd=s.cwd, env=s.env, check=True)
-    s = start([run("echo there > there.txt"), "Made."], arguments=("--worktree", "fix/one"))
+    s = start(
+        [run("echo there > there.txt"), "Made."], arguments=("--worktree", "fix/one")
+    )
     s.until("for a new branch", READY)
     s.say("go")
     s.until("Made.", "✓")
@@ -863,14 +877,19 @@ def worktree(start):
     s.leave()
     require("--cd" not in s.text.split("Resume this session")[-1], "a folder too many")
     subprocess.run(
-        ["git", "config", "filter.x.smudge", "touch ran"], cwd=s.cwd, env=s.env, check=True
+        ["git", "config", "filter.x.smudge", "touch ran"],
+        cwd=s.cwd,
+        env=s.env,
+        check=True,
     )
     s = start(["Unused."], arguments=("--worktree", "two"))
     s.exit(1)
     require("worktree add --no-track -b two" in s.text, f"{s.text[-600:]!r}")
     s = start(["Unused."], arguments=("--worktree", "three"), profile="missing")
     s.exit(1)
-    branches = subprocess.check_output(["git", "branch"], cwd=s.cwd, env=s.env, text=True)
+    branches = subprocess.check_output(
+        ["git", "branch"], cwd=s.cwd, env=s.env, text=True
+    )
     require("two" not in branches and "three" not in branches, f"left: {branches}")
 
 
@@ -894,10 +913,10 @@ def services(start):
     threading.Thread(target=serve, daemon=True).start()
     ask = (
         "python3 -c 'import socket, sys\n"
-        "socket.create_connection((\"127.0.0.1\", int(sys.argv[1])), 5)\n"
-        "print(\"online\")\n"
+        'socket.create_connection(("127.0.0.1", int(sys.argv[1])), 5)\n'
+        'print("online")\n'
         "socket.socket(socket.AF_UNIX).connect(sys.argv[2])\n"
-        "print(\"asked\")' "
+        'print("asked")\' '
         f"{web.getsockname()[1]} {door}"
     )
     network = "[sandbox_workspace_write]\nnetwork_access = true\n"
@@ -961,7 +980,9 @@ def shared(start):
     require("?? own.txt" in said and "tried" in said, f"{said[-900:]}")
     require((s.cwd / "beside.txt").exists(), "the check cannot fail")
     require(said.count("Read-only file system") == 3 or sys.platform != "linux", said)
-    require(not hook.exists() and not (main / "new").exists(), "it wrote the repository")
+    require(
+        not hook.exists() and not (main / "new").exists(), "it wrote the repository"
+    )
     require((main / "config").read_text() == config, "it wrote the configuration")
 
 

@@ -354,7 +354,10 @@ def moved(far):
     s.key("\r")
     s.exit(1)
     require("open in another terminal" in s.text, f"{s.text[-400:]!r}")
-    require(f"Come back: skel --ssh box --profile freehand resume {thread}" in s.text, s.text)
+    require(
+        f"Come back: skel --ssh box --profile freehand resume {thread}" in s.text,
+        s.text,
+    )
     connection.close()
 
 
@@ -476,7 +479,7 @@ def words(far):
     odd.mkdir()
     far.work = odd
     config = Path(far.env["SKEL_HOME"]) / "config.toml"
-    trust = f"[projects.{json.dumps(str(odd))}]\ntrust_level = \"trusted\"\n"
+    trust = f'[projects.{json.dumps(str(odd))}]\ntrust_level = "trusted"\n'
     config.write_text(config.read_text() + trust)
     tried = 0
     for name in ("sh", "bash", "zsh", "fish"):

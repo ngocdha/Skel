@@ -81,11 +81,15 @@ def ask(path, want, wire=1):
 def host(session):
     """The process of the session that runs in the background."""
     _, path = the_socket(session)
+    if sys.platform == "darwin":
+        # macOS tells it only while the other end is open, and an answer closes that.
+        local_peerpid = 2
+        with socket.socket(socket.AF_UNIX) as connection:
+            connection.settimeout(10)
+            connection.connect(str(path))
+            return connection.getsockopt(0, local_peerpid)
     connection, _ = ask(path, {"want": "status"})
     with connection:
-        if sys.platform == "darwin":
-            local_peerpid = 2
-            return connection.getsockopt(0, local_peerpid)
         found = connection.getsockopt(
             socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")
         )
@@ -280,7 +284,6 @@ def approval(begin, start):
     s = begin(
         [run("echo yes >> yes.txt", **ESCALATED), "Allowed."],
         owned=True,
-
     )
     s.say("try")
     s.until("Run this command?", "enter choose")
