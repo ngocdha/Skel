@@ -1188,7 +1188,10 @@ def edits(start):
         return step
 
     s = start(
-        [change("one", "two", "call_1"), change("two", "three", "call_2"), "Both."]
+        [change("one", "two", "call_1"), change("two", "three", "call_2"), "Both."],
+        # Else the case may write beside its folder where it runs under /tmp.
+        config="[sandbox_workspace_write]\n"
+        "exclude_tmpdir_env_var = true\nexclude_slash_tmp = true\n",
     )
     # Beside the folder that commands may write.
     name = s.cwd.parent / "notes.txt"
