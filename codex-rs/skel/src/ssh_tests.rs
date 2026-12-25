@@ -66,7 +66,8 @@ fn every_shell_reads_a_word_back_whole() {
     assert_eq!(quoted("plain/Path_1.x").unwrap(), "plain/Path_1.x");
     assert!(quoted("a\nb").is_err() && quoted("a\0").is_err());
     let all: Vec<String> = words.iter().map(|word| quoted(word).unwrap()).collect();
-    let line = format!("/usr/bin/env printf '%s|' {}", all.join(" "));
+    // With `exec`, as the command for a session has it.
+    let line = format!("exec /usr/bin/env printf '%s|' {}", all.join(" "));
     let expected: String = words.iter().map(|word| format!("{word}|")).collect();
     let mut tried = 0;
     for shell in ["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh"] {
@@ -150,7 +151,7 @@ fn the_command_names_the_same_session_each_time() {
     assert_eq!(new.again(thread), again);
     let command = new.command(thread, visitor, 1).unwrap();
     assert!(
-        command.starts_with("/bin/sh -c 'trap \"exit 130\" INT; for skel in "),
+        command.starts_with("exec /bin/sh -c 'trap \"exit 130\" INT; for skel in "),
         "{command}"
     );
 }

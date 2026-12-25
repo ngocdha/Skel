@@ -639,8 +639,19 @@ def opening(far):
 @over_ssh
 def changes_mind(far):
     """Ctrl+C while the session starts there, before it is drawn, is a stop and no lost connection."""
+    # A login shell that waits for its command and then ends by the signal it got too. Some do and
+    # some do not, so that this machine's own would not always show it.
+    shell = far.root / "waits"
+    shell.write_text(
+        """#!/bin/sh
+exec /bin/sh -c "trap 'trap - INT; kill -INT \\$\\$' INT
+$2
+exit \\$?"
+"""
+    )
+    shell.chmod(0o755)
     slow = Slow(far.env)
-    s = far.go(["Unused."], ready=False)
+    s = far.go(["Unused."], ready=False, shell=str(shell))
     slow.stops()
     s.key("\x03")
     s.exit(130)
