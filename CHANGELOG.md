@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Fixed text lost from the person's editor. When a detachable session was taken over
+  more than once while a draft was open in an editor, or once over an SSH connection
+  that was then made again, what had been written was dropped without a word. Each
+  draft now waits for its own editor.
+- A server that a command starts with `&` is now among the commands in the background:
+  under the composer, in `/ps`, where it can be stopped, and in `/status`. It used to
+  vanish when its command ended, and a single Ctrl+D then stopped it without a word.
+- Esc while the model waits for a server in the background shows that server as
+  stopped, as `/ps` does. It used to be shown as failed, with `exit -1`.
+- A checkpoint keeps the last step in which something ran, as the guide says, also when
+  a refused group or calls that a message kept from starting came after it. It used to
+  keep that empty step and drop the work. Core edits: `checkpoint.rs`, and one constant
+  in `session/turn.rs`. What the model is sent changes only in such a view.
+- A second `/compact` is refused while the first has yet to begin. And a provider that
+  uses a call ID again in the next turn no longer makes a running command vanish from
+  the interface, or Esc miss it.
+- The two Stateright models cost less and find more, and the one of lost connections is
+  gone: it ran none of the code. Five cases in the detach and SSH fixtures take its
+  place. The [plan](skel-plan.md#stage-b-model-managed-context) has what was measured.
+- Core's integration tests run in CI with every change to Core or a crate below it.
 - Redesigned the terminal interface as a whole, by the rules in the
   [design note](docs/skel/terminal-interface-design.md). Two rules replace the
   boxes, each state has one sign, each fact one place, and one thing moves. What
@@ -66,8 +86,7 @@
   - The network proxy never forwards a command to the folder of sockets that
     the sandboxes hide.
   - Two new fixtures, [detach](scripts/verify_skel_detach.py) and
-    [SSH](scripts/verify_skel_ssh.py), and a
-    [Stateright model](codex-rs/skel/src/ssh_model.rs) of lost connections.
+    [SSH](scripts/verify_skel_ssh.py).
 - Made the terminal interface easier to read and to find one's way in, after a
   [look at others](docs/skel/terminal-interface-research.md). What Skel sends to
   a model is unchanged.

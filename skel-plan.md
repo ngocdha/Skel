@@ -1506,6 +1506,30 @@ events can meet, within a small bound.
 - *Next time* write the model with the code, not after it. Then change its
   picture of Core whenever Core's turn, stop or approval code is updated.
 
+**Both models trimmed, 25 December 2026.** Edits planted in the real code, one at a
+time, showed what each model finds that nothing else does.
+
+- *The journal model* costs a tenth of what it did, about 20 CPU seconds in place of
+  280. Of 166 edits to `tool_journal.rs` the unit tests caught 141 and the model 104,
+  one of them alone. Four new unit tests cover that one and others. Its wide bound has
+  two steps now and its deep one no crash. Two small bounds have the third step that
+  faults after a resume or a fallback need. It says nothing about Core's own loop, so
+  the recovery fixtures carry that part of the exit checks.
+- *It had the fallback wrong.* It put the summary first, and the code puts it last.
+  Every property held either way, so only replaying its sequences on the real loop
+  showed it.
+- *The interface model* stays: of 387 edits it caught 30 that no unit test or fixture
+  did, most about the order of events in `bridge.rs`. Its largest bound is three smaller
+  ones, and a search that does not end now fails. Bounds that allow two of something
+  found two faults that 3.6 million states had not: a second `/compact` before the
+  first began, and a call ID used again in the next turn.
+- *The model of lost connections* is gone, see [Stage C](#stage-c-ssh-machines).
+- *What was assumed of Core* was mostly right. Of 39 changes to it the suite noticed 28
+  and Core's integration tests seven more, so those now run
+  [with every change to Core](.github/workflows/core-integration.yml).
+- *A trim needs its own check.* "Nothing is lost" held for the faults chosen before
+  each trim and failed for others that were written to break it.
+
 **Exit check.** Stage A has passed its check. On macOS and Linux, the
 fixtures above pass: the fallback cases on both protocols, the rest on
 Responses. Earlier constraints survive, superseded instructions stay
@@ -1914,9 +1938,12 @@ per machine. `skel --ssh HOST sessions` lists those of one.
 sends the same command each time: show that session if it runs, resume it if it
 was saved, else start it. The connections are numbered, so one that lingers on
 the other machine never takes the session from a newer one. For `resume` without
-an ID the other machine remembers the choice for that visitor. The
-[model](codex-rs/skel/src/ssh_model.rs) shows that the lock, the second look for
-a saved file and the numbers are each needed.
+an ID the other machine remembers the choice for that visitor. The lock, the
+second look for a saved file and the numbers are each needed: the
+[SSH fixture](scripts/verify_skel_ssh.py) has a case for the first two, and a
+test of `Entrance::claim` covers the numbers. Until 25 December 2026 a Stateright
+model of the plan stood for them. It ran none of the code, so none of 38 faults
+planted there could fail it.
 
 **Exit check.** A fixture puts a stand-in for `ssh` in front of a local Skel.
 It drops the connection while starting, during a command and during an
@@ -1931,8 +1958,8 @@ network interruption.
 | --- | --- |
 | Model requests | Every request of a new, an unattended, a detachable and a resumed session is identical to the build before this phase on both release routes, apart from random IDs and times. |
 | Stage A | Unit tests, 8 new cases in the [terminal fixture](scripts/verify_skel_tui.py) and 1 in the [startup fixture](scripts/verify_skel_startup.py). |
-| Stage B | 16 cases in the [detach fixture](scripts/verify_skel_detach.py), and leaving and coming back in the [model](codex-rs/skel/src/tui/model.rs). |
-| Stage C | 11 cases in the [SSH fixture](scripts/verify_skel_ssh.py), and the model of lost connections. By hand on 24 December 2026: the real OpenSSH 10.6 client and server on one machine, with the pipe between them cut and then frozen. The cut was noticed at once and the frozen link after 75 s. Both times the same session came back and each command ran once. |
+| Stage B | 18 cases in the [detach fixture](scripts/verify_skel_detach.py), and leaving and coming back in the [model](codex-rs/skel/src/tui/model.rs). |
+| Stage C | 15 cases in the [SSH fixture](scripts/verify_skel_ssh.py). By hand on 24 December 2026: the real OpenSSH 10.6 client and server on one machine, with the pipe between them cut and then frozen. The cut was noticed at once and the frozen link after 75 s. Both times the same session came back and each command ran once. |
 
 Three rounds of review, each finding checked by a second reader, found faults in
 every stage that the checks above had missed. They are fixed, and most have a
