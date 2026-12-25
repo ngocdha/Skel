@@ -259,7 +259,9 @@ Done. Both Chat routes pass their fixtures. New Chat work is
 ### Phase 3.5. Integrate the Claude CLI adapter
 
 Done on macOS arm64, 14 December 2026. The route has been experimental since
-16 December. [Steps and exit check](skel-history.md#phase-35-integrate-the-claude-cli-adapter).
+16 December. On 25 December it was rebuilt after T3 Code's adapter: one process
+serves a conversation, and Skel's tools are offered to it directly. One live
+repair with resume passed on that version, with Sonnet 5.6 on Linux. [Steps and exit check](skel-history.md#phase-35-integrate-the-claude-cli-adapter).
 
 ### Phase 4. Qualify both protocols
 
@@ -1506,6 +1508,32 @@ events can meet, within a small bound.
 - *Next time* write the model with the code, not after it. Then change its
   picture of Core whenever Core's turn, stop or approval code is updated.
 
+**A third model, for the Claude Code route, 25 December 2026.**
+[`flow_model.rs`](codex-rs/claude-code/src/flow_model.rs) runs one conversation
+between Skel and Claude Code. All of Skel's side is the real `Flow`, which decides
+and does no input or output, and is given real JSON. Claude Code is written by hand
+from what 2.1.355 was seen to do.
+
+- **Properties.** Always: no call runs from an answer that credits paid for, nor
+  before something said what paid; credits pay for one answer at most; each call gets
+  its own result once; every model request holds Skel's history, whole and in order; a
+  step fails only over credits and can always go on.
+- **Bound.** Four answers, three prompts, one message sent while working, two stops and
+  one rewritten history: about 750,000 distinct states in 3 seconds on a 32-core Linux
+  machine, unoptimized.
+- **Proof that it can fail.** Four ways in which Claude Code could differ must each break
+  the named property on every run, and a fifth, no report at all, must leave a step
+  waiting. Of 15 bugs planted once in the real code, it found 14. The other was harmless.
+  The tests missed two of the 14: a call answered twice, and an answer used before
+  anything said what paid. Its first version missed two of them, which gave it the
+  rewritten history and the missing report.
+- **What it found.** Nothing in the code as it stood. The one real fault, a call that ran
+  before Skel had read that credits paid, came from a fixture just before.
+- **Limits.** It cannot show that Claude Code behaves as written here. The
+  [check with the real CLI](scripts/verify_skel_claude_cli.py) covers the usual order, and
+  has to be run again when the pinned version changes. The account's usage page may lag,
+  which the model leaves out.
+
 **Both models trimmed, 25 December 2026.** Edits planted in the real code, one at a
 time, showed what each model finds that nothing else does.
 
@@ -2107,7 +2135,7 @@ translation proxy, background router or universal provider framework is needed.
 | --- | --- | --- | --- |
 | `hosted` | Built-in `openai` | Responses HTTP or eligible WebSocket | Experimental, fixtures only since 16 December 2026. Existing configured auth. Preserve native behavior on the selected model. |
 | `chatgpt` | Built-in `openai` | Same Responses route as `hosted` | Experimental. [Subscription only](skel-history.md#subscription-only-qualification), fixtures only since 16 December 2026. Separate Skel login and no paid fallback. |
-| `claude` | Pinned `claude_code` | Hosted CLI proposal, no HTTP client in Skel | Experimental. [Team subscription](docs/skel/README.md#use-claude-code), fixtures only since 16 December 2026. Current verification and no credits. |
+| `claude` | Pinned `claude_code` | Hosted CLI session, no HTTP client in Skel | Experimental. [Team subscription](docs/skel/README.md#use-claude-code), offline checks only since 16 December 2026. Current verification and no credits. |
 | `hosted-chat` | Custom `hosted_chat` | Chat Completions HTTP with SSE | Provider-specific API key. Test a model with function calling. |
 | `device` | Custom `device_chat` | Chat Completions HTTP with SSE | Loopback only, no hosted credentials. Use when a server lacks Responses. |
 | `device-responses` | Custom `device_responses` | Stateless Responses HTTP with SSE | Loopback only, preloaded model with working Responses tool calls. First choice for local servers. |

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The experimental Claude Code route keeps one process for a conversation instead of
+  starting one for each step. Answers show as they are written, Claude calls Skel's tools
+  directly, and a message sent while a command runs reaches it. It now needs Claude Code
+  2.1.355, and takes Sonnet 5.6 as well as Haiku 5.5. Sessions saved with the earlier
+  version cannot be resumed on this route.
+  - Before every prompt Skel checks that usage credits are off, and sends nothing
+    otherwise. Credits that Claude Code reports as in use end the turn. The earlier check
+    missed one of the two fields that say so.
+  - A third [Stateright model](codex-rs/claude-code/src/flow_model.rs) runs the code that
+    decides what to send, over every order of calls, billing reports, messages, stops and
+    restarts in a small bound.
+  - Core edits: `client/proposal.rs` and the one place that calls it.
 - The terminal interface shows answers and thoughts as the model writes them. It used to
   show them only once the response was whole. What runs and what is saved is unchanged:
   Skel still waits for the whole response, and what is sent to a model is the same.

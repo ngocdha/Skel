@@ -163,8 +163,9 @@ in that directory. For a single Low plumbing check, put `--plumbing` before
 `--live`. The verification flag records a manual check for this invocation.
 Cargo's offline flag only controls dependency fetching. The live probe sends
 synthetic data to Claude and consumes included usage. It expects the native
-installation under `~/.local/share/claude/versions/2.1.346` and the matching
-`~/.local/bin/claude` link. A changed installation requires a new review.
+installation under `~/.local/share/claude/versions/2.1.355` and the matching
+`~/.local/bin/claude` link. The results above are from 2.1.346, and the probe has not
+run live since. A changed installation requires a new review.
 
 All 12 probe tests and four shared transport tests passed on macOS arm64. The first run command simulates no
 enabled plugins. The second simulates the managed exception. Both modes

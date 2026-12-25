@@ -1781,14 +1781,17 @@ sessions and consumes included usage. It never overwrites an existing profile.
 
 ## Use Claude Code
 
-**Experimental since 16 December 2026.** No more live runs are planned, and
-this route is not supported in a release. Its offline fixtures still run. The
-steps below describe how it worked when it passed on macOS.
+**Experimental since 16 December 2026**, and not supported in a release. The
+route was rebuilt on 25 December 2026 to keep one Claude Code process for a whole
+conversation. That version passed its offline checks on Linux, also with the real
+CLI against a model server on the same machine. One live repair and cold resume
+passed there on Sonnet 5.6, on a Team seat with usage credits off.
 
 This opt-in hosted route sends instructions, transcript, tool schemas and tool
 results to Claude via the official CLI. Only use it with projects approved for
-hosted processing. It requires the native Claude Code 2.1.346 installation,
-a first-party Claude.ai Team login and the exact model `claude-haiku-5-5`.
+hosted processing. It requires the native Claude Code 2.1.355 installation,
+a first-party Claude.ai Team login and one of two models, `claude-haiku-5-5` or
+`claude-sonnet-5-6`. The example names Haiku. Both run at medium effort.
 Login and refresh stay with Claude Code. The [probe report](claude-probe.md)
 describes the billing and isolation checks.
 
@@ -1802,10 +1805,9 @@ your home directory itself. The example selects the built-in catalog. Remove any
 The `chat` setting selects the ordered text and tool projection. The
 `claude-code://team` marker cannot serve HTTP requests.
 
-**Before every launch**, verify that included Team usage is available and
-that usage credits and paid overage are disabled for this seat. CLI login
-status can omit the overage setting. Supply the flag only after confirming
-both. Without confirmation, use the offline fixtures below.
+**Before every launch**, look at the seat's usage page and check that usage credits
+are off. The flag says that you did. Skel [checks again](#never-spend-claude-credits)
+by itself. Without the flag, use the offline fixtures below.
 
 ```sh
 "$agent" --profile claude --verified-team-credits-disabled
@@ -1820,13 +1822,55 @@ variables or a changed managed plugin inventory block the run. Resolve the
 cause before explicitly resuming. No automatic model or credential fallback
 is available.
 
-Haiku Medium receives one step at a time in a fresh working directory.
-Skel limits projected input to 256 KiB and stdout to 64 KiB. Each preflight
-command has a ten-second deadline and inference has 45 seconds. Skel checks
-the whole response before dispatching a tool. The trace records
-`claude_code_proposal`. All file access, approvals, execution, local
-compaction and history remain in the host. Haiku Low is reserved for
+### Who does what
+
+Claude Code acts as a streaming model. It logs in, sends the requests and holds the
+live conversation. Skel keeps the turn loop, the tools, approvals, the sandbox,
+compaction and the saved history.
+
+- **Prompt.** Skel's own replaces Claude Code's. Claude Code still adds a billing line,
+  a line that calls the model a Claude agent, and a note on the environment and date.
+- **Tools.** Claude Code's own are off. Skel's go to it under their own names, over the
+  process's input and output, so no port is opened. A call stays open while Skel asks
+  for approval and runs it.
+- **History.** A second prompt, or a message sent while a command runs, goes to the same
+  process. After a stop, a rollback, a compaction or a resume Skel starts another and
+  gives it the saved conversation as data. The new process has no prompt cache.
+- **Project files.** The process runs in the project folder. It loads no settings, hooks,
+  servers or `CLAUDE.md` from there, and does not read a file that a message names with `@`.
+- **Name.** Requests carry the name `skel` in `CLAUDE_CODE_ENTRYPOINT`. Anthropic has not
+  said whether a program may set its own. `SKEL_CLAUDE_LABEL=off` leaves Claude Code's name
+  for print mode, `sdk-cli`. Skel offers no other name.
+
+Skel limits projected input to 256 KiB. A preflight command has ten seconds, and an
+answer may be silent for two minutes. Text shows as it comes, but Skel checks the whole
+answer before a call can run. Anything unexpected ends the process and the turn: another
+model or login, a retry, a compaction, a hook, an unknown tool or a cut-off answer.
+The trace records `claude_code_session`. Haiku Low is reserved for
 [plumbing checks](claude-probe.md#reproduce).
+
+### Never spend Claude credits
+
+What the plan includes is used up as with any Claude Code session. These are the ways
+in which Claude Code could charge for more, and what Skel does about each.
+
+| What could cost money | What Skel does |
+| --- | --- |
+| [Usage credits](https://code.claude.com/docs/en/costs#add-usage-credits-to-your-subscription) carry on when the plan's limit is reached. | Before every prompt it reads the seat's usage page through Claude Code, which starts no model. Unless credits are off, it sends nothing. |
+| Credits are turned on in the middle of a turn. | It reads what paid for each answer before a call can run. Any sign of credits ends the turn. One answer may have been charged by then. |
+| An API key takes [precedence over the login](https://code.claude.com/docs/en/authentication#authentication-precedence). | It refuses to start with a provider key or proxy in the environment, ignores keys and helpers in settings files, and checks which login the process uses. |
+| A [model](https://code.claude.com/docs/en/model-config#fable-and-usage-credits), [fast mode](https://code.claude.com/docs/en/fast-mode) or a 1M context that is billed to credits. In print mode Claude Code does not ask first. | It accepts Haiku 5.5 and Sonnet 5.6 only, and turns off fast mode, the 1M context and model fallbacks. |
+| Another plan, which may have no included usage. | It accepts a Team seat only. |
+
+**The sure way is the account itself.** With usage credits off, a request over the limit
+is refused, whatever a program does. On a Team plan an owner turns them off under
+**Organization settings → Usage**.
+
+Users have [measured](https://github.com/anthropics/claude-code/issues/97074) that print
+mode uses up the five-hour limit faster than the terminal interface. Anthropic has not
+explained it. This costs time, not money, as long as credits are off.
+
+### Check it offline
 
 The [Claude verifier](../../scripts/verify_skel_claude.py) defaults to a
 fixture-only build. This build cannot start the installed Claude CLI.
@@ -1839,9 +1883,20 @@ python3 scripts/verify_skel_claude.py --binary codex-rs/target/debug/skel-fixtur
 (cd codex-rs && cargo build --locked -p skel)
 ```
 
+The same build can run the real CLI with a dummy key, an empty home and a
+[model server on this machine](../../scripts/verify_skel_claude_cli.py). It checks what
+Claude Code sends and that nothing in the project reaches it. Run it when the pinned
+version changes.
+
+```sh
+python3 scripts/verify_skel_claude_cli.py --binary codex-rs/target/debug/skel-fixture \
+  --cli ~/.local/share/claude/versions/2.1.355
+```
+
 After verifying the seat, use the regular binary with
 `python3 scripts/verify_skel_claude.py --binary "$agent" --live --verified-team-credits-disabled`
-for two synthetic repairs. The batch case grants workspace writes in a disposable
+for two synthetic repairs. Add `--model claude-sonnet-5-6` for Sonnet, and `--case ok`
+for the first repair alone. The batch case grants workspace writes in a disposable
 checkout, then verifies a cold resume. The terminal case approves only the
 expected one-line patch. Both cases consume included subscription usage.
 
@@ -2049,7 +2104,7 @@ tree based on `420c4962bb`. Its SHA-256 was
 | Hosted Chat | 13 recovery cases passed over loopback TLS. Partial groups and a changed host stopped before a proxy connection. | Pending |
 | Hosted Responses | Five [loopback TLS cases](../../scripts/verify_skel_hosted_responses.py) passed, including HTTP fallback after a rejected upgrade, repair and cold resume with a rotated synthetic key. | Pending |
 | Custom hosted Responses | Seven [loopback TLS cases](../../scripts/verify_skel_custom_responses.py), four verifier cases and 23 [recovery cases](../../scripts/verify_skel_recovery.py) passed, including interrupted writes and a torn checkpoint. | [DeepSeek Flash](#verify-deepseek-responses) passed default and zero-temperature probes, a verified repair, [post-turn compaction and cold resume](#check-compaction-and-resume), and [again](#repeat-on-the-phase-4-code) on the Phase 4 code. With Skel's prompt and tools it passed a [multi-step task](#run-the-multi-step-task), two cold resumes and a returned argument error and patch failure on Linux. Crash tests used loopback only. |
-| Claude Code Team | 27 [fixture cases](../../scripts/verify_skel_claude.py) passed, including rejected credentials, policy change, duplicate proposals, quota recovery, denial, and child cancellation by Ctrl-C or SIGTERM. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64. Never run live on Linux. [No more live runs are planned](../../skel-history.md#subscription-only-qualification). |
+| Claude Code Team | 36 [fixture cases](../../scripts/verify_skel_claude.py) passed on Linux, including rejected credentials, usage credits, duplicate calls, quota recovery, denial, steering, compaction, and child cancellation by Ctrl-C or SIGTERM. The [real CLI](../../scripts/verify_skel_claude_cli.py) passed a repair and resume against a local model server. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64, before the route was rebuilt. Since then Sonnet 5.6 passed one unattended repair and resume on Linux. [No more live runs are planned](../../skel-history.md#subscription-only-qualification). |
 | ChatGPT subscription | [Browser callback](../../codex-rs/skel/src/chatgpt/browser.rs), [signed-token and refresh tests](../../codex-rs/skel/src/chatgpt_tests.rs) and [credential isolation](../../scripts/verify_agent_routes.py) passed on macOS arm64. | Open-source sign-in and public catalog access passed. [Automated browser spending check](#check-spending-controls-on-a-personal-plan) passed on macOS for one Plus account. Batch and interactive repairs, cold resume, denial and interruption passed on macOS arm64. Direct CLI access to billing settings, live refresh and sign-out qualification, and native Linux checks remain open. |
 
 On 15 December, Skel registered with OpenAI’s open-source browser flow

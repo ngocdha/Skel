@@ -33,9 +33,18 @@ pub struct Timing {
 
 // Keep the leader unreaped until stdout closes. A descendant can hold the pipe
 // open even after the leader exits. On cancellation kill the whole group.
-struct Group {
-    child: Child,
+pub(crate) struct Group {
+    pub(crate) child: Child,
     reaped: bool,
+}
+
+impl Group {
+    pub(crate) fn spawn(cmd: &mut Command) -> Result<Self> {
+        Ok(Self {
+            child: cmd.process_group(0).spawn()?,
+            reaped: false,
+        })
+    }
 }
 
 impl Drop for Group {
@@ -60,14 +69,10 @@ pub fn run(
     stdin.rewind()?;
     cmd.stdin(stdin)
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0);
+        .stderr(Stdio::null());
     ensure!(!interrupted.load(Ordering::SeqCst), "interrupted");
     let start = Instant::now();
-    let mut group = Group {
-        child: cmd.spawn()?,
-        reaped: false,
-    };
+    let mut group = Group::spawn(cmd)?;
     let spawn_us = start.elapsed().as_micros();
     let mut stdout = group.child.stdout.take().context("child has no stdout")?;
     let mut data = Vec::new();

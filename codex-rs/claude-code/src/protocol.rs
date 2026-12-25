@@ -12,8 +12,10 @@ use serde::de::Visitor;
 use serde_json::Value;
 use serde_json::json;
 
-pub const VERSION: &str = "2.1.346";
+pub const VERSION: &str = "2.1.355";
 pub const MODEL: &str = "claude-haiku-5-5";
+/// What a session may ask for.
+pub const MODELS: [&str; 2] = [MODEL, "claude-sonnet-5-6"];
 
 // serde_json::Value normally keeps the last copy of a repeated key. Reject
 // ambiguous identity, billing, capability and decision fields at every depth.
@@ -109,7 +111,7 @@ Use a fresh id for each call. History is a JSON array. Read first. Once you have
 }
 
 // Server-side tools can leave counters even without a local tool event.
-fn check_tool_usage(usage: &Value) -> Result<()> {
+pub(crate) fn check_tool_usage(usage: &Value) -> Result<()> {
     if let Some(counts) = usage.get("server_tool_use") {
         ensure!(
             counts
@@ -119,6 +121,21 @@ fn check_tool_usage(usage: &Value) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Whether the plan's own allowance paid. Claude Code can report credits in use
+/// while `isUsingOverage` is still false, so any sign of them counts.
+pub(crate) fn included(info: &Value) -> bool {
+    let off = |key: &str| info[key].is_null() || info[key] == false;
+    let refused = info["overageStatus"] == "rejected";
+    let quiet = info["status"] == "allowed"
+        || (info["status"] == "allowed_warning" && (info["overageEnabled"] == false || refused));
+    quiet
+        && info["isUsingOverage"] == false
+        && off("overageEnabled")
+        && off("overageInUse")
+        && (info["overageStatus"].is_null() || refused)
+        && info["errorCode"].is_null()
 }
 
 // Haiku can send separate adaptive thinking events before the single answer.
@@ -177,14 +194,8 @@ pub fn parse_envelope(bytes: &[u8], sentinel: &str, policy: Policy) -> Result<(V
                 );
             }
             Some("rate_limit_event") if initialized => {
-                let info = &e["rate_limit_info"];
                 ensure!(
-                    (info["status"] == "allowed"
-                        || (info["status"] == "allowed_warning"
-                            && info["overageEnabled"] == false))
-                        && info.get("overageEnabled").is_none_or(|v| v == false)
-                        && info["isUsingOverage"] == false
-                        && info["errorCode"].is_null(),
+                    self::included(&e["rate_limit_info"]),
                     "quota, overage or unknown billing"
                 );
                 included = true;
