@@ -6,6 +6,8 @@ if "--input-format" in args:
 
     MODEL = args[args.index("--model") + 1]
     assert MODEL in ("claude-haiku-5-5", "claude-sonnet-5-6")
+    EFFORT = args[args.index("--effort") + 1]
+    assert EFFORT in ("low", "medium", "high")
     assert args == base + [
         "--print",
         "--verbose",
@@ -17,7 +19,7 @@ if "--input-format" in args:
         "--model",
         MODEL,
         "--effort",
-        "medium",
+        EFFORT,
         "--no-session-persistence",
         "--tools",
         "",
@@ -29,6 +31,8 @@ if "--input-format" in args:
         "mcp__skel__*",
         "--settings",
         settings,
+        "--thinking-display",
+        "summarized",
     ]
     for key in (
         "CLAUDE_AGENT_SDK_MCP_NO_PREFIX",
@@ -43,7 +47,7 @@ if "--input-format" in args:
     logs = Path(logs)
     with (logs / "fixture-invocations").open("a") as log:
         print(os.environ.get("CLAUDE_CODE_ENTRYPOINT", "unset"), file=log)
-    context, queued, replies = [], [], {}
+    context, queued, replies, wires = [], [], {}, {}
     state = {"sent": 0, "rated": False, "tools": [], "usage": 0}
     PATCH = "*** Begin Patch\n*** Update File: counter.py\n@@\n-    return n - 1\n+    return n + 1\n*** End Patch\n"
 
@@ -171,11 +175,14 @@ if "--input-format" in args:
         if "return n - 1" not in known.split("Repair increment", 1)[-1]:
             return {"calls": [["1", "read", {"path": "counter.py"}]], "text": "Reading."}
         told = [text for c in context for text in c.get("user", [])]
-        if not any("+    return n + 1" in str(c) for c in context if "step" in c) and (
-            not any('"name":"apply_patch"' in text for text in told)
-        ):
-            fault = {} if invocation != "1" or not done else {"fault": case}
-            return {"calls": [["2", "apply_patch", {"patch": PATCH}]], **fault}
+        # A patch that came back as an error is sent again, without the fault.
+        tries = sum(1 for c in context if c.get("step", {}).get("patch"))
+        ran = any(c.get("patch") and not c.get("error") for c in context)
+        if not ran and not any('"name":"apply_patch"' in text for text in told):
+            fault = {} if invocation != "1" or not done or tries else {"fault": case}
+            name = "2" + "r" * tries
+            call = [name, "apply_patch", {"patch": PATCH}]
+            return {"calls": [call], "patch": True, **fault}
         return {"text": "FIXED-35"}
 
     def rate(fault):
@@ -184,7 +191,12 @@ if "--input-format" in args:
         info = {"status": "allowed", "isUsingOverage": False, "overageStatus": "rejected"}
         info.update(
             {
-                "quota": {"status": "rejected"},
+                "quota": {
+                    "status": "rejected",
+                    "rateLimitType": "five_hour",
+                    "resetsAt": 4102444800,
+                },
+                "quota_credits": {"status": "rejected", "overageStatus": "allowed"},
                 "overage": {"isUsingOverage": True},
                 "overage_in_use": {"overageInUse": True},
                 "overage_allowed": {"overageStatus": "allowed"},
@@ -197,18 +209,38 @@ if "--input-format" in args:
         state["rated"] = True
         emit("rate_limit_event", rate_limit_info=info)
 
-    def fail(error, status):
+    def fail(error, status, **more):
+        """A notice in place of the answer, then the result, as for a refused request."""
         emit(
             "assistant",
             error=error,
+            api_error_status=status,
             message={"model": "<synthetic>", "content": [{"type": "text", "text": "x"}]},
+            **more,
         )
-        emit("result", subtype="success", is_error=True, api_error_status=status)
+        reason = more.get("api_error", "api_error")
+        emit(
+            "result",
+            subtype="success",
+            is_error=True,
+            api_error_status=status,
+            terminal_reason=reason,
+        )
         sys.exit(1)
 
+    def refuse(call, reason):
+        """Claude Code answers such a call itself, and never asks Skel for it."""
+        error = f"<tool_use_error>{reason}</tool_use_error>"
+        block = {"type": "tool_result", "content": error, "is_error": True}
+        block["tool_use_id"] = call[0]
+        emit("user", message={"role": "user", "content": [block]})
+        context.append({"result": call[0], "text": error, "error": True})
+
     def respond(step, fault):
-        """Write one model response."""
+        """Write one model response. Returns the calls that were asked for early,
+        and the ones that Claude Code answered itself."""
         text, calls = step.get("text", ""), list(step.get("calls", []))
+        own = []
         if fault == "hang":
             if os.fork() == 0:
                 (logs / "fixture-child").write_text(str(os.getpid()))
@@ -222,11 +254,21 @@ if "--input-format" in args:
             emit("system", subtype="hook_started")
         if fault == "auth":
             fail("authentication_failed", 401)
-        if fault == "quota":
+        if fault in ("quota", "quota_credits"):
             rate(fault)
+            fail("rate_limit", 429)
+        if fault == "rate_limit":
             fail("rate_limit", 429)
         if fault == "billing":
             fail("billing_error", 400)
+        if fault == "revoked":
+            fail("authentication_failed", 403, api_error="token_revoked")
+        if fault == "overloaded":
+            fail("server_error", 529)
+        if fault == "too_long":
+            fail("invalid_request", 400, api_error="prompt_too_long")
+        if fault == "bad_request":
+            fail("unknown", 400)
         emit("system", subtype="status", status="requesting")
         emit("system", subtype="thinking_tokens", estimated_tokens=1)
         served = "other" if fault == "changed_model" else MODEL
@@ -248,11 +290,18 @@ if "--input-format" in args:
             emit(
                 "control_request", request_id="p", request={"subtype": "can_use_tool"}
             )
-        index = 0
-        stream("content_block_start", index=0, content_block={"type": "thinking"})
-        secret = {"type": "thinking_delta", "thinking": "PRIVATE-THOUGHT"}
-        stream("content_block_delta", index=0, delta=secret)
-        stream("content_block_stop", index=0)
+        index = -1
+        # Each block is a thought of its own. One may be empty or hidden.
+        for thought in step.get("thoughts", ["SHOWN-", "THOUGHT"]):
+            index += 1
+            kind = "redacted_thinking" if thought is None else "thinking"
+            stream("content_block_start", index=index, content_block={"type": kind})
+            for part in thought or "":
+                delta = {"type": "thinking_delta", "thinking": part}
+                stream("content_block_delta", index=index, delta=delta)
+            delta = {"type": "signature_delta", "signature": "SIGNED"}
+            stream("content_block_delta", index=index, delta=delta)
+            stream("content_block_stop", index=index)
         if text:
             index += 1
             stream("content_block_start", index=index, content_block={"type": "text"})
@@ -274,6 +323,12 @@ if "--input-format" in args:
                 wire = '{"path": "other", ' + wire[1:]
             if fault == "bad_arguments":
                 wire = wire[:-1]
+            if fault in ("wrong_type", "wrong_overage"):
+                wire = json.dumps({key: 7 for key in call[2]})
+            if fault == "second_wrong" and call is not calls[0]:
+                wire = "{}"
+            if fault == "second_unknown" and call is not calls[0]:
+                call[1] = "not_a_tool"
             if fault == "unknown":
                 call[1] = "not_a_tool"
             if fault == "native":
@@ -287,6 +342,15 @@ if "--input-format" in args:
                 stream("content_block_delta", index=index, delta=delta)
             emit("assistant", message={"model": MODEL, "content": [block]})
             stream("content_block_stop", index=index)
+            try:
+                wires[call[0]] = json.loads(wire)
+            except ValueError:
+                own.append(call)
+                refuse(call, "InputValidationError: input could not be parsed as JSON.")
+                continue
+            if call[1] not in [t["name"] for t in state["tools"]]:
+                own.append(call)
+                refuse(call, f"Error: No such tool available: {call[1]}")
         reason = "tool_use" if calls else "end_turn"
         if fault in ("max_tokens", "refusal", "pause_turn", "model_context_window_exceeded"):
             reason = fault
@@ -296,20 +360,23 @@ if "--input-format" in args:
             delta={"stop_reason": None if fault == "no_stop" else reason},
             usage={"output_tokens": 7, "server_tool_use": searches},
         )
-        early = [mcp_call(calls[0])] if calls and not step.get("parallel") else []
+        first = calls and calls[0] not in own and not step.get("parallel")
+        early = [mcp_call(calls[0])] if first else []
         stream("message_stop")
-        rate(fault if fault in RATES else "")
+        rate("overage" if fault == "wrong_overage" else fault if fault in RATES else "")
         if fault == "second_answer":
             stream("message_start", message={"model": MODEL, "usage": count})
         if fault == "compact":
             emit("system", subtype="compact_boundary")
         if fault == "denied":
             emit("system", subtype="permission_denied")
-        return early
+        return early, own
 
     def mcp_call(item):
         meta = {"claudecode/toolUseId": item[0]}
-        return mcp("tools/call", {"name": item[1], "arguments": item[2], "_meta": meta})
+        # As JavaScript reads them: a repeated key keeps its last value.
+        sent = wires[item[0]] if isinstance(wires[item[0]], dict) else {}
+        return mcp("tools/call", {"name": item[1], "arguments": sent, "_meta": meta})
 
     RATES = (
         "no_rate overage overage_in_use overage_allowed overage_enabled "
@@ -325,12 +392,13 @@ if "--input-format" in args:
             fault = {"cancel": "hang"}.get(fault, fault)
             with (logs / "fixture-requests").open("a") as log:
                 seen = {"process": invocation, "system": state["system"]}
+                seen["effort"] = EFFORT
                 print(json.dumps({**seen, "context": context}), file=log)
-            early = respond(step, fault)
+            early, own = respond(step, fault)
             context.append({"step": step})
-            calls = step.get("calls", [])
-            if not calls:
+            if not step.get("calls"):
                 break
+            calls = [call for call in step["calls"] if call not in own]
 
             if step.get("parallel"):
                 keys = [(item, mcp_call(item)) for item in reversed(calls)]
@@ -339,9 +407,14 @@ if "--input-format" in args:
                     (item, early.pop() if early else mcp_call(item)) for item in calls
                 )
             for item, key in keys:
-                parts = wait(key)["result"]["content"]
+                reply = wait(key)["result"]
                 emit("user", message={"role": "user", "content": []})
-                context.append({"result": item[0], "text": parts[0]["text"]})
+                told = {"result": item[0], "text": reply["content"][0]["text"]}
+                if reply.get("isError"):
+                    told["error"] = True
+                if step.get("patch"):
+                    told["patch"] = True
+                context.append(told)
             # Whatever was queued by now joins the next request of this turn.
             while queued:
                 assert queued[0]["priority"] == "next"

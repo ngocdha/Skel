@@ -446,7 +446,9 @@ advice is followed only some of the time. Still open:
   the default;
 - the repeated-command guard, whose limits come from recorded runs;
 - argument errors on the Chat wire, which still rejects the whole batch. This
-  matters more since the tools are the default there, for Claude Code too;
+  matters more since the tools are the default there. Claude Code no longer
+  shares it: its adapter sends a wrong call back to the model before Core sees
+  the answer;
 - a sandboxed server on Linux cannot outlive Skel under
   `--background detached`, because bubblewrap ends the namespace with its
   parent. Dropping that would let sandboxed processes outlive their
@@ -1543,6 +1545,29 @@ from what 2.1.355 was seen to do.
   [check with the real CLI](scripts/verify_skel_claude_cli.py) covers the usual order, and
   has to be run again when the pinned version changes. The account's usage page may lag,
   which the model leaves out.
+
+**Wrong calls in that model, 25 December 2026.** The adapter now sends an answer back
+when one of its calls has wrong arguments, so the model's Claude Code can give such an
+answer, with the wrong call last.
+
+- **Why in the adapter.** The real CLI, run with a dummy key against a model server on
+  the same machine, hands a call that does not fit its tool to Skel's tool server, and
+  gives Skel's error to the model as the call's result. So the correction stays in the
+  process, and Core, whose Chat projection rejects a whole batch, never sees the answer.
+- **Properties.** Two more, always: every call of a wrong answer gets an error and none
+  runs, and no answer is sent back before something said what paid. The history property
+  now leaves out the answers that were sent back, which Skel's history does not hold.
+- **Bound.** One wrong answer more: about 1,900,000 distinct states in 9 seconds on the
+  same machine.
+- **Proof that it can fail.** A fifth way to differ, Claude Code answering a wrong call
+  itself, must break the step. Of four bugs planted in the new code, the model found two
+  at once: a right call of a wrong answer released, and an error without its flag. It
+  missed an answer sent back before the report, which gave it the second property. The
+  fourth, a count of corrections that is never reset, needs more wrong answers than the
+  bound has, and a unit test finds it.
+- **What it leaves out.** A call to a tool that does not exist, and arguments that are
+  not JSON. Claude Code answers those itself and asks the model again without waiting,
+  so the adapter ends the turn. The fixtures cover both.
 
 **Both models trimmed, 25 December 2026.** Edits planted in the real code, one at a
 time, showed what each model finds that nothing else does.

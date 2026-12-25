@@ -1,6 +1,8 @@
 # Hosted Team subscription. Requires current seat verification on every launch.
 model = "claude-haiku-5-5"
 model_provider = "claude_code"
+# Medium unless set: "low", "medium" or "high".
+# model_reasoning_effort = "high"
 # Tools must not read Claude Code's login in ~/.claude or ~/.claude.json.
 default_permissions = "project"
 approval_policy = "on-request"

@@ -44,6 +44,9 @@ pub struct ModelProposalCall {
 }
 
 pub enum ModelProposalEvent {
+    /// A piece of what the model thinks, to show while the step runs. It is kept
+    /// for the person and never sent to a model.
+    Thought(String),
     /// A piece of `ModelProposal::text`, to show while the step runs.
     Text(String),
     /// The whole step. Nothing may act before it, and nothing follows it.
