@@ -2849,7 +2849,8 @@ async fn captured_step_controls_exec_completion_and_write_stdin_output() -> Resu
                     "exec-b",
                     "exec_command",
                     &json!({
-                        "cmd": command, "tty": true, "yield_time_ms": 10,
+                        // Long enough for a slow login shell to print its part.
+                        "cmd": command, "tty": true, "yield_time_ms": 3_000,
                     })
                     .to_string(),
                 ),
