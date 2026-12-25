@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- New `just clippy-skel` lints Skel's own code. Findings in stock Codex code used to
+  stop Clippy before it reached the `skel` crate.
 - Updated the Skel Cargo toolchain to Rust 1.101.0, with `anyhow`, `chrono`,
   `encoding_rs`, `spiffe` and `webbrowser`. The suite passes with them on macOS.
 - Removed stock Codex's build and release tooling on 24 December 2026, in

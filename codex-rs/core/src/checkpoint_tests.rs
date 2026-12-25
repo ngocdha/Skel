@@ -217,7 +217,7 @@ fn a_view_installs_only_over_the_history_it_was_built_from_plus_its_result() {
 
     // Exactly the result: the recorded item comes back, with its stamps.
     let mut grown = history.clone();
-    record(&mut grown, [output.clone()]);
+    record(&mut grown, [output]);
     let recorded = built_from.recorded_result(&grown).expect("installable");
     assert_eq!(text_of(&recorded.item), "checkpoint accepted");
     assert_eq!(
