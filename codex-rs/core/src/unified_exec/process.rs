@@ -452,6 +452,25 @@ impl UnifiedExecProcess {
         Ok(())
     }
 
+    /// Stop the process for the person: it gets the same time to clean up as
+    /// when the model stops it. Unlike `terminate_gracefully`, this waits for
+    /// a remote executor and says when that failed.
+    pub(super) async fn stop_confirmed(self: &Arc<Self>) -> Result<(), UnifiedExecError> {
+        match &self.process_handle {
+            ProcessHandle::Local(_) => self.terminate_gracefully().await,
+            // Only its output producer is left to stop.
+            ProcessHandle::ExecServer(_) if self.has_exited() => self.terminate(),
+            ProcessHandle::ExecServer(handle) => {
+                handle
+                    .terminate_gracefully()
+                    .await
+                    .map_err(|err| UnifiedExecError::process_failed(err.to_string()))?;
+                self.complete_termination(Ok(()));
+            }
+        }
+        Ok(())
+    }
+
     fn complete_termination(&self, result: Result<(), String>) {
         // Keep any exit code the collector received while termination was in flight.
         self.state_tx.send_modify(|state| {

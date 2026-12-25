@@ -600,7 +600,9 @@ async fn perform(
                 }
             }
             Step::Stop(process) => {
-                thread.terminate_background_terminal(process).await;
+                // It gets a moment to clean up, and nothing here waits for that.
+                let thread = Arc::clone(thread);
+                tokio::spawn(async move { thread.terminate_background_terminal(process).await });
             }
             Step::Effort(effort) => ui.send(match set_effort(thread, &effort).await {
                 Ok(now) => {

@@ -2198,18 +2198,15 @@ impl UnifiedExecProcessManager {
     }
 
     pub(crate) async fn terminate_process(&self, process_id: i32) -> bool {
-        let (process, already_exited) = {
+        let process = {
             let store = self.process_store.lock().await;
             let Some(entry) = store.processes.get(&process_id) else {
                 return false;
             };
-            (Arc::clone(&entry.process), entry.process.has_exited())
+            Arc::clone(&entry.process)
         };
 
-        if already_exited {
-            // Stop the output producer even when only its inherited pipes remain open.
-            process.terminate();
-        } else if process.terminate_confirmed().await.is_err() {
+        if process.stop_confirmed().await.is_err() {
             return false;
         }
 
