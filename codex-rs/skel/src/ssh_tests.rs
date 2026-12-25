@@ -4,9 +4,6 @@ use std::os::unix::process::ExitStatusExt;
 
 use super::*;
 
-#[path = "ssh_model.rs"]
-mod model;
-
 fn remote() -> Remote {
     Remote {
         host: "me@box".into(),

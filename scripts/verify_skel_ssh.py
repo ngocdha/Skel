@@ -6,13 +6,16 @@ drops the connection at another moment and checks that the same session comes
 back, with every command run once. No model, account or machine is contacted.
 """
 
+import fcntl
 import json
+import os
 import re
 import shutil
 import signal
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 from verify_skel_detach import (
@@ -29,6 +32,7 @@ from verify_skel_tui import (
     ESCALATED,
     OVER,
     READY,
+    alive,
     main,
     require,
     run,
@@ -526,6 +530,112 @@ def words(far):
     require(len(ran) == tried and tried, f"{ran} of {tried}")
 
 
+class Slow:
+    """The next process of a session stops where Core reads the installation's ID: it has looked for
+    a saved session, and does not have the session's lock yet."""
+
+    def __init__(self, env):
+        self.path = Path(env["SKEL_HOME"]) / "installation_id"
+        self.path.write_text(str(uuid.uuid4()))
+        self.held = self.path.open()
+        fcntl.flock(self.held, fcntl.LOCK_EX)
+
+    def waits(self):
+        """The processes that are at the lock."""
+        if sys.platform == "linux":
+            file = f":{self.path.stat().st_ino}"
+            rows = Path("/proc/locks").read_text().splitlines()
+            rows = [row.split() for row in rows]
+            return [int(row[5]) for row in rows if row[1] == "->" and file in row[6]]
+        found = subprocess.run(
+            ["lsof", "-t", self.path], check=False, capture_output=True
+        )
+        # This process has the file open too.
+        return [int(pid) for pid in found.stdout.split() if int(pid) != os.getpid()]
+
+    def stops(self, timeout=10):
+        """Waits until one is there, and keeps no later one waiting; which one it is."""
+        end = time.monotonic() + timeout
+        while not (found := self.waits()):
+            require(time.monotonic() < end, "no process came to the installation's ID")
+            time.sleep(0.02)
+        fresh = self.path.with_name("fresh")
+        fresh.write_text(self.path.read_text())
+        fresh.replace(self.path)
+        return found[0]
+
+    def goes_on(self):
+        self.held.close()
+
+
+def lose(far, s, how):
+    far.drop(how)
+    s.until(LOST)
+    s.forget()
+    s.key("\r")
+
+
+@over_ssh
+def looks_once(far):
+    """The first connection's process is slow. Meanwhile the second one's saved something and ended."""
+    slow = Slow(far.env)
+    s = far.go(["One.", "Two."], ready=False, refused=[3, 4])
+    slow.stops()
+    lose(far, s, "dead")
+    s.until(READY)
+    s.say("first")
+    s.until("One.", OVER)
+    s.forget()
+    far.drop("lost")
+    s.until(LOST)
+    gone(far.session)
+    slow.goes_on()
+    s.until("╱ first", "One.", READY, timeout=8)
+    s.leave()
+    same_session(far)
+
+
+@over_ssh
+def no_lock(far):
+    """The first connection's process goes on only once the second one's runs."""
+    slow = Slow(far.env)
+    s = far.go(["One.", "Two."], ready=False)
+    first = slow.stops()
+    lose(far, s, "dead")
+    s.until(READY)
+    slow.goes_on()
+    # It finds that another one has the session, and ends.
+    end = time.monotonic() + 10
+    while alive(first) and time.monotonic() < end:
+        s.pump(0.05)
+    s.say("first")
+    s.until("One.", OVER)
+    lose(far, s, "lost")
+    s.until("╱ first", "One.", READY, timeout=8)
+    s.leave()
+    same_session(far)
+
+
+@over_ssh
+def opening(far):
+    """Another process has the session's lock as a later connection comes, and then frees it."""
+    s = far.go(["One.", "Two."], refused=[2, 3])
+    s.say("first")
+    s.until("One.", OVER)
+    thread, _ = the_socket(far.session)
+    s.forget()
+    far.drop("lost")
+    s.until(LOST)
+    gone(far.session)
+    locks = Path(far.env["SKEL_HOME"]) / "thread-writer-locks"
+    with (locks / f"{thread}.lock").open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        s.until("Waiting for the session")
+    s.until("╱ first", READY, timeout=8)
+    s.leave()
+    same_session(far)
+
+
 CASES = {
     case.__name__: case
     for case in (
@@ -541,6 +651,9 @@ CASES = {
         refused,
         ends,
         words,
+        looks_once,
+        no_lock,
+        opening,
     )
 }
 
