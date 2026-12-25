@@ -170,11 +170,15 @@ impl App {
         true
     }
 
+    /// The effort that a turn sent now has, once Core has done what it was asked before.
+    pub(crate) fn next_effort(&self) -> Option<&String> {
+        self.asked_efforts.back().or(self.effort.as_ref())
+    }
+
     /// Asks for `effort`, unless it is the one there is.
     pub(crate) fn choose_effort(&mut self, effort: String) {
-        let own = self.asked_effort.as_ref().or(self.effort.as_ref());
-        if !effort.is_empty() && own != Some(&effort) {
-            self.asked_effort = Some(effort.clone());
+        if !effort.is_empty() && self.next_effort() != Some(&effort) {
+            self.asked_efforts.push_back(effort.clone());
             self.outbox.push(Request::Effort(effort));
         }
     }

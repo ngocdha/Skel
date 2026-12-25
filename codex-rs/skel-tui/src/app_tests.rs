@@ -1694,6 +1694,32 @@ fn a_message_right_after_effort_has_it() {
 }
 
 #[test]
+fn an_effort_chosen_again_before_the_first_is_confirmed_is_asked_for_again() {
+    let mut person = Person::new();
+    let session = Arc::make_mut(&mut person.app.session);
+    session.efforts = ["low", "medium", "high"]
+        .map(|own| (own.into(), String::new()))
+        .to_vec();
+    person.app.effort = Some("high".into());
+    let effort = |own: &str| Request::Effort(own.into());
+    person.enter("/effort low");
+    person.enter("/effort medium");
+    person.tell(Event::Effort("low".into()));
+    // The second is still on its way, and what is sent now comes after it.
+    person.enter("/effort low");
+    assert_eq!(
+        person.requests(),
+        [effort("low"), effort("medium"), effort("low")]
+    );
+    person.tell(Event::Effort("medium".into()));
+    person.enter("go");
+    let turn = person.app.turn.as_ref().unwrap();
+    assert_eq!(turn.effort.as_deref(), Some("low"));
+    person.tell(Event::Effort("low".into()));
+    assert_eq!(person.app.next_effort().map(String::as_str), Some("low"));
+}
+
+#[test]
 fn leaving_a_session_at_rest_does_not_promise_that_it_goes_on() {
     let mut person = Person::new();
     assert!(person.app.detached().contains("nothing to come back to"));
