@@ -12,6 +12,9 @@ Skel's terminal interface (codex-rs/skel-tui) includes code derived from [Locali
 Copyright (c) 2026 the llx authors
 Copyright (c) 2026 pi-open-tui contributors
 
+Skel's Claude Code session (codex-rs/claude-code/src/session.rs and flow.rs) is adapted from the Claude adapter in [T3 Code](https://github.com/pingdotgg/t3code) at revision a04b1b1975, licensed under the MIT license. Skel is not affiliated with or endorsed by T3 Tools, Inc.
+Copyright (c) 2026 T3 Tools Inc.
+
   Permission is hereby granted, free of charge, to any person obtaining a copy
   of this software and associated documentation files (the "Software"), to deal
   in the Software without restriction, including without limitation the rights

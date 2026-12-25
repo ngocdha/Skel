@@ -1,8 +1,10 @@
-//! Shared, bounded Claude Code print-mode transport for Skel and its probe.
+//! Claude Code as a model: a session for Skel and a one-step transport for its probe.
 #![cfg(unix)]
 
+mod flow;
 pub mod process;
 pub mod protocol;
+pub mod session;
 pub mod team;
 
 use std::path::Path;

@@ -30,11 +30,28 @@ pub struct ModelRequestInput<'a> {
     pub model: &'a str,
 }
 
-/// One complete proposal from a host-owned subprocess, before schema validation.
+/// One model step from a host-owned subprocess, before schema validation.
 pub struct ModelProposal {
-    pub decision: serde_json::Value,
+    pub text: String,
+    pub calls: Vec<ModelProposalCall>,
     pub usage: Option<codex_protocol::protocol::TokenUsage>,
 }
+
+pub struct ModelProposalCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: serde_json::Value,
+}
+
+pub enum ModelProposalEvent {
+    /// A piece of `ModelProposal::text`, to show while the step runs.
+    Text(String),
+    /// The whole step. Nothing may act before it, and nothing follows it.
+    Done(ModelProposal),
+}
+
+/// Dropping the stream must stop the step.
+pub type ModelProposalStream = BoxStream<'static, Result<ModelProposalEvent, String>>;
 
 /// Checks model requests and creates request-scoped response interceptors.
 pub trait ModelRequestContributor: Send + Sync + std::fmt::Debug {
@@ -47,10 +64,7 @@ pub trait ModelRequestContributor: Send + Sync + std::fmt::Debug {
 
     /// Available only on an explicitly validated subprocess route. A missing
     /// transport must terminate the request without contacting an HTTP provider.
-    fn proposal(
-        &self,
-        _input: &[u8],
-    ) -> Option<ExtensionFuture<'static, Result<ModelProposal, String>>> {
+    fn proposal(&self, _input: &[u8]) -> Option<ModelProposalStream> {
         None
     }
 

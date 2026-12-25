@@ -260,8 +260,11 @@ impl Route {
                 ..Default::default()
             };
             ensure!(
-                p == &pinned && base.model.as_deref() == Some(codex_claude_code::protocol::MODEL),
-                "claude requires the pinned Claude Code Team provider and Haiku model"
+                p == &pinned
+                    && base.model.as_deref().is_some_and(|model| {
+                        codex_claude_code::protocol::MODELS.contains(&model)
+                    }),
+                "claude requires the pinned Claude Code Team provider, and its Haiku or Sonnet model"
             );
             return Ok(Self::ClaudeCode);
         }

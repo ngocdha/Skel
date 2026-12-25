@@ -12,8 +12,9 @@ use serde_json::Value;
 use crate::process;
 use crate::protocol::VERSION;
 use crate::protocol::unique_json;
+use crate::session::Login;
 
-pub const SETTINGS: &str = r#"{"disableAllHooks":true,"autoMemoryEnabled":false,"fallbackModel":[],"enabledPlugins":{"cc-plugin-agents-md@builtin":false,"cc-plugin-plugin-authoring@builtin":false,"cc-plugin-privacy@builtin":false,"cc-plugin-telemetry@builtin":false,"cc-plugin-verbs@builtin":false}}"#;
+pub const SETTINGS: &str = r#"{"disableAllHooks":true,"autoMemoryEnabled":false,"fallbackModel":[],"fastMode":false,"enabledPlugins":{"cc-plugin-agents-md@builtin":false,"cc-plugin-flag@builtin":false,"cc-plugin-flag-gate@builtin":false,"cc-plugin-plugin-authoring@builtin":false,"cc-plugin-privacy@builtin":false,"cc-plugin-telemetry@builtin":false,"cc-plugin-verbs@builtin":false}}"#;
 
 // Only the official CLI handles login. Keep these two identity fields in
 // memory to catch account changes between steps. Never print auth output.
@@ -62,7 +63,7 @@ fn conflict(name: &str) -> bool {
 
 const POLICY: &str = "cc-plugin-sec-default@builtin";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Policy {
     NoPlugins,
     ManagedSecurity,
@@ -159,6 +160,7 @@ fn check_inventory(details: &str) -> Result<()> {
 enum Source {
     Fixture(String),
     Installed(PathBuf),
+    Loopback(PathBuf, u16),
 }
 
 pub struct Team {
@@ -202,6 +204,16 @@ impl Team {
         }
     }
 
+    /// The real CLI with a dummy key and a model server on this machine. Its HOME
+    /// must hold no login. For fixture builds only.
+    pub fn loopback(binary: PathBuf, port: u16) -> Self {
+        Self {
+            source: Source::Loopback(binary, port),
+            seat: Some(Seat("fixture".into(), "fixture".into())),
+            policy: Some(Policy::NoPlugins),
+        }
+    }
+
     /// For a one-way route fingerprint only. Never log or store these fields.
     pub fn identity(&self) -> Option<(&str, &str, Policy)> {
         let Seat(org, email) = self.seat.as_ref()?;
@@ -215,11 +227,18 @@ impl Team {
     fn cli(&self, cwd: &Path, step: usize) -> Command {
         let binary = match &self.source {
             Source::Fixture(case) => {
-                let mut cmd = crate::python(cwd, include_str!("fake.py"));
-                cmd.arg(case).arg(step.to_string());
+                let mut cmd = crate::python(
+                    cwd,
+                    concat!(
+                        include_str!("fake.py"),
+                        include_str!("fake_session.py"),
+                        include_str!("fake_step.py")
+                    ),
+                );
+                cmd.arg(case).arg(step.to_string()).arg(env::temp_dir());
                 return cmd;
             }
-            Source::Installed(binary) => binary,
+            Source::Installed(binary) | Source::Loopback(binary, _) => binary,
         };
         let mut cmd = Command::new(binary);
         cmd.current_dir(cwd)
@@ -234,6 +253,56 @@ impl Team {
             }
         }
         cmd
+    }
+
+    /// A checked command that serves a whole conversation from `project`. Its own
+    /// tools are off, and Skel's file policy covers the ones it is given.
+    pub fn session_command(
+        &mut self,
+        project: &Path,
+        label: Option<&str>,
+        step: usize,
+        stop: &AtomicBool,
+    ) -> Result<(Command, Policy, Login)> {
+        let (policy, login) = if matches!(self.source, Source::Loopback(..)) {
+            (Policy::NoPlugins, Login::Loopback)
+        } else {
+            let empty = tempfile::tempdir()?;
+            let (_, policy) = self.checked_command(empty.path(), step, stop)?;
+            ensure!(
+                empty.path().read_dir()?.next().is_none(),
+                "unexpected preflight write"
+            );
+            (policy, Login::Plan)
+        };
+        let mut cmd = self.cli(project, step);
+        cmd.envs([
+            // Skel's tools under their own names, all ready before the first request.
+            ("CLAUDE_AGENT_SDK_MCP_NO_PREFIX", "1"),
+            ("MCP_CONNECTION_NONBLOCKING", "0"),
+            // A call waits for as long as Skel runs it.
+            ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0"),
+            ("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "0"),
+            ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"),
+            // Skel compacts, and its file policy decides what is read.
+            ("DISABLE_COMPACT", "1"),
+            ("CLAUDE_CODE_DISABLE_ATTACHMENTS", "1"),
+            ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
+            ("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS", "1"),
+            // Neither may move a request to something that costs credits.
+            ("CLAUDE_CODE_DISABLE_FAST_MODE", "1"),
+            ("CLAUDE_CODE_DISABLE_1M_CONTEXT", "1"),
+            ("CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK", "1"),
+            ("CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK", "1"),
+        ]);
+        if let Some(label) = label {
+            cmd.env("CLAUDE_CODE_ENTRYPOINT", label);
+        }
+        if let Source::Loopback(_, port) = &self.source {
+            cmd.env("ANTHROPIC_API_KEY", "dummy")
+                .env("ANTHROPIC_BASE_URL", format!("http://127.0.0.1:{port}"));
+        }
+        Ok((cmd, policy, login))
     }
 
     pub fn checked_command(

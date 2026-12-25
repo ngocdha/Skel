@@ -1056,7 +1056,7 @@ async fn start(
     }
     let mut extensions = ExtensionRegistryBuilder::<Config>::new();
     if config.model_provider_id == "claude_code" {
-        let adapter = claude::Adapter::open(&mut route)?;
+        let adapter = claude::Adapter::open(&mut route, config.cwd.as_path())?;
         extensions.model_request_contributor(Arc::new(adapter));
     }
     if let Some(watcher) = watcher {

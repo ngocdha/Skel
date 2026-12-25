@@ -1,4 +1,4 @@
-"""Claude Code proposal, replay and fail-closed checks. Offline unless explicitly requested."""
+"""Claude Code session, replay and fail-closed checks. Offline unless explicitly requested."""
 
 import argparse
 import json
@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from probe_agent_profile import fixture_env
 from verify_skel import (
@@ -19,18 +20,35 @@ from verify_skel import (
     verify,
     wait_for_terminal,
 )
+from verify_skel_tui import OVER, READY, Session
 
 PROFILE = Path(__file__).resolve().parents[1] / "docs/skel/claude.config.toml"
 MODEL = "claude-haiku-5-5"
+SONNET = "claude-sonnet-5-6"
 FLAG = "--verified-team-credits-disabled"
 PROMPT = """Repair increment in counter.py. The test expects increment(3) == 4 but got 2.
 First use read on counter.py. Then use apply_patch to change only the subtraction to addition.
 Preserve my other edits. Do not use shell tools. The host independently runs the tests.
 Once the patch succeeds, return exactly FIXED-35 in the final answer field."""
+# Refused before a session starts, and before a prompt is sent.
+NOT_STARTED = (
+    "wrong-model",
+    "endpoint",
+    "env-key",
+    "other-provider",
+    "attestation",
+    "conflict",
+    "label",
+    "api_key",
+    "signed_out",
+    "expired",
+    "credits",
+)
+NOTHING_SENT = ("credits_on", "credits_can_pay", "credits_unknown", "usage_unavailable")
 LATE = "The independent test passed. Without calling tools again, return exactly REPLAY-35 in the final answer field."
 
 
-def configure(root, live):
+def configure(root, live, model=MODEL):
     env = fixture_env(root)
     cwd = checkout(root, env)
     home = root / "home"
@@ -50,7 +68,8 @@ def configure(root, live):
 inherit = "none"
 set = {{ HOME = {json.dumps(str(root))}, PATH = "/usr/bin:/bin" }}
 """)
-    (home / "claude.config.toml").write_text(settings(False, cwd))
+    profile = settings(False, cwd).replace(MODEL, model)
+    (home / "claude.config.toml").write_text(profile)
     return cwd, env
 
 
@@ -98,13 +117,14 @@ def cancel(cmd, env, cwd, root, sig=signal.SIGINT):
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
-            return
+            return lines
         time.sleep(0.05)
     raise RuntimeError("cancelled CLI descendant survived")
 
 
-def interactive(binary, env, cwd, case):
-    (Path(env["SKEL_HOME"]) / "claude.config.toml").write_text(settings(True, cwd))
+def interactive(binary, env, cwd, case, model):
+    profile = settings(True, cwd).replace(MODEL, model)
+    (Path(env["SKEL_HOME"]) / "claude.config.toml").write_text(profile)
     interactive_repair([binary, "--profile", "claude", FLAG], env, cwd, case)
 
 
@@ -150,13 +170,83 @@ def interactive_repair(args, env, cwd, case):
         os.close(slave)
 
 
-def run(binary, root, case, live):
-    cwd, env = configure(root, live)
+def terminal(binary, root):
+    """A whole session at the terminal: one process until something ends it."""
+    cwd, env = configure(root, False)
+    env["SKEL_FIXTURE_CASE"] = "ok"
+    (root / "env.json").write_text(json.dumps(env))
+
+    def counts():
+        logs = [root / "tmp" / f"fixture-{name}" for name in ("invocations", "requests")]
+        return [len(log.read_text().splitlines()) for log in logs]
+
+    def last():
+        lines = (root / "tmp/fixture-requests").read_text().splitlines()
+        return json.dumps(json.loads(lines[-1])["context"])
+
+    def say(text, *steps, until=OVER):
+        s.forget()
+        s.say("SCRIPT:" + json.dumps(steps))
+        s.until(text, until)
+        s.pump(0.3)
+
+    def expect(processes, requests, when):
+        require(counts() == [processes, requests], when, counts())
+
+    s = Session(
+        SimpleNamespace(binary=binary), root, None, [FLAG], profile="claude", cwd=cwd
+    )
+    try:
+        s.until(READY)
+        command = {"cmd": "sleep 2; echo ran-$((30 + 5))"}
+        slow = {"text": "Started-35.", "calls": [["s", "exec_command", command]]}
+        say("Started-35.", slow, {"text": "UNSTEERED-35"}, until="sleep 2")
+        expect(1, 1, "while a command runs")
+        say("STEERED-35", {"text": "STEERED-35"})
+        expect(1, 2, "steering joins the running turn")
+        require("ran-35" in last(), "steering", "the command's result was lost")
+        say("SECOND-35", {"text": "SECOND-35"})
+        expect(1, 3, "a second prompt stays in the process")
+
+        s.forget()
+        s.say("/compact")
+        s.until("Compacted", OVER)
+        s.pump(0.3)
+        expect(2, 4, "a compaction is a process of its own")
+        say("THIRD-35", {"text": "THIRD-35"})
+        expect(3, 5, "the compacted history starts another")
+        # Core keeps the latest work word for word beside the summary.
+        require("SUMMARY-35" in last(), "compaction", "the summary was lost")
+
+        s.forget()
+        s.say("SCRIPT:" + json.dumps([{"text": "NEVER-35", "fault": "hang"}]))
+        end = time.monotonic() + 10
+        marker = root / "tmp/fixture-child"
+        while not marker.is_file() and time.monotonic() < end:
+            s.pump(0.05)
+        s.key("\x1b")
+        s.until("topped")
+        s.pump(0.5)
+        expect(3, 6, "a stopped answer")
+        say("FOURTH-35", {"text": "FOURTH-35"})
+        expect(4, 7, "a stop ends the process, and the next prompt starts one")
+        require("SUMMARY-35" in last(), "stop", "the history was lost")
+        s.leave()
+    finally:
+        s.close()
+    require(not (root / "tmp/orphan").exists(), "terminal", "a child outlived its stop")
+
+
+def run(binary, root, case, live, model=MODEL):
+    if case == "terminal":
+        return terminal(binary, root)
+    model = SONNET if case == "sonnet" else model
+    cwd, env = configure(root, live, model)
     before = snapshot(cwd.parent)
     verify(cwd, before, False)
     home = root / "home"
     if not live:
-        env["SKEL_FIXTURE_CASE"] = case
+        env["SKEL_FIXTURE_CASE"] = "ok" if case == "sonnet" else case
     if case in ("wrong-model", "endpoint", "env-key", "other-provider"):
         profile = home / "claude.config.toml"
         settings = profile.read_text()
@@ -174,11 +264,13 @@ def run(binary, root, case, live):
         )
     if case == "conflict":
         env["ANTHROPIC_API_KEY"] = "synthetic-secret"
+    if case == "label":
+        env["SKEL_CLAUDE_LABEL"] = "t3-code"
     args = [binary, "--profile", "claude", "--json"]
     if case != "attestation":
         args.append(FLAG)
     if case in ("approve", "deny", "cancel-approval"):
-        interactive(binary, env, cwd, case)
+        interactive(binary, env, cwd, case, model)
         verify(cwd, before, case == "approve")
         (path,) = (home / "sessions").rglob("*.jsonl")
         entries = [
@@ -193,14 +285,6 @@ def run(binary, root, case, live):
         )
         return
     cmd = [*args, "exec", PROMPT]
-    if case in ("cancel", "terminate"):
-        if not live:
-            env["SKEL_FIXTURE_CASE"] = "cancel"
-        sig = signal.SIGTERM if case == "terminate" else signal.SIGINT
-        cancel(cmd, env, cwd, root, sig)
-        verify(cwd, before, False)
-        return
-
     def invoke(command, success):
         proc = subprocess.run(
             command,
@@ -223,39 +307,48 @@ def run(binary, root, case, live):
         require((proc.returncode == 0) == success, case, output[-1200:])
         return events
 
-    ok = case == "ok"
+    if case in ("cancel", "terminate"):
+        if not live:
+            env["SKEL_FIXTURE_CASE"] = "cancel"
+        sig = signal.SIGTERM if case == "terminate" else signal.SIGINT
+        lines = cancel(cmd, env, cwd, root, sig)
+        verify(cwd, before, False)
+        # The stopped process is gone, and Skel's history is enough to go on.
+        env["SKEL_FIXTURE_CASE"] = "ok"
+        thread = json.loads(lines[0])["data"]["thread_id"]
+        events = invoke([*args, "resume", thread, "Continue the repair."], True)
+        require(events[-2]["data"]["text"] == "FIXED-35", case, "resume")
+        verify(cwd, before, True)
+        return
+
+    ok = case in ("ok", "sonnet")
     events = invoke(cmd, ok)
     kinds = [e["type"] for e in events]
-    log = root / "tmp/fixture-invocations"
+
+    def count(name):
+        path = root / "tmp" / name
+        return len(path.read_text().splitlines()) if path.exists() else 0
+
+    # Processes started, and model requests they made.
+    processes, requests = count("fixture-invocations"), count("fixture-requests")
     if not live:
-        count = len(log.read_text().splitlines()) if log.exists() else 0
         expected = (
-            0
-            if case
-            in (
-                "wrong-model",
-                "endpoint",
-                "env-key",
-                "other-provider",
-                "attestation",
-                "conflict",
-                "api_key",
-                "signed_out",
-                "expired",
-                "credits",
-            )
-            else 1
-            if case == "managed_account"
-            else 3
+            (0, 0)
+            if case in NOT_STARTED
+            else (1, 0)
+            if case in NOTHING_SENT
+            else (1, 3)
             if ok
-            else 2
+            else (1, 2)
         )
-        require(count == expected, case, (count, expected, kinds))
+        require((processes, requests) == expected, case, (processes, requests, kinds))
     verify(cwd, before, ok)
     if not ok:
         require(
             "turn.completed" not in kinds and "patch.finished" not in kinds, case, kinds
         )
+        if case in NOTHING_SENT:
+            require("Nothing was sent" in events[-1]["data"]["message"], case, events[-1])
         if case != "quota":
             return
         require("quota" in events[-1]["data"]["message"], case, kinds)
@@ -272,9 +365,11 @@ def run(binary, root, case, live):
     (path,) = (home / "sessions").rglob("*.jsonl")
     history = path.read_text()
     require(
-        "claude_code_proposal" in history
+        "claude_code_session" in history
         and "fixture@example.invalid" not in history
         and "synthetic-secret" not in history
+        and "PRIVATE-THOUGHT" not in history
+        and model in history
         and '"name":"read"' in history,
         case,
         "missing route or read",
@@ -283,7 +378,7 @@ def run(binary, root, case, live):
         env["SKEL_FIXTURE_CASE"] = "other_seat"
         invoke([*args, "resume", thread, LATE], False)
         require(
-            path.read_text() == history and len(log.read_text().splitlines()) == count,
+            path.read_text() == history and count("fixture-invocations") == processes,
             case,
             "seat change",
         )
@@ -308,6 +403,7 @@ def main():
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--case", choices=["ok", "approve"])
     parser.add_argument("--live", action="store_true")
+    parser.add_argument("--model", choices=[MODEL, SONNET], default=MODEL)
     parser.add_argument(FLAG, action="store_true")
     args = parser.parse_args()
     if args.live != args.verified_team_credits_disabled:
@@ -315,43 +411,39 @@ def main():
     cases = ["ok", "approve"]
     if not args.live:
         cases += [
+            "sonnet",
+            "terminal",
             "deny",
             "cancel-approval",
-            "wrong-model",
-            "endpoint",
-            "env-key",
-            "other-provider",
-            "attestation",
-            "conflict",
-            "api_key",
-            "signed_out",
-            "expired",
-            "credits",
-            "managed_account",
+            *NOT_STARTED,
+            *NOTHING_SENT,
             "truncated",
-            "duplicate",
+            "garbage",
+            "duplicate_field",
+            "duplicate_key",
             "duplicate_id",
-            "duplicate_action",
             "schema",
             "unknown",
             "native",
+            "max_tokens",
             "auth",
             "quota",
             "overage",
+            "overage_in_use",
             "cancel",
             "terminate",
         ]
     for case in [args.case] if args.case else cases:
         start = time.monotonic()
         with tempfile.TemporaryDirectory() as temp:
-            run(str(args.binary.resolve()), Path(temp).resolve(), case, args.live)
+            run(str(args.binary.resolve()), Path(temp).resolve(), case, args.live, args.model)
         print(
             json.dumps(
                 {
                     "case": case,
                     "live": args.live,
-                    "transport": "claude_code_proposal",
-                    "model": MODEL,
+                    "transport": "claude_code_session",
+                    "model": SONNET if case == "sonnet" else args.model,
                     "effort": "medium",
                     "elapsed_s": round(time.monotonic() - start, 3),
                     "passed": True,

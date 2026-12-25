@@ -433,19 +433,14 @@ impl ModelClientSession {
                 inference.stripped_output_ids(&prompt.input),
                 || Ok(None),
             );
-            let result = async {
-                let pending = client
-                    .request_contributors
-                    .iter()
-                    .find_map(|contributor| contributor.proposal(&input))
-                    .ok_or_else(|| CodexErr::Fatal("Claude Code transport missing".into()))?;
-                let reply = pending.await.map_err(CodexErr::Fatal)?;
-                proposal::events(reply, &request, &catalog)
-            }
-            .await;
-            let stream = result.inspect_err(|err| trace.record_failed(err, None, &[]))?;
+            let steps = client
+                .request_contributors
+                .iter()
+                .find_map(|contributor| contributor.proposal(&input))
+                .ok_or_else(|| CodexErr::Fatal("Claude Code transport missing".into()))
+                .inspect_err(|err| trace.record_failed(err, None, &[]))?;
             return Ok(OpenedModelResponse {
-                stream,
+                stream: proposal::events(steps, &request, catalog),
                 wait_for_output: false,
                 telemetry: telemetry.clone().with_inference_request(None, None),
                 trace,

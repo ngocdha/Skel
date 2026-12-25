@@ -19,8 +19,8 @@ inspection. Hosted Chat remains unverified against a live provider, and new
 Chat work is [paused](skel-plan.md#chat-work-is-paused).
 The opt-in [Claude Code profile](docs/skel/README.md#use-claude-code)
 passed live Haiku Medium repairs in terminal and batch modes on macOS arm64.
-It is now experimental, with fixtures only. Skel focuses on DeepSeek and a
-local model.
+It was rebuilt since and is experimental, with offline checks and one live Sonnet
+repair on Linux. Skel focuses on DeepSeek and a local model.
 
 ## Try Skel
 
@@ -79,7 +79,7 @@ patch verification, sandbox, approvals and session history across providers.
 | 0–2.5 | Complete | Freeze stock Codex, build the Skel CLI, separate protocol from location and isolate Skel’s home. |
 | 2.6 | Complete | The [Team probe](docs/skel/claude-probe.md) passed Haiku Low plumbing and repeated Haiku Medium repair and replay checks. |
 | 3 | Complete | Both Chat routes pass deterministic tool, patch, failure and replay checks. The Responses fixtures still pass. |
-| 3.5 | Complete | Claude Code proposes one action per step. Skel validates proposals and owns execution, approvals and resume. |
+| 3.5 | Complete | Claude Code serves as the model of a conversation, in one process. Skel validates every step and owns the loop, tools, approvals and resume. |
 | 4 | Complete | Both release routes passed live repairs and cold resume on macOS: device Responses with [Qwen3.5-4B](docs/skel/device-qwen.md) and custom hosted Responses with [DeepSeek Flash](docs/skel/README.md#verify-deepseek-responses). [Local checks](docs/skel/README.md#phase-4-qualification) cover every route. The [tagged build](docs/skel/README.md#phase-4-control) passed on macOS and native Linux, where no live repair has run. The built-in OpenAI, ChatGPT, Claude and Chat routes are experimental. |
 | 6 | Complete | [46 unused crates are deleted](docs/skel/phase-6.md), including the old applications and the Code Mode, V8 and voice crates. [Core stays whole](skel-plan.md#keep-core-whole). No kept test newly fails on [Linux](docs/skel/phase-6.md#linux-results) or [macOS](docs/skel/phase-6.md#macos-results), and both release builds pass. |
 | 5 | In progress | **Stage A is the default for DeepSeek.** The Freehand-inspired [Skel prompt](codex-rs/skel/src/prompt.md) and the Pi-inspired [four-tool set](docs/skel/minimal-tools-research.md) (`exec_command`, `wait_command`, `read` and a declared `apply_patch`, with tool results shaped by oppi's findings) passed live DeepSeek checks on Linux and macOS and are on by default for `hosted_responses` only. **Stage B is under way.** The [model-managed context](skel-plan.md#stage-b-model-managed-context) design is settled: a model-chosen checkpoint with a context meter. Its first step, a compaction fallback that always shrinks the request, is built with local fixtures. The `checkpoint` tool, the meter and their counters are built behind `skel_checkpoint` and pass local fixtures on Linux and macOS. The [live DeepSeek check](docs/skel/README.md#check-the-checkpoint-and-the-meter) ran five times on Linux. In four the model called `checkpoint` before the fallback ran and its summary carried an early fact through a cold resume. Without a cue it mostly called at a 95% to 98% reading, and asking for 70% did not bring the calls forward. With a cue in the meter line from 85% on, twenty-two runs of twenty-two called before the fallback, nearly always on the first cued reading, four of them on the default window at about 208,000 tokens. It [passed once on macOS](docs/skel/README.md#check-the-checkpoint-and-the-meter) on 23 December 2026, and the setting is now on by default for `hosted_responses` only. No performance is measured in this phase. |
@@ -111,7 +111,8 @@ tool journal. Within a small bound, it tries every order of tool calls,
 crashes, resumes and checkpoint installs against the real journal check.
 It is a test dependency only, and Stage B cannot finish until it passes.
 A second model does the same for the terminal interface: keys, messages,
-approvals, stops and commands in every order.
+approvals, stops and commands in every order. A third does it for the
+conversation with Claude Code.
 
 See the [changelog](CHANGELOG.md), [contributor guide](docs/contributing.md)
 and [security policy](SECURITY.md).
