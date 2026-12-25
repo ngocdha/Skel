@@ -16,6 +16,7 @@ struct Harness {
     step: usize,
     live: Option<Session>,
     text: String,
+    thought: String,
 }
 
 impl Harness {
@@ -26,6 +27,7 @@ impl Harness {
             step: 0,
             live: None,
             text: String::new(),
+            thought: String::new(),
         }
     }
 
@@ -36,7 +38,7 @@ impl Harness {
                 .session_command(self.dir.path(), Some("skel"), self.step, stop)?;
         // Keep parallel tests apart. This argument is the fixture's log folder.
         cmd = relocate(&cmd, self.dir.path());
-        self.live = Some(Session::open(cmd, request, "medium", policy, login, stop)?);
+        self.live = Some(Session::open(cmd, request, policy, login, stop)?);
         Ok(())
     }
 
@@ -50,10 +52,14 @@ impl Harness {
             self.live = None;
             self.open(&request, stop)?;
         }
-        let text = &mut self.text;
+        let (text, thought) = (&mut self.text, &mut self.thought);
         text.clear();
+        thought.clear();
         let live = self.live.as_mut().unwrap();
-        let step = live.step(&request, stop, &mut |part| text.push_str(part));
+        let step = live.step(&request, stop, &check, &mut |piece| match piece {
+            Piece::Text(part) => text.push_str(part),
+            Piece::Thought(part) => thought.push_str(part),
+        });
         if step.is_err() {
             self.live = None;
         }
@@ -83,10 +89,20 @@ fn relocate(cmd: &Command, logs: &Path) -> Command {
     moved
 }
 
+/// As Skel's own check: a patch has to parse.
+fn check(name: &str, arguments: &Value) -> Result<(), String> {
+    let patch = arguments["patch"].as_str().unwrap_or_default();
+    if name == "apply_patch" && !patch.starts_with("*** Begin Patch") {
+        return Err("invalid patch: the first line must be '*** Begin Patch'".into());
+    }
+    Ok(())
+}
+
 fn tools() -> Value {
     let tool = |name: &str, field: &str| {
         json!({"type": "function", "function": {"name": name, "description": name,
-            "parameters": {"type": "object", "properties": {field: {"type": "string"}}, "required": [field]}}})
+            "parameters": {"type": "object", "properties": {field: {"type": "string"}},
+                "required": [field], "additionalProperties": false}}})
     };
     json!([
         tool("read", "path"),
@@ -296,11 +312,51 @@ fn an_earlier_conversation_goes_in_as_data() {
 }
 
 #[test]
+fn thoughts_are_shown_apart_from_the_answer() {
+    let mut run = Harness::new("ok");
+    let first = script(json!([read_step(), {"text": "Done.", "thoughts": ["One.", null, "", "Two."]}]));
+    let step = run.ask(&json!([first])).unwrap();
+    // The fixture's own two blocks. No step holds a thought.
+    assert_eq!((run.thought.as_str(), step.text.as_str()), ("SHOWN-\n\nTHOUGHT", "Looking."));
+    let step = run.ask(&json!([first, read_reply(), tool("a", "A")])).unwrap();
+    // A hidden block and an empty one show nothing, and add no paragraph.
+    assert_eq!((run.thought.as_str(), step.text.as_str()), ("One.\n\nTwo.", "Done."));
+    assert!(!format!("{:?}", run.log("fixture-requests")).contains("THOUGHT"));
+}
+
+#[test]
+fn another_effort_needs_another_process() {
+    let with = |effort: Option<&str>, messages: &Value| {
+        let mut all = vec![json!({"role": "system", "content": "SKEL PROMPT"})];
+        all.extend(messages.as_array().unwrap().iter().cloned());
+        let input = json!({"model": MODEL, "effort": effort, "messages": all, "tools": tools()});
+        Request::parse(input.to_string().as_bytes())
+    };
+    let first = script(json!([read_step(), {"text": "Done."}]));
+    let mut run = Harness::new("ok");
+    let request = with(Some("high"), &json!([first])).unwrap();
+    run.open(&request, &RUN).unwrap();
+    let live = run.live.as_mut().unwrap();
+    live.step(&request, &RUN, &check, &mut |_| {}).unwrap();
+    let next = json!([first, read_reply(), tool("a", "A")]);
+    assert!(live.continues(&with(Some("high"), &next).unwrap()));
+    // None is the effort that Skel asks for unless told.
+    assert!(!live.continues(&with(None, &next).unwrap()));
+    assert!(!live.continues(&with(Some("medium"), &next).unwrap()));
+    assert_eq!(run.log("fixture-requests")[0]["effort"], "high");
+    for other in ["xhigh", "max", "none", ""] {
+        let error = with(Some(other), &next).unwrap_err();
+        assert_eq!(error.to_string(), "unexpected effort", "{other}");
+    }
+}
+
+#[test]
 fn a_request_without_tools_offers_none() {
     let mut run = Harness::new("ok");
     let request = request_with(&json!([script(json!([{"text": "Summary."}]))]), json!([]));
     run.open(&request, &RUN).unwrap();
-    let step = run.live.as_mut().unwrap().step(&request, &RUN, &mut |_| {});
+    let live = run.live.as_mut().unwrap();
+    let step = live.step(&request, &RUN, &check, &mut |_| {});
     assert_eq!(step.unwrap().text, "Summary.");
 }
 
@@ -368,9 +424,15 @@ fn a_bad_first_answer_gives_no_step() {
         ("overage_enabled", BILLING),
         ("credits_required", BILLING),
         ("warning_unknown", BILLING),
-        ("quota", BILLING),
+        ("quota", "the plan's limit is reached"),
+        ("quota_credits", BILLING),
+        ("rate_limit", BILLING),
         ("billing", BILLING),
         ("auth", "login rejected"),
+        ("revoked", "login rejected"),
+        ("overloaded", OVERLOADED),
+        ("too_long", TOO_LONG),
+        ("bad_request", "unexpected or unsuccessful answer"),
         ("changed_model", "identity mismatch"),
         ("child", "independent activity"),
         ("retry", "independent activity"),
@@ -387,22 +449,161 @@ fn a_bad_first_answer_gives_no_step() {
         ("pause_turn", "answer cut off or refused"),
         ("model_context_window_exceeded", "answer cut off or refused"),
         ("no_stop", "missing stop reason"),
-        ("unknown", "unknown tool in the answer"),
-        ("native", "unknown tool in the answer"),
-        ("duplicate_key", "invalid arguments"),
-        ("bad_arguments", "invalid arguments"),
     ] {
         let mut run = Harness::new("ok");
         let mut step = read_step();
         step["fault"] = fault.into();
         let error = run.ask(&json!([script(json!([step]))])).unwrap_err();
         assert_eq!(error.to_string(), message, "{fault}");
-        assert!(!run.text.contains("PRIVATE-THOUGHT"), "{fault}");
+        assert!(!run.text.contains("THOUGHT"), "{fault}");
     }
     let mut run = Harness::new("ok");
     let mut step = read_step();
     step["fault"] = "warning".into();
     run.ask(&json!([script(json!([step]))])).unwrap();
+}
+
+#[test]
+fn a_reached_limit_says_which_and_when_it_resets() {
+    let mut run = Harness::new("ok");
+    let mut step = read_step();
+    step["fault"] = "quota".into();
+    let error = run.ask(&json!([script(json!([step]))])).unwrap_err();
+    let limit = Limit {
+        window: Some("five_hour".into()),
+        resets_at: Some(4_102_444_800),
+    };
+    assert_eq!(error.downcast_ref::<Limit>(), Some(&limit));
+}
+
+/// What Claude was told about a call, from what the fixture held at a request.
+fn told<'a>(request: &'a Value, id: &str) -> &'a str {
+    let results = request["context"].as_array().unwrap().iter();
+    let mut results = results.filter(|part| part["result"] == id);
+    let result = results.next().unwrap();
+    assert_eq!(result["error"], true, "{id}");
+    assert!(results.next().is_none(), "{id}");
+    result["text"].as_str().unwrap()
+}
+
+#[test]
+fn a_wrong_call_goes_back_to_claude_and_never_runs() {
+    for (fault, reason) in [
+        ("schema", "`extra` is not an argument. The tool takes `path`"),
+        ("duplicate_key", "an argument is given twice"),
+        ("wrong_type", "`path` must be a string"),
+    ] {
+        let mut run = Harness::new("ok");
+        let mut wrong = read_step();
+        wrong["fault"] = fault.into();
+        let again = json!({"calls": [["b", "read", {"path": "x"}]], "text": "Again."});
+        let first = script(json!([wrong, again, {"text": "Done."}]));
+        let step = run.ask(&json!([first])).unwrap();
+        // Both answers were shown, so both are in the step. Only the second one's
+        // call is.
+        assert_eq!(step.text, "Looking.\n\nAgain.", "{fault}");
+        assert_eq!(run.text, step.text, "{fault}");
+        let ids: Vec<_> = step.calls.iter().map(|call| call.id.as_str()).collect();
+        assert_eq!(ids, ["b"], "{fault}");
+        let said = assistant(Some(&step.text), &[("b", "read", json!({"path": "x"}))]);
+        // The process holds the wrong call and its error. Skel's history has
+        // neither, and the conversation still goes on in the same process.
+        let done = run.ask(&json!([first, said, tool("b", "B")])).unwrap();
+        assert_eq!((done.text.as_str(), run.step), ("Done.", 1), "{fault}");
+        let requests = run.log("fixture-requests");
+        assert_eq!(requests.len(), 3, "{fault}");
+        assert_eq!(
+            told(&requests[1], "a"),
+            format!("Skel did not run this call: {reason}. Send it again with correct arguments."),
+        );
+    }
+}
+
+#[test]
+fn a_patch_that_the_host_refuses_goes_back_too() {
+    let mut run = Harness::new("ok");
+    let good = "*** Begin Patch\n*** Add File: a\n+b\n*** End Patch\n";
+    let wrong = json!({"calls": [["p", "apply_patch", {"patch": "--- a\n+++ b\n"}]]});
+    let again = json!({"calls": [["q", "apply_patch", {"patch": good}]]});
+    let step = run.ask(&json!([script(json!([wrong, again]))])).unwrap();
+    assert_eq!((step.text.as_str(), step.calls[0].id.as_str()), ("", "q"));
+    assert_eq!(step.calls[0].arguments["patch"], good);
+    let requests = run.log("fixture-requests");
+    assert!(told(&requests[1], "p").contains("invalid patch: the first line must be"));
+}
+
+#[test]
+fn one_wrong_call_keeps_the_others_of_its_answer_from_running() {
+    for (fault, parallel, second) in [
+        ("second_wrong", false, "`path` is missing"),
+        ("second_wrong", true, "`path` is missing"),
+        // Claude Code answers this one itself, once Skel has answered the first.
+        ("second_unknown", false, "No such tool available: not_a_tool"),
+    ] {
+        let mut run = Harness::new("ok");
+        let calls = json!([["a", "read", {"path": "x"}], ["b", "read", {"path": "y"}]]);
+        let wrong = json!({"calls": calls, "fault": fault, "parallel": parallel});
+        let again = json!({"calls": [["c", "read", {"path": "x"}]], "text": "Again."});
+        let step = run.ask(&json!([script(json!([wrong, again]))])).unwrap();
+        let ids: Vec<_> = step.calls.iter().map(|call| call.id.as_str()).collect();
+        assert_eq!((step.text.as_str(), ids), ("Again.", vec!["c"]), "{fault}");
+        let requests = run.log("fixture-requests");
+        assert_eq!(
+            told(&requests[1], "a"),
+            "Skel did not run this call, because another call in the same answer was wrong. Send it again.",
+        );
+        assert!(told(&requests[1], "b").contains(second), "{fault}");
+    }
+}
+
+#[test]
+fn a_step_sends_an_answer_back_twice_at_most() {
+    let wrong = |id: &str| json!({"calls": [[id, "read", {"path": "x"}]], "fault": "schema"});
+    let mut run = Harness::new("ok");
+    let right = json!({"calls": [["c", "read", {"path": "x"}]]});
+    let first = script(json!([wrong("a"), wrong("b"), right, wrong("d"), {"text": "Done."}]));
+    let step = run.ask(&json!([first])).unwrap();
+    assert_eq!(step.calls[0].id, "c");
+    // The next step has its own two.
+    let said = assistant(None, &[("c", "read", json!({"path": "x"}))]);
+    let step = run.ask(&json!([first, said, tool("c", "C")])).unwrap();
+    assert_eq!((step.text.as_str(), step.calls.len()), ("Done.", 0));
+
+    let mut run = Harness::new("ok");
+    let steps = json!([wrong("a"), wrong("b"), wrong("c"), {"text": "Never."}]);
+    let error = run.ask(&json!([script(steps)])).unwrap_err();
+    assert_eq!(error.to_string(), WRONG);
+    assert_eq!(run.log("fixture-requests").len(), 3);
+
+    // Nothing after the error is no answer, whatever was said before it.
+    let mut run = Harness::new("ok");
+    let mut first = read_step();
+    first["fault"] = "schema".into();
+    let error = run.ask(&json!([script(json!([first, {"text": " "}]))]));
+    assert_eq!(error.unwrap_err().to_string(), "empty answer");
+}
+
+#[test]
+fn a_wrong_answer_that_credits_paid_for_is_not_sent_back() {
+    let mut run = Harness::new("ok");
+    let mut wrong = read_step();
+    wrong["fault"] = "wrong_overage".into();
+    let error = run.ask(&json!([script(json!([wrong, {"text": "Never."}]))]));
+    assert_eq!(error.unwrap_err().to_string(), BILLING);
+    assert_eq!(run.log("fixture-requests").len(), 1);
+}
+
+/// Claude Code answers a call to a missing tool, or one whose arguments are not
+/// JSON, and asks the model again without waiting for Skel.
+#[test]
+fn a_call_that_claude_code_answers_alone_ends_the_step() {
+    for fault in ["unknown", "native", "bad_arguments"] {
+        let mut run = Harness::new("ok");
+        let mut step = read_step();
+        step["fault"] = fault.into();
+        let error = run.ask(&json!([script(json!([step, {"text": "Never."}]))]));
+        assert_eq!(error.unwrap_err().to_string(), ALONE, "{fault}");
+    }
 }
 
 #[test]
@@ -535,14 +736,14 @@ fn the_real_seat_passes_every_check_before_a_prompt() {
     let (cmd, policy, login) = team
         .session_command(dir.path(), Some("skel"), 1, &RUN)
         .unwrap();
-    let mut session = Session::open(cmd, &request, "medium", policy, login, &RUN).unwrap();
+    let mut session = Session::open(cmd, &request, policy, login, &RUN).unwrap();
     session.flow.begin(&request).unwrap();
     session.write().unwrap();
     // Stop short of writing the prompt that a passed check makes ready.
     while !session.flow.answering() {
         let line = session.lines.recv_timeout(REPLY_LIMIT).unwrap();
         let event = unique_json(&line).unwrap();
-        session.flow.receive(&event, &mut |_| {}).unwrap();
+        session.flow.receive(&event, &check, &mut |_| {}).unwrap();
     }
     let held = session.flow.take();
     assert_eq!(held.iter().filter(|line| line["type"] == "user").count(), 1);

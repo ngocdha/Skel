@@ -236,7 +236,7 @@ editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
 | Command | What it does |
 | --- | --- |
 | `/status` | What Skel may do, what it used, what runs and how to come back. |
-| `/effort` | How hard the model thinks, from the next message on. `/effort low` chooses without the list. Only on the Responses routes, for a model whose levels are known or whose profile names an effort. A resumed session keeps the choice until the profile's own effort is changed. `exec`, `--json` and `--plain` go by the profile. |
+| `/effort` | How hard the model thinks, from the next message on. `/effort low` chooses without the list. Only on the Responses routes, for a model whose levels are known or whose profile names an effort, and with the [`claude` profile](#use-claude-code), which takes low, medium and high. A resumed session keeps the choice until the profile's own effort is changed. `exec`, `--json` and `--plain` go by the profile. |
 | `/ps` | The commands in the background. Enter shows what one printed last, and Ctrl+X stops it. |
 | `/open` | What was folded, the newest first. Enter prints it whole. |
 | `/copy` | Copy the last answer. Over SSH your terminal is asked to take it, which some refuse, so paste to check. |
@@ -1807,7 +1807,8 @@ This opt-in hosted route sends instructions, transcript, tool schemas and tool
 results to Claude via the official CLI. Only use it with projects approved for
 hosted processing. It requires the native Claude Code 2.1.355 installation,
 a first-party Claude.ai Team login and one of two models, `claude-haiku-5-5` or
-`claude-sonnet-5-6`. The example names Haiku. Both run at medium effort.
+`claude-sonnet-5-6`. The example names Haiku. Both run at medium effort unless
+`model_reasoning_effort` in the profile, or `/effort`, says `low` or `high`.
 Login and refresh stay with Claude Code. The [probe report](claude-probe.md)
 describes the billing and isolation checks.
 
@@ -1849,6 +1850,20 @@ compaction and the saved history.
 - **Tools.** Claude Code's own are off. Skel's go to it under their own names, over the
   process's input and output, so no port is opened. A call stays open while Skel asks
   for approval and runs it.
+- **Wrong calls.** Skel checks every call of an answer against its tool before any runs:
+  the arguments it takes and their types, and for `apply_patch` that the patch parses.
+  If one is wrong, none runs. Each gets an error that says what is wrong, and Claude
+  answers again in the same turn. The person sees both answers' text and only the second
+  one's calls, and Skel's history holds only those. After two answers sent back in one
+  step, a third wrong one ends the turn.
+- **Thoughts.** Skel asks Claude Code for summaries of what the model thinks. They show
+  as they are written and stay in the transcript, folded. Skel saves them with the
+  session for the person and sends them to no model: Claude Code keeps its own copy
+  while its process lives, and a new process starts without them. A thought that
+  comes after an answer's text has begun is not shown.
+- **Effort.** Low, medium or high, as an argument to Claude Code. A change starts another
+  process, which has no prompt cache. Claude Code also takes `xhigh` and `max`, which
+  only some models do, so Skel does not offer them.
 - **History.** A second prompt, or a message sent while a command runs, goes to the same
   process. After a stop, a rollback, a compaction or a resume Skel starts another and
   gives it the saved conversation as data. The new process has no prompt cache.
@@ -1861,7 +1876,13 @@ compaction and the saved history.
 Skel limits projected input to 256 KiB. A preflight command has ten seconds, and an
 answer may be silent for two minutes. Text shows as it comes, but Skel checks the whole
 answer before a call can run. Anything unexpected ends the process and the turn: another
-model or login, a retry, a compaction, a hook, an unknown tool or a cut-off answer.
+model or login, a retry, a compaction, a hook or a cut-off answer. So does a call to a
+tool that does not exist, or one whose arguments are not JSON. Claude Code answers those
+itself and asks the model again before Skel has read what paid for the first answer.
+
+The message that ends a turn says which it was and what to do: the plan's limit with the
+time until it resets, an overloaded API, a conversation too long for the model, a login
+that was rejected, another version of Claude Code, and so on.
 The trace records `claude_code_session`. Haiku Low is reserved for
 [plumbing checks](claude-probe.md#reproduce).
 
@@ -1901,8 +1922,9 @@ python3 scripts/verify_skel_claude.py --binary codex-rs/target/debug/skel-fixtur
 
 The same build can run the real CLI with a dummy key, an empty home and a
 [model server on this machine](../../scripts/verify_skel_claude_cli.py). It checks what
-Claude Code sends and that nothing in the project reaches it. Run it when the pinned
-version changes.
+Claude Code sends and that nothing in the project reaches it: the effort, the request
+for summaries of thoughts, and Skel's error for a wrong call as that call's result. Run
+it when the pinned version changes.
 
 ```sh
 python3 scripts/verify_skel_claude_cli.py --binary codex-rs/target/debug/skel-fixture \
@@ -2120,7 +2142,7 @@ tree based on `420c4962bb`. Its SHA-256 was
 | Hosted Chat | 13 recovery cases passed over loopback TLS. Partial groups and a changed host stopped before a proxy connection. | Pending |
 | Hosted Responses | Five [loopback TLS cases](../../scripts/verify_skel_hosted_responses.py) passed, including HTTP fallback after a rejected upgrade, repair and cold resume with a rotated synthetic key. | Pending |
 | Custom hosted Responses | Seven [loopback TLS cases](../../scripts/verify_skel_custom_responses.py), four verifier cases and 23 [recovery cases](../../scripts/verify_skel_recovery.py) passed, including interrupted writes and a torn checkpoint. | [DeepSeek Flash](#verify-deepseek-responses) passed default and zero-temperature probes, a verified repair, [post-turn compaction and cold resume](#check-compaction-and-resume), and [again](#repeat-on-the-phase-4-code) on the Phase 4 code. With Skel's prompt and tools it passed a [multi-step task](#run-the-multi-step-task), two cold resumes and a returned argument error and patch failure on Linux. Crash tests used loopback only. |
-| Claude Code Team | 36 [fixture cases](../../scripts/verify_skel_claude.py) passed on Linux, including rejected credentials, usage credits, duplicate calls, quota recovery, denial, steering, compaction, and child cancellation by Ctrl-C or SIGTERM. The [real CLI](../../scripts/verify_skel_claude_cli.py) passed a repair and resume against a local model server. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64, before the route was rebuilt. Since then Sonnet 5.6 passed one unattended repair and resume on Linux. [No more live runs are planned](../../skel-history.md#subscription-only-qualification). |
+| Claude Code Team | 40 [fixture cases](../../scripts/verify_skel_claude.py) passed on Linux, including rejected credentials, usage credits, duplicate calls, calls sent back for a wrong argument, a chosen effort, a thought shown and reopened, quota recovery, denial, steering, compaction, and child cancellation by Ctrl-C or SIGTERM. The [real CLI](../../scripts/verify_skel_claude_cli.py) passed a repair and resume against a local model server at each effort, with thoughts saved and two calls sent back. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64, before the route was rebuilt. Since then Sonnet 5.6 passed one unattended repair and resume on Linux. [No more live runs are planned](../../skel-history.md#subscription-only-qualification). |
 | ChatGPT subscription | [Browser callback](../../codex-rs/skel/src/chatgpt/browser.rs), [signed-token and refresh tests](../../codex-rs/skel/src/chatgpt_tests.rs) and [credential isolation](../../scripts/verify_agent_routes.py) passed on macOS arm64. | Open-source sign-in and public catalog access passed. [Automated browser spending check](#check-spending-controls-on-a-personal-plan) passed on macOS for one Plus account. Batch and interactive repairs, cold resume, denial and interruption passed on macOS arm64. Direct CLI access to billing settings, live refresh and sign-out qualification, and native Linux checks remain open. |
 
 On 15 December, Skel registered with OpenAI’s open-source browser flow

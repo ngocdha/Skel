@@ -5,6 +5,7 @@ use codex_api::ResponseEvent;
 use codex_extension_api::ModelProposal;
 use codex_extension_api::ModelProposalEvent;
 use codex_extension_api::ModelProposalStream;
+use codex_protocol::models::ReasoningItemReasoningSummary;
 use futures::StreamExt;
 use std::collections::BTreeSet;
 use tokio::sync::mpsc;
@@ -17,10 +18,15 @@ fn rejected() -> ApiError {
     }
 }
 
-pub(super) fn encode(request: &ChatRequest, budget: Option<usize>) -> Result<Vec<u8>> {
+pub(super) fn encode(
+    request: &ChatRequest,
+    effort: Option<&ReasoningEffortConfig>,
+    budget: Option<usize>,
+) -> Result<Vec<u8>> {
     let input = serde_json::to_vec(&json!({
         "transport":"claude_code_session",
         "model": request.model,
+        "effort": effort.map(ToString::to_string),
         "messages": request.messages,
         "tools": request.tools
     }))
@@ -54,6 +60,18 @@ fn message(group: &str, text: String) -> ResponseItem {
         encrypted_content: None,
         status: None,
         phase: None,
+        internal_chat_message_metadata_passthrough: None,
+    }
+}
+
+/// What the model thought before it wrote. Claude Code keeps its own copy for
+/// the model, so this one has nothing a model could take back.
+fn thought(group: &str, text: String) -> ResponseItem {
+    ResponseItem::Reasoning {
+        id: Some(ResponseItemId::with_suffix("rs_chat", group)),
+        summary: vec![ReasoningItemReasoningSummary::SummaryText { text }],
+        content: None,
+        encrypted_content: None,
         internal_chat_message_metadata_passthrough: None,
     }
 }
@@ -106,15 +124,42 @@ async fn run(
     let group = uuid::Uuid::new_v4().to_string();
     let response_id = format!("claude_session_{group}");
     let mut shown = String::new();
+    // The thought in progress. One item holds what came before the text. A
+    // thought after that is neither shown nor kept: the text is Core's open item.
+    let mut thinks: Option<String> = None;
+    let mut created = false;
     let step = loop {
         let event = steps.next().await.ok_or_else(rejected)?;
-        match event.map_err(|message| ApiError::InvalidRequest { message })? {
+        let event = event.map_err(|message| ApiError::InvalidRequest { message })?;
+        if !created {
+            created = true;
+            send(ResponseEvent::Created {
+                response_id: Some(response_id.clone()),
+            })
+            .await?;
+        }
+        match event {
+            ModelProposalEvent::Thought(_) if !shown.is_empty() => {}
+            ModelProposalEvent::Thought(text) => {
+                if thinks.is_none() {
+                    send(ResponseEvent::OutputItemAdded(thought(
+                        &group,
+                        String::new(),
+                    )))
+                    .await?;
+                }
+                thinks.get_or_insert_default().push_str(&text);
+                send(ResponseEvent::ReasoningSummaryDelta {
+                    delta: text,
+                    summary_index: 0,
+                })
+                .await?;
+            }
             ModelProposalEvent::Text(text) => {
                 if shown.is_empty() {
-                    send(ResponseEvent::Created {
-                        response_id: Some(response_id.clone()),
-                    })
-                    .await?;
+                    if let Some(text) = thinks.take() {
+                        send(ResponseEvent::OutputItemDone(thought(&group, text))).await?;
+                    }
                     send(ResponseEvent::OutputItemAdded(message(
                         &group,
                         String::new(),
@@ -129,11 +174,8 @@ async fn run(
     };
     let token_usage = step.usage.clone();
     let items = check(step, &shown, &earlier, &catalog, &group)?;
-    if shown.is_empty() {
-        send(ResponseEvent::Created {
-            response_id: Some(response_id.clone()),
-        })
-        .await?;
+    if let Some(text) = thinks.take() {
+        send(ResponseEvent::OutputItemDone(thought(&group, text))).await?;
     }
     for item in items {
         if !matches!(item, ResponseItem::Message { .. }) {

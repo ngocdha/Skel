@@ -336,6 +336,12 @@ fn history(prompt: &Prompt, device: bool) -> Result<Vec<ChatMessage>> {
                 });
                 messages.extend(replies);
             }
+            // A thought that Claude Code showed. It is the person's to read, and
+            // goes to no model. The text before it still belongs to its calls.
+            ResponseItem::Reasoning {
+                encrypted_content: None,
+                ..
+            } => previous_message = previous,
             _ => return Err(invalid("unsupported history item or orphan tool output")),
         }
     }
@@ -392,6 +398,8 @@ impl ModelClientSession {
         prompt: &Arc<Prompt>,
         model: &ModelInfo,
         telemetry: &SessionTelemetry,
+        // Only Claude Code takes one. The Chat wire carries none.
+        effort: Option<ReasoningEffortConfig>,
         metadata: &CodexResponsesMetadata,
         inference: &InferenceTraceContext,
     ) -> Result<OpenedModelResponse> {
@@ -426,7 +434,7 @@ impl ModelClientSession {
         );
         let trace = inference.start_attempt();
         if route == codex_model_provider_info::ValidatedRoute::ClaudeCode {
-            let input = proposal::encode(&request, budget)?;
+            let input = proposal::encode(&request, effort.as_ref(), budget)?;
             trace.record_started(
                 input.clone(),
                 client.prepared_prompt_for_trace(&trace, prompt),

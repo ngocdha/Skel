@@ -1,6 +1,7 @@
 //! Claude Code as a model: a session for Skel and a one-step transport for its probe.
 #![cfg(unix)]
 
+pub mod arguments;
 mod flow;
 pub mod process;
 pub mod protocol;

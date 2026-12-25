@@ -540,6 +540,30 @@ fn history_merges_assistant_text_only_from_the_same_model_step() {
 }
 
 #[test]
+fn a_thought_goes_to_no_model_and_parts_nothing() {
+    let thought = |id: &str| {
+        item(json!({"type":"reasoning","id":id,"summary":[{"type":"summary_text","text":"THOUGHT"}]}))
+    };
+    let said = || message("assistant", Some("msg_chat_g"), "checking");
+    let tail = || vec![call("fc_chat_g_0_1", "a"), reply("a", "ok")];
+    let plain = wire_history([vec![message("user", None, "go"), said()], tail()].concat());
+    for at in 0..=3 {
+        // Before the prompt, before the text, between the text and its calls, and last.
+        let mut input = [vec![message("user", None, "go"), said()], tail()].concat();
+        input.insert(if at == 3 { 4 } else { at }, thought("rs_chat_g"));
+        let wire = wire_history(input).unwrap();
+        assert_eq!(&wire, plain.as_ref().unwrap(), "{at}");
+        assert!(!wire.to_string().contains("THOUGHT"));
+    }
+    // One that a server sealed is not Skel's to drop.
+    let sealed = item(json!({"type":"reasoning","summary":[],"encrypted_content":"x"}));
+    assert_eq!(
+        history_error(vec![sealed]),
+        "Chat Completions: unsupported history item or orphan tool output"
+    );
+}
+
+#[test]
 fn group_start_parses_group_and_count() {
     let id_of = |id: &str| call(id, "a");
     for (id, group, count) in [

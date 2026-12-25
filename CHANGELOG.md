@@ -2,14 +2,35 @@
 
 ## Unreleased
 
+- On the experimental Claude Code route, a call with a wrong argument no longer ends the
+  turn. Skel checks every call of an answer against its tool, and a patch against the
+  patch format, while Claude Code still waits for the results. If one is wrong, none
+  runs: each gets an error that says what is wrong, and Claude answers again in the same
+  process. A third wrong answer in one step ends the turn.
+  - A call to a tool that does not exist, or with arguments that are not JSON, still ends
+    the turn. Claude Code answers those itself and asks the model again before Skel has
+    read what paid.
+  - Claude's thoughts show as they are written and stay in the transcript, folded, as
+    on the other routes. Skel asks Claude Code for summaries, saves them with the session
+    and sends them to no model. They were dropped before.
+  - `model_reasoning_effort` and `/effort` choose low, medium or high. It was always medium.
+  - A turn that ends says why and what to do: the plan's limit and when it resets, an
+    overloaded API, a conversation that is too long, a rejected login, another version of
+    Claude Code. Most of these gave the same "check failed" line before.
+  - The Stateright model has answers with a wrong call. Two new properties: every call
+    of such an answer gets an error and none runs, and no answer is sent back before
+    something said what paid.
+  - Core edits: `client/proposal.rs` for thoughts and the effort, one case in
+    `client/chat.rs` that leaves a saved thought out of what a model is sent, and the
+    effort passed along in `client.rs`.
 - Skel's own prompt, tools and checkpoint are the default for every model and route.
   They were on for `hosted_responses` only, and the checkpoint was refused on Chat and
   Claude Code. `--codex-defaults` brings back Codex's prompt and tools for a session.
   - A session from before this change needs that option to resume, except one that already
     had all three on.
   - The settings `skel_prompt`, `skel_tools` and `skel_checkpoint` still turn off one part.
-  - On the Chat and Claude Code routes a call with a wrong argument still ends the turn. On
-    Responses the model is told and goes on.
+  - On the Chat routes a call with a wrong argument still ends the turn. On Responses and
+    Claude Code the model is told and goes on.
 - The experimental Claude Code route keeps one process for a conversation instead of
   starting one for each step. Answers show as they are written, Claude calls Skel's tools
   directly, and a message sent while a command runs reaches it. It now needs Claude Code

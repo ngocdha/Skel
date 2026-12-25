@@ -459,14 +459,22 @@ impl Route {
             self,
             Self::ClaudeCode | Self::HostedChat | Self::Device(WireApi::Chat)
         ) {
+            // Claude Code takes an effort as an argument of its own. The Chat wire has none.
+            let effort = cfg.model_reasoning_effort.as_ref();
             ensure!(
                 cfg.responses.is_none()
                     && cfg.responses_api_metadata.is_none()
                     && cfg.model_reasoning_summary.is_none()
-                    && cfg.model_reasoning_effort.is_none()
+                    && (effort.is_none() || self == Self::ClaudeCode)
                     && cfg.model_verbosity.is_none()
                     && cfg.service_tier.is_none(),
                 "Chat Completions cannot use Responses settings, reasoning, verbosity or service tiers"
+            );
+            ensure!(
+                effort.is_none_or(|effort| {
+                    codex_claude_code::protocol::EFFORTS.contains(&effort.to_string().as_str())
+                }),
+                "claude takes the efforts low, medium and high"
             );
         }
         Ok(())

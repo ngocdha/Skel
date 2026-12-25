@@ -101,14 +101,20 @@ impl Model {
         let own = config.model_reasoning_effort.as_ref();
         let effort = own.or(info.default_reasoning_level.as_ref());
         let efforts = efforts(info, config);
+        let effort = effort
+            .filter(|_| own.is_some() || !efforts.is_empty())
+            .map(ToString::to_string);
+        // Claude Code is told one in any case.
+        let effort = effort.or_else(|| {
+            (config.model_provider_id == "claude_code")
+                .then(|| codex_claude_code::protocol::EFFORT.to_owned())
+        });
         Self {
             limit: tokens(info.auto_compact_token_limit()),
             window: tokens(info.resolved_context_window()),
             assumed: info.origin == ModelOrigin::Synthetic && config.model_context_window.is_none(),
             // A model that takes none has none, whatever its entry says.
-            effort: effort
-                .filter(|_| own.is_some() || !efforts.is_empty())
-                .map(ToString::to_string),
+            effort,
             efforts,
             images: false,
             left: None,
@@ -116,8 +122,12 @@ impl Model {
     }
 }
 
-/// The efforts there are to choose from. The Chat wire carries none.
+/// The efforts there are to choose from. The Chat wire carries none, and Claude Code takes its
+/// own as an argument.
 fn efforts(info: &CatalogModel, config: &Config) -> Vec<(String, String)> {
+    if config.model_provider_id == "claude_code" {
+        return claude_efforts();
+    }
     if config.model_provider.wire_api != WireApi::Responses {
         return vec![];
     }
@@ -131,6 +141,19 @@ fn efforts(info: &CatalogModel, config: &Config) -> Vec<(String, String)> {
             .unwrap_or_default();
     }
     offered(levels, config.model_reasoning_effort.as_ref())
+}
+
+/// What a Claude Code session may ask for. A change starts another process, which has no prompt
+/// cache.
+fn claude_efforts() -> Vec<(String, String)> {
+    let said = |effort: &str| match effort {
+        "low" => "quick, with little thought",
+        "medium" => "what Skel asks for unless told",
+        _ => "more thought, and more of the plan's usage",
+    };
+    let all = codex_claude_code::protocol::EFFORTS.iter();
+    all.map(|effort| ((*effort).to_owned(), said(effort).to_owned()))
+        .collect()
 }
 
 /// `levels` as they are offered, with the profile's `own` among them.
@@ -671,6 +694,8 @@ mod tests {
         // What the profile says can be chosen again, also where the catalog leaves it out.
         let own = names(of("deepseek-flash"), Some(ReasoningEffort::Medium));
         assert_eq!(own, ["medium", "none", "low", "high", "max"]);
+        let claude = claude_efforts().into_iter().map(|(effort, _)| effort);
+        assert_eq!(claude.collect::<Vec<_>>(), ["low", "medium", "high"]);
         // An unknown model has levels only where the profile says that its server takes one.
         assert!(names(vec![], None).is_empty());
         let own = names(vec![], Some(ReasoningEffort::High));

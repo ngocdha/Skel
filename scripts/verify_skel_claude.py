@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import pty
+import re
 import signal
 import subprocess
 import tempfile
@@ -39,12 +40,17 @@ NOT_STARTED = (
     "attestation",
     "conflict",
     "label",
+    "wrong-effort",
     "api_key",
     "signed_out",
     "expired",
     "credits",
 )
 NOTHING_SENT = ("credits_on", "credits_can_pay", "credits_unknown", "usage_unavailable")
+# The patch comes with a wrong argument first. Skel sends it back, and the repair goes on.
+SENT_BACK = ("schema", "duplicate_key", "wrong_type")
+# Claude Code answers these calls itself and asks the model again.
+ALONE = ("unknown", "native")
 LATE = "The independent test passed. Without calling tools again, return exactly REPLAY-35 in the final answer field."
 
 
@@ -203,13 +209,23 @@ def terminal(binary, root):
         say("SECOND-35", {"text": "SECOND-35"})
         expect(1, 3, "a second prompt stays in the process")
 
+        # A thought shows as it is written, stays in the transcript, and opens.
+        say("THIRD-35", {"text": "THIRD-35", "thoughts": ["PONDER-35 " + "x" * 300]})
+        expect(1, 4, "a thought")
+        require(re.search(r"Thought.* · PONDER-35", s.text), "thought", s.text[-600:])
+        s.forget()
+        s.key("\x0f")
+        s.until("x" * 60)
+        s.key("\x0f")
+        s.pump(0.3)
+
         s.forget()
         s.say("/compact")
         s.until("Compacted", OVER)
         s.pump(0.3)
-        expect(2, 4, "a compaction is a process of its own")
+        expect(2, 5, "a compaction is a process of its own")
         say("THIRD-35", {"text": "THIRD-35"})
-        expect(3, 5, "the compacted history starts another")
+        expect(3, 6, "the compacted history starts another")
         # Core keeps the latest work word for word beside the summary.
         require("SUMMARY-35" in last(), "compaction", "the summary was lost")
 
@@ -222,10 +238,14 @@ def terminal(binary, root):
         s.key("\x1b")
         s.until("topped")
         s.pump(0.5)
-        expect(3, 6, "a stopped answer")
+        expect(3, 7, "a stopped answer")
         say("FOURTH-35", {"text": "FOURTH-35"})
-        expect(4, 7, "a stop ends the process, and the next prompt starts one")
+        expect(4, 8, "a stop ends the process, and the next prompt starts one")
         require("SUMMARY-35" in last(), "stop", "the history was lost")
+        # Thoughts are the person's. No process was given one.
+        sent = (root / "tmp/fixture-requests").read_text()
+        # The prompt that scripts PONDER-35 is the person's own, so look for the others.
+        require("SHOWN-" not in sent, "thought", "a thought went to a model")
         s.leave()
     finally:
         s.close()
@@ -241,7 +261,11 @@ def run(binary, root, case, live, model=MODEL):
     verify(cwd, before, False)
     home = root / "home"
     if not live:
-        env["SKEL_FIXTURE_CASE"] = "ok" if case == "sonnet" else case
+        env["SKEL_FIXTURE_CASE"] = "ok" if case in ("sonnet", "effort") else case
+    if case in ("effort", "wrong-effort"):
+        profile = home / "claude.config.toml"
+        effort = "high" if case == "effort" else "xhigh"
+        profile.write_text(f'model_reasoning_effort = "{effort}"\n' + profile.read_text())
     if case in ("wrong-model", "endpoint", "env-key", "other-provider"):
         profile = home / "claude.config.toml"
         settings = profile.read_text()
@@ -316,7 +340,7 @@ def run(binary, root, case, live, model=MODEL):
         verify(cwd, before, True)
         return
 
-    ok = case in ("ok", "sonnet")
+    ok = case in ("ok", "sonnet", "effort", *SENT_BACK)
     events = invoke(cmd, ok)
     kinds = [e["type"] for e in events]
 
@@ -332,8 +356,10 @@ def run(binary, root, case, live, model=MODEL):
             if case in NOT_STARTED
             else (1, 0)
             if case in NOTHING_SENT
+            else (1, 4)
+            if case in SENT_BACK
             else (1, 3)
-            if ok
+            if ok or case in ALONE
             else (1, 2)
         )
         require((processes, requests) == expected, case, (processes, requests, kinds))
@@ -344,9 +370,17 @@ def run(binary, root, case, live, model=MODEL):
         )
         if case in NOTHING_SENT:
             require("Nothing was sent" in events[-1]["data"]["message"], case, events[-1])
+        if case in ALONE:
+            require("answered it" in events[-1]["data"]["message"], case, events[-1])
+        if case == "overloaded":
+            require("overloaded" in events[-1]["data"]["message"], case, events[-1])
         if case != "quota":
             return
-        require("quota" in events[-1]["data"]["message"], case, kinds)
+        require(
+            "five-hour usage limit is reached" in events[-1]["data"]["message"],
+            case,
+            events[-1],
+        )
     else:
         require(
             kinds.count("patch.finished") == 1
@@ -363,7 +397,7 @@ def run(binary, root, case, live, model=MODEL):
         "claude_code_session" in history
         and "fixture@example.invalid" not in history
         and "synthetic-secret" not in history
-        and "PRIVATE-THOUGHT" not in history
+        and (live or "SHOWN-\\n\\nTHOUGHT" in history)
         and model in history
         and '"name":"read"' in history,
         case,
@@ -391,6 +425,13 @@ def run(binary, root, case, live, model=MODEL):
         kinds,
     )
     verify(cwd, before, True)
+    if live:
+        return
+    # A thought is kept for the person and sent to no model, also after a resume.
+    requests = (root / "tmp/fixture-requests").read_text()
+    require("SHOWN-" not in requests, case, "a thought went to a model")
+    efforts = {json.loads(line)["effort"] for line in requests.splitlines()}
+    require(efforts == {"high" if case == "effort" else "medium"}, case, efforts)
 
 
 def main():
@@ -407,6 +448,7 @@ def main():
     if not args.live:
         cases += [
             "sonnet",
+            "effort",
             "terminal",
             "deny",
             "cancel-approval",
@@ -415,13 +457,12 @@ def main():
             "truncated",
             "garbage",
             "duplicate_field",
-            "duplicate_key",
             "duplicate_id",
-            "schema",
-            "unknown",
-            "native",
+            *SENT_BACK,
+            *ALONE,
             "max_tokens",
             "auth",
+            "overloaded",
             "quota",
             "overage",
             "overage_in_use",

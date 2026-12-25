@@ -16,6 +16,10 @@ pub const VERSION: &str = "2.1.355";
 pub const MODEL: &str = "claude-haiku-5-5";
 /// What a session may ask for.
 pub const MODELS: [&str; 2] = [MODEL, "claude-sonnet-5-6"];
+/// The efforts a session may ask for, the least first. Claude Code takes two
+/// more, which only some models do.
+pub const EFFORTS: [&str; 3] = ["low", "medium", "high"];
+pub const EFFORT: &str = "medium";
 
 // serde_json::Value normally keeps the last copy of a repeated key. Reject
 // ambiguous identity, billing, capability and decision fields at every depth.
