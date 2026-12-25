@@ -1237,6 +1237,44 @@ async fn retained_group(
     Ok((process, process_group_id))
 }
 
+/// The person's stop gives a server the time to clean up that the model's does.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_the_person_stops_can_clean_up() -> anyhow::Result<()> {
+    let (_, turn) = crate::session::tests::make_session_and_context().await;
+    let manager = UnifiedExecProcessManager::default();
+    let dir = tempfile::tempdir()?;
+    let job = |marker: &std::path::Path| {
+        format!(
+            "sh -c 'trap \"sleep 0.3; echo term > {}; exit 0\" TERM; sleep 30 & wait'",
+            marker.display()
+        )
+    };
+    // One that its shell left behind, and one that still runs in it.
+    let (left, waited) = (dir.path().join("left"), dir.path().join("waited"));
+    let (retained, _) = retained_group(dir.path(), "group", &job(&left), SandboxType::None).await?;
+    let running = local_shell_process(&job(&waited)).await?;
+    running.retain_background();
+    for (process_id, process) in [(1000, &retained), (1001, &running)] {
+        store_local_process(
+            &mut *manager.process_store.lock().await,
+            &turn,
+            process_id,
+            process,
+        );
+    }
+    // Let the jobs install their traps.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    assert!(manager.terminate_process(/*process_id*/ 1000).await);
+    assert!(manager.terminate_process(/*process_id*/ 1001).await);
+    for marker in [left, waited] {
+        assert_eq!(std::fs::read_to_string(marker)?, "term\n");
+    }
+    assert!(manager.process_store.lock().await.processes.is_empty());
+    Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn detach_leaves_a_group_whose_stop_was_cut_short_to_be_killed() -> anyhow::Result<()> {

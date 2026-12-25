@@ -116,6 +116,10 @@ try:
             status = 255
             break
         ready = select.select([0, master], [], [], 0.02)[0]
+        # What it started can have the terminal open for longer, which `sshd` does not wait for.
+        if master not in ready and remote.poll() is not None:
+            status = remote.returncode
+            break
         if master in ready:
             try:
                 data = os.read(master, 65536)

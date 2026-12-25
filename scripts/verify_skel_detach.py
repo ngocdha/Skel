@@ -9,6 +9,7 @@ the user's own sessions. The fixture touches only those of its own Skel homes.
 """
 
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -898,6 +899,38 @@ def ending(begin, start):
     gone(s)
 
 
+@detachable
+def begins(begin, start):
+    """Someone takes the session over while its next process has it and lets nobody in yet."""
+    s = begin(["One.", "Two."])
+    s.say("first")
+    s.until("One.", OVER)
+    thread, path = the_socket(s)
+    s.leave()
+    gone(s)
+    locks = Path(s.env["SKEL_HOME"]) / "thread-writer-locks"
+    with (locks / f"{thread}.lock").open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        for arguments in (("--take-over", thread), ("--take-over",)):
+            b = back(start, s, *arguments)
+            # Long enough to find that another process has it.
+            b.pump(1.5)
+            require(b.proc.poll() is None, f"it did not wait: {b.text!r}")
+            with socket.socket(socket.AF_UNIX) as listener:
+                listener.bind(str(path))
+                listener.listen()
+                listener.settimeout(10)
+                connection, _ = listener.accept()
+                connection.close()
+            path.unlink()
+            b.proc.kill()
+            b.proc.wait()
+        # One that never lets anyone in is named as what it is.
+        b = back(start, s, "--take-over", thread)
+        b.exit(1)
+        require("open elsewhere" in b.text, f"{b.text!r}")
+
+
 CASES = {
     case.__name__: case
     for case in (
@@ -919,6 +952,7 @@ CASES = {
         slow,
         no_answer,
         ending,
+        begins,
     )
 }
 

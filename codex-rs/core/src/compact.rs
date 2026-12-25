@@ -1166,7 +1166,10 @@ fn build_compacted_history_with_limit(
 /// current state, as compaction does. A later start keeps them as recorded,
 /// and nothing renders them again. So context recorded from `start` on stays
 /// too, such as a settings change: the comparison baseline already counts it
-/// as delivered, and dropping it would leave the model without it.
+/// as delivered, and dropping it would leave the model without it. So does a
+/// fallback's summary: it stands after the step that the fallback kept, and it
+/// is all that is left of the steps before that one, which the call leaves
+/// alone.
 ///
 /// `items` is `history` plus the result the `checkpoint` call is about to
 /// return, tagged as its journal outcome. The handler runs before that result
@@ -1216,7 +1219,7 @@ fn build_checkpoint_history_with_limit(
     }
     if start > 0 {
         for (position, envelope) in items.iter().enumerate().skip(start) {
-            if is_recorded_context(&envelope.item) {
+            if is_recorded_context(&envelope.item) || is_summary_item(&envelope.item) {
                 selected.entry(position).or_insert_with(|| envelope.clone());
             }
         }
@@ -1226,6 +1229,12 @@ fn build_checkpoint_history_with_limit(
     Ok(select_user_messages_and_active(
         active, items, selected, max_tokens,
     ))
+}
+
+/// Whether `item` is the summary that a compaction put in place of what it dropped.
+pub(crate) fn is_summary_item(item: &ResponseItem) -> bool {
+    matches!(item, ResponseItem::Message { role, content, .. } if role == "user"
+        && content_items_to_text(content).is_some_and(|text| is_summary_message(&text)))
 }
 
 /// Context the harness rendered into history: a message that neither the

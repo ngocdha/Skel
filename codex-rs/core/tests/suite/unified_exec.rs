@@ -1101,7 +1101,8 @@ async fn unified_exec_emits_output_delta_for_exec_command() -> Result<()> {
     let call_id = "uexec-delta-1";
     let args = json!({
         "cmd": "stty -echo; read start; printf 'HELLO-UEXEC\\303'; read finish; printf '\\251\\303'",
-        "yield_time_ms": 250,
+        // Long enough for a slow login shell: what is typed before `stty` runs is echoed.
+        "yield_time_ms": 3_000,
         "tty": true,
     });
     let start_call_id = "uexec-delta-start";

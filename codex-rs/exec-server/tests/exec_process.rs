@@ -2106,6 +2106,13 @@ async fn assert_exec_process_rejects_write_without_pipe_stdin(use_remote: bool) 
 }
 
 async fn assert_exec_process_signal_interrupts_process(use_remote: bool) -> Result<()> {
+    // A shell cannot trap a signal that it was started with ignored, as this process may have been
+    // itself: `command &` in a script does that. What it starts from here on gets the default.
+    #[cfg(unix)]
+    // SAFETY: SIG_DFL installs no handler.
+    unsafe {
+        libc::signal(libc::SIGINT, libc::SIG_DFL);
+    }
     let context = create_process_context(use_remote).await?;
     let process_id = "proc-signal".to_string();
     let session = context
@@ -2116,7 +2123,8 @@ async fn assert_exec_process_signal_interrupts_process(use_remote: bool) -> Resu
             argv: vec![
                 "/bin/sh".to_string(),
                 "-c".to_string(),
-                "trap 'printf \"signal:2\\n\"; exit 7' INT; printf 'ready\\n'; while :; do :; done".to_string(),
+                // It ends by itself within seconds, since nothing else ends it if this test is killed.
+                "trap 'printf \"signal:2\\n\"; exit 7' INT; printf 'ready\\n'; i=0; while [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done".to_string(),
             ],
             cwd: PathUri::from_host_native_path(std::env::current_dir()?)?,
             shell_snapshot: None,

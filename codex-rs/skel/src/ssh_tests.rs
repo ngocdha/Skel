@@ -149,7 +149,10 @@ fn the_command_names_the_same_session_each_time() {
     let again = format!("skel --ssh me@box --profile deepseek resume {thread}");
     assert_eq!(new.again(thread), again);
     let command = new.command(thread, visitor, 1).unwrap();
-    assert!(command.starts_with("/bin/sh -c 'for skel in "), "{command}");
+    assert!(
+        command.starts_with("/bin/sh -c 'trap \"exit 130\" INT; for skel in "),
+        "{command}"
+    );
 }
 
 #[test]
@@ -238,4 +241,18 @@ fn a_visitor_gets_the_session_that_was_chosen_first() {
     assert_eq!(of(visitor, Some(second)), Some(first));
     assert_eq!(of(visitor, None), Some(first));
     assert_eq!(of(other, Some(second)), Some(second));
+}
+
+#[test]
+fn a_visitor_is_known_to_the_processes_that_come_later() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(home.path().join("detached")).unwrap();
+    let (visitor, other) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    assert!(!was_let_in(home.path(), &visitor));
+    remember_let_in(home.path(), &visitor);
+    assert!(was_let_in(home.path(), &visitor));
+    assert!(!was_let_in(home.path(), &other));
+    // No name of a visitor is a path.
+    remember_let_in(home.path(), "../out");
+    assert!(!home.path().join("out.in").exists());
 }

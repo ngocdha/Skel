@@ -109,6 +109,49 @@ async fn invalid_call_arguments_are_refused_instead_of_ending_the_turn() {
 }
 
 #[tokio::test]
+async fn a_single_refused_call_is_marked_as_one_that_did_nothing() {
+    let (mut session, turn) = make_session_and_context().await;
+    crate::session::tests::attach_thread_persistence(&mut session).await;
+    let session = Arc::new(session);
+    let step = StepContext::for_test(Arc::new(turn));
+    let pending = PendingToolGroup::default();
+    let cancel = CancellationToken::new();
+    let item: ResponseItem = serde_json::from_value(serde_json::json!({
+        "type":"function_call", "name":"exec_command", "call_id":"a", "arguments":"[]"
+    }))
+    .unwrap();
+    let call = step.tool_router.build_tool_call(&item).unwrap().unwrap();
+    let ctx = HandleOutputCtx {
+        sess: Arc::clone(&session),
+        step_context: Arc::clone(&step),
+        turn_store: Arc::new(ExtensionData::new(step.turn.sub_id.clone())),
+        tool_runtime: ToolCallRuntime::new(
+            Arc::clone(&session),
+            Arc::clone(&step),
+            Default::default(),
+        ),
+        cancellation_token: cancel.child_token(),
+    };
+    let items = vec![(ctx, DeferredItem::Call(item, call))];
+    run_journaled_group(&session, &step, &pending, items, false, &cancel)
+        .await
+        .unwrap();
+    let history = session.clone_history().await;
+    // As a resumed thread reads it.
+    let items: Vec<codex_history::ResponseItemEnvelope> = history
+        .annotated_items()
+        .iter()
+        .map(|own| codex_history::ResponseItemEnvelope {
+            item: own.item.clone(),
+            metadata: serde_json::from_value(serde_json::to_value(&own.metadata).unwrap()).unwrap(),
+        })
+        .collect();
+    let group = codex_history::ToolJournalEntry::latest_group(&items).unwrap();
+    assert_eq!(group.len(), 2);
+    assert!(crate::checkpoint::step_did_nothing(&items, &group));
+}
+
+#[tokio::test]
 async fn missing_or_duplicate_call_ids_end_the_step_as_a_malformed_response() {
     for ids in [["call-a", "call-a"], ["", "call-b"], [" ", "call-b"]] {
         let (session, turn) = make_session_and_context().await;

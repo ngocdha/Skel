@@ -345,6 +345,61 @@ async fn another_item_after_the_call_drops_the_view() {
     }
 }
 
+/// The install compares the history and replaces it under one lock. With two, an item recorded
+/// between them would be gone. This records one at each point where the install waits for the
+/// history: the lock is fair, so whoever asks for it next has it next.
+#[tokio::test]
+#[expect(
+    clippy::await_holding_invalid_type,
+    reason = "the test decides who has the history's lock next"
+)]
+async fn an_item_recorded_at_any_point_of_the_install_is_kept() {
+    let mut outcomes = Vec::new();
+    for point in 0.. {
+        let thread = Thread::new("an early result the summary replaces").await;
+        let text = thread.prepare("the summary").await;
+        thread.record_result(&text).await;
+        let state = &thread.sess.state;
+        let mut held = state.lock().await;
+        let mut install = Box::pin(thread.install());
+        let mut record = Box::pin(thread.record(vec![user("A late instruction.")]));
+        let mut passed = 0;
+        let installed = loop {
+            // Until it waits for the history, or is done without it.
+            let waits = tokio::time::timeout(std::time::Duration::from_millis(20), &mut install);
+            if waits.await.is_ok() {
+                break None;
+            }
+            if passed == point {
+                assert!(futures::poll!(&mut record).is_pending());
+                drop(held);
+                let (installed, ()) = tokio::join!(&mut install, &mut record);
+                break Some(installed);
+            }
+            // Let it through once, and take the lock back right after.
+            let mut next = Box::pin(state.lock());
+            assert!(futures::poll!(&mut next).is_pending());
+            drop(held);
+            held = tokio::select! {
+                biased;
+                _ = &mut install => break None,
+                next = &mut next => next,
+            };
+            passed += 1;
+        };
+        let Some(installed) = installed else {
+            break;
+        };
+        let texts = format!("{:?}", thread.history().await);
+        assert!(
+            texts.contains("A late instruction."),
+            "lost at point {point}, installed: {installed}"
+        );
+        outcomes.push(installed);
+    }
+    assert!(outcomes.contains(&true), "{outcomes:?}");
+}
+
 #[tokio::test]
 async fn a_result_recorded_with_other_text_drops_the_view() {
     let thread = Thread::new("an early result the summary replaces").await;
@@ -630,6 +685,64 @@ async fn a_checkpoint_from_a_step_keeps_what_came_before_as_recorded() {
         ]
     );
     assert_eq!(reading_of(&text), thread.sess.get_total_token_usage().await);
+}
+
+/// After a fallback the summary stands behind the step that was kept, and is all that is left of
+/// the steps before it.
+#[tokio::test]
+async fn a_checkpoint_from_the_step_a_fallback_kept_leaves_its_summary() {
+    let thread = Thread::numbered("unused").await;
+    let summary = format!(
+        "{}\nwhat the first steps did",
+        crate::compact::SUMMARY_PREFIX
+    );
+    {
+        let mut state = thread.sess.state.lock().await;
+        let mut items = state.history.annotated_items().to_vec();
+        // The task, then step 2, which the fallback kept, its summary, step 3 and the call.
+        items.drain(1..3);
+        items.insert(3, user(&summary));
+        let baseline = state.history.world_state_baseline().cloned();
+        let reference = state.history.reference_context_item();
+        state.history.replace_annotated(items);
+        state
+            .history
+            .set_world_state_baseline(baseline.expect("a baseline"));
+        state.history.set_reference_context_item(reference);
+    }
+    let text = thread.prepare_from("the summary", Some(2)).await;
+    assert!(text.starts_with("checkpoint accepted"), "{text}");
+    thread.record_numbered_result(&text, 4).await;
+    assert!(thread.install().await);
+    let texts = format!("{:?}", thread.history().await);
+    assert!(texts.contains("what the first steps did"), "{texts}");
+    assert!(!texts.contains("an early result the summary replaces"));
+    assert_eq!(
+        thread.call_ids().await,
+        ["call diff", "result diff", "call ckpt", "result ckpt"]
+    );
+
+    // A call that names no step replaces it with everything else.
+    let thread = thread.call_again_numbered("five", 5).await;
+    thread
+        .record_numbered_result("checkpoint rejected: no", 5)
+        .await;
+    thread
+        .record(numbered(6, finished_step("six", "more", "more work")).to_vec())
+        .await;
+    let thread = thread.call_again_numbered("seven", 7).await;
+    // The summary alone is nothing that a call from a step could replace.
+    let text = thread.prepare_from("the summary", Some(6)).await;
+    assert!(
+        text.starts_with("checkpoint rejected: nothing from step 6"),
+        "{text}"
+    );
+    let text = thread.prepare("the summary").await;
+    assert!(text.starts_with("checkpoint accepted"), "{text}");
+    thread.record_numbered_result(&text, 7).await;
+    assert!(thread.install().await);
+    let texts = format!("{:?}", thread.history().await);
+    assert!(!texts.contains("what the first steps did"), "{texts}");
 }
 
 #[tokio::test]

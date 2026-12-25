@@ -4182,6 +4182,74 @@ async fn interrupt_during_compaction_fallback_retry_aborts_the_turn() -> Result<
     Ok(())
 }
 
+/// A compaction replaces the history without a look at what came since its snapshot. That is safe
+/// only because what comes from outside waits on the running turn, and is recorded after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_item_injected_during_a_compaction_is_recorded_after_it() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = start_mock_server().await;
+    let summary = sse(vec![
+        ev_assistant_message("summary", SUMMARY_TEXT),
+        ev_completed("r2"),
+    ]);
+    let answer = |id: &str| sse_response(sse(vec![ev_completed(id)]));
+    let requests = mount_response_sequence(
+        &server,
+        vec![
+            sse_response(sse(vec![
+                ev_assistant_message("answer", FIRST_REPLY),
+                ev_completed_with_tokens("r1", /*total_tokens*/ 500),
+            ])),
+            sse_response(summary).set_delay(std::time::Duration::from_secs(1)),
+            answer("r3"),
+            answer("r4"),
+        ],
+    )
+    .await;
+    let provider = local_compaction_provider(&server);
+    let test = test_codex()
+        .with_config(move |config| {
+            config.model_provider = provider;
+            config.model_auto_compact_token_limit = Some(200);
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    test.submit_text_turn("first").await?;
+    let next = TurnInputRequest::user_input(vec![UserInput::Text {
+        text: "second".into(),
+        text_elements: Vec::new(),
+    }]);
+    test.codex.start_or_steer_turn(next).await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::ItemStarted(item) if matches!(item.item, TurnItem::ContextCompaction(_)))
+    })
+    .await;
+    let late = "a late item";
+    test.codex
+        .inject_response_items(vec![responses::user_message_item(late)])
+        .await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+
+    let requests = requests.requests();
+    assert!(
+        !requests[1]
+            .message_input_texts("user")
+            .contains(&late.to_string())
+    );
+    let texts = requests
+        .last()
+        .expect("a request")
+        .message_input_texts("user");
+    let place = |part: &str| texts.iter().position(|text| text.contains(part));
+    assert!(place(SUMMARY_TEXT).is_some(), "{texts:?}");
+    assert!(place(late) > place(SUMMARY_TEXT), "{texts:?}");
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manual_local_compaction_retries_only_when_the_error_allows_it() -> Result<()> {
     skip_if_no_network!(Ok(()));

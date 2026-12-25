@@ -755,9 +755,8 @@ keeps the user's messages within the usual 20,000-token budget, the project
 instructions rendered again, the last step before the call in which
 something ran, and the call with its result, each with the reasoning the
 model sent with it. A rejected `checkpoint` call is not such a step, so a second
-attempt keeps the same work as the first. Nor is a group that was refused as a
-whole, or calls that a message kept from starting. A single call that was refused
-for its arguments still counts as one. The summary stays in the call's arguments and is never
+attempt keeps the same work as the first. Nor is a call or a group that was
+refused, or calls that a message kept from starting. The summary stays in the call's arguments and is never
 a user message. The tool's description tells the model to consider it only
 once the reading passes about 80%, and the meter's cue starts at 85%. In live
 runs the cue is what the model acted on.
@@ -823,7 +822,8 @@ the named step on, the usual rules choose what stays: the user's messages
 within the budget, the last step before the call in which something ran, and
 the call with its result. Context that Skel recorded after the named step,
 such as a settings change, stays too, because nothing renders the
-instructions again. A call without `from_step` works as before.
+instructions again. The summary of an earlier fallback stays too, since it stands
+for steps before the named one. A call without `from_step` works as before.
 
 ```text
 checkpoint accepted: your summary in this call replaces the conversation from step 12 on, and earlier steps stay; continue from its next step. context: 61,400 of 244,800 tokens (25%), step 31

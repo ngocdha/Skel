@@ -123,8 +123,9 @@ pub(crate) struct App {
     /// What the transcript shows only a part of, the newest first, and how many of those are of the
     /// last turn.
     pub(crate) folds: VecDeque<Fold>,
-    /// An effort asked for that Core has yet to confirm. What is sent after it has it.
-    pub(crate) asked_effort: Option<String>,
+    /// The efforts asked for that Core has yet to confirm, the oldest first. It confirms each in
+    /// turn, and what is sent after the last one has that.
+    pub(crate) asked_efforts: VecDeque<String>,
     /// `/compact` was asked for, and its turn has yet to begin.
     pub(crate) compact_asked: bool,
     /// What the person said beside a no, until the call it was for says that it was refused.
@@ -199,7 +200,7 @@ impl App {
             composer: Composer::default(),
             effort: session.effort.clone(),
             folds: VecDeque::new(),
-            asked_effort: None,
+            asked_efforts: VecDeque::new(),
             compact_asked: false,
             refused: None,
             allowed_whole: None,
@@ -423,7 +424,7 @@ impl App {
             started: false,
             stopping: false,
             // Core does what it is asked in order.
-            effort: self.asked_effort.clone().or_else(|| self.effort.clone()),
+            effort: self.next_effort().cloned(),
             compacts: false,
             calls: 0,
             used: self.usage,
@@ -601,7 +602,7 @@ impl App {
             Event::Warning(text) => self.warned(text),
             // The rule over the composer says it, and from when on.
             Event::Effort(effort) => {
-                self.asked_effort = None;
+                self.asked_efforts.pop_front();
                 self.effort = Some(effort).filter(|effort| !effort.is_empty());
             }
             Event::Error { text, cause } => {

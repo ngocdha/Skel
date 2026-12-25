@@ -88,6 +88,86 @@ async fn interrupt_long_running_tool_emits_turn_aborted() {
     codex.submit(Op::CleanBackgroundTerminals).await.unwrap();
 }
 
+/// A turn that waits for a command that would run for a minute. A second request gets an answer.
+async fn turn_waiting_for_a_command() -> (TestCodex, wiremock::MockServer) {
+    let args = json!({"cmd": "sleep 60", "yield_time_ms": 60_000}).to_string();
+    let server = start_mock_server().await;
+    let call = sse(vec![
+        ev_function_call("call_sleep", "exec_command", &args),
+        ev_completed("one"),
+    ]);
+    mount_sse_sequence(&server, vec![call, sse_completed("two")]).await;
+    let fixture = test_codex().build(&server).await.expect("a session");
+    let first = TurnInputRequest::user_input(vec![UserInput::Text {
+        text: "start sleep".into(),
+        text_elements: Vec::new(),
+    }]);
+    let begun = fixture.codex.start_or_steer_turn(first).await;
+    begun.expect("a turn");
+    wait_for_event(&fixture.codex, |ev| {
+        matches!(ev, EventMsg::ExecCommandBegin(_))
+    })
+    .await;
+    (fixture, server)
+}
+
+/// Skel's interface sends a message right after a stop. The stop is over before Core takes it, or
+/// it would go to the turn that ends and be lost with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_right_after_an_interrupt_starts_the_next_turn() {
+    let (fixture, _server) = turn_waiting_for_a_command().await;
+    let codex = &fixture.codex;
+    codex.submit(Op::Interrupt).await.unwrap();
+    let next = TurnInputRequest::user_input(vec![UserInput::Text {
+        text: "go on".into(),
+        text_elements: Vec::new(),
+    }]);
+    let submitted = codex.start_or_steer_turn(next).await.unwrap();
+    let codex_core::TurnInputSubmission::Started { turn_id, .. } = submitted else {
+        panic!("it went to the turn that was stopped: {submitted:?}");
+    };
+    let aborted = wait_for_event_match(codex, |ev| match ev {
+        EventMsg::TurnAborted(aborted) => Some(aborted.turn_id.clone()),
+        _ => None,
+    })
+    .await;
+    assert_ne!(aborted, Some(turn_id.clone()));
+    let completed = wait_for_event_match(codex, |ev| match ev {
+        EventMsg::TurnComplete(completed) => Some(completed.turn_id.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(completed, turn_id);
+    codex.submit(Op::CleanBackgroundTerminals).await.unwrap();
+}
+
+/// Skel's `/compact` counts on this too: it asks for no stop of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compaction_stops_the_running_turn_and_takes_its_place() {
+    let (fixture, _server) = turn_waiting_for_a_command().await;
+    let codex = &fixture.codex;
+    let compaction = codex.submit(Op::Compact).await.unwrap();
+    let aborted = wait_for_event_match(codex, |ev| match ev {
+        EventMsg::TurnAborted(aborted) => Some(aborted.clone()),
+        EventMsg::Error(error) => panic!("the compaction was refused: {error:?}"),
+        _ => None,
+    })
+    .await;
+    assert_eq!(
+        aborted.reason,
+        codex_protocol::protocol::TurnAbortReason::Replaced
+    );
+    assert_ne!(aborted.turn_id, Some(compaction.clone()));
+    let started = wait_for_event_match(codex, |ev| match ev {
+        EventMsg::TurnStarted(started) => Some(started.turn_id.clone()),
+        _ => None,
+    })
+    .await;
+    assert_eq!(started, compaction);
+    wait_for_event(codex, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
+    codex.submit(Op::CleanBackgroundTerminals).await.unwrap();
+}
+
 const CHILD_RESULT: &str = "the original worker found the issue";
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

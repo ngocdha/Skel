@@ -68,6 +68,10 @@ impl Hosted {
             panic!("no place");
         };
         let (down, downs) = mpsc::channel();
+        // As one that is connected.
+        let mut door = self.ui.entrance.door();
+        door.downs.insert(number, down.clone());
+        drop(door);
         let inbox = self.ui.entrance.inbox.clone();
         Terminal {
             number,
@@ -337,6 +341,99 @@ fn what_was_said_last_is_heard_before_the_end() {
                 error: error.clone(),
             }
     });
+}
+
+/// The other end of a terminal's connection to `hosted`, which has its place.
+#[cfg(unix)]
+fn connected(hosted: &Hosted) -> std::os::unix::net::UnixStream {
+    let Claim::Yes(number) = hosted.claim(None, true) else {
+        panic!("no place");
+    };
+    let (mine, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    mine.set_read_timeout(Some(SOON)).unwrap();
+    hosted.ui.entrance.attach(theirs, number, None).unwrap();
+    mine
+}
+
+#[cfg(unix)]
+fn hears(stream: &mut std::os::unix::net::UnixStream, last: impl Fn(&Down) -> bool) {
+    while !last(&crate::wire::receive(stream).unwrap()) {}
+}
+
+#[cfg(unix)]
+#[test]
+fn a_terminal_let_in_as_the_session_ends_hears_how() {
+    let hosted = Hosted::new(true);
+    let over = |down: &Down| matches!(down, Down::Over { code: 3, .. });
+    // One that has not said that it is ready, and one that has the place and no connection yet.
+    let mut early = connected(&hosted);
+    let Claim::Yes(number) = hosted.claim(None, true) else {
+        panic!("no place");
+    };
+    let entrance = hosted.ui.entrance();
+    hosted.ui.finish().over(3, None);
+    hears(&mut early, over);
+    drop(early);
+    let (mut late, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    assert!(entrance.occupied());
+    entrance.attach(theirs, number, None).unwrap();
+    hears(&mut late, over);
+    drop(late);
+    let deadline = Instant::now() + SOON;
+    while entrance.occupied() {
+        assert!(
+            Instant::now() < deadline,
+            "it waits for terminals that left"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_terminal_that_leaves_slowly_is_waited_for() {
+    let hosted = Hosted::new(true);
+    let entrance = hosted.ui.entrance();
+    let mut slow = connected(&hosted);
+    let own = hosted.comes(true);
+    own.here();
+    own.shows("/ commands ·");
+    // It lost its place, and has not read that yet: the session can end, but not its process.
+    entrance.release(own.number);
+    assert!(!entrance.attached() && entrance.occupied());
+    entrance.over(Down::Over {
+        code: 0,
+        error: None,
+    });
+    hears(&mut slow, |down| matches!(down, Down::Over { .. }));
+}
+
+#[test]
+fn two_visitors_prompts_are_kept_apart() {
+    let hosted = Hosted::new(true);
+    let first = hosted.comes(false);
+    let second = hosted.comes(true);
+    // The earlier one's is passed on later.
+    for (of, text) in [(&second, "mine"), (&first, "late")] {
+        let prompt = Input::Prompt(of.number, text.into());
+        of.inbox.send(prompt).unwrap();
+    }
+    first.here();
+    second.here();
+    assert_eq!(hosted.next(), Request::Say("mine".into()));
+}
+
+#[test]
+fn a_session_whose_first_terminal_never_came_goes_on_for_another() {
+    let hosted = Hosted::new(true);
+    let first = hosted.comes(false);
+    let _second = hosted.comes(true);
+    assert!(!hosted.ui.entrance.give_up(first.number));
+    assert!(!hosted.ui.entrance.closed());
+    let hosted = Hosted::new(true);
+    let first = hosted.comes(false);
+    assert!(hosted.ui.entrance.give_up(first.number));
+    assert_eq!(hosted.claim(None, false), Claim::Closed);
 }
 
 fn control(c: char) -> Up {

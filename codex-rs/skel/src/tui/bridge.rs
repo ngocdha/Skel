@@ -104,9 +104,6 @@ struct Over {
 struct Told {
     turn: String,
     text: String,
-    /// It began the turn, which reads it whatever happens. The same words can be said again
-    /// before it does, so it is told apart by its place.
-    began: bool,
 }
 
 /// What is to be done, in order.
@@ -289,14 +286,12 @@ impl Bridge {
     pub(super) fn said(&mut self, text: String, outcome: Result<TurnInputSubmission, String>) {
         let why = match outcome {
             Ok(TurnInputSubmission::Steered { turn_id: turn, .. }) => {
-                let began = false;
-                self.unread.push(Told { turn, text, began });
+                self.unread.push(Told { turn, text });
                 return;
             }
             Ok(TurnInputSubmission::Started { turn_id: turn, .. }) => {
                 self.expected = Some(turn.clone());
-                let began = true;
-                self.unread.push(Told { turn, text, began });
+                self.unread.push(Told { turn, text });
                 return;
             }
             // Only what one agent tells another.
@@ -404,7 +399,9 @@ impl Bridge {
             }
             EventMsg::UserMessage(e) => {
                 let mut unread = self.unread.iter();
-                if let Some(at) = unread.position(|t| t.turn == turn && t.text == e.message) {
+                if let Some(at) =
+                    unread.position(|t| t.turn == turn && t.text.trim() == e.message.trim())
+                {
                     self.unread.remove(at);
                 }
                 self.show(Event::Heard(e.message));
@@ -795,9 +792,9 @@ impl Bridge {
             Call::Cut => true,
         });
         self.escalated.retain(|id| self.calls.contains_key(id));
+        // The one that began the turn is among them when the turn failed before Core recorded it.
         let unread = self.unread.extract_if(.., |told| told.turn == turn);
-        let unread = unread.filter(|told| !told.began).map(|told| told.text);
-        let unread = unread.collect();
+        let unread = unread.map(|told| told.text).collect();
         self.show(Event::TurnEnded { end, unread });
     }
 

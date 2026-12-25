@@ -340,7 +340,7 @@ fn a_step_that_did_nothing_is_told_from_the_recorded_text() {
     // The same words count for nothing where a file or a command printed them.
     for text in [
         "checkpoint rejected: printed by a command".to_string(),
-        invalid.clone(),
+        invalid,
         format!("Wall time: 1.0 seconds\nOutput:\n{NOT_STARTED}"),
         format!("{NO_CALL_RAN}\nmore of the file"),
     ] {

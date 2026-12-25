@@ -68,6 +68,10 @@ static FIRST: Mutex<Option<UnixStream>> = Mutex::new(None);
 pub fn prepare() -> anyhow::Result<()> {
     *lock(&PATH) = std::env::var_os("PATH");
     if std::env::args_os().nth(1).as_deref() != Some(HOST.as_ref()) {
+        let comes = |word: std::ffi::OsString| word.as_encoded_bytes().starts_with(b"--visitor=");
+        if std::env::args_os().any(comes) {
+            crate::terminal::interrupts_end_this();
+        }
         return Ok(());
     }
     let null = std::fs::File::open("/dev/null").context("open /dev/null")?;
@@ -567,6 +571,49 @@ fn log(home: &Path, thread: &ThreadId) -> PathBuf {
     home.join("detached").join(format!("{thread}.log"))
 }
 
+/// Keeps the names in `folder` as they are while it lives: one process looks whose a file is and
+/// removes it, and the next one of the same session puts its own there. `None` when another process
+/// holds them for too long, such as one that is stopped.
+fn names(folder: &Path) -> Option<std::fs::File> {
+    let folder = std::fs::File::open(folder).ok()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while folder.try_lock().is_err() {
+        if Instant::now() > deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Some(folder)
+}
+
+/// Removes the file at `path` if it is the one with this inode.
+fn remove_own(path: &Path, inode: u64) {
+    let Some(_names) = path.parent().and_then(names) else {
+        return;
+    };
+    if std::fs::symlink_metadata(path).is_ok_and(|file| file.ino() == inode) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// A new file for the log. The process that had the session before may still be about to remove its
+/// own, which it can tell from this one.
+fn new_log(path: &Path) -> anyhow::Result<std::fs::File> {
+    let _names = path.parent().and_then(names);
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => {
+            return Err(err).context(format!("remove {}", path.display()));
+        }
+        _ => {}
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .with_context(|| format!("open {}", path.display()))
+}
+
 /// A session's own process, as the others see it.
 pub struct Host {
     first: Option<UnixStream>,
@@ -591,10 +638,7 @@ struct Socket {
 impl Drop for Socket {
     fn drop(&mut self) {
         self.accepts.abort();
-        let own = std::fs::symlink_metadata(&self.path).is_ok_and(|file| file.ino() == self.inode);
-        if own {
-            let _ = std::fs::remove_file(&self.path);
-        }
+        remove_own(&self.path, self.inode);
     }
 }
 
@@ -603,14 +647,7 @@ impl Host {
         let first = lock(&FIRST).take().context("no terminal waits")?;
         let log = log(home, thread);
         std::fs::create_dir_all(home.join("detached"))?;
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&log)
-            .with_context(|| format!("open {}", log.display()))?;
+        let file = new_log(&log)?;
         let (stopped, stops) = mpsc::unbounded_channel();
         Ok(Self {
             first: Some(first),
@@ -633,9 +670,17 @@ impl Host {
         entrance: Entrance,
     ) -> anyhow::Result<()> {
         let mut first = self.first.take().context("no terminal waits")?;
+        // Before anyone else can come.
+        let name = visitor.as_ref().map(|visitor| visitor.name.clone());
+        let claim = entrance.claim(visitor, false);
+        if let Some(name) = name {
+            crate::ssh::remember_let_in(home, &name);
+        }
         // Core holds the session's lock, so no other process runs it: what is left is stale.
         let thread = ThreadId::from_string(&session.thread_id)?;
-        let path = Sockets::new(home)?.of(&thread);
+        let sockets = Sockets::new(home)?;
+        let path = sockets.of(&thread);
+        let names = names(&sockets.folder);
         match std::fs::remove_file(&path) {
             Err(err) if err.kind() != io::ErrorKind::NotFound => {
                 return Err(err).context(format!("remove {}", path.display()));
@@ -645,6 +690,7 @@ impl Host {
         let listener = tokio::net::UnixListener::bind(&path)
             .with_context(|| format!("listen at {}", path.display()))?;
         let inode = std::fs::symlink_metadata(&path)?.ino();
+        drop(names);
         let porter = Porter {
             reply: Reply {
                 wire: WIRE,
@@ -657,6 +703,7 @@ impl Host {
                 answer: Answer::Runs,
             },
             entrance: entrance.clone(),
+            home: home.to_path_buf(),
             stopped: self.stopped.clone(),
         };
         self.socket = Some(Socket {
@@ -670,11 +717,14 @@ impl Host {
         // SAFETY: both descriptors are open.
         let moved = unsafe { libc::dup2(self.file.as_raw_fd(), 2) };
         ensure!(moved == 2, "move the error output");
-        // The person can have left while the session started.
-        say(&mut first, &Ready::Started(session.thread_id.clone()))
-            .map_err(|_| Stop::CtrlC.into_error())?;
-        if let Claim::Yes(number) = entrance.claim(visitor, false) {
+        let Claim::Yes(number) = claim else {
+            return Ok(());
+        };
+        if say(&mut first, &Ready::Started(session.thread_id.clone())).is_ok() {
             entrance.attach(first, number, None)?;
+        } else if entrance.give_up(number) {
+            // The person left while the session started, and nobody took it over meanwhile.
+            return Err(Stop::CtrlC.into_error());
         }
         Ok(())
     }
@@ -696,12 +746,14 @@ impl Host {
         }
         // A terminal ends its side once it has heard. One that is stuck is not waited for long.
         let deadline = Instant::now() + ANSWERS;
-        while self.entrance.as_ref().is_some_and(Entrance::attached) && Instant::now() < deadline {
+        while self.entrance.as_ref().is_some_and(Entrance::occupied) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
         // Someone asked for these ends, and was told. Before the session opened nothing went there.
-        if whole && matches!(code, 0 | 130) || self.entrance.is_none() {
-            let _ = std::fs::remove_file(&self.log);
+        if (whole && matches!(code, 0 | 130) || self.entrance.is_none())
+            && let Ok(own) = self.file.metadata()
+        {
+            remove_own(&self.log, own.ino());
         }
         drop(self.waiting);
     }
@@ -712,6 +764,7 @@ impl Host {
 struct Porter {
     reply: Reply,
     entrance: Entrance,
+    home: PathBuf,
     stopped: mpsc::UnboundedSender<UnixStream>,
 }
 
@@ -779,8 +832,15 @@ impl Porter {
         if visit.profile != self.reply.profile {
             return say(&mut stream, &answer(Answer::OtherProfile));
         }
-        match self.entrance.claim(visit.visitor, visit.take_over) {
+        let name = visit.visitor.as_ref().map(|visitor| visitor.name.clone());
+        // An earlier process of the session may have let them in already.
+        let again = |name: &String| crate::ssh::was_let_in(&self.home, name);
+        let take_over = visit.take_over && !name.as_ref().is_some_and(again);
+        match self.entrance.claim(visit.visitor, take_over) {
             Claim::Yes(number) => {
+                if let Some(name) = name {
+                    crate::ssh::remember_let_in(&self.home, &name);
+                }
                 let welcomed = say(&mut stream, &answer(Answer::Welcome));
                 // They fail where the visitor has left already.
                 let _ = stream.set_read_timeout(None);
@@ -829,4 +889,40 @@ fn trusted(stream: &tokio::net::UnixStream) -> Option<bool> {
     }
     #[cfg(not(target_os = "linux"))]
     Some(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_process_removes_only_its_own_log() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("session.log");
+        let inode = |file: &std::fs::File| file.metadata().unwrap().ino();
+        let ends = new_log(&path).unwrap();
+        let next = new_log(&path).unwrap();
+        remove_own(&path, inode(&ends));
+        assert!(path.exists(), "it removed its successor's log");
+        remove_own(&path, inode(&next));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn names_stay_while_another_process_looks_at_them() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("session.sock");
+        std::fs::write(&path, "").unwrap();
+        let inode = path.metadata().unwrap().ino();
+        let held = names(folder.path()).unwrap();
+        let removes = std::thread::spawn({
+            let path = path.clone();
+            move || remove_own(&path, inode)
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(path.exists(), "it was removed while the names were held");
+        drop(held);
+        removes.join().unwrap();
+        assert!(!path.exists());
+    }
 }

@@ -67,6 +67,10 @@ struct Door {
     closed: bool,
     /// When a terminal last came or went.
     used: Option<SystemTime>,
+    /// The way to each terminal whose connection is open, also when it has lost its place or left.
+    downs: HashMap<u64, Sender<Down>>,
+    /// How the session ended, for those who are connected only now.
+    word: Option<Down>,
 }
 
 /// A person's `skel --ssh`, whose connections can be lost and made again.
@@ -147,6 +151,37 @@ impl Entrance {
         }
     }
 
+    /// The terminal with this number, which had the place, never came. The session takes no other
+    /// one then, unless another has the place already; whether it takes none.
+    pub fn give_up(&self, number: u64) -> bool {
+        let mut door = self.door();
+        door.holder.take_if(|(holder, _)| *holder == number);
+        door.closed |= door.holder.is_none();
+        door.closed
+    }
+
+    /// The connection of the terminal with this number is read to its end.
+    #[cfg(unix)]
+    fn disconnected(&self, number: u64) {
+        self.door().downs.remove(&number);
+        self.release(number);
+    }
+
+    /// Whether a terminal has yet to hear all that it was sent, or is about to be connected.
+    pub fn occupied(&self) -> bool {
+        let door = self.door();
+        door.holder.is_some() || !door.downs.is_empty()
+    }
+
+    /// The last word for all that are connected, and for those who will be.
+    fn over(&self, word: Down) {
+        let mut door = self.door();
+        for down in door.downs.values() {
+            let _ = down.send(word.clone());
+        }
+        door.word = Some(word);
+    }
+
     pub fn attached(&self) -> bool {
         self.door().holder.is_some()
     }
@@ -211,8 +246,15 @@ impl Entrance {
         if let Some(prompt) = prompt {
             let _ = self.inbox.send(Input::Prompt(number, prompt));
         }
+        {
+            let mut door = self.door();
+            if let Some(word) = &door.word {
+                let _ = down.send(word.clone());
+            }
+            door.downs.insert(number, down.clone());
+        }
         let own = self.clone();
-        std::thread::Builder::new()
+        let reads = std::thread::Builder::new()
             .name("skel-from-terminal".into())
             .spawn(move || {
                 let mut reader = io::BufReader::new(stream);
@@ -222,16 +264,19 @@ impl Entrance {
                     let _ = own.inbox.send(Input::Up(number, up, down.clone()));
                 }
                 let _ = own.inbox.send(Input::Up(number, Up::Gone, down));
-                own.release(number);
-            })?;
-        Ok(())
+                own.disconnected(number);
+            });
+        if reads.is_err() {
+            self.disconnected(number);
+        }
+        reads.map(drop)
     }
 }
 
 /// The interface running. Dropping it ends it, and gives the terminal back.
 pub struct Ui {
     entrance: Entrance,
-    thread: Option<JoinHandle<Option<Sender<Down>>>>,
+    thread: Option<JoinHandle<()>>,
     /// The thread that has this process's terminal, the way to it, and what to say after it.
     own: Option<(JoinHandle<Option<String>>, Sender<Down>)>,
 }
@@ -430,14 +475,14 @@ impl Port {
     }
 }
 
-/// Runs until the person leaves or the session is over; the way to the terminal it had then.
+/// Runs until the person leaves or the session is over.
 fn run(
     mut app: App,
     taken: &mpsc::Receiver<Input>,
     door: &Entrance,
     look: &Sender<()>,
     send: &dyn Fn(Request),
-) -> Option<Sender<Down>> {
+) {
     let folder = {
         let cwd = &app.session.cwd;
         let name = cwd.file_name().unwrap_or(cwd.as_os_str());
@@ -447,7 +492,8 @@ fn run(
     let mut over = false;
     let mut lost = false;
     let mut resting = false;
-    let mut prompt: Option<(u64, String)> = None;
+    // What the persons at terminals that are not ready yet came to say, by their numbers.
+    let mut prompts: HashMap<u64, String> = HashMap::new();
     // The terminals that lost the session while their editors were open, each with its draft. More
     // than one can be on its way: whoever comes next can lose the session too.
     let mut late: Vec<(u64, String)> = vec![];
@@ -507,7 +553,7 @@ fn run(
                     None
                 }
                 Input::Prompt(number, text) => {
-                    prompt = Some((number, text));
+                    prompts.insert(number, text);
                     None
                 }
                 Input::Revoked(number) => {
@@ -521,11 +567,12 @@ fn run(
                     look.paint = look.paint.themed(app.session.theme);
                     // One that lost its place before it was ready is told so.
                     let holds = door.door().holder.as_ref().map(|(holder, _)| *holder);
+                    let prompt = prompts.remove(&number);
                     if holds == Some(number) {
                         app.shown_on(&look, now);
                         port = Some(Port::new(number, down, look, folder.clone()));
                         // Only now, so that what happened before it is among what is printed.
-                        if let Some((_, text)) = prompt.take_if(|(own, _)| *own == number) {
+                        if let Some(text) = prompt {
                             app.say(text, now);
                             app.seen(now);
                         }
@@ -561,6 +608,9 @@ fn run(
                     },
                     // From a terminal that lost its place. Only what its person wrote counts.
                     _ => {
+                        if up == Up::Gone {
+                            prompts.remove(&number);
+                        }
                         let left = matches!(up, Up::Edited { .. } | Up::Gone);
                         let at = late.iter().position(|(own, _)| left && *own == number);
                         let draft = at.map(|at| late.remove(at));
@@ -630,7 +680,6 @@ fn run(
         () if app.anew => Request::Anew,
         () => Request::Quit,
     });
-    port.map(|port| port.down)
 }
 
 /// What the terminal that shows the session says.
@@ -671,33 +720,35 @@ impl Ui {
         self.entrance.clone()
     }
 
-    fn end(&mut self) -> Option<Sender<Down>> {
+    fn end(&mut self) {
         self.entrance.close(true);
         self.send(Event::Quit);
-        self.thread.take()?.join().ok().flatten()
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 
-    /// Ends the interface. The terminal that shows it, if one does, waits for the last word.
+    /// Ends the interface. The terminals that are connected wait for the last word.
     pub fn finish(mut self) -> Last {
-        Last(self.end())
+        self.end();
+        Last(self.entrance.clone())
     }
 }
 
-/// The way to the terminal that a session had as it ended.
-pub struct Last(Option<Sender<Down>>);
+/// The way to the terminals that a session had as it ended.
+pub struct Last(Entrance);
 
 impl Last {
-    /// The session's process is done. The terminal ends with the same status.
+    /// The session's process is done. Its terminals end with the same status, one that was let in
+    /// too late to be shown anything too.
     pub fn over(self, code: u8, error: Option<String>) {
-        if let Some(down) = self.0 {
-            let _ = down.send(Down::Over { code, error });
-        }
+        self.0.over(Down::Over { code, error });
     }
 }
 
 impl Drop for Ui {
     fn drop(&mut self) {
-        drop(self.end());
+        self.end();
         let Some((own, way)) = self.own.take() else {
             return;
         };
