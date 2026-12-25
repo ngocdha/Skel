@@ -58,6 +58,16 @@ multi_agent = false
 class Cli:
     binary: str
     kind: str
+    codex: bool = False
+
+    @property
+    def own(self):
+        """Whether the model gets Skel's own prompt and tools."""
+        return self.kind == "skel" and not self.codex
+
+    @property
+    def options(self):
+        return ["--codex-defaults"] if self.codex else []
 
     def args(self, prompt, *, ephemeral=False, resume=None):
         profile = ["--profile", "freehand", "--json"]
@@ -67,7 +77,9 @@ class Cli:
             cmd += profile + flags
             if resume:
                 cmd += ["resume", resume]
-        elif resume:
+            return cmd + ([prompt] if prompt is not None else [])
+        profile += self.options
+        if resume:
             cmd = [self.binary, "resume", *profile, resume]
         else:
             cmd = [self.binary, "exec", *profile, *flags]
@@ -77,13 +89,19 @@ class Cli:
 def add_cli_options(parser):
     parser.add_argument("--cli", choices=["stock", "skel"], default="stock")
     parser.add_argument("--binary", help="Executable path or command on PATH")
+    parser.add_argument(
+        "--codex-defaults",
+        action="store_true",
+        help="run Skel with Codex's prompt and tools",
+    )
 
 
 def select_cli(parser, args):
     binary = shutil.which(args.binary or ("codex" if args.cli == "stock" else "skel"))
     if not binary:
         parser.error("executable not found, specify --binary")
-    return Cli(str(Path(binary).resolve()), args.cli)
+    codex = getattr(args, "codex_defaults", False)
+    return Cli(str(Path(binary).resolve()), args.cli, codex)
 
 
 # Skel's summary request ends with this prompt. On stateless routes it also
@@ -123,7 +141,7 @@ def reply(
             "call_id": call_id,
             "name": tool,
             "arguments": json.dumps(
-                arguments or {"cmd": "printf profile_smoke", "login": False}
+                arguments or {"cmd": "printf profile_smoke"}
             ),
         }
     if patch:

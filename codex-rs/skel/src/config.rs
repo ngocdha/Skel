@@ -94,13 +94,29 @@ pub(crate) const OPTIONAL: &[Feature] = &[
     Feature::SkelCheckpoint,
     Feature::SkelFromStep,
 ];
-/// On by default for `hosted_responses`, the route tuned for DeepSeek.
-pub(crate) const DEEPSEEK_DEFAULTS: &[Feature] = &[
+/// What Skel has in place of Codex's own. `skel_from_step` is an argument of
+/// `checkpoint`.
+const OWN: [Feature; 4] = [
     Feature::SkelTools,
     Feature::SkelPrompt,
     Feature::SkelCheckpoint,
+    Feature::SkelFromStep,
 ];
 const DEVICE_DISABLED: &[Feature] = &[Feature::SystemProxyFallback, Feature::RespectSystemProxy];
+
+/// Codex's prompt and tools in place of Skel's, for `--codex-defaults`. It wins over
+/// the profile, as an option does.
+pub(crate) fn use_codex_defaults(config: &mut Config) -> anyhow::Result<()> {
+    for feature in OWN {
+        config.features.set_enabled(feature, false)?;
+        ensure!(
+            !config.features.enabled(feature),
+            "managed features.{} conflicts with --codex-defaults",
+            feature.key()
+        );
+    }
+    Ok(())
+}
 
 fn supported(feature: Feature) -> bool {
     feature.default_enabled() || OPTIONAL.contains(&feature)
@@ -452,13 +468,6 @@ impl Route {
                     && cfg.service_tier.is_none(),
                 "Chat Completions cannot use Responses settings, reasoning, verbosity or service tiers"
             );
-            // Chat work is paused, so the checkpoint and meter are checked on
-            // the Responses routes only.
-            ensure!(
-                features.get(Feature::SkelCheckpoint.key()) != Some(&true),
-                "Chat routes cannot enable features.{}",
-                Feature::SkelCheckpoint.key()
-            );
         }
         Ok(())
     }
@@ -797,18 +806,6 @@ pub async fn load(
             config.respect_system_proxy = false;
         }
     }
-    if route == Route::CustomResponses {
-        // The Phase 5 prompt, tools and checkpoint passed the live DeepSeek
-        // checks on this route, so they are its defaults. A profile, project
-        // or managed layer that names one of the settings keeps its own value.
-        let named = config.config_layer_stack.effective_config();
-        let named = named.get("features").and_then(|f| f.as_table());
-        for feature in DEEPSEEK_DEFAULTS {
-            if named.is_none_or(|features| !features.contains_key(feature.key())) {
-                config.features.set_enabled(*feature, true)?;
-            }
-        }
-    }
     // No Skel endpoint has qualified for overlapping dispatch with streaming.
     config.response_process_mode = ResponseProcessMode::AfterCompleteResponse;
     // Inference credentials must stay out of shell tools on every route.
@@ -914,12 +911,6 @@ pub async fn load(
         !config.bundled_skills_enabled()
             && config.features.enabled(Feature::SkipHostSkillDiscovery),
         "managed policy requires skills, which Skel does not offer"
-    );
-    ensure!(
-        config.model_provider.wire_api != WireApi::Chat
-            || !config.features.enabled(Feature::SkelCheckpoint),
-        "Chat routes cannot enable features.{}",
-        Feature::SkelCheckpoint.key()
     );
     // `from_step` is an argument of the `checkpoint` tool and reads its step
     // numbers off the meter, so it has nothing to work with on its own.
@@ -1106,8 +1097,10 @@ fn refuse_project_permissions(
     projects: &[AbsolutePathBuf],
 ) -> anyhow::Result<()> {
     let changed_feature = OPTIONAL.iter().any(|feature| {
-        !DEEPSEEK_DEFAULTS.contains(feature)
-            && config.features.enabled(*feature) != own.features.enabled(*feature)
+        !matches!(
+            feature,
+            Feature::SkelTools | Feature::SkelPrompt | Feature::SkelCheckpoint
+        ) && config.features.enabled(*feature) != own.features.enabled(*feature)
     });
     let mut rules = None;
     for folder in projects {
@@ -1334,50 +1327,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_chat_route_refuses_the_checkpoint_setting() -> anyhow::Result<()> {
-        let temp = tempfile::tempdir()?;
-        let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
-        std::fs::write(
-            home.join("config.toml"),
-            r#"
-[model_providers.hosted_chat]
-name = "Hosted fixture"
-base_url = "https://chat.fixture.invalid/v1/"
-wire_api = "chat"
-env_key = "HOSTED_CHAT_API_KEY"
-"#,
-        )?;
-        let profile = "model = 'fixture'\nmodel_provider = 'hosted_chat'\n";
-        let load_with = |features: &str| {
-            std::fs::write(
-                home.join("test.config.toml"),
-                format!("{profile}{features}"),
-            )
-            .map(|()| {
-                Box::pin(load(
-                    home.clone(),
-                    "test".parse().expect("profile name"),
-                    Arg0DispatchPaths::default(),
-                    true,
-                    None,
-                ))
-            })
-        };
-        let error = load_with("[features]\nskel_checkpoint = true\n")?
-            .await
-            .expect_err("Chat work is paused");
-        assert!(
-            format!("{error:#}").contains("Chat routes cannot enable features.skel_checkpoint"),
-            "{error:#}"
-        );
-        // Naming it off, or not at all, loads as before.
-        load_with("[features]\nskel_checkpoint = false\n")?.await?;
-        let config = load_with("")?.await?;
-        assert!(!config.features.enabled(Feature::SkelCheckpoint));
-        Ok(())
-    }
-
-    #[tokio::test]
     async fn hosted_chat_is_pinned_without_device_or_responses_access() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
         let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
@@ -1543,126 +1492,80 @@ stream_max_retries = 4
     }
 
     #[tokio::test]
-    async fn phase_5_is_on_by_default_only_for_hosted_responses() -> anyhow::Result<()> {
-        let hosted = r#"
-[model_providers.hosted_responses]
-name = "Hosted fixture"
-base_url = "https://responses.fixture.invalid/v1"
-wire_api = "responses"
-env_key = "HOSTED_RESPONSES_API_KEY"
-"#;
-        let device = r#"
-[model_providers.fixture]
-name = "fixture"
-base_url = "http://127.0.0.1:9999/v1"
-"#;
+    async fn skels_prompt_tools_and_checkpoint_are_the_default() -> anyhow::Result<()> {
         use codex_core_api::Config;
-        use codex_core_api::Feature;
-        let on = |config: &Config| {
-            (
-                config.features.enabled(Feature::SkelTools),
-                config.features.enabled(Feature::SkelPrompt),
-                config.features.enabled(Feature::SkelCheckpoint),
-            )
-        };
-        for (providers, id, profile, expected) in [
-            (hosted, "hosted_responses", "", (true, true, true)),
-            (
-                hosted,
-                "hosted_responses",
-                "[features]\nskel_tools = false\n",
-                (false, true, true),
-            ),
-            (
-                hosted,
-                "hosted_responses",
-                "[features]\nskel_prompt = false\n",
-                (true, false, true),
-            ),
-            // Threads from before the checkpoint default resume with this.
-            (
-                hosted,
-                "hosted_responses",
-                "[features]\nskel_checkpoint = false\n",
-                (true, true, false),
-            ),
-            (device, "fixture", "", (false, false, false)),
-            (
-                device,
-                "fixture",
-                "[features]\nskel_tools = true\n",
-                (true, false, false),
-            ),
-        ] {
+        let provider =
+            |id: &str, more: &str| format!("[model_providers.{id}]\nname = \"fixture\"\n{more}");
+        let hosted = provider(
+            "hosted_responses",
+            "base_url = \"https://responses.fixture.invalid/v1\"\nenv_key = \"HOSTED_RESPONSES_API_KEY\"\n",
+        );
+        let hosted_chat = provider(
+            "hosted_chat",
+            "base_url = \"https://chat.fixture.invalid/v1/\"\nwire_api = \"chat\"\nenv_key = \"HOSTED_CHAT_API_KEY\"\n",
+        );
+        let device = provider("device", "base_url = \"http://127.0.0.1:9999/v1\"\n");
+        let device_chat = provider(
+            "device_chat",
+            "base_url = \"http://127.0.0.1:9999/v1\"\nwire_api = \"chat\"\n",
+        );
+        let load_with = async |providers: &str, id: &str, features: &str| {
             let temp = tempfile::tempdir()?;
             let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
             std::fs::write(home.join("config.toml"), providers)?;
             std::fs::write(
                 home.join("test.config.toml"),
-                format!("model = 'fixture'\nmodel_provider = '{id}'\n{profile}"),
+                format!("model = 'fixture'\nmodel_provider = '{id}'\n[features]\n{features}"),
             )?;
-            let config = Box::pin(load(
+            let profile = "test".parse()?;
+            Box::pin(load(
                 home,
-                "test".parse()?,
+                profile,
                 Arg0DispatchPaths::default(),
                 true,
                 None,
             ))
-            .await?;
-            assert_eq!(on(&config), expected, "{id} with {profile:?}");
-            // No route turns on `from_step`.
-            assert!(!config.features.enabled(Feature::SkelFromStep));
+            .await
+        };
+        let on = |config: &Config| super::OWN.map(|feature| config.features.enabled(feature));
+
+        for (providers, id) in [
+            ("", "openai"),
+            (&hosted, "hosted_responses"),
+            (&hosted_chat, "hosted_chat"),
+            (&device, "device"),
+            (&device_chat, "device_chat"),
+        ] {
+            let mut config = load_with(providers, id, "").await?;
+            // `from_step` is the only one to ask for.
+            assert_eq!(on(&config), [true, true, true, false], "{id}");
+            super::use_codex_defaults(&mut config)?;
+            assert_eq!(on(&config), [false; 4], "{id}");
+        }
+        for (features, expected) in [
+            ("skel_tools = false", [false, true, true, false]),
+            ("skel_prompt = false", [true, false, true, false]),
+            ("skel_checkpoint = false", [true, true, false, false]),
+            ("skel_from_step = true", [true, true, true, true]),
+        ] {
+            let mut config = load_with(&device, "device", features).await?;
+            assert_eq!(on(&config), expected, "{features}");
+            super::use_codex_defaults(&mut config)?;
+            assert_eq!(on(&config), [false; 4], "{features}");
         }
 
         // `skel_from_step` is an argument of `checkpoint`, so it needs it.
-        let from_step = "[features]\nskel_from_step = true\n";
-        for (providers, id, profile, loads) in [
-            (hosted, "hosted_responses", from_step.to_string(), true),
-            (
-                hosted,
-                "hosted_responses",
-                format!("{from_step}skel_checkpoint = false\n"),
-                false,
-            ),
-            (device, "fixture", from_step.to_string(), false),
-            (
-                device,
-                "fixture",
-                format!("{from_step}skel_checkpoint = true\n"),
-                true,
-            ),
-        ] {
-            let temp = tempfile::tempdir()?;
-            let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
-            std::fs::write(home.join("config.toml"), providers)?;
-            std::fs::write(
-                home.join("test.config.toml"),
-                format!("model = 'fixture'\nmodel_provider = '{id}'\n{profile}"),
-            )?;
-            let loaded = Box::pin(load(
-                home,
-                "test".parse()?,
-                Arg0DispatchPaths::default(),
-                true,
-                None,
-            ))
-            .await;
-            match loaded {
-                Ok(config) => {
-                    assert!(loads, "{id} with {profile:?}");
-                    assert!(config.features.enabled(Feature::SkelFromStep));
-                    assert!(config.features.enabled(Feature::SkelCheckpoint));
-                }
-                Err(error) => {
-                    assert!(!loads, "{id} with {profile:?}: {error:#}");
-                    assert!(
-                        format!("{error:#}")
-                            .contains("features.skel_from_step needs features.skel_checkpoint"),
-                        "{error:#}"
-                    );
-                }
-            }
-        }
+        let error = load_with(
+            &device,
+            "device",
+            "skel_from_step = true\nskel_checkpoint = false",
+        )
+        .await
+        .expect_err("nothing to replace from");
+        assert!(
+            format!("{error:#}").contains("features.skel_from_step needs features.skel_checkpoint"),
+            "{error:#}"
+        );
         Ok(())
     }
 

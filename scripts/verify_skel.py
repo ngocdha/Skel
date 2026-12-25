@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import pty
+import re
 import select
 import signal
 import stat
@@ -74,6 +75,26 @@ TEMPORARY = 'printf x > "$TMPDIR/scratch.txt"'
 def require(condition, category, detail):
     if not condition:
         raise RuntimeError(f"{category}: {detail}")
+
+
+METER = re.compile(
+    r"\ncontext: [\d,]+ of [\d,]+ tokens \(\d+%\)(?:\. Past \d+%: call checkpoint\.)?\Z"
+)
+
+
+def unmetered(text):
+    """The last result of a step without its meter, which has to be there."""
+    require(METER.search(text), "meter", repr(text[-120:]))
+    return METER.sub("", text)
+
+
+def next_page(output):
+    """Where `read` says to go on: in words from Skel's own tool, in JSON from Codex's."""
+    if output.startswith("{"):
+        return json.loads(output)["next_offset"]
+    found = re.search(r"^\[More lines: continue with offset=(\d+)\]$", output, re.M)
+    require(found or "[End of file]" in output, "protocol", output[-200:])
+    return found and int(found[1])
 
 
 def check_temperature(records, expected, case):
@@ -220,7 +241,7 @@ class Scenario(Fixture):
         if case == "read-pages":
             offset = 1
             if index > 1:
-                offset = json.loads(request["input"][-1]["output"])["next_offset"]
+                offset = next_page(request["input"][-1]["output"])
             if offset:
                 return 200, reply(
                     True,
@@ -238,7 +259,6 @@ class Scenario(Fixture):
                     "cmd": "printf approved_command",
                     "sandbox_permissions": "require_escalated",
                     "justification": "Verify command approval on a harmless printf",
-                    "login": False,
                 },
             )
         if case == "interactive" and index == 3:
@@ -273,7 +293,6 @@ class Scenario(Fixture):
                 call_id=f"call_{index}",
                 arguments={
                     "cmd": commands[index - 1],
-                    "login": False,
                     "yield_time_ms": 30000,
                 },
             )
@@ -517,13 +536,19 @@ def launch(cli, server, cwd, env, case, resume=None):
     if cli.kind == "skel":
         # Skel declares apply_patch for every model, catalog entry or not.
         tools = ["exec_command", "write_stdin", "apply_patch", "read"]
+        if cli.own:
+            tools = ["exec_command", "wait_command", "checkpoint", "apply_patch", "read"]
         if case == "code-mode-model":
             require(
                 "functions.exec" not in json.dumps(first),
                 "protocol",
                 "prompt names a missing Code Mode tool",
             )
-        require(trace(first)["tools"] == tools, "protocol", "unexpected tools")
+        require(
+            trace(first)["tools"] == tools,
+            "protocol",
+            f"unexpected tools: {trace(first)['tools']}",
+        )
         shell = first["tools"][0]
         # Offer escalation only when someone can approve it.
         require(
@@ -596,21 +621,33 @@ def launch(cli, server, cwd, env, case, resume=None):
             len(requests) == 2
             and result["type"] == "function_call_output"
             and result["call_id"] == "call_probe"
-            and json.loads(result["output"])
-            == {"content": "1: def increment(n):\n", "next_offset": 2}
+            and (
+                unmetered(result["output"])
+                == "1\tdef increment(n):\n[More lines: continue with offset=2]"
+                if cli.own
+                else json.loads(result["output"])
+                == {"content": "1: def increment(n):\n", "next_offset": 2}
+            )
             and "command.started" not in kinds,
             "protocol",
             "unexpected read result",
         )
     if case == "read-pages":
         pages = [
-            json.loads(item["output"])["content"]
+            item["output"]
             for item in requests[-1]["input"]
             if item["type"] == "function_call_output"
         ]
+        if cli.own:
+            # Each page is its rows and a note of where to go on.
+            pages = [unmetered(page).rsplit("[", 1)[0] for page in pages]
+        else:
+            pages = [json.loads(page)["content"] for page in pages]
         lines = (cwd / "pages.txt").read_text().splitlines()
+        sign = "\t" if cli.own else ": "
         require(
-            "".join(pages) == "".join(f"{n}: {x}\n" for n, x in enumerate(lines, 1)),
+            "".join(pages)
+            == "".join(f"{n}{sign}{x}\n" for n, x in enumerate(lines, 1)),
             "protocol",
             f"{len(pages)} read pages lost or repeated lines",
         )
@@ -742,7 +779,7 @@ def interactive(cli, server, cwd, env):
     master, slave = pty.openpty()
     try:
         with subprocess.Popen(
-            [cli.binary, "--profile", "freehand"],
+            [cli.binary, "--profile", "freehand", *cli.options],
             cwd=cwd,
             env=env,
             stdin=slave,
@@ -800,7 +837,7 @@ def blocked_prompt(cli, server, cwd, env):
     master, slave = pty.openpty()
     try:
         with subprocess.Popen(
-            [cli.binary, "--profile", "freehand"],
+            [cli.binary, "--profile", "freehand", *cli.options],
             cwd=cwd,
             env=env,
             stdin=slave,
@@ -906,7 +943,7 @@ def failed_prompt(cli, server, cwd, env):
     master, slave = pty.openpty()
     try:
         with subprocess.Popen(
-            [cli.binary, "--profile", "freehand"],
+            [cli.binary, "--profile", "freehand", *cli.options],
             cwd=cwd,
             env=env,
             stdin=slave,

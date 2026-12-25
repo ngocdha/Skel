@@ -3,6 +3,7 @@
 use super::super::rmcp_client::remote_aware_environment_id;
 use anyhow::Result;
 use codex_core::CodexThread;
+use codex_core::TurnAdmissionState;
 use codex_core::TurnInputRequest;
 use codex_core::config::Constrained;
 use codex_core::guardian_review::GuardianReviewResult;
@@ -57,6 +58,14 @@ pub(in crate::suite) async fn assess_with_transcript_reviewer(
     thread: &CodexThread,
     tool_call: &ResponseItem,
 ) -> codex_protocol::error::Result<GuardianReviewResult> {
+    // The event that ends a turn is sent just before the turn is cleared, and a review needs that.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while thread.turn_admission_state().await != TurnAdmissionState::Idle {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the thread's turn should have been cleared");
     thread
         .review_recorded_call(
             tool_call,

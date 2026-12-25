@@ -93,6 +93,10 @@ struct Args {
     /// Confirm included-only spending controls for this active ChatGPT login label.
     #[arg(long, global = true, value_name = "LABEL")]
     verified_chatgpt_account: Option<String>,
+    /// Use Codex's prompt and tools instead of Skel's own. A session keeps the ones it
+    /// began with, so to come back to it takes the same option.
+    #[arg(long, global = true)]
+    codex_defaults: bool,
     /// Write versioned JSON lines. Disables interactive approvals.
     #[arg(long, global = true)]
     json: bool,
@@ -385,6 +389,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
             profile: profile.to_string(),
             cd: args.cd,
             worktree: args.worktree,
+            codex_defaults: args.codex_defaults,
             team_credits_disabled: args.verified_team_credits_disabled,
             chatgpt_account: args.verified_chatgpt_account,
             resume,
@@ -562,6 +567,9 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     };
     let exe = paths.codex_self_exe.clone();
     let mut config = config::load(home, profile.clone(), paths, ephemeral, cd).await?;
+    if args.codex_defaults {
+        config::use_codex_defaults(&mut config)?;
+    }
     let folder = config.cwd.to_path_buf();
     let settings = config::settings(&config)?;
     // Before the thread starts, and with it the first command.
@@ -689,6 +697,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
                 detachable: host.is_some(),
                 renews: cfg!(unix) && host.is_none() && args.via.is_none() && confirms.is_none(),
                 confirms,
+                codex_defaults: args.codex_defaults,
                 account,
                 via: args.via,
                 keep: settings.earlier,
@@ -744,12 +753,15 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     #[cfg(unix)]
     if anew && result.is_ok() {
         // The folder is the session's own, a worktree's too. Nothing else of it goes on.
-        let words = vec![
+        let mut words = vec![
             // In one word, for a name that begins with a dash.
             format!("--profile={profile}").into(),
             "--cd".into(),
             folder.into(),
         ];
+        if args.codex_defaults {
+            words.push("--codex-defaults".into());
+        }
         let exe = exe.context("cannot tell where this Skel is")?;
         return Err(Anew { exe, words }.into());
     }

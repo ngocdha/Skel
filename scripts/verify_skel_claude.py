@@ -57,13 +57,8 @@ def configure(root, live, model=MODEL):
     if live:
         # Preserve provider variables so the adapter can reject conflicting auth.
         env = {**os.environ, **env, "HOME": os.environ["HOME"]}
-    instructions = home / "instructions.md"
-    instructions.write_text(
-        "You are a coding agent. Follow project instructions. Use only the requested read and apply_patch functions. Preserve unrelated edits."
-    )
-    (
-        home / "config.toml"
-    ).write_text(f"""model_instructions_file = {json.dumps(str(instructions))}
+    # The prompt and tools are the ones a person gets.
+    (home / "config.toml").write_text(f"""
 [shell_environment_policy]
 inherit = "none"
 set = {{ HOME = {json.dumps(str(root))}, PATH = "/usr/bin:/bin" }}

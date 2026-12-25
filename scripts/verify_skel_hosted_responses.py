@@ -64,7 +64,7 @@ class HostedResponses(ChatFixture):
                 True,
                 index,
                 call_id=f"call_{index}",
-                arguments={"cmd": commands[index - 1], "login": False},
+                arguments={"cmd": commands[index - 1]},
             )
         else:
             payload = reply(False, index)

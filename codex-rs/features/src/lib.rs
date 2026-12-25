@@ -225,14 +225,13 @@ pub enum Feature {
     PreferSearchMcp,
     /// Request the legacy Landlock mode of the Linux sandbox.
     UseLegacyLandlock,
-    /// Skel's Phase 5 tool behavior: output limits, argument errors and the
-    /// renamed command polling tool. Only Skel turns it on.
+    /// Skel's tools: output limits, argument errors and the renamed command
+    /// polling tool. Off brings back Codex's.
     SkelTools,
-    /// Skel's Phase 5 prompt: one short prompt for every model. Only Skel
-    /// turns it on.
+    /// Skel's prompt: one short prompt for every model. Off brings back Codex's.
     SkelPrompt,
-    /// Skel's Phase 5 Stage B: the model-called `checkpoint` tool and the
-    /// context meter on tool results. Only Skel turns it on.
+    /// Skel's `checkpoint` tool, which the model calls, and the context meter on
+    /// tool results.
     SkelCheckpoint,
     /// Skel's `from_step` argument of `checkpoint`, with a step number on the
     /// context meter. It needs `SkelCheckpoint`. Only Skel turns it on.
@@ -1777,20 +1776,20 @@ pub const FEATURES: &[FeatureSpec] = &[
     FeatureSpec {
         id: Feature::SkelTools,
         key: "skel_tools",
-        stage: Stage::UnderDevelopment,
-        default_enabled: false,
+        stage: Stage::Stable,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::SkelPrompt,
         key: "skel_prompt",
-        stage: Stage::UnderDevelopment,
-        default_enabled: false,
+        stage: Stage::Stable,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::SkelCheckpoint,
         key: "skel_checkpoint",
-        stage: Stage::UnderDevelopment,
-        default_enabled: false,
+        stage: Stage::Stable,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::SkelFromStep,

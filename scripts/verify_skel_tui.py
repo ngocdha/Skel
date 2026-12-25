@@ -1646,7 +1646,7 @@ def check(cli, name, cases=None):
             config += f'[projects.{json.dumps(str(cwd))}]\ntrust_level = "trusted"\n'
             (root / "home/config.toml").write_text(config)
             (root / "home/freehand.config.toml").write_text(
-                HEADLESS + "skel_tools = true\n"
+                HEADLESS
             )
 
             def start(script, **options):

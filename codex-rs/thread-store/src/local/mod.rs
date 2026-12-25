@@ -348,7 +348,7 @@ impl LocalThreadStore {
         match &meta.route {
             Some(saved) if saved == expected || self.earlier_routes.contains(saved) => Ok(()),
             Some(_) => Err(ThreadStoreError::InvalidRequest {
-                message: "resume requires the original profile, route and tool policy. Restore them or start a new thread".into(),
+                message: "resume requires the original profile, route and tool policy. Restore them or start a new thread. One from before 25 December 2026 can need --codex-defaults".into(),
             }),
             None if self.allow_legacy_route => Ok(()),
             None => Err(ThreadStoreError::InvalidRequest {

@@ -44,7 +44,7 @@ def stream(index, answer="OK", *, probe=False, compact=False):
             "id": f"fc_{index}",
             "call_id": f"call_{index}",
             "name": "exec_command",
-            "arguments": json.dumps({"cmd": COMMANDS[index - 1], "login": False}),
+            "arguments": json.dumps({"cmd": COMMANDS[index - 1]}),
         }
     else:
         item = {

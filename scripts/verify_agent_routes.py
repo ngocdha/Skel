@@ -46,7 +46,7 @@ class Recorder(Fixture):
                 'test -z "${HOSTED_CHAT_API_KEY+x}${OPENAI_API_KEY+x}${CODEX_API_KEY+x}${CODEX_ACCESS_TOKEN+x}" '
                 "&& printf profile_smoke"
             )
-            return 200, reply(True, index, arguments={"cmd": command, "login": False})
+            return 200, reply(True, index, arguments={"cmd": command})
         return 200, reply(False, index)
 
 
@@ -94,7 +94,7 @@ DAMAGED = {
 def damaged_reply(fault, index):
     """A complete answer whose valid call must not run because of one fault."""
     events = reply(
-        True, index, arguments={"cmd": "printf x >> sentinel", "login": False}
+        True, index, arguments={"cmd": "printf x >> sentinel"}
     ).split(b"\n\n")
     fault, _, place = fault.partition("@")
     end = json.loads(events[2].removeprefix(b"data: "))
@@ -138,7 +138,7 @@ class BrokenBatch(Recorder):
         if index > 1:
             return 200, reply(False, index)
         events = reply(
-            True, index, arguments={"cmd": "printf x >> sentinel", "login": False}
+            True, index, arguments={"cmd": "printf x >> sentinel"}
         ).split(b"\n\n")
         return 200, b"\n\n".join(events[:2]) + b"\n\n"
 
@@ -151,7 +151,6 @@ class CrashRecorder(Recorder):
                 index,
                 arguments={
                     "cmd": "printf x >> sentinel; sleep 3",
-                    "login": False,
                     "yield_time_ms": 10000,
                 },
             )
@@ -162,7 +161,7 @@ class CrashRecorder(Recorder):
             True,
             index,
             call_id="new_id",
-            arguments={"cmd": "printf x >> sentinel", "login": False},
+            arguments={"cmd": "printf x >> sentinel"},
         )
 
 
@@ -921,7 +920,7 @@ def check_routes(cli, server, proxy):
                     for r in server.requests
                 )
                 and trace(first)["tools"]
-                == ["exec_command", "write_stdin", "apply_patch", "read"]
+                == ["exec_command", "wait_command", "checkpoint", "apply_patch", "read"]
                 and first["tools"] == second["tools"]
                 and first.get("instructions") == second.get("instructions")
                 and first["input"][0].get("role") == "developer"

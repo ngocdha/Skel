@@ -739,13 +739,12 @@ stays in place.
 
 ### Model-chosen checkpoints
 
-`skel_checkpoint` is on by default for `hosted_responses` (DeepSeek) since
-23 December 2026, and off on every other route. On builds with the meter's cue it passed
+`skel_checkpoint` is on by default since 25 December 2026, and before that it was for
+`hosted_responses` (DeepSeek) only. On builds with the meter's cue it passed
 [twenty-three of twenty-three live runs](#check-the-checkpoint-and-the-meter) on
-DeepSeek Flash, nineteen on a small window and four on the default one. It
-adds two things on the Responses routes, and Skel refuses it on a
-Chat route at startup. A profile that names the setting keeps its value. To
-turn it off, or to resume a thread started with it off, use
+DeepSeek Flash, nineteen on a small window and four on the default one. On the
+other routes it has passed local fixtures and no live run in which a model called
+it. It adds two things. To turn it off, or to resume a thread started with it off, use
 
 ```toml
 [features]
@@ -807,9 +806,8 @@ instructions that alone pass the mark, the result says not to call again.
 
 The setting is part of the thread's route. A thread started with it on
 resumes only with it on, and the rollout still holds everything a
-checkpoint replaced. A `hosted_responses` thread recorded before the default
-changed has it off, so its profile must say `skel_checkpoint = false` to
-resume it. `--confirm-legacy-route` does not override that.
+checkpoint replaced. A thread recorded before the default changed has it off,
+and [an option](#use-codexs-prompt-and-tools) resumes it. `--confirm-legacy-route` does not override that.
 
 #### Replace from a named step
 
@@ -819,7 +817,6 @@ and no live run. It needs `skel_checkpoint`, and Skel refuses it alone.
 
 ```toml
 [features]
-skel_checkpoint = true
 skel_from_step = true
 ```
 
@@ -883,15 +880,17 @@ those settings name is started or written.
 python3 scripts/verify_skel_startup.py --binary codex-rs/target/debug/skel
 ```
 
-Skel offers at most `exec_command`, `write_stdin` (`wait_command` under
-`skel_tools`), `apply_patch`, `read`, `request_permissions` and, under
-`skel_checkpoint`, `checkpoint`. The [list](../../codex-rs/skel/src/tools.rs) applies to
+Skel offers at most `exec_command`, `wait_command`, `apply_patch`, `read`,
+`request_permissions` and `checkpoint`. The [list](../../codex-rs/skel/src/tools.rs) applies to
 every request on new and resumed threads. A catalog entry cannot add to it.
 
-`skel_tools` holds the Phase 5 Stage A tool changes. They passed the live
-checks on DeepSeek, so `skel_tools` and `skel_prompt` are on by default for
-`hosted_responses` and off for every other route. A profile that sets either
-one keeps its own value. It cuts shell output on line boundaries, keeping a third from the
+Skel has a prompt and tools of its own, and they are the default. The settings
+`skel_prompt`, `skel_tools` and [`skel_checkpoint`](#model-chosen-checkpoints) name the
+parts, for a profile that wants one of them off. They passed the live checks on
+DeepSeek, and Sonnet 5.6 passed a small repair with them. No other model has run
+live with them yet.
+
+`skel_tools` cuts shell output on line boundaries, keeping a third from the
 head and two thirds from the tail, and drops progress-bar redraws. It renames
 `write_stdin` to `wait_command` with `session_id`, `wait`, `input` and
 `stop`, removes `shell`, `login` and `max_output_tokens` from
@@ -902,10 +901,25 @@ models that accept them. A line too long for a page gets a `sed` command
 that prints its start. The setting is part of the thread's route, so a
 thread started with it on does not resume with it off, or the other way
 round. Restore the setting to resume; `--confirm-legacy-route` does not
-override a recorded route. A `hosted_responses` thread started
-before these defaults changed was recorded with both off, and with
-[`skel_checkpoint`](#model-chosen-checkpoints) off: set all three to `false`
-in the profile to resume it as it was.
+override a recorded route.
+
+#### Use Codex's prompt and tools
+
+`--codex-defaults` brings back what Codex has in their place, for one session:
+
+```sh
+"$agent" --profile NAME --codex-defaults
+"$agent" resume --profile NAME --codex-defaults THREAD_ID
+```
+
+The model then gets its catalog prompt, `write_stdin` for `wait_command`, and neither
+`checkpoint` nor the context meter. The option wins over the profile. A session keeps
+what it began with, so coming back to it takes the option again. The commands that Skel
+prints on leaving have it, and `/new` keeps it.
+
+**A session from before 25 December 2026 needs it too**, because Skel's own were off then.
+Only a `hosted_responses` session can be newer than the settings: one from after
+23 December resumes without the option. For good, set the three to `false` in the profile.
 
 Under `skel_tools`, shell output that is cut is also saved whole, after
 progress redraws are dropped, so nothing the model needs is lost. The file
@@ -945,7 +959,7 @@ resume after it.
 `skel_prompt` replaces each model's prompt with
 [Skel's own](../../codex-rs/skel/src/prompt.md), about 430 tokens. It names
 only the four tools Skel offers and tells batch runs that no one will
-answer. It is on by default for `hosted_responses` only. Your own
+answer. Your own
 `model_instructions_file` or `instructions` still wins. A thread records its
 prompt, so turning the setting off restores the old one for new threads only.
 
@@ -987,7 +1001,7 @@ opens, the idle timer applies to the incoming events. The default is
 five minutes. A retry starts a new timer. This setting does not limit
 the total duration of a turn.
 
-Skel exposes `exec_command`, `write_stdin`, `apply_patch` where supported,
+Skel exposes `exec_command`, `wait_command`, `checkpoint`, `apply_patch`
 and [`read`](../../codex-rs/skel/src/read.rs). Both protocols use the same
 `read` handler. It opens a file under the turn’s filesystem permissions
 without starting a shell. For example, `{"path":"src/main.rs","offset":21,"limit":10}`
@@ -997,16 +1011,18 @@ refused, because dropping the segment before it as text can step over a
 symbolic link and open a different file than the shell would.
 
 Commands run on plain pipes with stdin closed unless `tty` is true.
-`write_stdin` waits for any running command or interrupts it with Ctrl-C, and
-sends other input only to a `tty` command. When the approval policy rejects
+`wait_command` waits for any running command or stops it, and
+sends input only to a `tty` command. When the approval policy rejects
 escalation, Skel leaves those options out of `exec_command`. Every model gets
 the `apply_patch` tool. A patch typed as a shell command gets the same
 verification and permissions.
 
-The result of `read` contains numbered UTF-8 text in `content` and a `next_offset`
-to use for the next page, or `null` at EOF. The first line is 1. A page
-defaults to 200 lines. It stops at 200 lines, 16 KiB of JSON or the model's
-tool output limit, whichever comes first, so no line is cut from the middle.
+The result of `read` is a page of numbered lines. It ends with the offset to
+continue from, or `[End of file]`. The first line is 1. A page holds as much as shell
+output may: 10,000 tokens or the model's own limit, whichever is smaller. No line is
+cut from the middle. With `skel_tools` off the result is JSON instead, with the text in
+`content` and `next_offset`, which is `null` at EOF, and a page stops at 200 lines or
+16 KiB too.
 Each call scans at most 8 MiB plus one byte to detect overflow. A page that
 reaches the limit ends there and says so. A page that starts past it, a line too
 large to fit on its own, invalid UTF-8 or a NUL byte produces an error.
@@ -2297,7 +2313,7 @@ The suite checks the following behaviors.
 
 - `poll-resume` starts through a symlink, patches the failing counter and
   verifies the fix independently. A fresh process resumes from outside the
-  project, runs the test and polls its session ID with `write_stdin`. Another
+  project, runs the test and polls its session ID with `wait_command`. Another
   process checks the three saved results. A missing or incorrect directory,
   a file in place of the directory and a project file that changes the model,
   provider, address or key each stop before the listener sees a request.

@@ -101,6 +101,7 @@ fn the_command_names_the_same_session_each_time() {
     let whole = Remote {
         cd: Some("-odd dir".into()),
         worktree: Some("fix".into()),
+        codex_defaults: true,
         team_credits_disabled: true,
         chatgpt_account: Some("l".into()),
         ..remote()
@@ -108,7 +109,8 @@ fn the_command_names_the_same_session_each_time() {
     assert_eq!(
         of(&whole, 1),
         format!(
-            "{common} --cd=-odd dir --worktree=fix --verified-team-credits-disabled \
+            "{common} --cd=-odd dir --worktree=fix --codex-defaults \
+             --verified-team-credits-disabled \
              --verified-chatgpt-account=l --session-id={thread}"
         )
     );
@@ -118,6 +120,7 @@ fn the_command_names_the_same_session_each_time() {
         again.contains(" --verified-team-credits-disabled "),
         "{again}"
     );
+    assert!(again.contains(" --codex-defaults "), "{again}");
     // Another terminal that has it by now keeps it from a connection made again.
     let named = Remote {
         resume: Resume::Thread(thread),

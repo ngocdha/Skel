@@ -111,17 +111,16 @@ FALLBACK_TRIGGER = 40000
 # above. The history the server counts fits the first and not the second.
 WIDE_WINDOW = FALLBACK_WINDOW.replace("65536", "200000").replace("40000", "180000")
 SHRUNK_TOKENS = 70000
-# Two older results, each cut to the shell's 10,000-token default. Masking
-# the first, after the small prepare result before it, is enough.
+# Two older results of about 10,000 tokens each. Masking the first, after the
+# small prepare result before it, is enough.
 OLDER = [
-    (key, f"seq 1 3500 | sed 's/^/{key} older output line /'")
+    (key, f"seq 1 1400 | sed 's/^/{key} older output line /'")
     for key in ("old1", "old2")
 ]
-# One result of about 80,000 tokens, more than the whole window. The call
-# raises the shell's per-call output limit.
+# One result of about 80,000 tokens, more than the whole window. Only a call of
+# Codex's shell tool can ask for that much. Skel's stops at 10,000.
 HUGE = {
     "cmd": "seq 1 20000 | sed 's/^/huge line /'",
-    "login": False,
     "yield_time_ms": 30000,
     "max_output_tokens": 100000,
 }
@@ -129,8 +128,7 @@ HUGE = {
 BIG_LATE = LATE + "\n" + "Keep this constraint in mind. " * 1750
 MASKED = "[Result masked to free context"
 FALLBACK_CASES = ("mask-results", "cut-newest", "context-full", "window-shrunk")
-# The `skel_checkpoint` cases. The checkpoint and the meter are checked on the
-# Responses routes only. A Chat profile that names the setting is refused.
+# The cases of the checkpoint and the meter, on every route.
 CHECKPOINT_CASES = (
     "checkpoint-accepted",
     "checkpoint-off",
@@ -147,7 +145,6 @@ CHECKPOINT_CASES = (
 # that keeps it whole is over the low-water mark.
 LARGE = {
     "cmd": "seq 1 6000 | sed 's/^/large line /'",
-    "login": False,
     "yield_time_ms": 30000,
     "max_output_tokens": 100000,
 }
@@ -161,7 +158,6 @@ CUE = ". Past 85%: call checkpoint."
 CHECKPOINT_THREADS = {
     "checkpoint-rejected": 2,
     "checkpoint-sessions": 2,
-    "checkpoint-chat": 0,
 }
 STANDALONE = (
     "checkpoint must be the only call in its step. No call in this group ran. "
@@ -209,7 +205,6 @@ APPROVALS = {
 USER_EDIT = "# user edit\n"
 ESCALATED = {
     "cmd": "printf x > counter.py",
-    "login": False,
     "sandbox_permissions": "require_escalated",
     "justification": "Fixture request",
 }
@@ -269,7 +264,7 @@ BLOCKED = {
     },
     "sandbox-read-only": {"inside": ("printf x > counter.py", "counter.py")},
 }
-WRITE = {"cmd": "printf x >> sentinel", "login": False}
+WRITE = {"cmd": "printf x >> sentinel"}
 # Each group pairs a valid write with a call its handler cannot parse. The
 # Chat schema accepts these numbers, so only the handler's own parser objects.
 REFUSED = [
@@ -277,7 +272,7 @@ REFUSED = [
     [("r2", "read", {"path": "a", "limit": 0}), ("w2", "exec_command", WRITE)],
     [
         ("w3", "exec_command", WRITE),
-        ("s3", "write_stdin", {"session_id": 1, "yield_time_ms": -5}),
+        ("s3", "wait_command", {"session_id": 1, "wait": -5}),
     ],
     [
         ("w4", "exec_command", WRITE),
@@ -296,7 +291,7 @@ def output(
 ):
     """Emit equivalent native steps, including a message alongside the tool group."""
     tools = [
-        (key, "exec_command", {"cmd": cmd, "login": False, "yield_time_ms": 30000})
+        (key, "exec_command", {"cmd": cmd, "yield_time_ms": 30000})
         for key, cmd in calls
     ]
     return step(
@@ -487,7 +482,7 @@ def poll_step(server, request, index):
             "i=0; while [ ! -f ../../ready ] && [ $i -lt 100 ]; do "
             "sleep 0.1; i=$((i+1)); done; test -f ../../ready && pwd -P && " + CHECK
         )
-        args = {"cmd": command, "login": False, "yield_time_ms": 250}
+        args = {"cmd": command, "yield_time_ms": 250}
         return step(server.chat, index, "", [("check", "exec_command", args)])
     if index == 4:
         server.ready.touch()
@@ -495,8 +490,8 @@ def poll_step(server, request, index):
             r"Process running with session ID (\d+)", results_for(request)[-1][1]
         )
         if match:
-            args = {"session_id": int(match[1]), "chars": "", "yield_time_ms": 10000}
-            return step(server.chat, index, "", [("poll", "write_stdin", args)])
+            args = {"session_id": int(match[1]), "wait": 10000}
+            return step(server.chat, index, "", [("poll", "wait_command", args)])
     return output(server.chat, index, "OK")
 
 
@@ -551,6 +546,29 @@ def reading(text):
     return match and tuple(int(group.replace(",", "")) for group in match.groups())
 
 
+def as_responses(request):
+    """A Chat request with its history and tools the way Responses puts them."""
+    items = []
+    for message in request["messages"]:
+        role, text = message["role"], message["content"]
+        if role == "tool":
+            key = message["tool_call_id"]
+            items.append(
+                {"type": "function_call_output", "call_id": key, "output": text}
+            )
+            continue
+        if text is not None:
+            kind = "output_text" if role == "assistant" else "input_text"
+            content = [{"type": kind, "text": text}]
+            items.append({"type": "message", "role": role, "content": content})
+        items += [
+            {"type": "function_call", "call_id": call["id"], **call["function"]}
+            for call in message.get("tool_calls", [])
+        ]
+    tools = [tool["function"] for tool in request["tools"]]
+    return {**request, "input": items, "tools": tools}
+
+
 def checkpoint_call(key, summary=CHECKPOINT_SUMMARY):
     return (key, "checkpoint", {"summary": summary})
 
@@ -583,7 +601,8 @@ def checkpoint_step(server, request, index):
                 ),
             ),
             3: one(checkpoint_call("empty", " \n")),
-            4: one(("missing", "checkpoint", {})),
+            # Chat stops the turn for a call that does not fit its schema.
+            4: one(("missing", "checkpoint", {"summary": ""} if chat else {})),
             5: one(("large", "exec_command", LARGE)),
             # The step before the call stays whole and is over the mark.
             6: one(checkpoint_call("over")),
@@ -665,6 +684,8 @@ class RecoveryFixture(ChatFixture):
             self.send_error(403)
             return
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if server.chat and server.case in CHECKPOINT_CASES:
+            request = as_responses(request)
         server.requests.append(request)
         index = len(server.requests)
         case = server.case
@@ -871,14 +892,14 @@ def configure(server, root):
         config += WORKSPACE_ONLY
     home = root / "home"
     (home / "config.toml").write_text(config)
-    # The custom route turns on Skel's Phase 5 settings unless a profile names
-    # them. These cases check the Phase 4 behavior, so name them off. The
-    # checkpoint cases leave `skel_checkpoint` out there, to check its default.
-    features = ["skel_tools = false", "skel_prompt = false"] if server.custom else []
-    checkpoint = server.case in (*CHECKPOINT_CASES, "checkpoint-chat")
-    checkpoint = checkpoint and server.case != "checkpoint-off"
-    if checkpoint != bool(server.custom):
-        features.append(f"skel_checkpoint = {str(checkpoint).lower()}")
+    # The checkpoint and its meter are on by default. The other cases compare
+    # results word for word and count requests, so they name it off.
+    features = []
+    if server.case not in CHECKPOINT_CASES or server.case == "checkpoint-off":
+        features.append("skel_checkpoint = false")
+    if server.case in ("cut-newest", "checkpoint-rejected"):
+        # One result that is larger than Skel's shell tool gives.
+        features.append("skel_tools = false")
     if server.case == "checkpoint-from-step":
         features.append("skel_from_step = true")
     (home / "freehand.config.toml").write_text(
@@ -1222,7 +1243,7 @@ def check_journal(cli, server, root, env, cwd):
     for i, record in enumerate(journal):
         item = record["payload"]
         key, cmd = ORDERED[i % 2]
-        args = {"cmd": cmd, "login": False, "yield_time_ms": 30000}
+        args = {"cmd": cmd, "yield_time_ms": 30000}
         digest = hashlib.sha256(
             encode(["function", None, "exec_command", args, None])
         ).hexdigest()
@@ -1328,7 +1349,7 @@ def check_second_request(first, second, outputs):
                 "type": "function_call",
                 "name": "exec_command",
                 "arguments": encode(
-                    {"cmd": cmd, "login": False, "yield_time_ms": 30000}
+                    {"cmd": cmd, "yield_time_ms": 30000}
                 ).decode(),
                 "call_id": key,
             }
@@ -1563,9 +1584,9 @@ def check_context_reset(cli, server, root, env, cwd):
         for t in request["tools"]
     }
     require(
-        {"exec_command", "write_stdin", "read"}
+        {"exec_command", "wait_command", "read"}
         <= names
-        <= {"exec_command", "write_stdin", "read", "apply_patch"},
+        <= {"exec_command", "wait_command", "read", "apply_patch"},
         "advertised tools",
         str(sorted(names)),
     )
@@ -1693,7 +1714,7 @@ def check_damaged_groups(cli, server, root, env, cwd):
             and len(refused) == 2
             and all(text.endswith(REFUSAL) for text in refused)
             and any(
-                text.startswith("failed to parse function arguments")
+                text.startswith("exec_command: arguments are not valid JSON")
                 for text in refused
             )
             and "tool_journal" not in str(server.requests),
@@ -2092,6 +2113,8 @@ def check_checkpoint(cli, server, root, env, cwd):
         require(
             names(request)
             == [
+                # In Chat a step's text and its calls are one message.
+                *(["Checking."] if server.chat else []),
                 *(f"function_call {key}" for key in kept),
                 *(f"function_call_output {key}" for key in kept),
                 f"function_call {call}",
@@ -2158,7 +2181,9 @@ def check_checkpoint(cli, server, root, env, cwd):
             "write": STANDALONE,
             "empty": REJECTED
             + "the summary is empty. Write the summary in the `summary` argument.",
-            "missing": "checkpoint: missing parameter `summary`; parameters: summary (required)",
+            "missing": REJECTED + "the summary is empty."
+            if server.chat
+            else "checkpoint: missing parameter `summary`; parameters: summary (required)",
         }
         for key, text in expected.items():
             require(
@@ -2383,6 +2408,7 @@ def check_checkpoint(cli, server, root, env, cwd):
             "Preparing.",
             "function_call prepare",
             "function_call_output prepare",
+            *(["Checking."] if server.chat else []),
             "function_call diff",
             "function_call test",
             "function_call_output diff",
@@ -2532,27 +2558,6 @@ def check(cli, server, case, root):
         return check_fallback(cli, server, root, env, cwd)
     if case in CHECKPOINT_CASES:
         return check_checkpoint(cli, server, root, env, cwd)
-    if case == "checkpoint-chat":
-        # Chat work is paused, so a Chat profile that names the setting is
-        # refused before anything is sent.
-        proc = subprocess.run(
-            cli.args(TASK),
-            cwd=cwd,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
-        require(
-            proc.returncode != 0
-            and "Chat routes cannot enable features.skel_checkpoint" in proc.stderr
-            and not server.requests,
-            "setting refused on a Chat route",
-            f"{proc.returncode} {proc.stderr[-500:]}",
-        )
-        return
     if case == "damaged-groups":
         return check_damaged_groups(cli, server, root, env, cwd)
     if case in BLOCKED:
@@ -2859,18 +2864,16 @@ def run_suite(cli, args, parser):
         if route.endswith("-chat"):
             # Chat has no interrupted status. Its own suite covers finish reasons.
             # A Chat message always carries its text ahead of its calls.
-            # The checkpoint and the meter are checked on Responses only.
+            # It stops the turn for a tool that is not offered, so the model cannot
+            # be told that the checkpoint is off. The other cases have it off.
             responses_only = (
                 "interrupted-summary",
                 "ordered-text",
                 "damaged-groups",
-                *CHECKPOINT_CASES,
+                "checkpoint-cutoff",
+                "checkpoint-off",
             )
-            cases = (
-                *(c for c in CASES if c not in responses_only),
-                "estimate",
-                "checkpoint-chat",
-            )
+            cases = (*(c for c in CASES if c not in responses_only), "estimate")
         elif remote:
             # Hosted overflow is terminal. The built-in provider has a fixed
             # idle timeout, so its delayed headers are covered in Core tests.
@@ -2915,7 +2918,7 @@ def run_suite(cli, args, parser):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--case", choices=(*CASES, "estimate", "checkpoint-chat"))
+    parser.add_argument("--case", choices=(*CASES, "estimate"))
     parser.add_argument("--route", choices=ROUTES)
     parser.add_argument(
         "--standalone",

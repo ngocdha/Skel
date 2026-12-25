@@ -63,6 +63,7 @@ pub struct Remote {
     pub profile: String,
     pub cd: Option<PathBuf>,
     pub worktree: Option<String>,
+    pub codex_defaults: bool,
     pub team_credits_disabled: bool,
     pub chatgpt_account: Option<String>,
     pub resume: Resume,
@@ -144,6 +145,9 @@ impl Remote {
         if let Some(branch) = &self.worktree {
             out.push(format!("--worktree={branch}"));
         }
+        if self.codex_defaults {
+            out.push("--codex-defaults".into());
+        }
         if self.team_credits_disabled {
             out.push("--verified-team-credits-disabled".into());
         }
@@ -185,6 +189,9 @@ impl Remote {
         let confirms = crate::confirms(self.team_credits_disabled, self.chatgpt_account.as_deref());
         if let Some(confirms) = confirms {
             out.push_str(&format!(" {confirms}"));
+        }
+        if self.codex_defaults {
+            out.push_str(" --codex-defaults");
         }
         if self.resume != Resume::Latest {
             return format!("{out} resume {thread}");
