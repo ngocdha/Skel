@@ -556,7 +556,7 @@ async fn concurrent_session_token_requests_refresh_once() -> Result<()> {
     for task in tasks {
         assert_eq!(task.await??, "rotated");
     }
-    let store = Store::open(home.path())?;
+    let store = opened(home.path())?;
     let creds = store.data.accounts["work"]
         .credentials
         .as_ref()
