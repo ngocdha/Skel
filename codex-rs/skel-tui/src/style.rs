@@ -233,6 +233,9 @@ impl Paint {
     pub(crate) fn put(self, out: &mut String, line: &Line, links: bool) {
         let mut filled = false;
         let mut open = None;
+        // The look that the terminal writes in now. A text is in a span for each of its words, and
+        // most of them look like the one before.
+        let mut now = String::new();
         for span in &line.spans {
             let style = self.untinted(span.style);
             // The ground of a row goes on to the window's edge. The terminal fills it, so
@@ -241,6 +244,7 @@ impl Paint {
             if let Some(ground) = style.bg.filter(|_| !std::mem::replace(&mut filled, true))
                 && let Some(ground) = self.ground(ground)
             {
+                turn(out, &mut now, String::new());
                 let _ = write!(out, "\x1b[{ground}m\x1b[K\x1b[0m");
             }
             let leads = style.link.filter(|_| links);
@@ -248,13 +252,10 @@ impl Paint {
                 lead(out, open, leads);
                 open = leads;
             }
-            let codes = self.codes(style);
-            if codes.is_empty() {
-                out.push_str(&span.content);
-            } else {
-                let _ = write!(out, "\x1b[{codes}m{}\x1b[0m", span.content);
-            }
+            turn(out, &mut now, self.codes(style));
+            out.push_str(&span.content);
         }
+        turn(out, &mut now, String::new());
         if open.is_some() {
             lead(out, open, None);
         }
@@ -301,6 +302,20 @@ impl Paint {
         codes.extend(style.bg.and_then(|hue| self.ground(hue)));
         codes.join(";")
     }
+}
+
+/// The text from here on has the look of `codes`, and no longer that of `now`.
+fn turn(out: &mut String, now: &mut String, codes: String) {
+    if *now == codes {
+        return;
+    }
+    if !now.is_empty() {
+        out.push_str("\x1b[0m");
+    }
+    if !codes.is_empty() {
+        let _ = write!(out, "\x1b[{codes}m");
+    }
+    *now = codes;
 }
 
 /// The text from here on leads to `to` and no longer to `from` (OSC 8). The rows of an address that
@@ -545,10 +560,29 @@ mod tests {
         let tinted = shown(Some(false), Depth::True);
         assert!(tinted.starts_with("\x1b[48;2;32;42;26m\x1b[K\x1b[0m\x1b["));
         assert_eq!(tinted.matches("\x1b[K").count(), 1);
-        let coloured = "\x1b[32m+ \x1b[0m\x1b[32mlet\x1b[0m\x1b[1;32mx\x1b[0m";
+        let coloured = "\x1b[32m+ let\x1b[0m\x1b[1;32mx\x1b[0m";
         assert_eq!(shown(Some(false), Depth::Ansi), coloured);
         assert!(!shown(None, Depth::True).contains("48;"));
         assert_eq!(shown(Some(true), Depth::None), "+ let\x1b[1mx\x1b[0m");
+    }
+
+    #[test]
+    fn a_look_is_sent_once_for_all_the_words_that_have_it() {
+        let quiet = dim().patch(italic());
+        let words = ["one", " ", "two", " ", "three"].map(|word| text::Span::styled(word, quiet));
+        let mut spans = vec![text::Span::raw("  ")];
+        spans.extend(words);
+        spans.push(text::Span::raw(" plain "));
+        spans.push(text::Span::styled("last", bold()));
+        let paint = Paint {
+            depth: Depth::Ansi,
+            light: None,
+            ground: None,
+        };
+        let mut out = String::new();
+        paint.put(&mut out, &Line::from(spans), false);
+        let expected = "  \x1b[2;3mone two three\x1b[0m plain \x1b[1mlast\x1b[0m";
+        assert_eq!(out, expected);
     }
 
     #[test]

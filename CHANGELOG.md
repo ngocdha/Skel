@@ -14,6 +14,7 @@
   - The interface's Stateright model has answers that are seen before they are whole.
   - While only an answer grows, the screen is drawn about 30 times a second at most,
     however fast the model writes. A key is still drawn at once.
+    What gives words their look is sent once for all of them, not for each.
 - Web addresses in answers can be clicked in terminals known to support it.
 - The interface writes new rows over the old ones instead of erasing them first, so
   terminals without synchronised output, such as tmux before 3.7, flicker less.
