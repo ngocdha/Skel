@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use codex_config::config_toml::SkelTheme;
 use codex_config::types::NotificationCondition;
 use codex_config::types::NotificationMethod;
 use codex_config::types::Notifications;
@@ -33,6 +34,7 @@ use skel_tui::Last;
 use skel_tui::Request;
 use skel_tui::Said;
 use skel_tui::Session;
+use skel_tui::Theme;
 use skel_tui::Ui;
 use skel_tui::Visitor;
 use skel_tui::Way;
@@ -175,6 +177,12 @@ async fn prepared(
     session: &mut Session,
     own: &Settings,
 ) -> anyhow::Result<()> {
+    session.theme = match own.theme {
+        SkelTheme::Auto => Theme::Auto,
+        SkelTheme::Dark => Theme::Dark,
+        SkelTheme::Light => Theme::Light,
+        SkelTheme::Terminal => Theme::Terminal,
+    };
     let settings = thread.config_snapshot().await;
     session.sandbox = settings.sandbox_policy().to_string();
     if let Some(usage) = thread.token_usage_info().await {

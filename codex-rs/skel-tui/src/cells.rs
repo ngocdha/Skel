@@ -70,8 +70,33 @@ pub(crate) fn framed(
     out
 }
 
+/// `spans` cut to `columns`, ending in `…` when cut.
+pub(crate) fn shortened(spans: Vec<Span>, columns: usize) -> Vec<Span> {
+    let mut left = columns;
+    let mut wide: usize = spans.iter().map(|span| self::columns(&span.content)).sum();
+    let mut out = vec![];
+    for mut span in spans {
+        if wide <= left {
+            out.push(span);
+            continue;
+        }
+        let own = self::columns(&span.content);
+        if own < left {
+            left -= own;
+            wide -= own;
+            out.push(span);
+            continue;
+        }
+        // The rest does not fit, so this one ends it, whether or not it is cut itself.
+        span.content = cut(&format!("{}…", span.content), left);
+        out.push(span);
+        break;
+    }
+    out
+}
+
 /// One border: its corners, a label near each end and between them `run`, or a plain rule. The
-/// left label goes when both do not fit, then the right one.
+/// left label goes when both do not fit, and the one that is left is cut to fit.
 pub(crate) fn edge(
     left: char,
     right: char,
@@ -85,11 +110,19 @@ pub(crate) fn edge(
         if spans.is_empty() { 0 } else { label + 3 }
     };
     let inner = width.saturating_sub(2);
-    if wide(&before) + wide(&after) > inner {
+    if !after.is_empty() && wide(&before) + wide(&after) > inner {
         before.clear();
     }
-    if wide(&after) > inner {
-        after.clear();
+    for label in [&mut before, &mut after] {
+        if wide(label) > inner {
+            // Of less than this nothing can be read.
+            let room = inner.saturating_sub(3);
+            *label = if room < 4 {
+                vec![]
+            } else {
+                shortened(std::mem::take(label), room)
+            };
+        }
     }
     let middle = inner.saturating_sub(wide(&before) + wide(&after));
     let mut spans = vec![Span::styled(left, look)];
@@ -265,6 +298,13 @@ mod tests {
         assert_eq!(shown(24), "╭─ left ─────── right ─╮");
         assert_eq!(shown(14), "╭──── right ─╮");
         assert_eq!(shown(6), "╭────╮");
+        let shown = |width| {
+            let label = vec![Span::raw("one"), Span::raw(" and two")];
+            edge('╭', '╮', width, Style::new(), (label, vec![]), None).plain()
+        };
+        assert_eq!(shown(16), "╭─ one and two ╮");
+        assert_eq!(shown(15), "╭─ one and t… ╮");
+        assert_eq!(shown(9), "╭─ one… ╮");
     }
 
     #[test]

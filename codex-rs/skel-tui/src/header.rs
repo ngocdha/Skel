@@ -22,7 +22,8 @@ const TWO_COLUMNS: usize = 76;
 const FRAMED: usize = 34;
 
 const LINE: &str = "Down to the bone.";
-const KEYS: [(&str, &str); 4] = [
+const KEYS: [(&str, &str); 5] = [
+    ("?", "the keys"),
     ("/", "commands"),
     ("@", "name a file"),
     ("ctrl+o", "open what is folded"),

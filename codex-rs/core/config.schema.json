@@ -5384,6 +5384,39 @@
       },
       "type": "object"
     },
+    "SkelTheme": {
+      "description": "Colours of Skel's terminal interface.",
+      "oneOf": [
+        {
+          "description": "Skel's own, for the background that the terminal reports.",
+          "enum": [
+            "auto"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Skel's own for a dark background.",
+          "enum": [
+            "dark"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Skel's own for a light background.",
+          "enum": [
+            "light"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The terminal's own sixteen colours, and no backgrounds.",
+          "enum": [
+            "terminal"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "SkelToml": {
       "additionalProperties": false,
       "properties": {
@@ -5403,6 +5436,14 @@
           "format": "uint",
           "minimum": 0.0,
           "type": "integer"
+        },
+        "theme": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/SkelTheme"
+            }
+          ],
+          "description": "Colours of the terminal interface. Defaults to `auto`."
         }
       },
       "type": "object"

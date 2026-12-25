@@ -1,6 +1,8 @@
 //! Code coloured by what most languages share: comments, strings, numbers and keywords, a line
 //! at a time. No grammar is loaded, so a language it does not know still reads.
 
+use std::path::Path;
+
 use crate::style;
 use crate::text::Line;
 use crate::text::Span;
@@ -164,6 +166,15 @@ const PLAIN: &[&str] = &[
     "", "text", "txt", "plain", "output", "log", "tree", "md", "markdown",
 ];
 
+/// The language of the file at `path` by its name, when it is known here. Words of prose or of
+/// data must not be taken for keywords.
+pub(crate) fn of_file(path: &Path) -> &'static str {
+    let ending = path.extension().or(path.file_name()).unwrap_or_default();
+    let ending = ending.to_string_lossy().to_ascii_lowercase();
+    let mut known = HASH.iter().chain(SLASHES).chain(DASHES);
+    known.find(|known| **known == ending).copied().unwrap_or("")
+}
+
 /// `line`, coloured as `language`.
 pub(crate) fn line(line: &str, language: &str) -> Line {
     let language = language.to_ascii_lowercase();
@@ -278,5 +289,15 @@ mod tests {
         );
         assert_eq!(coloured("echo $# it's 'é'", "sh").len(), 1);
         assert!(coloured("if 1", "text").is_empty());
+    }
+
+    #[test]
+    fn a_file_is_known_by_its_ending() {
+        let of = |path: &str| of_file(Path::new(path));
+        assert_eq!(
+            [of("a/b.RS"), of("Makefile"), of("x.py")],
+            ["rs", "makefile", "py"]
+        );
+        assert_eq!([of("notes.md"), of("Cargo.lock"), of("")], ["", "", ""]);
     }
 }

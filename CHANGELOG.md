@@ -43,6 +43,21 @@
   - Two new fixtures, [detach](scripts/verify_skel_detach.py) and
     [SSH](scripts/verify_skel_ssh.py), and a
     [Stateright model](codex-rs/skel/src/ssh_model.rs) of lost connections.
+- Made the terminal interface easier to read and to find one's way in, after a
+  [look at others](docs/skel/terminal-interface-research.md). What Skel sends to
+  a model is unchanged.
+  - Colours have a shade for a dark and for a light background, each with a
+    contrast of at least 4.5 to 1 on the common ones. On white most had about 3
+    to 1. `theme` under `[skel]` overrides what the terminal says of itself.
+  - Changes are drawn on a background, with their code coloured and what changed
+    within a line marked. A failed call has its own mark and shows more of its
+    end.
+  - `?` shows the keys, and `/help` and `/status` keep their columns in a narrow
+    window. The composer takes a shell's editing keys, Up goes by the rows drawn,
+    and the prompts shown again after a resume are among the earlier ones.
+  - Esc closes a list of files. It used to stop the running turn.
+  - A narrow approval card keeps its question and its keys, and a request that
+    holds for the whole turn no longer offers "Yes, this once".
 - Closed a gap in the sandbox that is as old as the fork. From a linked Git
   worktree, a sandboxed command or patch could write the main checkout's `.git`,
   with its hooks and configuration, when that checkout was in a writable folder

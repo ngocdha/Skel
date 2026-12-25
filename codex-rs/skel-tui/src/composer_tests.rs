@@ -366,3 +366,105 @@ fn what_is_given_back_is_not_replaced_by_an_earlier_entry() {
     c.key(key(KeyCode::Down));
     assert_eq!(c.text(), "given back");
 }
+
+#[test]
+fn up_and_down_go_by_the_rows_drawn() {
+    let mut composer = Composer::default();
+    typed(&mut composer, "earlier");
+    composer.key(key(KeyCode::Enter));
+    typed(&mut composer, "one two three four");
+    // The prompt takes two columns: `one two`, `three`, `four`.
+    composer.drawn_at(10);
+    assert_eq!(shown(&composer, 10).0.lines().count(), 3);
+    composer.key(key(KeyCode::Up));
+    composer.key(key(KeyCode::Up));
+    typed(&mut composer, "!");
+    assert_eq!(composer.text(), "one !two three four");
+    composer.key(key(KeyCode::Down));
+    composer.key(key(KeyCode::Down));
+    composer.key(key(KeyCode::Down));
+    assert_eq!(composer.text(), "one !two three four");
+    for _ in 0..4 {
+        composer.key(key(KeyCode::Up));
+    }
+    assert_eq!(composer.text(), "earlier");
+    // Sent in its place, it does not take the draft with it.
+    composer.key(key(KeyCode::Enter));
+    composer.key(key(KeyCode::Up));
+    composer.key(key(KeyCode::Up));
+    assert_eq!(composer.text(), "one !two three four");
+}
+
+#[test]
+fn the_keys_of_a_shell_edit() {
+    let ctrl = |c| with(KeyCode::Char(c), KeyModifiers::CONTROL);
+    let alt = |c| with(KeyCode::Char(c), KeyModifiers::ALT);
+    let mut composer = Composer::default();
+    typed(&mut composer, "one two three");
+    for key in [ctrl('w'), ctrl('a'), ctrl('y')] {
+        composer.key(key);
+    }
+    assert_eq!(composer.text(), "threeone two ");
+    composer.key(ctrl('b'));
+    composer.key(ctrl('d'));
+    assert_eq!(composer.text(), "threone two ");
+    composer.key(ctrl('h'));
+    composer.key(ctrl('f'));
+    composer.key(alt('d'));
+    assert_eq!(composer.text(), "thro two ");
+    composer.key(ctrl('n'));
+    composer.key(ctrl('p'));
+    // What means nothing here types nothing, and AltGr does.
+    composer.key(alt('x'));
+    composer.key(ctrl('x'));
+    assert_eq!(composer.text(), "thro two ");
+    let both = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    composer.key(with(KeyCode::Char('@'), both));
+    assert_eq!(composer.text(), "thro@ two ");
+}
+
+#[test]
+fn what_is_cut_with_a_paste_in_it_outlives_the_prompt() {
+    let ctrl = |c| with(KeyCode::Char(c), KeyModifiers::CONTROL);
+    let long = "a line\n".repeat(20);
+    let mut composer = Composer::default();
+    composer.paste_text(&long);
+    composer.key(ctrl('u'));
+    typed(&mut composer, "first");
+    let sent = composer.key(key(KeyCode::Enter)).unwrap();
+    assert_eq!(composer.take_pasted(&sent), "first");
+    composer.key(ctrl('y'));
+    let sent = composer.key(key(KeyCode::Enter)).unwrap();
+    assert!(composer.take_pasted(&sent).starts_with(&long));
+}
+
+#[test]
+fn a_mark_that_wraps_is_stepped_over() {
+    let mut composer = Composer::default();
+    composer.drawn_at(22);
+    typed(&mut composer, "some words ");
+    composer.paste_text(&"a line\n".repeat(20));
+    typed(&mut composer, "end");
+    // `some words [Paste: 20` and `lines] end`.
+    composer.key(key(KeyCode::Up));
+    composer.key(key(KeyCode::Home));
+    composer.key(key(KeyCode::Down));
+    typed(&mut composer, "!");
+    assert_eq!(composer.text(), "some words [Paste: 20 lines]! end");
+}
+
+#[test]
+fn words_searched_for_are_no_earlier_entry() {
+    let ctrl_r = with(KeyCode::Char('r'), KeyModifiers::CONTROL);
+    let mut composer = Composer::default();
+    for text in ["fix the page", "fix the bug"] {
+        typed(&mut composer, text);
+        composer.key(key(KeyCode::Enter));
+    }
+    typed(&mut composer, "the");
+    composer.key(ctrl_r);
+    composer.key(key(KeyCode::Enter));
+    composer.key(key(KeyCode::Up));
+    composer.key(key(KeyCode::Up));
+    assert_eq!(composer.text(), "fix the page");
+}

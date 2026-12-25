@@ -22,6 +22,7 @@ mod git;
 mod header;
 #[cfg(feature = "headless")]
 pub mod headless;
+mod help;
 mod keys;
 mod live;
 mod logo;
@@ -96,6 +97,7 @@ pub struct Session {
     pub notes: Vec<String>,
     /// Whether anything moves.
     pub motion: bool,
+    pub theme: Theme,
     /// The prompt given on the command line.
     pub prompt: Option<String>,
     /// When the person is alerted, and how.
@@ -143,6 +145,19 @@ pub fn quoted(word: &str) -> String {
         return word.to_string();
     }
     format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+/// The colours that the interface draws in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Theme {
+    /// Skel's own, for the background that the terminal says it has.
+    #[default]
+    Auto,
+    /// The same for a dark background, or a light one, whatever the terminal says.
+    Dark,
+    Light,
+    /// The terminal's own sixteen colours, and no backgrounds.
+    Terminal,
 }
 
 /// When a person who looks elsewhere is alerted, and how. By default never.

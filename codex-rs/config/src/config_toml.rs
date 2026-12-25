@@ -743,6 +743,21 @@ pub struct CodeModeToml {
     pub heartbeat_interval_s: Option<u32>,
 }
 
+/// Colours of Skel's terminal interface.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SkelTheme {
+    /// Skel's own, for the background that the terminal reports.
+    #[default]
+    Auto,
+    /// Skel's own for a dark background.
+    Dark,
+    /// Skel's own for a light background.
+    Light,
+    /// The terminal's own sixteen colours, and no backgrounds.
+    Terminal,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct SkelToml {
@@ -750,6 +765,8 @@ pub struct SkelToml {
     pub alert_command: Option<Vec<String>>,
     /// Messages of a resumed session that are shown again. Defaults to 12.
     pub earlier_messages: Option<usize>,
+    /// Colours of the terminal interface. Defaults to `auto`.
+    pub theme: Option<SkelTheme>,
     /// Let sandboxed commands on Linux use Unix sockets. They can then reach programs outside the
     /// sandbox, and some of those start others for whoever asks. Defaults to false.
     pub allow_unix_sockets: Option<bool>,

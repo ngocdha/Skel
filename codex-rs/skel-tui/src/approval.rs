@@ -25,6 +25,7 @@ use crate::text::Span;
 use crate::tool;
 use crate::wrap::cut;
 use crate::wrap::fit;
+use crate::wrap::fitting;
 use crate::wrap::hard;
 use crate::wrap::untabbed;
 use crate::wrap::width as columns;
@@ -34,6 +35,8 @@ use crate::wrap::width as columns;
 const QUIET: Duration = Duration::from_millis(500);
 
 const CHOICES: [&str; 3] = ["Yes, this once", "No", "No, and say what to do instead"];
+/// The first of them where what is asked holds until the turn ends.
+const WHOLE_TURN: &str = "Yes, for this turn";
 
 #[cfg_attr(feature = "headless", derive(Clone))]
 pub(crate) struct Approval {
@@ -109,10 +112,15 @@ fn continued(line: &str, width: usize, draw: impl Fn(&str) -> Line) -> Vec<Line>
         .collect()
 }
 
-/// The choices, the one at `at` marked.
-fn choices(at: usize, width: usize) -> Vec<Line> {
+/// The choices, the one at `at` marked. `once` says that a yes is for this one call.
+fn choices(at: usize, once: bool, width: usize) -> Vec<Line> {
     let look = style::waiting().patch(style::bold());
-    let rows = CHOICES.iter().enumerate().flat_map(|(own, choice)| {
+    let rows = CHOICES.into_iter().enumerate().flat_map(|(own, choice)| {
+        let choice = if own == 0 && !once {
+            WHOLE_TURN
+        } else {
+            choice
+        };
         let (mark, weight) = if own == at {
             (style::POINTER, style::bold())
         } else {
@@ -121,7 +129,7 @@ fn choices(at: usize, width: usize) -> Vec<Line> {
         let row = Line::from(vec![
             Span::styled(mark, look),
             Span::styled(format!("{} ", own + 1), style::dim()),
-            Span::styled(*choice, weight),
+            Span::styled(choice, weight),
         ]);
         fit(row, width)
     });
@@ -131,7 +139,7 @@ fn choices(at: usize, width: usize) -> Vec<Line> {
 /// The rows a card of `room` rows has for the request: less its borders, the blank row and the
 /// choices.
 fn body_room(room: usize, width: usize) -> usize {
-    room.saturating_sub(3 + choices(0, width).len())
+    room.saturating_sub(3 + choices(0, true, width).len())
 }
 
 impl Approval {
@@ -249,25 +257,34 @@ impl Approval {
             });
             rows.extend(typed);
         } else {
-            rows.extend(choices(self.at, inner));
+            // Only a request for permissions says all in its facts, and it asks for the turn.
+            let once = self.ask.subject != Subject::Facts;
+            rows.extend(choices(self.at, once, inner));
         }
-        let title = vec![Span::styled(
-            printable(&self.ask.title),
-            look.patch(style::bold()),
-        )];
+        let title = printable(&self.ask.title);
+        // What is asked matters more than how much waits: that is said shorter, then not at all.
         let more = match waiting {
             0 => vec![],
-            more => vec![Span::styled(
-                format!("{more} more after this"),
-                style::dim(),
-            )],
+            more => [format!("{more} more after this"), format!("+{more}")]
+                .into_iter()
+                .find(|more| columns(&title) + columns(more) + 8 <= width)
+                .map(|more| vec![Span::styled(more, style::dim())])
+                .unwrap_or_default(),
         };
+        let title = vec![Span::styled(title, look.patch(style::bold()))];
         let hint = if self.why.is_some() {
             "enter send · esc back"
         } else if self.settling(now) {
             "waiting for the keyboard to rest"
         } else {
-            "enter choose · esc no · ctrl+c no, and stop"
+            fitting(
+                &[
+                    "enter choose · esc no · ctrl+c no, and stop",
+                    "enter choose · esc no · ctrl+c stop",
+                    "enter choose · esc no",
+                ],
+                width.saturating_sub(5),
+            )
         };
         let hint = vec![Span::styled(hint, style::dim())];
         (

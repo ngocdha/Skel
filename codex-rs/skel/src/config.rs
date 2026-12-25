@@ -14,6 +14,7 @@ use codex_config::NetworkDomainPermissionToml;
 use codex_config::ProfileV2Name;
 use codex_config::config_toml::ConfigToml;
 use codex_config::config_toml::ResponseProcessMode;
+use codex_config::config_toml::SkelTheme;
 use codex_config::config_toml::SkelToml;
 use codex_core::config::ConfigBuilder;
 use codex_core::config::ConfigOverrides;
@@ -942,6 +943,8 @@ pub struct Settings {
     pub earlier: usize,
     /// Whether sandboxed commands may use Unix sockets.
     pub unix_sockets: bool,
+    /// The colours of the terminal interface.
+    pub theme: SkelTheme,
 }
 
 /// Reads `[skel]` from the user's layers alone. The loader already drops it from a project's file,
@@ -955,6 +958,7 @@ pub fn settings(config: &Config) -> anyhow::Result<Settings> {
             .map(|command| AlertCommand::new(command, config.codex_home.to_path_buf()))
             .transpose()?,
         earlier: own.earlier_messages.unwrap_or(EARLIER),
+        theme: own.theme.unwrap_or_default(),
     })
 }
 
@@ -1768,9 +1772,10 @@ base_url = "http://127.0.0.1:9999/v1"
             alert: None,
             earlier: 12,
             unix_sockets: false,
+            theme: super::SkelTheme::Auto,
         };
         assert_eq!(super::settings(&load("").await?)?, silent);
-        let own = "[skel]\nalert_command = ['true', 'x']\nearlier_messages = 3\nallow_unix_sockets = true\n";
+        let own = "[skel]\nalert_command = ['true', 'x']\nearlier_messages = 3\nallow_unix_sockets = true\ntheme = 'light'\n";
         let set = super::Settings {
             alert: Some(super::AlertCommand::new(
                 vec!["true".into(), "x".into()],
@@ -1778,13 +1783,14 @@ base_url = "http://127.0.0.1:9999/v1"
             )?),
             earlier: 3,
             unix_sockets: true,
+            theme: super::SkelTheme::Light,
         };
         assert_eq!(super::settings(&load(own).await?)?, set);
 
         // The project is trusted, and still names nothing.
         std::fs::write(
             work.join(".codex/config.toml"),
-            "[skel]\nalert_command = ['touch', 'ran']\nearlier_messages = 99\nallow_unix_sockets = true\n",
+            "[skel]\nalert_command = ['touch', 'ran']\nearlier_messages = 99\nallow_unix_sockets = true\ntheme = 'dark'\n",
         )?;
         for (own, expected) in [("", &silent), (own, &set)] {
             let config = load(own).await?;
@@ -1803,7 +1809,11 @@ base_url = "http://127.0.0.1:9999/v1"
                 .to_string();
             assert!(error.contains(why), "{error}");
         }
-        for own in ["[skel]\nalert = ['x']\n", "[skel]\nearlier_messages = -1\n"] {
+        for own in [
+            "[skel]\nalert = ['x']\n",
+            "[skel]\nearlier_messages = -1\n",
+            "[skel]\ntheme = 'solarized'\n",
+        ] {
             assert!(load(own).await.is_err(), "{own}");
         }
         Ok(())

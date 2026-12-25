@@ -198,7 +198,7 @@ fn a_turn_from_the_prompt_to_its_tally() {
         "Down to the bone.",
         "╱ fix the median",
         "◌ Thought · Look at the test.",
-        "● Run(cargo test)",
+        "✗ Run(cargo test)",
         "exit 101 · 2 lines · 40ms",
         "● Edit(src/lib.rs) +1 −1",
         "Fixed.",
@@ -605,4 +605,273 @@ fn a_message_kept_for_after_the_turn_leaves_nothing_to_tell() {
         person.app.watch.due(person.now),
         Some(crate::Alert::Finished)
     );
+}
+
+#[test]
+fn escape_closes_a_list_before_it_stops_the_turn() {
+    let mut person = Person::new();
+    person.app.files = Files::with(vec!["src/parse.rs".into(), "src/print.rs".into()]);
+    person.enter("one");
+    person.requests();
+    for c in "see @par".chars() {
+        person.hit(KeyCode::Char(c));
+    }
+    assert!(person.draw().contains("❯ src/parse.rs"));
+    person.hit(KeyCode::Esc);
+    assert_eq!(person.requests(), []);
+    assert!(!person.draw().contains("src/parse.rs"));
+    // Closed, it takes no Enter either: the words are sent as they are.
+    person.hit(KeyCode::Enter);
+    assert_eq!(person.requests(), [say("see @par")]);
+    for c in "@pr".chars() {
+        person.hit(KeyCode::Char(c));
+    }
+    assert!(person.draw().contains("❯ src/print.rs"));
+    person.hit(KeyCode::Esc);
+    person.hit(KeyCode::Esc);
+    assert_eq!(person.requests(), [Request::Interrupt]);
+}
+
+#[test]
+fn an_at_says_why_it_offers_nothing() {
+    let mut person = Person::new();
+    person.app.files = Files::with(vec!["src/parse.rs".into()]);
+    for c in "@zzz".chars() {
+        person.hit(KeyCode::Char(c));
+    }
+    assert!(person.draw().contains("no file matches"));
+    person.app.composer.clear();
+    person.hit(KeyCode::Char('?'));
+    let live = person.draw();
+    assert!(
+        live.contains("ctrl+o") && live.contains("/help tells more"),
+        "{live}"
+    );
+    // It is text all the same.
+    person.hit(KeyCode::Char('?'));
+    assert!(!person.draw().contains("/help tells more"));
+    person.hit(KeyCode::Enter);
+    assert_eq!(person.requests(), [say("??")]);
+}
+
+#[test]
+fn a_question_mark_shows_the_keys_and_escape_puts_them_away() {
+    let mut person = Person::new();
+    assert!(person.draw().contains("? for keys"));
+    person.enter("one");
+    person.requests();
+    person.hit(KeyCode::Char('?'));
+    person.hit(KeyCode::Esc);
+    assert!(person.app.composer.is_empty());
+    assert_eq!(person.requests(), []);
+    person.enter("?");
+    assert_eq!(person.requests(), []);
+    let help = person.transcript();
+    assert!(
+        help.contains("ctrl+y") && help.contains("/status"),
+        "{help}"
+    );
+    assert!(!help.contains("/detach"), "{help}");
+    assert_eq!(person.ctrl('l'), Some(Action::TurnPage));
+}
+
+#[test]
+fn what_is_kept_for_later_can_be_taken_back() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.requests();
+    for text in ["two", "three"] {
+        for c in text.chars() {
+            person.hit(KeyCode::Char(c));
+        }
+        person.hit(KeyCode::Tab);
+    }
+    assert!(person.draw().contains("↑ takes the last back"));
+    person.hit(KeyCode::Up);
+    assert_eq!(person.app.composer.text(), "three");
+    // With something typed Up is the composer's.
+    person.hit(KeyCode::Up);
+    assert_eq!(person.app.later, ["two"]);
+    person.app.composer.clear();
+    person.tell(Event::Heard("one".into()));
+    person.tell(ended(End::Done));
+    assert_eq!(person.requests(), [say("two")]);
+}
+
+#[test]
+fn earlier_prompts_of_a_resumed_session_are_a_key_away() {
+    let mut person = Person::new();
+    let session = Session {
+        resumed: true,
+        earlier: vec![Said::Person("first".into()), Said::Model("Done.".into())],
+        ..(*person.app.session).clone()
+    };
+    person.app = App::new(session, (80, 40), false, person.now);
+    person.hit(KeyCode::Up);
+    assert_eq!(person.app.composer.text(), "first");
+    person.app.composer.set("nowhere");
+    person.ctrl('r');
+    assert_eq!(person.app.composer.text(), "nowhere");
+    assert!(person.draw().contains("no earlier prompt with these words"));
+}
+
+#[test]
+fn a_narrow_card_still_says_what_is_asked() {
+    for width in 28..100 {
+        let mut person = Person::sized(width, 40);
+        person.enter("one");
+        person.ask(1, "make");
+        person.ask(2, "make install");
+        person.draw();
+        person.wait(500);
+        let live = person.draw();
+        assert!(live.contains("Run this command?"), "{width}: {live}");
+        assert!(live.contains("enter choose · esc no"), "{width}: {live}");
+        assert_eq!(
+            live.contains("1 more after this"),
+            width >= 42,
+            "{width}: {live}"
+        );
+        assert!(
+            width < 27 || live.contains("+1") || width >= 42,
+            "{width}: {live}"
+        );
+    }
+}
+
+#[test]
+fn a_yes_says_how_long_it_holds() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.ask(1, "make");
+    assert!(person.draw().contains("Yes, this once"));
+    person.tell(Event::Withdrawn { id: 1 });
+    person.tell(Event::Ask(Ask {
+        id: 2,
+        title: "Allow this for the rest of the turn?".into(),
+        subject: Subject::Facts,
+        facts: vec![("network".into(), "true".into())],
+    }));
+    let live = person.draw();
+    assert!(
+        live.contains("Yes, for this turn") && !live.contains("once"),
+        "{live}"
+    );
+}
+
+#[test]
+fn a_low_window_shows_the_row_typed_in() {
+    let files = || Files::with((0..20).map(|n| format!("src/file_{n:02}.rs")).collect());
+    for typed in ["@fil", "/", "?"] {
+        for height in 5..30 {
+            let mut person = Person::sized(60, height);
+            person.app.files = files();
+            person.enter("one");
+            for c in typed.chars() {
+                person.hit(KeyCode::Char(c));
+            }
+            for _ in 0..6 {
+                person.hit(KeyCode::Down);
+            }
+            let live = person.draw();
+            let rows: Vec<&str> = live.lines().collect();
+            let kept = rows.len().saturating_sub(usize::from(height) - 1);
+            let shown = rows[kept..].join("\n");
+            assert!(shown.contains(&format!("╱ {typed}")), "{height}: {live}");
+            // So is the one marked, once there is a row for it.
+            assert!(
+                typed == "?" || height < 6 || shown.contains('❯'),
+                "{height}: {live}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_at_that_was_not_typed_has_the_files_read_too() {
+    let mut person = Person::new();
+    let (arrive, arrived) = std::sync::mpsc::channel();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("one.rs"), "").unwrap();
+    person.app.files = Files::new(
+        dir.path().to_path_buf(),
+        Arc::new(move |list| {
+            let _ = arrive.send(list);
+        }),
+    );
+    let read = |person: &mut Person| {
+        let list = arrived.recv_timeout(Duration::from_secs(10)).unwrap();
+        person.app.files.loaded(list);
+    };
+    person.app.paste("see @one", person.now);
+    assert!(person.draw().contains("reading the files…"));
+    read(&mut person);
+    assert!(person.draw().contains("❯ one.rs"));
+    // A command that was cut off can have made one as well.
+    person.hit(KeyCode::Esc);
+    person.hit(KeyCode::Enter);
+    person.tell(run("1", "make"));
+    std::fs::write(dir.path().join("two.rs"), "").unwrap();
+    person.tell(ended(End::Stopped));
+    person.app.composer.clear();
+    person.app.paste("@two", person.now);
+    assert!(person.draw().contains("reading the files…"));
+    read(&mut person);
+    assert!(person.draw().contains("❯ two.rs"));
+}
+
+#[test]
+fn ctrl_d_held_to_delete_does_not_leave() {
+    let mut person = Person::new();
+    person.enter("one");
+    for c in "ab".chars() {
+        person.hit(KeyCode::Char(c));
+    }
+    person.ctrl('a');
+    for _ in 0..5 {
+        assert_eq!(person.ctrl('d'), None);
+    }
+    assert!(person.app.composer.is_empty());
+    assert!(person.draw().contains("ctrl+c twice to leave"));
+    person.hit(KeyCode::Left);
+    assert_eq!(person.ctrl('d'), Some(Action::Quit));
+}
+
+#[test]
+fn ctrl_p_and_ctrl_n_are_up_and_down_everywhere() {
+    let mut person = Person::new();
+    person.hit(KeyCode::Char('/'));
+    person.ctrl('n');
+    assert!(person.draw().contains("❯ /status"));
+    person.ctrl('p');
+    assert!(person.draw().contains("❯ /help"));
+    person.app.composer.clear();
+    person.enter("one");
+    for c in "two".chars() {
+        person.hit(KeyCode::Char(c));
+    }
+    person.hit(KeyCode::Tab);
+    person.ctrl('p');
+    assert_eq!(person.app.composer.text(), "two");
+    assert!(person.app.later.is_empty());
+}
+
+#[test]
+fn taking_back_a_kept_message_loses_no_draft() {
+    let mut person = Person::new();
+    person.enter("one");
+    for c in "two".chars() {
+        person.hit(KeyCode::Char(c));
+    }
+    person.hit(KeyCode::Tab);
+    for c in "draft".chars() {
+        person.hit(KeyCode::Char(c));
+    }
+    person.hit(KeyCode::Up);
+    person.ctrl('u');
+    person.hit(KeyCode::Up);
+    assert_eq!(person.app.later, ["two"]);
+    person.hit(KeyCode::Down);
+    person.hit(KeyCode::Down);
+    assert_eq!(person.app.composer.text(), "draft");
 }

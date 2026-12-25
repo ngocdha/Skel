@@ -9,6 +9,7 @@ use crate::cells;
 use crate::cells::clock;
 use crate::footer;
 use crate::header;
+use crate::help;
 use crate::keys::Offer;
 use crate::logo;
 use crate::motion;
@@ -18,6 +19,8 @@ use crate::style;
 use crate::text::Line;
 use crate::text::Span;
 use crate::wrap::cut;
+use crate::wrap::cut_start;
+use crate::wrap::fitting;
 use crate::wrap::width as columns;
 
 /// How often it is drawn while something moves.
@@ -98,18 +101,26 @@ fn under_header(app: &App, now: Instant) -> (Vec<Line>, Option<Cursor>) {
         });
         return (out, cursor);
     }
+    let top = out.len();
     let cursor = composer(app, now, &mut out);
-    out.extend(offers(app));
-    out.extend(foot(app));
+    // The screen keeps the last rows of a low window. The one typed in must be among them, so
+    // what is offered has the rest, and the footer what that leaves.
+    let room = app.height.saturating_sub(1 + out.len() - top);
+    let under = under_composer(app, room);
+    let left = room - under.len();
+    out.extend(under);
+    if left >= 2 {
+        out.extend(foot(app));
+    }
     (out, Some(cursor))
 }
 
 fn spin(took: Duration, moves: bool) -> &'static str {
-    let frame = if moves {
-        took.as_millis() / FRAME.as_millis()
-    } else {
-        0
-    };
+    if !moves {
+        // A frame of the spinner that stands still looks stuck.
+        return style::BULLET.trim_end();
+    }
+    let frame = took.as_millis() / FRAME.as_millis();
     style::SPINNER[frame as usize % style::SPINNER.len()]
 }
 
@@ -152,6 +163,10 @@ fn working(app: &App, now: Instant) -> Vec<Line> {
     };
     out.extend(app.told.iter().map(|text| waiting("  ↳ ", text)));
     out.extend(app.later.iter().map(|text| waiting("  ⏎ ", text)));
+    if !app.later.is_empty() && app.composer.is_empty() {
+        let said = "    sent after the turn · ↑ takes the last back";
+        out.push(Line::styled(cut(said, width), style::dim()));
+    }
     let behind = app.calls.iter().filter(|call| call.background).count();
     if behind > 0 {
         let said = format!("  {} in the background", cells::count(behind, "command"));
@@ -163,13 +178,22 @@ fn working(app: &App, now: Instant) -> Vec<Line> {
     out
 }
 
+/// Below this a window is too narrow for a frame.
+const FRAMED: usize = 16;
+
+/// The columns the composer has in a window `width` wide.
+pub(crate) fn typing_width(width: usize) -> usize {
+    if width < FRAMED { width } else { width - 4 }
+}
+
 /// The composer in its frame, the model set into the border; where its cursor is.
 fn composer(app: &App, now: Instant, out: &mut Vec<Line>) -> Cursor {
     let width = app.width;
     let prompt = Span::styled(style::AXIS, style::brand().patch(style::bold()));
+    let room = typing_width(width);
     // Too narrow for a frame: the text alone.
-    if width < 16 {
-        let (rows, (row, column)) = app.composer.render(&prompt, "", width);
+    if width < FRAMED {
+        let (rows, (row, column)) = app.composer.render(&prompt, "", room);
         let top = out.len();
         out.extend(rows);
         return Cursor {
@@ -177,7 +201,7 @@ fn composer(app: &App, now: Instant, out: &mut Vec<Line>) -> Cursor {
             column,
         };
     }
-    let (mut rows, (mut row, column)) = app.composer.render(&prompt, PLACEHOLDER, width - 4);
+    let (mut rows, (mut row, column)) = app.composer.render(&prompt, PLACEHOLDER, room);
     // A long text shows the part around its cursor.
     let most = (app.height / 2).max(3);
     if rows.len() > most {
@@ -221,18 +245,46 @@ fn composer(app: &App, now: Instant, out: &mut Vec<Line>) -> Cursor {
 
 /// What the keys do now, in the composer's lower border.
 fn hint(app: &App) -> Vec<Span> {
-    let quiet = |text: &str| vec![Span::styled(text, style::dim())];
+    let room = app.width.saturating_sub(5);
+    let quiet = |texts: &[&str]| vec![Span::styled(fitting(texts, room), style::dim())];
     if app.quitting.is_some() {
         return vec![Span::styled("ctrl+c again to leave", style::waiting())];
     }
     if let Some((notice, _)) = &app.notice {
         return vec![Span::styled(one_row(notice), style::waiting())];
     }
-    match (app.turn.is_some(), app.composer.is_empty()) {
-        (true, false) => quiet("enter tell it now · tab keep for after"),
-        (false, false) => quiet("enter send · shift+enter new line"),
-        (_, true) => vec![],
+    if app.keys_shown() {
+        return quiet(&["enter tells more · esc close", "esc close"]);
     }
+    match (app.turn.is_some(), app.composer.is_empty()) {
+        (true, false) => quiet(&[
+            "enter tell it now · tab keep for after",
+            "enter now · tab after",
+        ]),
+        (false, false) => quiet(&["enter send · shift+enter new line", "enter send"]),
+        (false, true) => quiet(&["? for keys"]),
+        (true, true) => vec![],
+    }
+}
+
+/// What the text in the composer brings up under it, in at most `room` rows: the keys for a `?`,
+/// what `/` or `@` offers, or why that is nothing.
+fn under_composer(app: &App, room: usize) -> Vec<Line> {
+    if app.keys_shown() {
+        return help::short(app.width, room);
+    }
+    let mut rows = offers(app);
+    if let Some(why) = app.no_files() {
+        rows.push(Line::styled(
+            cut(&format!("   {why}"), app.width),
+            style::dim(),
+        ));
+    }
+    // The part around the one marked.
+    let start = (app.offered + 1).min(rows.len()).saturating_sub(room);
+    rows.drain(..start);
+    rows.truncate(room);
+    rows
 }
 
 /// What `/` or `@` offers, the one marked behind the pointer.
@@ -257,7 +309,9 @@ fn offers(app: &App) -> Vec<Line> {
                 row.push(Span::styled(cut(&name, room), look));
                 row.push(Span::styled(cut(does, rest), style::dim()));
             }
-            Offer::File(path) => row.push(Span::styled(cut(&one_row(path), room), look)),
+            Offer::File(path) => {
+                row.push(Span::styled(cut_start(&one_row(path), room), look));
+            }
         }
         Line::from(row)
     });

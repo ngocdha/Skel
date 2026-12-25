@@ -53,15 +53,12 @@ impl Composer {
         self.pastes.iter().map(|(mark, _)| mark.as_str())
     }
 
-    /// A cursor that landed inside a mark goes to its start: typed into, a mark would stand for
-    /// nothing, and what was pasted would not be sent.
-    pub(crate) fn leave_mark(&mut self) {
-        let longest = self.marks().map(|mark| mark.chars().count()).max();
-        let from = self.at.saturating_sub(longest.unwrap_or(0));
-        let inside = |at: &usize| self.mark_after(*at).is_some_and(|end| end > self.at);
-        if let Some(start) = (from..self.at).find(inside) {
-            self.at = start;
-        }
+    /// Where the mark that `at` is inside of starts. The cursor never stands there: typed into, a
+    /// mark would stand for nothing, and what was pasted would not be sent.
+    pub(crate) fn mark_around(&self, at: usize) -> Option<usize> {
+        let longest = self.marks().map(|mark| mark.chars().count()).max()?;
+        (at.saturating_sub(longest)..at)
+            .find(|start| self.mark_after(*start).is_some_and(|end| end > at))
     }
 
     /// Where the mark ending at `at` starts.

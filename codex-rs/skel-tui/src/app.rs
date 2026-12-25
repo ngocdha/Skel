@@ -104,6 +104,10 @@ pub(crate) struct App {
     pub(crate) composer: Composer,
     /// The row marked among what `/` and `@` offer.
     pub(crate) offered: usize,
+    /// The person closed the list of what is offered, until the text changes.
+    pub(crate) dismissed: bool,
+    /// The last key was a Ctrl+D that deletes.
+    pub(crate) deleting: bool,
     pub(crate) files: Files,
     pub(crate) git: Option<Git>,
     /// Something ran that may have changed the project.
@@ -159,6 +163,8 @@ impl App {
             open: Arc::default(),
             composer: Composer::default(),
             offered: 0,
+            dismissed: false,
+            deleting: false,
             files: Files::default(),
             git: None,
             stale: true,
@@ -194,7 +200,10 @@ impl App {
         }
         for said in &session.earlier {
             match said {
-                Said::Person(text) => self.push_person(text.clone()),
+                Said::Person(text) => {
+                    self.composer.remember(text);
+                    self.push_person(text.clone());
+                }
                 Said::Model(text) => {
                     self.last_answer = Some(text.clone());
                     self.push_markdown(text.clone());
@@ -209,6 +218,7 @@ impl App {
             self.noted(format!("warning: {note}"));
         }
         if let Some(prompt) = &session.prompt {
+            self.composer.remember(prompt);
             self.say(prompt.clone(), now);
         }
     }
@@ -364,6 +374,10 @@ impl App {
     pub(crate) fn seen(&mut self, now: Instant) {
         self.unseen = None;
         self.look(now);
+        // However the `@` came there: typed, pasted, or with an earlier prompt.
+        if self.composer.mention().is_some() {
+            self.files.load();
+        }
     }
 
     /// What the session is at.
@@ -524,7 +538,10 @@ impl App {
         }
         let tool = self.calls.remove(at).tool;
         self.time_calls(now);
-        self.stale |= !matches!(tool, Tool::Read { .. });
+        if !matches!(tool, Tool::Read { .. }) {
+            self.stale = true;
+            self.files.changed();
+        }
         let tight = matches!((&tool, &finish), (Tool::Read { .. }, Finish::Read(_)));
         let (open, cwd) = (Arc::clone(&self.open), self.session.cwd.clone());
         let block = Block::new(move |width| {
@@ -598,6 +615,7 @@ impl App {
             };
         }
         self.stale = true;
+        self.files.changed();
         // What the turn did not read is the person's again. Anything else told was sent as the
         // turn ended, and begins the next one.
         for text in &unread {
