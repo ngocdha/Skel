@@ -146,6 +146,7 @@ pub use codex_mcp::MetadataEdit;
 pub use model_request::GuardianAssessment;
 pub use model_request::ModelProposal;
 pub use model_request::ModelProposalCall;
+pub use model_request::ModelProposalError;
 pub use model_request::ModelProposalEvent;
 pub use model_request::ModelProposalStream;
 pub use model_request::ModelRequestContributor;

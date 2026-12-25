@@ -23,7 +23,9 @@ THOUGHT = "THOUGHT-35"
 
 
 def frames(model, text, call):
-    count = {"input_tokens": 10, "output_tokens": 1}
+    # More than Claude Code takes with the 1M context off. It must still send the
+    # next request of the same process, and Skel must not shorten the conversation.
+    count = {"input_tokens": 800_000, "output_tokens": 1}
     message = {
         "id": f"msg_{time.monotonic_ns()}",
         "type": "message",

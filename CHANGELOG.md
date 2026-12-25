@@ -20,9 +20,23 @@
   - The Stateright model has answers with a wrong call. Two new properties: every call
     of such an answer gets an error and none runs, and no answer is sent back before
     something said what paid.
-  - Core edits: `client/proposal.rs` for thoughts and the effort, one case in
-    `client/chat.rs` that leaves a saved thought out of what a model is sent, and the
-    effort passed along in `client.rs`.
+  - The check for usage credits refused a prompt whenever Claude Code gave no usage
+    page at that moment, with a message that said credits were on "or could not be
+    checked". A live session lost every other prompt this way, though credits were off.
+    Skel now asks again for five seconds, and says which it was: credits are on, the
+    page could not be read, or the login is no longer a Team plan. A prompt still goes
+    out only after a page that says credits are off.
+  - A conversation has 976,000 tokens, not 65,536, and no limit of 256 KiB. Both were
+    left from when a process answered once. Skel no longer sets
+    `CLAUDE_CODE_DISABLE_1M_CONTEXT`, with which Claude Code stopped at 176,000. The new
+    size is what Claude Code takes for both models, measured with the real CLI. When a
+    conversation is called too long, Skel shortens it and asks again.
+    - A long conversation uses up the plan's limit faster. Whether a Team seat is
+      charged for the part above 200,000 tokens is not known. With usage credits off
+      Skel sends nothing, and credits that are reported as in use end the turn.
+  - Core edits: `client/proposal.rs` for thoughts, the effort and the size of a
+    request, one case in `client/chat.rs` that leaves a saved thought out of what a
+    model is sent, and the effort passed along in `client.rs`.
 - Skel's own prompt, tools and checkpoint are the default for every model and route.
   They were on for `hosted_responses` only, and the checkpoint was refused on Chat and
   Claude Code. `--codex-defaults` brings back Codex's prompt and tools for a session.

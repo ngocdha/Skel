@@ -340,7 +340,7 @@ def run(binary, root, case, live, model=MODEL):
         verify(cwd, before, True)
         return
 
-    ok = case in ("ok", "sonnet", "effort", *SENT_BACK)
+    ok = case in ("ok", "sonnet", "effort", "usage_busy", *SENT_BACK)
     events = invoke(cmd, ok)
     kinds = [e["type"] for e in events]
 
@@ -369,7 +369,16 @@ def run(binary, root, case, live, model=MODEL):
             "turn.completed" not in kinds and "patch.finished" not in kinds, case, kinds
         )
         if case in NOTHING_SENT:
-            require("Nothing was sent" in events[-1]["data"]["message"], case, events[-1])
+            # The message says which it was: credits that are on, or a page not read.
+            said = events[-1]["data"]["message"]
+            unread = case in ("credits_unknown", "usage_unavailable")
+            require(
+                "Nothing was sent" in said
+                and ("could not read" in said) == unread
+                and ("credits are on" in said) != unread,
+                case,
+                events[-1],
+            )
         if case in ALONE:
             require("answered it" in events[-1]["data"]["message"], case, events[-1])
         if case == "overloaded":
@@ -449,6 +458,8 @@ def main():
         cases += [
             "sonnet",
             "effort",
+            # Claude Code has no copy of the usage page for two reads out of three.
+            "usage_busy",
             "terminal",
             "deny",
             "cancel-approval",

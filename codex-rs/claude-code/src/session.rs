@@ -15,10 +15,12 @@ pub use crate::flow::Limit;
 pub use crate::flow::Login;
 pub use crate::flow::Message;
 pub use crate::flow::OVERLOADED;
+pub use crate::flow::PLAN;
 pub use crate::flow::Piece;
 pub use crate::flow::Request;
 pub use crate::flow::Step;
 pub use crate::flow::TOO_LONG;
+pub use crate::flow::UNREAD;
 pub use crate::flow::WRONG;
 use crate::process::Group;
 use crate::protocol::unique_json;
@@ -43,6 +45,11 @@ const MAX_LINE: u64 = 8 * 1024 * 1024;
 const REPLY_LIMIT: Duration = Duration::from_secs(30);
 const IDLE_LIMIT: Duration = Duration::from_secs(120);
 const EXIT_LIMIT: Duration = Duration::from_secs(1);
+/// Between two tries at a usage page that could not be read: five seconds in all.
+#[cfg(not(test))]
+const RECHECK_EVERY: Duration = Duration::from_millis(250);
+#[cfg(test)]
+const RECHECK_EVERY: Duration = Duration::from_millis(20);
 
 pub struct Session {
     // Dropped in this order: closing stdin asks the process to exit, then
@@ -208,6 +215,13 @@ impl Session {
         };
         let event = unique_json(&line).map_err(|_| anyhow::anyhow!("bad event"))?;
         let step = self.flow.receive(&event, check, on_piece)?;
+        if self.flow.waits() {
+            let end = Instant::now() + RECHECK_EVERY;
+            while Instant::now() < end {
+                ensure!(!stop.load(Ordering::SeqCst), "interrupted");
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
         self.write()?;
         Ok(step)
     }

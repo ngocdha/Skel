@@ -7,14 +7,17 @@ use codex_claude_code::session::BILLING;
 use codex_claude_code::session::CREDITS;
 use codex_claude_code::session::Limit;
 use codex_claude_code::session::OVERLOADED;
+use codex_claude_code::session::PLAN;
 use codex_claude_code::session::Piece;
 use codex_claude_code::session::Request;
 use codex_claude_code::session::Session;
 use codex_claude_code::session::TOO_LONG;
+use codex_claude_code::session::UNREAD;
 use codex_claude_code::session::WRONG;
 use codex_claude_code::team::Team;
 use codex_extension_api::ModelProposal;
 use codex_extension_api::ModelProposalCall;
+use codex_extension_api::ModelProposalError;
 use codex_extension_api::ModelProposalEvent;
 use codex_extension_api::ModelProposalStream;
 use codex_extension_api::ModelRequestContributor;
@@ -223,7 +226,13 @@ fn explain(error: &anyhow::Error) -> String {
             "Claude Code quota or billing check failed. Verify included usage before resuming"
         }
         CREDITS => {
-            "Claude Code usage credits are on, or could not be checked. Nothing was sent. Turn them off for this seat"
+            "Claude Code says that usage credits are on for this seat. Nothing was sent. Turn them off under Organization settings, Usage"
+        }
+        UNREAD => {
+            "Claude Code could not read this seat's usage page for five seconds, so Skel cannot tell whether usage credits are off. Nothing was sent. Send the message again"
+        }
+        PLAN => {
+            "Claude Code is not logged in to a Team plan any more. Nothing was sent. Check `claude auth status`"
         }
         ALONE => {
             "Claude called a tool that does not exist, or with arguments that are not JSON, and Claude Code answered it before Skel could check what paid. The turn was stopped. Send the message again"
@@ -310,8 +319,13 @@ impl ModelRequestContributor for Adapter {
                             Piece::Text(text) => ModelProposalEvent::Text(text.to_owned()),
                         }));
                     })
-                    .map_err(|error| explain(&error)),
-                Err(_) => Err("Claude Code session unavailable".into()),
+                    .map_err(|error| match error.to_string().as_str() {
+                        TOO_LONG => ModelProposalError::TooLong,
+                        _ => ModelProposalError::Failed(explain(&error)),
+                    }),
+                Err(_) => Err(ModelProposalError::Failed(
+                    "Claude Code session unavailable".into(),
+                )),
             };
             let _ = tx.send(result.map(ModelProposalEvent::Done));
         });
@@ -372,7 +386,10 @@ mod tests {
     #[test]
     fn a_failure_says_what_to_do_about_it() {
         let told = |reason: &'static str| explain(&anyhow::anyhow!(reason));
-        assert!(told(CREDITS).contains("Nothing was sent"));
+        for nothing in [CREDITS, UNREAD, PLAN] {
+            assert!(told(nothing).contains("Nothing was sent"), "{nothing}");
+        }
+        assert!(told(CREDITS).contains("are on") && told(UNREAD).contains("could not read"));
         assert!(told(BILLING).contains("quota"));
         assert!(told(ALONE).contains("does not exist"));
         assert!(told(WRONG).contains("three times"));
