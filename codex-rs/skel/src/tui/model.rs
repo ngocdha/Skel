@@ -17,6 +17,7 @@
 //!   the next turn, whose events can come before that end.
 //! - A stop cancels the turn, says so, and drops what the turn has not read. The command it was
 //!   waiting for goes on, unless Core was still starting it.
+//! - A turn can fail before it records the message that began it, and says nothing of that message.
 //! - The end of a command and the result of the call that ran it come in either order.
 //! - Every request to reach a host has an ID of its own, also for the same host.
 //!
@@ -78,6 +79,8 @@ struct Bound {
     compactions: u8,
     /// How often Core refuses a message, whatever runs.
     refusals: u8,
+    /// How often a turn fails before Core records the message that began it.
+    failures: u8,
     /// The calls of all turns.
     calls: u8,
     /// Whether a command can ask first.
@@ -118,6 +121,7 @@ const ALONE: &str = "a kept message is sent with nobody there";
 const RESTS: &str = "a session that someone left comes to its end";
 const STEERED: &str = "a running turn reads a message";
 const GIVEN_BACK: &str = "a stop gives a message back";
+const FAILED: &str = "a turn fails before it reads anything";
 const REFUSED: &str = "a refused message comes back";
 const LATER: &str = "a message kept for later is sent";
 const OVERLAP: &str = "a turn starts before the one before it said it is complete";
@@ -148,6 +152,7 @@ enum Said {
     Began(u8),
     Ended(u8),
     Returned(u8, Result),
+    Fails,
     TurnAborted,
     TurnComplete,
 }
@@ -258,6 +263,7 @@ fn build(turn: u8, said: Said, repeats: bool) -> EventMsg {
                 "type": "function_call_output", "call_id": call_id(call), "output": text,
             }))
         }
+        Said::Fails => json!({"type": "error", "message": "no", "codex_error_info": null}),
         Said::TurnAborted => {
             json!({"type": "turn_aborted", "turn_id": turn, "reason": "interrupted"})
         }
@@ -397,6 +403,7 @@ struct Seen {
 #[derive(Clone, Debug, Default)]
 struct Once {
     steered: bool,
+    failed: bool,
     given_back: bool,
     refused: bool,
     overlap: bool,
@@ -438,6 +445,7 @@ struct State {
     stops: u8,
     compactions: u8,
     refusals: u8,
+    failures: u8,
     seen: Seen,
     once: Once,
 }
@@ -452,7 +460,7 @@ impl Hash for State {
         self.events.hash(state);
         self.core.hash(state);
         (self.typed, &self.kept, self.stops, self.compactions).hash(state);
-        self.refusals.hash(state);
+        (self.refusals, self.failures).hash(state);
         (self.away, self.leaves).hash(state);
         self.seen.hash(state);
     }
@@ -481,6 +489,8 @@ enum Action {
     },
     /// The next message is one that it does not take.
     CoreRefuses,
+    /// It begins a turn, which fails at once.
+    CoreFails,
     ModelAnswers,
     /// It stops writing to read what the turn was told.
     ModelReads,
@@ -1038,6 +1048,7 @@ impl Model for Chat {
             stops: 0,
             compactions: 0,
             refusals: 0,
+            failures: 0,
             seen: Seen::default(),
             once: Once::default(),
         }]
@@ -1088,6 +1099,10 @@ impl Model for Chat {
             actions.push(Action::CoreTakesOp { returns: true });
             if state.refusals < bound.refusals && matches!(op, Op::Say(_)) {
                 actions.push(Action::CoreRefuses);
+            }
+            let begins = core.active.is_none() && matches!(op, Op::Say(_));
+            if state.failures < bound.failures && begins {
+                actions.push(Action::CoreFails);
             }
             let cuts = matches!(op, Op::Interrupt | Op::Compact { .. })
                 && core
@@ -1235,6 +1250,27 @@ impl Model for Chat {
                 let reason = NotSubmittedReason::ServerDraining;
                 let refused = TurnInputSubmission::NotSubmitted { reason };
                 state.bridge.said(text, Ok(refused));
+                state.perform(None);
+            }
+            Action::CoreFails => {
+                state.failures += 1;
+                state.once.failed = true;
+                let Some(Op::Say(text)) = state.ops.pop_front() else {
+                    return None;
+                };
+                state.awaiting = false;
+                state.core.turns += 1;
+                let id = state.core.turns;
+                state.core.finishing.push(id);
+                state
+                    .events
+                    .extend([(id, Said::TurnStarted), (id, Said::Fails)]);
+                let turn_id = state.turn_id(id);
+                let outcome = TurnInputSubmission::Started {
+                    root_turn_id: turn_id.clone(),
+                    turn_id,
+                };
+                state.bridge.said(text, Ok(outcome));
                 state.perform(None);
             }
             Action::CoreTakesOp { returns } => {
@@ -1494,6 +1530,7 @@ fn properties() -> Vec<Property<Chat>> {
         sometimes(RESTS, |_, state| state.ends() && state.typed > 0),
         sometimes(STEERED, |_, state| state.once.steered),
         sometimes(GIVEN_BACK, |_, state| state.once.given_back),
+        sometimes(FAILED, |_, state| state.once.failed),
         sometimes(REFUSED, |_, state| state.once.refused),
         sometimes(LATER, |_, state| {
             let mut kept = state.kept.iter();
@@ -1519,6 +1556,7 @@ const NONE: Bound = Bound {
     stops: 0,
     compactions: 0,
     refusals: 0,
+    failures: 0,
     calls: 0,
     asks: false,
     background: false,
@@ -1571,6 +1609,14 @@ const TWICE: Bound = Bound {
     stops: 2,
     compactions: 2,
     refusals: 1,
+    ..NONE
+};
+/// A turn that fails before it reads what began it, with the same words said again meanwhile.
+const FAILING: Bound = Bound {
+    messages: &["one", "one", "two"],
+    later: 1,
+    stops: 1,
+    failures: 2,
     ..NONE
 };
 const ASKING_TURNS: Bound = Bound {
@@ -1692,6 +1738,9 @@ fn every_message_is_read_once_or_given_back() {
     let reached = [STEERED, GIVEN_BACK, REFUSED, LATER, OVERLAP];
     check(WORDS, &reached);
     check(SAME_WORDS, &reached);
+    check(FAILING, &[FAILED, STEERED, GIVEN_BACK, LATER, OVERLAP]);
+    let leaves = 1;
+    check(Bound { leaves, ..FAILING }, &[FAILED, GIVEN_BACK]);
 }
 
 #[test]
