@@ -8,6 +8,7 @@ use super::*;
 use crate::Alerts;
 use crate::Ask;
 use crate::End;
+use crate::Piece;
 use crate::Subject;
 use crate::Way;
 use crate::style::Depth;
@@ -181,6 +182,62 @@ fn a_slow_terminal_gets_the_next_frame_only_after_the_last() {
         matches!(down, Down::Frame { text, .. }
             if ["one", "two", "three"].iter().all(|word| text.contains(word)))
     });
+}
+
+#[test]
+fn only_what_comes_of_a_response_waits_for_the_next_frame() {
+    let start = Instant::now();
+    let at = |millis| start + Duration::from_millis(millis);
+    let left = |millis| Some(Duration::from_millis(millis));
+    let (down, _downs) = mpsc::channel();
+    let piece = || Input::Event(Event::Preview(Piece::Text("so".into())));
+    let mut beat = Beat::new();
+    assert_eq!(beat.waits(at(0)), None);
+    beat.beats(at(0), true);
+    beat.takes(&piece());
+    beat.takes(&Input::Up(1, Up::Drawn(1), down.clone()));
+    assert_eq!(beat.waits(at(3)), left(30));
+    assert_eq!(beat.waits(at(33)), None);
+    // Anything else is drawn at once, also with a piece after it.
+    let key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+    for other in [
+        Input::Up(1, Up::Key(key), down),
+        Input::Event(Event::Note("done".into())),
+        Input::Git(None),
+    ] {
+        beat.beats(at(40), true);
+        beat.takes(&other);
+        beat.takes(&piece());
+        assert_eq!(beat.waits(at(41)), None);
+        // It still is once a slow terminal takes the next frame.
+        beat.beats(at(41), false);
+        assert_eq!(beat.waits(at(42)), None);
+    }
+}
+
+#[test]
+fn a_fast_model_does_not_make_as_many_frames() {
+    let hosted = Hosted::new(true);
+    let terminal = hosted.terminal();
+    terminal.shows("/ commands ·");
+    hosted.ui.send(Event::TurnStarted);
+    hosted.ui.send(Event::Preview(Piece::Sent));
+    let (begun, mut frames, mut last) = (Instant::now(), 0, String::new());
+    for n in 0..300 {
+        let word = format!("word-{n} ");
+        hosted.ui.send(Event::Preview(Piece::Text(word)));
+        std::thread::sleep(Duration::from_millis(1));
+        for down in terminal.downs.try_iter() {
+            if let Down::Frame { number, text } = down {
+                terminal.up(Up::Drawn(number));
+                (frames, last) = (frames + 1, text);
+            }
+        }
+    }
+    let most = begun.elapsed().as_millis() / APART.as_millis() + 4;
+    assert!((3..=most).contains(&frames), "{frames} of {most}: {last}");
+    // The end of it comes too, though no other piece does.
+    terminal.shows("word-299");
 }
 
 #[test]
