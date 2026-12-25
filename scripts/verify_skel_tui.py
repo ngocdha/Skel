@@ -186,6 +186,13 @@ class Session:
         """The window's titles since the last `forget`, in order."""
         return re.findall(TITLE, self.raw.decode(errors="replace"))
 
+    def titled(self, title, when):
+        """Wait for the first title, which comes right after the frame it is for."""
+        end = time.monotonic() + 5
+        while not self.titles() and time.monotonic() < end:
+            self.pump(0.05)
+        require(self.titles() == [title], f"{when}: {self.titles()}")
+
     def alerts(self):
         """The notifications and bells since then. A title ends in a bell too."""
         left = re.sub(TITLE, "", self.raw.decode(errors="replace"))
@@ -286,11 +293,12 @@ def alive(pid):
     return True
 
 
-def pid_in(session, name, timeout=10):
+def pid_in(session, name, timeout=10, runs=None):
     """The process that a command wrote its ID of, by the ID it has here.
 
     Bubblewrap can give a command a PID namespace of its own. Two commands can then have the
-    same ID, so one that was found before is passed over.
+    same ID, so one that was found before is passed over. Where both run already, `runs` is the
+    command line that tells them apart.
     """
     path = session.cwd / f"{name}.pid"
     end = time.monotonic() + timeout
@@ -301,6 +309,9 @@ def pid_in(session, name, timeout=10):
                 return inner
             for child in linux_descendants(session.proc.pid):
                 status = Path(f"/proc/{child}/status").read_text()
+                line = Path(f"/proc/{child}/cmdline").read_text().split("\0")
+                if runs and " ".join(line).strip() != runs:
+                    continue
                 ids = re.search(r"^NSpid:(.*)$", status, re.MULTILINE)[1].split()
                 if int(ids[-1]) == inner and child not in session.found:
                     session.found.append(child)
@@ -608,7 +619,7 @@ def title(start):
         editor="true",
     )
     s.until(READY)
-    require(s.titles() == ["╱ skel · work"], f"at the start: {s.titles()}")
+    s.titled("╱ skel · work", "at the start")
     asked = s.raw.index(b"\x1b]11;?")
     require(s.raw.index(b"\x1b[?1004h") > asked, "a focus report could cut the answer")
     # The editor, then a suspend, which returns at once where no shell can continue it.
@@ -639,7 +650,7 @@ def title(start):
     s.clean()
     s = start(["Unused."], env={"STY": "1.screen"})
     s.until(READY)
-    require(s.titles() == ["/ skel - work"], f"under GNU Screen: {s.titles()}")
+    s.titled("/ skel - work", "under GNU Screen")
     s.leave()
 
 
@@ -1259,17 +1270,18 @@ def effort(start):
 
 def processes(start):
     """/ps shows what a server printed, and ends that one alone."""
+    serve = "echo $$ > {}.pid; echo ticking; exec sleep {}"
     s = start(
         [
-            run(WAIT.format("one"), yield_time_ms=300),
-            run(WAIT.format("two"), "call_2", yield_time_ms=300),
+            run(serve.format("one", 61), yield_time_ms=300),
+            run(serve.format("two", 62), "call_2", yield_time_ms=300),
             "Both are up.",
         ]
     )
     s.until(READY)
     s.say("serve")
     s.until("Both are up.", "2 running", OVER)
-    one, two = pid_in(s, "one"), pid_in(s, "two")
+    one, two = pid_in(s, "one", runs="sleep 61"), pid_in(s, "two", runs="sleep 62")
     s.say("/ps")
     s.until("In the background", "ctrl+x stop")
     s.key("\r")
