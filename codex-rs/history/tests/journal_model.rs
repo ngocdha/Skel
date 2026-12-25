@@ -78,9 +78,9 @@ struct Bound {
 }
 
 impl Bound {
-    /// Every kind of step, within three steps.
+    /// Every kind of step, within two steps.
     const WIDE: Self = Self {
-        steps: 3,
+        steps: 2,
         crashes: 2,
         user_messages: 2,
         fallbacks: 1,
@@ -92,7 +92,7 @@ impl Bound {
     /// call. A second such view over the first needs a fifth.
     const DEEP: Self = Self {
         steps: 5,
-        crashes: 1,
+        crashes: 0,
         user_messages: 1,
         fallbacks: 0,
         groups: false,
@@ -121,6 +121,7 @@ const UNIQUE_NUMBERS: &str = "no two steps of a history share a number";
 const FROM_INSTALLED: &str = "a checkpoint from a named step is installed";
 const KEPT_STEPS: &str = "a checkpoint from a step keeps earlier steps";
 const STACKED: &str = "a checkpoint from a step is installed over an earlier checkpoint";
+const WRITE_AHEAD: &str = "a call runs only when every journal record before it is durable";
 const UNKNOWN_STEP: &str = "a checkpoint that names a step no longer there is rejected";
 
 /// The calls of one model step. A task is one side effect the model wants done
@@ -1051,7 +1052,7 @@ impl Model for Thread {
                 state.fallbacks += 1;
                 match view {
                     Ok(mut view) => {
-                        view.insert(0, Item::Summary);
+                        view.push(Item::Summary);
                         self.install(
                             &mut state, view, /*checkpoint*/ false, /*from*/ None,
                         );
@@ -1101,6 +1102,16 @@ impl Model for Thread {
         let mut properties = vec![
             Property::always(RUNS_ONCE, |_, state: &State| {
                 state.effects.iter().all(|&count| count <= 1)
+            }),
+            // The rule the crashes test. A call that has run and not been recorded
+            // leaves nothing unsynced that the journal needs.
+            Property::always(WRITE_AHEAD, |_, state: &State| {
+                let ran = matches!(
+                    &state.session,
+                    Session::Live { group: Some(group), .. } if group.output.is_some()
+                );
+                let is_journal = |record: &Record| matches!(record, Record::Item(item) if step_id(item).is_some());
+                !ran || !state.rollout[state.synced..].iter().any(is_journal)
             }),
             Property::always(HAS_RESULTS, |_, state: &State| {
                 let Session::Live { history, group, .. } = &state.session else {
@@ -1201,11 +1212,15 @@ impl Model for Thread {
                 })
             }),
             Property::sometimes(DROPPED, |_, state: &State| state.dropped),
-            Property::sometimes(RESUMED_VIEW, |_, state: &State| state.resumed_view),
-            Property::sometimes(REFUSED, |_, state: &State| {
-                matches!(state.session, Session::Refused { .. })
-            }),
         ];
+        if self.bound.crashes > 0 {
+            properties.push(Property::sometimes(RESUMED_VIEW, |_, state: &State| {
+                state.resumed_view
+            }));
+            properties.push(Property::sometimes(REFUSED, |_, state: &State| {
+                matches!(state.session, Session::Refused { .. })
+            }));
+        }
         if self.bound.from_step {
             properties.push(Property::sometimes(FROM_INSTALLED, |_, state: &State| {
                 state
@@ -1274,6 +1289,8 @@ fn every_interleaving_keeps_the_journal_resumable() {
     }
     .checker()
     .threads(threads)
+    // Stop at the first failure: the path to it is then close to the shortest.
+    .finish_when(HasDiscoveries::AnyFailures)
     .spawn_bfs()
     .join();
     println!(
@@ -1296,6 +1313,8 @@ fn a_checkpoint_from_a_step_keeps_what_came_before_it() {
     }
     .checker()
     .threads(threads)
+    // Stop at the first failure: the path to it is then close to the shortest.
+    .finish_when(HasDiscoveries::AnyFailures)
     .spawn_bfs()
     .join();
     println!(
@@ -1307,11 +1326,41 @@ fn a_checkpoint_from_a_step_keeps_what_came_before_it() {
     checker.assert_properties();
 }
 
+/// A third step after a resume, a fallback or a late message. The wide bound
+/// stops at two steps and the deep one has none of the three.
+#[test]
+fn a_third_step_sees_what_a_resume_or_a_fallback_left() {
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let resumed = Bound {
+        steps: 3,
+        user_messages: 1,
+        groups: false,
+        ..Bound::WIDE
+    };
+    let late_message = Bound {
+        steps: 3,
+        crashes: 0,
+        groups: false,
+        ..Bound::WIDE
+    };
+    for bound in [resumed, late_message] {
+        let checker = Thread { bug: None, bound }
+            .checker()
+            .threads(threads)
+            .finish_when(HasDiscoveries::AnyFailures)
+            .spawn_bfs()
+            .join();
+        println!("{} unique", checker.unique_state_count());
+        checker.assert_properties();
+    }
+}
+
 #[test]
 fn each_property_catches_its_bug() {
     let (wide, deep) = (Bound::WIDE, Bound::DEEP);
     for (bug, property, bound) in [
         (Bug::RunBeforeSync, RUNS_ONCE, wide),
+        (Bug::RunBeforeSync, WRITE_AHEAD, wide),
         (Bug::ResumeWithoutScan, RUNS_ONCE, wide),
         (Bug::ResumeWithoutScan, HAS_RESULTS, wide),
         (Bug::ResumeWithoutSync, REFUSES_ONLY_UNCERTAIN, wide),
@@ -1325,9 +1374,9 @@ fn each_property_catches_its_bug() {
         (Bug::InstallWithoutRecord, REBUILDS, wide),
         (Bug::ReuseStepId, REFUSES_ONLY_UNCERTAIN, wide),
         (Bug::MixedNotRefused, VIEW_PASSES, wide),
-        (Bug::KeepsStepThatDidNothing, KEEPS_NEWEST, wide),
+        (Bug::KeepsStepThatDidNothing, KEEPS_NEWEST, deep),
         (Bug::FromStepInsideStep, VIEW_PASSES, wide),
-        (Bug::NumbersByCount, UNIQUE_NUMBERS, wide),
+        (Bug::NumbersByCount, UNIQUE_NUMBERS, deep),
         (Bug::FromStepDropsEarlier, KEEPS_EARLIER, deep),
         (Bug::FromStepDropsEarlier, KEEPS_NEWEST, deep),
         (Bug::FromStepByPlace, KEEPS_EARLIER, deep),
@@ -1361,6 +1410,7 @@ fn a_checkpoint_beside_another_call_is_contained() {
     let checker = Thread {
         bug: Some(Bug::MixedNotRefused),
         bound: Bound {
+            crashes: 1,
             from_step: false,
             ..Bound::WIDE
         },
@@ -1383,6 +1433,7 @@ fn a_checkpoint_beside_another_call_is_contained() {
     println!("refused: {:?}", path.into_actions());
     for property in [
         RUNS_ONCE,
+        WRITE_AHEAD,
         HAS_RESULTS,
         KEEPS_NEWEST,
         KEEPS_EARLIER,

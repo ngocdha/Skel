@@ -759,6 +759,10 @@ impl State {
             msg: message(turn, said, self.repeats),
         };
         self.bridge.event(event).expect("a known event");
+        // As `tui::run` does. No command here leaves anything behind.
+        if self.bridge.unsure() {
+            self.bridge.still_run(&[]);
+        }
     }
 
     fn turn_id(&self, turn: u8) -> String {
@@ -1553,16 +1557,33 @@ const TURNS: Bound = Bound {
     background: true,
     ..NONE
 };
-/// Two calls with a message between: what it keeps from running, and what a stop then ends.
+/// Two calls with a message between: what it keeps from running, and what a stop then ends. The
+/// second turn can use the call ID of the first again.
 const TOLD: Bound = Bound {
     calls: 2,
     compactions: 0,
+    repeats: true,
     ..TURNS
+};
+/// What the others have once, twice: compactions, stops, and a refusal beside them.
+const TWICE: Bound = Bound {
+    messages: &["one", "two"],
+    stops: 2,
+    compactions: 2,
+    refusals: 1,
+    ..NONE
 };
 const ASKING_TURNS: Bound = Bound {
     asks: true,
     compactions: 0,
     ..TURNS
+};
+/// Two calls that can ask, of one turn or two: what the first leaves behind, such as an answer on its
+/// way or a late end, meets the card of the second.
+const ASKING_TWICE: Bound = Bound {
+    calls: 2,
+    background: false,
+    ..ASKING_TURNS
 };
 /// Two commands that ask to reach the same host.
 const HOSTS: Bound = Bound {
@@ -1599,48 +1620,70 @@ const LEFT_HOSTS: Bound = Bound {
     leaves: 2,
     ..NONE
 };
-/// A message kept for later, whose command asks with nobody there.
+/// A message kept for later, whose command asks with nobody there, and a stop.
 const LEFT_TURNS: Bound = Bound {
     messages: &["one", "two"],
     later: 1,
     stops: 1,
-    calls: 2,
+    calls: 1,
     asks: true,
     leaves: 1,
     ..NONE
 };
+/// The same with a command in each turn, or two in one. A stop as well makes it five times as many
+/// states: [`ASKING_TWICE`] has that without the leave.
+const LEFT_TURNS_TWICE: Bound = Bound {
+    stops: 0,
+    calls: 2,
+    ..LEFT_TURNS
+};
 
-fn run(bound: Bound, fault: Option<Fault>, until: Option<&'static str>) -> impl Checker<Chat> {
-    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+/// More than any bound needs. A change that gives the session states without end fails on these
+/// instead of taking all time and memory.
+const MOST_STEPS: usize = 100;
+const MOST_STATES: usize = 3_000_000;
+
+fn run(bound: Bound, fault: Option<Fault>, until: &'static str) -> impl Checker<Chat> {
     let checker = Chat { bound, fault }.checker();
-    let checker = match until {
-        // One thread finds the shortest way there first.
-        Some(property) => checker.finish_when(HasDiscoveries::AnyOf([property].into())),
-        None => checker.threads(threads),
-    };
-    let checker = checker.spawn_bfs().join();
-    println!(
-        "{} states, {} unique, depth {}",
-        checker.state_count(),
-        checker.unique_state_count(),
-        checker.max_depth()
-    );
+    // One thread finds the shortest way there first.
+    let checker = checker
+        .finish_when(HasDiscoveries::AnyOf([until].into()))
+        .spawn_bfs()
+        .join();
+    println!("{} unique states", checker.unique_state_count());
     checker
 }
 
-/// Tries every order within `bound`. Every property holds, and the model gets to each of
-/// `reached`.
+/// Tries every order within `bound`, or as many as it takes for a property to fail. Every property
+/// holds, and the model gets to each of `reached`.
 fn check(bound: Bound, reached: &[&'static str]) {
-    let checker = run(bound, None, None);
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let checker = Chat { bound, fault: None }.checker().threads(threads);
+    // Depth first keeps only the states on the way to the one it is at.
+    let checker = checker
+        .finish_when(HasDiscoveries::AnyFailures)
+        .target_max_depth(MOST_STEPS)
+        .target_state_count(MOST_STATES)
+        .spawn_dfs()
+        .join();
+    let (states, depth) = (checker.state_count(), checker.max_depth());
+    let unique = checker.unique_state_count();
+    println!("{states} states, {unique} unique, depth {depth}");
+    let found = checker.discoveries();
     for property in properties() {
         let name = property.name;
-        let found = checker.discovery(name).is_some();
-        if property.expectation == Expectation::Always && found {
-            let path = run(bound, None, Some(name)).discovery(name);
+        if property.expectation == Expectation::Always && found.contains_key(name) {
+            let path = run(bound, None, name).discovery(name);
             let path = path.map(stateright::Path::into_actions);
             panic!("\"{name}\" in {bound:?}: {path:?}");
         }
-        assert!(found || !reached.contains(&name), "never reached: {name}");
+    }
+    assert!(
+        states < MOST_STATES && depth < MOST_STEPS,
+        "states without end in {bound:?}"
+    );
+    for name in reached {
+        assert!(found.contains_key(name), "never reached: {name}");
     }
 }
 
@@ -1669,10 +1712,12 @@ fn every_command_is_told_as_it_was() {
 fn turns_that_overlap_are_told_apart() {
     check(TURNS, &[OVERLAP, STEERED, RESULT_FIRST, LEFT]);
     check(ASKING_TURNS, &[OVERLAP, SAID_NO, START_CUT]);
+    check(ASKING_TWICE, &[OVERLAP, SAID_NO, START_CUT, STEERED]);
 }
 
 #[test]
 fn a_message_between_calls_changes_only_what_runs() {
+    check(TWICE, &[STEERED, GIVEN_BACK, REFUSED]);
     check(TOLD, &[NEVER_RAN, WAIT_CUT, STEERED, GIVEN_BACK, LEFT]);
 }
 
@@ -1688,6 +1733,7 @@ fn a_session_goes_on_without_its_terminal() {
     check(LEFT_CARDS, &[RETURNED, RESTS, SAID_NO, LEFT]);
     check(LEFT_HOSTS, &[RETURNED, RESTS, WITHDRAWN]);
     check(LEFT_TURNS, &[RETURNED, RESTS, ALONE, SAID_NO]);
+    check(LEFT_TURNS_TWICE, &[RETURNED, RESTS, ALONE, SAID_NO]);
 }
 
 #[test]
@@ -1721,7 +1767,7 @@ fn each_property_catches_its_fault() {
         (Fault::PrintsOldOnly, ENDS_ONCE, LEFT_CARDS),
         (Fault::PrintsOldOnly, SEEN, LEFT_WORDS),
     ] {
-        let path = run(bound, Some(fault), Some(property)).discovery(property);
+        let path = run(bound, Some(fault), property).discovery(property);
         let path = path.unwrap_or_else(|| panic!("{fault:?} did not break \"{property}\""));
         println!("{fault:?} breaks \"{property}\": {:?}", path.into_actions());
     }
