@@ -1253,12 +1253,13 @@ fn a_later_start_keeps_the_context_recorded_after_it() {
     ]
     .concat();
 
-    // From step two on: its preamble, the earlier summary and the step go.
-    // The developer message stays, with the two kept steps.
+    // From step two on: its preamble and the step go. The developer message
+    // stays, with the two kept steps. So does the earlier summary, which is all
+    // that is left of steps before the start.
     let view = checkpoint_items(&items, 3);
     assert_eq!(
         view,
-        [0, 1, 2, 3, 8, 9, 10, 11].map(|pos| items[pos].clone())
+        [0, 1, 2, 3, 4, 8, 9, 10, 11].map(|pos| items[pos].clone())
     );
     codex_history::ToolJournalScan::check_replacement(&items, &view).unwrap();
 

@@ -3528,13 +3528,10 @@ async fn run_journaled_group(
             .ok_or_else(|| fatal("missing tool journal entry"))?;
         let is_checkpoint = call.tool_name.is_default_namespace()
             && call.tool_name.name == crate::checkpoint::CHECKPOINT_TOOL_NAME;
-        let future = crate::stream_events_utils::dispatch_journaled_call(
-            &ctx,
-            &item,
-            call,
-            refusals.as_mut().and_then(Iterator::next),
-        )
-        .await;
+        let refusal = refusals.as_mut().and_then(Iterator::next);
+        let not_run = refusal.is_some();
+        let future =
+            crate::stream_events_utils::dispatch_journaled_call(&ctx, &item, call, refusal).await;
         let mut envelope = future
             .await
             .map_err(|err| fatal(&format!("tool outcome uncertain: {err}")))?;
@@ -3550,6 +3547,7 @@ async fn run_journaled_group(
         let metadata = envelope.metadata.get_or_insert_default();
         metadata.tool_journal = Some(Box::new(outcome));
         metadata.step_number = number;
+        metadata.not_run = not_run;
         mark_thread_memory_mode_polluted_if_external_context(sess, &step.turn, &envelope.item)
             .await;
         sess.record_journal_items(

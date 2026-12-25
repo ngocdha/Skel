@@ -34,7 +34,6 @@ use tracing::warn;
 
 use crate::compact::build_checkpoint_history;
 use crate::compact::build_compaction_replacement_history;
-use crate::compact::is_summary_message;
 use crate::compact_shrink::ShrinkLimits;
 use crate::compact_shrink::estimate_view;
 use crate::context::world_state::WorldStateSnapshot;
@@ -67,6 +66,7 @@ fn accepted_from(number: u32) -> String {
 }
 
 /// Every result of a refused group holds this sentence.
+#[cfg(test)]
 pub(crate) const NO_CALL_RAN: &str = "No call in this group ran.";
 
 /// How every result of a group ends that was refused for an invalid call.
@@ -344,11 +344,7 @@ pub(crate) fn clear_pending(step: &StepContext) {
 fn is_replaceable(item: &ResponseItem) -> bool {
     match item {
         ResponseItem::Message { role, .. } if role == "assistant" => true,
-        ResponseItem::Message { role, content, .. } if role == "user" => {
-            crate::compact::content_items_to_text(content)
-                .is_some_and(|text| is_summary_message(&text))
-        }
-        ResponseItem::Message { .. } => false,
+        ResponseItem::Message { .. } => crate::compact::is_summary_item(item),
         ResponseItem::AdditionalTools { .. } => false,
         _ => true,
     }
@@ -366,16 +362,25 @@ fn is_checkpoint_call(item: &ResponseItem) -> bool {
 }
 
 /// Whether the journaled step at the positions `group` ran nothing: a
-/// `checkpoint` call that was not accepted, a group refused as a whole, or
-/// calls that a message or an interrupt kept from starting. Decided from the
-/// recorded text, so a resumed thread agrees.
+/// `checkpoint` call that was not accepted, a call or a group that was refused,
+/// or calls that a message or an interrupt kept from starting. Decided from
+/// what is recorded, so a resumed thread agrees.
 ///
-/// A file or a command can print the same words, so they count only where Skel
-/// puts them: as the whole of a result, or at the end of each in a group. One
-/// call that was refused for its arguments says only what is wrong with them,
-/// and counts as a step that ran.
+/// A refused call is marked on its result. Records from before that mark have
+/// only their text. A file or a command can print the same words, so they
+/// count only where Skel puts them: as the whole of a result, or at the end of
+/// each in a group.
 pub(crate) fn step_did_nothing(items: &[ResponseItemEnvelope], group: &[usize]) -> bool {
     let of = |position: &usize| &items[*position].item;
+    let mut marks = group
+        .iter()
+        .filter(|position| is_tool_result(of(position)))
+        .map(|position| &items[*position].metadata)
+        .map(|metadata| metadata.as_ref().is_some_and(|metadata| metadata.not_run))
+        .peekable();
+    if marks.peek().is_some() && marks.all(|not_run| not_run) {
+        return true;
+    }
     let mut calls = Vec::new();
     let mut results = Vec::new();
     for item in group.iter().map(of) {
@@ -449,7 +454,9 @@ fn older_replaceable(expected: &[ResponseItemEnvelope], start: usize) -> CodexRe
     }
     Ok(expected[start.min(first)..first]
         .iter()
+        // The summary of what came before a named step stays with it.
         .filter(|envelope| is_replaceable(&envelope.item))
+        .filter(|envelope| start == 0 || !crate::compact::is_summary_item(&envelope.item))
         .count())
 }
 
