@@ -341,7 +341,7 @@ fn resolve_mcp_oauth_credentials_store_mode(
 #[cfg(test)]
 pub(crate) async fn test_config() -> Config {
     let codex_home = tempfile::tempdir().expect("create temp dir");
-    Config::load_from_base_config_with_overrides(
+    let config = Config::load_from_base_config_with_overrides(
         ConfigToml {
             model: Some("gpt-5.5".to_string()),
             features: Some(
@@ -357,7 +357,24 @@ pub(crate) async fn test_config() -> Config {
         AbsolutePathBuf::from_absolute_path(codex_home.path()).expect("temp dir should resolve"),
     )
     .await
-    .expect("load default test config")
+    .expect("load default test config");
+    with_codex_tools(config)
+}
+
+/// The inherited tests check Codex's tools. Those of Skel turn on its own.
+#[cfg(test)]
+pub(crate) fn with_codex_tools(mut config: Config) -> Config {
+    for feature in [
+        Feature::SkelTools,
+        Feature::SkelPrompt,
+        Feature::SkelCheckpoint,
+    ] {
+        config
+            .features
+            .set_enabled(feature, false)
+            .expect("test config should allow disabling features");
+    }
+    config
 }
 
 /// Process-local launch directories for stdio servers supplied by the host.

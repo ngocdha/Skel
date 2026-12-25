@@ -46,6 +46,7 @@ CRATES = [
     "codex-tools",
     "codex-utils-output-truncation",
     "codex-utils-pty",
+    "core_test_support",
 ]
 # These start the stock Code Mode host, a separate binary that Skel never runs.
 CORE_SKIP = "code_mode_host::"
@@ -64,6 +65,7 @@ EXEC_SERVER_LINUX_SKIP = [
 CORE_HELPERS = ["codex-rmcp-client", "codex-message-board-mcp"]
 VERIFIERS = [
     ("verify_skel.py", "--cli", "skel"),
+    ("verify_skel.py", "--cli", "skel", "--codex-defaults"),
     ("verify_skel_tui.py",),
     # The same, with sessions that outlive their terminal, and over a stand-in for SSH.
     ("verify_skel_detach.py",),

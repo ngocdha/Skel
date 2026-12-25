@@ -257,11 +257,18 @@ pub async fn load_default_config_for_test_with_cloud_config_bundle(
         .build()
         .await
         .expect("defaults for test should always succeed");
-    for feature in [Feature::ToolSuggest, Feature::RecommendedPlugins] {
+    for feature in [
+        Feature::ToolSuggest,
+        Feature::RecommendedPlugins,
+        // The inherited tests check Codex's tools. Those of Skel turn on its own.
+        Feature::SkelTools,
+        Feature::SkelPrompt,
+        Feature::SkelCheckpoint,
+    ] {
         config
             .features
             .disable(feature)
-            .expect("test config should allow disabling plugin recommendations");
+            .expect("test config should allow disabling features");
     }
     config
 }

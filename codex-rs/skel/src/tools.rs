@@ -73,22 +73,24 @@ mod tests {
             };
             policy.allowed_tools.clone().unwrap_or_default()
         };
-        let stock = allowed(&config);
-        assert!(stock.contains(&ToolName::plain("write_stdin")));
-        assert!(!stock.contains(&ToolName::plain("wait_command")));
-
-        config.features.set_enabled(Feature::SkelTools, true)?;
         let skel = allowed(&config);
         assert!(skel.contains(&ToolName::plain("wait_command")));
         assert!(!skel.contains(&ToolName::plain("write_stdin")));
-        assert_eq!(stock.len(), skel.len());
+        assert!(skel.contains(&ToolName::plain("checkpoint")));
 
         // `checkpoint` is offered only under its own setting.
-        assert!(!skel.contains(&ToolName::plain("checkpoint")));
-        config.features.set_enabled(Feature::SkelCheckpoint, true)?;
-        let with_checkpoint = allowed(&config);
-        assert!(with_checkpoint.contains(&ToolName::plain("checkpoint")));
-        assert_eq!(with_checkpoint.len(), skel.len() + 1);
+        config
+            .features
+            .set_enabled(Feature::SkelCheckpoint, false)?;
+        let without = allowed(&config);
+        assert!(!without.contains(&ToolName::plain("checkpoint")));
+        assert_eq!(without.len() + 1, skel.len());
+
+        config.features.set_enabled(Feature::SkelTools, false)?;
+        let codex = allowed(&config);
+        assert!(codex.contains(&ToolName::plain("write_stdin")));
+        assert!(!codex.contains(&ToolName::plain("wait_command")));
+        assert_eq!(codex.len(), without.len());
         Ok(())
     }
 }

@@ -157,16 +157,28 @@ pub struct Session {
     pub renews: bool,
     /// What the person has to confirm again on the command line to come back, as the options say it.
     pub confirms: Option<String>,
+    /// It has Codex's prompt and tools, which it keeps only with the option that asked for them.
+    pub codex_defaults: bool,
     /// How many messages from before the last turn a terminal that comes later shows again.
     pub keep: usize,
 }
 
 impl Session {
+    /// What the command line has to say again.
+    fn options(&self) -> String {
+        let confirms = self.confirms.as_ref().map(|own| format!(" {own}"));
+        let codex = if self.codex_defaults {
+            " --codex-defaults"
+        } else {
+            ""
+        };
+        confirms.unwrap_or_default() + codex
+    }
+
     /// The command that resumes the session from the folder Skel was started in.
     pub(crate) fn resume(&self) -> String {
         let (profile, id) = (named(&self.profile), &self.thread_id);
-        let more = self.confirms.as_ref().map(|own| format!(" {own}"));
-        let more = more.unwrap_or_default();
+        let more = self.options();
         if let Some(host) = &self.via {
             // From another machine the session brings its folder itself.
             let host = quoted(host);
@@ -187,8 +199,7 @@ impl Session {
     /// The command that begins another session like this one, in its folder.
     pub(crate) fn begin(&self) -> String {
         let profile = named(&self.profile);
-        let more = self.confirms.as_ref().map(|own| format!(" {own}"));
-        let more = more.unwrap_or_default();
+        let more = self.options();
         let cwd = quoted(&self.cwd.to_string_lossy());
         if let Some(host) = &self.via {
             return format!("skel --ssh {} {profile}{more} --cd {cwd}", quoted(host));
@@ -568,6 +579,13 @@ mod tests {
         let more = "--profile p --verified-chatgpt-account l --detachable --cd '/w x'";
         assert_eq!(sure.resume(), format!("skel resume {more} abc"));
         assert_eq!(sure.begin(), format!("skel {more}"));
+        let codex = Session {
+            codex_defaults: true,
+            ..own.clone()
+        };
+        let more = "--profile p --codex-defaults";
+        assert_eq!(codex.resume(), format!("skel resume {more} abc"));
+        assert_eq!(codex.begin(), format!("skel {more}"));
         let there = Session {
             via: Some("box".into()),
             ..sure

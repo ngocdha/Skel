@@ -74,20 +74,19 @@ mod tests {
     #[tokio::test]
     async fn the_setting_installs_the_prompt_and_a_users_file_still_wins() -> anyhow::Result<()> {
         let config = load("").await?;
-        assert_eq!(config.base_instructions, None);
-
-        let config = load("[features]\nskel_prompt = true\n").await?;
-        assert_eq!(config.base_instructions, Some(render(false, true)));
+        assert_eq!(config.base_instructions, Some(render(true, true)));
         assert_eq!(
             config.base_instructions_provenance,
             Some(BaseInstructionsProvenance::Custom)
         );
 
-        let config = load("[features]\nskel_prompt = true\nskel_tools = true\n").await?;
-        assert_eq!(config.base_instructions, Some(render(true, true)));
+        let config = load("[features]\nskel_tools = false\n").await?;
+        assert_eq!(config.base_instructions, Some(render(false, true)));
 
-        let config =
-            load("model_instructions_file = 'MINE'\n[features]\nskel_prompt = true\n").await?;
+        let config = load("[features]\nskel_prompt = false\n").await?;
+        assert_eq!(config.base_instructions, None);
+
+        let config = load("model_instructions_file = 'MINE'\n").await?;
         assert_eq!(
             config.base_instructions.as_deref(),
             Some("My own instructions.")

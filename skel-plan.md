@@ -317,6 +317,15 @@ two settings once it has measured them. The declared `apply_patch` with its
 diff result had a fourth setting until the same day, when both release
 servers accepted the declaration and it became unconditional in Skel.
 
+**Skel's own are the default everywhere.** Decided on 25 December 2026. The three
+settings are on in the feature table itself, so no route turns them on, and
+`--codex-defaults` turns them all off for a session. Until then they were on for
+`hosted_responses` only, and Chat routes refused the checkpoint because Chat work is
+paused. Nothing in the Chat projection stood in its way, and its cases now run there
+too. The other routes have fixtures and no evidence that a model does better with
+them: Phase 9 has to measure that. Core's inherited tests check Codex's tools, so their
+shared set-up turns the three off, and Skel's own tests turn them on by name.
+
 **A change works through DeepSeek when all of these hold.**
 
 - **Fixtures.** The local fixtures pass on both wires, on macOS and Linux,
@@ -436,9 +445,8 @@ advice is followed only some of the time. Still open:
 - the per-model rewrites in `model_info.rs`, which go once the prompt is
   the default;
 - the repeated-command guard, whose limits come from recorded runs;
-- argument errors on the Chat wire, which still rejects the whole batch;
-- turning `skel_tools` on in the fixtures, which still send `login` and call
-  `write_stdin`;
+- argument errors on the Chat wire, which still rejects the whole batch. This
+  matters more since the tools are the default there, for Claude Code too;
 - a sandboxed server on Linux cannot outlive Skel under
   `--background detached`, because bubblewrap ends the namespace with its
   parent. Dropping that would let sandboxed processes outlive their
@@ -1209,7 +1217,9 @@ The checkpoint cases were added on 22 December 2026 as nine
 `checkpoint-*` cases on the three Responses routes and `checkpoint-chat`
 on the two Chat routes. They pass on Linux. A tenth,
 `checkpoint-from-step`, was added on 24 December 2026 and passes on macOS
-on the three Responses routes. Two cannot be timed from
+on the three Responses routes. Since 25 December eight of them run on the two Chat
+routes as well, in place of `checkpoint-chat`, which checked that the setting was
+refused there. They pass on Linux. Two cannot be timed from
 outside the process, so they run against a real session in
 [`session/checkpoint_tests.rs`](codex-rs/core/src/session/checkpoint_tests.rs)
 instead: an item other than the result recorded after the call, and an

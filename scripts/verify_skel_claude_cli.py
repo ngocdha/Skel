@@ -145,14 +145,14 @@ def check(server, cwd, ran, label, model, count):
         )
         require(
             len(system) == 3
-            and system[2].startswith("You are a coding agent. Follow project"),
+            and system[2].startswith("You are Skel, a coding agent")
+            and "Codex" not in system[2],
             label,
             system,
         )
         tools = {t["name"] for t in body["tools"]} - {"DeferredToolPlaceholder"}
         require(
-            {"read", "apply_patch"} <= tools
-            and not {"Read", "Bash", "Edit", "Write"} & tools,
+            tools == {"exec_command", "wait_command", "read", "apply_patch", "checkpoint"},
             label,
             tools,
         )

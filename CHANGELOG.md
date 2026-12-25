@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Skel's own prompt, tools and checkpoint are the default for every model and route.
+  They were on for `hosted_responses` only, and the checkpoint was refused on Chat and
+  Claude Code. `--codex-defaults` brings back Codex's prompt and tools for a session.
+  - A session from before this change needs that option to resume, except one that already
+    had all three on.
+  - The settings `skel_prompt`, `skel_tools` and `skel_checkpoint` still turn off one part.
+  - On the Chat and Claude Code routes a call with a wrong argument still ends the turn. On
+    Responses the model is told and goes on.
 - The experimental Claude Code route keeps one process for a conversation instead of
   starting one for each step. Answers show as they are written, Claude calls Skel's tools
   directly, and a message sent while a command runs reaches it. It now needs Claude Code

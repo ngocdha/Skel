@@ -29,6 +29,7 @@ from verify_skel import (
     regular,
     require,
     snapshot,
+    unmetered,
     verify,
 )
 
@@ -153,17 +154,17 @@ def frame(delta, finish=None):
 
 
 def calls_for(case):
-    calls = [("exec_command", {"cmd": COMMAND, "login": False})]
+    calls = [("exec_command", {"cmd": COMMAND})]
     if case in INSPECTIONS:
         # Simulate a model going beyond an inspection, with identical tool arguments.
         command = DENIED.get(case, DENIED["inspect-read-only"])[0]
-        calls = [("exec_command", {"cmd": command, "login": False})]
+        calls = [("exec_command", {"cmd": command})]
     elif case == "patch":
         calls = [("apply_patch", {"patch": PATCH_TEXT})]
     elif case == "read":
         calls = [("read", {"path": "counter.py", "offset": 2, "limit": 1})]
     elif case in ("batch", "duplicate"):
-        calls.append(("exec_command", {"cmd": "printf second", "login": False}))
+        calls.append(("exec_command", {"cmd": "printf second"}))
     elif case in ("wide-batch", "wide-batch-invalid"):
         # Every result must see precisely the prefix written so far.
         calls = [
@@ -171,7 +172,6 @@ def calls_for(case):
                 "exec_command",
                 {
                     "cmd": f"printf {letter} >> order.txt && cat order.txt",
-                    "login": False,
                 },
             )
             for letter in WIDE_LETTERS
@@ -304,7 +304,7 @@ class ChatFixture(BaseHTTPRequestHandler):
                     "id": f"call_{len(server.requests)}",
                     "function": {
                         "name": "exec_command",
-                        "arguments": encode({"cmd": NOISE, "login": False}).decode(),
+                        "arguments": encode({"cmd": NOISE}).decode(),
                     },
                 }
                 payload = frame({"role": "assistant", "content": "Checking."})
@@ -775,7 +775,10 @@ def check(cli, server, case, root):
         for i, result in enumerate(group[1:]):
             require(
                 "exited with code 0" in result["content"]
-                and result["content"].splitlines()[-1] == WIDE_LETTERS[: i + 1]
+                # The last result of the step ends with the meter.
+                and (unmetered(result["content"]) if i == len(calls) - 1 else result["content"])
+                .splitlines()[-1]
+                == WIDE_LETTERS[: i + 1]
                 and records[i]["payload"]["arguments"]
                 == calls[i]["function"]["arguments"]
                 and records[i + len(calls)]["payload"]["output"] == result["content"],
@@ -785,9 +788,8 @@ def check(cli, server, case, root):
     elif case == "read":
         require(
             sorted(tool["function"]["name"] for tool in first["tools"])
-            == ["apply_patch", "exec_command", "read", "write_stdin"]
-            and json.loads(group[1]["content"])
-            == {"content": "2:     return n - 1\n", "next_offset": None},
+            == ["apply_patch", "checkpoint", "exec_command", "read", "wait_command"]
+            and unmetered(group[1]["content"]) == "2\t    return n - 1\n[End of file]",
             "read",
             str(group[1]),
         )

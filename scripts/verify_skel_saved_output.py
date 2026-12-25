@@ -36,14 +36,6 @@ SANDBOXES = {
 }
 
 
-def stream(*args, **kwargs):
-    # skel_tools refuses `login`, which the fixture's scripted calls send.
-    return ORIGINAL_STREAM(*args, **kwargs).replace(b', \\"login\\": false', b"")
-
-
-ORIGINAL_STREAM = fixture.stream
-
-
 def run(binary, server, case):
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp).resolve()
@@ -72,7 +64,6 @@ wire_api = "responses"
 request_max_retries = 0
 stream_max_retries = 0
 [features]
-skel_tools = true
 skel_checkpoint = false
 """
         )
@@ -115,7 +106,6 @@ def main():
     binary = str(args.binary.resolve())
     os.umask(0o077)
     fixture.COMMANDS[:] = [LONG, COUNT]
-    fixture.stream = stream
     with tempfile.TemporaryDirectory() as certs, listener(fixture.DeepSeek) as server:
         server.hosted = True
         server.tls = fixture_tls(Path(certs), host=fixture.DeepSeek.host)
