@@ -7,7 +7,8 @@
   Skel still waits for the whole response, and what is sent to a model is the same.
   - The rule over the composer says what the model does: `Thinking`, `Writing`,
     `Writing a change`, and when nothing came for 15 seconds. A thought says how long
-    it took.
+    it took. It shows up to six rows while it is written, not two, and its folded line
+    says that Ctrl+O opens it.
   - An answer cut off by Esc or by a message stays on the screen, marked as one that Skel
     will not remember. It used to vanish unseen.
   - The interface's Stateright model has answers that are seen before they are whole.

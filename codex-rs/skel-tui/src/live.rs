@@ -163,8 +163,10 @@ fn waiting(app: &App) -> Vec<Line> {
         out.push(set_in(why, style::dim()));
     } else if !low {
         out.extend(match (&app.preview, &app.thought) {
-            (Some(preview), _) => preview.peek(width),
-            (None, thought) => thought.as_ref().map_or(vec![], |own| own.live(width)),
+            (Some(preview), _) => preview.peek(width, app.height),
+            (None, thought) => thought
+                .as_ref()
+                .map_or(vec![], |own| own.live(width, app.height)),
         });
     }
     let words = app.told.len() + app.later.len();

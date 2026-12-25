@@ -520,14 +520,27 @@ fn queue(s: &mut Stills) {
     s.take("typing another");
 }
 
+const THOUGHT: &str = "\
+Where does `read_all` stop? It looks for the next newline and leaves the loop when there is none.
+
+So whatever follows the last newline is never kept. A file that ends in one has nothing there, which \
+is why the other tests pass.
+
+The fix belongs after the loop: keep what is left, unless that is empty. I should not add an empty \
+line for a file that does end in a newline.
+
+Then run the tests again.
+";
+
 fn coming(s: &mut Stills) {
     let come = |s: &mut Stills, piece| s.window.event(Event::Preview(piece));
     s.begin("Why does the parser drop the last line?");
     come(s, Piece::Sent);
     s.pass(21_000);
     s.take("nothing came yet");
-    come(s, Piece::Thinking("Where does `read_all` stop?".into()));
+    come(s, Piece::Thinking(THOUGHT.into()));
     s.pass(14_000);
+    s.take("a long thought");
     let found = "It stops at the last newline, so a file **without** one loses its end.";
     come(s, Piece::Text(found.into()));
     come(s, Piece::Call("apply_patch".into()));
@@ -544,6 +557,15 @@ fn coming(s: &mut Stills) {
     let (end, unread) = (End::Stopped, vec![]);
     s.window.event(Event::TurnEnded { end, unread });
     s.take("cut off by esc");
+    s.begin("Go on, then.");
+    s.window.event(Event::Thinking(THOUGHT.into()));
+    s.window
+        .event(Event::Answer("It keeps the last line now.".into()));
+    let (end, unread) = (End::Done, vec![]);
+    s.window.event(Event::TurnEnded { end, unread });
+    s.take("a thought folded");
+    s.ctrl('o');
+    s.take("a thought opened with ctrl+o");
 }
 
 fn stopped(s: &mut Stills) {

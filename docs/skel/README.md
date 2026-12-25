@@ -253,6 +253,10 @@ editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
   connection broke is written again from its start. When nothing came for 15 seconds,
   the rule says so. Command output is shown as it comes. A command that went well keeps the last rows of
   its output, and one that failed more.
+- **Thoughts.** While the model thinks, its latest rows show, up to six in a high
+  window. Then the thought folds to its first line, which names Ctrl+O where there is
+  more. That opens all that the provider sent of it. Some send only a summary, and
+  models leave things out, so it is no full account of why an answer came out as it did.
 - **Links.** A click opens a web address in an answer, also one that is broken over two
   rows, in terminals known to support that: Alacritty, foot, Ghostty, iTerm2, kitty,
   VS Code, WezTerm, Windows Terminal and those built on VTE, such as GNOME's. Most ask

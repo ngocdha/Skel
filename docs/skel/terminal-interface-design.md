@@ -82,6 +82,12 @@ dangerous", not "before more".
 
 ## Left out, and why
 
+- **Thoughts open by default.** They fold to one line, with the time and the key that
+  opens them, as [people asked of Claude Code](https://github.com/anthropics/claude-code/issues/36006).
+  In [one study](https://arxiv.org/html/2605.25856v1) a full trace raised trust and not
+  results, though its model differed too, and models
+  [leave things out](https://www.anthropic.com/research/reasoning-models-dont-say-think)
+  of what they show. A setting that opens them always is not decided.
 - **The yes that lasts as the second choice**, as other agents have it. A `2` that
   means no on one card and a lasting yes on the next would be pressed by habit.
 - **Older output in a pager.** `/open` prints it into the scrollback instead, which

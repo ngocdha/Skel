@@ -100,10 +100,10 @@ impl Preview {
     }
 
     /// The thought's latest rows, until something is written.
-    pub(crate) fn peek(&self, width: usize) -> Vec<Line> {
+    pub(crate) fn peek(&self, width: usize, height: usize) -> Vec<Line> {
         match self.writes() {
             true => vec![],
-            false => self.thought.live(width),
+            false => self.thought.live(width, height),
         }
     }
 
@@ -125,7 +125,11 @@ impl Preview {
         }
         if tall < room && self.thought.says() {
             let took = self.took();
-            parts.push(thought::kept(self.thought.text(), took, width, open));
+            let text = self.thought.text();
+            parts.push(match open {
+                true => thought::kept(text, took, width, true),
+                false => vec![thought::growing(text, took, width)],
+            });
         }
         let mut rows: Vec<Line> = vec![];
         for part in parts.into_iter().rev().filter(|part| !part.is_empty()) {
