@@ -22,6 +22,26 @@
   gone: it ran none of the code. Five cases in the detach and SSH fixtures take its
   place. The [plan](skel-plan.md#stage-b-model-managed-context) has what was measured.
 - Core's integration tests run in CI with every change to Core or a crate below it.
+- A message whose turn fails before Core records it comes back to the composer. It used
+  to be in neither the session file nor the composer.
+- A server that the person stops, with Esc or in `/ps`, gets up to two seconds to clean
+  up, as when the model stops it. It used to be killed at once.
+- A single call refused for its arguments no longer counts as the last step in which
+  something ran, so a checkpoint after it keeps the work before it. Its result is marked
+  in the session file, as `not_run`. And with `from_step`, which no route turns on, a
+  checkpoint keeps the summary of a fallback that stands for the steps it leaves alone.
+- Ctrl+C while a session starts over `--ssh`, before it is drawn, stops it. It used to be
+  taken for a lost connection and tried again.
+- Detachable sessions and `--ssh`:
+  - `resume --take-over` over SSH takes a session from others once, also when another
+    process has the session by the time the connection is made again.
+  - A terminal that comes as the session ends, or that reads slowly, hears how it ended.
+    It used to say that the process ended without a word.
+  - `--take-over` waits for a session that is just starting in another process.
+  - A session that ends no longer removes the log or the socket of the one after it, and
+    goes on when its first terminal leaves as someone else takes it over. The prompts of
+    two people who come at once are kept apart.
+- `/effort` chosen three times in quick succession sets the last choice.
 - Redesigned the terminal interface as a whole, by the rules in the
   [design note](docs/skel/terminal-interface-design.md). Two rules replace the
   boxes, each state has one sign, each fact one place, and one thing moves. What

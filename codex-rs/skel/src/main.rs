@@ -629,7 +629,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         interface,
         confirm_legacy_route,
         subscription,
-        (wanted, args.visitor),
+        (wanted, args.visitor, take_over),
     );
     let (
         manager,
@@ -638,15 +638,12 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         },
         truncation,
         model,
-    ) = match started.await.map_err(|err| {
-        let taken = format!("{err:#}").contains("already has an active writer");
-        match (taken, returns) {
-            (true, true) => again(),
-            (true, false) => err.context(
-                "the session is open elsewhere; leave it there first, then resume it here",
-            ),
-            _ => err,
+    ) = match started.await.map_err(|err| match (taken(&err), returns) {
+        (true, true) => again(),
+        (true, false) => {
+            err.context("the session is open elsewhere; leave it there first, then resume it here")
         }
+        _ => err,
     })? {
         Started::Here(started) => *started,
         Started::Elsewhere(thread_id) if host => return detach::elsewhere(&thread_id),
@@ -930,6 +927,27 @@ fn again() -> anyhow::Error {
     Exit { code, error: None }.into()
 }
 
+/// Whether a session did not start because another process has it.
+fn taken(err: &anyhow::Error) -> bool {
+    format!("{err:#}").contains("already has an active writer")
+}
+
+/// Whether the process that has the session lets terminals in. One that still starts has the session
+/// a moment before it does.
+async fn opens(home: &Path, thread_id: ThreadId) -> anyhow::Result<bool> {
+    const STARTS: Duration = Duration::from_secs(3);
+    let deadline = Instant::now() + STARTS;
+    loop {
+        if detach::runs(home, thread_id).await? {
+            return Ok(true);
+        }
+        if Instant::now() > deadline {
+            return Ok(false);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// The folder of a saved session, if there is one with this ID.
 async fn saved_folder(home: &Path, thread_id: ThreadId) -> anyhow::Result<Option<PathBuf>> {
     let id = thread_id.to_string();
@@ -959,7 +977,7 @@ async fn start(
     interface: bool,
     confirm_legacy_route: bool,
     subscription: Option<String>,
-    (wanted, visitor): (Option<ThreadId>, Option<Uuid>),
+    (wanted, visitor, take_over): (Option<ThreadId>, Option<Uuid>, bool),
 ) -> anyhow::Result<Started> {
     let home = config.codex_home.to_path_buf();
     ensure!(
@@ -1075,6 +1093,7 @@ async fn start(
         Some(thread_id) => err.context(format!("resume the latest session, {thread_id}")),
         None => err,
     };
+    let resumed = resume.map(|(thread_id, _)| thread_id);
     let history = if let Some((thread_id, _)) = resume {
         let saved = store
             .read_thread(ReadThreadParams {
@@ -1158,10 +1177,19 @@ async fn start(
         None,
     );
     let thread = match history {
-        Some(history) => manager
-            .resume_thread_with_history(config, history, auth, None, Default::default())
-            .await
-            .map_err(|err| which(err.into()))?,
+        Some(history) => {
+            let resuming =
+                manager.resume_thread_with_history(config, history, auth, None, Default::default());
+            match resuming.await.map_err(|err| which(err.into())) {
+                Err(err) if interface && take_over && taken(&err) => match resumed {
+                    Some(thread_id) if opens(&home, thread_id).await? => {
+                        return Ok(Started::Elsewhere(thread_id));
+                    }
+                    _ => return Err(err),
+                },
+                resumed => resumed?,
+            }
+        }
         None => {
             let mut options = StartThreadOptions::new(config);
             options.reserved_thread_id = wanted;

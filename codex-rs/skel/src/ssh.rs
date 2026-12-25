@@ -50,8 +50,10 @@ const REACHED: &str = "SKEL_SSH_REACHED";
 
 /// Finds Skel on the other machine and becomes it. A command over SSH gets a short `PATH`, so the
 /// folders that `cargo` and the release notes put it in are looked through too. The text has no
-/// quote, backslash or `!`, which shells read in different ways.
-const FIND: &str = r#"for skel in "$(command -v skel)" "$HOME/.local/bin/skel" "$HOME/.cargo/bin/skel" /opt/homebrew/bin/skel /usr/local/bin/skel; do if [ -f "$skel" ] && [ -x "$skel" ]; then exec "$skel" "$@"; fi; done; echo "skel: there is no skel on this machine, in PATH or the usual folders" >&2; exit 127"#;
+/// quote, backslash or `!`, which shells read in different ways. Skel says itself what Ctrl+C means
+/// from its start on, and the `trap` does until then: a program that a signal ends has the status of a
+/// lost connection for `ssh`.
+const FIND: &str = r#"trap "exit 130" INT; for skel in "$(command -v skel)" "$HOME/.local/bin/skel" "$HOME/.cargo/bin/skel" /opt/homebrew/bin/skel /usr/local/bin/skel; do if [ -f "$skel" ] && [ -x "$skel" ]; then exec "$skel" "$@"; fi; done; echo "skel: there is no skel on this machine, in PATH or the usual folders" >&2; exit 127"#;
 
 /// What to run there.
 #[derive(Clone, Debug, Default)]
@@ -653,12 +655,36 @@ pub fn chosen(
     }
 }
 
+/// The file that says that this visitor was let in to a session, whichever process had it.
+fn let_in(home: &Path, visitor: &str) -> Option<PathBuf> {
+    // The name comes over a socket.
+    let visitor = Uuid::parse_str(visitor).ok()?;
+    Some(home.join("detached").join(format!("{visitor}.in")))
+}
+
+/// Whether the visitor was let in to their session before. They may take it from others only once.
+pub fn was_let_in(home: &Path, visitor: &str) -> bool {
+    let_in(home, visitor).is_some_and(|path| path.exists())
+}
+
+/// Remembers that the visitor was let in, for the processes that have the session later.
+pub fn remember_let_in(home: &Path, visitor: &str) {
+    if let Some(path) = let_in(home, visitor) {
+        forget_visits(&home.join("detached"));
+        // Without it they could take the session a second time, which is no reason to keep them out.
+        let _ = std::fs::write(path, "");
+    }
+}
+
 /// Removes the choices of visitors that will not come back.
 fn forget_visits(folder: &Path) {
     const KEPT: Duration = Duration::from_secs(90 * 24 * 60 * 60);
     let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
     for file in files {
-        let visit = file.path().extension().is_some_and(|end| end == "visit");
+        let path = file.path();
+        let visit = path
+            .extension()
+            .is_some_and(|end| end == "visit" || end == "in");
         let age = file.metadata().and_then(|file| file.modified());
         let age = age.ok().and_then(|at| at.elapsed().ok());
         if visit && age.is_some_and(|age| age > KEPT) {

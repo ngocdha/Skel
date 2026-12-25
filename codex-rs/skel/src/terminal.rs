@@ -76,6 +76,27 @@ impl Stop {
     }
 }
 
+/// Ctrl-C ends this process at once, until [`Signals`] takes it.
+#[cfg(unix)]
+static ENDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Until [`Signals`] takes it, Ctrl-C ends this process with a status of its own and not by the
+/// signal. `ssh` says of a program that a signal ended what it says of a lost connection.
+#[cfg(unix)]
+pub fn interrupts_end_this() {
+    extern "C" fn end(_signal: libc::c_int) {
+        // The handler stays in place under the one that comes later.
+        if ENDS.load(std::sync::atomic::Ordering::Relaxed) {
+            // SAFETY: `_exit` is async-signal-safe.
+            unsafe { libc::_exit(130) };
+        }
+    }
+    ENDS.store(true, std::sync::atomic::Ordering::Relaxed);
+    let end: extern "C" fn(libc::c_int) = end;
+    // SAFETY: the handler only reads an atomic and ends the process.
+    unsafe { libc::signal(libc::SIGINT, end as libc::sighandler_t) };
+}
+
 /// Ctrl-C, SIGTERM and SIGHUP for the rest of the run. A signal that arrives
 /// while nothing waits, such as during startup, is kept for the next wait.
 /// Tokio's `ctrl_c()` sees only the signals sent after each call.
@@ -91,8 +112,10 @@ impl Signals {
     pub fn new() -> anyhow::Result<Self> {
         use tokio::signal::unix::SignalKind;
         use tokio::signal::unix::signal;
+        let interrupt = signal(SignalKind::interrupt()).context("listen for Ctrl-C")?;
+        ENDS.store(false, std::sync::atomic::Ordering::Relaxed);
         Ok(Self {
-            interrupt: signal(SignalKind::interrupt()).context("listen for Ctrl-C")?,
+            interrupt,
             terminate: signal(SignalKind::terminate()).context("listen for SIGTERM")?,
             hangup: signal(SignalKind::hangup()).context("listen for SIGHUP")?,
         })

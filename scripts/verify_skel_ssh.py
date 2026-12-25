@@ -636,6 +636,54 @@ def opening(far):
     same_session(far)
 
 
+@over_ssh
+def changes_mind(far):
+    """Ctrl+C while the session starts there, before it is drawn, is a stop and no lost connection."""
+    slow = Slow(far.env)
+    s = far.go(["Unused."], ready=False)
+    slow.stops()
+    s.key("\x03")
+    s.exit(130)
+    require(LOST not in s.text, f"a stop was tried again: {s.text!r}")
+    require(len(far.calls()) == 1, f"{len(far.calls())} connections")
+    slow.goes_on()
+    gone(far.session)
+
+
+@over_ssh
+def takes_once(far):
+    """Who took the session over does not take it again from a later process of it."""
+    s = far.go(["One.", "Two."])
+    s.say("first")
+    s.until("One.", OVER)
+    thread, _ = the_socket(far.session)
+    s.leave()
+    gone(far.session)
+    refused = [len(far.calls()) + 2]
+    s = far.go(["Two."], "resume", "--take-over", thread, refused=refused)
+    s.until("╱ first")
+    s.forget()
+    far.drop()
+    s.until(LOST)
+    gone(far.session)
+    other = far.start(
+        ["Two."],
+        arguments=("--detachable", "resume", thread),
+        env=far.env,
+        cwd=far.work,
+    )
+    other.until("╱ first", READY)
+    s.forget()
+    s.key("\r")
+    s.until(LOST)
+    s.key("\r")
+    s.exit(1)
+    require("open in another terminal" in s.text, f"{s.text[-400:]!r}")
+    require(other.proc.poll() is None, "the session was taken from the other person")
+    other.leave()
+    gone(far.session)
+
+
 CASES = {
     case.__name__: case
     for case in (
@@ -654,6 +702,8 @@ CASES = {
         looks_once,
         no_lock,
         opening,
+        changes_mind,
+        takes_once,
     )
 }
 
