@@ -148,11 +148,14 @@ justification = "A person must approve this command."
     let error = assess_with_transcript_reviewer(&test.codex, &tool_call)
         .await
         .expect_err("managed checkpoint requires a human");
-    assert!(matches!(
-        error.details(),
-        codex_protocol::error::CodexErrorDetails::InvalidRequest(message)
-            if message == "Managed command policy requires human approval."
-    ));
+    assert!(
+        matches!(
+            error.details(),
+            codex_protocol::error::CodexErrorDetails::InvalidRequest(message)
+                if message == "Managed command policy requires human approval."
+        ),
+        "{error:?}"
+    );
     let mut snapshot = context_snapshot::format_request_history_snapshot(
         "Managed command checkpoints override saved allow rules and automatic review. Reusable decisions are rejected, and each successful execution requires a fresh human decision.",
         &requests,

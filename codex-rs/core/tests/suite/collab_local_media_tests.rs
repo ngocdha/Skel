@@ -114,13 +114,7 @@ async fn collaboration_local_media_obeys_sender_read_and_size_limits() -> Result
         .get_thread(ThreadId::from_string(&child_id)?)
         .await?;
     wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-    let allowed = mount_sse_sequence(&server, vec![
-        sse(vec![ev_function_call_with_namespace(
-            "allow-symlink", MULTI_AGENT_V1_NAMESPACE, "send_input",
-            &json!({"target": child_id, "items": [{"type": "local_image", "path": image_link}]}).to_string(),
-        ), ev_completed("allow")]),
-        sse(vec![ev_completed("allow-done")]),
-    ]).await;
+    // First, since the replies to the parent match any request, and the child may ask before it.
     let id = child_id.clone();
     let child_requests = mount_sse_once_match(
         &server,
@@ -133,6 +127,13 @@ async fn collaboration_local_media_obeys_sender_read_and_size_limits() -> Result
         sse(vec![ev_completed("child-allowed")]),
     )
     .await;
+    let allowed = mount_sse_sequence(&server, vec![
+        sse(vec![ev_function_call_with_namespace(
+            "allow-symlink", MULTI_AGENT_V1_NAMESPACE, "send_input",
+            &json!({"target": child_id, "items": [{"type": "local_image", "path": image_link}]}).to_string(),
+        ), ev_completed("allow")]),
+        sse(vec![ev_completed("allow-done")]),
+    ]).await;
     test.submit_text_turn("send the allowed symlink").await?;
     wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
     assert!(allowed.function_call_output_text("allow-symlink").is_some());
