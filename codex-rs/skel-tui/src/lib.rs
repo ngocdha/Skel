@@ -32,6 +32,7 @@ mod mend;
 mod mention;
 mod pace;
 mod panel;
+mod preview;
 mod printable;
 mod relay;
 mod saved;
@@ -284,6 +285,10 @@ pub enum Event {
     TurnStarted,
     /// One that only makes room, as `/compact` asked: it reads nothing that is said meanwhile.
     CompactStarted,
+    /// Something of a response that is not whole yet. The engine takes one only once it is, and drops
+    /// one that never is, so this is shown and not kept. What counts of it is told again, as
+    /// [`Event::Thinking`], [`Event::Answer`] and [`Event::Started`], or not at all.
+    Preview(Piece),
     /// More of the model's reasoning.
     Thinking(String),
     /// More of the answer being written.
@@ -351,6 +356,19 @@ pub enum Event {
     },
     /// The session is over. The interface gives the terminal back.
     Quit,
+}
+
+/// What comes of a response, in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Piece {
+    /// The model was asked, and this is about its answer from here on.
+    Sent,
+    Thinking(String),
+    Text(String),
+    /// It begins to write a call of this tool.
+    Call(String),
+    /// It is whole, or nothing more of it will come.
+    Over,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

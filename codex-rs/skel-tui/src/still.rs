@@ -81,6 +81,7 @@ impl Window {
             way: Way::Bell,
             ascii: false,
             tmux: false,
+            links: false,
         };
         app.shown_on(&look, now);
         Self {

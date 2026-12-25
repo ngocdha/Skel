@@ -63,11 +63,14 @@ change breaks a rule here, change the rule first, or not at all.
    while a draft waits, until an arrow was pressed.
 8. **Every hint is true at that moment**, and names the next step. A word about
    something that is over goes with it.
-9. **When room is short, details go first:** output under running calls, then
-   thoughts, waiting messages, the footer and the blank rows. The rules, the row
-   typed in, the heads of running calls, the request and its choices stay. A card
-   gives up the middle of a long request first, then the model's reason, and says
-   where.
+9. **What may never count looks alive, not done.** A response that is still coming is
+   drawn in the live area only. It goes into the transcript once the engine has it
+   whole, or with `■ cut off` under it when it never will be.
+10. **When room is short, details go first:** output under running calls, then
+    thoughts, waiting messages, the footer and the blank rows. The rules, the row
+    typed in, the heads of running calls, the request and its choices stay. A card
+    gives up the middle of a long request first, then the model's reason, and says
+    where.
 
 ## The words
 
@@ -79,6 +82,12 @@ dangerous", not "before more".
 
 ## Left out, and why
 
+- **Thoughts open by default.** They fold to one line, with the time and the key that
+  opens them, as [people asked of Claude Code](https://github.com/anthropics/claude-code/issues/36006).
+  In [one study](https://arxiv.org/html/2605.25856v1) a full trace raised trust and not
+  results, though its model differed too, and models
+  [leave things out](https://www.anthropic.com/research/reasoning-models-dont-say-think)
+  of what they show. A setting that opens them always is not decided.
 - **The yes that lasts as the second choice**, as other agents have it. A `2` that
   means no on one card and a lasting yes on the next would be pressed by habit.
 - **Older output in a pager.** `/open` prints it into the scrollback instead, which
@@ -88,10 +97,13 @@ dangerous", not "before more".
 - **A diff of the whole turn.** Each change is drawn as it is made, and `git diff`
   after Ctrl+Z also has what commands changed.
 
+- **Links to files.** A click would open what the model may have just written with
+  whatever its kind is opened with. Only web addresses are links.
+
 ## Worth doing later
 
-- Marks that let a terminal jump from one message to the next (OSC 133), once
-  they were tried in real terminals.
-- Links that can be clicked (OSC 8).
-- Drawing over the old rows instead of erasing them, for terminals without
-  synchronised output, such as tmux before 3.7.
+- Marks that let a terminal jump from one message to the next (OSC 133). They have to be
+  tried first in the terminals that jump, such as kitty, Ghostty, WezTerm and iTerm2:
+  some erase or redraw what is marked as a prompt when the window changes.
+- What the model writes into a call, as it writes it. The parser of the Responses stream
+  drops those pieces, so the rule says only that a change or a command is written.

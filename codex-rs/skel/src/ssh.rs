@@ -52,7 +52,8 @@ const REACHED: &str = "SKEL_SSH_REACHED";
 /// folders that `cargo` and the release notes put it in are looked through too. The text has no
 /// quote, backslash or `!`, which shells read in different ways. Skel says itself what Ctrl+C means
 /// from its start on, and the `trap` does until then: a program that a signal ends has the status of a
-/// lost connection for `ssh`.
+/// lost connection for `ssh`. The login shell becomes this one for the same reason. One that waits
+/// for it, as dash and zsh can, gets Ctrl+C too and ends by it, whatever Skel ended with.
 const FIND: &str = r#"trap "exit 130" INT; for skel in "$(command -v skel)" "$HOME/.local/bin/skel" "$HOME/.cargo/bin/skel" /opt/homebrew/bin/skel /usr/local/bin/skel; do if [ -f "$skel" ] && [ -x "$skel" ]; then exec "$skel" "$@"; fi; done; echo "skel: there is no skel on this machine, in PATH or the usual folders" >&2; exit 127"#;
 
 /// What to run there.
@@ -171,7 +172,7 @@ impl Remote {
         let mut words = vec!["/bin/sh".into(), "-c".into(), FIND.into(), "skel".into()];
         words.extend(self.arguments(thread, visitor, visit)?);
         let words: Vec<String> = words.iter().map(|w| quoted(w)).collect::<Result<_, _>>()?;
-        Ok(words.join(" "))
+        Ok(format!("exec {}", words.join(" ")))
     }
 
     /// How the person comes back by hand.

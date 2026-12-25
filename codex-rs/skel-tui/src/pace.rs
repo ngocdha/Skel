@@ -15,11 +15,21 @@ const WORD: usize = 24;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Pace {
     shown: usize,
+    /// How much of it the person saw before, and need not wait for.
+    seen: usize,
 }
 
 impl Pace {
+    /// That of a text of which `seen` bytes were shown already.
+    pub(crate) fn seen(seen: usize) -> Self {
+        Self { shown: 0, seen }
+    }
+
     /// Where the shown part of `text` ends after one more frame.
     pub(crate) fn step(&mut self, text: &str) -> usize {
+        // They are the same words, so this is where one of them ends. If not, no character is cut.
+        let seen = text.floor_char_boundary(self.seen);
+        self.shown = self.shown.max(seen);
         let waiting = text.len().saturating_sub(self.shown);
         if waiting == 0 {
             self.shown = text.len();

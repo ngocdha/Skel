@@ -203,3 +203,36 @@ fn only_gnu_screen_garbles_a_title() {
     assert!(!of(&[("TMUX", "/x,1,0"), ("TERM", "screen")]));
     assert!(!of(&[("STY", ""), ("TERM", "xterm")]));
 }
+
+#[test]
+fn only_a_terminal_known_to_open_links_gets_them() {
+    let of = |vars: &[(&str, &str)]| {
+        let vars: Vec<(String, String)> = vars
+            .iter()
+            .map(|(name, value)| ((*name).into(), (*value).into()))
+            .collect();
+        links(move |name| {
+            let found = vars.iter().find(|(own, _)| own == name);
+            found.map(|(_, value)| value.clone())
+        })
+    };
+    for term in ["xterm-kitty", "xterm-ghostty", "alacritty", "foot"] {
+        assert!(of(&[("TERM", term)]), "{term}");
+        assert!(!of(&[("TERM", term), ("TMUX", "/tmp/x")]), "{term} in tmux");
+    }
+    let xterm = ("TERM", "xterm-256color");
+    assert!(of(&[xterm, ("TERM_PROGRAM", "vscode")]));
+    assert!(of(&[xterm, ("VTE_VERSION", "7600")]));
+    assert!(!of(&[xterm, ("VTE_VERSION", "4800")]));
+    for vars in [
+        &[xterm][..],
+        &[("TERM", "linux")][..],
+        &[("TERM", "screen-256color")][..],
+        &[xterm, ("TERM_PROGRAM", "Apple_Terminal")][..],
+        // It was started from one that does.
+        &[("TERM", "linux"), ("TERM_PROGRAM", "vscode")][..],
+        &[][..],
+    ] {
+        assert!(!of(vars), "{vars:?}");
+    }
+}

@@ -37,6 +37,7 @@ use codex_protocol::protocol::AskForApproval;
 use codex_protocol::request_permissions::PermissionGrantScope;
 use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_rollout::RolloutRecorder;
+use futures::FutureExt;
 use skel_tui::Alerts;
 use skel_tui::Event;
 use skel_tui::Last;
@@ -57,6 +58,7 @@ use crate::config::Settings;
 use crate::counters::Counters;
 use crate::detach::Host;
 use crate::effort::Chosen;
+use crate::preview::Previews;
 use crate::terminal::Signals;
 use crate::terminal::Stop;
 use crate::terminal::interrupt;
@@ -327,12 +329,13 @@ pub enum Over {
 pub async fn session(
     thread: &Arc<CodexThread>,
     mut session: Session,
+    previews: Previews,
     (own, chosen): (Settings, Chosen),
     signals: &mut Signals,
     door: Option<(&mut Host, Option<Visitor>, PathBuf)>,
 ) -> (anyhow::Result<Over>, Option<Last>) {
     match prepared(thread, &mut session, &own).await {
-        Ok(()) => run(thread, session, (own, chosen), signals, door).await,
+        Ok(()) => run(thread, session, previews, (own, chosen), signals, door).await,
         Err(err) => (Err(err), None),
     }
 }
@@ -397,6 +400,7 @@ const DONE: Duration = Duration::from_secs(1);
 async fn run(
     thread: &Arc<CodexThread>,
     session: Session,
+    mut previews: Previews,
     (own, chosen): (Settings, Chosen),
     signals: &mut Signals,
     door: Option<(&mut Host, Option<Visitor>, PathBuf)>,
@@ -487,6 +491,19 @@ async fn run(
                 Ok(event) => bridge.event(event),
                 Err(err) => Err(err.into()),
             },
+            Some(coming) = previews.next() => {
+                // What Core said before this was sent is there by now, and comes first.
+                let mut told = Ok(());
+                while told.is_ok()
+                    && let Some(event) = thread.next_event().now_or_never()
+                {
+                    told = event.map_err(Into::into).and_then(|event| bridge.event(event));
+                }
+                if let Some(piece) = previews.counts(coming) {
+                    bridge.preview(piece);
+                }
+                told
+            }
         };
         if bridge.unsure() {
             bridge.still_run(&still_run(thread).await);

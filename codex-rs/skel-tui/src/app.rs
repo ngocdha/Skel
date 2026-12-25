@@ -16,6 +16,7 @@ use crate::Compacted;
 use crate::End;
 use crate::Event;
 use crate::Finish;
+use crate::Piece;
 use crate::Request;
 use crate::Said;
 use crate::Session;
@@ -41,6 +42,8 @@ use crate::mention::Files;
 use crate::panel::Fold;
 use crate::panel::List;
 use crate::panel::Panel;
+use crate::preview;
+use crate::preview::Preview;
 use crate::screen::Block;
 use crate::thought;
 use crate::thought::Thought;
@@ -148,6 +151,10 @@ pub(crate) struct App {
     pub(crate) stale: bool,
     pub(crate) turn: Option<Turn>,
     pub(crate) calls: Vec<Running>,
+    /// The response that is coming. The engine has yet to say what counts of it.
+    pub(crate) preview: Option<Preview>,
+    /// How long the thought of the response that came last took.
+    thought_took: Option<Duration>,
     pub(crate) thought: Option<Thought>,
     pub(crate) answer: Option<Answer>,
     pub(crate) retrying: Option<String>,
@@ -214,6 +221,8 @@ impl App {
             stale: true,
             turn: None,
             calls: vec![],
+            preview: None,
+            thought_took: None,
             thought: None,
             answer: None,
             retrying: None,
@@ -278,6 +287,11 @@ impl App {
     /// Whether the window has room for the logo.
     pub(crate) fn tall(&self) -> bool {
         self.tall.load(Ordering::Relaxed)
+    }
+
+    /// Whether what is folded in the last turn shows.
+    pub(crate) fn opened(&self) -> bool {
+        self.open.load(Ordering::Relaxed)
     }
 
     /// The header goes into the transcript, its logo whole.
@@ -475,7 +489,13 @@ impl App {
 
     fn happened(&mut self, event: Event, now: Instant) -> Option<Action> {
         // Whatever comes next, the request got through.
-        if !matches!(event, Event::Retrying(_) | Event::Usage(_) | Event::Note(_)) {
+        if !matches!(
+            event,
+            Event::Retrying(_)
+                | Event::Usage(_)
+                | Event::Note(_)
+                | Event::Preview(Piece::Sent | Piece::Over)
+        ) {
             self.retrying = None;
         }
         match event {
@@ -491,6 +511,15 @@ impl App {
                 // Another turn can begin between the asking and this.
                 self.compact_asked &= !compacts;
             }
+            // Outside a turn there is nothing that it could be the answer to.
+            Event::Preview(Piece::Sent) => {
+                self.preview = self.turn.as_ref().map(|_| Preview::new(now));
+            }
+            Event::Preview(piece) => {
+                if let Some(preview) = &mut self.preview {
+                    preview.more(piece, now);
+                }
+            }
             Event::Thinking(text) => {
                 // A thought after words belongs to the next part of the answer.
                 self.answer_over();
@@ -498,10 +527,13 @@ impl App {
                 thought.more(&text);
             }
             Event::Text(text) => {
+                let seen = self.preview_over();
                 self.thought_over();
-                self.answer.get_or_insert_default().more(&text);
+                let answer = self.answer.get_or_insert_with(|| Answer::seen(seen));
+                answer.more(&text);
             }
             Event::Answer(text) => {
+                self.preview_over();
                 self.thought_over();
                 let rest = match self.answer.take() {
                     Some(answer) => answer.end(&text),
@@ -552,6 +584,7 @@ impl App {
                 }
                 if let Some(at) = self.told.iter().position(same) {
                     self.told.remove(at);
+                    self.cut_off();
                     self.words_over();
                     self.push_person(text);
                 }
@@ -582,6 +615,8 @@ impl App {
                 self.push_compacted(how, summary);
             }
             Event::Retrying(why) => {
+                // It is written again from its start.
+                self.preview = None;
                 self.retrying = Some(why);
                 if let Some(turn) = &mut self.turn {
                     turn.retries += 1;
@@ -606,6 +641,7 @@ impl App {
                 self.effort = Some(effort).filter(|effort| !effort.is_empty());
             }
             Event::Error { text, cause } => {
+                self.cut_off();
                 self.words_over();
                 let session = Arc::clone(&self.session);
                 let compacts = self.makes_room();
@@ -716,18 +752,19 @@ impl App {
 
     /// What the model was thinking is over: kept in the transcript.
     fn thought_over(&mut self) {
+        let took = self.thought_took.take();
         if let Some(text) = self.thought.take().and_then(Thought::end) {
             let open = Arc::clone(&self.open);
             let text: Arc<str> = text.into();
             let own = Arc::clone(&text);
-            let whole = Block::new(move |width| thought::kept(&own, width, true));
+            let whole = Block::new(move |width| thought::kept(&own, took, width, true));
             let note = thought::first(&text);
             let hides = {
                 let text = Arc::clone(&text);
-                move |width| thought::folds(&text, width)
+                move |width| thought::folds(&text, took, width)
             };
             self.push(Block::new(move |width| {
-                thought::kept(&text, width, open.load(Ordering::Relaxed))
+                thought::kept(&text, took, width, open.load(Ordering::Relaxed))
             }));
             self.remember_fold("Thought".into(), whole.draw, note, hides);
         }
@@ -744,12 +781,36 @@ impl App {
         }
     }
 
+    /// The response is whole, and the engine tells what counts of it from here on; the bytes of its
+    /// answer that were shown.
+    fn preview_over(&mut self) -> usize {
+        let Some(preview) = self.preview.take() else {
+            return 0;
+        };
+        self.thought_took = preview.took();
+        preview.seen()
+    }
+
+    /// The response will never be whole, and the engine has nothing of it. What the person could
+    /// read stays, and says so.
+    fn cut_off(&mut self) {
+        let preview = self.preview.take();
+        if let Some(text) = preview.as_ref().and_then(Preview::written) {
+            let text = text.to_string();
+            self.push(Block::new(move |width| preview::cut_off(&text, width)));
+        }
+    }
+
     fn words_over(&mut self) {
+        self.preview_over();
         self.thought_over();
         self.answer_over();
     }
 
     fn ended(&mut self, end: End, unread: Vec<String>, now: Instant) {
+        if end != End::Done {
+            self.cut_off();
+        }
         self.words_over();
         // What was said while it ran may be true no more.
         self.notice = None;
@@ -1059,6 +1120,9 @@ impl App {
             .is_some_and(|(.., since)| now.saturating_duration_since(*since) >= STAYS)
         {
             self.notice = None;
+        }
+        if let Some(preview) = &mut self.preview {
+            preview.frame();
         }
         if let Some(thought) = &mut self.thought {
             thought.frame();

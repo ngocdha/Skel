@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- The terminal interface shows answers and thoughts as the model writes them. It used to
+  show them only once the response was whole. What runs and what is saved is unchanged:
+  Skel still waits for the whole response, and what is sent to a model is the same.
+  - The rule over the composer says what the model does: `Thinking`, `Writing`,
+    `Writing a change`, and when nothing came for 15 seconds. A thought says how long
+    it took. It shows up to six rows while it is written, not two, and its folded line
+    says that Ctrl+O opens it.
+  - An answer cut off by Esc or by a message stays on the screen, marked as one that Skel
+    will not remember. It used to vanish unseen.
+  - The interface's Stateright model has answers that are seen before they are whole.
+  - While only an answer grows, the screen is drawn about 30 times a second at most,
+    however fast the model writes. A key is still drawn at once.
+    What gives words their look is sent once for all of them, not for each.
+- Web addresses in answers can be clicked in terminals known to support it.
+- The interface writes new rows over the old ones instead of erasing them first, so
+  terminals without synchronised output, such as tmux before 3.7, flicker less.
 - Fixed text lost from the person's editor. When a detachable session was taken over
   more than once while a draft was open in an editor, or once over an SSH connection
   that was then made again, what had been written was dropped without a word. Each

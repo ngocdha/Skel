@@ -1,3 +1,6 @@
+use std::io;
+use std::io::Write;
+
 use super::*;
 use crate::style::Depth;
 
@@ -172,4 +175,128 @@ fn a_whole_line_is_the_terminals_to_wrap_so_that_it_is_copied_as_one() {
     term.frame(&[long], &["> "], Some((0, 2)));
     assert!(term.screen.output().screen().row_wrapped(0));
     assert!(term.everything().ends_with("\n\n>"));
+}
+
+/// A terminal that shows each byte as it comes, as one does that knows no synchronized update.
+/// What it showed on the way is kept.
+struct Slow {
+    parser: vt100::Parser,
+    seen: Vec<Vec<String>>,
+}
+
+impl Write for Slow {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        for byte in bytes {
+            self.parser.process(&[*byte]);
+            let rows = self.parser.screen().rows(0, COLUMNS).collect();
+            if self.seen.last() != Some(&rows) {
+                self.seen.push(rows);
+            }
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn no_row_is_blank_on_the_way_to_the_next_frame() {
+    let slow = Slow {
+        parser: vt100::Parser::new(ROWS, COLUMNS, 200),
+        seen: vec![],
+    };
+    let mut screen = Screen::new(slow, PLAIN);
+    let mut frame = |finished: &[Block], live: &[&str]| {
+        let live: Vec<Line> = live.iter().map(|row| Line::from(*row)).collect();
+        screen.output().seen.clear();
+        let cursor = Some(Cursor { row: 0, column: 1 });
+        let size = (usize::from(COLUMNS), usize::from(ROWS));
+        screen
+            .frame(finished, &live, cursor, size.0, size.1)
+            .unwrap();
+        std::mem::take(&mut screen.output().seen)
+    };
+    frame(&[], &["one", "rule", "> ", "rule", "foot"]);
+    // A row more, a row less, and other words in as many.
+    for live in [
+        &["one", "two", "rule", "> ", "rule", "foot"][..],
+        &["one", "rule", "> ", "rule", "foot"][..],
+        &["one and more", "rule", "> hi", "rule", "foot"][..],
+    ] {
+        for rows in frame(&[], live) {
+            let blank = rows.iter().take(live.len() - 1).position(String::is_empty);
+            assert_eq!(blank, None, "{rows:?}");
+        }
+    }
+    // Something finished: what was live stays until something is written there.
+    for rows in frame(&[block(&["done"])], &["rule", "> hi", "rule", "foot"]) {
+        assert!(!rows[0].is_empty() && !rows[2].is_empty(), "{rows:?}");
+    }
+}
+
+#[test]
+fn any_frames_after_each_other_leave_what_the_last_one_drew() {
+    // Rows with and without a ground, full and not, over each other in every order.
+    let mut seed = 7u32;
+    let mut next = |most: u32| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (seed >> 16) % most
+    };
+    let paint = Paint {
+        depth: Depth::True,
+        light: Some(false),
+        ground: None,
+    };
+    let size = (usize::from(COLUMNS), usize::from(ROWS));
+    for _ in 0..60 {
+        let parser = vt100::Parser::new(ROWS, COLUMNS, 500);
+        let mut term = Term {
+            screen: Screen::new(parser, paint),
+        };
+        let mut printed: Vec<String> = vec![];
+        let mut line = |whole: bool| {
+            let most = if whole { 75 } else { 31 };
+            let long = match next(4) {
+                0 => 0,
+                1 => 30,
+                _ => next(most),
+            };
+            let letter = char::from(b'a' + u8::try_from(next(26)).unwrap());
+            let text = String::from(letter).repeat(long as usize);
+            let look = match next(3) {
+                0 if !text.is_empty() => crate::style::panel(),
+                _ => crate::text::Style::new(),
+            };
+            (Line::styled(text.clone(), look), text)
+        };
+        for turn in 0..12 {
+            let rows = 1 + turn * 5 % 9;
+            let live: Vec<_> = (0..rows).map(|_| line(false)).collect();
+            let mut finished = vec![];
+            if turn % 3 == 1 {
+                let rows: Vec<_> = (0..=turn % 4).map(|_| line(true)).collect();
+                printed.extend(rows.iter().map(|(_, text)| text.clone()));
+                printed.push(String::new());
+                let rows: Vec<Line> = rows.into_iter().map(|(row, _)| row.whole()).collect();
+                finished.push(Block::new(move |_| rows.clone()));
+            }
+            let drawn: Vec<Line> = live.iter().map(|(row, _)| row.clone()).collect();
+            let cursor = Some(Cursor {
+                row: rows - 1,
+                column: 0,
+            });
+            term.screen
+                .frame(&finished, &drawn, cursor, size.0, size.1)
+                .unwrap();
+            // The terminal wraps a long line, and shows it in as many rows as it takes.
+            let wrapped = printed.iter();
+            let wrapped = wrapped.flat_map(|text| crate::wrap::hard(text, size.0));
+            let kept = live.len().saturating_sub(size.1 - 1);
+            let shown = live.iter().skip(kept).map(|(_, text)| text.clone());
+            let expected: Vec<String> = wrapped.chain(shown).collect();
+            assert_eq!(term.everything(), expected.join("\n").trim_end());
+        }
+    }
 }

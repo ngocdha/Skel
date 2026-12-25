@@ -16,6 +16,7 @@ use crate::printable::printable;
 use crate::style;
 use crate::text;
 use crate::text::Line;
+use crate::text::Link;
 use crate::text::Span;
 use crate::text::Style;
 use crate::wrap::NO_BREAK;
@@ -46,6 +47,15 @@ fn options() -> Options {
 
 /// `text` as rows of at most `width` columns.
 pub(crate) fn render(text: &str, width: usize) -> Vec<Line> {
+    rows(text, width, true)
+}
+
+/// The same for a text that is still written: an address in it may not be whole, so none is a link.
+pub(crate) fn growing(text: &str, width: usize) -> Vec<Line> {
+    rows(text, width, false)
+}
+
+fn rows(text: &str, width: usize, links: bool) -> Vec<Line> {
     let parser = Parser::new_ext(text, options());
     let mut named: Vec<(usize, String, String)> = parser
         .reference_definitions()
@@ -63,6 +73,7 @@ pub(crate) fn render(text: &str, width: usize) -> Vec<Line> {
         gap: None,
         lists: 0,
         depth: 0,
+        links,
     };
     walker.blocks();
     // An address whose link is in a part of the answer printed apart.
@@ -70,7 +81,11 @@ pub(crate) fn render(text: &str, width: usize) -> Vec<Line> {
     walker.blank(!named.is_empty());
     for (_, label, address) in named {
         let row = printable(&format!("[{label}]: {address}"));
-        walker.put(&Line::styled(row, style::dim()));
+        let mut row = Line::styled(row, style::dim());
+        if links {
+            bare(&mut row);
+        }
+        walker.put(&row);
     }
     walker.rows
 }
@@ -97,6 +112,74 @@ pub(crate) fn last_block(text: &str) -> Option<usize> {
     (starts > 1 && last > 0).then_some(last)
 }
 
+/// Makes links of the addresses that stand in `line` as they are. The whole word that one is in leads
+/// there, a bracket around it too: a word in more pieces would be broken at other places.
+fn bare(line: &mut Line) {
+    let text = line.plain();
+    let mut found: Vec<(std::ops::Range<usize>, Link)> = vec![];
+    let mut from = 0;
+    while let Some(start) = text[from..].find("http").map(|at| from + at) {
+        from = start + "http".len();
+        let before = text[..start].chars().next_back();
+        if before.is_some_and(char::is_alphanumeric) {
+            continue;
+        }
+        let rest = &text[start..];
+        let ends = |c: char| c.is_whitespace() || c.is_control() || "<>\"`│".contains(c);
+        let mut address = &rest[..rest.find(ends).unwrap_or(rest.len())];
+        // What closes the sentence or the bracket around it is not part of it.
+        while let Some(last) = address.chars().next_back() {
+            let open = match last {
+                '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '*' | '_' | '~' | '…' => None,
+                ')' => Some('('),
+                ']' => Some('['),
+                '}' => Some('{'),
+                _ => break,
+            };
+            if open
+                .is_some_and(|open| address.matches(open).count() >= address.matches(last).count())
+            {
+                break;
+            }
+            address = &address[..address.len() - last.len_utf8()];
+        }
+        let named = address
+            .split_once("://")
+            .is_some_and(|(_, name)| !name.is_empty());
+        if let Some(link) = Link::new(address).filter(|_| named) {
+            let opens = |(at, c): (usize, char)| c.is_whitespace().then(|| at + c.len_utf8());
+            let begins = text[..start].char_indices().rev().find_map(opens);
+            from = rest
+                .find(char::is_whitespace)
+                .map_or(text.len(), |end| start + end);
+            found.push((begins.unwrap_or(0)..from, link));
+        }
+    }
+    if found.is_empty() {
+        return;
+    }
+    let mut at = 0;
+    let mut out = vec![];
+    for span in std::mem::take(&mut line.spans) {
+        let mut rest = span.content.as_str();
+        while !rest.is_empty() {
+            let own = found.iter().find(|(range, _)| range.end > at);
+            // Up to where a link begins or ends, or all of it.
+            let (link, end) = match own {
+                Some((range, link)) if range.start <= at => (Some(*link), range.end),
+                Some((range, _)) => (None, range.start),
+                None => (None, usize::MAX),
+            };
+            let (piece, after) = rest.split_at(rest.len().min(end.saturating_sub(at)));
+            let link = span.style.link.or(link);
+            out.push(Span::styled(piece, span.style.to(link)));
+            at += piece.len();
+            rest = after;
+        }
+    }
+    line.spans = out;
+}
+
 struct Walker<'a> {
     events: Peekable<Parser<'a>>,
     width: usize,
@@ -111,6 +194,8 @@ struct Walker<'a> {
     depth: usize,
     /// The labels of the links written by one, in lower case.
     used: Vec<String>,
+    /// A click on an address opens it.
+    links: bool,
 }
 
 /// Whether `event` is part of a paragraph's text.
@@ -298,10 +383,19 @@ impl Walker<'_> {
                             line.spans
                                 .push(Span::styled(format!(" ({address})"), style::dim()));
                         }
+                        // The address stands beside its words, so nobody is led elsewhere unseen.
+                        let link = Link::new(&address).filter(|_| self.links);
+                        let words = lines.last_mut().and_then(|line| line.spans.get_mut(from..));
+                        for span in words.into_iter().flatten() {
+                            span.style = span.style.to(link);
+                        }
                     }
                 }
                 _ => {}
             }
+        }
+        if self.links {
+            lines.iter_mut().for_each(bare);
         }
         lines
     }
@@ -536,6 +630,96 @@ mod tests {
     fn what_could_drive_the_terminal_is_escaped() {
         let text = "a\u{1b}[2J `\u{1b}]0;x\u{7}` [l](http://\u{202e}x)\n\n```\n\u{1b}c\n```";
         assert!(!shown(text, 80).contains(['\u{1b}', '\u{7}', '\u{202e}']));
+    }
+
+    /// The links of `text`, each with the words that lead there, row by row.
+    fn links(rows: &[Line]) -> Vec<(String, &'static str)> {
+        let mut out: Vec<(String, &'static str)> = vec![];
+        for row in rows {
+            let mut fresh = true;
+            for span in &row.spans {
+                let Some(link) = span.style.link else {
+                    fresh = true;
+                    continue;
+                };
+                match out
+                    .last_mut()
+                    .filter(|own| !fresh && own.1 == link.address())
+                {
+                    Some(own) => own.0.push_str(&span.content),
+                    None => out.push((span.content.clone(), link.address())),
+                }
+                fresh = false;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn an_address_is_a_link_whole_also_where_it_is_broken() {
+        let of = |text: &str| links(&render(text, 40));
+        let own = |words: &str, address: &'static str| (words.to_string(), address);
+        assert_eq!(
+            of("See [the *docs*](https://e.com/a) now."),
+            [own("the docs (https://e.com/a)", "https://e.com/a")]
+        );
+        assert_eq!(
+            of("<https://e.com/b>"),
+            [own("https://e.com/b", "https://e.com/b")]
+        );
+        // What the sentence adds is not part of it, and brackets of its own are.
+        for (text, address) in [
+            ("Look at https://e.com/c.", "https://e.com/c"),
+            ("See (http://e.com/d_e_f), or", "http://e.com/d_e_f"),
+            (
+                "https://e.com/x_(y)?z=1&w=2!",
+                "https://e.com/x_(y)?z=1&w=2",
+            ),
+            ("`https://e.com/g`", "https://e.com/g"),
+            ("**https://e.com/h**:", "https://e.com/h"),
+        ] {
+            let found = of(text);
+            assert_eq!(found.len(), 1, "{text}: {found:?}");
+            assert!(found[0].0.contains(address), "{text}: {found:?}");
+            assert_eq!(found[0].1, address, "{text}");
+        }
+        assert_eq!(of("See https://e.com/c now")[0].0, "https://e.com/c");
+        let long = "https://e.com/a/path/that/is/much/longer/than/one/row/is/wide";
+        let broken = of(long);
+        assert!(broken.len() > 1, "{broken:?}");
+        assert!(broken.iter().all(|(_, address)| *address == long));
+        let words: String = broken.iter().map(|(words, _)| words.as_str()).collect();
+        assert_eq!(words, long);
+    }
+
+    #[test]
+    fn only_the_web_is_a_link_and_nothing_while_it_is_written() {
+        for text in [
+            "[a](file:///etc/passwd)",
+            "[a](javascript:alert)",
+            "[a](mailto:a@e.com)",
+            "[a](#part)",
+            "ahttps://e.com",
+            "http and https:// alone",
+            "httpx://e.com",
+        ] {
+            assert_eq!(links(&render(text, 60)), [], "{text}");
+        }
+        assert_eq!(links(&growing("[a](https://e.com) https://e.co", 60)), []);
+        // Nothing in an address can end the sequence it is sent in.
+        let rows = render("[a](<https://e.com/\u{1b}\\\u{7}\u{9c}é x>)", 60);
+        let address = links(&rows)[0].1;
+        assert!(
+            address.bytes().all(|byte| (0x21..0x7f).contains(&byte)),
+            "{address}"
+        );
+        assert!(address.ends_with("%C3%A9%20x"), "{address}");
+        // What is shown is the same with links and without.
+        let text = "See [the *docs*](https://e.com/a), https://e.com/b_c and `https://e.com/d e`.";
+        for width in 5..60 {
+            let rows = |rows: Vec<Line>| -> Vec<String> { rows.iter().map(Line::plain).collect() };
+            assert_eq!(rows(render(text, width)), rows(growing(text, width)));
+        }
     }
 
     #[test]

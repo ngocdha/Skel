@@ -6,6 +6,7 @@ mod counters;
 #[cfg_attr(not(unix), path = "detach_other.rs")]
 mod detach;
 mod effort;
+mod preview;
 mod prompt;
 mod read;
 mod route;
@@ -622,11 +623,13 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         profile: profile.clone(),
         cwd: folder.clone(),
     };
+    // Only the interface shows a response before it is whole.
+    let (watcher, previews) = preview::channel();
     let started = start(
         config,
         &profile,
         resume,
-        interface,
+        interface.then_some(watcher),
         confirm_legacy_route,
         subscription,
         (wanted, args.visitor, take_over),
@@ -694,8 +697,15 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
             let chosen =
                 effort::Chosen::new(&codex_home, thread_id, own_effort.as_ref()).read_from(source);
             let door = host.as_mut().map(|host| (host, visit.visitor, codex_home));
-            let (result, terminal) =
-                tui::session(&thread, session, (settings, chosen), &mut signals, door).await;
+            let (result, terminal) = tui::session(
+                &thread,
+                session,
+                previews,
+                (settings, chosen),
+                &mut signals,
+                door,
+            )
+            .await;
             last = terminal;
             result.map(|over| anew = over == tui::Over::Anew)
         }
@@ -974,11 +984,12 @@ async fn start(
     mut config: Config,
     profile: &ProfileV2Name,
     resume: Option<Resume>,
-    interface: bool,
+    watcher: Option<preview::Watcher>,
     confirm_legacy_route: bool,
     subscription: Option<String>,
     (wanted, visitor, take_over): (Option<ThreadId>, Option<Uuid>, bool),
 ) -> anyhow::Result<Started> {
+    let interface = watcher.is_some();
     let home = config.codex_home.to_path_buf();
     ensure!(
         !config.codex_home.join("environments.toml").exists(),
@@ -1047,6 +1058,9 @@ async fn start(
     if config.model_provider_id == "claude_code" {
         let adapter = claude::Adapter::open(&mut route)?;
         extensions.model_request_contributor(Arc::new(adapter));
+    }
+    if let Some(watcher) = watcher {
+        extensions.model_request_contributor(Arc::new(watcher));
     }
     let earlier = route::earlier(&config, &info, &auth, &route)?;
     let db = init_state_db(&config).await;

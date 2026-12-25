@@ -79,12 +79,13 @@ fn under_header(app: &App, now: Instant) -> (Vec<Line>, Option<Cursor>) {
         out.extend(cells::warning(note, width));
         out.push(Line::default());
     }
-    if let Some(answer) = &app.answer {
-        let rows = answer.live(width);
-        if !rows.is_empty() {
-            out.extend(rows);
-            out.push(Line::default());
-        }
+    let words = match (&app.preview, &app.answer) {
+        (Some(preview), _) => Some(preview.rows(width, app.height, app.opened())),
+        (None, answer) => answer.as_ref().map(|answer| answer.live(width)),
+    };
+    if let Some(rows) = words.filter(|rows| !rows.is_empty()) {
+        out.extend(rows);
+        out.push(Line::default());
     }
     let (under, cursor) = match app.approvals.front() {
         // While something is asked, the card says what the call would do.
@@ -160,8 +161,13 @@ fn waiting(app: &App) -> Vec<Line> {
     if let Some(why) = &app.retrying {
         // The rule says that it tries again, so this needs nothing of the person.
         out.push(set_in(why, style::dim()));
-    } else if let Some(thought) = app.thought.as_ref().filter(|_| !low) {
-        out.extend(thought.live(width));
+    } else if !low {
+        out.extend(match (&app.preview, &app.thought) {
+            (Some(preview), _) => preview.peek(width, app.height),
+            (None, thought) => thought
+                .as_ref()
+                .map_or(vec![], |own| own.live(width, app.height)),
+        });
     }
     let words = app.told.len() + app.later.len();
     if low && words > 1 {
@@ -228,6 +234,8 @@ fn state(app: &App, now: Instant) -> Forms {
         "Compacting"
     } else if app.retrying.is_some() {
         "Trying again"
+    } else if let Some(preview) = &app.preview {
+        preview.doing()
     } else if app.thought.is_some() {
         "Thinking"
     } else {
@@ -238,14 +246,19 @@ fn state(app: &App, now: Instant) -> Forms {
         style::brand().patch(style::bold()),
     );
     let time = Span::styled(clock(took.as_secs()), style::dim());
-    vec![
-        vec![
-            spinner.clone(),
-            Span::raw(format!("{doing} ")),
-            time.clone(),
-        ],
-        vec![spinner, time],
-    ]
+    let whole = vec![
+        spinner.clone(),
+        Span::raw(format!("{doing} ")),
+        time.clone(),
+    ];
+    let mut forms = vec![whole.clone(), vec![spinner, time]];
+    let waits = !turn.stopping && !app.compacting && app.retrying.is_none();
+    let silent = app.preview.as_ref().filter(|_| waits);
+    if let Some(quiet) = silent.and_then(|preview| preview.silent(now)) {
+        let said = format!(" · nothing came for {}", clock(quiet.as_secs()));
+        forms.insert(0, [whole, vec![Span::styled(said, style::dim())]].concat());
+    }
+    forms
 }
 
 /// The columns the composer has in a window `width` wide.

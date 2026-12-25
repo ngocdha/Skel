@@ -339,6 +339,10 @@ def key(begin, start):
     require(thread == the_socket(s)[0], f"another session: {thread}")
     back_to = f"Come back: skel resume --profile freehand --detachable {thread}"
     require(back_to in s.text, f"{s.text[-400:]!r}")
+    # `Working` is drawn before the message is saved, and the model is asked after it.
+    end = time.monotonic() + 15
+    while not s.server.requests and time.monotonic() < end:
+        time.sleep(0.02)
     said = subprocess.run(
         [s.proc.args[0], "sessions"],
         cwd=s.cwd,

@@ -91,6 +91,9 @@ pub(crate) struct Look {
     /// It garbles a title that is not plain.
     pub(crate) ascii: bool,
     pub(crate) tmux: bool,
+    /// It opens an address that is clicked. A Skel from before this does not say.
+    #[serde(default)]
+    pub(crate) links: bool,
 }
 
 /// Writes `message`: its length, then itself.

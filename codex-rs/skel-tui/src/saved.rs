@@ -57,7 +57,7 @@ pub fn sessions(title: &str, saved: &[Saved], needs: &[String], hints: &[String]
     let mut out = String::new();
     for line in lines {
         match paint {
-            Some(paint) => paint.put(&mut out, &line),
+            Some(paint) => paint.put(&mut out, &line, false),
             None => out.push_str(&line.plain()),
         }
         out.push('\n');

@@ -1,0 +1,177 @@
+//! A response while it comes. The engine takes a response only once it is whole, and drops one that
+//! never is, so nothing here goes into the transcript as something that was said: it is drawn in
+//! the live area until the engine tells of the same words, or of what became of them.
+
+use std::time::Duration;
+use std::time::Instant;
+
+use crate::Piece;
+use crate::answer::Answer;
+use crate::markdown;
+use crate::mend;
+use crate::style;
+use crate::text::Line;
+use crate::text::Span;
+use crate::thought;
+use crate::thought::Thought;
+
+/// How long nothing has to come before that is said.
+const SILENT: Duration = Duration::from_secs(15);
+
+#[cfg_attr(feature = "headless", derive(Clone))]
+pub(crate) struct Preview {
+    thought: Thought,
+    answer: Answer,
+    /// The blocks of the answer that no longer change, each as its Markdown.
+    settled: Vec<String>,
+    /// The tool whose call is written now.
+    call: Option<String>,
+    /// When the first thought came, and when something else did.
+    thinks: Option<(Instant, Option<Instant>)>,
+    /// When something came last; `None` once nothing more will.
+    heard: Option<Instant>,
+}
+
+impl Preview {
+    pub(crate) fn new(now: Instant) -> Self {
+        Self {
+            thought: Thought::default(),
+            answer: Answer::default(),
+            settled: vec![],
+            call: None,
+            thinks: None,
+            heard: Some(now),
+        }
+    }
+
+    pub(crate) fn more(&mut self, piece: Piece, now: Instant) {
+        self.heard = Some(now);
+        if !matches!(piece, Piece::Thinking(_))
+            && let Some((_, until @ None)) = &mut self.thinks
+        {
+            *until = Some(now);
+        }
+        match piece {
+            Piece::Sent => {}
+            Piece::Thinking(text) => {
+                self.thinks.get_or_insert((now, None));
+                self.thought.more(&text);
+            }
+            Piece::Text(text) => {
+                self.call = None;
+                self.answer.more(&text);
+            }
+            Piece::Call(tool) => self.call = Some(tool),
+            Piece::Over => self.heard = None,
+        }
+    }
+
+    pub(crate) fn frame(&mut self) {
+        self.thought.frame();
+        self.settled.extend(self.answer.frame());
+    }
+
+    /// What the model does now, in a word or two.
+    pub(crate) fn doing(&self) -> &'static str {
+        if self.heard.is_none() {
+            // The model is done, and what it asked for is about to begin.
+            return "Working";
+        }
+        match self.call.as_deref() {
+            Some("apply_patch") => "Writing a change",
+            Some("exec_command") => "Writing a command",
+            // The others are a line at most.
+            Some(_) => "Working",
+            None if self.writes() => "Writing",
+            None if self.thinks.is_some() => "Thinking",
+            None => "Working",
+        }
+    }
+
+    /// For how long nothing has come, once that is worth a word. What a call holds is not told of as
+    /// it comes, so while one is written that is not known.
+    pub(crate) fn silent(&self, now: Instant) -> Option<Duration> {
+        let heard = self.heard.filter(|_| self.call.is_none())?;
+        Some(now.saturating_duration_since(heard)).filter(|quiet| *quiet >= SILENT)
+    }
+
+    fn writes(&self) -> bool {
+        !self.answer.text().trim().is_empty()
+    }
+
+    /// The thought's latest rows, until something is written.
+    pub(crate) fn peek(&self, width: usize, height: usize) -> Vec<Line> {
+        match self.writes() {
+            true => vec![],
+            false => self.thought.live(width, height),
+        }
+    }
+
+    /// The answer so far under its thought: at least its last `room` rows, where it has as many.
+    pub(crate) fn rows(&self, width: usize, room: usize, open: bool) -> Vec<Line> {
+        if !self.writes() {
+            return vec![];
+        }
+        // From its end: the window has no room for more, and a long answer costs no more per frame.
+        let mut parts = vec![self.answer.live(width)];
+        let mut tall = parts[0].len();
+        let mut settled = self.settled.iter().rev();
+        while tall < room
+            && let Some(block) = settled.next()
+        {
+            let rows = markdown::render(block, width);
+            tall += rows.len() + 1;
+            parts.push(rows);
+        }
+        if tall < room && self.thought.says() {
+            let took = self.took();
+            let text = self.thought.text();
+            parts.push(match open {
+                true => thought::kept(text, took, width, true),
+                false => vec![thought::growing(text, took, width)],
+            });
+        }
+        let mut rows: Vec<Line> = vec![];
+        for part in parts.into_iter().rev().filter(|part| !part.is_empty()) {
+            if !rows.is_empty() {
+                rows.push(Line::default());
+            }
+            rows.extend(part);
+        }
+        rows
+    }
+
+    /// How long the model thought, where it is over and long enough to say.
+    pub(crate) fn took(&self) -> Option<Duration> {
+        let (since, until) = self.thinks?;
+        Some(until?.saturating_duration_since(since)).filter(|took| took.as_secs() > 0)
+    }
+
+    /// The bytes of the answer that the person has seen.
+    pub(crate) fn seen(&self) -> usize {
+        self.answer.shown()
+    }
+
+    /// The answer so far, where it says something.
+    pub(crate) fn written(&self) -> Option<&str> {
+        Some(self.answer.text().trim_end()).filter(|text| !text.is_empty())
+    }
+}
+
+/// The start of an answer that never became whole. The person may have read it, so it stays, and
+/// says that it is no part of the conversation.
+pub(crate) fn cut_off(text: &str, width: usize) -> Vec<Line> {
+    let mut rows = markdown::render(&mend::mended(text), width);
+    if !rows.is_empty() {
+        rows.push(Line::default());
+    }
+    rows.push(Line::from(vec![
+        Span::styled(style::STOPPED, style::waiting()),
+        Span::styled("cut off · Skel will not remember this answer", style::dim()),
+    ]));
+    rows
+}
+
+#[cfg(test)]
+#[path = "preview_tests.rs"]
+mod tests;

@@ -43,6 +43,46 @@ use crate::wire::Up;
 /// How long the interface waits for input while nothing moves.
 const IDLE: Duration = Duration::from_secs(1);
 
+/// The least time between two frames that show only more of a response that is coming. A fast model
+/// sends a hundred pieces a second and more, and nobody sees as many frames.
+const APART: Duration = Duration::from_millis(33);
+
+/// When the screen is drawn next: at once, whatever happened, unless that can wait.
+struct Beat {
+    drawn: Option<Instant>,
+    /// Something is yet to be drawn that cannot.
+    urgent: bool,
+}
+
+impl Beat {
+    fn new() -> Self {
+        Self {
+            drawn: None,
+            urgent: true,
+        }
+    }
+
+    /// `input` came. What the person does and what is done waits for nothing.
+    fn takes(&mut self, input: &Input) {
+        self.urgent |= !matches!(
+            input,
+            Input::Event(Event::Preview(_)) | Input::Up(_, Up::Drawn(_), _)
+        );
+    }
+
+    /// How long the next frame waits; `None` when it is due.
+    fn waits(&self, now: Instant) -> Option<Duration> {
+        let next = self.drawn.filter(|_| !self.urgent)? + APART;
+        Some(next.saturating_duration_since(now)).filter(|left| !left.is_zero())
+    }
+
+    /// The time for a frame came, and it was drawn unless the terminal takes none yet.
+    fn beats(&mut self, now: Instant, drawn: bool) {
+        self.drawn = Some(now);
+        self.urgent &= !drawn;
+    }
+}
+
 /// What the interface's thread takes.
 pub(crate) enum Input {
     Event(Event),
@@ -378,7 +418,7 @@ impl Port {
         Self {
             number,
             down,
-            screen: Screen::new(vec![], look.paint),
+            screen: Screen::new(vec![], look.paint).linked(look.links),
             look,
             shown: None,
             titled: String::new(),
@@ -403,10 +443,10 @@ impl Port {
     }
 
     /// Draws what changed, unless the last frame is not on the screen yet: a slow terminal gets
-    /// fewer frames, and the session never waits for it.
-    fn draw(&mut self, app: &mut App, now: Instant) {
+    /// fewer frames, and the session never waits for it. Whether what there is now is drawn.
+    fn draw(&mut self, app: &mut App, now: Instant) -> bool {
         if self.away || self.waits.is_some() {
-            return;
+            return false;
         }
         let finished = app.take_finished();
         let drawn = live::render(app, now);
@@ -432,6 +472,7 @@ impl Port {
             self.send(Down::Say(terminal::titled(&title)));
             self.titled = title;
         }
+        true
     }
 
     /// Takes the live rows away, with everything drawn so far above them.
@@ -492,6 +533,7 @@ fn run(
     let mut over = false;
     let mut lost = false;
     let mut resting = false;
+    let mut beat = Beat::new();
     // What the persons at terminals that are not ready yet came to say, by their numbers.
     let mut prompts: HashMap<u64, String> = HashMap::new();
     // The terminals that lost the session while their editors were open, each with its draft. More
@@ -521,9 +563,11 @@ fn run(
             let _ = look.send(());
         }
         let now = Instant::now();
-        app.frame(now);
-        if let Some(port) = &mut port {
-            port.draw(&mut app, now);
+        let later = beat.waits(now);
+        if later.is_none() {
+            app.frame(now);
+            let drawn = port.as_mut().is_none_or(|port| port.draw(&mut app, now));
+            beat.beats(now, drawn);
         }
         let seen = port.is_some();
         let wait = if seen && app.moving(now) {
@@ -532,6 +576,7 @@ fn run(
             IDLE
         };
         let wait = app.watch.wait(now).map_or(wait, |due| due.min(wait));
+        let wait = later.map_or(wait, |later| later.min(wait));
         let first = match taken.recv_timeout(wait) {
             Ok(input) => Some(input),
             Err(RecvTimeoutError::Timeout) => None,
@@ -540,6 +585,7 @@ fn run(
         // Everything that came at once is drawn once.
         let mut inputs: VecDeque<Input> = first.into_iter().chain(taken.try_iter()).collect();
         while let Some(input) = inputs.pop_front() {
+            beat.takes(&input);
             let now = Instant::now();
             let action = match input {
                 Input::Event(event) => app.event(event, now),

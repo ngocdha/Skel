@@ -18,12 +18,25 @@ pub(crate) struct Answer {
 }
 
 impl Answer {
+    /// One of which the person saw this many bytes already, which are not written out again.
+    pub(crate) fn seen(bytes: usize) -> Self {
+        Self {
+            pace: Pace::seen(bytes),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn more(&mut self, text: &str) {
         self.text.push_str(text);
     }
 
     pub(crate) fn text(&self) -> &str {
         &self.text
+    }
+
+    /// How many bytes of it are shown.
+    pub(crate) fn shown(&self) -> usize {
+        self.shown
     }
 
     /// More of its words shown: the Markdown of the blocks that became final, to print.
@@ -41,7 +54,7 @@ impl Answer {
     /// The rows of the block still growing.
     pub(crate) fn live(&self, width: usize) -> Vec<Line> {
         let growing = self.text.get(self.printed..self.shown).unwrap_or_default();
-        markdown::render(&mend::mended(growing), width)
+        markdown::growing(&mend::mended(growing), width)
     }
 
     /// It ended as `said`: the Markdown left to print.
