@@ -20,7 +20,10 @@ const KEYS: [(&str, &[Pair]); 5] = [
     (
         "Write",
         &[
-            ("enter", "send; while Skel works, it reads this next"),
+            (
+                "enter",
+                "send; while Skel works, it reads this next, after an answer it is writing",
+            ),
             ("tab", "while Skel works, send this when it is done"),
             (
                 "shift+enter",
@@ -84,7 +87,7 @@ const DETACH: Pair = ("ctrl+q", "leave, and what runs goes on");
 
 /// The keys that matter most, first.
 const SHORT: [Pair; 10] = [
-    ("enter", "send, or tell it now"),
+    ("enter", "send, or tell Skel now"),
     ("tab", "send when it is done"),
     ("shift+enter", "new line"),
     ("esc", "stop"),
@@ -95,6 +98,10 @@ const SHORT: [Pair; 10] = [
     ("ctrl+l", "clear the screen"),
     ("ctrl+c twice", "leave"),
 ];
+/// The least columns that names have in `/help` and in `/status`, so that what is said of them
+/// begins at one edge in both.
+pub(crate) const NAMES: usize = 13;
+
 /// The window from which the short list is in two columns.
 const WIDE: usize = 78;
 

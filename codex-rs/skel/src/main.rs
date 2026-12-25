@@ -459,6 +459,10 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         "ChatGPT requires a recorded subscription route for resume"
     );
     let claude = profile.to_string() == "claude";
+    // A profile that is not there is the first thing to say: the option is no use without it.
+    if claude && !args.verified_team_credits_disabled {
+        config::has_profile(&find_codex_home()?, &profile)?;
+    }
     ensure!(
         claude == args.verified_team_credits_disabled
             && (!profile.eq_ignore_ascii_case("claude") || claude),

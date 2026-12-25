@@ -26,6 +26,8 @@ pub(crate) type Part = (&'static str, Vec<(String, Vec<Span>)>);
 pub(crate) fn drawn(parts: &[Part], width: usize) -> Vec<Line> {
     let names = parts.iter().flat_map(|(_, facts)| facts);
     let widest = names.map(|(name, _)| columns(name)).max().unwrap_or(0);
+    // As wide as the names of `/help`, which is often printed right over this.
+    let widest = widest.max(crate::help::NAMES);
     let mut out = vec![];
     for (heading, facts) in parts {
         out.push(Line::default());
@@ -322,7 +324,10 @@ mod tests {
         ] {
             assert!(!said.contains(&format!("  {name} ")), "{name}: {said}");
         }
-        assert!(said.contains("saved in  nothing yet"), "{said}");
+        assert!(
+            said.contains("saved in") && said.contains("nothing yet"),
+            "{said}"
+        );
     }
 
     #[test]

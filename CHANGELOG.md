@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+- The terminal interface is safer and clearer at an approval, after a critique of all of
+  its states.
+  - A card for a command that leaves the sandbox, or runs in a wider one, says so in red
+    and opens with "No" marked. Enter alone refused nothing before: "Yes, this once" was
+    always the marked row. Press 1, or an arrow and Enter, to allow it.
+  - Words typed while a card is open show under its choices. They were kept, but nothing
+    showed them.
+  - Enter no longer cuts off an answer that is being written. The message waits until
+    the answer is whole, then Skel reads it next. A thought or a running command is
+    still interrupted as before, and Tab still keeps a message for the end of the turn.
+  - The marked row of a list or a card has `›`. The `╱` is only for what is yours, and
+    the context meter marks its 85% reading with a tick.
+  - The colours are five hues now. Failed is a crimson and no longer a red next to the
+    brand's rust, waiting is a gold, done is greener, and names and code are bluer.
+  - Less is drawn around the composer. Its rules are grey. The footer shows the context
+    as a number, and draws the meter from half full. After the first message the lower
+    rule names only `? keys`. The header no longer repeats what Skel may do, which the
+    lower rule says. A turn's tally has its time and what it did, without tokens, which
+    `/status` has. A read of a whole range has no count of lines.
+  - The composer has one plain rule over it. What Skel may do and what the keys do are
+    on a row under it, and the model is in the footer, so both edges of those rows are
+    straight. A card is drawn the same way.
+  - A result is said once. A failed or stopped call has its sign and no word after
+    it, a tally has its sign and its time, and a turn that only answered has no tally.
+    Still going is `○` and stopped is `□`, in one thin stroke with `✓` and `✗`.
+  - The words beside the logo stand at its middle, a card's choices line up with the rest,
+    and `/help` and `/status` share a column.
+  - After a live run on the Claude Code route: a command's time is the one seen in the
+    interface where the engine reports none, and no longer `0ms`. The clock of a turn and
+    of its calls stands while a card waits for you. A command that exits with an error
+    keeps its `✗`, but its exit code and the count in the tally are grey. A failure
+    without advice of its own says that your message is kept and that "go on" tries again.
+    The header says `Anthropic · Claude Code's Team login` where it said `team`. A missing
+    `claude` profile is reported before the missing option, and the farewell no longer
+    says that Skel cannot check paid usage on that route.
+  - Hints say more: what Enter does at the list of keys, where the rest of a long request
+    is, and commits ahead and behind in words where there is room. A `?` can be sent by
+    itself with Esc, then Enter.
+
 - On the experimental Claude Code route, a call with a wrong argument no longer ends the
   turn. Skel checks every call of an answer against its tool, and a patch against the
   patch format, while Claude Code still waits for the results. If one is wrong, none

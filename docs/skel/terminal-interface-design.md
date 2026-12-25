@@ -18,10 +18,10 @@ change breaks a rule here, change the rule first, or not at all.
 ✗ Run cargo test · exit 101 · 2.8s
   │ test parse ... FAILED
 
-─ ╲ Working 12s ─────────────────────────── deepseek-flash · high ─
+─ ╲ Working 12s ───────────────────────────────────────────────────
 ╱ Add something while Skel works
-─ edits this folder · asks before more ───────────────── esc stop ─
-  ~/skel on main · 1 changed                 context ━━──────╱── 12%
+  edits this folder · asks before more                     esc stop
+  ~/skel on main · 1 changed      deepseek-flash · high  context 12%
 ```
 
 ## The rules
@@ -31,46 +31,71 @@ change breaks a rule here, change the rule first, or not at all.
    fifth, behind a `│`. Only the model's own prose and code begin at the first
    column, so that they copy clean. Nothing that is asked for or printed may
    write in the first two columns, which also keeps a command from imitating a
-   choice on a card.
-2. **No boxes.** A full-width rule means "here you speak". There is one above and
-   one below the composer or a card, and nowhere else. The same words so keep one
-   column from typing to transcript.
+   choice on a card. A card's choices have their number on the second edge and their
+   words on the third, and `/help` and `/status` share one column for what they say.
+2. **No boxes, and one rule.** A full-width rule means "here you speak". There is one,
+   over the composer or a card, and nowhere else. It has one label, at its left: what
+   the session is at, or what a card asks. Under what you type are two quiet rows
+   that begin at the third column and end at the window's edge, so both edges are
+   straight: what Skel may do and what the keys do now, then the footer. The same
+   words so keep one column from typing to transcript. One blank row stands over the
+   rule in every state.
 3. **One sign for a state, everywhere**, the window's title included.
 
    | Sign | Means |
    | --- | --- |
-   | `╱` | yours, or the marked row |
-   | `●` | still going |
+   | `╱` | yours: what you type, said or have waiting |
+   | `›` | the marked row, which Enter takes |
+   | `○` | still going |
    | `▲` | needs you |
    | `✓` | done |
    | `✗` | failed |
-   | `■` | stopped or refused |
+   | `□` | stopped or refused |
 
-   An aside, such as a thought or a note, has none.
-4. **One place for a fact.** The upper rule has the state and the model. The lower
-   one has what Skel may do and what the keys do now. The footer has the place,
-   what runs in the background and the context. What a turn took stands under
-   that turn, and everything else is in `/status`.
-5. **One thing moves** once the logo has drawn itself: the axis in the upper rule.
-6. **Colour sits on signs, rules and single words**, and each keeps its meaning:
-   rust is the person and what runs, moss done, ochre waiting, brick failed, slate
-   names and code. Text that says less has a shade of its own, because a
-   terminal's faint text is often too faint to read.
+   They are drawn with one thin stroke. Only `▲` is solid, because it is the one
+   that waits for you. An aside, such as a thought or a note, has none. A sign is
+   not said again in words beside it: a failed call has `✗` and no "failed", and a
+   turn's tally has its sign and its time. A turn that only answered has no tally.
+4. **One place for a fact.** The rule has the state. The row under the composer has
+   what Skel may do and what the keys do now. The footer has the place, what runs in
+   the background, the model and the context. How long a turn took and what it did
+   stand under that turn, and everything else, the tokens too, is in `/status`. The
+   header beside the logo has only the profile and where it sends: what Skel may do
+   is under the composer, and is not said twice on the first screen. Those words
+   stand at the middle of the logo, which keeps its full size.
+5. **One thing moves** once the logo has drawn itself: the axis in the rule.
+   It swings there and nowhere else, so it is never in the first two columns, where
+   `╱` means yours.
+6. **Colour sits on signs and single words**, and each keeps its meaning: rust is
+   the person and what runs, moss done, ochre waiting, brick failed, slate names and
+   code. The five are five hues, not shades of one: brick leans to crimson and ochre
+   to gold, so that a failure is never taken for the brand at the size of one sign.
+   The composer's rule is quiet, and only a card's rule has a colour, because a
+   card waits. Text that says less has a shade of its own, because a terminal's
+   faint text is often too faint to read, and no shade may go under 4.5 to 1.
 7. **A gesture has one meaning.** Arrows mark, Enter takes, Esc leaves the
    innermost thing. A letter is text wherever it is typed: it never approves,
    stops or gets lost. A digit answers only on a card, and means the same on every
    card, so the yes that lasts is the fourth. Only a bare key answers, and none
-   while a draft waits, until an arrow was pressed.
+   while a draft waits, until an arrow was pressed. That draft shows on the card.
+   A card that takes a guard away, such as the sandbox, opens with "No" marked and
+   says which guard in brick, so Enter alone never gives one up. Enter also never
+   costs what was read: a message sent while an answer is written waits until the
+   answer is whole.
 8. **Every hint is true at that moment**, and names the next step. A word about
    something that is over goes with it.
 9. **What may never count looks alive, not done.** A response that is still coming is
    drawn in the live area only. It goes into the transcript once the engine has it
-   whole, or with `■ cut off` under it when it never will be.
+   whole, or with `□ cut off` under it when it never will be.
 10. **When room is short, details go first:** output under running calls, then
     thoughts, waiting messages, the footer and the blank rows. The rules, the row
     typed in, the heads of running calls, the request and its choices stay. A card
     gives up the middle of a long request first, then the model's reason, and says
     where.
+11. **Nothing is said that the row beside it says.** The context is a number until it
+    is half full, and then has its meter. A read of a range that came whole has no
+    count of lines. Once a message was sent, the row under the composer names one key, `?`, which
+    shows the others.
 
 ## The words
 

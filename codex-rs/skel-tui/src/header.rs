@@ -9,10 +9,8 @@ use crate::cells::shortened;
 use crate::logo;
 use crate::printable::one_row;
 use crate::style;
-use crate::terms;
 use crate::text::Line;
 use crate::text::Span;
-use crate::text::Style;
 
 /// Where the words beside the logo begin, and the least they take.
 const BESIDE: usize = logo::COLUMNS + 4;
@@ -36,55 +34,33 @@ pub(crate) fn rows(session: &Session, width: usize, after: Duration, tall: bool)
         row.extend(name);
         return vec![Line::from(shortened(row, width))];
     }
-    let network = match (session.network, session.sandbox.as_str()) {
-        (_, "danger-full-access" | "") => String::new(),
-        (true, _) => "on".into(),
-        (false, _) => "off".into(),
-    };
-    let (may, writes) = terms::writes(&session.sandbox, &session.approvals);
-    let (when, asks) = terms::asks(&session.approvals, &session.sandbox);
+    // What the session may do is on the composer's lower rule, where it stays in view: said here
+    // too, it would be said twice on the first screen.
     let mut words = vec![Line::from(name), Line::from(LINE), Line::default()];
     let facts = [
         ("profile", one_row(&session.profile)),
         ("sends to", one_row(&session.route)),
-        ("may edit", writes),
-        ("asks", asks),
-        ("network", network),
     ];
     if width >= NAMED {
         let facts = facts.into_iter().filter(|(_, value)| !value.is_empty());
         words.extend(facts.map(|(name, value)| {
-            let loud = name == "may edit" && session.sandbox == "danger-full-access";
-            let look = if loud { style::waiting() } else { Style::new() };
             Line::from(vec![
                 Span::styled(format!("{name:<10}"), style::dim()),
-                Span::styled(value, look),
+                Span::raw(value),
             ])
         }));
     } else {
-        let [(_, profile), (_, route), .., (_, network)] = facts;
-        let network = match network.is_empty() {
-            true => network,
-            false => format!("network {network}"),
-        };
-        let full = session.sandbox == "danger-full-access";
-        let look = if full { style::waiting() } else { Style::new() };
-        let plain = Style::new();
-        let facts = [
-            (profile, plain),
-            (route, plain),
-            (may, look),
-            (when, plain),
-            (network, plain),
-        ];
-        let facts = facts.into_iter().filter(|(fact, _)| !fact.is_empty());
-        words.extend(facts.map(|(fact, look)| Line::styled(fact, look)));
+        let facts = facts.into_iter().filter(|(_, fact)| !fact.is_empty());
+        words.extend(facts.map(|(_, fact)| Line::from(fact)));
     }
+    // The words stand at the logo's middle: from its top they left its lower half bare.
+    let above = logo::ROWS.saturating_sub(words.len()) / 2;
     let rows = logo::rows(after).into_iter().enumerate().map(|(at, row)| {
         let mut row = row;
         row.spans.insert(0, Span::raw("  "));
         let mut row = filled(row, BESIDE);
-        let said = words.get(at).cloned().unwrap_or_default();
+        let said = at.checked_sub(above).and_then(|at| words.get(at));
+        let said = said.cloned().unwrap_or_default();
         row.spans.extend(shortened(said.spans, width - BESIDE));
         row
     });
@@ -97,9 +73,11 @@ mod tests {
     use crate::wrap::line_width;
 
     #[test]
-    fn it_says_what_the_session_may_do() {
+    fn it_says_where_the_session_sends_and_leaves_what_it_may_do_to_the_rule() {
         let session = Session {
-            sandbox: "workspace-write".into(),
+            profile: "studio".into(),
+            route: "127.0.0.1:8001".into(),
+            sandbox: "danger-full-access".into(),
             approvals: "on-request".into(),
             network: true,
             ..Session::default()
@@ -110,18 +88,14 @@ mod tests {
             rows.join("\n")
         };
         let wide = said(&session, 100);
-        for row in [
-            "may edit  this folder, without asking",
-            "asks      before it does more than that",
-            "network   on",
-        ] {
+        for row in ["profile   studio", "sends to  127.0.0.1:8001"] {
             assert!(wide.contains(row), "{wide}");
         }
-        let asks = Session {
-            approvals: "untrusted".into(),
-            ..session
-        };
-        assert!(!said(&asks, 100).contains("without asking"));
+        // The composer's lower rule has these, and one place is enough.
+        for word in ["may edit", "asks", "network", "anything you can"] {
+            assert!(!wide.contains(word), "{wide}");
+        }
+        assert!(said(&session, 50).contains("127.0.0.1:8001"));
     }
 
     #[test]

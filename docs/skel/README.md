@@ -217,7 +217,7 @@ around the composer is redrawn. The rules it is drawn by are in the
 
 | Key | What it does |
 | --- | --- |
-| Enter | Send. While Skel works, tell it now: it stops writing to read the message, or reads it after the command it waits for. |
+| Enter | Send. While Skel works, tell it now: it stops thinking to read the message, or reads it after the command it waits for. An answer that is being written is finished first, so nothing you read is lost. |
 | Tab | While Skel works, keep the message until it is done. With nothing typed, Up takes the last one back. |
 | Shift+Enter, Ctrl+J | Start a new line. |
 | Up, Down | Move between the rows of the message, then through earlier ones. After a resume those shown again are among them. Ctrl+R finds the last one with the words typed, and Esc then brings the draft back. |
@@ -230,7 +230,8 @@ around the composer is redrawn. The rules it is drawn by are in the
 | Ctrl+Z | Suspend Skel, until `fg`. Over SSH, suspend `ssh` itself instead, from an empty prompt: Enter, then `~` and Ctrl+Z. Not while a card is open, which Enter would answer. |
 
 Type `@` to name a project file and `/` for the commands. A `?` alone shows the
-main keys, and `/help` lists all of them. The composer also takes a shell's
+main keys, and `/help` lists all of them. To send a `?` by itself, press Esc and
+then Enter. The composer also takes a shell's
 editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
 
 | Command | What it does |
@@ -265,8 +266,11 @@ editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
   always stands beside its words.
 - **Approvals.** A card shows the whole request and takes yes, no, or no with
   a reason, which the model receives. It ignores keys until the keyboard has
-  been quiet for half a second. Words typed while it is open go to your draft and
-  answer nothing. With a draft waiting, press an arrow key first, then answer. The
+  been quiet for half a second. Words typed while it is open go to your draft, which
+  shows under the choices, and answer nothing. With a draft waiting, press an arrow key
+  first, then answer. A card for a command that leaves the sandbox, or runs in a wider
+  one, says so in red and marks "No", so Enter out of habit refuses: press 1, or an
+  arrow and Enter, to allow it. The
   card says when a command would run outside the sandbox, or in a wider one where
   your profile denies reads, and which command wants
   the network or gets input. A request too long for the card is printed whole above
@@ -279,15 +283,15 @@ editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
   input to a running command, permissions for a turn, or a change that comes
   with a reason. A resumed session asks again. An allowed command that runs a
   script also runs what the script says later. `/status` lists what was allowed.
-- **What Skel may do** stands on the rule under the composer, in plain words.
+- **What Skel may do** stands on the row under the composer, in plain words.
   `/status` has the profile's own words beside them. What takes a guard away,
   such as network access, stands out.
 - **Failures** say what to do next where Skel can tell, over the server's own
   words. Your message is kept, so after a server that was busy or did not answer
-  "go on" is enough. A new key needs a resume, and another model or a full context
+  "go on" is enough. A failure that Skel has no advice for says so too. A new key needs a resume, and another model or a full context
   a new session. Repeat a failed `/compact` with `/compact`.
-- **Context.** The meter counts against the limit at which Skel compacts, as
-  the model's own meter does. The slanted mark is the 85% reading from which
+- **Context.** The footer's number counts against the limit at which Skel compacts, as
+  the model's own meter does. From half full a meter is drawn beside it, and its tick is the 85% reading from which
   the model is asked for a [checkpoint](#model-chosen-checkpoints).
 - **Git state.** When the checkout's own configuration names a filter program,
   the footer shows the branch without counts, because counting would run it.
@@ -312,7 +316,7 @@ editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
 - **Motion.** Set `animations = false` under `[tui]` in `config.toml` to stop
   all of it.
 - **Window title.** It says what the session is at, then its folder:
-  `● working`, `▲ needs you`, `✓ done` or `✗ failed`. A key press turns the
+  `○ working`, `▲ needs you`, `✓ done` or `✗ failed`. A key press turns the
   last two back to `╱ skel`. GNU Screen gets plain ASCII.
 - **Plain prompt.** `--plain` keeps the line prompt: one line after another,
   with no rules, no motion and nothing redrawn, which also suits a screen

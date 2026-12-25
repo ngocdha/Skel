@@ -73,6 +73,8 @@ pub(crate) enum Action {
 #[cfg_attr(feature = "headless", derive(Clone))]
 pub(crate) struct Turn {
     pub(crate) since: Instant,
+    /// How long cards had waited for the person, in all, as it began.
+    pub(crate) waited: Duration,
     /// Core said that it started. Until then it is only what the person just sent.
     started: bool,
     pub(crate) stopping: bool,
@@ -81,8 +83,6 @@ pub(crate) struct Turn {
     calls: usize,
     /// It only makes room, as `/compact` asked. It reads nothing.
     pub(crate) compacts: bool,
-    /// The usage as it began.
-    used: Usage,
     /// The files that its patches changed, and how many of its calls failed.
     files: BTreeSet<PathBuf>,
     failed: usize,
@@ -160,7 +160,14 @@ pub(crate) struct App {
     pub(crate) retrying: Option<String>,
     pub(crate) compacting: bool,
     /// Said to the turn running, and not read by it yet; and kept for after it.
+    /// How long cards have waited for the person in all, and since when one waits now.
+    waited: Duration,
+    asking: Option<Instant>,
     pub(crate) told: VecDeque<String>,
+    /// What the person sent while an answer was being written. Told at once it would cut the
+    /// answer off, and the model would not remember what the person has read. It is told when the
+    /// response is whole, or begins the next turn.
+    pub(crate) answered: VecDeque<String>,
     /// The prompts sent with no turn running, until Core tells them back. They are in the
     /// transcript already, and the same words can be told to the turn meanwhile.
     pub(crate) opening: Vec<String>,
@@ -227,7 +234,10 @@ impl App {
             answer: None,
             retrying: None,
             compacting: false,
+            waited: Duration::ZERO,
+            asking: None,
             told: VecDeque::new(),
+            answered: VecDeque::new(),
             opening: vec![],
             later: VecDeque::new(),
             approvals: VecDeque::new(),
@@ -416,6 +426,10 @@ impl App {
             return;
         }
         if self.turn.is_some() {
+            if self.writing_answer() {
+                self.answered.push_back(text);
+                return;
+            }
             self.told.push_back(text.clone());
         } else {
             self.next_page();
@@ -424,6 +438,11 @@ impl App {
             self.begin(now);
         }
         self.outbox.push(Request::Say(text));
+    }
+
+    /// Whether the model writes an answer that is not whole yet.
+    pub(crate) fn writing_answer(&self) -> bool {
+        self.preview.as_ref().is_some_and(Preview::writes)
     }
 
     /// Whether the turn that runs, or the one about to, only makes room and so reads nothing.
@@ -435,13 +454,13 @@ impl App {
         self.unseen = None;
         self.turn = Some(Turn {
             since: now,
+            waited: self.waited(now),
             started: false,
             stopping: false,
             // Core does what it is asked in order.
             effort: self.next_effort().cloned(),
             compacts: false,
             calls: 0,
-            used: self.usage,
             files: BTreeSet::new(),
             failed: 0,
             retries: 0,
@@ -458,8 +477,36 @@ impl App {
 
     pub(crate) fn event(&mut self, event: Event, now: Instant) -> Option<Action> {
         let action = self.happened(event, now);
+        self.asks_changed(now);
         self.look(now);
         action
+    }
+
+    /// A card came or the last one went: while one waits, the clocks of the turn and of its
+    /// calls stand, because that time is the person's and not Skel's.
+    pub(crate) fn asks_changed(&mut self, now: Instant) {
+        match (self.approvals.is_empty(), self.asking) {
+            (false, None) => self.asking = Some(now),
+            (true, Some(since)) => {
+                self.waited += now.saturating_duration_since(since);
+                self.asking = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// How long cards have waited for the person, in all.
+    fn waited(&self, now: Instant) -> Duration {
+        let open = self
+            .asking
+            .map(|since| now.saturating_duration_since(since));
+        self.waited + open.unwrap_or_default()
+    }
+
+    /// How long something that began at `since`, when cards had waited for `waited`, has taken.
+    pub(crate) fn took(&self, since: Instant, waited: Duration, now: Instant) -> Duration {
+        let asked = self.waited(now).saturating_sub(waited);
+        now.saturating_duration_since(since).saturating_sub(asked)
     }
 
     fn look(&mut self, now: Instant) {
@@ -549,7 +596,9 @@ impl App {
                 match self.calls.iter_mut().find(|call| call.id == id) {
                     Some(call) => call.tool = tool,
                     None => {
-                        self.calls.push(Running::new(id, tool, now));
+                        let mut call = Running::new(id, tool, now);
+                        call.waited = self.waited(now);
+                        self.calls.push(call);
                         if let Some(turn) = &mut self.turn {
                             turn.calls += 1;
                         }
@@ -570,7 +619,7 @@ impl App {
                     self.push(block.call());
                 }
             }
-            Event::Finished { id, finish } => self.finished(&id, finish),
+            Event::Finished { id, finish } => self.finished(&id, finish, now),
             Event::LeftBehind { id, tool } => {
                 let mut left = Running::new(id, tool, now);
                 left.background = true;
@@ -645,8 +694,9 @@ impl App {
                 self.words_over();
                 let session = Arc::clone(&self.session);
                 let compacts = self.makes_room();
+                let kept = self.turn.as_ref().is_some_and(|turn| turn.started);
                 self.push(Block::new(move |width| {
-                    failure::rows(&text, cause, &session, compacts, width)
+                    failure::rows(&text, cause, &session, (compacts, kept), width)
                 }));
                 // It could not even begin, so no end of it will send what waits.
                 if self.turn.is_none() && std::mem::take(&mut self.compact_asked) {
@@ -665,7 +715,7 @@ impl App {
         self.calls.iter().filter(|call| call.background).count()
     }
 
-    fn finished(&mut self, id: &str, finish: Finish) {
+    fn finished(&mut self, id: &str, finish: Finish, now: Instant) {
         let Some(at) = self.calls.iter().position(|call| call.id == id) else {
             return;
         };
@@ -679,6 +729,21 @@ impl App {
             self.unlisted(place);
         }
         let call = self.calls.remove(at);
+        // The engine says zero for a command that ended before it looked. What was seen here is
+        // nearer the truth than `0ms`.
+        let seen = self.took(call.since, call.waited, now);
+        let finish = match finish {
+            Finish::Ran {
+                code,
+                output,
+                millis: 0,
+            } => Finish::Ran {
+                code,
+                output,
+                millis: u64::try_from(seen.as_millis()).unwrap_or(u64::MAX),
+            },
+            finish => finish,
+        };
         let finish = match finish {
             finish if call.stopping => finish.stopped(),
             Finish::Declined(None) => Finish::Declined(self.refused.take()),
@@ -788,6 +853,13 @@ impl App {
             return 0;
         };
         self.thought_took = preview.took();
+        // Nothing is left to cut off, so what waited for that is told.
+        if self.turn.is_some() {
+            for text in std::mem::take(&mut self.answered) {
+                self.told.push_back(text.clone());
+                self.outbox.push(Request::Say(text));
+            }
+        }
         preview.seen()
     }
 
@@ -808,6 +880,10 @@ impl App {
     }
 
     fn ended(&mut self, end: End, unread: Vec<String>, now: Instant) {
+        // What waited for the answer comes before what waited for the turn.
+        for text in std::mem::take(&mut self.answered).into_iter().rev() {
+            self.later.push_front(text);
+        }
         if end != End::Done {
             self.cut_off();
         }
@@ -829,8 +905,7 @@ impl App {
         self.refused = None;
         self.allowed_whole = None;
         if let Some(turn) = self.turn.take() {
-            let took = now.saturating_duration_since(turn.since);
-            let used = |of: fn(&Usage) -> u64| of(&self.usage).saturating_sub(of(&turn.used));
+            let took = self.took(turn.since, turn.waited, now);
             let tally = Tally {
                 end,
                 took,
@@ -838,11 +913,12 @@ impl App {
                 calls: turn.calls,
                 failed: turn.failed,
                 retries: turn.retries,
-                input: used(|usage| usage.input),
-                cached: used(|usage| usage.cached),
-                output: used(|usage| usage.output),
             };
-            self.push(Block::new(move |width| cells::tally(&tally, width)));
+            // A turn that only answered has nothing to count, and its answer ends it.
+            let only_answered = end == End::Done && turn.calls == 0 && turn.retries == 0;
+            if !only_answered {
+                self.push(Block::new(move |width| cells::tally(&tally, width)));
+            }
             self.unseen = match end {
                 End::Done => Some(Attention::Done),
                 End::Failed => Some(Attention::Failed),
@@ -1092,6 +1168,7 @@ impl App {
         self.turn.is_none()
             && self.approvals.is_empty()
             && self.told.is_empty()
+            && self.answered.is_empty()
             && self.opening.is_empty()
             && self.later.is_empty()
             && !self.compact_asked
@@ -1146,7 +1223,8 @@ impl App {
         let Some(front) = self.approvals.front_mut() else {
             return;
         };
-        if front.printed || !front.overflows(&session.cwd, width, room) {
+        let draft = !self.composer.is_empty();
+        if front.printed || !front.overflows(&session.cwd, width, room, draft) {
             return;
         }
         front.printed = true;
@@ -1211,7 +1289,12 @@ impl App {
 
     /// What the command that comes back says in the person's name, where it does.
     fn check_first(&self) -> &'static str {
-        match self.session.confirms {
+        match self.session.confirms.as_deref() {
+            // That seat's usage page is one Skel reads itself, before every message.
+            Some(own) if own.contains("team-credits") => {
+                "\nBefore you come back, check that paid usage is still off: the --verified option \
+                 says that you did. Skel checks it too, before every message."
+            }
             Some(_) => {
                 "\nBefore you come back, check that paid usage is still off. The --verified option \
                  tells Skel that you did; Skel cannot check it."

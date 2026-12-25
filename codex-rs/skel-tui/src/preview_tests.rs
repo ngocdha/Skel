@@ -85,6 +85,6 @@ fn the_rows_are_those_of_the_answer_whole_or_its_end() {
 #[test]
 fn an_answer_cut_off_says_so_and_closes_what_it_opened() {
     let rows = plain(&cut_off("It stops at the **last", 60));
-    let says = "■ cut off · Skel will not remember this answer";
+    let says = "□ cut off · Skel will not remember this answer";
     assert_eq!(rows, ["It stops at the last", "", says]);
 }

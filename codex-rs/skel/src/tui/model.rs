@@ -1033,7 +1033,7 @@ fn printed(block: &str) -> Option<Printed> {
         .skip_while(|row| row.chars().all(|c| c == '─'));
     let head = rows.next()?;
     if let Some(answer) = head.strip_prefix("part-") {
-        assert!(block.contains("■ cut off"), "{block}");
+        assert!(block.contains("□ cut off"), "{block}");
         return Some(Printed::Cut(answer.parse().ok()?));
     }
     if let Some(text) = head.strip_prefix("╱ ") {
@@ -1043,7 +1043,8 @@ fn printed(block: &str) -> Option<Printed> {
     let call = rest.split(' ').next()?.parse().ok()?;
     Some(if head.contains("in the background") {
         Printed::Left(call)
-    } else if block.contains("stopped") {
+    } else if head.starts_with("□ ") && !block.contains("you said no") {
+        // The sign says it, and no word after it.
         Printed::End(call, Shown::Stopped)
     } else {
         Printed::End(call, Shown::Ended)

@@ -49,7 +49,7 @@ pub(crate) struct Row {
     pub(crate) path: bool,
 }
 
-/// `rows`, the one at `at` behind the axis, in at most `room` rows around it. The names have a column
+/// `rows`, the one at `at` behind the mark, in at most `room` rows around it. The names have a column
 /// as wide as the widest, up to half the window.
 pub(crate) fn drawn(rows: &[Row], at: usize, width: usize, room: usize) -> Vec<Line> {
     let at = at.min(rows.len().saturating_sub(1));
@@ -61,7 +61,7 @@ pub(crate) fn drawn(rows: &[Row], at: usize, width: usize, room: usize) -> Vec<L
     let shown = rows.iter().enumerate().skip(start).take(room);
     let drawn = shown.map(|(own, row)| {
         let (lead, look) = match own == at {
-            true => (style::AXIS, style::code().patch(style::bold())),
+            true => (style::MARK, style::code().patch(style::bold())),
             false => ("  ", style::code()),
         };
         let name = match row.path {

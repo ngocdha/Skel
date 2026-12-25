@@ -175,7 +175,7 @@ mod tests {
             let rows: Vec<String> = rows.iter().map(Line::plain).collect();
             let all = rows.join("\n");
             assert_eq!(all.matches(id).count(), 2, "{width}: {all}");
-            assert!(all.starts_with("● now      Fix"), "{all}");
+            assert!(all.starts_with("○ now      Fix"), "{all}");
             assert!(all.contains("nothing said yet") && !all.contains('\u{1b}'));
             // The commands are whole, however narrow the window.
             let asked = rows.iter().step_by(3);

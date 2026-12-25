@@ -54,6 +54,12 @@ second.
 
 ## Since then
 
+On 26 December 2026 the palette was pulled apart. Rust, brick and ochre had been within
+31 degrees of hue at one lightness, and the brand and a failure were hard to tell apart on
+a single sign. Brick now leans to crimson, ochre to gold, moss is greener and slate bluer.
+All still pass 4.5 to 1 on the grounds the test names, so the table above no longer has
+the exact figures. Text that says less could not be made fainter for the same reason.
+
 `/copy` asks your terminal over SSH, and `/open` prints older folded output. What
 is left to do is in the [design note](terminal-interface-design.md#worth-doing-later),
 and one thing more: the background is asked for once, while terminals can
