@@ -8,7 +8,7 @@ the agent. Keep the stock Codex CLI buildable and available for comparison
 until Phase 4 passes. Preserve the [baseline](skel/baseline/README.md).
 
 For thin CLI changes, run these checks from the repository root. Rustup
-selects Rust 1.100.1 inside `codex-rs`.
+selects Rust 1.101.0 inside `codex-rs`.
 
 ```sh
 (cd codex-rs && cargo build --locked -p skel)

@@ -267,7 +267,7 @@ a separate test package. Verify those tests on Linux before claiming portability
 
 ## Reproduce the graph
 
-Use Python 3.11+ and the pinned Cargo 1.100.1 for the refresh. The
+Use Python 3.11+ and the pinned Cargo 1.101.0 for the refresh. The
 [original control](docs/skel/baseline/README.md) used Cargo 1.99.1.
 Run these offline from the repository root.
 
