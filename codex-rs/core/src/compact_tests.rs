@@ -1283,7 +1283,7 @@ fn checkpoint_refuses_a_bad_start_or_an_incomplete_step() {
     assert!(build(&items, items.len() + 1).contains("past the end"));
     assert!(build(&items, 2).contains("inside a tool step"));
     // An earlier step without its result is an uncertain outcome.
-    let mut broken = items.clone();
+    let mut broken = items;
     broken.remove(5);
     assert!(build(&broken, 0).contains("uncertain tool outcome"));
 }

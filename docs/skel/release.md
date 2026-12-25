@@ -12,6 +12,7 @@ files, npm workspace, SDKs and release scripts were removed on 24 December
 | Build for release | `(cd codex-rs && cargo build --locked --release -p skel)` | `just release` |
 | Regenerate schemas | `python3 scripts/write_skel_schemas.py` | `just schema` |
 | Run the suite | `python3 scripts/test_skel.py` | `just test-skel` |
+| Lint Skel's own code | `python3 scripts/clippy_skel.py` | `just clippy-skel` |
 | Package | `python3 scripts/package_skel.py` | `just package` |
 | Install | `(cd codex-rs && cargo install --locked --path skel)` | `just install` |
 
@@ -63,6 +64,17 @@ checked-in files either way, so use `git diff` to review and `git checkout`
 to discard. The TypeScript files are written without Prettier. The upstream
 recipes `just write-config-schema` and `write-hooks-schema` still exist.
 `write-app-server-schema` went with the Python SDK it regenerated.
+
+## Lints
+
+`clippy_skel.py` runs Clippy on the crates Skel changes and exits 1 for a
+finding on a line that Skel wrote, by `git blame`. Stock Codex code has
+findings of its own, which are only counted: it stays close to upstream so that
+fixes are easy to port. `--all` prints them too. `just clippy` stops at the
+first crate with such a finding and never reaches Skel's.
+
+The script needs the history back to the fork, and checks the code for the
+system it runs on. CI does not run it.
 
 ## Package
 

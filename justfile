@@ -52,6 +52,11 @@ fix *args:
 clippy *args:
     cargo clippy --tests {args}
 
+# Run Clippy on the crates Skel changes and fail only on lines Skel wrote.
+[no-cd]
+clippy-skel *args:
+    {{ python }} {{ justfile_directory() }}/scripts/clippy_skel.py {{ args }}
+
 # Install the pinned toolchain and download the locked crates.
 [unix]
 fetch:
