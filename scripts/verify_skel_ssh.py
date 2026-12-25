@@ -27,6 +27,7 @@ from verify_skel_detach import (
 )
 from verify_skel_tui import (
     ESCALATED,
+    OVER,
     READY,
     main,
     require,
@@ -159,7 +160,7 @@ def command(far):
     s.forget()
     far.drop()
     s.until(LOST, "Trying again in 0.5 s")
-    s.until("╱ run it", "│ printed", "It ran.", "✓")
+    s.until("╱ run it", "│ printed", "It ran.", OVER)
     s.pump(0.3)
     require((far.work / "ran.txt").read_text() == "ran\n", "the command ran again")
     require(len(s.server.requests) == 2, f"{len(s.server.requests)} requests")
@@ -225,11 +226,27 @@ def starting(far):
     s.until(READY)
     require(len(sockets(far.session)) == 1, f"{sockets(far.session)}")
     s.say("hello")
-    s.until("Here.", "✓")
+    s.until("Here.", OVER)
     require(len(s.server.requests) == 1, "the prompt was sent twice")
     s.leave()
     same_session(far)
     gone(far.session)
+
+
+@over_ssh
+def looks(far):
+    """Ctrl+Z on a card cannot suspend anything there, and does not say to press Enter."""
+    s = far.go([run("echo ran >> ran.txt", **ESCALATED), "Refused."])
+    s.say("try")
+    s.until("Run this command?", "enter choose")
+    s.forget()
+    s.key("\x1a")
+    s.until("no ctrl+z over ssh")
+    require("enter, then" not in s.text, f"{s.text[-400:]!r}")
+    s.key("\x1b")
+    s.until("Refused.", "you said no", OVER)
+    require(not (far.work / "ran.txt").exists(), "it ran")
+    s.leave()
 
 
 @over_ssh
@@ -249,6 +266,20 @@ def finished(far):
     s.until("More.")
     s.leave()
     same_session(far, 4)
+    # The list of what is there has the command for here, and it works.
+    s = far.go(["Once more."], "sessions", ready=False, cd=False, profile=None)
+    s.exit()
+    listed = re.findall(rf"skel (--ssh box --profile freehand resume {UUID})", s.text)
+    require("a question" in s.text and len(listed) == 1, f"{s.text[-600:]!r}")
+    s = far.start(
+        ["Once more."],
+        arguments=listed[0].split(),
+        env=far.near,
+        cwd=far.here / "work",
+        profile=None,
+    )
+    s.until("╱ a question", "The answer.", READY)
+    s.leave()
 
 
 @over_ssh
@@ -256,7 +287,7 @@ def latest(far):
     """`resume` alone finds the same session again, whatever ran there meanwhile."""
     s = far.go(["One.", "Two.", "Three."])
     s.say("first")
-    s.until("One.", "✓")
+    s.until("One.", OVER)
     s.leave()
     s = far.go(["Two.", "Three.", "Two again."], "resume")
     s.until("╱ first", "resumed")
@@ -293,7 +324,7 @@ def together(far):
     """Two connections come at nearly the same time. The later one gets the session."""
     s = far.go(["One.", "Two."])
     s.say("first")
-    s.until("One.", "✓")
+    s.until("One.", OVER)
     s.leave()
     for wait in (0.0, 0.03, 0.06, 0.1, 0.15):
         s = far.go(["Two."], "resume", ready=False)
@@ -502,6 +533,7 @@ CASES = {
         approval,
         starting,
         finished,
+        looks,
         latest,
         together,
         unfinished,

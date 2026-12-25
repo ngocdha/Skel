@@ -11,10 +11,15 @@ use std::collections::VecDeque;
 use anyhow::bail;
 use codex_core_api::EventMsg;
 use codex_core_api::TurnInputSubmission;
+use codex_protocol::approvals::ExecApprovalKind;
+use codex_protocol::approvals::SANDBOX_RETRY_APPROVAL_PREFIX;
 use codex_protocol::items::ContextCompactionKind;
 use codex_protocol::items::TurnItem;
+use codex_protocol::models::ContentItem;
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::protocol::CodexErrorInfo;
+use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::Event as CoreEvent;
 use codex_protocol::protocol::ExecApprovalRequestEvent;
 use codex_protocol::protocol::ExecCommandSource;
@@ -24,8 +29,10 @@ use codex_protocol::protocol::PatchApplyStatus;
 use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::protocol::TokenUsageInfo;
 use codex_protocol::request_permissions::RequestPermissionsEvent;
+use codex_protocol::turn_input::NotSubmittedReason;
 use serde_json::Value;
 use skel_tui::Ask;
+use skel_tui::Cause;
 use skel_tui::Change;
 use skel_tui::Compacted;
 use skel_tui::Edit;
@@ -44,6 +51,8 @@ enum Waiting {
         id: String,
         turn_id: String,
         call_id: String,
+        /// It leaves the sandbox once it is allowed.
+        bare: bool,
     },
     Patch {
         id: String,
@@ -109,6 +118,8 @@ pub(super) enum Step {
     },
     /// The command with this process ends.
     Stop(i32),
+    /// The turns from the next one on have this effort.
+    Effort(String),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -139,9 +150,19 @@ pub(super) struct Bridge {
     approvals: BTreeMap<u64, Waiting>,
     /// Calls the person said no to. Core reports some of them as failures.
     denied: BTreeSet<String>,
+    /// Calls that ask to run outside the sandbox, or were allowed to.
+    escalated: BTreeSet<String>,
+    /// Some files may not be read. Core then keeps a sandbox around every command, a wider one around
+    /// those that ask to leave it.
+    pub(super) denies_reads: bool,
     next_approval: u64,
     /// The error the turn already showed.
     failure: Option<String>,
+    /// What the model wrote to replace older context. Core tells of the replacement later, and
+    /// without the words.
+    summary: Option<String>,
+    /// A compaction runs: what the model writes now is its summary, not an answer.
+    compacting: bool,
     /// The processes that `wait_command` calls wait for, by call ID.
     waits: BTreeMap<String, i32>,
 }
@@ -174,12 +195,33 @@ impl Bridge {
             Request::Say(text) => self.steps.push_back(Step::Say(text)),
             Request::Interrupt => self.steps.push_back(Step::Interrupt),
             Request::Compact => self.steps.push_back(Step::Compact),
-            Request::Answer { id, allow, why } => {
-                if let Some(waiting) = self.approvals.remove(&id) {
-                    self.answer(waiting, allow, why);
+            Request::Stop(id) => {
+                // It may have ended just now.
+                if let Some(Call::Reported(Reported {
+                    running: true,
+                    process: Some(process),
+                    ..
+                })) = self.calls.get(&id)
+                {
+                    self.steps.push_back(Step::Stop(*process));
                 }
             }
-            Request::Alert(_) | Request::Resting(_) | Request::Quit | Request::Lost => {}
+            Request::Effort(effort) => self.steps.push_back(Step::Effort(effort)),
+            Request::Answer {
+                id,
+                allow,
+                lasting,
+                why,
+            } => {
+                if let Some(waiting) = self.approvals.remove(&id) {
+                    self.answer(waiting, allow, lasting, why);
+                }
+            }
+            Request::Alert(_)
+            | Request::Resting(_)
+            | Request::Anew
+            | Request::Quit
+            | Request::Lost => {}
         }
     }
 
@@ -199,9 +241,12 @@ impl Bridge {
             }
             // Only what one agent tells another.
             Ok(TurnInputSubmission::Accepted) => return,
-            Ok(TurnInputSubmission::NotSubmitted { reason }) => {
-                format!("the message was not sent: {reason:?}")
-            }
+            Ok(TurnInputSubmission::NotSubmitted { reason }) => match reason {
+                NotSubmittedReason::ActiveTurnNotSteerable { .. } => {
+                    "Skel reads nothing while it makes room · tab sends it when that is done".into()
+                }
+                _ => "the message was not sent".into(),
+            },
             Err(err) => format!("the message was not sent: {err}"),
         };
         self.show(Event::Refused { text, why });
@@ -212,8 +257,9 @@ impl Bridge {
         self.compaction = Some(turn);
     }
 
-    fn answer(&mut self, waiting: Waiting, allow: bool, why: Option<String>) {
+    fn answer(&mut self, waiting: Waiting, allow: bool, lasting: bool, why: Option<String>) {
         let decision = match (allow, why) {
+            (true, _) if lasting => ReviewDecision::ApprovedForSession,
             (true, _) => ReviewDecision::Approved,
             (false, None) => ReviewDecision::denied("skel: denied"),
             (false, Some(why)) => {
@@ -225,9 +271,14 @@ impl Bridge {
                 id,
                 turn_id,
                 call_id,
+                bare,
             } => {
-                if !allow {
-                    self.denied.insert(self.named(call_id));
+                let call = self.named(call_id);
+                match allow {
+                    false => drop(self.denied.insert(call)),
+                    // What is written to it later is asked about too.
+                    true if bare => drop(self.escalated.insert(call)),
+                    true => {}
                 }
                 Step::Command {
                     id,
@@ -240,7 +291,14 @@ impl Bridge {
         });
     }
 
-    fn ask(&mut self, waiting: Waiting, title: &str, subject: Subject, facts: Value) {
+    fn ask(
+        &mut self,
+        waiting: Waiting,
+        title: &str,
+        subject: Subject,
+        facts: Value,
+        lasting: Option<String>,
+    ) {
         self.next_approval += 1;
         let id = self.next_approval;
         self.approvals.insert(id, waiting);
@@ -249,6 +307,7 @@ impl Bridge {
             title: title.to_string(),
             subject,
             facts: shown_facts(facts),
+            lasting,
         }));
     }
 
@@ -275,9 +334,13 @@ impl Bridge {
         match msg {
             EventMsg::TurnStarted(_) => {
                 self.expected.take_if(|expected| *expected == turn);
+                let compacts = self.compaction.as_ref() == Some(&turn);
                 self.turn = Some(turn);
                 self.failure = None;
-                self.show(Event::TurnStarted);
+                self.show(match compacts {
+                    true => Event::CompactStarted,
+                    false => Event::TurnStarted,
+                });
             }
             EventMsg::UserMessage(e) => {
                 let mut unread = self.unread.iter();
@@ -319,7 +382,7 @@ impl Bridge {
                     return Ok(());
                 }
                 let finish = match e.status {
-                    ExecCommandStatus::Declined => Finish::Declined,
+                    ExecCommandStatus::Declined => Finish::Declined(None),
                     ExecCommandStatus::Completed | ExecCommandStatus::Failed => Finish::Ran {
                         code: e.exit_code,
                         output: e.aggregated_output,
@@ -339,7 +402,7 @@ impl Bridge {
             EventMsg::PatchApplyEnd(e) => {
                 let finish = match e.status {
                     PatchApplyStatus::Completed => Finish::Patched,
-                    PatchApplyStatus::Declined => Finish::Declined,
+                    PatchApplyStatus::Declined => Finish::Declined(None),
                     PatchApplyStatus::Failed => {
                         let why = [e.stderr, e.stdout];
                         let why = why.into_iter().find(|text| !text.trim().is_empty());
@@ -363,13 +426,31 @@ impl Bridge {
                     _ => "Change these files?",
                 };
                 let subject = Subject::Changes(changes(&e.changes));
-                self.ask(Waiting::Patch { id: e.call_id }, title, subject, facts);
+                // Core asks about a change that comes with a reason each time.
+                let moved = |change: &&FileChange| {
+                    matches!(
+                        change,
+                        FileChange::Update {
+                            move_path: Some(_),
+                            ..
+                        }
+                    )
+                };
+                // It keeps a yes for the place a file moves to as well.
+                let files = e.changes.len() + e.changes.values().filter(moved).count();
+                let lasting = e.reason.is_none().then(|| match files {
+                    1 => "this file".to_string(),
+                    _ => "these files".to_string(),
+                });
+                let waiting = Waiting::Patch { id: e.call_id };
+                self.ask(waiting, title, subject, facts, lasting);
             }
             EventMsg::RequestPermissions(e) => {
                 let facts = serde_json::to_value(&e)?;
                 let waiting = Waiting::Permissions(Box::new(e));
-                let title = "Allow this for the rest of the turn?";
-                self.ask(waiting, title, Subject::Facts, facts);
+                let title = "Allow this for this turn?";
+                // Core grants it for the session too, but that was not decided for permissions.
+                self.ask(waiting, title, Subject::Facts, facts, None);
             }
             EventMsg::TokenCount(e) => {
                 if let Some(info) = &e.info {
@@ -377,18 +458,31 @@ impl Bridge {
                 }
             }
             EventMsg::ItemStarted(e) => {
-                if matches!(e.item, TurnItem::ContextCompaction(_)) {
+                if let TurnItem::ContextCompaction(item) = e.item {
+                    // A checkpoint's words came with its call. Those of one that was refused are not
+                    // this one's.
+                    if item.kind != Some(ContextCompactionKind::Checkpoint) {
+                        self.summary = None;
+                    }
+                    self.compacting = true;
                     self.show(Event::Compacting);
                 }
             }
             // Core also sends the legacy ContextCompacted for this item.
             EventMsg::ItemCompleted(e) => {
                 if let TurnItem::ContextCompaction(item) = e.item {
-                    self.show(Event::Compacted(match item.kind {
+                    let how = match item.kind {
                         Some(ContextCompactionKind::Checkpoint) => Compacted::Checkpoint,
                         Some(ContextCompactionKind::Masked) => Compacted::Masked,
+                        // A pass that only cut has no kind.
+                        None if item.cut => Compacted::Shortened,
                         Some(ContextCompactionKind::Summary) | None => Compacted::Summary,
-                    }));
+                    };
+                    self.compacting = false;
+                    let wrote = matches!(how, Compacted::Checkpoint | Compacted::Summary);
+                    let summary = self.summary.take();
+                    let summary = summary.filter(|text| wrote && !text.trim().is_empty());
+                    self.show(Event::Compacted { how, summary });
                 }
             }
             EventMsg::StreamError(e) => {
@@ -398,16 +492,18 @@ impl Bridge {
                 }
                 self.show(Event::Retrying(why));
             }
-            EventMsg::Warning(e) => self.show(Event::Note(format!("warning: {}", e.message))),
+            // The session says it at its start, and what to do about it.
+            EventMsg::Warning(e) if e.message.starts_with("Model metadata for ") => {}
+            EventMsg::Warning(e) => self.show(Event::Warning(e.message)),
             EventMsg::Error(e) => {
-                // A turn that cannot start says only this.
+                // A turn that cannot start says only this, and may say what the one before it did.
                 self.expected.take_if(|expected| *expected == turn);
-                self.show(Event::Error(e.message.clone()));
-                self.failure = Some(e.message);
+                self.failure = None;
+                self.fail(e);
             }
             EventMsg::TurnAborted(e) => {
                 if let Some(error) = e.error {
-                    self.fail(error.message);
+                    self.fail(error);
                 }
                 let end = match self.failure {
                     Some(_) => End::Failed,
@@ -418,7 +514,7 @@ impl Bridge {
             }
             EventMsg::TurnComplete(e) => {
                 if let Some(error) = e.error {
-                    self.fail(error.message);
+                    self.fail(error);
                 }
                 let said = e.last_agent_message.is_some_and(|m| !m.trim().is_empty());
                 let end = match self.failure {
@@ -453,10 +549,17 @@ impl Bridge {
     }
 
     fn command_approval(&mut self, e: &ExecApprovalRequestEvent) -> anyhow::Result<()> {
+        let network = e.network_approval_context.is_some();
+        let retry = (e.approval_id.as_ref())
+            .is_some_and(|id| id.starts_with(SANDBOX_RETRY_APPROVAL_PREFIX));
+        // Core's request does not say it: without this the card would look like that of a command
+        // that stays inside.
+        let bare = !network && (retry || self.escalated.contains(&self.named(e.call_id.clone())));
         let waiting = Waiting::Command {
             id: e.effective_approval_id(),
             turn_id: e.turn_id.clone(),
             call_id: e.call_id.clone(),
+            bare,
         };
         // Without an approve option there is nothing to ask.
         if !e
@@ -465,7 +568,7 @@ impl Bridge {
         {
             let why = "a request that cannot be approved here was denied";
             self.show(Event::Note(why.into()));
-            self.answer(waiting, false, None);
+            self.answer(waiting, false, false, None);
             return Ok(());
         }
         let mut facts = serde_json::to_value(e)?;
@@ -480,18 +583,58 @@ impl Bridge {
                 "proposed_network_policy_amendments",
             ],
         );
-        let title = if e.network_approval_context.is_some() {
+        let place = bare.then_some(if self.denies_reads { WIDER } else { OUTSIDE });
+        if let Some(facts) = facts.as_object_mut() {
+            if let Some(place) = place {
+                let more = match self.denies_reads {
+                    true => ": it may edit any file, and denied reads stay denied",
+                    false => "",
+                };
+                facts.insert("runs".into(), format!("{place}{more}").into());
+            }
+            if network {
+                let running = self.processes.keys();
+                let running = running.filter_map(|own| self.commands.get(&own.to_string()));
+                // Core tells of a command a moment after it runs, and one can want the network at once.
+                let begun = self.calls.values().filter_map(|call| match call {
+                    Call::Asked {
+                        tool: Tool::Run { command },
+                    } => Some(command),
+                    _ => None,
+                });
+                let running: Vec<&str> = running.chain(begun).map(String::as_str).collect();
+                match running.as_slice() {
+                    [] => {}
+                    [one] => drop(facts.insert("wanted_by".into(), (*one).into())),
+                    more => drop(facts.insert("wanted_by_one_of".into(), more.join("\n").into())),
+                }
+            }
+            if e.kind == ExecApprovalKind::WriteStdin {
+                facts.remove("kind");
+                // Its number says nothing to the person.
+                let session = e.command.get(2).map(String::as_str).unwrap_or_default();
+                let to = self.commands.get(session).cloned();
+                let to = to.unwrap_or_else(|| format!("the command in session {session}"));
+                facts.insert("to".into(), to.into());
+            }
+        }
+        let title = if network {
             "Allow this network access?"
         } else {
             match e.kind {
-                codex_protocol::approvals::ExecApprovalKind::WriteStdin => {
-                    "Send this to the running command?"
-                }
+                ExecApprovalKind::WriteStdin => "Send this to the running command?",
                 _ => "Run this command?",
             }
         };
-        let subject = Subject::Command(command_text(&e.command));
-        self.ask(waiting, title, subject, facts);
+        // Core names this request like a command. Its target says all: the protocol, host and port.
+        let subject = match e.command.as_slice() {
+            [name, target] if e.network_approval_context.is_some() && name == "network-access" => {
+                remove(&mut facts, &["network_approval_context"]);
+                Subject::Command(target.clone())
+            }
+            command => Subject::Command(command_text(command)),
+        };
+        self.ask(waiting, title, subject, facts, lasting(e, place));
         Ok(())
     }
 
@@ -536,11 +679,13 @@ impl Bridge {
         }
     }
 
-    fn fail(&mut self, message: String) {
-        if self.failure.as_ref() != Some(&message) {
-            self.show(Event::Error(message.clone()));
+    fn fail(&mut self, error: ErrorEvent) {
+        if self.failure.as_ref() != Some(&error.message) {
+            let text = server_words(&error.message);
+            let cause = cause(error.codex_error_info.as_ref());
+            self.show(Event::Error { text, cause });
         }
-        self.failure = Some(message);
+        self.failure = Some(error.message);
     }
 
     fn ended(&mut self, turn: &str, end: End) {
@@ -553,6 +698,8 @@ impl Bridge {
             self.finished(id, finish);
         }
         self.turn = None;
+        self.compacting = false;
+        self.summary = None;
         self.expected.take_if(|expected| *expected == turn);
         self.waits.clear();
         self.approvals.clear();
@@ -563,6 +710,7 @@ impl Bridge {
             Call::Reported(call) => call.running,
             Call::Cut => true,
         });
+        self.escalated.retain(|id| self.calls.contains_key(id));
         let unread = self.unread.extract_if(.., |told| told.turn == turn);
         let unread = unread.filter(|told| !told.began).map(|told| told.text);
         let unread = unread.collect();
@@ -579,7 +727,14 @@ impl Bridge {
                 call_id,
                 ..
             } => {
+                if name == "checkpoint" {
+                    let args: Value = serde_json::from_str(&arguments).unwrap_or_default();
+                    self.summary = args["summary"].as_str().map(str::to_string);
+                }
                 let call_id = self.name(call_id);
+                if escalates(&arguments) {
+                    self.escalated.insert(call_id.clone());
+                }
                 if let Some(process) = waited_for(&name, &arguments) {
                     self.waits.insert(call_id.clone(), process);
                 }
@@ -613,6 +768,15 @@ impl Bridge {
                 let name = self.named(call_id);
                 self.output(name, &output);
             }
+            ResponseItem::Message { role, content, .. }
+                if self.compacting && role == "assistant" =>
+            {
+                let said = content.into_iter().filter_map(|part| match part {
+                    ContentItem::OutputText { text, .. } => Some(text),
+                    _ => None,
+                });
+                self.summary = Some(said.collect());
+            }
             _ => {}
         }
     }
@@ -644,7 +808,7 @@ impl Bridge {
                 return;
             }
             let finish = match &tool {
-                _ if self.denied.remove(&id) => Finish::Declined,
+                _ if self.denied.remove(&id) => Finish::Declined(None),
                 _ if cut || never_ran(&text) => Finish::Stopped(String::new()),
                 _ if output.success == Some(false) => Finish::Failed(said),
                 Tool::Read { .. } => read_finish(&text),
@@ -662,6 +826,102 @@ impl Bridge {
             self.show(Event::Finished { id, finish });
         }
     }
+}
+
+/// What a server said, out of the JSON it said it in: Core passes the body of a refusal on whole.
+fn server_words(message: &str) -> String {
+    let body: Option<Value> = serde_json::from_str(message).ok();
+    let said = body
+        .as_ref()
+        .and_then(|body| body.pointer("/error/message")?.as_str());
+    match said.unwrap_or(message).trim() {
+        "" | "{}" => "the server refused the request and did not say why".into(),
+        said => said.to_string(),
+    }
+}
+
+/// What can be done about a failure, by how Core sorts it. A 403 can mean a region, a policy or the
+/// key, and a wrong hint would be worse than none.
+fn cause(info: Option<&CodexErrorInfo>) -> Cause {
+    use CodexErrorInfo as Info;
+    match info {
+        Some(info) if info.is_usage_limit() => Cause::Spent,
+        Some(Info::ContextWindowExceeded) => Cause::Full,
+        Some(Info::ModelNotFound) => Cause::Model,
+        Some(Info::Unauthorized) => Cause::Key,
+        Some(
+            Info::RateLimitExceeded
+            | Info::ServerOverloaded
+            | Info::FlexUnavailable
+            | Info::PolicyCapacityUnavailable,
+        ) => Cause::Busy,
+        Some(Info::InternalServerError) => Cause::Broke,
+        Some(Info::HttpConnectionFailed {
+            http_status_code: None,
+        }) => Cause::NoAnswer,
+        Some(
+            Info::HttpConnectionFailed {
+                http_status_code: Some(status),
+            }
+            | Info::ResponseStreamConnectionFailed {
+                http_status_code: Some(status),
+            }
+            | Info::ResponseTooManyFailedAttempts {
+                http_status_code: Some(status),
+            },
+        ) => match status {
+            401 => Cause::Key,
+            402 => Cause::Spent,
+            404 => Cause::Model,
+            500 => Cause::Broke,
+            408 | 429 | 501..=599 => Cause::Busy,
+            _ => Cause::Other,
+        },
+        _ => Cause::Other,
+    }
+}
+
+/// What a yes to this request can hold for until the session ends. Core lists that choice for a
+/// host only, but keeps the answer for a command too: for the same words in the same folder, where
+/// nothing narrowed the choices and no more permissions are asked for.
+///
+/// Core keeps it for the same command in the same folder, and apart for inside and outside the
+/// sandbox. `place` is where it runs, when not inside.
+fn lasting(e: &ExecApprovalRequestEvent, place: Option<&str>) -> Option<String> {
+    if e.network_approval_context.is_some() {
+        // Core also lists this choice when it runs a command again that the network was kept from,
+        // and then keeps nothing.
+        let [name, target] = e.command.as_slice() else {
+            return None;
+        };
+        let offers = e.effective_available_decisions();
+        let offers = offers.contains(&ReviewDecision::ApprovedForSession);
+        return (offers && name == "network-access").then(|| target.clone());
+    }
+    let whole = ExecApprovalRequestEvent::default_available_decisions(
+        None,
+        e.proposed_execpolicy_amendment.as_ref(),
+        e.proposed_network_policy_amendments.as_deref(),
+        None,
+    );
+    let command = e.kind == ExecApprovalKind::Command
+        && e.additional_permissions.is_none()
+        && e.effective_available_decisions() == whole;
+    let what = "this same command in this folder";
+    command.then(|| match place {
+        Some(place) => format!("{what}, {place},"),
+        None => what.to_string(),
+    })
+}
+
+/// Where a command runs that nothing keeps in.
+const OUTSIDE: &str = "outside the sandbox";
+const WIDER: &str = "in a wider sandbox";
+
+/// Whether the model asks for a command to run outside the sandbox.
+fn escalates(arguments: &str) -> bool {
+    let args: Value = serde_json::from_str(arguments).unwrap_or_default();
+    args["sandbox_permissions"] == "require_escalated"
 }
 
 /// What stands above a command's output in a tool result.
@@ -796,6 +1056,15 @@ fn asked_tool(name: &str, arguments: &str, commands: &BTreeMap<String, String>) 
 
 /// How much a read returned: `120 lines`, or its note about an image.
 fn read_finish(text: &str) -> Finish {
+    // An image comes back as its name and its size.
+    let image = text.lines().next().and_then(|row| {
+        let (_, size) = row.strip_prefix("Image: ")?.rsplit_once(" (")?;
+        size.strip_suffix(" bytes)")?.parse::<u64>().ok()
+    });
+    let alone = text.lines().filter(|line| !is_meter(line)).count() == 1;
+    if let Some(bytes) = image.filter(|_| alone) {
+        return Finish::Read(format!("image, {} KB", bytes.div_ceil(1024)));
+    }
     let page: Option<Value> = serde_json::from_str(text).ok();
     let content = page
         .as_ref()
@@ -869,19 +1138,116 @@ fn shown_facts(facts: Value) -> Vec<(String, String)> {
     let Value::Object(facts) = facts else {
         return vec![];
     };
-    facts
+    let facts = facts
         .into_iter()
         .filter(|(key, value)| !hidden.contains(key.as_str()) && !value.is_null())
         .filter(|(key, value)| !(key == "kind" && value == "command"))
-        .filter(|(key, value)| !(key == "environmentId" && value == "local"))
+        .filter(|(key, value)| !(key == "environmentId" && value == "local"));
+    let mut said: Vec<(String, String)> = facts
         .map(|(key, value)| {
-            let text = match value {
-                Value::String(text) => text,
-                value => value.to_string(),
-            };
-            (key.replace('_', " "), text)
+            let name = NAMES.iter().find(|(own, _)| *own == key);
+            let name = name.map_or_else(|| key.replace('_', " "), |(_, name)| name.to_string());
+            let mut lines = vec![];
+            in_words("", &value, &mut lines);
+            (name, lines.join("\n"))
         })
-        .collect()
+        .collect();
+    // What was named here comes first, in that order, and the reason last: the model writes it, so a
+    // long one must push nothing else off the card.
+    let place = |name: &String| NAMES.iter().position(|(_, own)| own == name);
+    said.sort_by_key(|(name, _)| (name == "why", place(name).unwrap_or(NAMES.len())));
+    said
+}
+
+/// What a card calls the fields of a request that a person has to weigh. The others keep their names,
+/// so that none is left out.
+const NAMES: [(&str, &str); 10] = [
+    ("runs", "runs"),
+    ("to", "to"),
+    ("wanted_by", "wanted by"),
+    ("wanted_by_one_of", "wanted by one of"),
+    ("reason", "why"),
+    ("cwd", "in"),
+    ("network_approval_context", "network"),
+    ("additional_permissions", "also allows"),
+    ("permissions", "allows"),
+    ("grant_root", "whole folder"),
+];
+
+/// What a person calls a permission, by Core's words for it.
+const PERMISSIONS: [(&str, &str); 3] = [
+    ("file system write", "may edit"),
+    ("file system read", "may read"),
+    ("network enabled", "network on"),
+];
+
+/// `value` as lines of words, all of it: `may edit /srv, /tmp`, `network on`.
+fn in_words(name: &str, value: &Value, out: &mut Vec<String>) {
+    let said = |text: String| match name.is_empty() {
+        true => text,
+        false => format!("{name} {text}"),
+    };
+    match value {
+        Value::Null => {}
+        Value::String(text) => out.push(said(text.clone())),
+        Value::Bool(true) if !name.is_empty() => out.push(name.to_string()),
+        // One row for each, or a long list would hide that some are of another kind.
+        Value::Array(items) if items.iter().all(Value::is_object) => {
+            for item in items {
+                if let Some(rule) = file_rule(item) {
+                    out.push(rule);
+                    continue;
+                }
+                let mut parts = vec![];
+                in_words("", item, &mut parts);
+                out.push(said(parts.join(", ")));
+            }
+        }
+        Value::Array(items) if items.iter().all(Value::is_string) => {
+            let items: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+            out.push(said(items.join(", ")));
+        }
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                let key = key.replace('_', " ");
+                let key = match name.is_empty() {
+                    true => key,
+                    false => format!("{name} {key}"),
+                };
+                let known = PERMISSIONS.iter().find(|(own, _)| *own == key);
+                let key = known.map_or(key, |(_, name)| name.to_string());
+                in_words(&key, value, out);
+            }
+        }
+        value => out.push(said(value.to_string())),
+    }
+}
+
+/// What is asked for one place: `may edit /srv`, `may not read **/.env`. `None` for anything that is
+/// not wholly known here, which is then shown as it is.
+fn file_rule(rule: &Value) -> Option<String> {
+    let may = match rule["access"].as_str()? {
+        "write" => "may edit",
+        "read" => "may read",
+        "deny" => "may not read",
+        _ => return None,
+    };
+    let fields = rule.as_object()?;
+    if fields.keys().any(|key| key != "access" && key != "path") {
+        return None;
+    }
+    let path = &rule["path"];
+    let place = match path["type"].as_str()? {
+        "path" => path["path"].as_str()?.to_string(),
+        "glob_pattern" => path["pattern"].as_str()?.to_string(),
+        "special" => {
+            let mut words = vec![];
+            in_words("", &path["value"], &mut words);
+            words.join(", ")
+        }
+        _ => return None,
+    };
+    Some(format!("{may} {place}"))
 }
 
 pub(super) fn tokens(info: &TokenUsageInfo) -> Usage {
@@ -891,6 +1257,7 @@ pub(super) fn tokens(info: &TokenUsageInfo) -> Usage {
         input: count(total.input_tokens),
         cached: count(total.cached_input_tokens),
         output: count(total.output_tokens),
+        thinking: count(total.reasoning_output_tokens),
         context: count(info.last_token_usage.total_tokens),
     }
 }
@@ -915,18 +1282,389 @@ mod tests {
     #[test]
     fn a_request_hides_no_fact_it_does_not_know() {
         let facts = shown_facts(json!({
-            "call_id": "1", "started_at_ms": 5, "kind": "command", "reason": null,
-            "cwd": "/w", "new_field": {"root": true},
+            "call_id": "1", "started_at_ms": 5, "kind": "command", "grant_root": null,
+            "new_field": {"root": true, "depth": 2, "off": false, "names": ["a", "b"]},
+            "cwd": "/w", "reason": "it needs the network",
         }));
+        let own = |name: &str, said: &str| (name.to_string(), said.to_string());
         assert_eq!(
             facts,
             [
-                ("cwd".to_string(), "/w".to_string()),
-                ("new field".into(), r#"{"root":true}"#.into())
+                own("in", "/w"),
+                own("new field", "depth 2\nnames a, b\noff false\nroot"),
+                own("why", "it needs the network"),
             ]
+        );
+        // The least that is asked for reads as words, all of it.
+        let place = |kind: &str, name: &str, of: &str, access: &str| json!({"path": {"type": kind, name: of}, "access": access});
+        let facts = shown_facts(json!({"permissions": {
+            "network": {"enabled": true},
+            "file_system": {"entries": [
+                place("path", "path", "/srv", "write"),
+                place("glob_pattern", "pattern", "**/.env", "deny"),
+                {"path": {"type": "special", "value": {"kind": "tmpdir"}}, "access": "read"},
+                {"path": {"type": "path", "path": "/x"}, "access": "read", "new": 1},
+            ]},
+        }}));
+        let expected = "may edit /srv\nmay not read **/.env\nmay read kind tmpdir\n\
+                        file system entries access read, new 1, path path /x, path type path\n\
+                        network on";
+        assert_eq!(facts, [own("allows", expected)]);
+        // What Core sends for whole folders.
+        let facts = shown_facts(json!({"permissions": {
+            "file_system": {"read": ["/etc/a"], "write": ["/srv", "/opt"]},
+        }}));
+        assert_eq!(
+            facts,
+            [own("allows", "may read /etc/a\nmay edit /srv, /opt")]
         );
         let stdin = shown_facts(json!({"kind": "write_stdin"}));
         assert_eq!(stdin, [("kind".into(), "write_stdin".into())]);
+    }
+
+    #[test]
+    fn a_failure_is_sorted_by_what_can_be_done_about_it() {
+        let http = |status| CodexErrorInfo::HttpConnectionFailed {
+            http_status_code: status,
+        };
+        for (info, expected) in [
+            (http(None), Cause::NoAnswer),
+            (http(Some(401)), Cause::Key),
+            (CodexErrorInfo::Unauthorized, Cause::Key),
+            (http(Some(402)), Cause::Spent),
+            (CodexErrorInfo::UsageLimitExceeded, Cause::Spent),
+            (http(Some(404)), Cause::Model),
+            (http(Some(500)), Cause::Broke),
+            (CodexErrorInfo::InternalServerError, Cause::Broke),
+            (http(Some(503)), Cause::Busy),
+            (CodexErrorInfo::ServerOverloaded, Cause::Busy),
+            (CodexErrorInfo::ContextWindowExceeded, Cause::Full),
+            // It can mean a region, a policy or the key.
+            (http(Some(403)), Cause::Other),
+            (CodexErrorInfo::Other, Cause::Other),
+        ] {
+            assert_eq!(cause(Some(&info)), expected, "{info:?}");
+        }
+        assert_eq!(cause(None), Cause::Other);
+        let body = r#"{"error":{"message":"No such luck."}}"#;
+        assert_eq!(server_words(body), "No such luck.");
+        assert_eq!(server_words("plain"), "plain");
+        assert!(server_words("{}").contains("did not say why"));
+    }
+
+    fn shown(bridge: &mut Bridge) -> Vec<Event> {
+        let steps = std::mem::take(&mut bridge.steps).into_iter();
+        let shown = steps.filter_map(|step| match step {
+            Step::Show(event) => Some(event),
+            _ => None,
+        });
+        shown.collect()
+    }
+
+    fn event(id: &str, msg: serde_json::Value) -> CoreEvent {
+        let msg = serde_json::from_value(msg).expect("an event");
+        CoreEvent { id: id.into(), msg }
+    }
+
+    #[test]
+    fn the_same_failure_shows_once_in_a_turn_and_again_in_the_next() {
+        let mut bridge = Bridge::default();
+        let failed = |id| {
+            event(
+                id,
+                json!({"type": "error", "message": "no", "codex_error_info": null}),
+            )
+        };
+        bridge.event(failed("1")).unwrap();
+        bridge
+            .event(event(
+                "1",
+                json!({
+                    "type": "task_complete", "turn_id": "1", "last_agent_message": null,
+                    "error": {"message": "no", "codex_error_info": null},
+                }),
+            ))
+            .unwrap();
+        bridge.event(failed("2")).unwrap();
+        let errors = shown(&mut bridge).into_iter();
+        let errors = errors.filter(|event| matches!(event, Event::Error { .. }));
+        assert_eq!(errors.count(), 2);
+    }
+
+    #[test]
+    fn a_yes_lasts_only_where_core_keeps_it() {
+        let ask = |more: serde_json::Value| {
+            let mut request = json!({
+                "call_id": "1", "turn_id": "1", "started_at_ms": 0, "command": ["make"],
+                "cwd": "/w", "parsed_cmd": [],
+            });
+            for (key, value) in more.as_object().expect("fields") {
+                request[key] = value.clone();
+            }
+            lasting(&serde_json::from_value(request).expect("a request"), None)
+        };
+        assert_eq!(
+            ask(json!({})).as_deref(),
+            Some("this same command in this folder")
+        );
+        // Core refuses one for a request that wants a person each time, and has no key for input.
+        let narrowed = json!({"available_decisions": [
+            ReviewDecision::Approved, ReviewDecision::denied("no"), ReviewDecision::Abort,
+        ]});
+        assert_eq!(ask(narrowed), None);
+        assert_eq!(ask(json!({"kind": "write_stdin"})), None);
+        let host = json!({"network_approval_context": {"host": "a.b", "protocol": "https"}});
+        // A blocked command that runs again: the choice is listed and nothing is kept.
+        assert_eq!(ask(host.clone()), None);
+        let mut own = host;
+        own["command"] = json!(["network-access", "https://a.b:443"]);
+        assert_eq!(ask(own).as_deref(), Some("https://a.b:443"));
+    }
+
+    /// The card for a request, and what is done when `4` is pressed on it.
+    fn card(bridge: &mut Bridge, request: serde_json::Value) -> Ask {
+        bridge.event(event("1", request)).unwrap();
+        let mut asks = shown(bridge).into_iter().filter_map(|event| match event {
+            Event::Ask(ask) => Some(ask),
+            _ => None,
+        });
+        asks.next().expect("a card")
+    }
+
+    fn fact<'a>(ask: &'a Ask, name: &str) -> Option<&'a str> {
+        let own = ask.facts.iter().find(|(own, _)| own == name);
+        own.map(|(_, value)| value.as_str())
+    }
+
+    fn began() -> Bridge {
+        let mut bridge = Bridge::default();
+        let started = json!({"type": "task_started", "turn_id": "1", "model_context_window": null});
+        bridge.event(event("1", started)).unwrap();
+        bridge
+    }
+
+    fn command(id: &str, words: serde_json::Value, more: serde_json::Value) -> serde_json::Value {
+        let mut request = json!({
+            "type": "exec_approval_request", "call_id": id, "turn_id": "1", "started_at_ms": 0,
+            "command": words, "cwd": "/w", "parsed_cmd": [],
+        });
+        for (key, value) in more.as_object().expect("fields") {
+            request[key] = value.clone();
+        }
+        request
+    }
+
+    fn calls(bridge: &mut Bridge, id: &str, arguments: &serde_json::Value) {
+        bridge.item(
+            serde_json::from_value(json!({
+                "type": "function_call", "name": "exec_command", "call_id": id,
+                "arguments": arguments.to_string(),
+            }))
+            .expect("a call"),
+        );
+    }
+
+    #[test]
+    fn a_card_says_that_a_command_leaves_the_sandbox() {
+        let mut bridge = began();
+        calls(&mut bridge, "in", &json!({"cmd": "make"}));
+        let out = json!({"cmd": "make", "sandbox_permissions": "require_escalated"});
+        calls(&mut bridge, "out", &out);
+        let inside = card(&mut bridge, command("in", json!(["make"]), json!({})));
+        assert_eq!(fact(&inside, "runs"), None);
+        let bare = card(&mut bridge, command("out", json!(["make"]), json!({})));
+        assert_eq!(bare.facts[0], ("runs".into(), OUTSIDE.into()));
+        assert!(
+            bare.lasting
+                .as_ref()
+                .is_some_and(|what| what.contains(OUTSIDE))
+        );
+        // The same call again, after the sandbox kept something from it.
+        let retry = json!({"approval_id": format!("{SANDBOX_RETRY_APPROVAL_PREFIX}1")});
+        let retry = card(&mut bridge, command("in", json!(["make"]), retry));
+        assert_eq!(fact(&retry, "runs"), Some(OUTSIDE));
+        // Where reads are denied Core keeps a sandbox around it all the same.
+        bridge.denies_reads = true;
+        let wider = card(&mut bridge, command("out", json!(["make"]), json!({})));
+        assert!(fact(&wider, "runs").is_some_and(|runs| runs.starts_with(WIDER)));
+        assert!(wider.lasting.is_some_and(|what| !what.contains(OUTSIDE)));
+    }
+
+    #[test]
+    fn a_card_names_the_command_that_is_written_to_or_wants_the_network() {
+        let mut bridge = began();
+        let begin = |id: &str, process: &str, name: &str| {
+            event(
+                "1",
+                json!({
+                    "type": "exec_command_begin", "call_id": id, "process_id": process,
+                    "turn_id": "1", "started_at_ms": 0, "command": [name], "cwd": "file:///w",
+                    "parsed_cmd": [], "source": "unified_exec_startup",
+                }),
+            )
+        };
+        bridge.event(begin("a", "7", "psql")).unwrap();
+        let words = json!(["write_stdin", "--session-id", "7", "y\n"]);
+        let input = card(
+            &mut bridge,
+            command("b", words, json!({"kind": "write_stdin"})),
+        );
+        assert_eq!(fact(&input, "to"), Some("psql"));
+        assert_eq!(fact(&input, "kind"), None);
+        let words = json!(["network-access", "https://a.b:443"]);
+        let host = json!({"network_approval_context": {"host": "a.b", "protocol": "https"}});
+        let network = card(&mut bridge, command("c", words.clone(), host.clone()));
+        assert_eq!(network.subject, Subject::Command("https://a.b:443".into()));
+        assert_eq!(fact(&network, "wanted by"), Some("psql"));
+        assert_eq!(fact(&network, "network"), None);
+        bridge.event(begin("d", "8", "npm")).unwrap();
+        let network = card(&mut bridge, command("e", words, host));
+        assert_eq!(fact(&network, "wanted by one of"), Some("psql\nnpm"));
+        // One that Core has not told of yet can be the one.
+        let mut bridge = began();
+        bridge.event(begin("a", "7", "psql")).unwrap();
+        calls(&mut bridge, "new", &json!({"cmd": "curl a.b"}));
+        let words = json!(["network-access", "https://a.b:443"]);
+        let host = json!({"network_approval_context": {"host": "a.b", "protocol": "https"}});
+        let network = card(&mut bridge, command("f", words, host));
+        assert_eq!(fact(&network, "wanted by one of"), Some("psql\ncurl a.b"));
+    }
+
+    #[test]
+    fn input_to_a_command_outside_the_sandbox_says_so_in_every_turn() {
+        for retry in [false, true] {
+            let mut bridge = began();
+            let mut asks = json!({"cmd": "sh"});
+            let mut more = json!({});
+            if retry {
+                let id = format!("{SANDBOX_RETRY_APPROVAL_PREFIX}1");
+                more["approval_id"] = json!(id);
+            } else {
+                asks["sandbox_permissions"] = json!("require_escalated");
+            }
+            calls(&mut bridge, "a", &asks);
+            let ask = card(&mut bridge, command("a", json!(["sh"]), more));
+            bridge.request(Request::Answer {
+                id: ask.id,
+                allow: true,
+                lasting: false,
+                why: None,
+            });
+            let begin = json!({
+                "type": "exec_command_begin", "call_id": "a", "process_id": "7", "turn_id": "1",
+                "started_at_ms": 0, "command": ["sh"], "cwd": "file:///w", "parsed_cmd": [],
+                "source": "unified_exec_startup",
+            });
+            bridge.event(event("1", begin)).unwrap();
+            bridge.ended("1", End::Done);
+            let words = json!(["write_stdin", "--session-id", "7", "y\n"]);
+            let input = command("a", words, json!({"kind": "write_stdin"}));
+            assert_eq!(
+                fact(&card(&mut bridge, input), "runs"),
+                Some(OUTSIDE),
+                "{retry}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_yes_to_a_file_lasts_only_where_core_keeps_it() {
+        let patch = |id: &str, more: serde_json::Value| {
+            let mut request = json!({
+                "type": "apply_patch_approval_request", "call_id": id, "turn_id": "1",
+                "started_at_ms": 0,
+                "changes": {"/w/a": {"type": "update", "unified_diff": "", "move_path": null}},
+            });
+            for (key, value) in more.as_object().expect("fields") {
+                request[key] = value.clone();
+            }
+            request
+        };
+        let mut bridge = began();
+        let ask = card(&mut bridge, patch("1", json!({})));
+        assert_eq!(ask.lasting.as_deref(), Some("this file"));
+        bridge.request(Request::Answer {
+            id: ask.id,
+            allow: true,
+            lasting: true,
+            why: None,
+        });
+        assert!(matches!(
+            bridge.steps.pop_back(),
+            Some(Step::Patch {
+                decision: ReviewDecision::ApprovedForSession,
+                ..
+            })
+        ));
+        // Core asks about a change that comes with a reason each time.
+        let ask = card(&mut bridge, patch("2", json!({"reason": "outside"})));
+        assert_eq!(ask.lasting, None);
+        let moved = json!({"/w/a": {"type": "update", "unified_diff": "", "move_path": "/w/b"}});
+        let ask = card(&mut bridge, patch("3", json!({"changes": moved})));
+        assert_eq!(ask.lasting.as_deref(), Some("these files"));
+    }
+
+    #[test]
+    fn a_summary_is_the_one_that_the_model_goes_on_with() {
+        let item = |kind: serde_json::Value, cut: bool| json!({"type": "ContextCompaction", "id": "1", "kind": kind, "cut": cut});
+        let pass = |bridge: &mut Bridge, item: &serde_json::Value, says: Option<&str>| {
+            let of = |name: &str| {
+                json!({
+                    "type": name, "thread_id": "01a2a86d-a56f-7eb0-94ef-e2dcfc594e04",
+                    "turn_id": "1", "item": item, "started_at_ms": 0, "completed_at_ms": 0,
+                })
+            };
+            bridge.event(event("1", of("item_started"))).unwrap();
+            if let Some(says) = says {
+                bridge.item(
+                    serde_json::from_value(json!({
+                        "type": "message", "role": "assistant",
+                        "content": [{"type": "output_text", "text": says}],
+                    }))
+                    .expect("a message"),
+                );
+            }
+            bridge.event(event("1", of("item_completed"))).unwrap();
+            let events = shown(bridge).into_iter();
+            let mut ends = events.filter_map(|event| match event {
+                Event::Compacted { how, summary } => Some((how, summary)),
+                _ => None,
+            });
+            ends.next().expect("an end")
+        };
+        let mut bridge = began();
+        let summary = item(json!("summary"), false);
+        assert_eq!(
+            pass(&mut bridge, &summary, Some("All of it.")),
+            (Compacted::Summary, Some("All of it.".into()))
+        );
+        // A checkpoint that was refused left its words behind.
+        bridge.item(
+            serde_json::from_value(json!({
+                "type": "function_call", "name": "checkpoint", "call_id": "1",
+                "arguments": r#"{"summary": "Stale."}"#,
+            }))
+            .expect("a call"),
+        );
+        assert_eq!(
+            pass(&mut bridge, &summary, None),
+            (Compacted::Summary, None)
+        );
+        bridge.item(
+            serde_json::from_value(json!({
+                "type": "function_call", "name": "checkpoint", "call_id": "2",
+                "arguments": r#"{"summary": "Its own."}"#,
+            }))
+            .expect("a call"),
+        );
+        assert_eq!(
+            pass(&mut bridge, &item(json!("checkpoint"), false), None),
+            (Compacted::Checkpoint, Some("Its own.".into()))
+        );
+        assert_eq!(
+            pass(&mut bridge, &item(serde_json::Value::Null, true), None),
+            (Compacted::Shortened, None)
+        );
     }
 
     #[test]
@@ -1007,5 +1745,9 @@ mod tests {
             lines("1: a\n[More lines: continue with offset=2]"),
             "1 line"
         );
+        let image = "Image: /w/a (b).png (86016 bytes)\ncontext: 9 of 99 tokens (9%)";
+        assert_eq!(lines(image), "image, 84 KB");
+        // A text file can begin with the same words.
+        assert_eq!(lines("Image: a (1 bytes)\nmore"), "2 lines");
     }
 }

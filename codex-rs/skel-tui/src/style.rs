@@ -16,12 +16,19 @@ use crate::text::Hue;
 use crate::text::Line;
 use crate::text::Style;
 
-/// What marks the person's words and the row chosen: the logo's axis.
+/// The signs, one for each state and the same everywhere. What is the person's, and the row where
+/// they are: the logo's axis.
 pub(crate) const AXIS: &str = "╱ ";
-pub(crate) const POINTER: &str = "❯ ";
-pub(crate) const BULLET: &str = "● ";
-/// A ring with a gap that goes round: the logo at the size of one cell.
-pub(crate) const SPINNER: [&str; 8] = ["⣾", "⣷", "⣯", "⣟", "⡿", "⢿", "⣻", "⣽"];
+pub(crate) const DONE: &str = "✓ ";
+pub(crate) const FAILED: &str = "✗ ";
+/// Stopped, or refused.
+pub(crate) const STOPPED: &str = "■ ";
+/// Still going.
+pub(crate) const GOING: &str = "● ";
+/// Waits for the person.
+pub(crate) const ASKS: &str = "▲ ";
+/// The axis, swinging. It never lies flat, which would read as more of the rule it stands in.
+pub(crate) const SPINNER: [&str; 4] = ["╱", "│", "╲", "│"];
 
 pub(crate) const fn dim() -> Style {
     Style::new().with(text::DIM)
@@ -76,29 +83,33 @@ pub(crate) struct Paint {
     /// Whether the ground is light. `None` when the terminal did not say: then nothing is drawn
     /// on a ground of its own.
     pub(crate) light: Option<bool>,
+    /// The ground itself, where the terminal said it.
+    #[serde(default)]
+    pub(crate) ground: Option<[u8; 3]>,
 }
 
 impl Paint {
-    pub(crate) fn detect(light: Option<bool>) -> Self {
+    pub(crate) fn detect(light: Option<bool>, ground: Option<[u8; 3]>) -> Self {
         Self {
             depth: depth(&|name| std::env::var(name).ok()),
             light,
+            ground,
         }
     }
 
     /// As the person wants it, whatever the terminal said of itself.
     #[must_use]
     pub(crate) fn themed(self, theme: Theme) -> Self {
+        // What the terminal said of its ground is of no use to someone who says otherwise.
+        let on = |light: bool| Self {
+            light: Some(light),
+            ground: self.ground.filter(|_| self.light == Some(light)),
+            ..self
+        };
         match theme {
             Theme::Auto => self,
-            Theme::Dark => Self {
-                light: Some(false),
-                ..self
-            },
-            Theme::Light => Self {
-                light: Some(true),
-                ..self
-            },
+            Theme::Dark => on(false),
+            Theme::Light => on(true),
             Theme::Terminal => Self {
                 depth: self.depth.min(Depth::Ansi),
                 ..self
@@ -122,12 +133,28 @@ impl Paint {
         // For each hue: a dark ground's shade, a light one's and the mid tone, then the same of
         // the 256 colours, then the terminal's own colour.
         let (shades, indexed, ansi) = match hue {
-            Hue::Rust => ([0xD1_7B_57, 0xA1_4F_2C, 0xC2_6D_4A], [173, 94, 173], 33),
-            Hue::Moss => ([0x7E_9A_63, 0x54_6E_39, 0x7E_9A_63], [107, 22, 107], 32),
-            // Not the bright yellow: it is close to Rust's, and lost on white.
-            Hue::Ochre => ([0xBA_88_31, 0x85_5D_11, 0xB8_86_2F], [179, 58, 136], 35),
-            Hue::Brick => ([0xE6_6B_58, 0xB3_3D_2D, 0xC8_50_3F], [203, 124, 167], 31),
-            Hue::Slate => ([0x76_95_A7, 0x4D_6A_7B, 0x6C_8A_9C], [109, 24, 67], 36),
+            // None of the sixteen is it. Yellow means a warning everywhere, which is Ochre's.
+            Hue::Rust => ([0xD2_7F_5C, 0xA1_4F_2C, 0xC2_6D_4A], [173, 94, 173], None),
+            Hue::Moss => (
+                [0x81_9D_66, 0x54_6E_39, 0x7E_9A_63],
+                [107, 22, 107],
+                Some(32),
+            ),
+            Hue::Ochre => (
+                [0xBE_8B_33, 0x85_5D_11, 0xB8_86_2F],
+                [179, 58, 136],
+                Some(33),
+            ),
+            Hue::Brick => (
+                [0xE7_71_5E, 0xB3_3D_2D, 0xC8_50_3F],
+                [203, 124, 167],
+                Some(31),
+            ),
+            Hue::Slate => (
+                [0x7B_99_AA, 0x4D_6A_7B, 0x6C_8A_9C],
+                [109, 24, 67],
+                Some(36),
+            ),
             Hue::Panel | Hue::Added | Hue::AddedWords | Hue::Removed | Hue::RemovedWords => {
                 return None;
             }
@@ -139,7 +166,7 @@ impl Paint {
         };
         match self.depth {
             Depth::None => None,
-            Depth::Ansi => Some(ansi.to_string()),
+            Depth::Ansi => ansi.map(|own: u8| own.to_string()),
             Depth::Indexed => Some(format!("38;5;{}", indexed[at])),
             Depth::True => Some(format!("38;2;{}", rgb(shades[at]))),
         }
@@ -149,10 +176,7 @@ impl Paint {
     fn ground(self, hue: Hue) -> Option<String> {
         let light = usize::from(self.light?);
         let shades: [u32; 2] = match hue {
-            Hue::Panel if self.depth == Depth::Indexed => {
-                return Some(format!("48;5;{}", [235, 254][light]));
-            }
-            Hue::Panel => [0x2B_26_22, 0xEC_E7_DF],
+            Hue::Panel => return self.band(),
             Hue::Added => [0x20_2A_1A, 0xE4_EE_D9],
             Hue::AddedWords => [0x2F_45_26, 0xCF_E3_BE],
             Hue::Removed => [0x33_1F_1B, 0xF8_E2_DC],
@@ -162,16 +186,55 @@ impl Paint {
         self.tints().then(|| format!("48;2;{}", rgb(shades[light])))
     }
 
+    /// The SGR codes for the band behind the person's words: a step from the terminal's own ground,
+    /// since a fixed shade is that of some theme, where nobody would see it.
+    fn band(self) -> Option<String> {
+        let light = self.light?;
+        let step = |own: [u8; 3]| -> [u8; 3] {
+            // A little warm, as the palette is.
+            let of = if light { [17, 14, 11] } else { [11, 12, 13] };
+            std::array::from_fn(|at| match light {
+                true => own[at] - own[at] / of[at],
+                false => own[at] + (u8::MAX - own[at]) / of[at],
+            })
+        };
+        let usual = if light { [0xFF; 3] } else { [0x1E; 3] };
+        let [r, g, b] = step(self.ground.unwrap_or(usual));
+        match self.depth {
+            Depth::True => Some(format!("48;2;{r};{g};{b}")),
+            Depth::Indexed => {
+                // The nearest of the 24 greys, which begin at 8 and go up by ten.
+                let grey = (u16::from(r) + u16::from(g) + u16::from(b)) / 3;
+                Some(format!(
+                    "48;5;{}",
+                    232 + (grey.saturating_sub(3) / 10).min(23)
+                ))
+            }
+            Depth::Ansi | Depth::None => None,
+        }
+    }
+
+    /// The SGR codes for text that says less. A terminal's own faint text is as faint as it likes, on
+    /// a light ground often too faint to read, so where the ground is known it has a shade.
+    fn quiet(self) -> Option<&'static str> {
+        match (self.depth, self.light?) {
+            (Depth::True, false) => Some("38;2;156;150;142"),
+            (Depth::True, true) => Some("38;2;102;97;90"),
+            (Depth::Indexed, false) => Some("38;5;247"),
+            (Depth::Indexed, true) => Some("38;5;241"),
+            (Depth::Ansi | Depth::None, _) => None,
+        }
+    }
+
     /// `line` as the terminal draws it, onto `out`.
     pub(crate) fn put(self, out: &mut String, line: &Line) {
         let mut filled = false;
         for span in &line.spans {
             let style = self.untinted(span.style);
-            // The ground of a changed line goes on to the window's edge. The terminal fills it, so
+            // The ground of a row goes on to the window's edge. The terminal fills it, so
             // no spaces are copied with the code, and it does so before the text: after a full
             // row it would erase the last column.
-            let ground = style.bg.filter(|hue| *hue != Hue::Panel);
-            if let Some(ground) = ground.filter(|_| !std::mem::replace(&mut filled, true))
+            if let Some(ground) = style.bg.filter(|_| !std::mem::replace(&mut filled, true))
                 && let Some(ground) = self.ground(ground)
             {
                 let _ = write!(out, "\x1b[{ground}m\x1b[K\x1b[0m");
@@ -211,11 +274,17 @@ impl Paint {
             (text::REVERSED, "7"),
             (text::STRUCK, "9"),
         ];
+        let quiet = self.quiet().filter(|_| style.marks & text::DIM != 0);
         let mut codes: Vec<String> = marks
             .iter()
             .filter(|(mark, _)| style.marks & mark != 0)
+            .filter(|(mark, _)| quiet.is_none() || *mark != text::DIM)
             .map(|(_, code)| (*code).to_string())
             .collect();
+        // A colour says something, which it must not do faintly.
+        if style.fg.is_none() {
+            codes.extend(quiet.map(str::to_string));
+        }
         codes.extend(style.fg.and_then(|hue| self.text(hue)));
         codes.extend(style.bg.and_then(|hue| self.ground(hue)));
         codes.join(";")
@@ -281,16 +350,22 @@ mod tests {
         let line = Line::styled("hi", panel());
         let shown = |light, depth| {
             let mut out = String::new();
-            Paint { depth, light }.put(&mut out, &line);
+            let ground = None;
+            Paint {
+                depth,
+                light,
+                ground,
+            }
+            .put(&mut out, &line);
             out
         };
         assert_eq!(shown(None, Depth::True), "hi");
         assert_eq!(shown(Some(false), Depth::Ansi), "hi");
         assert_eq!(
             shown(Some(false), Depth::True),
-            "\x1b[48;2;43;38;34mhi\x1b[0m"
+            "\x1b[48;2;50;48;47m\x1b[K\x1b[0m\x1b[48;2;50;48;47mhi\x1b[0m"
         );
-        assert_eq!(shown(Some(true), Depth::Indexed), "\x1b[48;5;254mhi\x1b[0m");
+        assert!(shown(Some(true), Depth::Indexed).ends_with("\x1b[48;5;255mhi\x1b[0m"));
     }
 
     /// The WCAG contrast between two colours.
@@ -327,7 +402,13 @@ mod tests {
 
     #[test]
     fn colours_can_be_read_on_the_ground_they_are_for() {
-        const DARK: [[u8; 3]; 4] = [[0; 3], [0x1E; 3], [0x28; 3], [0x00, 0x2B, 0x36]];
+        const DARK: [[u8; 3]; 5] = [
+            [0; 3],
+            [0x1E; 3],
+            [0x28; 3],
+            [0x28, 0x2C, 0x34],
+            [0x00, 0x2B, 0x36],
+        ];
         const LIGHT: [[u8; 3]; 3] = [[0xFF; 3], [0xFD, 0xF6, 0xE3], [0xEF, 0xF1, 0xF5]];
         let hues = [Hue::Rust, Hue::Moss, Hue::Ochre, Hue::Brick, Hue::Slate];
         for (light, common) in [(false, &DARK[..]), (true, &LIGHT[..])] {
@@ -335,17 +416,54 @@ mod tests {
                 let paint = Paint {
                     depth,
                     light: Some(light),
+                    ground: None,
                 };
-                let own = [Hue::Panel, Hue::Added, Hue::Removed];
+                // Nothing coloured or quiet stands on the band but the sign.
+                let own = [Hue::Added, Hue::Removed];
                 let own = own.into_iter().filter_map(|hue| paint.ground(hue));
                 let own: Vec<_> = own.map(|codes| colour(&codes)).collect();
-                for hue in hues {
-                    let text = colour(&paint.text(hue).unwrap());
+                let texts = hues.map(|hue| paint.text(hue).unwrap());
+                let quiet = paint.quiet().map(str::to_string);
+                for text in texts.into_iter().chain(quiet) {
+                    let hue = text.clone();
+                    let text = colour(&text);
                     for ground in common.iter().chain(&own) {
                         let found = contrast(text, *ground);
                         assert!(found >= 4.5, "{hue:?} {depth:?} on {ground:?}: {found:.2}");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn the_band_can_be_seen_on_any_ground() {
+        let grounds: [(bool, [u8; 3]); 11] = [
+            (false, [0; 3]),
+            (false, [0x1E; 3]),
+            (false, [0x28; 3]),
+            (false, [0x28, 0x2A, 0x36]),
+            (false, [0x28, 0x2C, 0x34]),
+            (false, [0x00, 0x2B, 0x36]),
+            (false, [0x2E, 0x34, 0x40]),
+            (true, [0xFF; 3]),
+            (true, [0xFD, 0xF6, 0xE3]),
+            (true, [0xEF, 0xF1, 0xF5]),
+            (true, [0xFA, 0xF4, 0xED]),
+        ];
+        for (light, ground) in grounds {
+            for depth in [Depth::Indexed, Depth::True] {
+                let paint = Paint {
+                    depth,
+                    light: Some(light),
+                    ground: Some(ground),
+                };
+                let band = colour(&paint.band().unwrap());
+                let found = contrast(band, ground);
+                assert!(found >= 1.1, "{ground:?} {depth:?}: {band:?} {found:.2}");
+                // Words keep the terminal's own colour, and the sign has to stand out.
+                let sign = contrast(band, colour(&paint.text(Hue::Rust).unwrap()));
+                assert!(sign >= 3.0, "{ground:?} {depth:?}: {band:?} {sign:.2}");
             }
         }
     }
@@ -359,7 +477,13 @@ mod tests {
         ]);
         let shown = |light, depth| {
             let mut out = String::new();
-            Paint { depth, light }.put(&mut out, &line);
+            let ground = None;
+            Paint {
+                depth,
+                light,
+                ground,
+            }
+            .put(&mut out, &line);
             out
         };
         let tinted = shown(Some(false), Depth::True);
@@ -376,9 +500,13 @@ mod tests {
         let paint = Paint {
             depth: Depth::True,
             light: Some(false),
+            ground: Some([0x28; 3]),
         };
         assert_eq!(paint.themed(Theme::Auto), paint);
-        assert_eq!(paint.themed(Theme::Light).light, Some(true));
+        assert_eq!(paint.themed(Theme::Dark), paint);
+        // What the terminal said of its ground was wrong, then.
+        let light = paint.themed(Theme::Light);
+        assert_eq!((light.light, light.ground), (Some(true), None));
         let own = paint.themed(Theme::Terminal);
         assert!(own.depth == Depth::Ansi && !own.panels());
         let plain = Paint {

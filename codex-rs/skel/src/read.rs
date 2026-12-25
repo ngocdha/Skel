@@ -54,9 +54,10 @@ const NOTE: usize = "[More lines: continue with offset=18446744073709551615]".le
 const SNIFF: usize = 12;
 const PARAMETERS: &str = "read takes path (required), offset and limit";
 
-/// Skel's config and model are fixed for a session: the profile is loaded once,
-/// resume requires the original provider and model, and Skel submits no turn
-/// overrides. So `main` builds the tool from them once. Tool calls do not carry
+/// Skel's config, model and wire are fixed for a session: the profile is loaded
+/// once, and resume requires the original provider and model. `/effort` is the
+/// one override of a later turn, and nothing here depends on it. So `main`
+/// builds the tool from them once. Tool calls do not carry
 /// the turn's Config, and `spec` has to be decided at registration anyway.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ReadTool {

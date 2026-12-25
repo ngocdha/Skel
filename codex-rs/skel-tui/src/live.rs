@@ -1,32 +1,48 @@
 //! The live area under the transcript: what the model is writing, what runs, the composer (or
-//! what waits for an answer) and the footer.
+//! what waits for an answer) between its two rules, and the footer.
+//!
+//! The upper rule says what the session is at and which model answers, the lower one what it may
+//! do and what the keys do now. The rows between are the person's.
 
 use std::time::Duration;
 use std::time::Instant;
 
 use crate::app::App;
+use crate::approval::Room;
 use crate::cells;
+use crate::cells::Forms;
+use crate::cells::Labels;
 use crate::cells::clock;
 use crate::footer;
+use crate::footer::Place;
 use crate::header;
 use crate::help;
 use crate::keys::Offer;
+use crate::keys::Tone;
 use crate::logo;
-use crate::motion;
+use crate::panel;
+use crate::panel::List;
+use crate::panel::Row;
 use crate::printable::one_row;
 use crate::screen::Cursor;
 use crate::style;
+use crate::terms;
 use crate::text::Line;
 use crate::text::Span;
+use crate::text::Style;
+use crate::tool;
 use crate::wrap::cut;
-use crate::wrap::cut_start;
-use crate::wrap::fitting;
 use crate::wrap::width as columns;
 
 /// How often it is drawn while something moves.
 pub(crate) const FRAME: Duration = Duration::from_millis(80);
+/// How long the axis stands before it turns on.
+const TURN: Duration = Duration::from_millis(160);
+/// Below this many rows a window has no room for what only helps.
+const LOW: usize = 16;
 
-const PLACEHOLDER: &str = "Ask, or / for commands";
+const PLACEHOLDER: &str = "What should Skel do?";
+const MEANWHILE: &str = "Add something while Skel works";
 
 /// The live rows at `now`, and where the cursor goes among them.
 pub(crate) fn render(app: &App, now: Instant) -> (Vec<Line>, Option<Cursor>) {
@@ -57,14 +73,10 @@ pub(crate) fn render(app: &App, now: Instant) -> (Vec<Line>, Option<Cursor>) {
 }
 
 fn under_header(app: &App, now: Instant) -> (Vec<Line>, Option<Cursor>) {
-    let (width, moves) = (app.width, app.session.motion);
+    let width = app.width;
     let mut out = vec![];
     for note in &app.held {
-        out.extend(cells::note(note, width));
-        out.push(Line::default());
-    }
-    if let Some(thought) = &app.thought {
-        out.extend(thought.live(width, now, moves));
+        out.extend(cells::warning(note, width));
         out.push(Line::default());
     }
     if let Some(answer) = &app.answer {
@@ -74,103 +86,60 @@ fn under_header(app: &App, now: Instant) -> (Vec<Line>, Option<Cursor>) {
             out.push(Line::default());
         }
     }
-    // While something is asked, the card says what the call would do.
-    if app.approvals.is_empty() {
-        for call in app.calls.iter().filter(|call| !call.background) {
-            let took = now.saturating_duration_since(call.since);
-            out.extend(call.live(&app.session.cwd, width, took, spin(took, moves)));
+    let (under, cursor) = match app.approvals.front() {
+        // While something is asked, the card says what the call would do.
+        Some(approval) => {
+            let room = Room {
+                width,
+                rows: app.card_room(),
+                waiting: app.approvals.len() - 1,
+            };
+            let notice = notice(app);
+            let (mut rows, cursor) = approval.render(&app.session.cwd, room, notice, now);
+            // The top is what a window too low would cut off, and the top says what is asked.
+            if rows.len() + 1 < app.height {
+                rows.push(foot(app));
+            }
+            (rows, cursor)
         }
-        if app.calls.iter().any(|call| !call.background) {
+        None => {
+            let (mut rows, cursor) = composer(app, now);
+            let mut above = waiting(app);
+            // The last rows of a low window are the ones kept.
+            above.truncate(app.height.saturating_sub(rows.len() + 1));
+            let cursor = cursor.map(|cursor| Cursor {
+                row: above.len() + cursor.row,
+                ..cursor
+            });
+            let left = app.height.saturating_sub(1 + above.len() + rows.len());
+            out.extend(running(app, now, left));
+            above.append(&mut rows);
+            (above, cursor)
+        }
+    };
+    let top = out.len();
+    out.extend(under);
+    let cursor = cursor.map(|cursor| Cursor {
+        row: top + cursor.row,
+        ..cursor
+    });
+    (out, cursor)
+}
+
+/// The calls that the model waits for, in at most `room` rows if their heads leave any: what they
+/// print gives way before anything else.
+fn running(app: &App, now: Instant, room: usize) -> Vec<Line> {
+    let calls: Vec<&tool::Running> = app.calls.iter().filter(|call| !call.background).collect();
+    let each = room.saturating_sub(1) / calls.len().max(1);
+    let mut out = vec![];
+    for call in &calls {
+        let took = now.saturating_duration_since(call.since);
+        let printed = each.saturating_sub(1).min(tool::LIVE);
+        let rows = call.live(&app.session.cwd, app.width, took, printed);
+        if rows.len() > 1 && !out.is_empty() {
             out.push(Line::default());
         }
-        out.extend(working(app, now));
-    }
-    if let Some(approval) = app.approvals.front() {
-        let top = out.len();
-        let waiting = app.approvals.len() - 1;
-        let room = app.card_room();
-        let (rows, cursor) = approval.render(&app.session.cwd, width, room, waiting, now);
         out.extend(rows);
-        // The top is what a window too low would cut off, and the top says what is asked.
-        if out.len() + 3 < app.height {
-            out.extend(foot(app));
-        }
-        let cursor = cursor.map(|cursor| Cursor {
-            row: top + cursor.row,
-            ..cursor
-        });
-        return (out, cursor);
-    }
-    let top = out.len();
-    let cursor = composer(app, now, &mut out);
-    // The screen keeps the last rows of a low window. The one typed in must be among them, so
-    // what is offered has the rest, and the footer what that leaves.
-    let room = app.height.saturating_sub(1 + out.len() - top);
-    let under = under_composer(app, room);
-    let left = room - under.len();
-    out.extend(under);
-    if left >= 2 {
-        out.extend(foot(app));
-    }
-    (out, Some(cursor))
-}
-
-fn spin(took: Duration, moves: bool) -> &'static str {
-    if !moves {
-        // A frame of the spinner that stands still looks stuck.
-        return style::BULLET.trim_end();
-    }
-    let frame = took.as_millis() / FRAME.as_millis();
-    style::SPINNER[frame as usize % style::SPINNER.len()]
-}
-
-/// How long the turn has run, what holds it up, and what waits for it.
-fn working(app: &App, now: Instant) -> Vec<Line> {
-    let mut out = vec![];
-    let width = app.width;
-    if let Some(turn) = &app.turn {
-        let took = now.saturating_duration_since(turn.since);
-        let moves = app.session.motion;
-        let doing = if turn.stopping {
-            "Stopping"
-        } else if app.compacting {
-            "Compacting"
-        } else if app.retrying.is_some() {
-            "Retrying"
-        } else {
-            "Working"
-        };
-        let mut row = vec![Span::styled(
-            format!("{} ", spin(took, moves)),
-            style::brand(),
-        )];
-        row.extend(motion::shimmer(doing, took, moves));
-        let hint = if turn.stopping { "" } else { " · esc to stop" };
-        let said = format!(" {}{hint}", clock(took.as_secs()));
-        row.push(Span::styled(said, style::dim()));
-        out.push(Line::from(row));
-        if let Some(why) = &app.retrying {
-            let why = cut(&one_row(why), width.saturating_sub(4));
-            out.push(Line::styled(format!("  └ {why}"), style::waiting()));
-        }
-    }
-    let waiting = |mark: &str, text: &str| {
-        let text = cut(&one_row(text.trim()), width.saturating_sub(columns(mark)));
-        Line::from(vec![
-            Span::styled(mark, style::brand()),
-            Span::styled(text, style::dim()),
-        ])
-    };
-    out.extend(app.told.iter().map(|text| waiting("  ↳ ", text)));
-    out.extend(app.later.iter().map(|text| waiting("  ⏎ ", text)));
-    if !app.later.is_empty() && app.composer.is_empty() {
-        let said = "    sent after the turn · ↑ takes the last back";
-        out.push(Line::styled(cut(said, width), style::dim()));
-    }
-    let behind = app.calls.iter().filter(|call| call.background).count();
-    if behind > 0 {
-        let said = format!("  {} in the background", cells::count(behind, "command"));
-        out.push(Line::styled(cut(&said, width), style::dim()));
     }
     if !out.is_empty() {
         out.push(Line::default());
@@ -178,30 +147,126 @@ fn working(app: &App, now: Instant) -> Vec<Line> {
     out
 }
 
-/// Below this a window is too narrow for a frame.
-const FRAMED: usize = 16;
+/// What comes in while the person can write, right over their rule: the thought being written, why
+/// a request is sent again, and their own words that are not read yet.
+fn waiting(app: &App) -> Vec<Line> {
+    let width = app.width;
+    let low = app.height < LOW;
+    let mut out = vec![];
+    let set_in = |text: &str, look: Style| {
+        let text = cut(&one_row(text), width.saturating_sub(2));
+        Line::styled(format!("  {text}"), look)
+    };
+    if let Some(why) = &app.retrying {
+        // The rule says that it tries again, so this needs nothing of the person.
+        out.push(set_in(why, style::dim()));
+    } else if let Some(thought) = app.thought.as_ref().filter(|_| !low) {
+        out.extend(thought.live(width));
+    }
+    let words = app.told.len() + app.later.len();
+    if low && words > 1 {
+        out.push(set_in(&format!("{words} messages wait"), style::dim()));
+        return out;
+    }
+    // The words matter more than what becomes of them, which is said as long as they fit.
+    let mut own = |text: &str, states: &[&str]| {
+        let text = one_row(text.trim());
+        let room = width.saturating_sub(2);
+        let fits = |state: &&&str| columns(&text) + columns(state) + 3 <= room;
+        let state = states.iter().find(fits).or(states.last());
+        let state = state.map(|state| format!(" · {state}")).unwrap_or_default();
+        let (text, state) = match room.saturating_sub(columns(&state)) {
+            0..8 => (cut(&text, room), String::new()),
+            room => (cut(&text, room), state),
+        };
+        out.push(Line::from(vec![
+            // The person's, but nobody has read them yet.
+            Span::styled(style::AXIS, style::dim()),
+            Span::raw(text),
+            Span::styled(state, style::dim()),
+        ]));
+    };
+    for text in &app.told {
+        own(text, &["read next", "next"]);
+    }
+    for (at, text) in app.later.iter().enumerate() {
+        let last = at + 1 == app.later.len();
+        own(
+            text,
+            match last && app.composer.is_empty() {
+                true => &[
+                    "sent when this is done · ↑ takes it back",
+                    "later · ↑ takes it back",
+                    "later · ↑",
+                ],
+                false => &["sent when this is done", "later"],
+            },
+        );
+    }
+    out
+}
+
+/// The spinner: the one thing that moves while the session works.
+fn spin(took: Duration, moves: bool) -> &'static str {
+    if !moves {
+        // A frame of the spinner that stands still looks stuck.
+        return style::GOING.trim_end();
+    }
+    let frame = took.as_millis() / TURN.as_millis();
+    style::SPINNER[frame as usize % style::SPINNER.len()]
+}
+
+/// What the session is at while a turn runs, and for how long.
+fn state(app: &App, now: Instant) -> Forms {
+    let Some(turn) = &app.turn else {
+        return vec![];
+    };
+    let took = now.saturating_duration_since(turn.since);
+    let doing = if turn.stopping {
+        "Stopping"
+    } else if app.compacting {
+        "Compacting"
+    } else if app.retrying.is_some() {
+        "Trying again"
+    } else if app.thought.is_some() {
+        "Thinking"
+    } else {
+        "Working"
+    };
+    let spinner = Span::styled(
+        format!("{} ", spin(took, app.session.motion)),
+        style::brand().patch(style::bold()),
+    );
+    let time = Span::styled(clock(took.as_secs()), style::dim());
+    vec![
+        vec![
+            spinner.clone(),
+            Span::raw(format!("{doing} ")),
+            time.clone(),
+        ],
+        vec![spinner, time],
+    ]
+}
 
 /// The columns the composer has in a window `width` wide.
 pub(crate) fn typing_width(width: usize) -> usize {
-    if width < FRAMED { width } else { width - 4 }
+    width.max(3)
 }
 
-/// The composer in its frame, the model set into the border; where its cursor is.
-fn composer(app: &App, now: Instant, out: &mut Vec<Line>) -> Cursor {
+/// The composer between its rules, with what its text brings up under it, or the footer; and where
+/// its cursor is.
+fn composer(app: &App, now: Instant) -> (Vec<Line>, Option<Cursor>) {
     let width = app.width;
     let prompt = Span::styled(style::AXIS, style::brand().patch(style::bold()));
-    let room = typing_width(width);
-    // Too narrow for a frame: the text alone.
-    if width < FRAMED {
-        let (rows, (row, column)) = app.composer.render(&prompt, "", room);
-        let top = out.len();
-        out.extend(rows);
-        return Cursor {
-            row: top + row,
-            column,
-        };
-    }
-    let (mut rows, (mut row, column)) = app.composer.render(&prompt, PLACEHOLDER, room);
+    let placeholder = if app.turn.is_some() {
+        MEANWHILE
+    } else {
+        PLACEHOLDER
+    };
+    let placeholder = cut(placeholder, width.saturating_sub(3));
+    let (mut rows, (mut row, column)) =
+        app.composer
+            .render(&prompt, &placeholder, typing_width(width));
     // A long text shows the part around its cursor.
     let most = (app.height / 2).max(3);
     if rows.len() > most {
@@ -210,130 +275,194 @@ fn composer(app: &App, now: Instant, out: &mut Vec<Line>) -> Cursor {
         rows.truncate(most);
         row -= start;
     }
-    let busy = app.turn.as_ref();
-    let look = if busy.is_some() {
+    // The rules are the brand's while it is the person's turn to speak.
+    let look = if app.turn.is_some() {
         style::dim()
     } else {
         style::brand()
     };
-    let mut model = vec![Span::styled(one_row(&app.session.model), style::bold())];
-    if let Some(effort) = &app.session.effort {
-        model.push(Span::styled(
-            format!(" · {}", one_row(effort)),
-            style::dim(),
-        ));
+    let top = Labels {
+        left: state(app, now),
+        right: model(app),
+        keep_left: true,
+    };
+    let list = open_list(app);
+    let bottom = Labels {
+        left: match &list {
+            Some((name, _)) => vec![vec![Span::styled(*name, style::bold())]],
+            None => terms::forms(&app.session),
+        },
+        right: notice(app).unwrap_or_else(|| {
+            let hints = list.map_or_else(|| hints(app), |(_, hints)| hints);
+            hints
+                .iter()
+                .map(|text| vec![Span::styled(*text, style::dim())])
+                .collect()
+        }),
+        keep_left: false,
+    };
+    let mut out = cells::ruled(rows, width, look, &top, &bottom);
+    // The screen keeps the last rows of a low window. The one typed in must be among them, so
+    // what is offered has the rest, and the footer what that leaves.
+    let room = app.height.saturating_sub(1 + out.len());
+    let under = under_composer(app, now, room);
+    // A list stands in the footer's place: under it the footer would read as more of its rows.
+    if !under.is_empty() {
+        out.extend(under);
+    } else if room >= 1 {
+        out.push(foot(app));
     }
-    let mut frame = cells::framed(
-        rows,
-        width,
-        look,
-        (vec![], model.clone()),
-        (vec![], hint(app)),
-    );
-    if let Some(turn) = busy {
-        let took = now.saturating_duration_since(turn.since);
-        let run = |count| motion::border(count, took, app.session.motion);
-        frame[0] = cells::edge('╭', '╮', width, look, (vec![], model), Some(&run));
-    }
-    let top = out.len();
-    out.extend(frame);
-    Cursor {
-        row: top + 1 + row,
-        column: column + 2,
-    }
+    let cursor = Cursor {
+        row: 1 + row,
+        column,
+    };
+    // An open list has the keys until something is typed.
+    (out, app.panel.is_none().then_some(cursor))
 }
 
-/// What the keys do now, in the composer's lower border.
-fn hint(app: &App) -> Vec<Span> {
-    let room = app.width.saturating_sub(5);
-    let quiet = |texts: &[&str]| vec![Span::styled(fitting(texts, room), style::dim())];
-    if app.quitting.is_some() {
-        return vec![Span::styled("ctrl+c again to leave", style::waiting())];
-    }
-    if let Some((notice, _)) = &app.notice {
-        return vec![Span::styled(one_row(notice), style::waiting())];
+/// The model that answers, and how hard it thinks.
+fn model(app: &App) -> Forms {
+    let name = Span::styled(one_row(&app.session.model), style::bold());
+    let quiet = |text: String| Span::styled(text, style::dim());
+    let Some(effort) = app.effort.as_deref().map(one_row) else {
+        return vec![vec![name]];
+    };
+    // A turn goes on with the effort it began with.
+    let own = app.turn.as_ref().and_then(|turn| turn.effort.as_deref());
+    let said = match own.map(one_row).filter(|own| *own != effort) {
+        Some(own) => format!(" · {own}, then {effort}"),
+        None => format!(" · {effort}"),
+    };
+    vec![vec![name.clone(), quiet(said)], vec![name]]
+}
+
+/// The list that is open under the composer: its name, and what the keys do in it.
+fn open_list(app: &App) -> Option<(&'static str, &'static [&'static str])> {
+    match app.panel.map(|open| open.list) {
+        Some(List::Commands) => {
+            return Some((
+                "In the background",
+                &[
+                    "enter see its output · ctrl+x stop it · esc close",
+                    "enter see · ctrl+x stop · esc close",
+                    "ctrl+x stop",
+                ],
+            ));
+        }
+        Some(List::Efforts) => {
+            return Some(("Effort", &["enter choose · esc close", "esc close"]));
+        }
+        Some(List::Folds) => {
+            return Some(("Folded", &["enter show all of it · esc close", "esc close"]));
+        }
+        None => {}
     }
     if app.keys_shown() {
-        return quiet(&["enter tells more · esc close", "esc close"]);
+        return Some(("Keys", &["enter tells more · esc close", "esc close"]));
     }
-    match (app.turn.is_some(), app.composer.is_empty()) {
-        (true, false) => quiet(&[
-            "enter tell it now · tab keep for after",
-            "enter now · tab after",
-        ]),
-        (false, false) => quiet(&["enter send · shift+enter new line", "enter send"]),
-        (false, true) => quiet(&["? for keys"]),
-        (true, true) => vec![],
+    match app.offers().first() {
+        Some(Offer::Command(..)) => Some((
+            "Commands",
+            &[
+                "enter run · tab fill in · esc close",
+                "enter run · esc close",
+            ],
+        )),
+        Some(Offer::File(_)) => {
+            Some(("Files", &["enter put it in · esc close", "enter put it in"]))
+        }
+        None => None,
     }
 }
 
-/// What the text in the composer brings up under it, in at most `room` rows: the keys for a `?`,
-/// what `/` or `@` offers, or why that is nothing.
-fn under_composer(app: &App, room: usize) -> Vec<Line> {
+/// What the keys do now, the longest way to say it first.
+fn hints(app: &App) -> &'static [&'static str] {
+    if let Some(name) = app.typed_command() {
+        return match crate::keys::known(&name) {
+            true => &["enter run · esc drop it"],
+            false => &["esc drop it"],
+        };
+    }
+    if app.makes_room() && !app.composer.is_empty() {
+        return &["enter sends it when this is done", "enter later"];
+    }
+    match (app.turn.is_some(), app.composer.is_empty()) {
+        (true, false) => &[
+            "enter tell it now · tab when this is done",
+            "enter now · tab later",
+        ],
+        (true, true) => match app.turn.as_ref().is_some_and(|turn| turn.stopping) {
+            true => &["ctrl+c twice leaves"],
+            false => &["esc stop"],
+        },
+        (false, false) => &["enter send · shift+enter new line", "enter send"],
+        (false, true) => &["/ commands · @ files · ? keys", "? keys"],
+    }
+}
+
+/// A word for the person that stands in the place of the hints for a while.
+fn notice(app: &App) -> Option<Forms> {
+    if app.quitting.is_some() {
+        let forms = app.leaving().into_iter();
+        return Some(
+            forms
+                .map(|text| vec![Span::styled(text, style::waiting())])
+                .collect(),
+        );
+    }
+    let (tone, text, _) = app.notice.as_ref()?;
+    let text = one_row(text);
+    let whole = match tone {
+        Tone::Said => vec![Span::raw(text)],
+        Tone::Done => vec![Span::styled(style::DONE, style::done()), Span::raw(text)],
+        Tone::Refused => vec![Span::styled(text, style::waiting())],
+    };
+    // Cut in a narrow window: a key that seems to do nothing says less than half a sentence.
+    let short = cells::shortened(whole.clone(), app.width.saturating_sub(5));
+    Some(vec![whole, short])
+}
+
+/// What the text in the composer brings up under it, in at most `room` rows: an open list, the keys
+/// for a `?`, what `/` or `@` offers, or why that is nothing.
+fn under_composer(app: &App, now: Instant, room: usize) -> Vec<Line> {
+    if let Some(open) = app.panel {
+        let rows = app.panel_rows(open.list, now);
+        return panel::drawn(&rows, open.at, app.width, room);
+    }
     if app.keys_shown() {
         return help::short(app.width, room);
     }
-    let mut rows = offers(app);
-    if let Some(why) = app.no_files() {
-        rows.push(Line::styled(
-            cut(&format!("   {why}"), app.width),
-            style::dim(),
-        ));
+    // Once Enter was pressed, the rule says it.
+    if let Some(why) = app.no_offers().filter(|_| app.notice.is_none()) {
+        let why = cut(&format!("  {why}"), app.width);
+        return vec![Line::styled(why, style::dim())];
     }
-    // The part around the one marked.
-    let start = (app.offered + 1).min(rows.len()).saturating_sub(room);
-    rows.drain(..start);
-    rows.truncate(room);
-    rows
-}
-
-/// What `/` or `@` offers, the one marked behind the pointer.
-fn offers(app: &App) -> Vec<Line> {
-    let offers = app.offers();
-    let marked = app.offered.min(offers.len().saturating_sub(1));
-    let rows = offers.iter().enumerate().map(|(at, offer)| {
-        let (lead, look) = if at == marked {
-            (
-                format!(" {}", style::POINTER),
-                style::brand().patch(style::bold()),
-            )
-        } else {
-            ("   ".to_string(), style::dim())
-        };
-        let room = app.width.saturating_sub(3);
-        let mut row = vec![Span::styled(lead, look)];
-        match offer {
-            Offer::Command(name, does) => {
-                let name = format!("/{name:<10}");
-                let rest = room.saturating_sub(columns(&name));
-                row.push(Span::styled(cut(&name, room), look));
-                row.push(Span::styled(cut(does, rest), style::dim()));
-            }
-            Offer::File(path) => {
-                row.push(Span::styled(cut_start(&one_row(path), room), look));
-            }
-        }
-        Line::from(row)
+    let rows = app.offers().into_iter().map(|offer| match offer {
+        Offer::Command(name, does) => Row {
+            name: format!("/{name}"),
+            note: does.into(),
+            path: false,
+        },
+        Offer::File(path) => Row {
+            name: one_row(&path),
+            note: String::new(),
+            path: true,
+        },
     });
-    rows.collect()
+    let rows: Vec<Row> = rows.collect();
+    panel::drawn(&rows, app.offered, app.width, room)
 }
 
-fn foot(app: &App) -> [Line; 2] {
+fn foot(app: &App) -> Line {
     let session = &app.session;
-    [
-        footer::place(
-            &session.cwd,
-            app.git.as_ref(),
-            app.last,
-            app.usage.context,
-            session.limit,
-            session.cue,
-            app.width,
-        ),
-        footer::terms(
-            &[&session.profile, &session.sandbox, &session.approvals],
-            &app.usage,
-            app.width,
-        ),
-    ]
+    let place = Place {
+        host: session.via.as_deref(),
+        cwd: &session.cwd,
+        git: app.git.as_ref(),
+        behind: app.behind(),
+        context: app.usage.context,
+        limit: session.limit,
+        cue: session.cue,
+    };
+    footer::place(&place, app.width)
 }

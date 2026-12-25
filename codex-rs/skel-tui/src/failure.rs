@@ -1,0 +1,213 @@
+//! A request that failed: what it means, what the person can do next, and the server's own words
+//! under that.
+
+use crate::Cause;
+use crate::Session;
+use crate::cells;
+use crate::printable::one_row;
+use crate::printable::printable;
+use crate::style;
+use crate::text::Line;
+use crate::wrap::wrap;
+
+/// The rows of a failure. `compacts` says that it was of `/compact`, not of a message.
+pub(crate) fn rows(
+    text: &str,
+    cause: Cause,
+    session: &Session,
+    compacts: bool,
+    width: usize,
+) -> Vec<Line> {
+    let Some((what, next)) = advice(cause, session, compacts) else {
+        return cells::error(text, None, width);
+    };
+    let mut rows = cells::error(&what, None, width);
+    let set_in = Line::from("  ");
+    for line in next.lines() {
+        rows.extend(wrap(&Line::from(line), width, &set_in, &set_in));
+    }
+    // The engine's words for a full context name another program, and what cannot be done here. For
+    // some servers that broke it has only another company's, about its own.
+    let words = match cause {
+        Cause::Full => "",
+        Cause::Broke if text.contains("experiencing high demand") => "",
+        _ => text.trim(),
+    };
+    for line in words.lines() {
+        let line = Line::styled(printable(line), style::dim());
+        rows.extend(wrap(&line, width, &set_in, &set_in));
+    }
+    rows
+}
+
+/// What it means, and what to do about it. `None` where the server's words say all there is.
+fn advice(cause: Cause, session: &Session, compacts: bool) -> Option<(String, String)> {
+    let host = one_row(session.route.split(" · ").next().unwrap_or_default());
+    let on = session
+        .via
+        .as_ref()
+        .map(|via| format!(" on {}", one_row(via)));
+    let on = on.unwrap_or_default();
+    let profile = one_row(&session.profile);
+    // The engine keeps what was asked before it sends it, so the same words again would be said
+    // twice.
+    let again = match compacts {
+        true => "type /compact again",
+        false => "send \"go on\"",
+    };
+    let kept = if compacts {
+        ""
+    } else {
+        " Your message is kept."
+    };
+    Some(match cause {
+        Cause::Other => return None,
+        Cause::NoAnswer => {
+            let first = match session.device {
+                true => "Start the server",
+                false => "Check the network",
+            };
+            (
+                format!("No answer from {host}"),
+                format!("{first}, then {again}.{kept}"),
+            )
+        }
+        Cause::Key => match (&session.login, &session.key) {
+            (Some(login), _) => (
+                format!("{host} does not accept the login"),
+                format!("In another terminal{on} run: {login}\nThen {again}."),
+            ),
+            (None, Some(key)) => (
+                format!("{host} does not accept the key"),
+                match &session.via {
+                    // A shell that nobody logs in to reads no file of the person's.
+                    Some(_) => format!(
+                        "Put {key}=... into .env in Skel's home{on}. Then leave with ctrl+c twice \
+                         and resume: Skel reads it only as it starts."
+                    ),
+                    None => format!(
+                        "Leave with ctrl+c twice, set {key} in that shell and resume: Skel reads \
+                         it only as it starts. If .env in Skel's home has it, set it there: that \
+                         one wins."
+                    ),
+                },
+            ),
+            (None, None) if session.device => (
+                format!("{host} wants a key"),
+                "Skel sends one only to Unsloth Studio. Start this server without a key.".into(),
+            ),
+            (None, None) => (
+                format!("{host} does not accept the login"),
+                format!("Renew auth.json in Skel's home{on}, then leave and resume."),
+            ),
+        },
+        Cause::Model => (
+            format!(
+                "{host} has no model {}, or nothing at this address",
+                one_row(&session.model)
+            ),
+            format!(
+                "Check model and base_url in {profile}.config.toml{on}, then start a new session: \
+                 this one keeps its model."
+            ),
+        ),
+        Cause::Spent => (
+            format!("The plan, quota or balance at {host} is used up"),
+            format!("Once there is more, {again}. The session is kept."),
+        ),
+        Cause::Busy => (
+            format!("{host} is busy, or was asked too often"),
+            format!("Wait a little, then {again}."),
+        ),
+        Cause::Broke => (
+            format!("{host} failed while it answered"),
+            format!("Try once more: {again}. If it fails again, the server's own log says why."),
+        ),
+        Cause::Full => (
+            "The context is full".into(),
+            match session.renews {
+                true => "Skel could not make it smaller, and kept all of it. /new begins an empty \
+                         session here."
+                    .into(),
+                false => format!(
+                    "Skel could not make it smaller, and kept all of it. Leave, then begin a new \
+                     session: {}",
+                    session.begin()
+                ),
+            },
+        ),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wrap::line_width;
+
+    const CAUSES: [Cause; 8] = [
+        Cause::Broke,
+        Cause::NoAnswer,
+        Cause::Key,
+        Cause::Model,
+        Cause::Spent,
+        Cause::Busy,
+        Cause::Full,
+        Cause::Other,
+    ];
+
+    #[test]
+    fn each_cause_says_what_to_do_in_any_window() {
+        let session = Session {
+            route: "127.0.0.1:8001 · device".into(),
+            profile: "studio".into(),
+            key: Some("STUDIO_KEY".into()),
+            device: true,
+            ..Session::default()
+        };
+        let said = |cause, session: &Session, width| {
+            let rows = rows("Codex: 401 \u{1b}[2J bad key", cause, session, false, width);
+            assert!(rows.iter().all(|row| line_width(row) <= width), "{cause:?}");
+            let rows: Vec<String> = rows.iter().map(Line::plain).collect();
+            rows.join("\n")
+        };
+        for cause in CAUSES {
+            for width in 14..120 {
+                assert!(!said(cause, &session, width).contains('\u{1b}'));
+            }
+        }
+        let key = said(Cause::Key, &session, 100);
+        assert!(key.starts_with("✗ 127.0.0.1:8001 does not accept the key\n  Leave with"));
+        assert!(key.contains("bad key"), "{key}");
+        assert!(said(Cause::NoAnswer, &session, 100).contains("Start the server"));
+        assert!(!said(Cause::Full, &session, 100).contains("Codex"));
+        let full = |session: &Session| said(Cause::Full, session, 400);
+        assert!(full(&session).ends_with("new session: skel --profile studio"));
+        let there = Session {
+            via: Some("box".into()),
+            cwd: "/srv/my site".into(),
+            ..session.clone()
+        };
+        let begin = "skel --ssh box --profile studio --cd '/srv/my site'";
+        assert!(full(&there).ends_with(begin), "{}", full(&there));
+        assert!(said(Cause::Key, &there, 400).contains("into .env in Skel's home on box."));
+        let here = Session {
+            renews: true,
+            ..session.clone()
+        };
+        assert!(full(&here).contains("/new begins"));
+        let rows = rows("no", Cause::NoAnswer, &session, true, 100);
+        let rows: Vec<String> = rows.iter().map(Line::plain).collect();
+        let rows = rows.join("\n");
+        assert!(rows.contains("type /compact again") && !rows.contains("message"));
+        let login = Session {
+            login: Some("skel --profile chatgpt login".into()),
+            via: Some("box".into()),
+            ..session
+        };
+        let login = said(Cause::Key, &login, 100);
+        assert!(
+            login.contains("In another terminal on box run: skel --profile"),
+            "{login}"
+        );
+    }
+}

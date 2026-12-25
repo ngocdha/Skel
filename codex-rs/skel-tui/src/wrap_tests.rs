@@ -60,3 +60,22 @@ fn code_breaks_anywhere_and_keeps_its_indentation() {
     assert_eq!(hard("    let x = 1;", 8), ["    let ", "x = 1;"]);
     assert_eq!(hard("", 8), [""]);
 }
+
+#[test]
+fn a_flag_stays_whole_and_nothing_is_lost() {
+    let text = "npm run dev -- --host 0.0.0.0  --port 3000";
+    assert_eq!(
+        soft(text, 32),
+        ["npm run dev -- --host 0.0.0.0  ", "--port 3000"]
+    );
+    for columns in 1..60 {
+        for text in [text, "日本語 のテスト", "", &"x".repeat(90), "a      b"] {
+            let rows = soft(text, columns);
+            assert_eq!(rows.concat(), text, "{columns}");
+            assert!(
+                rows.iter().all(|row| width(row) <= columns.max(2)),
+                "{columns}"
+            );
+        }
+    }
+}

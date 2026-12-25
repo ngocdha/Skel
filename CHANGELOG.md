@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- Redesigned the terminal interface as a whole, by the rules in the
+  [design note](docs/skel/terminal-interface-design.md). Two rules replace the
+  boxes, each state has one sign, each fact one place, and one thing moves. What
+  Skel may do is said in plain words. What Skel sends to a model is unchanged, but
+  for `/effort` and the reason given with a refused permission request.
+  - New in it: `/ps`, `/effort`, `/open` and `/new`, a yes that lasts until the
+    session ends, a fuller `/status`, failures that say what to do next, the text
+    of a compaction's summary, and `/copy` over SSH.
+  - `skel sessions` lists saved sessions with the command that resumes each.
+  - Words typed while a card is open go to the draft. Before, `j` and `k` moved
+    the mark there and Enter approved.
+  - Fixed a card that could take a no for a yes. Many terminals send Escape and a
+    key pressed right after it as one, and the card read that as the key alone.
+    An Enter that ends a draft no longer answers a card that came before it.
+  - A card says when a command would run outside the sandbox, which command gets
+    input or wants the network, and both places of a file that moves.
+  - The reason given with a refused permission request reaches the model, and the
+    printed resume command has `--detachable` and the `--verified-…` flags.
+- Added a [gallery](docs/skel/README.md#how-the-interface-is-built) of the
+  terminal interface: its states on one page, in six themes and five window
+  sizes, drawn again when a source file is saved. The demo has a `compact` scene.
 - New `just clippy-skel` lints Skel's own code. Findings in stock Codex code used to
   stop Clippy before it reached the `skel` crate.
 - Updated the Skel Cargo toolchain to Rust 1.101.0, with `anyhow`, `chrono`,

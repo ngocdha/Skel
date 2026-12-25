@@ -73,7 +73,7 @@ skel resume --profile device THREAD_ID
 | Owner | Responsibility |
 | --- | --- |
 | New `codex-rs/skel/` | Arguments, input, plain terminal rendering, JSONL, approval UI, interrupt, exit status and shutdown. No shared or always-on daemon; see the [background rule](#background-sessions). |
-| New `codex-rs/skel-tui/` | The terminal interface, forked from Localix CLI and laid out like pi-open-tui. It knows the engine only through its own events and requests, and depends on no workspace crate. Its state and drawing stay with the session. The terminal's side only relays, so a session can outlive it. |
+| New `codex-rs/skel-tui/` | The terminal interface, forked from Localix CLI, and drawn by the rules of its [design note](docs/skel/terminal-interface-design.md). It knows the engine only through its own events and requests, and depends on no workspace crate. Its state and drawing stay with the session. The terminal's side only relays, so a session can outlive it. |
 | [Core API](codex-rs/core-api/src/lib.rs#L66) and [ThreadManager](codex-rs/core/src/thread_manager.rs#L1592) | Thread lifecycle, context, model turns, tool routing, verification events and rollouts. Use direct imports from core and protocol where the facade omits types. |
 | [Model client](codex-rs/core/src/client.rs#L3016) and [codex-api](codex-rs/codex-api/src/endpoint/session.rs#L19) | Choose one wire API per session. Keep both HTTP clients in process and reuse transport, authentication and cancellation. |
 | [Tool orchestrator](codex-rs/core/src/tools/orchestrator.rs#L44), executor and [helper dispatch](codex-rs/arg0/src/lib.rs#L110) | Authorize, sandbox, execute and capture results once for either protocol. Keep validated patches and resumable commands. |
@@ -106,6 +106,23 @@ the first thin CLI without a recorded reason.
 
 [Phase 7.5](#stage-b-detach-and-reattach) builds it, and its
 [SSH stage](#stage-c-ssh-machines) relies on it.
+
+### Approvals, effort and finding sessions
+
+**Decided on 25 December 2026**, after the
+[inventory](docs/skel/tui-capability-inventory.md) of what the terminal
+interface does not show, and built the same day.
+
+- **An approval may last for the session.** Until now it covered one command or
+  patch, or the requested permissions for one turn. It covers a command, files or a
+  network host. Permissions stay with their turn, and a resumed session asks again.
+- **Reasoning effort may change in the middle of a session**, with `/effort`. It is
+  the one override of a later turn. A session resumed in the interface keeps an
+  effort that was chosen so, until the profile's own is changed. Unattended runs go
+  by the profile. Still to be
+  measured: what a change does to DeepSeek's cache.
+- **`skel sessions` gets built.** It was left for later in
+  [Phase 7.5](#stage-a-six-small-features).
 
 ### Keep Core whole
 
@@ -1803,9 +1820,9 @@ The links below are pinned to the commit reviewed.
    itself, but leaves that [off by default](https://github.com/herdrdev/herdr/blob/fc0f99a5c54e40e60270c4f91c20ebaef03bb924/docs/next/website/src/content/docs/session-state.mdx) because output
    can hold secrets. Past commands and their output stay out of scope.
 
-**Left for later.** A `skel sessions` list could show which sessions are open
-from the locks Skel already holds. Add it if finding a session is still hard
-after item 3.
+**Built on 25 December 2026.** `skel sessions` lists saved sessions and says which
+run or are open. It was to wait until finding a session proved hard after item 3,
+see the [decision](#approvals-effort-and-finding-sessions).
 
 **Exit check.** Unit tests cover each state, setting and focus rule. The
 [terminal fixture](scripts/verify_skel_tui.py) accepts the new sequences and
@@ -1891,8 +1908,7 @@ the remote machine, and the local side only runs the user's own `ssh`.
 
 **Left out.** herdr's one window for several machines, with a combined agent
 list, needs a client that stays connected to each of them. Use one terminal
-per machine. Reconsider a `skel sessions --ssh HOST` list if `skel sessions`
-is built.
+per machine. `skel --ssh HOST sessions` lists those of one.
 
 **Settled:** the local side chooses the session's ID, which Core can reserve, and
 sends the same command each time: show that session if it runs, resume it if it

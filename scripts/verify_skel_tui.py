@@ -40,7 +40,10 @@ from probe_agent_profile import (
 from verify_skel import linux_descendants
 
 SIZE = (30, 100)
-READY = "Ask, or / for commands"
+READY = "What should Skel do?"
+# The row under a turn begins with how long it took. A call that went well has the same sign, and then
+# a verb.
+OVER = re.compile(r"✓ \d")
 DARK = b"\x1b]11;rgb:1212/1212/1010\x1b\\\x1b[?62;c"
 # What a terminal must not be sent by a model, a command or a server.
 HOSTILE = "\x1b]52;c;aG9zdGlsZQ==\x07\x1b[2Jhostile\u202eend"
@@ -164,9 +167,15 @@ class Session:
         return STYLES.sub("", self.raw.decode(errors="replace"))
 
     def until(self, *texts, timeout=20):
-        """Wait until every one of `texts` was drawn since the last `forget`."""
+        """Wait until every one of `texts` was drawn since the last `forget`: words or a pattern."""
+
+        def drawn(text):
+            return (
+                text in self.text if isinstance(text, str) else text.search(self.text)
+            )
+
         end = time.monotonic() + timeout
-        while missing := [text for text in texts if text not in self.text]:
+        while missing := [text for text in texts if not drawn(text)]:
             require(
                 time.monotonic() < end and self.proc.poll() is None,
                 f"never drew {missing}: exit {self.proc.poll()}, {self.text[-600:]!r}",
@@ -228,6 +237,13 @@ class Session:
 
     def leave(self):
         self.key("\x04")
+        # Over something that would stop with the session it takes a second one.
+        end = time.monotonic() + 1
+        while self.proc.poll() is None and time.monotonic() < end:
+            self.pump(0.05)
+            if "ctrl+d again to leave" in self.text:
+                self.key("\x04")
+                break
         self.exit()
 
     def clean(self):
@@ -315,10 +331,10 @@ def turn(start):
     )
     s.until(READY)
     s.say("change it")
-    s.until("Changed one word.", "• see a.txt", "✓")
+    s.until("Changed one word.", "• see a.txt", OVER)
     s.pump(0.3)
     drawn = s.text
-    for part in ("╱ change it", "Read(a.txt) · 1 line", "more rows · ctrl+o", "+1 −1"):
+    for part in ("╱ change it", "Read a.txt · 1 line", "more rows · ctrl+o", "+1 −1"):
         require(part in drawn, f"{part!r} was not drawn")
     require("row 15" not in drawn, "a long output was not folded")
     require((s.cwd / "a.txt").read_text() == "two\n", "the patch did not apply")
@@ -326,9 +342,7 @@ def turn(start):
     s.until("row 15")
     s.leave()
     s.clean()
-    require(
-        "Resume this session: skel resume --profile freehand " in s.text, "no resume"
-    )
+    require("Come back: skel resume --profile freehand " in s.text, "no resume")
 
 
 ESCALATED = {
@@ -374,10 +388,10 @@ def stop(start):
     s.until("│ ticking")
     child = pid_in(s, "child")
     s.say("and then this")
-    s.until("↳ and then this")
+    s.until("and then this · read next")
     s.key("\x1b")
     s.until("stopped after")
-    require("│ ticking\r\n  └ stopped" in s.text, "a stopped command's output was lost")
+    require("· stopped\r\n  │ ticking" in s.text, "a stopped command's output was lost")
     # The turn's own command goes with it, and what was not read comes back.
     stopped(child)
     s.pump(0.3)
@@ -403,7 +417,7 @@ def unread(start):
     s.until("Working")
     s.say("plum pie")
     s.say("plum pie")
-    s.until("↳ plum pie")
+    s.until("plum pie · read next")
     s.pump(0.3)
     s.forget()
     s.key("\x1b")
@@ -432,7 +446,7 @@ def background(start):
     )
     s.until(READY)
     s.say("serve")
-    s.until("goes on in the background", "It is up.", "1 command in the background")
+    s.until("in the background · /ps", "It is up.", "1 running")
     server = pid_in(s, "server")
     s.forget()
     s.say("wait")
@@ -458,7 +472,7 @@ def waiting(start):
     s = start([run(WAIT.format("child"), yield_time_ms=300), wait])
     s.until(READY)
     s.say("wait")
-    s.until("goes on in the background", "Wait(")
+    s.until("in the background · /ps", "Wait ")
     child = pid_in(s, "child")
     s.pump(0.5)
     s.key("\x1b")
@@ -479,7 +493,7 @@ def hostile(start):
     )
     s.until(READY)
     s.say("go")
-    s.until("exit 3", "Text ", "✓")
+    s.until("exit 3", "Text ", OVER)
     s.say("again")
     s.until("failed after")
     s.say("once more")
@@ -543,7 +557,8 @@ def editor(start):
     s.key("\x03")
     s.until("a draft")
     s.key("\r")
-    s.until("Got it.")
+    s.until("Got it.", OVER)
+    s.pump(0.2)
     s.key("\x04")
     end = time.monotonic() + 10
     while s.proc.poll() is None and time.monotonic() < end:
@@ -557,13 +572,16 @@ def compact(start):
     s = start(["First.", "A summary."])
     s.until(READY)
     s.say("one")
-    s.until("First.", "✓")
+    s.until("First.", OVER)
     s.pump(0.2)
     s.forget()
     s.say("/compact")
-    s.until("Compacted", "✓")
+    s.until("Compacted", OVER)
     s.pump(0.3)
     require("empty answer" not in s.text, "a compaction was called an empty answer")
+    require("A summary." not in s.text, "the summary was not folded")
+    s.key("\x0f")
+    s.until("A summary.")
     s.leave()
 
 
@@ -571,7 +589,7 @@ def resume(start):
     s = start(["Noted."])
     s.until(READY)
     s.say("remember 42")
-    s.until("Noted.", "✓")
+    s.until("Noted.", OVER)
     s.leave()
     thread = re.findall(r"--profile freehand ([0-9a-f-]{36})", s.text)[-1]
     s = start(["It was 42."], arguments=("resume", thread))
@@ -605,7 +623,7 @@ def title(start):
     s.say("go")
     s.until("enter choose")
     s.key("1")
-    s.until("Done.", "✓")
+    s.until("Done.", OVER)
     s.pump(0.3)
     s.key("x\x15")
     s.pump(0.3)
@@ -786,7 +804,7 @@ def latest(start):
     s = start(["One.", "Two."])
     s.until(READY)
     s.say("first in the interface")
-    s.until("One.", "✓")
+    s.until("One.", OVER)
     s.leave()
     batch(s, "exec", "then unattended")
     refused = batch(s, "resume", code=1).stderr
@@ -802,7 +820,9 @@ def latest(start):
     other = start(["Unused."], arguments=("resume",))
     other.exit(1)
     require("resume the latest session, " in other.text, f"{other.text[-400:]!r}")
-    require("already has an active writer" in other.text, f"{other.text[-400:]!r}")
+    require(
+        "open elsewhere; leave it there first" in other.text, f"{other.text[-400:]!r}"
+    )
     s.leave()
 
     home = Path(s.env["SKEL_HOME"])
@@ -824,7 +844,7 @@ def earlier(start):
     s.until(READY)
     for prompt, answer in (("ask one", "Answer one."), ("ask two", "Answer two.")):
         s.say(prompt)
-        s.until(answer, "✓")
+        s.until(answer, OVER)
         s.pump(0.3)
         s.forget()
     s.leave()
@@ -854,10 +874,10 @@ def worktree(start):
     )
     s.until("for a new branch", READY)
     s.say("go")
-    s.until("Made.", "✓")
+    s.until("Made.", OVER)
     s.leave()
     # The hint is one command that a shell takes back.
-    hint = re.findall(r"Resume this session: skel (resume [^\r\n]*)", s.text)[-1]
+    hint = re.findall(r"Come back: skel (resume [^\r\n]*)", s.text)[-1]
     arguments = shlex.split(hint)
     require("--cd" in arguments, f"no folder in the hint: {hint}")
     place = Path(arguments[arguments.index("--cd") + 1])
@@ -875,7 +895,7 @@ def worktree(start):
     s = start(["Again."], arguments=("resume",), cwd=place)
     s.until("Made.", READY)
     s.leave()
-    require("--cd" not in s.text.split("Resume this session")[-1], "a folder too many")
+    require("--cd" not in s.text.split("Come back")[-1], "a folder too many")
     subprocess.run(
         ["git", "config", "filter.x.smudge", "touch ran"],
         cwd=s.cwd,
@@ -927,7 +947,7 @@ def services(start):
             s = start([run(ask), "Tried."], config=config)
             s.until(READY)
             s.say("go")
-            s.until("Tried.", "✓")
+            s.until("Tried.", OVER)
             said = "".join(
                 item["output"]
                 for item in s.server.requests[1]["input"]
@@ -974,7 +994,7 @@ def shared(start):
         if "enter choose" in s.text:
             s.forget()
             s.key("2")
-    s.until("Tried.", "✓")
+    s.until("Tried.", OVER)
     said = json.dumps(s.server.requests[1]["input"])
     s.leave()
     require("?? own.txt" in said and "tried" in said, f"{said[-900:]}")
@@ -1020,7 +1040,14 @@ def unused(start):
     s.exit()
     home = Path(s.env["SKEL_HOME"])
     require(not list(home.rglob("*.jsonl")), "a session no one used was saved")
-    require("Resume" not in s.text and not s.server.requests, "it was used")
+    require("Come back" not in s.text and not s.server.requests, "it was used")
+    # Looking around leaves nothing to come back to either.
+    s = start(["Unused."])
+    s.until(READY)
+    s.say("/help")
+    s.until("Commands")
+    s.leave()
+    require("Come back" not in s.text, "a session that was never saved can be resumed")
 
 
 def still(start):
@@ -1059,6 +1086,285 @@ def plain(start):
         require(b"\x1b" not in s.raw, f"an escape at the plain prompt: {s.raw!r}")
 
 
+def lasting(start):
+    """A yes for the session is asked for once, and a resumed session asks again."""
+    push = "echo again >> asked.txt"
+    s = start(
+        [
+            run(push, "call_1", **ESCALATED),
+            run(push, "call_2", **ESCALATED),
+            "Twice.",
+            run(push, "call_3", **ESCALATED),
+            "Thrice.",
+        ]
+    )
+    s.until(READY)
+    s.say("do it")
+    s.until("until the session ends", "enter choose")
+    # A sentence that ends in Enter allows nothing, and is kept.
+    s.key("wait a moment\r")
+    s.pump(0.8)
+    s.until("your words are kept")
+    require(not (s.cwd / "asked.txt").exists(), "typed words approved a command")
+    s.key("\x1b[B\x1b[A")
+    s.pump(0.2)
+    s.key("4")
+    s.until("Twice.", "allowed until the session ends: echo again", OVER)
+    require((s.cwd / "asked.txt").read_text() == "again\n" * 2, "it did not run twice")
+    require("outside the sandbox" in s.text, "the card did not say where it runs")
+    # Also in the next turn.
+    s.key("\x15")
+    s.forget()
+    s.say("and again")
+    s.until("Thrice.", OVER)
+    require("Run this command?" not in s.text, "it asked again")
+    require((s.cwd / "asked.txt").read_text() == "again\n" * 3, "it did not run again")
+    s.say("/status")
+    s.until("allowed", "Come back")
+    s.leave()
+    thread = re.findall(r"--profile freehand ([0-9a-f-]{36})", s.text)[-1]
+    s = start(
+        [run(push, "call_4", **ESCALATED), "Refused."], arguments=("resume", thread)
+    )
+    s.until("resumed", READY)
+    s.say("once more")
+    s.until("enter choose")
+    s.key("2")
+    s.until("Refused.", "you said no")
+    s.leave()
+
+
+def fused(start):
+    """Escape and the key after it can come as one. That is no yes to what Escape refused."""
+    s = start([run("echo no >> no.txt", **ESCALATED), "Refused."])
+    s.until(READY)
+    s.say("do it")
+    s.until("enter choose")
+    for keys in ("\x1b1", "\x1b4", "\x1b\r"):
+        s.key(keys)
+        s.pump(0.3)
+    require(not (s.cwd / "no.txt").exists(), "a refused command ran")
+    s.key("\x1b")
+    s.until("Refused.", "you said no", OVER)
+    s.leave()
+    require(not (s.cwd / "no.txt").exists(), "a refused command ran")
+
+
+def drafted(start):
+    """A card that comes while a message is written does not take the Enter that ends it."""
+
+    def later(_request):
+        time.sleep(1.2)
+        return run("echo no >> no.txt", **ESCALATED)
+
+    s = start([later, "Refused."])
+    s.until(READY)
+    s.say("do it")
+    s.until("Working")
+    s.key("leave the tests alone")
+    s.until("enter tell it now")
+    s.until("Run this command?", "your words are kept")
+    s.pump(0.8)
+    s.key("\r")
+    s.key("4")
+    s.pump(0.5)
+    require(not (s.cwd / "no.txt").exists(), "a draft's Enter allowed a command")
+    s.key("\x1b")
+    s.until("Refused.", "you said no", OVER)
+    s.until("leave the tests alone")
+    s.key("\x03")
+    s.leave()
+
+
+def edits(start):
+    """A yes to a file holds for the next change to it, and is asked for once."""
+
+    def change(old, new, call_id):
+        def step(_request):
+            text = f"*** Update File: {name}\n@@\n-{old}\n+{new}\n"
+            patch = f"*** Begin Patch\n{text}*** End Patch"
+            return {"patch": patch, "call_id": call_id}
+
+        return step
+
+    s = start(
+        [change("one", "two", "call_1"), change("two", "three", "call_2"), "Both."]
+    )
+    # Beside the folder that commands may write.
+    name = s.cwd.parent / "notes.txt"
+    name.write_text("one\n")
+    s.until(READY)
+    s.say("edit it")
+    s.until("Change this file?", "enter choose", "Yes, for this file until")
+    s.forget()
+    s.key("4")
+    s.until("Both.", OVER)
+    require("Change this file?" not in s.text, "it asked again")
+    require(name.read_text() == "three\n", name.read_text())
+    s.leave()
+
+
+def effort(start):
+    """/effort changes the next request, and a resumed session keeps what was chosen."""
+
+    def asked(request):
+        return request.get("reasoning", {}).get("effort")
+
+    s = start(["Noted.", "Quickly."])
+    home = Path(s.env["SKEL_HOME"])
+    s.until(READY)
+    s.leave()
+    profile = (home / "freehand.config.toml").read_text()
+    (home / "freehand.config.toml").write_text(
+        'model_reasoning_effort = "high"\n' + profile
+    )
+    s = start(["Noted.", "Quickly."])
+    s.until(READY, "fixture-model · high")
+    s.say("think")
+    s.until("Noted.", OVER)
+    require(asked(s.server.requests[-1]) == "high", "the profile's effort was not sent")
+    s.say("/effort")
+    s.until("enter choose · esc close", "medium")
+    s.key("\x1b[A\x1b[A\r")
+    s.until("fixture-model · low")
+    s.say("again")
+    s.until("Quickly.", OVER)
+    require(asked(s.server.requests[-1]) == "low", "the effort did not change")
+    s.leave()
+    thread = re.findall(r"--profile freehand ([0-9a-f-]{36})", s.text)[-1]
+    s = start(["Still quick."], arguments=("resume", thread))
+    s.until("effort low, as you chose; the profile says high", READY)
+    s.say("and now")
+    s.until("Still quick.")
+    require(asked(s.server.requests[-1]) == "low", "a resume lost the effort")
+    s.leave()
+    # An unattended run goes by the profile, and does not undo the choice.
+    batch(s, "resume", thread, "on your own")
+    require(asked(s.server.requests[-1]) == "high", "a choice was sent for it")
+    s = start(["Quick."], arguments=("resume", thread))
+    s.until("effort low, as you chose", READY)
+    s.leave()
+    # A profile that was changed since says the last word.
+    (home / "freehand.config.toml").write_text(
+        'model_reasoning_effort = "medium"\n' + profile
+    )
+    s = start(["In between."], arguments=("resume", thread))
+    s.until("resumed", "fixture-model · medium", READY)
+    require("as you chose" not in s.text, "an old choice won over the profile")
+    s.leave()
+
+
+def processes(start):
+    """/ps shows what a server printed, and ends that one alone."""
+    s = start(
+        [
+            run(WAIT.format("one"), yield_time_ms=300),
+            run(WAIT.format("two"), "call_2", yield_time_ms=300),
+            "Both are up.",
+        ]
+    )
+    s.until(READY)
+    s.say("serve")
+    s.until("Both are up.", "2 running", OVER)
+    one, two = pid_in(s, "one"), pid_in(s, "two")
+    s.say("/ps")
+    s.until("In the background", "ctrl+x stop")
+    s.key("\r")
+    s.until("its latest output", "│ ticking")
+    s.forget()
+    s.say("/ps")
+    s.until("In the background")
+    s.key("\x18")
+    s.until("· stopped", "1 running")
+    stopped(one)
+    require(alive(two), "both servers were stopped")
+    s.forget()
+    s.key("\x03")
+    s.until("ctrl+c again to leave · stops")
+    s.key("\x03")
+    s.exit()
+    require("Stopped with the session: " in s.text, "no word of what stopped")
+    stopped(two)
+
+
+def anew(start):
+    """/new ends the session in good order and begins an empty one in the same terminal."""
+    s = start(["Noted.", "Nothing."])
+    s.until(READY)
+    s.say("/new")
+    s.until("still empty")
+    s.key("\x15")
+    s.say("remember 42")
+    s.until("Noted.", OVER)
+    s.forget()
+    s.say("/new")
+    s.until("Come back: skel resume --profile freehand ", READY)
+    s.say("what was it?")
+    s.until("Nothing.", OVER)
+    history = json.dumps(s.server.requests[-1]["input"])
+    require("remember 42" not in history, "the new session knows the old one")
+    s.leave()
+    threads = re.findall(r"--profile freehand (?:--cd \S+ )?([0-9a-f-]{36})", s.text)
+    require(len(set(threads)) == 2, f"not two sessions: {threads}")
+    s = start(["Unused."], arguments=("resume", threads[0]))
+    s.until("╱ remember 42", READY)
+    s.leave()
+
+
+def sessions(start):
+    """`skel sessions` lists what there is to come back to, without a profile or a terminal."""
+    s = start(["One."])
+    s.until(READY)
+    s.say("first of them")
+    s.until("One.", OVER)
+    home = Path(s.env["SKEL_HOME"])
+
+    def listed(*arguments, cwd=s.cwd):
+        done = subprocess.run(
+            [s.proc.args[0], "sessions", *arguments],
+            cwd=cwd,
+            env=s.env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        require(done.returncode == 0, f"{done.returncode} {done.stderr}")
+        require("\x1b" not in done.stdout, "colours in a pipe")
+        return done.stdout
+
+    require("first of them · open elsewhere" in listed(), listed())
+    s.leave()
+    batch(s, "exec", "then unattended")
+    said = listed()
+    require(said.index("then unattended") < said.index("first of them"), said)
+    require("open elsewhere" not in said, said)
+    require(said.count("skel resume --profile freehand ") == 2, said)
+    require("first of them" not in listed("--most", "1"), "more than asked for")
+    require("then unattended" in listed("--profile", "freehand"), "its own profile")
+    require("no saved session" in listed("--profile", "other"), "another profile's")
+    require("no saved session in this folder" in listed(cwd=home), "another folder's")
+    everywhere = listed("--all", cwd=home)
+    require(f"--cd {s.cwd} " in everywhere, everywhere)
+    command = re.findall(r"skel (resume .*)", listed("--most", "1"))[0]
+    s = start(["Unused."], arguments=shlex.split(command), profile=None)
+    s.until("then unattended", "resumed", READY)
+    s.leave()
+
+
+def refused(start):
+    """A failure says what it means and what to do, over the server's own words."""
+    body = encode({"error": {"message": "Bad key."}})
+    s = start([(401, body), "Now it works."])
+    s.until(READY)
+    s.say("hello")
+    s.until("wants a key", "only to Unsloth Studio", "Bad key.", "failed after")
+    s.say("go on")
+    s.until("Now it works.", OVER)
+    s.leave()
+
+
 CASES = {
     case.__name__: case
     for case in (
@@ -1089,6 +1395,15 @@ CASES = {
         unused,
         still,
         plain,
+        lasting,
+        fused,
+        drafted,
+        edits,
+        effort,
+        processes,
+        anew,
+        sessions,
+        refused,
     )
 }
 

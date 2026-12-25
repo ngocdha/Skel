@@ -10,10 +10,11 @@ description = "Skel's terminal interface. Knows the engine only through its own 
 doctest = false
 
 [features]
-# The interface without a terminal, for the model in the `skel` crate's tests.
+# The interface without a terminal, for the model in the `skel` crate's tests and for the gallery.
 headless = []
 
 [dependencies]
+base64 = { workspace = true }
 crossterm = { workspace = true, features = ["serde"] }
 pulldown-cmark = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
@@ -26,6 +27,11 @@ libc = { workspace = true }
 [dev-dependencies]
 vt100 = { workspace = true }
 tempfile = { workspace = true }
+
+[[example]]
+name = "gallery"
+required-features = ["headless"]
+test = true
 
 [lints]
 workspace = true

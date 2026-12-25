@@ -2,19 +2,24 @@
 //! person is typing and what waits for an answer. It takes events and keys, and says what the
 //! person wants. Nothing here touches the terminal, so the tests drive it as a person would.
 
+use std::collections::BTreeSet;
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::Change;
+use crate::Compacted;
 use crate::End;
 use crate::Event;
 use crate::Finish;
 use crate::Request;
 use crate::Said;
 use crate::Session;
+use crate::Subject;
 use crate::Tool;
 use crate::Usage;
 use crate::answer::Answer;
@@ -25,11 +30,17 @@ use crate::attention::Watch;
 use crate::cells;
 use crate::cells::Tally;
 use crate::composer::Composer;
+use crate::failure;
 use crate::git::Git;
 use crate::header;
+use crate::keys::STAYS;
+use crate::keys::Tone;
 use crate::logo;
 use crate::markdown;
 use crate::mention::Files;
+use crate::panel::Fold;
+use crate::panel::List;
+use crate::panel::Panel;
 use crate::screen::Block;
 use crate::thought;
 use crate::thought::Thought;
@@ -39,8 +50,8 @@ use crate::wire::Look;
 
 /// How long a first Ctrl+C at the prompt waits for a second.
 pub(crate) const AGAIN: Duration = Duration::from_secs(2);
-/// The rows a window needs for the framed header with the composer and the footer under it.
-const TALL: usize = 24;
+/// The rows a window needs for the logo with the composer and the footer under it.
+const TALL: usize = 18;
 
 /// What the person asked for that the interface's state cannot do itself.
 #[derive(Debug, PartialEq, Eq)]
@@ -62,12 +73,18 @@ pub(crate) struct Turn {
     /// Core said that it started. Until then it is only what the person just sent.
     started: bool,
     pub(crate) stopping: bool,
+    /// The effort it began with, and goes on with.
+    pub(crate) effort: Option<String>,
     calls: usize,
+    /// It only makes room, as `/compact` asked. It reads nothing.
+    pub(crate) compacts: bool,
     /// The usage as it began.
     used: Usage,
-    /// How long calls ran with the model waiting, and since when one does.
-    called: Duration,
-    calling: Option<Instant>,
+    /// The files that its patches changed, and how many of its calls failed.
+    files: BTreeSet<PathBuf>,
+    failed: usize,
+    /// How often a request of it was sent again.
+    retries: usize,
 }
 
 #[cfg_attr(feature = "headless", derive(Clone))]
@@ -75,8 +92,8 @@ pub(crate) struct App {
     pub(crate) width: usize,
     pub(crate) height: usize,
     pub(crate) session: Arc<Session>,
-    /// Whether the terminal can draw a panel behind text, and whether it has room for the framed
-    /// header: read by the blocks as they are drawn, since another terminal can draw them again.
+    /// Whether the terminal can draw a panel behind text, and whether it has room for the
+    /// logo: read by the blocks as they are drawn, since another terminal can draw them again.
     panels: Arc<AtomicBool>,
     tall: Arc<AtomicBool>,
     pub(crate) began: Instant,
@@ -102,6 +119,22 @@ pub(crate) struct App {
     /// Whether folded rows show: read by the blocks as they are drawn.
     open: Arc<AtomicBool>,
     pub(crate) composer: Composer,
+    pub(crate) effort: Option<String>,
+    /// What the transcript shows only a part of, the newest first, and how many of those are of the
+    /// last turn.
+    pub(crate) folds: VecDeque<Fold>,
+    /// An effort asked for that Core has yet to confirm. What is sent after it has it.
+    pub(crate) asked_effort: Option<String>,
+    /// `/compact` was asked for, and its turn has yet to begin.
+    pub(crate) compact_asked: bool,
+    /// What the person said beside a no, until the call it was for says that it was refused.
+    refused: Option<String>,
+    /// The changes they allowed that stand whole in the transcript, until they are made.
+    allowed_whole: Option<Vec<Change>>,
+    /// What the person allowed until the session ends.
+    pub(crate) allowed: Vec<String>,
+    /// The list that is open under the composer, which has the keys.
+    pub(crate) panel: Option<Panel>,
     /// The row marked among what `/` and `@` offer.
     pub(crate) offered: usize,
     /// The person closed the list of what is offered, until the text changes.
@@ -126,14 +159,16 @@ pub(crate) struct App {
     pub(crate) later: VecDeque<String>,
     pub(crate) approvals: VecDeque<Approval>,
     pub(crate) usage: Usage,
-    pub(crate) last: Option<(bool, Duration)>,
     /// How the last turn ended, until a key says that the person saw it.
     unseen: Option<Attention>,
     pub(crate) watch: Watch,
     last_answer: Option<String>,
-    pub(crate) quitting: Option<Instant>,
-    /// A word for the person in the composer's border, and until when.
-    pub(crate) notice: Option<(String, Instant)>,
+    /// When a key that leaves was pressed first, and which one.
+    pub(crate) quitting: Option<(Instant, &'static str)>,
+    /// Another session is to begin once this one is over.
+    pub(crate) anew: bool,
+    /// A word for the person in the lower rule, and since when.
+    pub(crate) notice: Option<(Tone, String, Instant)>,
     pub(crate) outbox: Vec<Request>,
 }
 
@@ -162,6 +197,14 @@ impl App {
             away: false,
             open: Arc::default(),
             composer: Composer::default(),
+            effort: session.effort.clone(),
+            folds: VecDeque::new(),
+            asked_effort: None,
+            compact_asked: false,
+            refused: None,
+            allowed_whole: None,
+            allowed: vec![],
+            panel: None,
             offered: 0,
             dismissed: false,
             deleting: false,
@@ -179,11 +222,11 @@ impl App {
             later: VecDeque::new(),
             approvals: VecDeque::new(),
             usage: session.usage,
-            last: None,
             unseen: None,
             watch: Watch::new(session.alerts),
             last_answer: None,
             quitting: None,
+            anew: false,
             notice: None,
             outbox: vec![],
             session: Arc::new(session),
@@ -212,10 +255,18 @@ impl App {
             }
         }
         if session.resumed {
-            self.note("resumed".into());
+            let mut said = "resumed".to_string();
+            if session.before > 0 {
+                let more = cells::count(session.before, "earlier message");
+                said.push_str(&format!(" · {more} not shown"));
+            }
+            if let Some(left) = &session.left {
+                said.push_str(&format!(" · {left}"));
+            }
+            self.note(said);
         }
         for note in &session.notes {
-            self.noted(format!("warning: {note}"));
+            self.warned(note.clone());
         }
         if let Some(prompt) = &session.prompt {
             self.composer.remember(prompt);
@@ -223,7 +274,7 @@ impl App {
         }
     }
 
-    /// Whether the window has room for the framed header.
+    /// Whether the window has room for the logo.
     pub(crate) fn tall(&self) -> bool {
         self.tall.load(Ordering::Relaxed)
     }
@@ -236,7 +287,7 @@ impl App {
         let header = self.header();
         self.pending.push(header);
         for note in std::mem::take(&mut self.held) {
-            self.note(note);
+            self.warned(note);
         }
     }
 
@@ -284,6 +335,10 @@ impl App {
             return;
         }
         self.page.clear();
+        for fold in &mut self.folds {
+            fold.here = false;
+        }
+        self.open.store(false, Ordering::Relaxed);
         self.past.extend(self.said.drain(..));
         let over = self.past.len().saturating_sub(self.session.keep);
         self.past.drain(..over);
@@ -293,17 +348,19 @@ impl App {
         self.push(Block::new(move |width| cells::note(&text, width)));
     }
 
-    /// A note of the session's own. While the header is still live, it waits under it.
-    fn noted(&mut self, text: String) {
+    /// Something the person should know of. While the header is still live, it waits under it.
+    fn warned(&mut self, text: String) {
         if self.greeted {
-            self.note(text);
+            self.push(Block::new(move |width| cells::warning(&text, width)));
         } else {
             self.held.push(text);
         }
     }
 
-    fn error(&mut self, text: String) {
-        self.push(Block::new(move |width| cells::error(&text, width)));
+    fn error(&mut self, text: String, next: Option<String>) {
+        self.push(Block::new(move |width| {
+            cells::error(&text, next.as_deref(), width)
+        }));
     }
 
     /// What finished since it was last asked for, to print.
@@ -316,17 +373,33 @@ impl App {
         self.pending.clone_from(&self.page);
     }
 
-    pub(crate) fn toggle_open(&mut self) -> Option<Action> {
-        // Before the first turn there is nothing folded to show.
-        if self.page.is_empty() {
+    /// Opens what is folded in the last turn, or folds it again. Where it has nothing folded, what is
+    /// folded before it is listed.
+    pub(crate) fn toggle_open(&mut self, now: Instant) -> Option<Action> {
+        self.refold();
+        if !self.hiding().any(|fold| fold.here) {
+            self.open_panel(List::Folds, now);
             return None;
         }
-        self.open.fetch_xor(true, Ordering::Relaxed);
+        let opened = !self.open.fetch_xor(true, Ordering::Relaxed);
+        let more = self.hiding().any(|fold| !fold.here);
+        self.notice(
+            match (opened, more) {
+                (true, true) => "ctrl+o folds it again · /open lists older ones".into(),
+                (true, false) => "ctrl+o folds it again".into(),
+                (false, _) => "folded".into(),
+            },
+            now,
+        );
         Some(Action::TurnPage)
     }
 
     /// The person sends `text`: the next prompt, or words for the turn running.
     pub(crate) fn say(&mut self, text: String, now: Instant) {
+        if self.makes_room() {
+            self.later.push_back(text);
+            return;
+        }
         if self.turn.is_some() {
             self.told.push_back(text.clone());
         } else {
@@ -338,17 +411,25 @@ impl App {
         self.outbox.push(Request::Say(text));
     }
 
+    /// Whether the turn that runs, or the one about to, only makes room and so reads nothing.
+    pub(crate) fn makes_room(&self) -> bool {
+        self.compact_asked || self.turn.as_ref().is_some_and(|turn| turn.compacts)
+    }
+
     fn begin(&mut self, now: Instant) {
-        self.last = None;
         self.unseen = None;
         self.turn = Some(Turn {
             since: now,
             started: false,
             stopping: false,
+            // Core does what it is asked in order.
+            effort: self.asked_effort.clone().or_else(|| self.effort.clone()),
+            compacts: false,
             calls: 0,
             used: self.usage,
-            called: Duration::ZERO,
-            calling: None,
+            files: BTreeSet::new(),
+            failed: 0,
+            retries: 0,
         });
     }
 
@@ -397,18 +478,22 @@ impl App {
             self.retrying = None;
         }
         match event {
-            Event::TurnStarted => {
+            Event::TurnStarted | Event::CompactStarted => {
                 if self.turn.is_none() {
                     self.begin(now);
                 }
+                let compacts = event == Event::CompactStarted;
                 if let Some(turn) = &mut self.turn {
                     turn.started = true;
+                    turn.compacts = compacts;
                 }
+                // Another turn can begin between the asking and this.
+                self.compact_asked &= !compacts;
             }
             Event::Thinking(text) => {
                 // A thought after words belongs to the next part of the answer.
                 self.answer_over();
-                let thought = self.thought.get_or_insert_with(|| Thought::new(now));
+                let thought = self.thought.get_or_insert_default();
                 thought.more(&text);
             }
             Event::Text(text) => {
@@ -437,7 +522,6 @@ impl App {
                         }
                     }
                 }
-                self.time_calls(now);
             }
             Event::Output { id, text } => {
                 if let Some(call) = self.calls.iter_mut().find(|call| call.id == id) {
@@ -449,13 +533,11 @@ impl App {
                 if let Some(call) = call.filter(|call| !call.background) {
                     call.background = true;
                     let (tool, cwd) = (call.tool.clone(), self.session.cwd.clone());
-                    self.push(Block::new(move |width| {
-                        tool::backgrounded(&tool, &cwd, width)
-                    }));
+                    let block = Block::new(move |width| tool::backgrounded(&tool, &cwd, width));
+                    self.push(block.call());
                 }
-                self.time_calls(now);
             }
-            Event::Finished { id, finish } => self.finished(&id, finish, now),
+            Event::Finished { id, finish } => self.finished(&id, finish),
             Event::Heard(text) => {
                 let same = |told: &String| told.trim() == text.trim();
                 if let Some(at) = self.opening.iter().position(same) {
@@ -482,29 +564,53 @@ impl App {
                     back.extend(self.later.drain(..));
                 }
                 self.give_back(&back);
-                self.error(why);
+                self.error(why, Some("Your message is in the box again.".into()));
             }
             Event::Usage(usage) => self.usage = usage,
             Event::Compacting => {
                 self.words_over();
                 self.compacting = true;
             }
-            Event::Compacted(how) => {
+            Event::Compacted { how, summary } => {
                 self.compacting = false;
-                self.push(Block::new(move |width| cells::compacted(how, width)));
+                self.push_compacted(how, summary);
             }
-            Event::Retrying(why) => self.retrying = Some(why),
+            Event::Retrying(why) => {
+                self.retrying = Some(why);
+                if let Some(turn) = &mut self.turn {
+                    turn.retries += 1;
+                }
+            }
             Event::Ask(ask) => {
                 self.words_over();
+                // The card says there what its keys do.
+                self.notice = None;
                 self.approvals.push_back(Approval::new(ask));
             }
             Event::Withdrawn { id } => {
+                let unsent = self.unsent(|ask| ask.id == id);
                 self.approvals.retain(|approval| approval.ask.id != id);
+                self.give_back_unsent(&unsent);
             }
-            Event::Note(text) => self.noted(text),
-            Event::Error(text) => {
+            Event::Note(text) => self.note(text),
+            Event::Warning(text) => self.warned(text),
+            // The rule over the composer says it, and from when on.
+            Event::Effort(effort) => {
+                self.asked_effort = None;
+                self.effort = Some(effort).filter(|effort| !effort.is_empty());
+            }
+            Event::Error { text, cause } => {
                 self.words_over();
-                self.error(text);
+                let session = Arc::clone(&self.session);
+                let compacts = self.makes_room();
+                self.push(Block::new(move |width| {
+                    failure::rows(&text, cause, &session, compacts, width)
+                }));
+                // It could not even begin, so no end of it will send what waits.
+                if self.turn.is_none() && std::mem::take(&mut self.compact_asked) {
+                    let kept: Vec<String> = self.later.drain(..).collect();
+                    self.give_back(&kept);
+                }
             }
             Event::TurnEnded { end, unread } => self.ended(end, unread, now),
             Event::Quit => return Some(Action::Quit),
@@ -512,23 +618,12 @@ impl App {
         None
     }
 
-    /// The time calls run with the model waiting for them, which its rate leaves out.
-    fn time_calls(&mut self, now: Instant) {
-        let runs = self.calls.iter().any(|call| !call.background);
-        let Some(turn) = &mut self.turn else {
-            return;
-        };
-        match (runs, turn.calling) {
-            (true, None) => turn.calling = Some(now),
-            (false, Some(since)) => {
-                turn.called += now.saturating_duration_since(since);
-                turn.calling = None;
-            }
-            _ => {}
-        }
+    /// How many commands run in the background.
+    pub(crate) fn behind(&self) -> usize {
+        self.calls.iter().filter(|call| call.background).count()
     }
 
-    fn finished(&mut self, id: &str, finish: Finish, now: Instant) {
+    fn finished(&mut self, id: &str, finish: Finish) {
         let Some(at) = self.calls.iter().position(|call| call.id == id) else {
             return;
         };
@@ -536,27 +631,102 @@ impl App {
         if !self.calls[at].background {
             self.words_over();
         }
-        let tool = self.calls.remove(at).tool;
-        self.time_calls(now);
+        if self.calls[at].background {
+            let before = self.calls[..at].iter().filter(|call| call.background);
+            let place = before.count();
+            self.unlisted(place);
+        }
+        let call = self.calls.remove(at);
+        let finish = match finish {
+            // The person ended it, which is no failure of its own.
+            Finish::Ran { code, output, .. } if call.stopping && !(0..=128).contains(&code) => {
+                Finish::Stopped(output)
+            }
+            Finish::Declined(None) => Finish::Declined(self.refused.take()),
+            finish => finish,
+        };
+        let (tool, since) = (call.tool, call.since);
+        // One that an earlier turn left in the background is not this one's.
+        if let Some(turn) = self.turn.as_mut().filter(|turn| since >= turn.since) {
+            match (&tool, &finish) {
+                (Tool::Patch { changes }, Finish::Patched) => {
+                    turn.files
+                        .extend(changes.iter().map(|own| own.path.clone()));
+                }
+                (_, Finish::Failed(_)) => turn.failed += 1,
+                (_, Finish::Ran { code, .. }) if *code != 0 => turn.failed += 1,
+                _ => {}
+            }
+        }
         if !matches!(tool, Tool::Read { .. }) {
             self.stale = true;
             self.files.changed();
         }
-        let tight = matches!((&tool, &finish), (Tool::Read { .. }, Finish::Read(_)));
+        if let (Tool::Patch { changes }, Finish::Patched) = (&tool, &finish)
+            && self.allowed_whole.take_if(|own| own == changes).is_some()
+        {
+            let (changes, cwd) = (changes.clone(), self.session.cwd.clone());
+            self.push(Block::new(move |width| tool::made(&changes, &cwd, width)).call());
+            return;
+        }
+        self.push_call(tool, finish);
+    }
+
+    /// Older context was replaced: what stands in its place is folded under the row that says so.
+    fn push_compacted(&mut self, how: Compacted, summary: Option<String>) {
+        let summary: Option<Arc<str>> = summary.map(Into::into);
+        let note = summary.as_deref().map(thought::first).unwrap_or_default();
+        let open = Arc::clone(&self.open);
+        let folds = summary.is_some();
+        let own = summary.clone();
+        let whole = Block::new(move |width| cells::compacted(how, own.as_deref(), width, true));
+        self.push(Block::new(move |width| {
+            cells::compacted(how, summary.as_deref(), width, open.load(Ordering::Relaxed))
+        }));
+        if folds {
+            self.remember_fold("Summary".into(), whole.draw, note, |_| true);
+        }
+    }
+
+    /// A call that ended goes into the transcript.
+    fn push_call(&mut self, tool: Tool, finish: Finish) {
+        let (name, note) = (tool.told(), finish.told());
         let (open, cwd) = (Arc::clone(&self.open), self.session.cwd.clone());
-        let block = Block::new(move |width| {
-            tool::finished(&tool, &finish, &cwd, width, open.load(Ordering::Relaxed))
+        let call = Arc::new((tool, finish));
+        let drawn = {
+            let (call, cwd) = (Arc::clone(&call), cwd.clone());
+            move |width, open| tool::finished(&call.0, &call.1, &cwd, width, open)
+        };
+        let whole = Block::new({
+            let drawn = drawn.clone();
+            move |width| drawn(width, true)
         });
-        self.push(block.tight(tight));
+        self.push(
+            Block::new(move |width| {
+                tool::finished(&call.0, &call.1, &cwd, width, open.load(Ordering::Relaxed))
+            })
+            .call(),
+        );
+        let hides = move |width| drawn(width, false) != drawn(width, true);
+        self.remember_fold(name, whole.draw, note, hides);
     }
 
     /// What the model was thinking is over: kept in the transcript.
     fn thought_over(&mut self) {
         if let Some(text) = self.thought.take().and_then(Thought::end) {
             let open = Arc::clone(&self.open);
+            let text: Arc<str> = text.into();
+            let own = Arc::clone(&text);
+            let whole = Block::new(move |width| thought::kept(&own, width, true));
+            let note = thought::first(&text);
+            let hides = {
+                let text = Arc::clone(&text);
+                move |width| thought::folds(&text, width)
+            };
             self.push(Block::new(move |width| {
                 thought::kept(&text, width, open.load(Ordering::Relaxed))
             }));
+            self.remember_fold("Thought".into(), whole.draw, note, hides);
         }
     }
 
@@ -578,7 +748,10 @@ impl App {
 
     fn ended(&mut self, end: End, unread: Vec<String>, now: Instant) {
         self.words_over();
+        // What was said while it ran may be true no more.
+        self.notice = None;
         self.compacting = false;
+        let unsent = self.unsent(|_| true);
         self.approvals.clear();
         // A call the turn's end cut off never says how it ended.
         let (background, cut): (Vec<_>, Vec<_>) = std::mem::take(&mut self.calls)
@@ -586,28 +759,26 @@ impl App {
             .partition(|call| call.background);
         self.calls = background;
         for call in cut {
-            let (cwd, open) = (self.session.cwd.clone(), Arc::clone(&self.open));
             let stopped = Finish::Stopped(call.printed());
-            self.push(Block::new(move |width| {
-                let open = open.load(Ordering::Relaxed);
-                tool::finished(&call.tool, &stopped, &cwd, width, open)
-            }));
+            self.push_call(call.tool, stopped);
         }
-        self.time_calls(now);
+        self.refused = None;
+        self.allowed_whole = None;
         if let Some(turn) = self.turn.take() {
             let took = now.saturating_duration_since(turn.since);
             let used = |of: fn(&Usage) -> u64| of(&self.usage).saturating_sub(of(&turn.used));
             let tally = Tally {
                 end,
                 took,
-                wrote: took.saturating_sub(turn.called),
+                files: turn.files.len(),
                 calls: turn.calls,
+                failed: turn.failed,
+                retries: turn.retries,
                 input: used(|usage| usage.input),
                 cached: used(|usage| usage.cached),
                 output: used(|usage| usage.output),
             };
             self.push(Block::new(move |width| cells::tally(&tally, width)));
-            self.last = Some((end == End::Done, took));
             self.unseen = match end {
                 End::Done => Some(Attention::Done),
                 End::Failed => Some(Attention::Failed),
@@ -633,10 +804,18 @@ impl App {
                 self.say(next, now);
             }
             self.give_back(&unread);
+            self.give_back_unsent(&unsent);
+            return;
+        }
+        if self.compact_asked {
+            // What waits is for the end of that one, which cut this one short.
+            self.give_back(&unread);
+            self.give_back_unsent(&unsent);
             return;
         }
         let kept: Vec<String> = unread.into_iter().chain(self.later.drain(..)).collect();
         self.give_back(&kept);
+        self.give_back_unsent(&unsent);
     }
 
     /// `texts` in the composer again, above what is typed there.
@@ -653,24 +832,104 @@ impl App {
         self.composer.restore(&whole);
     }
 
+    /// Words for a card that is gone, under what is typed: whoever still writes them goes on there.
+    fn give_back_unsent(&mut self, texts: &[String]) {
+        if texts.is_empty() {
+            return;
+        }
+        let typed = self.composer.text();
+        let draft = (!typed.trim().is_empty()).then_some(typed);
+        let whole: Vec<String> = draft.into_iter().chain(texts.iter().cloned()).collect();
+        self.composer.restore(&whole.join("\n"));
+    }
+
     /// The approval in front takes `picked`.
     pub(crate) fn picked(&mut self, picked: Picked) {
-        let Some(approval) = self.approvals.pop_front() else {
+        let Some(mut approval) = self.approvals.pop_front() else {
             return;
         };
+        // Something they had begun to say, and did not send with this answer.
+        let unsent: Vec<String> = approval.unsent().into_iter().collect();
+        if picked != Picked::Stop {
+            unsent.iter().for_each(|text| self.composer.remember(text));
+        }
         let (allow, why) = match &picked {
-            Picked::Yes => (true, None),
+            Picked::Yes | Picked::Lasting => (true, None),
             Picked::No(why) => (false, why.clone()),
             Picked::Stop => (false, None),
         };
+        // The reply to a request for permissions has no place for words, so they are told to the
+        // turn.
+        let facts = approval.ask.subject == Subject::Facts;
+        if let (Picked::Lasting, Some(what)) = (&picked, &approval.ask.lasting) {
+            let what = match &approval.ask.subject {
+                Subject::Command(command) if what.starts_with("this ") => {
+                    let mut said = crate::printable::one_row(command.trim());
+                    let own = self.session.cwd.to_string_lossy();
+                    for (name, value) in &approval.ask.facts {
+                        match name.as_str() {
+                            "in" if *value != own => said.push_str(&format!(" · in {value}")),
+                            "runs" => said.push_str(&format!(" · {value}")),
+                            _ => {}
+                        }
+                    }
+                    said
+                }
+                // Both names of a file that moves: the yes is for both.
+                Subject::Changes(changes) => {
+                    let paths = changes
+                        .iter()
+                        .flat_map(|c| std::iter::once(&c.path).chain(c.moved_to.as_ref()))
+                        .map(|path| tool::near(path, &self.session.cwd));
+                    paths.collect::<Vec<_>>().join(", ")
+                }
+                _ => what.clone(),
+            };
+            self.note(format!("allowed until the session ends: {what}"));
+            self.allowed.push(what);
+        }
+        if !facts {
+            self.refused = why.clone();
+        }
+        if let Subject::Changes(changes) = &approval.ask.subject
+            && allow
+            && approval.printed
+        {
+            self.allowed_whole = Some(changes.clone());
+        }
+        let (why, told) = if facts { (None, why) } else { (why, None) };
+        // First, or the model could go on before they come, and what it began would be cut off.
+        if let Some(told) = told.filter(|_| self.turn.is_some()) {
+            self.told.push_back(told.clone());
+            self.outbox.push(Request::Say(told));
+        }
+        if facts && allow {
+            let granted = approval.ask.facts.iter();
+            let granted = granted.filter(|(name, _)| !matches!(name.as_str(), "why" | "in"));
+            let granted: Vec<String> = granted
+                .map(|(_, value)| value.lines().collect::<Vec<_>>().join(", "))
+                .collect();
+            self.note(format!("allowed for this turn: {}", granted.join(", ")));
+        }
         self.outbox.push(Request::Answer {
             id: approval.ask.id,
             allow,
+            lasting: picked == Picked::Lasting,
             why,
         });
         if picked == Picked::Stop {
+            self.give_back_unsent(&unsent);
             self.interrupt();
         }
+    }
+
+    /// The words for a card that goes away while they are written.
+    fn unsent(&mut self, goes: impl Fn(&crate::Ask) -> bool) -> Vec<String> {
+        let cards = self.approvals.iter_mut();
+        cards
+            .filter(|card| goes(&card.ask))
+            .filter_map(Approval::unsent)
+            .collect()
     }
 
     /// The approval in front, by its number.
@@ -683,7 +942,7 @@ impl App {
         if let Some(front) = self.approvals.front_mut()
             && Some(front.ask.id) == card
         {
-            front.drawn(now);
+            front.drawn(now, !self.composer.is_empty());
         }
     }
 
@@ -712,6 +971,9 @@ impl App {
         self.width = usize::from(width).max(1);
         self.height = usize::from(height).max(1);
         self.tall.store(self.height >= TALL, Ordering::Relaxed);
+        if self.panel.is_some_and(|open| open.list == List::Folds) {
+            self.refold();
+        }
     }
 
     /// The draft, for the person's editor. What comes back to the composer meanwhile waits there.
@@ -768,6 +1030,7 @@ impl App {
             && self.told.is_empty()
             && self.opening.is_empty()
             && self.later.is_empty()
+            && !self.compact_asked
             && self.composer.is_empty()
             && self.outbox.is_empty()
             && self.unseen != Some(Attention::Failed)
@@ -783,11 +1046,15 @@ impl App {
     pub(crate) fn frame(&mut self, now: Instant) {
         if self
             .quitting
-            .is_some_and(|at| now.saturating_duration_since(at) >= AGAIN)
+            .is_some_and(|(at, _)| now.saturating_duration_since(at) >= AGAIN)
         {
             self.quitting = None;
         }
-        if self.notice.as_ref().is_some_and(|(_, until)| now >= *until) {
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|(.., since)| now.saturating_duration_since(*since) >= STAYS)
+        {
             self.notice = None;
         }
         if let Some(thought) = &mut self.thought {
@@ -799,9 +1066,10 @@ impl App {
         self.print_tall_approval();
     }
 
-    /// The rows a card may take, over the footer.
+    /// The rows a card may take. In a low window it has the footer's and the blank ones too.
     pub(crate) fn card_room(&self) -> usize {
-        self.height.saturating_sub(4)
+        self.height
+            .saturating_sub(if self.height < 20 { 1 } else { 3 })
     }
 
     /// A request the card has no room for goes whole into the transcript.
@@ -817,10 +1085,7 @@ impl App {
         front.printed = true;
         let ask = front.ask.clone();
         self.push(Block::new(move |width| {
-            let mut rows = vec![crate::text::Line::styled(
-                crate::printable::one_row(&ask.title),
-                crate::style::waiting().patch(crate::style::bold()),
-            )];
+            let mut rows = vec![crate::approval::title(&ask.title)];
             rows.extend(crate::approval::body(&ask, &session.cwd, width));
             rows
         }));
@@ -835,10 +1100,29 @@ impl App {
         drawing || settling || self.turn.is_some()
     }
 
-    /// What is said to a person who leaves a session that goes on.
+    /// Whether there is a session to come back to: Core saves it with its first message.
+    pub(crate) fn saved(&self) -> bool {
+        self.session.resumed || !self.said.is_empty() || !self.past.is_empty()
+    }
+
+    /// What is said to a person who leaves a session that goes on, or that has nothing left to do and
+    /// so ends by itself.
     pub(crate) fn detached(&self) -> String {
+        if self.resting() && self.behind() == 0 {
+            // A command can have left a server behind that only Core knows of.
+            return match self.saved() {
+                true => format!(
+                    "The session is saved, and ends by itself once nothing it started still runs.\n\
+                     Come back: {}\nEnd it sooner: {}{}",
+                    self.session.resume(),
+                    self.session.stop(),
+                    self.check_first()
+                ),
+                false => "Nothing was said yet, so there is nothing to come back to.".into(),
+            };
+        }
         format!(
-            "The session goes on without this terminal.\nCome back: {}\nEnd it:    {}",
+            "Skel works on without this terminal.\nCome back: {}\nEnd it:    {}",
             self.session.resume(),
             self.session.stop()
         )
@@ -847,8 +1131,46 @@ impl App {
     /// What is said once the terminal is the person's again.
     pub(crate) fn farewell(&self) -> Option<String> {
         // Before the first prompt there is nothing to come back to.
-        self.greeted
-            .then(|| format!("Resume this session: {}", self.session.resume()))
+        let back = self
+            .saved()
+            .then(|| format!("Come back: {}", self.session.resume()));
+        let mut said = back?;
+        if let Some(ends) = self.ends() {
+            said.insert_str(0, &format!("Stopped with the session: {ends}\n"));
+        }
+        said.push_str(self.check_first());
+        Some(said)
+    }
+
+    /// What the command that comes back says in the person's name, where it does.
+    fn check_first(&self) -> &'static str {
+        match self.session.confirms {
+            Some(_) => {
+                "\nBefore you come back, check that paid usage is still off. The --verified option \
+                 tells Skel that you did; Skel cannot check it."
+            }
+            None => "",
+        }
+    }
+
+    /// The commands in the background, which end when the session does.
+    fn ends(&self) -> Option<String> {
+        let mut behind = self.calls.iter().filter(|call| call.background);
+        let first = behind.next()?;
+        Some(match behind.count() {
+            0 => crate::wrap::cut(&first.tool.told(), 32),
+            more => format!("{} commands", more + 1),
+        })
+    }
+
+    /// What is said once a key that leaves was pressed: that it takes another, and what would stop.
+    pub(crate) fn leaving(&self) -> Vec<String> {
+        let key = self.quitting.map_or("ctrl+c", |(_, key)| key);
+        let again = format!("{key} again to leave");
+        match self.ends() {
+            Some(ends) => vec![format!("{again} · stops {ends}"), again],
+            None => vec![again],
+        }
     }
 }
 

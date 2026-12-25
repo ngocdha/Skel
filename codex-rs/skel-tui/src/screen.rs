@@ -23,21 +23,21 @@ pub(crate) type Draw = Arc<dyn Fn(usize) -> Vec<Line> + Send + Sync>;
 #[derive(Clone)]
 pub(crate) struct Block {
     pub(crate) draw: Draw,
-    /// Two of these in a row have no blank row between them.
-    pub(crate) tight: bool,
+    /// A call: two of these in a row that are drawn in one row each have no blank row between them.
+    pub(crate) call: bool,
 }
 
 impl Block {
     pub(crate) fn new(draw: impl Fn(usize) -> Vec<Line> + Send + Sync + 'static) -> Self {
         Self {
             draw: Arc::new(draw),
-            tight: false,
+            call: false,
         }
     }
 
     #[must_use]
-    pub(crate) fn tight(self, tight: bool) -> Self {
-        Self { tight, ..self }
+    pub(crate) fn call(self) -> Self {
+        Self { call: true, ..self }
     }
 }
 
@@ -174,12 +174,16 @@ impl<W: Write> Screen<W> {
             if lines.is_empty() {
                 continue;
             }
-            if self.owed && !block.tight {
+            let tight = block.call && lines.len() == 1;
+            if self.owed && !tight {
                 out.push(Line::default());
             }
-            out.extend(lines.into_iter().flat_map(|line| fit(line, width)));
-            self.owed = block.tight;
-            if !block.tight {
+            out.extend(lines.into_iter().flat_map(|line| match line.whole {
+                true => vec![line],
+                false => fit(line, width),
+            }));
+            self.owed = tight;
+            if !tight {
                 out.push(Line::default());
             }
         }

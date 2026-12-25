@@ -102,7 +102,7 @@ fn git(cwd: &Path, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&within(git, WAIT)?).into_owned())
 }
 
-fn parse(status: &str) -> Git {
+pub(crate) fn parse(status: &str) -> Git {
     let mut git = Git::default();
     let mut commit = "";
     for line in status.lines() {

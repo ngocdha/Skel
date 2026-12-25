@@ -35,6 +35,17 @@ pub async fn runs(_home: &Path, _thread: ThreadId) -> anyhow::Result<bool> {
     Ok(false)
 }
 
+pub struct Runs {
+    pub thread: ThreadId,
+    pub profile: String,
+    pub cwd: PathBuf,
+    pub attached: bool,
+}
+
+pub async fn running(_home: &Path) -> anyhow::Result<(Vec<Runs>, Vec<ThreadId>)> {
+    Ok((vec![], vec![]))
+}
+
 pub async fn left(
     _home: &Path,
     _cwd: &Path,

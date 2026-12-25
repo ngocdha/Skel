@@ -114,6 +114,12 @@ fn the_command_names_the_same_session_each_time() {
              --verified-chatgpt-account=l --session-id={thread}"
         )
     );
+    // The person has to say again what they checked.
+    let again = whole.again(thread);
+    assert!(
+        again.contains(" --verified-team-credits-disabled "),
+        "{again}"
+    );
     // Another terminal that has it by now keeps it from a connection made again.
     let named = Remote {
         resume: Resume::Thread(thread),

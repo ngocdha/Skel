@@ -32,7 +32,7 @@ pub(crate) fn take() -> io::Result<Taken> {
         look: Look {
             size,
             typed: ground.typed,
-            paint: Paint::detect(ground.light),
+            paint: Paint::detect(ground.light, ground.colour),
             way: attention::way(env),
             ascii: attention::garbles(env),
             tmux: env("TMUX").is_some_and(|set| !set.is_empty()),
@@ -67,7 +67,9 @@ pub(crate) fn show(downs: impl Iterator<Item = Down>, up: &dyn Fn(Up) -> bool) -
                 let _ = write(&text);
             }
             Down::Copy(text) => {
-                up(Up::Copied(clipboard::copy(&text)));
+                let env = |name: &str| std::env::var(name).ok();
+                let told = clipboard::copy(&text, &env, &clipboard::runs, &terminal::say);
+                up(Up::Copied(told));
             }
             Down::Editor(text) => {
                 let text = terminal::editor(&text);

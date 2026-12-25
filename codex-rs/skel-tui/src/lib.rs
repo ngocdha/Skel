@@ -3,7 +3,7 @@
 //!
 //! The screen, the composer, the file mentions and the pacing of a streamed answer are forked
 //! from the interface of [Localix CLI](https://github.com/localixai/localix-cli) at `e3b60d9`
-//! (MIT). The framed header, editor and two-row footer follow
+//! (MIT). The header, the composer's borders and the footer began after
 //! [pi-open-tui](https://github.com/OldSuns/pi-open-tui) at `6b52d27` (MIT). See the `NOTICE`.
 //!
 //! One thread owns the terminal. Finished blocks go into the terminal's own scrollback once, and
@@ -17,6 +17,7 @@ mod attention;
 mod cells;
 mod clipboard;
 mod composer;
+mod failure;
 mod footer;
 mod git;
 mod header;
@@ -29,13 +30,18 @@ mod logo;
 mod markdown;
 mod mend;
 mod mention;
-mod motion;
 mod pace;
+mod panel;
 mod printable;
 mod relay;
+mod saved;
 mod screen;
+mod status;
+#[cfg(feature = "headless")]
+pub mod still;
 mod style;
 mod terminal;
+mod terms;
 mod text;
 mod thought;
 mod tool;
@@ -49,6 +55,9 @@ pub use printable::printable;
 pub use relay::Left;
 #[cfg(unix)]
 pub use relay::attach;
+pub use saved::Runs;
+pub use saved::Saved;
+pub use saved::sessions;
 pub use terminal::lend;
 pub use terminal::recover;
 pub use terminal::restore;
@@ -73,16 +82,51 @@ pub struct Session {
     pub profile: String,
     pub model: String,
     pub effort: Option<String>,
+    /// The efforts that the person can choose from while the session runs, the least first, each
+    /// with what the model's catalog says of it.
+    pub efforts: Vec<(String, String)>,
     /// Where requests go: `api.deepseek.com`, `this device · 127.0.0.1:8001`.
     pub route: String,
     pub sandbox: String,
     pub approvals: String,
+    /// Commands can use the network.
+    pub network: bool,
+    /// They can use Unix sockets, such as Docker's.
+    pub sockets: bool,
+    /// The folders that commands may write; `None` is everywhere.
+    pub writable: Option<Vec<PathBuf>>,
+    /// What a policy of its own kind lets the person be asked for.
+    pub asked_for: Vec<String>,
+    /// The features that are on and that not every session has.
+    pub features: Vec<String>,
+    /// The files whose instructions the model has.
+    pub instructions: Vec<PathBuf>,
+    /// The project's own settings that were not read, and why.
+    pub unread: Option<String>,
+    /// How many files in Skel's home have rules for commands.
+    pub rules: usize,
+    /// The sampling temperature that is asked for.
+    pub temperature: Option<String>,
+    /// The variable that holds the server's key.
+    pub key: Option<String>,
+    /// The command that signs in, for a route that has a login instead, and the account's label.
+    pub login: Option<String>,
+    pub account: Option<String>,
+    /// The server is on this machine.
+    pub device: bool,
+    /// Whether the model can be shown images by naming a file, where that is known.
+    pub images: Option<bool>,
+    /// The file that the session is saved in.
+    pub file: Option<PathBuf>,
     pub cwd: PathBuf,
     /// The shell that started Skel is in another folder, so a resume has to name this one.
     pub elsewhere: bool,
     /// The host that the person reached this machine by, with `skel --ssh`.
     pub via: Option<String>,
     pub thread_id: String,
+    /// The model's context window, and whether nobody said how large it is.
+    pub window: Option<u64>,
+    pub assumed: bool,
     /// The tokens at which older context is replaced, which the model's own meter counts against.
     pub limit: Option<u64>,
     /// The share of the limit, in percent, from which the model is asked to checkpoint.
@@ -91,6 +135,10 @@ pub struct Session {
     pub usage: Usage,
     /// The session goes on from an earlier run.
     pub resumed: bool,
+    /// What of it is other than the profile says, because it was left so.
+    pub left: Option<String>,
+    /// How many messages there are before those shown again.
+    pub before: usize,
     /// What was said earlier in it, oldest first.
     pub earlier: Vec<Said>,
     /// Warnings to show once.
@@ -104,6 +152,10 @@ pub struct Session {
     pub alerts: Alerts,
     /// The session can go on without a terminal.
     pub detachable: bool,
+    /// `/new` can begin another session in this one's place.
+    pub renews: bool,
+    /// What the person has to confirm again on the command line to come back, as the options say it.
+    pub confirms: Option<String>,
     /// How many messages from before the last turn a terminal that comes later shows again.
     pub keep: usize,
 }
@@ -111,13 +163,16 @@ pub struct Session {
 impl Session {
     /// The command that resumes the session from the folder Skel was started in.
     pub(crate) fn resume(&self) -> String {
-        let (profile, id) = (&self.profile, &self.thread_id);
+        let (profile, id) = (named(&self.profile), &self.thread_id);
+        let more = self.confirms.as_ref().map(|own| format!(" {own}"));
+        let more = more.unwrap_or_default();
         if let Some(host) = &self.via {
             // From another machine the session brings its folder itself.
             let host = quoted(host);
-            return format!("skel --ssh {host} --profile {profile} resume {id}");
+            return format!("skel --ssh {host} {profile}{more} resume {id}");
         }
-        let command = |cd: &str| format!("skel resume --profile {profile}{cd} {id}");
+        let detachable = if self.detachable { " --detachable" } else { "" };
+        let command = |cd: &str| format!("skel resume {profile}{more}{detachable}{cd} {id}");
         if !self.elsewhere {
             return command("");
         }
@@ -128,6 +183,23 @@ impl Session {
         }
     }
 
+    /// The command that begins another session like this one, in its folder.
+    pub(crate) fn begin(&self) -> String {
+        let profile = named(&self.profile);
+        let more = self.confirms.as_ref().map(|own| format!(" {own}"));
+        let more = more.unwrap_or_default();
+        let cwd = quoted(&self.cwd.to_string_lossy());
+        if let Some(host) = &self.via {
+            return format!("skel --ssh {} {profile}{more} --cd {cwd}", quoted(host));
+        }
+        let detachable = if self.detachable { " --detachable" } else { "" };
+        let cd = match self.elsewhere {
+            true => format!(" --cd {cwd}"),
+            false => String::new(),
+        };
+        format!("skel {profile}{more}{detachable}{cd}")
+    }
+
     /// The command that ends the session while it runs without a terminal.
     pub(crate) fn stop(&self) -> String {
         let id = &self.thread_id;
@@ -136,6 +208,12 @@ impl Session {
             None => format!("skel stop {id}"),
         }
     }
+}
+
+/// The option that names `profile`, in one word where the name could pass for an option itself.
+pub fn named(profile: &str) -> String {
+    let between = if profile.starts_with('-') { "=" } else { " " };
+    format!("--profile{between}{profile}")
 }
 
 /// `word` as a shell reads it back whole.
@@ -204,6 +282,8 @@ pub enum Said {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     TurnStarted,
+    /// One that only makes room, as `/compact` asked: it reads nothing that is said meanwhile.
+    CompactStarted,
     /// More of the model's reasoning.
     Thinking(String),
     /// More of the answer being written.
@@ -237,7 +317,11 @@ pub enum Event {
     },
     Usage(Usage),
     Compacting,
-    Compacted(Compacted),
+    Compacted {
+        how: Compacted,
+        /// What the model wrote in the older context's place, where the engine passes it on.
+        summary: Option<String>,
+    },
     /// The request failed and is sent again.
     Retrying(String),
     Ask(Ask),
@@ -246,7 +330,14 @@ pub enum Event {
         id: u64,
     },
     Note(String),
-    Error(String),
+    /// The model thinks this hard from the next turn on.
+    Effort(String),
+    /// Something the person should know of, though nothing failed.
+    Warning(String),
+    Error {
+        text: String,
+        cause: Cause,
+    },
     TurnEnded {
         end: End,
         /// What the person said to the turn and it did not read. It goes back to the composer.
@@ -263,6 +354,28 @@ pub enum End {
     Failed,
 }
 
+/// Why a request to the model failed, as far as that says what to do next.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cause {
+    /// Nothing answered at the server's address.
+    NoAnswer,
+    /// The server does not take the key, or the login is over.
+    Key,
+    /// It has no such model, or nothing at that path.
+    Model,
+    /// The plan, the quota or the balance is used up.
+    Spent,
+    /// It has too much to do, or was asked too often.
+    Busy,
+    /// It failed at the answer itself.
+    Broke,
+    /// Nothing more could be taken out of the context.
+    Full,
+    /// Its own words say all there is.
+    #[default]
+    Other,
+}
+
 /// How older context was replaced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Compacted {
@@ -272,6 +385,8 @@ pub enum Compacted {
     Summary,
     /// Older tool results were left out.
     Masked,
+    /// Nothing older was: the newest tool results were shortened.
+    Shortened,
 }
 
 /// What a call does.
@@ -324,7 +439,8 @@ pub enum Finish {
     Patched,
     Done(String),
     Failed(String),
-    Declined,
+    /// The person said no, and maybe what to do instead.
+    Declined(Option<String>),
     /// The turn ended first. What it had printed.
     Stopped(String),
 }
@@ -335,6 +451,8 @@ pub struct Usage {
     pub input: u64,
     pub cached: u64,
     pub output: u64,
+    /// The part of the output that was reasoning, where the server says so.
+    pub thinking: u64,
     pub context: u64,
 }
 
@@ -346,6 +464,9 @@ pub struct Ask {
     pub subject: Subject,
     /// Everything else the request says, each under its name.
     pub facts: Vec<(String, String)>,
+    /// What a yes can hold for until the session ends, as in "a yes for this same command".
+    /// `None` where it is for this once only.
+    pub lasting: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -363,9 +484,15 @@ pub enum Request {
     Say(String),
     Interrupt,
     Compact,
+    /// The command in the background that the call with this `id` began ends.
+    Stop(String),
+    /// The model thinks this hard from the next turn on.
+    Effort(String),
     Answer {
         id: u64,
         allow: bool,
+        /// The yes holds until the session ends.
+        lasting: bool,
         /// What the person said beside a no.
         why: Option<String>,
     },
@@ -374,7 +501,47 @@ pub enum Request {
     /// No terminal shows the session and nothing in it waits for one, or that is over. Only a
     /// session that can detach says it.
     Resting(bool),
+    /// The person leaves this session, and another one begins in its place.
+    Anew,
     Quit,
     /// The terminal is gone, which is not the person leaving.
     Lost,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_brings_back_the_same_session() {
+        let own = Session {
+            profile: "p".into(),
+            thread_id: "abc".into(),
+            cwd: "/w x".into(),
+            ..Session::default()
+        };
+        assert_eq!(own.resume(), "skel resume --profile p abc");
+        assert_eq!(own.begin(), "skel --profile p");
+        let sure = Session {
+            detachable: true,
+            elsewhere: true,
+            confirms: Some("--verified-chatgpt-account l".into()),
+            ..own.clone()
+        };
+        let more = "--profile p --verified-chatgpt-account l --detachable --cd '/w x'";
+        assert_eq!(sure.resume(), format!("skel resume {more} abc"));
+        assert_eq!(sure.begin(), format!("skel {more}"));
+        let there = Session {
+            via: Some("box".into()),
+            ..sure
+        };
+        let more = "--profile p --verified-chatgpt-account l";
+        assert_eq!(there.resume(), format!("skel --ssh box {more} resume abc"));
+        assert_eq!(there.begin(), format!("skel --ssh box {more} --cd '/w x'"));
+        let dashed = Session {
+            profile: "-p".into(),
+            ..own
+        };
+        assert_eq!(dashed.resume(), "skel resume --profile=-p abc");
+    }
 }
