@@ -767,8 +767,8 @@ pub struct SkelToml {
     pub earlier_messages: Option<usize>,
     /// Colours of the terminal interface. Defaults to `auto`.
     pub theme: Option<SkelTheme>,
-    /// Let sandboxed commands on Linux use Unix sockets. They can then reach programs outside the
-    /// sandbox, and some of those start others for whoever asks. Defaults to false.
+    /// Let sandboxed commands use Unix sockets. They can then reach programs outside the sandbox,
+    /// and some of those start others for whoever asks. Defaults to false.
     pub allow_unix_sockets: Option<bool>,
 }
 

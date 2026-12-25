@@ -8,7 +8,7 @@ records the same repair and restart checks on Unsloth Studio.
 ## Run the host
 
 From the repository root, run the following commands. The subshell enters
-`codex-rs` so rustup selects the pinned Rust 1.100.1 toolchain.
+`codex-rs` so rustup selects the pinned Rust 1.101.0 toolchain.
 
 ```sh
 (cd codex-rs && cargo build --locked -p skel)
@@ -459,14 +459,14 @@ cargo run --offline --locked --profile dev-small -p skel-tui --example demo -- t
 ## Local services
 
 Programs on your machine listen on Unix sockets, and some start others for
-whoever asks: systemd, D-Bus, Docker, tmux. On Linux a sandboxed command cannot
-use such sockets, also with `network_access = true`. The internet and local TCP
-ports are not affected.
+whoever asks: systemd, D-Bus, Docker, tmux. A sandboxed command cannot use such
+sockets, also with `network_access = true`. The internet and local TCP ports are
+not affected.
 
 This has a price in profiles with network access. In the sandbox these fail with
 "Operation not permitted":
 
-- your keyring, `gpg-agent` and SSH agents, the clipboard, and Docker
+- `gpg-agent` and SSH agents, Docker and, on Linux, your keyring and the clipboard
 - a server on a Unix socket that the command starts itself, as Python's
   `multiprocessing.Manager`, a Node pipe server or a private D-Bus do
 
@@ -483,8 +483,9 @@ this to code you trust. It is all or nothing. A project's settings cannot turn i
 on, and a session saved without it does not resume with it. With the
 `network_proxy` feature on, that feature's own socket settings count instead.
 
-macOS is not covered yet: there, network access still includes every Unix socket.
-The [comparison](local-services.md) has the measurements and the other options.
+On macOS one socket stays open with network access, the system's own for looking
+up names. The [comparison](local-services.md) has the measurements and the other
+options.
 
 ## Project permissions
 

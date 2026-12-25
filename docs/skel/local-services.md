@@ -1,7 +1,8 @@
 # Sandboxed commands and your local services
 
-**Status: option 4 is built for Linux**, on 24 December 2026. How to use it is in
-the [README](README.md#local-services). macOS is not covered. The rest of this
+**Status: built for Linux**, as option 4, on 24 December 2026, **and for
+[macOS](#macos)** a day later. How to use it is in the
+[README](README.md#local-services). The rest of this
 page is what led to the choice. "Today" and "now" in it mean before the change.
 All of it was measured that day on Linux 7.4 with Skel's own sandbox (bubblewrap
 and seccomp).
@@ -82,17 +83,42 @@ option 4 was measured.
   sockets that commands make themselves.
 
 **What stays open:** services on local TCP ports, which network access includes,
-and sending out files that a command can read. macOS
-has the same question. Its rule for network access allows every Unix socket too,
-by reading `seatbelt.rs`. That was not run.
+and sending out files that a command can read.
 
 **Afterwards.** The built rule was checked inside Skel's sandbox. The table's tools
 gave the results of option 4, and with network off nothing changed for them. Git
 over HTTPS, `git status`, Cargo metadata and `curl` work with network on.
 
+## macOS
+
+Seatbelt's rule for network access was a bare `(allow network-outbound)`, which
+includes every Unix socket. Measured on 25 December 2026 on macOS 27.3, with
+network access on. The probe only connected to services and sent them nothing.
+
+| | Before | Now |
+| --- | --- | --- |
+| Docker's socket, the SSH agent's | Connects | Refused |
+| A socket made outside, directly or through a symlink, and a datagram to one | Arrives | Refused |
+| Connected pairs, stream and datagram | Work | Work |
+| DNS, HTTPS, local TCP ports | Work | Work |
+| A server that a command starts on a Unix socket of its own | Works | Can be made, and nothing in the sandbox can connect to it |
+
+With network access off, all of them but the pairs were refused already.
+
+- **The rule** refuses connections to Unix sockets and allows one,
+  `/private/var/run/mDNSResponder`. macOS looks up names over it, and without it
+  no host is found.
+- **Seatbelt sees the path**, which seccomp does not, so sockets could be allowed
+  by folder. They are not: `/tmp` is writable to commands and is also where tmux
+  and others listen.
+- **The same switch** as on Linux lifts it, `allow_unix_sockets` under `[skel]`.
+  Grants for single sockets, which Codex's code can make, still hold. The proxy
+  mode has settings of its own and is unchanged.
+
 ## How it was measured
 
-Skel ran each command in its own sandbox against a stand-in for the model. Options
+On Linux, Skel ran each command in its own sandbox against a stand-in for the
+model. Options
 1 and 2 were imitated with bubblewrap around the same tools, option 3 with a small
 Landlock program and option 4 with a small seccomp filter, neither inside Skel's
 sandbox. The tools tried were a DNS lookup, an HTTPS connection,
