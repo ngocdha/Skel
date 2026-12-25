@@ -1,5 +1,10 @@
 //! The blocks of the transcript other than calls (`tool.rs`): what the person said, a note, an
-//! error, a checkpoint, and the rule that ends a turn.
+//! error, a checkpoint and what a turn came to; and the rules around what the person writes.
+//!
+//! Every block keeps to three edges. The first two columns hold one sign or nothing: `╱` is the
+//! person's, `✓` done, `✗` failed, `■` stopped or refused, `●` still going and `▲` waits for the
+//! person. What Skel says begins at the third column, and what a call printed after a rule of its
+//! own there. Only what the model writes begins at the first one, so that it can be copied.
 
 use std::time::Duration;
 
@@ -16,31 +21,37 @@ use crate::wrap::untabbed;
 use crate::wrap::width as columns;
 use crate::wrap::wrap;
 
-/// What the person said, behind the axis: on a panel of its own where the terminal can draw one.
+/// What the person said, behind the axis and on a band, which marks where a turn begins. Where the
+/// terminal cannot draw one, the words are bold.
 pub(crate) fn person(text: &str, width: usize, panel: bool) -> Vec<Line> {
     let first = Line::styled(style::AXIS, style::brand().patch(style::bold()));
     let rest = Line::from("  ");
-    let inner = width.saturating_sub(2 * usize::from(panel)).max(4);
     let mut rows: Vec<Line> = vec![];
     for line in text.trim().lines() {
         let line = Line::from(printable(&line.replace('\t', " ")));
         let first = if rows.is_empty() { &first } else { &rest };
-        rows.extend(wrap(&line, inner, first, &rest));
+        rows.extend(wrap(&line, width.max(4), first, &rest));
     }
-    if !panel {
-        for span in rows.iter_mut().flat_map(|row| &mut row.spans) {
-            span.style = span.style.patch(style::bold());
-        }
-        return rows;
+    if panel {
+        // The terminal fills it to the edge, so that no spaces are copied with the words.
+        return rows
+            .into_iter()
+            .map(|row| row.under(style::panel()))
+            .collect();
     }
-    let blank = Line::styled(" ".repeat(width), style::panel());
-    let mut out = vec![blank.clone()];
-    out.extend(rows.into_iter().map(|mut row| {
-        row.spans.insert(0, Span::raw(" "));
-        filled(row, width).under(style::panel())
-    }));
-    out.push(blank);
-    out
+    for span in rows.iter_mut().flat_map(|row| &mut row.spans) {
+        span.style = span.style.patch(style::bold());
+    }
+    rows
+}
+
+/// A command the person gave to Skel itself, over what it says. It has no band: the model reads
+/// nothing of it.
+pub(crate) fn command(name: &str) -> Line {
+    Line::from(vec![
+        Span::styled(style::AXIS, style::brand().patch(style::bold())),
+        Span::styled(format!("/{name}"), style::bold()),
+    ])
 }
 
 /// `line` with spaces to `width`.
@@ -48,26 +59,6 @@ pub(crate) fn filled(mut line: Line, width: usize) -> Line {
     let pad = width.saturating_sub(line_width(&line));
     line.spans.push(Span::raw(" ".repeat(pad)));
     line
-}
-
-/// `rows` in a rounded frame `width` wide, labels set into its top and bottom borders.
-pub(crate) fn framed(
-    rows: Vec<Line>,
-    width: usize,
-    look: Style,
-    top: (Vec<Span>, Vec<Span>),
-    bottom: (Vec<Span>, Vec<Span>),
-) -> Vec<Line> {
-    let mut out = vec![edge('╭', '╮', width, look, top, None)];
-    let inner = width.saturating_sub(4);
-    for row in rows {
-        let mut row = filled(row, inner);
-        row.spans.insert(0, Span::styled("│ ", look));
-        row.spans.push(Span::styled(" │", look));
-        out.push(row);
-    }
-    out.push(edge('╰', '╯', width, look, bottom, None));
-    out
 }
 
 /// `spans` cut to `columns`, ending in `…` when cut.
@@ -95,99 +86,162 @@ pub(crate) fn shortened(spans: Vec<Span>, columns: usize) -> Vec<Span> {
     out
 }
 
-/// One border: its corners, a label near each end and between them `run`, or a plain rule. The
-/// left label goes when both do not fit, and the one that is left is cut to fit.
-pub(crate) fn edge(
-    left: char,
-    right: char,
-    width: usize,
-    look: Style,
-    (mut before, mut after): (Vec<Span>, Vec<Span>),
-    run: Option<&dyn Fn(usize) -> Vec<Span>>,
-) -> Line {
+/// The ways to say a label, the longest first.
+pub(crate) type Forms = Vec<Vec<Span>>;
+
+/// The labels of a rule: one near each end, and which of them is said shorter last.
+#[derive(Default)]
+pub(crate) struct Labels {
+    pub(crate) left: Forms,
+    pub(crate) right: Forms,
+    pub(crate) keep_left: bool,
+}
+
+/// A rule as wide as the window, its labels set in as long as they fit: `─ left ─── right ─`. A
+/// full rule is where the person speaks: around the composer, and around a card.
+pub(crate) fn rule(width: usize, look: Style, labels: &Labels) -> Line {
+    let none = vec![];
+    let form = |forms: &'_ Forms, at: usize| forms.get(at).cloned().unwrap_or_else(|| none.clone());
     let wide = |spans: &Vec<Span>| -> usize {
-        let label: usize = spans.iter().map(|span| columns(&span.content)).sum();
-        if spans.is_empty() { 0 } else { label + 3 }
+        let own: usize = spans.iter().map(|span| columns(&span.content)).sum();
+        if spans.is_empty() { 0 } else { own + 2 }
     };
-    let inner = width.saturating_sub(2);
-    if !after.is_empty() && wide(&before) + wide(&after) > inner {
-        before.clear();
-    }
-    for label in [&mut before, &mut after] {
-        if wide(label) > inner {
-            // Of less than this nothing can be read.
-            let room = inner.saturating_sub(3);
-            *label = if room < 4 {
-                vec![]
-            } else {
-                shortened(std::mem::take(label), room)
-            };
+    let (lefts, rights) = (labels.left.len(), labels.right.len());
+    // The pair that is shortened the least, and of two such the one that keeps what matters more.
+    let mut pairs: Vec<(usize, usize)> = (0..=lefts)
+        .flat_map(|left| (0..=rights).map(move |right| (left, right)))
+        .collect();
+    pairs.sort_by_key(|(left, right)| {
+        let gone = usize::from(*left == lefts) + usize::from(*right == rights);
+        let (kept, all) = match labels.keep_left {
+            true => (*left, lefts),
+            false => (*right, rights),
+        };
+        (gone, kept == all, left + right, kept)
+    });
+    let fitting = pairs
+        .into_iter()
+        .map(|(l, r)| (form(&labels.left, l), form(&labels.right, r)));
+    let fitting = fitting
+        .into_iter()
+        .find(|(left, right)| wide(left) + wide(right) + 3 <= width);
+    let (left, right) = fitting.unwrap_or_default();
+    let middle = width.saturating_sub(wide(&left) + wide(&right) + 2);
+    let mut spans = vec![];
+    let mut line = "─".to_string();
+    for (label, after) in [(left, middle), (right, 1)] {
+        if !label.is_empty() {
+            line.push(' ');
+            spans.push(Span::styled(std::mem::take(&mut line), look));
+            spans.extend(label);
+            line.push(' ');
         }
+        line.push_str(&"─".repeat(after));
     }
-    let middle = inner.saturating_sub(wide(&before) + wide(&after));
-    let mut spans = vec![Span::styled(left, look)];
-    if !before.is_empty() {
-        spans.push(Span::styled("─ ", look));
-        spans.append(&mut before);
-        spans.push(Span::raw(" "));
-    }
-    match run {
-        Some(run) => spans.extend(run(middle)),
-        None => spans.push(Span::styled("─".repeat(middle), look)),
-    }
-    if !after.is_empty() {
-        spans.push(Span::raw(" "));
-        spans.append(&mut after);
-        spans.push(Span::styled(" ─", look));
-    }
-    spans.push(Span::styled(right, look));
+    let line = cut_plain(
+        &line,
+        width.saturating_sub(spans.iter().map(|s| columns(&s.content)).sum()),
+    );
+    spans.push(Span::styled(line, look));
     Line::from(spans)
 }
 
-/// A quiet line of Skel's own. Its rows are kept as they are, and only one too wide wraps.
+/// The first `room` characters of a piece of a rule.
+fn cut_plain(text: &str, room: usize) -> String {
+    text.chars().take(room).collect()
+}
+
+/// `rows` between two rules.
+pub(crate) fn ruled(
+    rows: Vec<Line>,
+    width: usize,
+    look: Style,
+    top: &Labels,
+    bottom: &Labels,
+) -> Vec<Line> {
+    let mut out = vec![rule(width, look, top)];
+    out.extend(rows);
+    out.push(rule(width, look, bottom));
+    out
+}
+
+/// An aside of Skel's own, set in beside the gutter.
 pub(crate) fn note(text: &str, width: usize) -> Vec<Line> {
     let quiet = style::dim();
+    let set_in = Line::from("  ");
     let mut out = vec![];
     for row in text.trim_matches('\n').lines() {
-        let row = printable(&untabbed(row.trim_end()));
-        if columns(&row) <= width {
-            out.push(Line::styled(row, quiet));
-        } else {
-            let line = Line::styled(row, quiet);
-            out.extend(wrap(&line, width, &Line::default(), &Line::default()));
-        }
+        let line = Line::styled(printable(&untabbed(row.trim_end())), quiet);
+        out.extend(wrap(&line, width, &set_in, &set_in));
     }
     out
 }
 
-/// Something that went wrong outside a call.
-pub(crate) fn error(text: &str, width: usize) -> Vec<Line> {
+/// Something the person should know of, though nothing failed.
+pub(crate) fn warning(text: &str, width: usize) -> Vec<Line> {
+    let set_in = Line::from("  ");
     let mut rows = vec![];
     for line in text.trim().lines() {
-        let line = Line::styled(printable(line), style::failed());
-        let first = if rows.is_empty() { "✗ " } else { "  " };
-        let first = Line::styled(first, style::failed());
-        rows.extend(wrap(&line, width, &first, &Line::from("  ")));
+        let mut said = Line::from(printable(&untabbed(line)));
+        if rows.is_empty() {
+            said.spans.splice(
+                0..0,
+                [
+                    Span::styled("warning", style::waiting()),
+                    Span::styled(" · ", style::dim()),
+                ],
+            );
+        }
+        rows.extend(wrap(&said, width, &set_in, &set_in));
     }
     rows
 }
 
-/// Older context was replaced.
-pub(crate) fn compacted(how: Compacted, width: usize) -> Vec<Line> {
-    let (name, what) = match how {
-        Compacted::Checkpoint => (
-            "Checkpoint",
-            "the model replaced older context with its summary",
-        ),
-        Compacted::Summary => ("Compacted", "a summary replaced older context"),
-        Compacted::Masked => ("Compacted", "older tool results were left out"),
+/// Something that went wrong outside a call, and what the person can do now.
+pub(crate) fn error(text: &str, next: Option<&str>, width: usize) -> Vec<Line> {
+    let set_in = Line::from("  ");
+    let mut rows = vec![];
+    for line in text.trim().lines() {
+        let first = match rows.is_empty() {
+            true => Line::styled("✗ ", style::failed()),
+            false => set_in.clone(),
+        };
+        rows.extend(wrap(&Line::from(printable(line)), width, &first, &set_in));
+    }
+    if let Some(next) = next {
+        let next = Line::styled(printable(next), style::dim());
+        rows.extend(wrap(&next, width, &set_in, &set_in));
+    }
+    rows
+}
+
+/// Older context was replaced, by `summary` where the model wrote one, which shows when it is open.
+pub(crate) fn compacted(
+    how: Compacted,
+    summary: Option<&str>,
+    width: usize,
+    open: bool,
+) -> Vec<Line> {
+    let what = match how {
+        Compacted::Checkpoint => "the model's own summary replaced the older conversation",
+        Compacted::Summary => "a summary replaced the older conversation",
+        Compacted::Masked => "older command output was left out",
+        Compacted::Shortened => "the newest command output was shortened",
+    };
+    let more = match summary {
+        Some(_) if !open => " · ctrl+o",
+        _ => "",
     };
     let line = Line::from(vec![
-        Span::styled(name, style::brand().patch(style::bold())),
-        Span::styled(format!(" · {what}"), style::dim()),
+        Span::raw("Compacted"),
+        Span::styled(format!(" · {what}{more}"), style::dim()),
     ]);
-    let first = Line::styled("◎ ", style::brand());
-    wrap(&line, width, &first, &Line::from("  "))
+    let set_in = Line::from("  ");
+    let mut rows = wrap(&line, width, &set_in, &set_in);
+    if let Some(summary) = summary.filter(|_| open) {
+        rows.extend(crate::thought::said_in(summary, width));
+    }
+    rows
 }
 
 /// What a turn came to.
@@ -195,58 +249,79 @@ pub(crate) fn compacted(how: Compacted, width: usize) -> Vec<Line> {
 pub(crate) struct Tally {
     pub(crate) end: End,
     pub(crate) took: Duration,
-    /// The part of it the model was writing or thinking, no call running.
-    pub(crate) wrote: Duration,
+    /// The files that patches changed.
+    pub(crate) files: usize,
     pub(crate) calls: usize,
+    /// Those of them that failed.
+    pub(crate) failed: usize,
+    /// How often a request broke and was sent again.
+    pub(crate) retries: usize,
     pub(crate) input: u64,
     pub(crate) cached: u64,
     pub(crate) output: u64,
 }
 
-/// The rule under a turn, with how long it took and what it used.
+/// What a turn came to: how it ended, how long it took and what it used.
 pub(crate) fn tally(tally: &Tally, width: usize) -> Vec<Line> {
     let (mark, look, verb) = match tally.end {
-        End::Done => ("✓", style::done(), ""),
-        End::Stopped => ("■", style::waiting(), "stopped after "),
-        End::Failed => ("✗", style::failed(), "failed after "),
+        End::Done => ("✓ ", style::done(), ""),
+        End::Stopped => ("■ ", style::waiting(), "stopped after "),
+        End::Failed => ("✗ ", style::failed(), "failed after "),
     };
-    let mut parts = vec![format!("{verb}{}", duration(tally.took))];
+    let quiet = |text: String| vec![Span::styled(text, style::dim())];
+    let mut parts = vec![quiet(format!("{verb}{}", duration(tally.took)))];
+    if tally.files > 0 {
+        parts.push(quiet(format!("{} edited", count(tally.files, "file"))));
+    }
     if tally.calls > 0 {
-        parts.push(count(tally.calls, "call"));
+        let mut part = quiet(count(tally.calls, "action"));
+        if tally.failed > 0 {
+            part.push(Span::styled(", ", style::dim()));
+            part.push(Span::styled(
+                format!("{} failed", tally.failed),
+                style::failed(),
+            ));
+        }
+        parts.push(part);
+    }
+    match tally.retries {
+        0 => {}
+        1 => parts.push(quiet("1 retry".into())),
+        more => parts.push(quiet(format!("{more} retries"))),
     }
     if tally.input + tally.output > 0 {
-        let mut used = format!("↑ {}", tokens(tally.input));
+        let mut used = format!("{} in", tokens(tally.input));
         if tally.cached > 0 {
-            used.push_str(&format!(" ({} cached)", tokens(tally.cached)));
+            used.push_str(&format!(", {} cached", tokens(tally.cached)));
         }
-        parts.push(format!("{used} ↓ {}", tokens(tally.output)));
-        // A rate over less than this says more about the clock than the model.
-        if tally.wrote >= Duration::from_millis(500) && tally.output >= 20 {
-            let rate = tally.output as f64 / tally.wrote.as_secs_f64();
-            parts.push(format!("{rate:.0} tok/s"));
-        }
+        parts.push(quiet(used));
+        parts.push(quiet(format!("{} out", tokens(tally.output))));
     }
     // Parts go from the end until the row holds the rest.
-    let fits = |parts: &[String]| columns(&parts.join(" · ")) + 5 <= width;
-    while parts.len() > 1 && !fits(&parts) {
-        parts.pop();
+    let mut row = vec![Span::styled(mark, look)];
+    for (at, part) in parts.into_iter().enumerate() {
+        let used: usize = row.iter().map(|span| columns(&span.content)).sum();
+        let own: usize = part.iter().map(|span| columns(&span.content)).sum();
+        if at > 0 {
+            if used + 3 + own > width {
+                break;
+            }
+            row.push(Span::styled(" · ", style::dim()));
+        }
+        row.extend(part);
     }
-    let said = format!(" {} ", cut(&parts.join(" · "), width.saturating_sub(5)));
-    let rest = width.saturating_sub(columns(&said) + 3);
-    vec![Line::from(vec![
-        Span::styled("─ ", style::dim()),
-        Span::styled(mark, look),
-        Span::styled(format!("{said}{}", "─".repeat(rest)), style::dim()),
-    ])]
+    vec![Line::from(shortened(row, width))]
 }
 
-/// `950`, `54.1k`, `1.2M`.
+/// `950`, `54.1k`, `100k`, `1.2M`.
 pub(crate) fn tokens(count: u64) -> String {
-    match count {
-        0..1_000 => count.to_string(),
-        1_000..999_950 => format!("{:.1}k", count as f64 / 1_000.0),
-        _ => format!("{:.1}M", count as f64 / 1_000_000.0),
-    }
+    let (of, unit) = match count {
+        0..1_000 => return count.to_string(),
+        1_000..999_950 => (count as f64 / 1_000.0, "k"),
+        _ => (count as f64 / 1_000_000.0, "M"),
+    };
+    let said = format!("{of:.1}");
+    format!("{}{unit}", said.strip_suffix(".0").unwrap_or(&said))
 }
 
 /// `1 call`, `3 calls`.
@@ -281,30 +356,38 @@ mod tests {
     }
 
     #[test]
-    fn a_panel_is_filled_to_the_edge() {
+    fn a_band_is_under_every_row_and_adds_no_spaces() {
         let rows = person("fix the\n\tparser please", 14, true);
-        assert!(rows.iter().all(|row| line_width(row) == 14), "{rows:?}");
-        assert_eq!(rows.len(), 5);
-        assert_eq!(plain(&person("hi", 14, false)), ["╱ hi"]);
+        let banded = |row: &Line| row.spans.iter().all(|span| span.style.bg.is_some());
+        assert!(rows.iter().all(banded), "{rows:?}");
+        assert_eq!(plain(&rows), ["╱ fix the", "  parser", "  please"]);
+        let bare = person("hi", 5, false);
+        assert_eq!(plain(&bare), ["╱ hi"]);
+        assert!(
+            bare[0]
+                .spans
+                .iter()
+                .all(|span| span.style.marks & crate::text::BOLD != 0)
+        );
     }
 
     #[test]
-    fn a_border_drops_labels_that_do_not_fit() {
-        let label = |text: &str| vec![Span::raw(text)];
-        let shown = |width| {
-            let labels = (label("left"), label("right"));
-            edge('╭', '╮', width, Style::new(), labels, None).plain()
+    fn a_rule_says_its_labels_shorter_before_it_drops_one() {
+        let forms =
+            |forms: &[&str]| -> Forms { forms.iter().map(|text| vec![Span::raw(*text)]).collect() };
+        let labels = Labels {
+            left: forms(&["Working 12s"]),
+            right: forms(&["model · high", "model"]),
+            keep_left: true,
         };
-        assert_eq!(shown(24), "╭─ left ─────── right ─╮");
-        assert_eq!(shown(14), "╭──── right ─╮");
-        assert_eq!(shown(6), "╭────╮");
-        let shown = |width| {
-            let label = vec![Span::raw("one"), Span::raw(" and two")];
-            edge('╭', '╮', width, Style::new(), (label, vec![]), None).plain()
-        };
-        assert_eq!(shown(16), "╭─ one and two ╮");
-        assert_eq!(shown(15), "╭─ one and t… ╮");
-        assert_eq!(shown(9), "╭─ one… ╮");
+        let shown = |width| rule(width, Style::new(), &labels).plain();
+        assert_eq!(shown(34), "─ Working 12s ───── model · high ─");
+        assert_eq!(shown(29), "─ Working 12s ─────── model ─");
+        assert_eq!(shown(20), "─ Working 12s ──────");
+        assert_eq!(shown(6), "──────");
+        for width in 0..60 {
+            assert_eq!(columns(&shown(width)), width, "{width}");
+        }
     }
 
     #[test]
@@ -312,16 +395,18 @@ mod tests {
         let done = Tally {
             end: End::Done,
             took: Duration::from_millis(12_300),
-            wrote: Duration::from_secs(10),
-            calls: 1,
+            files: 2,
+            calls: 5,
+            failed: 1,
+            retries: 2,
             input: 12_100,
             cached: 9_000,
             output: 420,
         };
         let row = &plain(&tally(&done, 100))[0];
-        assert!(
-            row.starts_with("─ ✓ 12s · 1 call · ↑ 12.1k (9.0k cached) ↓ 420 · 42 tok/s ─"),
-            "{row}"
+        assert_eq!(
+            row,
+            "✓ 12s · 2 files edited · 5 actions, 1 failed · 2 retries · 12.1k in, 9k cached · 420 out"
         );
         for width in 8..100 {
             assert!(line_width(&tally(&done, width)[0]) <= width, "{width}");

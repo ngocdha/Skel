@@ -204,6 +204,37 @@ pub(crate) fn hard(text: &str, columns: usize) -> Vec<String> {
     rows
 }
 
+/// The same, broken after a space where there is one in the second half of a row, so that a flag or a
+/// path stays whole. Every character is kept, spaces too: nothing shown differs from what it is.
+pub(crate) fn soft(text: &str, columns: usize) -> Vec<String> {
+    let columns = columns.max(1);
+    let mut rows = vec![];
+    let mut rest = text;
+    while width(rest) > columns {
+        let mut used = 0;
+        let mut end = rest.len();
+        let mut space = None;
+        for (at, c) in rest.char_indices() {
+            used += cell(c);
+            if used > columns && at > 0 {
+                end = at;
+                break;
+            }
+            if c == ' ' && used * 2 > columns {
+                space = Some(at + 1);
+            }
+        }
+        // A space right after the row's end belongs to it no more than to the next one.
+        let (row, after) = rest.split_at(space.unwrap_or(end));
+        rows.push(row.to_string());
+        rest = after;
+    }
+    if !rest.is_empty() || rows.is_empty() {
+        rows.push(rest.to_string());
+    }
+    rows
+}
+
 /// `line` in rows of at most `columns`, broken anywhere with its styles kept: what the terminal
 /// would do to a row too wide, done first so the rows drawn are the rows counted.
 pub(crate) fn fit(line: Line, columns: usize) -> Vec<Line> {
@@ -234,12 +265,6 @@ pub(crate) fn fit(line: Line, columns: usize) -> Vec<Line> {
         }
     }
     rows
-}
-
-/// The first of `texts` that fits `columns`, else the last.
-pub(crate) fn fitting<'a>(texts: &[&'a str], columns: usize) -> &'a str {
-    let fits = texts.iter().find(|text| width(text) <= columns);
-    fits.or(texts.last()).copied().unwrap_or_default()
 }
 
 /// `text` cut to `columns` at its start, where a path says least.

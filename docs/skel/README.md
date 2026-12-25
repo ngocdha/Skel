@@ -211,34 +211,66 @@ commands or file contents.
 In a terminal, `skel --profile NAME` and `skel resume` open an interface with
 a composer at the bottom. Finished work is printed into the terminal's own
 scrollback, so scrolling, selecting and copying work as usual. Only the area
-around the composer is redrawn.
+around the composer is redrawn. The rules it is drawn by are in the
+[design note](terminal-interface-design.md).
 
 | Key | What it does |
 | --- | --- |
-| Enter | Send. While a turn runs, tell it now: it stops writing to read the message, or reads it after the command it waits for. |
-| Tab | Keep the message for after the turn. With nothing typed, Up takes the last one back. |
+| Enter | Send. While Skel works, tell it now: it stops writing to read the message, or reads it after the command it waits for. |
+| Tab | While Skel works, keep the message until it is done. With nothing typed, Up takes the last one back. |
 | Shift+Enter, Ctrl+J | Start a new line. |
-| Up, Down | Move between the rows of the prompt, then through earlier prompts. After a resume those shown again are among them. Ctrl+R finds the last one with the words typed. |
-| Esc | Close the list of files or commands. With none open, stop the turn and the command it is waiting for. Servers that earlier commands left running stay. |
-| Ctrl+O | Open or fold thoughts, long output and long diffs of the last turn. |
+| Up, Down | Move between the rows of the message, then through earlier ones. After a resume those shown again are among them. Ctrl+R finds the last one with the words typed, and Esc then brings the draft back. |
+| Esc | Close a list, drop a command or a search, else stop Skel and the command it waits for. Servers that earlier commands left running stay. |
+| Ctrl+O | Open or fold thoughts, long output and long changes of the last turn. When it has none, list the older ones, as `/open` does. |
 | Ctrl+L | Draw the last turn again on an empty screen. |
-| Ctrl+G | Write the prompt in `$VISUAL` or `$EDITOR`. |
+| Ctrl+G | Write the message in `$VISUAL` or `$EDITOR`. |
 | Ctrl+Q | Leave a [session that can detach](#leave-a-session-running), which goes on. |
-| Ctrl+C twice, Ctrl+D | Leave. |
+| Ctrl+C twice, Ctrl+D | Leave. Ctrl+D asks for a second one when something would stop. |
+| Ctrl+Z | Suspend Skel, until `fg`. Over SSH, suspend `ssh` itself instead, from an empty prompt: Enter, then `~` and Ctrl+Z. Not while a card is open, which Enter would answer. |
 
-Type `@` to name a project file and `/` for the commands: `/help`, `/status`,
-`/copy`, `/compact` and `/quit`. A session that can detach also has `/detach`.
-A `?` alone shows the main keys, and `/help` lists more. The composer
-also takes a shell's editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
+Type `@` to name a project file and `/` for the commands. A `?` alone shows the
+main keys, and `/help` lists all of them. The composer also takes a shell's
+editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
+
+| Command | What it does |
+| --- | --- |
+| `/status` | What Skel may do, what it used, what runs and how to come back. |
+| `/effort` | How hard the model thinks, from the next message on. `/effort low` chooses without the list. Only on the Responses routes, for a model whose levels are known or whose profile names an effort. A resumed session keeps the choice until the profile's own effort is changed. `exec`, `--json` and `--plain` go by the profile. |
+| `/ps` | The commands in the background. Enter shows what one printed last, and Ctrl+X stops it. |
+| `/open` | What was folded, the newest first. Enter prints it whole. |
+| `/copy` | Copy the last answer. Over SSH your terminal is asked to take it, which some refuse, so paste to check. |
+| `/compact` | Make room: a summary replaces the older conversation. Ctrl+O shows it. What you send meanwhile waits until it is done. |
+| `/new` | Leave this session and begin an empty one here, with the same profile and folder. Not in a session that can detach, over SSH, or with the `chatgpt` and `claude` profiles. |
+| `/detach` | Leave a session that can detach, which goes on. |
+| `/help`, `/quit` | All keys and commands; leave. |
 
 - **Answers.** Text and thoughts appear when a response is complete, not word
   by word. Skel processes a response only once all of it has arrived. Command
-  output is shown as it comes.
+  output is shown as it comes. A command that went well keeps the last rows of
+  its output, and one that failed more.
 - **Approvals.** A card shows the whole request and takes yes, no, or no with
   a reason, which the model receives. It ignores keys until the keyboard has
-  been quiet for half a second, so text typed as it opens cannot answer it. A
-  request too long for the card is printed whole above it. After a denial the
-  turn goes on, and the session does not exit with code 3.
+  been quiet for half a second. Words typed while it is open go to your draft and
+  answer nothing. With a draft waiting, press an arrow key first, then answer. The
+  card says when a command would run outside the sandbox, or in a wider one where
+  your profile denies reads, and which command wants
+  the network or gets input. A request too long for the card is printed whole above
+  it, and the card says where it was cut. The reason, which the model writes, gives way before what else it allows. After a denial Skel goes on, and the
+  session does not exit with code 3.
+- **A yes that lasts.** The fourth choice holds until the session ends: for the
+  same command in the same folder, for any change to the same files, or for one
+  address and port. A yes to a file that moves holds for both places. It is there
+  only where Core keeps the answer, so not for
+  input to a running command, permissions for a turn, or a change that comes
+  with a reason. A resumed session asks again. An allowed command that runs a
+  script also runs what the script says later. `/status` lists what was allowed.
+- **What Skel may do** stands on the rule under the composer, in plain words.
+  `/status` has the profile's own words beside them. What takes a guard away,
+  such as network access, stands out.
+- **Failures** say what to do next where Skel can tell, over the server's own
+  words. Your message is kept, so after a server that was busy or did not answer
+  "go on" is enough. A new key needs a resume, and another model or a full context
+  a new session. Repeat a failed `/compact` with `/compact`.
 - **Context.** The meter counts against the limit at which Skel compacts, as
   the model's own meter does. The slanted mark is the 85% reading from which
   the model is asked for a [checkpoint](#model-chosen-checkpoints).
@@ -249,7 +281,8 @@ also takes a shell's editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
   that Skel knows. Elsewhere the lines are coloured. Each has its sign anyway.
 - **Colours.** They follow `COLORTERM`, `TERM` and `NO_COLOR`, and there are
   shades for a dark and for a light background. Skel asks the terminal which it
-  has. If the answer is missing or wrong, set it in the Skel home, in
+  has, and draws the band behind your words a step from that colour. If the answer
+  is missing or wrong, set it in the Skel home, in
   `config.toml` or a profile:
 
   ```toml
@@ -266,9 +299,10 @@ also takes a shell's editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
 - **Window title.** It says what the session is at, then its folder:
   `● working`, `▲ needs you`, `✓ done` or `✗ failed`. A key press turns the
   last two back to `╱ skel`. GNU Screen gets plain ASCII.
-- **Plain prompt.** `--plain` keeps the line prompt. Skel also uses it when
-  `TERM` is unset or `dumb`, or a standard stream is not a terminal. `skel
-  exec`, `--json` and piped input are unchanged.
+- **Plain prompt.** `--plain` keeps the line prompt: one line after another,
+  with no rules, no motion and nothing redrawn, which also suits a screen
+  reader. Skel uses it by itself when `TERM` is unset or `dumb`, or a standard
+  stream is not a terminal. `skel exec`, `--json` and piped input are unchanged.
 
 ### Get called back
 
@@ -433,8 +467,10 @@ them ([`detach.rs`](../../codex-rs/skel/src/detach.rs)).
 [`skel/src/tui/bridge.rs`](../../codex-rs/skel/src/tui/bridge.rs) translates
 between them and Core, and [`skel/src/tui.rs`](../../codex-rs/skel/src/tui.rs)
 carries out what it says. A
-[model](../../codex-rs/skel/src/tui/model.rs) checks both in every order that
-keys and events can meet, also while the terminal goes and comes. A
+[model](../../codex-rs/skel/src/tui/model.rs) checks both in every order in which
+messages, stops, compactions, commands and their approvals can meet, also while
+the terminal goes and comes. It leaves out reads, patches, permissions, `/effort`,
+a stop from `/ps` and a yes that lasts. A
 [second one](../../codex-rs/skel/src/ssh_model.rs) checks that no order of lost
 connections starts a session twice. After a change to either, or to how Core runs turns,
 stops, approvals or commands, run it from `codex-rs`:
@@ -446,8 +482,8 @@ cargo test --offline --locked --profile dev-small -p skel tui::model
 To see a change to how the interface looks or moves without building Skel, run
 the [demo](../../codex-rs/skel-tui/examples/demo.rs) from `codex-rs`. It plays a
 script in place of the engine: no model is asked, no command is run and no file
-is changed. Name a scene (`answer`, `tools`, `approval`, `background` or
-`error`) on the command line or as a prompt. Any other prompt plays them all.
+is changed. Name a scene (`answer`, `tools`, `approval`, `background`, `compact`
+or `error`) on the command line or as a prompt. Any other prompt plays them all.
 `DEMO_STILL=1` stops all motion, and `DEMO_THEME` takes a [theme](#use-the-terminal-interface).
 What other interfaces do, and what of it fits here, is in the
 [research note](terminal-interface-research.md).
@@ -455,6 +491,29 @@ What other interfaces do, and what of it fits here, is in the
 ```sh
 cargo run --offline --locked --profile dev-small -p skel-tui --example demo -- tools
 ```
+
+To see its states side by side, draw the [gallery](../../codex-rs/skel-tui/examples/gallery/main.rs)
+from the repository root:
+
+```sh
+python3 scripts/tui_gallery.py --watch
+```
+
+It serves one page on this machine, by default at `http://127.0.0.1:8737/`: the
+demo's scenes, and the composer, the lists, `/status`, risky requests, failures
+and more, in six themes and five window sizes. Save a source
+file of the interface and the page is drawn again, in about two seconds. It
+marks the stills that changed, and shows the compiler's message when the build
+fails. Without `--watch` the script writes the page to
+`codex-rs/target/tui-gallery/index.html` and ends. `just gallery` does the same.
+
+State, keys and drawing are the interface's own, on a clock that the scenes
+move, so the same sources always give the same page. The browser draws the text:
+fonts, how dim text looks and the terminal's own sixteen colours differ between
+terminals, so check a colour in the demo too. Motion shows in the demo only. A
+dashed line marks the window's top, above which a terminal has scrolled. Add a
+state to `SHOTS` in the gallery, or to the
+[scenes](../../codex-rs/skel-tui/examples/scenes/mod.rs) that the demo plays too.
 
 ## Local services
 
@@ -523,6 +582,14 @@ whole command as you leave.
 ```sh
 skel resume --profile NAME --cd /path/to/original/directory THREAD_ID
 ```
+
+`skel sessions` lists the saved sessions of this folder, the last used first,
+each with the command that resumes it, and says which are running or open
+elsewhere. It needs no profile. `--all` lists every folder's, `--most N` more than
+20, and `--profile NAME` those of one profile. `skel --ssh HOST sessions` lists
+those of another machine, with commands for this one. For the `chatgpt` and
+`claude` profiles add their `--verified-…` option yourself: Skel does not say in
+your name that you checked the account.
 
 Without `THREAD_ID`, Skel resumes the session that last started a turn with this
 folder, provider and model. Unattended runs count too. If that one fails a check

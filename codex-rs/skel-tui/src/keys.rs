@@ -1,6 +1,7 @@
 //! The keys outside the text being typed: sending, now or for after the turn; stopping and
 //! leaving; what is folded; and what `/` and `@` offer.
 
+use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -11,25 +12,97 @@ use crossterm::event::KeyModifiers;
 use crate::Request;
 use crate::app::Action;
 use crate::app::App;
-use crate::cells::tokens;
+use crate::cells;
 use crate::composer::plainly;
 use crate::help;
 use crate::live;
-use crate::printable::printable;
+use crate::panel::List;
 use crate::screen::Block;
-use crate::tool::home;
+use crate::status;
+use crate::text::Line;
 
+/// How long a notice stays at the least; then it goes with the next key.
 const NOTICE: Duration = Duration::from_secs(4);
+/// How long it stays at the most.
+pub(crate) const STAYS: Duration = Duration::from_secs(60);
 
-/// The commands `/` offers, each with what it does.
-pub(crate) const COMMANDS: [(&str, &str); 6] = [
-    ("help", "the keys and the commands"),
-    ("status", "the session, its limits and how to resume it"),
-    ("copy", "put the last answer in the clipboard"),
-    ("compact", "replace older context with a summary now"),
-    ("detach", "leave; the session goes on without a terminal"),
+/// The commands `/` offers, each with what it does, those used most first.
+pub(crate) const COMMANDS: [(&str, &str); 10] = [
+    ("help", "all keys and commands"),
+    (
+        "status",
+        "what Skel may do, what it used and how to come back",
+    ),
+    ("effort", "how hard the model thinks"),
+    (
+        "ps",
+        "commands in the background: see their output, or stop one",
+    ),
+    ("open", "show long output, thoughts and changes whole"),
+    ("copy", "copy the last answer"),
+    (
+        "compact",
+        "make room: a summary replaces the older conversation",
+    ),
+    ("new", "leave this session and begin an empty one here"),
+    ("detach", "leave, and what runs goes on"),
     ("quit", "leave; the session can be resumed"),
 ];
+
+/// What people look for because other tools have it, and what to say of it.
+const ELSEWHERE: [(&[&str], &str); 8] = [
+    (
+        &[
+            "model",
+            "profile",
+            "sandbox",
+            "permissions",
+            "approvals",
+            "network",
+            "config",
+        ],
+        "fixed while the session runs · /status shows it",
+    ),
+    (
+        &["resume", "sessions"],
+        "leave first · skel sessions lists what there is to resume",
+    ),
+    (&["tasks", "bashes", "jobs", "stop"], "that is /ps here"),
+    (&["usage", "context", "tokens"], "that is in /status"),
+    (
+        &["cost"],
+        "Skel knows no prices · /status counts the tokens",
+    ),
+    (&["think", "thinking", "reasoning"], "that is /effort here"),
+    (
+        &["verbose", "transcript", "expand"],
+        "that is ctrl+o · /open has older ones",
+    ),
+    (
+        &["diff", "undo", "rewind"],
+        "Skel has none · ctrl+z, then git · fg comes back",
+    ),
+];
+
+/// Whether `name` is a command, under its own name or one that other tools give it.
+pub(crate) fn known(name: &str) -> bool {
+    matches!(name, "exit" | "clear") || COMMANDS.iter().any(|(own, _)| *own == name)
+}
+
+/// What to say of `name`, which is no command.
+fn elsewhere(name: &str) -> Option<&'static str> {
+    let known = ELSEWHERE.iter().find(|(names, _)| names.contains(&name));
+    known.map(|(_, why)| *why)
+}
+
+/// What kind of word a notice is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tone {
+    Said,
+    Done,
+    /// What was asked for was not done.
+    Refused,
+}
 
 /// One thing the composer offers to put in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +113,9 @@ pub(crate) enum Offer {
 
 impl App {
     pub(crate) fn key(&mut self, key: KeyEvent, now: Instant) -> Option<Action> {
+        // It was there long enough to be read, and somebody is here who could.
+        self.notice
+            .take_if(|(.., since)| now.saturating_duration_since(*since) >= NOTICE);
         let action = self.pressed(key, now);
         self.seen(now);
         action
@@ -51,37 +127,63 @@ impl App {
             return self.detach(now);
         }
         if let Some(approval) = self.approvals.front_mut() {
+            // Before an answer the person may want to look at something, or to see the card again.
+            match key.code {
+                KeyCode::Char('z') if key.modifiers == KeyModifiers::CONTROL => {
+                    return self.suspend(now);
+                }
+                KeyCode::Char('l') if key.modifiers == KeyModifiers::CONTROL => {
+                    return Some(Action::TurnPage);
+                }
+                _ => {}
+            }
+            // What is written goes on in the draft, which the card stands over.
+            let draft = !self.composer.is_empty();
+            if approval.writes(key, draft, now) {
+                approval.passed_over(now);
+                self.composer.key(key);
+                return None;
+            }
             if let Some(picked) = approval.key(key, now) {
                 self.picked(picked);
             }
             return None;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if let Some(panel) = self.panel
+            && self.panel_key(panel, plainly(key), now)
+        {
+            return None;
+        }
         if ctrl && key.code == KeyCode::Char('c') {
             return self.ctrl_c(now);
         }
-        self.quitting = None;
         // Held down to delete, Ctrl+D goes on for a while after the last character.
         let deletes = ctrl && key.code == KeyCode::Char('d');
         let deleted = std::mem::replace(&mut self.deleting, deletes);
         if deletes && self.composer.is_empty() {
-            if !deleted {
-                return Some(Action::Quit);
+            if deleted {
+                self.refuse("ctrl+c twice to leave".into(), now);
+                return None;
             }
-            self.notice("ctrl+c twice to leave".into(), now);
-            return None;
+            // As in a shell, but not over something that would stop with it.
+            let idle = self.turn.is_none() && self.behind() == 0;
+            let again = self.quitting.replace((now, "ctrl+d")).is_some();
+            self.deleting = false;
+            return (idle || again).then_some(Action::Quit);
         }
+        self.quitting = None;
         let key = plainly(key);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let offers = self.offers();
         match key.code {
-            KeyCode::Char('z') if ctrl => return Some(Action::Suspend),
+            KeyCode::Char('z') if ctrl => return self.suspend(now),
             KeyCode::Char('g') if ctrl => return Some(Action::Editor),
-            KeyCode::Char('o') if ctrl => return self.toggle_open(),
+            KeyCode::Char('o') if ctrl => return self.toggle_open(now),
             KeyCode::Char('l') if ctrl => return Some(Action::TurnPage),
             KeyCode::Char('r') if ctrl => {
                 if !self.composer.search_back() {
-                    self.notice("no earlier prompt with these words".into(), now);
+                    self.refuse("no earlier message has these words".into(), now);
                 }
             }
             KeyCode::Up if !offers.is_empty() => {
@@ -101,13 +203,28 @@ impl App {
                 }
             }
             KeyCode::Esc if self.keys_shown() => self.composer.clear(),
-            KeyCode::Esc if self.composer.text().starts_with('/') && !offers.is_empty() => {
+            // Not where a message that begins with a path has a list of files open.
+            KeyCode::Esc if matches!(offers.first(), Some(Offer::Command(..))) => {
                 self.composer.clear();
             }
             // The list closes. Another Esc stops the turn.
             KeyCode::Esc if !offers.is_empty() => self.dismissed = true,
+            // Then what is typed for Skel itself, then a search, then the turn.
+            KeyCode::Esc if self.typed_command().is_some() => {
+                self.composer.discard();
+                self.notice = None;
+            }
+            KeyCode::Esc if self.composer.leave_search() => {}
             KeyCode::Esc => self.interrupt(),
             // Kept for after the turn, instead of told to it now.
+            KeyCode::Tab
+                if self.turn.is_some() && (self.typed_command().is_some() || self.keys_shown()) =>
+            {
+                self.refuse(
+                    "enter runs a command · it is not kept for later".into(),
+                    now,
+                );
+            }
             KeyCode::Tab if self.turn.is_some() && !self.composer.is_empty() => {
                 if let Some(text) = self.composer.send() {
                     let text = self.composer.take_pasted(&text);
@@ -128,7 +245,12 @@ impl App {
             _ => {
                 self.dismissed = false;
                 self.composer.drawn_at(live::typing_width(self.width));
+                let was = self.composer.text();
                 let sent = self.composer.key(key);
+                // What was said of a command goes with it.
+                if was.starts_with('/') && self.composer.text() != was {
+                    self.notice = None;
+                }
                 self.offered = 0;
                 if let Some(text) = sent {
                     let text = self.composer.take_pasted(&text);
@@ -142,7 +264,7 @@ impl App {
     /// Ctrl+C, one step back at a time: the turn stops, else a draft goes, else a second one
     /// leaves.
     fn ctrl_c(&mut self, now: Instant) -> Option<Action> {
-        let again = self.quitting.replace(now).is_some();
+        let again = self.quitting.replace((now, "ctrl+c")).is_some();
         match &self.turn {
             // Asked to stop already, and it has not: leave.
             Some(turn) if turn.stopping && again => return Some(Action::Quit),
@@ -158,22 +280,62 @@ impl App {
         None
     }
 
+    /// The name of a command being typed: one word after a `/`, which no path is. Whether there is
+    /// such a command is another matter, but for one with more after it.
+    pub(crate) fn typed_command(&self) -> Option<String> {
+        let text = self.composer.text();
+        let line = text.trim().strip_prefix('/')?;
+        let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let word = name.chars().all(|c| c.is_ascii_alphabetic());
+        (word && (rest.is_empty() || known(name))).then(|| name.to_string())
+    }
+
     fn submit(&mut self, text: String, now: Instant) -> Option<Action> {
-        if text.trim().is_empty() {
+        let said = text.trim();
+        if said.is_empty() {
             return None;
         }
-        if text.trim() == "?" {
+        if said == "?" {
             return self.command("help", now);
         }
-        if let Some(name) = text.trim().strip_prefix('/') {
-            if name == "exit" || COMMANDS.iter().any(|(known, _)| *known == name) {
-                return self.command(name, now);
-            }
-            // A path is a prompt; one short word that starts with `/` is a command mistyped.
-            if name.chars().all(|c| c.is_ascii_alphabetic()) {
-                self.composer.set(&text);
-                self.notice(format!("no command /{name}"), now);
-                return None;
+        if let Some(line) = said.strip_prefix('/') {
+            let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+            // Others call it so.
+            let name = if name == "clear" { "new" } else { name };
+            match (known(name), rest.trim()) {
+                (true, "") => return self.command(name, now),
+                (true, effort) if name == "effort" => {
+                    match self
+                        .session
+                        .efforts
+                        .iter()
+                        .any(|(known, _)| known == effort)
+                    {
+                        true => self.choose_effort(effort.to_string()),
+                        false => self.open_panel(List::Efforts, now),
+                    }
+                    return None;
+                }
+                // Meant for Skel, so the model must not get it as a message.
+                (true, _) => {
+                    self.composer.set(&text);
+                    self.refuse(format!("/{name} takes nothing after it"), now);
+                    return None;
+                }
+                // A path is a message; one short word that starts with `/` is a command mistyped.
+                (false, "") if name.chars().all(|c| c.is_ascii_alphabetic()) => {
+                    self.composer.set(&text);
+                    self.refuse(
+                        match self.elsewhere(name) {
+                            Some(why) => why,
+                            // With the word still there, a `/` more would make it a path.
+                            None => format!("no command /{name} · esc, then / lists them"),
+                        },
+                        now,
+                    );
+                    return None;
+                }
+                (false, _) => {}
             }
         }
         self.say(text, now);
@@ -184,27 +346,72 @@ impl App {
         self.offered = 0;
         match name {
             "help" => {
-                let detachable = self.session.detachable;
-                self.push(Block::new(move |width| help::whole(detachable, width)));
+                let session = Arc::clone(&self.session);
+                self.push(Block::new(move |width| {
+                    let mut rows = vec![cells::command("help"), Line::default()];
+                    rows.extend(help::whole(&session, width));
+                    rows
+                }));
             }
             "status" => {
-                let rows = self.status();
-                self.push(Block::new(move |width| help::pairs(&rows, 7, width)));
+                let parts = self.status(now);
+                self.push(Block::new(move |width| {
+                    let mut rows = vec![cells::command("status")];
+                    rows.extend(status::drawn(&parts, width));
+                    rows
+                }));
             }
             "copy" => match self.last_answer() {
                 Some(answer) => return Some(Action::Copy(answer.to_string())),
-                None => self.notice("no answer to copy yet".into(), now),
+                None => self.refuse("no answer to copy yet".into(), now),
             },
             "detach" => return self.detach(now),
             "compact" if self.turn.is_some() => {
-                self.notice("the turn is running: stop it first".into(), now);
+                self.refuse("Skel is working · esc stops it first".into(), now);
             }
             "compact" if self.usage.context == 0 => {
-                self.notice("nothing to compact yet".into(), now);
+                self.refuse("nothing to make room for yet".into(), now);
             }
-            "compact" => self.outbox.push(Request::Compact),
+            "compact" => {
+                self.compact_asked = true;
+                self.outbox.push(Request::Compact);
+            }
+            "new" if !self.session.renews => {
+                self.refuse("leave and start skel again for a new session".into(), now);
+            }
+            "new" if self.turn.is_some() => {
+                self.refuse("Skel is working · esc stops it first".into(), now);
+            }
+            "new" if !self.saved() => self.refuse("this one is still empty".into(), now),
+            "new" => {
+                self.anew = true;
+                return Some(Action::Quit);
+            }
+            "ps" => self.open_panel(List::Commands, now),
+            "effort" => self.open_panel(List::Efforts, now),
+            "open" => self.open_panel(List::Folds, now),
             _ => return Some(Action::Quit),
         }
+        None
+    }
+
+    fn suspend(&mut self, now: Instant) -> Option<Action> {
+        if self.session.via.is_none() {
+            return Some(Action::Suspend);
+        }
+        // Over there no shell waits that could continue it, so the system would not stop it. What is
+        // said on a card must not name Enter, which would answer it.
+        if !self.approvals.is_empty() {
+            self.refuse(
+                "no ctrl+z over ssh · ctrl+q leaves, and this waits".into(),
+                now,
+            );
+            return None;
+        }
+        self.refuse(
+            "with nothing typed: enter, then ~ ctrl+z suspends ssh".into(),
+            now,
+        );
         None
     }
 
@@ -212,56 +419,40 @@ impl App {
         if self.session.detachable {
             return Some(Action::Detach);
         }
-        self.notice(
-            "only a session started with --detachable goes on".into(),
+        self.refuse(
+            "start it with --detachable to leave Skel working".into(),
             now,
         );
         None
     }
 
-    fn status(&self) -> Vec<(String, String)> {
-        let session = &self.session;
-        let usage = &self.usage;
-        let model = match &session.effort {
-            Some(effort) => format!("{} · {effort}", session.model),
-            None => session.model.clone(),
-        };
-        let context = match session.limit {
-            Some(limit) => format!("{} of {}", tokens(usage.context), tokens(limit)),
-            None => tokens(usage.context),
-        };
-        let used = format!(
-            "{} in ({} cached) · {} out",
-            tokens(usage.input),
-            tokens(usage.cached),
-            tokens(usage.output)
-        );
-        let folder = home(&session.cwd);
-        let resume = session.resume();
-        let rows = [
-            ("version", session.version.as_str()),
-            ("model", &model),
-            ("route", &session.route),
-            ("folder", &folder),
-            ("writes", &session.sandbox),
-            ("asks", &session.approvals),
-            ("context", &context),
-            ("tokens", &used),
-            ("resume", &resume),
-        ];
-        let rows = rows.into_iter();
-        rows.map(|(name, value)| (name.to_string(), printable(value)))
-            .collect()
+    fn tell(&mut self, tone: Tone, text: String, now: Instant) {
+        self.notice = Some((tone, text, now));
     }
 
+    /// A word for the person, for a while.
     pub(crate) fn notice(&mut self, text: String, now: Instant) {
-        self.notice = Some((text, now + NOTICE));
+        self.tell(Tone::Said, text, now);
+    }
+
+    /// The same, that what they asked for was done.
+    pub(crate) fn done(&mut self, text: String, now: Instant) {
+        self.tell(Tone::Done, text, now);
+    }
+
+    /// The same, that it was not, and why.
+    pub(crate) fn refuse(&mut self, text: String, now: Instant) {
+        self.tell(Tone::Refused, text, now);
     }
 
     pub(crate) fn paste(&mut self, text: &str, now: Instant) {
-        match self.approvals.front_mut() {
-            Some(approval) => approval.paste(text),
-            None => self.composer.paste_text(text),
+        let card = self.approvals.front_mut();
+        if !card.is_some_and(|approval| approval.paste(text)) {
+            if let Some(approval) = self.approvals.front_mut() {
+                approval.passed_over(now);
+            }
+            self.panel = None;
+            self.composer.paste_text(text);
         }
         self.seen(now);
     }
@@ -279,7 +470,7 @@ impl App {
         let Some(typed) = text.strip_prefix('/') else {
             return vec![];
         };
-        help::commands(self.session.detachable)
+        help::commands(&self.session)
             .filter(|(name, _)| name.starts_with(typed))
             .map(|(name, does)| Offer::Command(name, does))
             .collect()
@@ -291,16 +482,49 @@ impl App {
         self.composer.is("?")
     }
 
-    /// Why an `@` offers nothing.
-    pub(crate) fn no_files(&self) -> Option<&'static str> {
-        let (_, query) = self.composer.mention().filter(|_| !self.dismissed)?;
-        if !self.files.matching(&query).is_empty() {
+    /// Why `/` or `@` offers nothing for what is typed after it.
+    pub(crate) fn no_offers(&self) -> Option<String> {
+        if self.dismissed {
             return None;
         }
-        Some(match self.files.known() {
-            true => "no file matches",
-            false => "reading the files…",
-        })
+        if let Some((_, query)) = self.composer.mention() {
+            if !self.files.matching(&query).is_empty() {
+                return None;
+            }
+            return Some(match self.files.known() {
+                true => "no file matches".into(),
+                false => "reading the files…".into(),
+            });
+        }
+        let name = self.typed_command().filter(|_| self.offers().is_empty())?;
+        match name.as_str() {
+            // Enter says what is to be said of one that is not offered here.
+            "clear" if !self.session.renews => {
+                Some("leave and start skel again for a new session".into())
+            }
+            "clear" => Some("that is /new here".into()),
+            "exit" => Some("that is /quit here".into()),
+            own if known(own) => None,
+            own => Some(match self.elsewhere(own) {
+                Some(why) => why,
+                None => format!("no command starts with /{own}"),
+            }),
+        }
+    }
+
+    /// What to say of `name`, which is no command, in this session.
+    fn elsewhere(&self, name: &str) -> Option<String> {
+        match (&self.session.via, name) {
+            // The Skel over there has no shell to go back to.
+            (Some(host), "diff" | "undo" | "rewind") => Some(format!(
+                "Skel has none · use git in another terminal on {host}"
+            )),
+            (Some(host), "resume" | "sessions") => Some(format!(
+                "leave first · skel --ssh {} sessions lists what there is",
+                crate::quoted(host)
+            )),
+            _ => elsewhere(name).map(str::to_string),
+        }
     }
 
     fn complete(&mut self, offers: &[Offer]) {

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use codex_config::ConfigLayerSource;
 use codex_config::config_toml::SkelTheme;
 use codex_config::types::NotificationCondition;
 use codex_config::types::NotificationMethod;
@@ -21,15 +22,23 @@ use codex_core_api::Config;
 use codex_core_api::EventMsg;
 use codex_core_api::Feature;
 use codex_core_api::Op;
+use codex_core_api::ThreadSettingsOverrides;
 use codex_core_api::TurnInputRequest;
 use codex_core_api::UserInput;
 use codex_history::RolloutItem;
+use codex_model_provider_info::WireApi;
 use codex_protocol::items::AgentMessageContent;
 use codex_protocol::items::TurnItem;
+use codex_protocol::openai_models::CatalogModel;
+use codex_protocol::openai_models::ModelOrigin;
+use codex_protocol::openai_models::ReasoningEffort;
+use codex_protocol::openai_models::ReasoningEffortPreset;
+use codex_protocol::protocol::AskForApproval;
 use codex_protocol::request_permissions::PermissionGrantScope;
 use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_rollout::RolloutRecorder;
 use skel_tui::Alerts;
+use skel_tui::Event;
 use skel_tui::Last;
 use skel_tui::Request;
 use skel_tui::Said;
@@ -47,6 +56,7 @@ use self::bridge::tokens;
 use crate::config::Settings;
 use crate::counters::Counters;
 use crate::detach::Host;
+use crate::effort::Chosen;
 use crate::terminal::Signals;
 use crate::terminal::Stop;
 use crate::terminal::interrupt;
@@ -63,6 +73,125 @@ pub fn available() -> bool {
         && std::io::stdout().is_terminal()
         && std::io::stderr().is_terminal()
         && !matches!(term.as_str(), "" | "dumb")
+}
+
+/// What a model's entry in the catalog says that only the start of a thread resolves.
+#[derive(Clone, Debug, Default)]
+pub struct Model {
+    /// The tokens at which older context is replaced.
+    pub limit: Option<u64>,
+    pub window: Option<u64>,
+    /// Nobody said how large the window is.
+    pub assumed: bool,
+    pub effort: Option<String>,
+    /// The efforts to choose from, the least first, each with what the catalog says of it.
+    pub efforts: Vec<(String, String)>,
+    /// Whether it can be shown images.
+    pub images: bool,
+    /// How the session comes back other than the profile says.
+    pub left: Option<String>,
+}
+
+impl Model {
+    /// To be called before a start puts the window it resolved into `config`.
+    pub fn of(info: &CatalogModel, config: &Config) -> Self {
+        let tokens = |count: Option<i64>| count.and_then(|count| u64::try_from(count).ok());
+        let own = config.model_reasoning_effort.as_ref();
+        let effort = own.or(info.default_reasoning_level.as_ref());
+        let efforts = efforts(info, config);
+        Self {
+            limit: tokens(info.auto_compact_token_limit()),
+            window: tokens(info.resolved_context_window()),
+            assumed: info.origin == ModelOrigin::Synthetic && config.model_context_window.is_none(),
+            // A model that takes none has none, whatever its entry says.
+            effort: effort
+                .filter(|_| own.is_some() || !efforts.is_empty())
+                .map(ToString::to_string),
+            efforts,
+            images: false,
+            left: None,
+        }
+    }
+}
+
+/// The efforts there are to choose from. The Chat wire carries none.
+fn efforts(info: &CatalogModel, config: &Config) -> Vec<(String, String)> {
+    if config.model_provider.wire_api != WireApi::Responses {
+        return vec![];
+    }
+    let mut levels = info.supported_reasoning_levels.clone();
+    if levels.is_empty() && config.model_provider_id == "chatgpt" {
+        // That profile's own entry leaves them out.
+        let listed = codex_models_manager::bundled_models_response().ok();
+        let own = listed.and_then(|all| all.models.into_iter().find(|m| m.slug == info.slug));
+        levels = own
+            .map(|model| model.supported_reasoning_levels)
+            .unwrap_or_default();
+    }
+    offered(levels, config.model_reasoning_effort.as_ref())
+}
+
+/// `levels` as they are offered, with the profile's `own` among them.
+fn offered(
+    mut levels: Vec<ReasoningEffortPreset>,
+    own: Option<&ReasoningEffort>,
+) -> Vec<(String, String)> {
+    // These two are ways to run several agents, which Skel does not.
+    levels.retain(|level| {
+        !matches!(
+            level.effort,
+            ReasoningEffort::Ultra | ReasoningEffort::Persistent
+        )
+    });
+    let levels = levels.into_iter();
+    let mut out: Vec<(String, String)> = levels
+        .map(|level| (level.effort.to_string(), level.description))
+        .collect();
+    if let Some(own) = own {
+        // The catalog does not have the model, but the profile names an effort, so its server takes
+        // them.
+        if out.is_empty() {
+            out = ["low", "medium", "high"]
+                .map(|own| (own.into(), String::new()))
+                .to_vec();
+        }
+        // The person's own can always be chosen again.
+        let own = own.to_string();
+        if !out.iter().any(|(effort, _)| *effort == own) {
+            out.insert(0, (own, "as the profile says".into()));
+        }
+    }
+    out
+}
+
+/// The project's own settings, where they were left out because it is not trusted, and why.
+fn unread(config: &Config) -> Option<String> {
+    let mut layers = config.config_layer_stack.all_layers_low_to_high();
+    layers.find_map(|layer| match (&layer.name, &layer.disabled_reason) {
+        (ConfigLayerSource::Project { dot_codex_folder }, Some(why)) => {
+            let folder = dot_codex_folder.display();
+            // The loader's words also promise hooks and rules, which Skel takes from no project.
+            let own = why.split_once(", add ").map_or(why.as_str(), |(_, own)| own);
+            let own = own.split_once(" as a trusted project in ");
+            Some(match own {
+                Some((project, file)) => format!(
+                    "{folder} is not read, because this project is not trusted. To use its \
+                     config.toml, put this in {}:\n[projects.{project:?}]\ntrust_level = \"trusted\"",
+                    file.trim_end_matches('.')
+                ),
+                None => format!("{folder} is not read: you marked this project as untrusted"),
+            })
+        }
+        _ => None,
+    })
+}
+
+/// How many files in Skel's home have rules for commands.
+fn rules(config: &Config) -> usize {
+    let files = std::fs::read_dir(config.codex_home.join("rules"));
+    let files = files.into_iter().flatten().flatten();
+    let rules = files.filter(|file| file.path().extension().is_some_and(|ext| ext == "rules"));
+    rules.count()
 }
 
 /// What the interface shows of `config`, before the thread takes it.
@@ -85,6 +214,26 @@ pub fn describe(config: &Config, profile: &str) -> Session {
     } else {
         place
     };
+    let unread = unread(config);
+    let mut notes = config.startup_warnings.clone();
+    // Someone who marked the project as untrusted knows it.
+    if config.active_project.trust_level.is_none() {
+        notes.extend(unread.clone());
+    }
+    let asked_for = match config.permissions.approval_policy.get() {
+        AskForApproval::Granular(own) => [
+            (own.sandbox_approval, "leaving the sandbox"),
+            (own.rules, "what your rules say"),
+            (own.request_permissions, "permissions"),
+        ]
+        .into_iter()
+        .filter(|(asks, _)| *asks)
+        .map(|(_, what)| what.to_string())
+        .collect(),
+        _ => vec![],
+    };
+    let features = crate::config::OPTIONAL.iter();
+    let features = features.filter(|feature| config.features.enabled(**feature));
     Session {
         version: match env!("CARGO_PKG_VERSION") {
             "0.0.0" => "development build".to_string(),
@@ -104,7 +253,15 @@ pub fn describe(config: &Config, profile: &str) -> Session {
             .features
             .enabled(Feature::SkelCheckpoint)
             .then_some(CUE),
-        notes: config.startup_warnings.clone(),
+        notes,
+        unread,
+        asked_for,
+        features: features.map(|feature| feature.key().to_string()).collect(),
+        rules: rules(config),
+        temperature: config.responses_temperature.map(|own| own.to_string()),
+        key: provider.env_key.clone(),
+        login: (profile == "chatgpt").then(|| "skel --profile chatgpt login".to_string()),
+        device: provider.is_device(),
         motion: config.animations,
         alerts: alerts(&config.tui_notifications),
         ..Session::default()
@@ -133,10 +290,10 @@ fn alerts(settings: &TuiNotificationSettings) -> Alerts {
     }
 }
 
-/// The last messages of a resumed session, as they were said. What the model
+/// The last messages of a resumed session, as they were said, and how many there are before them. What the model
 /// is given as a user can also be context that no one typed, so this reads the
 /// items Core recorded for people.
-fn earlier(history: &[RolloutItem], most: usize) -> Vec<Said> {
+fn earlier(history: &[RolloutItem], most: usize) -> (Vec<Said>, usize) {
     let said = history.iter().filter_map(|item| match item {
         RolloutItem::EventMsg {
             event: EventMsg::ItemCompleted(e),
@@ -154,19 +311,28 @@ fn earlier(history: &[RolloutItem], most: usize) -> Vec<Said> {
         _ => None,
     });
     let mut said: Vec<Said> = said.collect();
-    said.split_off(said.len().saturating_sub(most))
+    let before = said.len().saturating_sub(most);
+    (said.split_off(before), before)
+}
+
+/// How a session that went well ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Over {
+    Left,
+    /// The person wants another one in its place.
+    Anew,
 }
 
 /// Runs the session until the person leaves.
 pub async fn session(
     thread: &Arc<CodexThread>,
     mut session: Session,
-    own: Settings,
+    (own, chosen): (Settings, Chosen),
     signals: &mut Signals,
     door: Option<(&mut Host, Option<Visitor>, PathBuf)>,
-) -> (anyhow::Result<()>, Option<Last>) {
+) -> (anyhow::Result<Over>, Option<Last>) {
     match prepared(thread, &mut session, &own).await {
-        Ok(()) => run(thread, session, own, signals, door).await,
+        Ok(()) => run(thread, session, (own, chosen), signals, door).await,
         Err(err) => (Err(err), None),
     }
 }
@@ -185,6 +351,22 @@ async fn prepared(
     };
     let settings = thread.config_snapshot().await;
     session.sandbox = settings.sandbox_policy().to_string();
+    let permissions = &settings.permission_profile;
+    session.network = permissions.network_sandbox_policy().is_enabled();
+    session.sockets = own.unix_sockets;
+    let files = permissions.file_system_sandbox_policy();
+    session.writable = (!files.has_full_disk_write_access()).then(|| {
+        let roots = files.get_writable_roots_with_cwd(&session.cwd).into_iter();
+        roots.map(|root| root.root.into_path_buf()).collect()
+    });
+    let sources = thread.instruction_sources().await.into_iter();
+    session.instructions = sources
+        .map(|source| match source.to_abs_path() {
+            Ok(path) => path.into_path_buf(),
+            Err(_) => PathBuf::from(source.inferred_native_path_string()),
+        })
+        .collect();
+    session.file = thread.rollout_path();
     if let Some(usage) = thread.token_usage_info().await {
         session.usage = tokens(&usage);
     }
@@ -199,7 +381,7 @@ async fn prepared(
             Err(err) => Err(err),
         };
         match items {
-            Ok(items) => session.earlier = earlier(&items, own.earlier),
+            Ok(items) => (session.earlier, session.before) = earlier(&items, own.earlier),
             Err(err) => session
                 .notes
                 .push(format!("could not show the earlier messages: {err:#}")),
@@ -214,10 +396,10 @@ const DONE: Duration = Duration::from_secs(1);
 async fn run(
     thread: &Arc<CodexThread>,
     session: Session,
-    own: Settings,
+    (own, chosen): (Settings, Chosen),
     signals: &mut Signals,
     door: Option<(&mut Host, Option<Visitor>, PathBuf)>,
-) -> (anyhow::Result<()>, Option<Last>) {
+) -> (anyhow::Result<Over>, Option<Last>) {
     let folder = session.cwd.clone();
     let session_detaches = door.is_some();
     let (requests, mut asked) = mpsc::unbounded_channel();
@@ -243,6 +425,9 @@ async fn run(
         Err(err) => return (Err(err), None),
     };
     let mut bridge = Bridge::default();
+    let settings = thread.config_snapshot().await;
+    let files = settings.permission_profile.file_system_sandbox_policy();
+    bridge.denies_reads = files.has_denied_read_restrictions();
     // Nothing on the screen waits, and there is no screen.
     let mut resting = false;
     let mut looks = tokio::time::interval(DONE);
@@ -271,12 +456,13 @@ async fn run(
                 let idle = thread.list_background_terminals().await.is_empty();
                 if idle && ui.entrance().close(false) {
                     rested = true;
-                    break Ok(());
+                    break Ok(Over::Left);
                 }
                 continue;
             }
             request = asked.recv() => match request {
-                None | Some(Request::Quit) => break Ok(()),
+                None | Some(Request::Quit) => break Ok(Over::Left),
+                Some(Request::Anew) => break Ok(Over::Anew),
                 // Its signal comes too, before or after.
                 Some(Request::Lost) => break Err(Stop::Signal("SIGHUP").into_error()),
                 Some(Request::Alert(alert)) => {
@@ -300,7 +486,7 @@ async fn run(
             },
         };
         // What came before an error is still shown.
-        let done = perform(&mut bridge, thread, &ui).await;
+        let done = perform(&mut bridge, thread, &ui, &chosen).await;
         if let Err(err) = step.and(done) {
             break Err(err);
         }
@@ -327,8 +513,26 @@ async fn run(
     (result, last)
 }
 
+/// The turns after this have `effort`, or what Core makes of it. A running one goes on with its own.
+async fn set_effort(thread: &Arc<CodexThread>, effort: &str) -> anyhow::Result<String> {
+    let wanted = effort.parse::<ReasoningEffort>();
+    let wanted = wanted.map_err(|err| anyhow::anyhow!("{err}"))?;
+    let settings = ThreadSettingsOverrides {
+        effort: Some(Some(wanted)),
+        ..ThreadSettingsOverrides::default()
+    };
+    thread.update_thread_settings(settings).await?;
+    let now = thread.config_snapshot().await.reasoning_effort;
+    Ok(now.map_or_else(|| effort.to_string(), |now| now.to_string()))
+}
+
 /// Does what the bridge says is to be done, in order.
-async fn perform(bridge: &mut Bridge, thread: &Arc<CodexThread>, ui: &Ui) -> anyhow::Result<()> {
+async fn perform(
+    bridge: &mut Bridge,
+    thread: &Arc<CodexThread>,
+    ui: &Ui,
+    chosen: &Chosen,
+) -> anyhow::Result<()> {
     while let Some(step) = bridge.steps.pop_front() {
         match step {
             Step::Show(event) => ui.send(event),
@@ -383,6 +587,20 @@ async fn perform(bridge: &mut Bridge, thread: &Arc<CodexThread>, ui: &Ui) -> any
             Step::Stop(process) => {
                 thread.terminate_background_terminal(process).await;
             }
+            Step::Effort(effort) => ui.send(match set_effort(thread, &effort).await {
+                Ok(now) => {
+                    chosen.keep(&now).await;
+                    Event::Effort(now)
+                }
+                Err(err) => {
+                    // The interface shows what it asked for until it is told.
+                    ui.send(Event::Warning(format!(
+                        "the effort stays as it is: {err:#}"
+                    )));
+                    let now = thread.config_snapshot().await.reasoning_effort;
+                    Event::Effort(now.map(|now| now.to_string()).unwrap_or_default())
+                }
+            }),
         }
     }
     Ok(())
@@ -393,6 +611,37 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn the_efforts_offered_are_the_models_and_the_profiles() {
+        let all = codex_models_manager::bundled_models_response().expect("the catalog");
+        let of = |slug: &str| {
+            let model = all.models.iter().find(|model| model.slug == slug);
+            model.expect(slug).supported_reasoning_levels.clone()
+        };
+        let names = |levels, own: Option<ReasoningEffort>| -> Vec<String> {
+            let offered = offered(levels, own.as_ref()).into_iter();
+            offered.map(|(effort, _)| effort).collect()
+        };
+        assert_eq!(
+            names(of("deepseek-flash"), None),
+            ["none", "low", "high", "max"]
+        );
+        let agents = ReasoningEffortPreset {
+            effort: ReasoningEffort::Ultra,
+            description: String::new(),
+        };
+        let mut levels = of("deepseek-flash");
+        levels.push(agents);
+        assert!(!names(levels, None).contains(&"ultra".to_string()));
+        // What the profile says can be chosen again, also where the catalog leaves it out.
+        let own = names(of("deepseek-flash"), Some(ReasoningEffort::Medium));
+        assert_eq!(own, ["medium", "none", "low", "high", "max"]);
+        // An unknown model has levels only where the profile says that its server takes one.
+        assert!(names(vec![], None).is_empty());
+        let own = names(vec![], Some(ReasoningEffort::High));
+        assert_eq!(own, ["low", "medium", "high"]);
+    }
 
     #[test]
     fn the_inherited_settings_say_when_and_how_to_alert() -> anyhow::Result<()> {

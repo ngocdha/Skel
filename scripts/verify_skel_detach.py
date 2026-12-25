@@ -25,6 +25,7 @@ from pathlib import Path
 
 from verify_skel_tui import (
     ESCALATED,
+    OVER,
     PATCH,
     READY,
     WAIT,
@@ -197,7 +198,7 @@ def response(begin, start):
     b = back(start, s)
     b.until("╱ a question", "Working")
     watched.set()
-    b.until("The answer.", "✓")
+    b.until("The answer.", OVER)
     b.pump(0.3)
     once(b, "The answer.")
     once(b, "╱ a question")
@@ -248,7 +249,7 @@ def alone(begin, start):
     s.say("one")
     s.until("Working")
     s.key("two\t")
-    s.until("⏎ two")
+    s.until("two · sent when")
     # Else the session would end once both are done.
     s.key("a draft")
     s.until("a draft")
@@ -263,7 +264,7 @@ def alone(begin, start):
     b.pump(0.5)
     for text in (
         "╱ one",
-        "Run(sleep 1; echo the-output)",
+        "Run sleep 1; echo the-output",
         "First answer.",
         "╱ two",
         "+1 −1",
@@ -324,23 +325,43 @@ def key(begin, start):
     s.say("first")
     s.until("Working")
     s.key("second\t")
-    s.until("⏎ second")
+    s.until("second · sent when")
     s.key("a draft")
     s.until("a draft")
     s.key(DETACH)
     s.exit()
-    require("The session goes on" in s.text, "no word of how to come back")
+    require(
+        "Skel works on without this terminal." in s.text, "no word of how to come back"
+    )
     s.clean()
     thread = re.findall(rf"skel stop ({UUID})", s.text)[-1]
     require(thread == the_socket(s)[0], f"another session: {thread}")
+    back_to = f"Come back: skel resume --profile freehand --detachable {thread}"
+    require(back_to in s.text, f"{s.text[-400:]!r}")
+    said = subprocess.run(
+        [s.proc.args[0], "sessions"],
+        cwd=s.cwd,
+        env=s.env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    ).stdout
+    require("first · running without a terminal" in said and thread in said, said)
     # The kept message is sent with nobody there, and its command waits.
     b = back(start, s, thread)
     b.until("╱ first", "One.", "╱ second", "Run this command?")
     b.key(DETACH)
     b.exit()
     b = back(start, s, thread)
-    b.until("enter choose")
-    b.key("1")
+    # With a draft that waits below, no key answers before an arrow was pressed.
+    b.until("Run this command?", "your words are kept")
+    b.pump(0.8)
+    b.key("1\r")
+    b.pump(0.8)
+    require(not (s.cwd / "yes.txt").exists(), "a key for the draft allowed a command")
+    b.key("\x1b[B\x1b[A1")
     b.until("Two.", "a draft")
     require((s.cwd / "yes.txt").read_text() == "yes\n", "it did not run once")
     # A draft waits for its person.
@@ -374,7 +395,7 @@ def key(begin, start):
     c.until("resumed", READY)
     c.forget()
     c.say("once more")
-    c.until("Unused.", "✓")
+    c.until("Unused.", OVER)
     c.leave()
     c = back(start, s)
     c.until("╱ once more", READY)
@@ -394,7 +415,7 @@ def second(begin, start):
     b = back(start, s, thread)
     b.exit(1)
     require("open in another terminal" in b.text, f"{b.text!r}")
-    require("skel resume --take-over" in b.text, "no word of how to move it")
+    require("add --take-over after resume" in b.text, "no word of how to move it")
     b = back(start, s, "--take-over", thread)
     b.until("enter choose")
     s.exit(1)
@@ -420,7 +441,7 @@ def crash(begin, start):
     """The session's process is killed: what it saved is resumed, and the terminal is whole."""
     s = begin(["Saved.", "Again."])
     s.say("one")
-    s.until("Saved.", "✓")
+    s.until("Saved.", OVER)
     s.pump(0.3)
     os.kill(host(s), signal.SIGKILL)
     s.exit(1)
@@ -556,10 +577,12 @@ def rest(begin, start):
         [run("echo $$ > server.pid; exec sleep 60", yield_time_ms=300), "It is up."]
     )
     s.say("serve")
-    s.until("It is up.", "✓")
+    s.until("It is up.", OVER)
     server = pid_in_host(s, "server")
     s.key(DETACH)
     s.exit()
+    require("Skel works on without this terminal." in s.text, f"{s.text[-400:]!r}")
+    require("End it:    skel stop " in s.text, "no word of how to end it")
     stays(s)
     require(alive(server), "the server went with the terminal")
     os.kill(server, signal.SIGTERM)
@@ -812,7 +835,7 @@ def slow(begin, start):
     s.key("\x04")
     time.sleep(1.5)
     s.exit()
-    require("Resume this session" in s.text, f"{s.text[-300:]!r}")
+    require("Come back" in s.text, f"{s.text[-300:]!r}")
     gone(s)
     # And one whose editor is open.
     s = begin(["Unused."], editor="sleep 2;:")

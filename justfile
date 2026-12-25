@@ -89,6 +89,12 @@ test *args:
 test *args:
     $env:RUST_MIN_STACK = "{{ rust_min_stack }}"; $env:NEXTEST_PROFILE = "local"; cargo nextest run --no-fail-fast @($args | Select-Object -Skip 1)
 
+# Draw the states of the terminal interface on one page. Pass --watch to
+# serve it and draw it again whenever a source file is saved.
+[no-cd]
+gallery *args:
+    {{ python }} {{ justfile_directory() }}/scripts/tui_gallery.py {args}
+
 # Run only the tests that cover Skel. Needs neither nextest nor a model.
 [no-cd]
 [unix]

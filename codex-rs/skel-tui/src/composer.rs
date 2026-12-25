@@ -89,8 +89,15 @@ impl Composer {
     pub(crate) fn discard(&mut self) {
         let text = self.text();
         self.remember(&text);
-        self.walking = None;
+        self.leave_walk();
         self.clear();
+    }
+
+    /// Ends a walk through the earlier entries. The draft it began from is kept as the last of them.
+    fn leave_walk(&mut self) {
+        if let Some((_, typed)) = self.walking.take().filter(|_| !self.searching) {
+            self.remember(&typed);
+        }
     }
 
     /// `entry`, as the person would see it again, among the earlier entries unless it is blank
@@ -113,7 +120,7 @@ impl Composer {
     pub(crate) fn restore(&mut self, text: &str) {
         self.set(text);
         // It is a draft of its own now: ↓ must not replace it with an earlier entry.
-        self.walking = None;
+        self.leave_walk();
     }
 
     /// The `@` word the cursor is at the end of: where it starts, and what follows the `@`.
@@ -213,9 +220,7 @@ impl Composer {
         let text = self.text();
         self.clear();
         // An earlier entry is sent, and what was typed before it was found is not lost.
-        if let Some((_, typed)) = self.walking.take().filter(|_| !self.searching) {
-            self.remember(&typed);
-        }
+        self.leave_walk();
         self.remember(&text);
         Some(text)
     }
@@ -369,6 +374,18 @@ impl Composer {
             None => {}
         }
         found.is_some()
+    }
+
+    /// Leaves a search for an earlier entry, and what was typed before it is here again. Whether there
+    /// was one.
+    pub(crate) fn leave_search(&mut self) -> bool {
+        match self.walking.take_if(|_| self.searching) {
+            Some((_, typed)) => {
+                self.set(&typed);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Whether an earlier entry is shown, and what was typed waits.

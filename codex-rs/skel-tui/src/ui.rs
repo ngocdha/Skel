@@ -412,6 +412,10 @@ impl Port {
         app.watch.focused = None;
         self.away = false;
         self.titled.clear();
+        // Nobody has seen its card again yet. What was typed meanwhile is not an answer.
+        for card in &mut app.approvals {
+            card.unseen();
+        }
         self.resize(app, size);
     }
 
@@ -619,7 +623,11 @@ fn run(
             farewell: app.farewell(),
         });
     }
-    send(if lost { Request::Lost } else { Request::Quit });
+    send(match () {
+        () if lost => Request::Lost,
+        () if app.anew => Request::Anew,
+        () => Request::Quit,
+    });
     port.map(|port| port.down)
 }
 
@@ -635,7 +643,11 @@ fn told(app: &mut App, port: &mut Port, up: Up, now: Instant) -> Option<Action> 
                 app.card_drawn(port.card, now);
             }
         }
-        Up::Copied(notice) => app.notice(notice, now),
+        Up::Copied(notice) => match notice.split(' ').next() {
+            Some("copied") => app.done(notice, now),
+            Some("sent") => app.notice(notice, now),
+            _ => app.refuse(notice, now),
+        },
         Up::Edited { text, size } => {
             app.edited(&text);
             port.came_back(app, size);

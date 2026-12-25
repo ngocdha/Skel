@@ -482,7 +482,12 @@ pub async fn load(
     let claude = profile.to_string() == "claude";
     let chatgpt = profile.to_string() == "chatgpt";
     let path = resolve_profile_v2_config_path(&home, &profile);
-    ensure!(path.is_file(), "missing profile {}", path.display());
+    ensure!(
+        path.is_file(),
+        "missing profile {}{}",
+        path.display(),
+        profiles(&home)
+    );
     let loader = LoaderOverrides {
         user_config_path: Some(path),
         user_config_profile: Some(profile),
@@ -925,10 +930,60 @@ pub async fn load(
     Ok(config)
 }
 
+/// The effort that `profile` and the settings around it name now.
+pub async fn effort(
+    home: &AbsolutePathBuf,
+    profile: &ProfileV2Name,
+    cwd: &Path,
+) -> anyhow::Result<Option<String>> {
+    let loaded = load_config_toml_with_layer_stack(
+        home,
+        Some(&AbsolutePathBuf::from_absolute_path(cwd)?),
+        vec![],
+        ConfigLoadOptions {
+            loader_overrides: LoaderOverrides {
+                user_config_path: Some(resolve_profile_v2_config_path(home, profile)),
+                user_config_profile: Some(profile.clone()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await?;
+    let effort = loaded.config_toml.model_reasoning_effort;
+    Ok(effort.map(|effort| effort.to_string()))
+}
+
+/// The profiles there are in `home`, for someone who named none of them.
+pub fn profiles(home: &Path) -> String {
+    let files = std::fs::read_dir(home).into_iter().flatten().flatten();
+    let names = files.filter_map(|file| {
+        let name = file.file_name().into_string().ok()?;
+        let name = name.strip_suffix(".config.toml")?;
+        name.parse::<ProfileV2Name>().ok()?;
+        Some(name.to_string())
+    });
+    let mut names: Vec<String> = names.collect();
+    names.sort();
+    match names.is_empty() {
+        true => format!(
+            ". A profile names the model and its server: put one in {}/NAME.config.toml. docs/skel \
+             in Skel's source has examples to copy",
+            home.display()
+        ),
+        false => format!(". There are: {}", names.join(", ")),
+    }
+}
+
 /// Fails unless `profile` has a file in `home`.
 pub fn has_profile(home: &AbsolutePathBuf, profile: &ProfileV2Name) -> anyhow::Result<()> {
     let path = resolve_profile_v2_config_path(home, profile);
-    ensure!(path.is_file(), "missing profile {}", path.display());
+    ensure!(
+        path.is_file(),
+        "missing profile {}{}",
+        path.display(),
+        profiles(home)
+    );
     Ok(())
 }
 

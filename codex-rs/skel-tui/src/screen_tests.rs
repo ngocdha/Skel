@@ -6,6 +6,7 @@ const COLUMNS: u16 = 30;
 const PLAIN: Paint = Paint {
     depth: Depth::None,
     light: None,
+    ground: None,
 };
 
 /// A terminal that keeps what scrolled off the top, drawn on by a screen.
@@ -81,10 +82,10 @@ fn history_longer_than_the_screen_scrolls_into_the_scrollback() {
 #[test]
 fn tight_blocks_have_no_row_between_them_even_across_frames() {
     let mut term = Term::new();
-    term.frame(&[block(&["one"]).tight(true)], &["> "], Some((0, 2)));
+    term.frame(&[block(&["one"]).call()], &["> "], Some((0, 2)));
     assert_eq!(term.everything(), "one\n\n>");
     assert_eq!(term.cursor(), (2, 2));
-    term.frame(&[block(&["two"]).tight(true)], &["> "], Some((0, 2)));
+    term.frame(&[block(&["two"]).call()], &["> "], Some((0, 2)));
     term.frame(&[block(&["three"])], &["> "], Some((0, 2)));
     assert_eq!(term.everything(), "one\ntwo\n\nthree\n\n>");
 }
@@ -162,4 +163,13 @@ fn clearing_leaves_the_history_and_a_shown_cursor() {
     assert_eq!(term.everything(), "done");
     assert_eq!(term.cursor(), (2, 0));
     assert!(!term.screen.output().screen().hide_cursor());
+}
+
+#[test]
+fn a_whole_line_is_the_terminals_to_wrap_so_that_it_is_copied_as_one() {
+    let mut term = Term::new();
+    let long = Block::new(|_| vec![Line::from("x".repeat(70)).whole()]);
+    term.frame(&[long], &["> "], Some((0, 2)));
+    assert!(term.screen.output().screen().row_wrapped(0));
+    assert!(term.everything().ends_with("\n\n>"));
 }

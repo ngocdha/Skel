@@ -1,10 +1,7 @@
 //! What the model says of its reasoning: a peek at its latest rows while it thinks, then one row
 //! in the transcript with its first line. Ctrl+O shows all of it.
 
-use std::time::Instant;
-
 use crate::markdown;
-use crate::motion;
 use crate::pace::Pace;
 use crate::printable::one_row;
 use crate::style;
@@ -15,26 +12,16 @@ use crate::wrap::width as columns;
 
 /// The rows of a thought shown while it grows.
 const PEEK: usize = 2;
-const MARK: &str = "◌ ";
 
+#[derive(Default)]
 #[cfg_attr(feature = "headless", derive(Clone))]
 pub(crate) struct Thought {
     text: String,
-    began: Instant,
     pace: Pace,
     shown: usize,
 }
 
 impl Thought {
-    pub(crate) fn new(began: Instant) -> Self {
-        Self {
-            text: String::new(),
-            began,
-            pace: Pace::default(),
-            shown: 0,
-        }
-    }
-
     pub(crate) fn more(&mut self, text: &str) {
         self.text.push_str(text);
     }
@@ -43,11 +30,8 @@ impl Thought {
         self.shown = self.pace.step(&self.text);
     }
 
-    pub(crate) fn live(&self, width: usize, now: Instant, moves: bool) -> Vec<Line> {
-        let took = now.saturating_duration_since(self.began);
-        let mut head = vec![Span::styled(MARK, style::brand())];
-        head.extend(motion::shimmer("Thinking", took, moves));
-        let mut rows = vec![Line::from(head)];
+    /// Its latest rows, under the word that says that the model thinks.
+    pub(crate) fn live(&self, width: usize) -> Vec<Line> {
         // Only its end is drawn, so only its end is read: a long one costs no more per frame.
         let shown = self.text.get(..self.shown).unwrap_or_default();
         let tail = shown.len().saturating_sub(2_000);
@@ -57,8 +41,7 @@ impl Thought {
             .into_iter()
             .filter(|row| !row.plain().trim().is_empty());
         let worded: Vec<Line> = worded.collect();
-        rows.extend_from_slice(&worded[worded.len().saturating_sub(PEEK)..]);
-        rows
+        worded[worded.len().saturating_sub(PEEK)..].to_vec()
     }
 
     /// Its words; `None` when it said nothing.
@@ -67,30 +50,39 @@ impl Thought {
     }
 }
 
-/// A thought in the transcript. It does not say how long it took: Skel's engine hands a response
-/// on once it is whole, so the time its words take to come here says nothing of that.
+/// The first line that a thought says something in.
+pub(crate) fn first(text: &str) -> String {
+    text.lines()
+        .map(|line| one_row(line.trim().trim_start_matches('#')).replace("**", ""))
+        .find(|line| !line.trim().is_empty())
+        .map(|line| line.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Whether its row in the transcript leaves something of it out.
+pub(crate) fn folds(text: &str, width: usize) -> bool {
+    let lines = text.lines().filter(|line| !line.trim().is_empty());
+    let row = kept(text, width, false);
+    lines.count() > 1 || row.iter().any(|row| row.plain().ends_with('…'))
+}
+
+/// A thought in the transcript, an aside. It does not say how long it took: Skel's engine hands a
+/// response on once it is whole, so the time its words take to come here says nothing of that.
 pub(crate) fn kept(text: &str, width: usize, open: bool) -> Vec<Line> {
-    let head = "Thought";
-    let mark = Span::styled(MARK, style::brand());
+    let head = Span::styled("  Thought", style::dim());
     if open {
-        let mut rows = vec![Line::from(vec![mark, Span::styled(head, style::dim())])];
+        let mut rows = vec![Line::from(head)];
         rows.extend(said_in(text, width));
         return rows;
     }
-    let first = text
-        .lines()
-        .map(|line| one_row(line.trim().trim_start_matches('#')).replace("**", ""))
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or_default();
-    let room = width.saturating_sub(columns(head) + 5);
-    let head = Span::styled(head, style::dim());
-    let first = format!(" · {}", cut(first.trim(), room));
+    let room = width.saturating_sub(columns(&head.content) + 3);
+    let first = format!(" · {}", cut(&first(text), room));
     let quiet = style::dim().patch(style::italic());
-    vec![Line::from(vec![mark, head, Span::styled(first, quiet)])]
+    vec![Line::from(vec![head, Span::styled(first, quiet)])]
 }
 
 /// Its words, dim and slanted, set in under the heading.
-fn said_in(text: &str, width: usize) -> Vec<Line> {
+pub(crate) fn said_in(text: &str, width: usize) -> Vec<Line> {
     let quiet = style::dim().patch(style::italic());
     markdown::render(text, width.saturating_sub(2).max(8))
         .into_iter()

@@ -31,6 +31,10 @@ mod table;
 /// The columns a nested block must leave to write in. Past this depth the nesting is no longer
 /// drawn, and the text still is.
 const MIN_ROOM: usize = 12;
+/// The columns that prose takes at the most.
+const PROSE: usize = 96;
+/// The columns of the rules around code.
+const CODE: usize = 24;
 /// Blocks inside blocks that are walked as such; deeper ones are drawn as their text.
 const DEEPEST: usize = 24;
 /// A list's bullet by how deep the list is.
@@ -173,7 +177,7 @@ impl Walker<'_> {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
                 let look = match level {
-                    HeadingLevel::H1 => style::brand().patch(style::bold()),
+                    HeadingLevel::H1 => style::bold().with(text::UNDERLINED),
                     HeadingLevel::H2 => style::bold(),
                     HeadingLevel::H3 => style::bold().patch(style::italic()),
                     _ => style::italic(),
@@ -318,7 +322,7 @@ impl Walker<'_> {
             let pad = " ".repeat(columns(&marker));
             // The item's own end is taken with its blocks.
             self.within(
-                Span::styled(marker, style::brand()),
+                Span::styled(marker, style::dim()),
                 Span::raw(pad),
                 Self::blocks,
             );
@@ -340,9 +344,11 @@ impl Walker<'_> {
                 _ => {}
             }
         }
-        let room = self.room().min(60);
+        // Short, so that they pass neither for a frame that the code outgrew nor for the full rules
+        // around the composer.
         let label = printable(info);
         let named = columns(&label);
+        let room = self.room().min(CODE.max(named + 5)).min(60);
         let rule = if label.is_empty() || named + 5 > room {
             "─".repeat(room)
         } else {
@@ -351,7 +357,13 @@ impl Walker<'_> {
         self.exact(Line::styled(rule, style::dim()));
         for line in code.trim_end_matches('\n').lines() {
             let line = printable(&untabbed(line));
-            self.exact(highlight::line(&line, language));
+            let line = highlight::line(&line, language);
+            // Beside a quote's rule or in a list the terminal's second row would lose its place.
+            if line_width(&self.rest) == 0 && self.first.is_none() {
+                self.emit(line.whole());
+            } else {
+                self.exact(line);
+            }
         }
         self.exact(Line::styled("─".repeat(room), style::dim()));
     }
@@ -403,7 +415,8 @@ impl Walker<'_> {
             return;
         }
         let (first, rest) = self.edges();
-        for row in wrap(line, self.width, &first, &rest) {
+        // A longer line of prose is hard to follow back to the next one.
+        for row in wrap(line, self.width.min(PROSE), &first, &rest) {
             self.emit(row);
         }
     }
@@ -505,7 +518,7 @@ mod tests {
         assert_eq!(shown("1. a\n\n2. b\n\n   c", 20), "1. a\n\n2. b\n\n   c");
         assert_eq!(
             shown("| a | b |\n|---|--:|\n| x | 10 |", 30),
-            "│ a │  b │\n├───┼────┤\n│ x │ 10 │"
+            "a   b\n─  ──\nx  10"
         );
     }
 

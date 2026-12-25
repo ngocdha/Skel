@@ -52,7 +52,8 @@ pub struct Live {
     pub printed: String,
 }
 
-/// Everything that decides what the interface does next, other than how long ago things were.
+/// What decides what the interface does next as far as the model's keys go, other than how long ago
+/// things were. An open list and a card that was typed past are not in it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Shown {
     pub draft: String,
@@ -66,6 +67,8 @@ pub struct Shown {
     pub cards: Vec<(u64, bool)>,
     pub writing: Option<String>,
     pub compacting: bool,
+    /// The turn only makes room, or one that does was asked for: what is said waits.
+    pub makes_room: bool,
 }
 
 impl Headless {
@@ -116,7 +119,7 @@ impl Headless {
         let look = Look {
             size: (WIDTH, 40),
             typed: String::new(),
-            paint: Paint::detect(None),
+            paint: Paint::detect(None, None),
             way: Way::Bell,
             ascii: false,
             tmux: false,
@@ -173,6 +176,7 @@ impl Headless {
                 .collect(),
             writing: app.answer.as_ref().map(|answer| answer.text().to_string()),
             compacting: app.compacting,
+            makes_room: app.makes_room(),
         }
     }
 }

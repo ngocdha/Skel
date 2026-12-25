@@ -10,6 +10,9 @@ use crate::wrap::line_width;
 use crate::wrap::width;
 use crate::wrap::wrap;
 
+/// The columns between two of the table's own.
+const GAP: usize = 2;
+
 pub(crate) struct Table {
     pub(crate) rows: Vec<Vec<Line>>,
     alignments: Vec<Align>,
@@ -43,16 +46,17 @@ impl Table {
             }
             return out;
         }
-        let widths = widths(&self.rows, columns, room.saturating_sub(columns * 3 + 1));
-        let rule = widths
-            .iter()
-            .map(|width| "─".repeat(width + 2))
-            .collect::<Vec<_>>()
-            .join("┼");
+        // Columns stand two apart, and a rule under each heading says how wide it is. Walls between
+        // them would only be copied with what they hold.
+        let widths = widths(
+            &self.rows,
+            columns,
+            room.saturating_sub((columns - 1) * GAP),
+        );
+        let rules = widths.iter().map(|width| "─".repeat(*width));
+        let rule = rules.collect::<Vec<_>>().join(&" ".repeat(GAP));
         let mut rule_row = rest.clone();
-        rule_row
-            .spans
-            .push(Span::styled(format!("├{rule}┤"), style::dim()));
+        rule_row.spans.push(Span::styled(rule, style::dim()));
         let mut laid: Vec<Vec<Vec<Line>>> = vec![];
         for mut row in self.rows {
             row.resize_with(columns, Line::default);
@@ -75,7 +79,6 @@ impl Table {
                 } else {
                     rest.clone()
                 };
-                rendered.spans.push(Span::styled("│", style::dim()));
                 for at in 0..columns {
                     let cell = cells[at]
                         .get_mut(line)
@@ -87,7 +90,8 @@ impl Table {
                         Align::Center => padding / 2,
                         Align::None | Align::Left => 0,
                     };
-                    rendered.spans.push(Span::raw(" ".repeat(left + 1)));
+                    let gap = if at > 0 { GAP } else { 0 };
+                    rendered.spans.push(Span::raw(" ".repeat(gap + left)));
                     rendered
                         .spans
                         .extend(cell.spans.into_iter().map(|mut span| {
@@ -96,10 +100,9 @@ impl Table {
                             }
                             span
                         }));
-                    rendered
-                        .spans
-                        .push(Span::raw(" ".repeat(padding - left + 1)));
-                    rendered.spans.push(Span::styled("│", style::dim()));
+                    if at + 1 < columns {
+                        rendered.spans.push(Span::raw(" ".repeat(padding - left)));
+                    }
                 }
                 out.push(rendered);
             }

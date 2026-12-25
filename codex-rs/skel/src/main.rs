@@ -5,9 +5,11 @@ mod config;
 mod counters;
 #[cfg_attr(not(unix), path = "detach_other.rs")]
 mod detach;
+mod effort;
 mod prompt;
 mod read;
 mod route;
+mod sessions;
 #[cfg(unix)]
 mod ssh;
 mod terminal;
@@ -136,6 +138,16 @@ struct Args {
     command: Option<Command>,
 }
 
+/// What the person confirmed of their account for this run, as the options say it: to come back they
+/// have to confirm it again.
+pub(crate) fn confirms(team_credits_disabled: bool, chatgpt: Option<&str>) -> Option<String> {
+    if team_credits_disabled {
+        return Some("--verified-team-credits-disabled".into());
+    }
+    let label = skel_tui::quoted(chatgpt?);
+    Some(format!("--verified-chatgpt-account {label}"))
+}
+
 /// What happens at exit to processes that commands left running in the background.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 enum Background {
@@ -175,6 +187,15 @@ enum Command {
         #[arg(value_parser = ThreadId::from_string)]
         thread_id: Option<ThreadId>,
     },
+    /// List the saved sessions of this folder, the last used first, and which of them run.
+    Sessions {
+        /// Those of every folder.
+        #[arg(long)]
+        all: bool,
+        /// At most this many.
+        #[arg(long, value_name = "COUNT", default_value_t = 20)]
+        most: usize,
+    },
     /// Continue a saved session in its original working directory, or come back
     /// to one that runs in the background.
     Resume {
@@ -201,6 +222,11 @@ fn main() -> ExitCode {
     match arg0_dispatch_with_setup(setup, run) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
+            #[cfg(unix)]
+            let err = match err.downcast::<Anew>() {
+                Ok(anew) => anew.begin(),
+                Err(err) => err,
+            };
             let Exit { code, error } = Exit::of(&err);
             if let Some(error) = error {
                 // The text can come from a server, as in a failed request.
@@ -246,6 +272,41 @@ impl std::fmt::Display for Exit {
 
 impl std::error::Error for Exit {}
 
+/// `/new`: the session ended in good order, and this process becomes that of another one. Nothing of
+/// the first is left to be made twice that way.
+#[cfg(unix)]
+#[derive(Debug)]
+struct Anew {
+    exe: PathBuf,
+    words: Vec<std::ffi::OsString>,
+}
+
+#[cfg(unix)]
+impl std::fmt::Display for Anew {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("begin another session")
+    }
+}
+
+#[cfg(unix)]
+impl std::error::Error for Anew {}
+
+#[cfg(unix)]
+impl Anew {
+    /// Comes back only when it failed.
+    fn begin(self) -> anyhow::Error {
+        use std::os::unix::process::CommandExt;
+        let mut own = std::process::Command::new(&self.exe);
+        own.args(&self.words);
+        // As the person's shell has it, without this process's helpers.
+        match detach::path() {
+            Some(path) => own.env("PATH", path),
+            None => own.env_remove("PATH"),
+        };
+        anyhow::Error::from(own.exec()).context(format!("start {}", self.exe.display()))
+    }
+}
+
 async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     let args = Args::parse();
     let host = detach::is_host();
@@ -262,7 +323,38 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         let folder = args.cd.unwrap_or_else(|| ".".into());
         return detach::stop(&find_codex_home()?, thread_id, &folder).await;
     }
-    let profile = args.profile.context("--profile NAME is required")?;
+    if let Some(Command::Sessions { all, most }) = args.command {
+        ensure!(
+            args.worktree.is_none() && !args.json && !args.detachable,
+            "skel sessions takes --all, --most, --profile and --cd"
+        );
+        let profile = args.profile.map(|profile| profile.to_string());
+        #[cfg(unix)]
+        if let Some(host) = args.ssh {
+            return ssh::sessions(&host, all, most, profile, args.cd).await;
+        }
+        let folder = args.cd.unwrap_or_else(|| ".".into());
+        let folder = (!all).then_some(folder.as_path());
+        return sessions::list(
+            &find_codex_home()?,
+            folder,
+            profile,
+            most,
+            args.via.as_deref(),
+        )
+        .await;
+    }
+    let profile = match args.profile {
+        Some(profile) => profile,
+        // It is the other machine's, whatever there is here.
+        None if let Some(host) = &args.ssh => bail!(
+            "--profile NAME is required: one that {host} has. skel --ssh {host} sessions shows those of its saved sessions"
+        ),
+        None => bail!(
+            "--profile NAME is required{}",
+            config::profiles(&find_codex_home()?)
+        ),
+    };
     #[cfg(unix)]
     if let Some(host) = args.ssh {
         let (resume, confirm_legacy_route, take_over) = match args.command {
@@ -333,7 +425,9 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
             (Some(resume), prompt, false, confirm_legacy_route)
         }
         None => (None, None, false, false),
-        Some(Command::Stop { .. }) => unreachable!("it was done above"),
+        Some(Command::Stop { .. } | Command::Sessions { .. }) => {
+            unreachable!("it was done above")
+        }
         Some(Command::Chatgpt(command)) => {
             ensure!(
                 profile.to_string() == "chatgpt"
@@ -362,7 +456,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     ensure!(
         claude == args.verified_team_credits_disabled
             && (!profile.eq_ignore_ascii_case("claude") || claude),
-        "only --profile claude requires --verified-team-credits-disabled after current seat verification"
+        "--profile claude, and no other, also needs --verified-team-credits-disabled: check first that paid usage is off for your seat"
     );
     ensure!(
         !(claude && confirm_legacy_route),
@@ -465,7 +559,9 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         }
         None => cd,
     };
+    let exe = paths.codex_self_exe.clone();
     let mut config = config::load(home, profile.clone(), paths, ephemeral, cd).await?;
+    let folder = config.cwd.to_path_buf();
     let settings = config::settings(&config)?;
     // Before the thread starts, and with it the first command.
     if settings.unix_sockets {
@@ -473,6 +569,11 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     }
     prompt::apply(&mut config, batch);
     config.background_lifetime = background;
+    let confirms = confirms(
+        args.verified_team_credits_disabled,
+        args.verified_chatgpt_account.as_deref(),
+    );
+    let account = args.verified_chatgpt_account.clone();
     let subscription = match args.verified_chatgpt_account {
         Some(label) => {
             let source = chatgpt::authorize(&mut config, &label).await?;
@@ -508,6 +609,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         "empty prompt"
     );
     let described = interface.then(|| tui::describe(&config, &profile.to_string()));
+    let own_effort = config.model_reasoning_effort.clone();
     let skel_tools = config.features.enabled(Feature::SkelTools);
     if !interface {
         for warning in &config.startup_warnings {
@@ -515,6 +617,11 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         }
     }
     let codex_home = config.codex_home.to_path_buf();
+    let source = effort::Source {
+        home: config.codex_home.clone(),
+        profile: profile.clone(),
+        cwd: folder.clone(),
+    };
     let started = start(
         config,
         &profile,
@@ -530,10 +637,16 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
             thread_id, thread, ..
         },
         truncation,
-        limit,
+        model,
     ) = match started.await.map_err(|err| {
         let taken = format!("{err:#}").contains("already has an active writer");
-        if taken && returns { again() } else { err }
+        match (taken, returns) {
+            (true, true) => again(),
+            (true, false) => err.context(
+                "the session is open elsewhere; leave it there first, then resume it here",
+            ),
+            _ => err,
+        }
     })? {
         Started::Here(started) => *started,
         Started::Elsewhere(thread_id) if host => return detach::elsewhere(&thread_id),
@@ -552,23 +665,42 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         false => None,
     };
     let mut last = None;
+    let mut anew = false;
     let result = match described {
         Some(described) => {
+            let mut described = described;
+            if model.assumed {
+                described.notes.push(
+                    "the size of this model's context is a guess: set model_context_window in the profile to what the server has"
+                        .into(),
+                );
+            }
             let session = skel_tui::Session {
                 thread_id: thread_id.to_string(),
-                limit,
+                limit: model.limit,
+                window: model.window,
+                assumed: model.assumed,
+                effort: model.effort,
+                efforts: model.efforts,
+                images: Some(model.images),
+                left: model.left,
                 prompt,
                 resumed,
                 detachable: host.is_some(),
+                renews: cfg!(unix) && host.is_none() && args.via.is_none() && confirms.is_none(),
+                confirms,
+                account,
                 via: args.via,
                 keep: settings.earlier,
                 ..described
             };
+            let chosen =
+                effort::Chosen::new(&codex_home, thread_id, own_effort.as_ref()).read_from(source);
             let door = host.as_mut().map(|host| (host, visit.visitor, codex_home));
             let (result, terminal) =
-                tui::session(&thread, session, settings, &mut signals, door).await;
+                tui::session(&thread, session, (settings, chosen), &mut signals, door).await;
             last = terminal;
-            result
+            result.map(|over| anew = over == tui::Over::Anew)
         }
         None => {
             ui.session(
@@ -602,6 +734,20 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         let exit = result.as_ref().err().map_or(ok, Exit::of);
         host.over(last, exit.code, exit.error, whole);
     }
+    #[cfg(unix)]
+    if anew && result.is_ok() {
+        // The folder is the session's own, a worktree's too. Nothing else of it goes on.
+        let words = vec![
+            // In one word, for a name that begins with a dash.
+            format!("--profile={profile}").into(),
+            "--cd".into(),
+            folder.into(),
+        ];
+        let exe = exe.context("cannot tell where this Skel is")?;
+        return Err(Anew { exe, words }.into());
+    }
+    #[cfg(not(unix))]
+    let _ = (anew, folder, exe);
     result
 }
 
@@ -796,9 +942,12 @@ async fn saved_folder(home: &Path, thread_id: ThreadId) -> anyhow::Result<Option
     Ok(None)
 }
 
+/// A thread that runs, how its tool output is cut and what there is to say of its model.
+type Running = (ThreadManager, NewThread, TruncationPolicy, tui::Model);
+
 /// What a start came to.
 enum Started {
-    Here(Box<(ThreadManager, NewThread, TruncationPolicy, Option<u64>)>),
+    Here(Box<Running>),
     /// The latest session runs in the background already.
     Elsewhere(ThreadId),
 }
@@ -855,6 +1004,8 @@ async fn start(
         ),
         "{model} requires Code Mode; select a direct-tool model"
     );
+    // Before the window that it resolves goes into the settings.
+    let mut model = tui::Model::of(&info, &config);
     if config.model_provider.is_stateless() {
         ensure!(
             !info.use_responses_lite,
@@ -932,7 +1083,12 @@ async fn start(
                 include_history: false,
             })
             .await
-            .map_err(|err| which(err.into()))?;
+            .map_err(
+                |err| match format!("{err:#}").contains("no rollout found") {
+                    true => anyhow::anyhow!("no saved session {thread_id}"),
+                    false => which(err.into()),
+                },
+            )?;
         ensure!(
             saved.cwd == config.cwd.as_path(),
             "resume from the original project directory or specify it with --cd"
@@ -945,6 +1101,20 @@ async fn start(
                     .is_none_or(|m| Some(m) == config.model.as_ref()),
             "resume requires the original provider and model"
         );
+        // Only the interface can change the effort, so there the session comes back with the one that
+        // was chosen in it.
+        let own = config.model_reasoning_effort.clone();
+        let chosen = effort::Chosen::new(&home, thread_id, own.as_ref()).effort();
+        if interface
+            && let Some(chosen) = chosen
+            && model.efforts.iter().any(|(effort, _)| *effort == chosen)
+            && let Ok(effort) = chosen.parse()
+        {
+            config.model_reasoning_effort = Some(effort);
+            let own = own.map_or_else(|| "names none".into(), |own| format!("says {own}"));
+            model.left = Some(format!("effort {chosen}, as you chose; the profile {own}"));
+            model.effort = Some(chosen);
+        }
         let history = store
             .load_latest_model_context(LoadThreadHistoryParams {
                 thread_id,
@@ -962,14 +1132,14 @@ async fn start(
         None
     };
     // The model and its wire are fixed for the session.
-    extensions.tool_contributor(Arc::new(read::ReadTool {
-        skel_tools: config.features.enabled(Feature::SkelTools),
-        images: read::accepts_images(
-            &info,
-            config.model_provider.wire_api,
-            config.model_provider.is_device(),
-        ),
-    }));
+    let images = read::accepts_images(
+        &info,
+        config.model_provider.wire_api,
+        config.model_provider.is_device(),
+    );
+    let skel_tools = config.features.enabled(Feature::SkelTools);
+    model.images = images && skel_tools;
+    extensions.tool_contributor(Arc::new(read::ReadTool { skel_tools, images }));
     let manager = ThreadManager::new(
         &config,
         startup,
@@ -1007,12 +1177,8 @@ async fn start(
             started
         }
     };
-    // Core's own meter counts against this limit too.
-    let limit = info
-        .auto_compact_token_limit()
-        .and_then(|limit| u64::try_from(limit).ok());
     let truncation = info.truncation_policy.into();
-    let started = (manager, thread, truncation, limit);
+    let started = (manager, thread, truncation, model);
     Ok(Started::Here(Box::new(started)))
 }
 

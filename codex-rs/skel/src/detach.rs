@@ -295,26 +295,57 @@ pub async fn runs(home: &Path, thread: ThreadId) -> anyhow::Result<bool> {
     asked.await?
 }
 
+/// A session that runs in a process of its own.
+#[derive(Clone, Debug)]
+pub struct Runs {
+    pub thread: ThreadId,
+    pub profile: String,
+    pub cwd: PathBuf,
+    /// Whether a terminal shows it, and when one last came or went, in seconds since 1970.
+    pub attached: bool,
+    pub used: u64,
+}
+
+/// All that run, whatever their folder, and those whose process gives no answer.
+pub async fn running(home: &Path) -> anyhow::Result<(Vec<Runs>, Vec<ThreadId>)> {
+    let Ok(sockets) = Sockets::new(home) else {
+        return Ok((vec![], vec![]));
+    };
+    let asked = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let threads = sockets.all()?;
+        // All at once: each that hangs takes as long as an answer may.
+        let replies: Vec<_> = std::thread::scope(|scope| {
+            let sockets = &sockets;
+            let ask = |thread| scope.spawn(move || sockets.ask(thread, Want::Status));
+            let mut asked = vec![];
+            asked.extend(threads.iter().map(ask));
+            asked.into_iter().map(|asked| asked.join().ok()).collect()
+        });
+        let (mut runs, mut silent) = (vec![], vec![]);
+        for (thread, reply) in threads.into_iter().zip(replies) {
+            match reply {
+                Some(Ok(Some((_, reply)))) if reply.answer == Answer::Runs => runs.push(Runs {
+                    thread,
+                    profile: reply.profile,
+                    cwd: reply.cwd,
+                    attached: reply.attached,
+                    used: reply.used,
+                }),
+                Some(Ok(_)) => {}
+                Some(Err(_)) | None => silent.push(thread),
+            }
+        }
+        Ok((runs, silent))
+    });
+    asked.await?
+}
+
 /// The sessions with this folder and profile that run without a terminal, and when each last had
 /// one, in seconds since 1970.
 pub async fn left(home: &Path, cwd: &Path, profile: &str) -> anyhow::Result<Vec<(ThreadId, u64)>> {
-    let Ok(sockets) = Sockets::new(home) else {
-        return Ok(vec![]);
-    };
-    let (cwd, profile) = (cwd.to_path_buf(), profile.to_string());
-    let asked = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let mut found = vec![];
-        for thread in sockets.all()? {
-            if let Ok(Some((_, reply))) = sockets.ask(&thread, Want::Status)
-                && (reply.cwd == cwd && reply.profile == profile)
-                && (reply.answer == Answer::Runs && !reply.attached)
-            {
-                found.push((thread, reply.used));
-            }
-        }
-        Ok(found)
-    });
-    asked.await?
+    let (mut runs, _) = running(home).await?;
+    runs.retain(|own| own.cwd == cwd && own.profile == profile && !own.attached);
+    Ok(runs.into_iter().map(|own| (own.thread, own.used)).collect())
 }
 
 /// Waits for the end of a session that said that it comes.
@@ -369,7 +400,7 @@ pub async fn attach(home: &Path, thread: ThreadId, visit: Visit) -> anyhow::Resu
     match reply.answer {
         Answer::Welcome => {}
         Answer::Busy => bail!(
-            "session {thread} is open in another terminal; `skel resume --take-over` moves it here"
+            "session {thread} is open in another terminal; add --take-over after resume to move it here"
         ),
         Answer::OtherProfile => bail!(
             "session {thread} runs with --profile {}, not {profile}",

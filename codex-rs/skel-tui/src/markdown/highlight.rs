@@ -213,15 +213,13 @@ pub(crate) fn line(line: &str, language: &str) -> Line {
         }
         let (taken, look) = if matches!(c, '"' | '`') || (c == '\'' && !word(before)) {
             match string(rest, c) {
-                Some(end) => (end, style::done()),
+                Some(end) => (end, style::code()),
                 None => (c.len_utf8(), Style::new()),
             }
         } else if word(c) {
             let end = rest.find(|c| !word(c)).unwrap_or(rest.len());
-            let look = if c.is_ascii_digit() {
-                style::waiting()
-            } else if KEYWORDS.contains(&&rest[..end]) {
-                style::brand()
+            let look = if KEYWORDS.contains(&&rest[..end]) {
+                style::bold()
             } else {
                 Style::new()
             };
@@ -277,13 +275,12 @@ mod tests {
     }
 
     #[test]
-    fn comments_strings_numbers_and_keywords_stand_out() {
+    fn comments_strings_and_keywords_stand_out() {
         assert_eq!(
             coloured(r#"let x = f("a\"b", 42); // é"#, "rust"),
             [
-                ("let".into(), style::brand()),
-                (r#""a\"b""#.into(), style::done()),
-                ("42".into(), style::waiting()),
+                ("let".into(), style::bold()),
+                (r#""a\"b""#.into(), style::code()),
                 ("// é".into(), style::dim().patch(style::italic())),
             ]
         );

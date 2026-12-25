@@ -10,7 +10,7 @@
 //! - Operations are taken one at a time, in order. A message is one too, and the bridge does
 //!   nothing else until it knows what became of it.
 //! - A message joins the turn that runs. It starts one when none does, and a turn that only
-//!   compacts refuses it.
+//!   compacts refuses it. Core can also refuse one for a reason of its own.
 //! - A message cuts short the answer being written, and the turn reads it at once. A call that
 //!   answer still makes does not run.
 //! - A turn gives up its place before it says that it is complete. A message in between starts
@@ -22,8 +22,10 @@
 //!
 //! Where the model differs from Core:
 //! - What Core says in one go is one action, such as the start of a turn and its first message.
-//! - A step has one call. Reads, patches and checkpoints are left out: they wait for nothing.
+//! - A step has one call. Reads and checkpoints are left out: they wait for
+//!   nothing. So are patches and requests for permissions, whose cards do wait.
 //! - A stop that cuts off a call is cooperative or forced, and nothing comes in between.
+//! - A yes that lasts, a stop from `/ps` and `/effort` are left out.
 //!
 //! And from the interface:
 //! - A key is taken at once. One that waits in the queue acts as if its request had waited, which
@@ -74,6 +76,8 @@ struct Bound {
     later: usize,
     stops: u8,
     compactions: u8,
+    /// How often Core refuses a message, whatever runs.
+    refusals: u8,
     /// The calls of all turns.
     calls: u8,
     /// Whether a command can ask first.
@@ -89,6 +93,7 @@ struct Bound {
 }
 
 const DELIVERED: &str = "every message is read once or given back";
+const NOT_TALKED_OVER: &str = "no message is sent to a turn that only compacts";
 const NOTHING_KEPT: &str = "nothing kept for later is forgotten";
 const UNREAD: &str = "what is shown as unread is what the turn has not read";
 const WORKING: &str = "the interface works exactly while a turn does";
@@ -113,7 +118,7 @@ const ALONE: &str = "a kept message is sent with nobody there";
 const RESTS: &str = "a session that someone left comes to its end";
 const STEERED: &str = "a running turn reads a message";
 const GIVEN_BACK: &str = "a stop gives a message back";
-const REFUSED: &str = "a compaction refuses a message";
+const REFUSED: &str = "a refused message comes back";
 const LATER: &str = "a message kept for later is sent";
 const OVERLAP: &str = "a turn starts before the one before it said it is complete";
 const RESULT_FIRST: &str = "a result comes before its command's end";
@@ -377,6 +382,7 @@ struct Seen {
     killed_other: bool,
     unwatched: bool,
     twice: bool,
+    talked_over: bool,
     /// The messages that were printed.
     words: BTreeSet<String>,
     /// The cards that were on a screen that is gone.
@@ -431,6 +437,7 @@ struct State {
     kept: Vec<&'static str>,
     stops: u8,
     compactions: u8,
+    refusals: u8,
     seen: Seen,
     once: Once,
 }
@@ -445,6 +452,7 @@ impl Hash for State {
         self.events.hash(state);
         self.core.hash(state);
         (self.typed, &self.kept, self.stops, self.compactions).hash(state);
+        self.refusals.hash(state);
         (self.away, self.leaves).hash(state);
         self.seen.hash(state);
     }
@@ -471,6 +479,8 @@ enum Action {
         /// Whether a call that a stop cuts off still returns.
         returns: bool,
     },
+    /// The next message is one that it does not take.
+    CoreRefuses,
     ModelAnswers,
     /// It stops writing to read what the turn was told.
     ModelReads,
@@ -498,6 +508,8 @@ enum Fault {
     NeverRanAlike,
     EchoesLost,
     RefusalsLost,
+    /// What is said while a turn compacts is sent to it as well.
+    TalksOver,
     UnreadLost,
     ResultsLost,
     EndsLost,
@@ -661,7 +673,7 @@ impl State {
                         Event::Ask(ask) => {
                             // The number of the request is its reason.
                             let mut facts = ask.facts.iter();
-                            let reason = facts.find(|(name, _)| name == "reason");
+                            let reason = facts.find(|(name, _)| name == "why");
                             let ask_number = reason.expect("a reason").1.parse();
                             self.seen
                                 .cards
@@ -707,8 +719,10 @@ impl State {
                 } => self.ops.push_back(Op::Answer {
                     id,
                     turn: turn_id,
-                    allow: decision == ReviewDecision::Approved
-                        || self.fault == Some(Fault::NoMeansYes),
+                    allow: matches!(
+                        decision,
+                        ReviewDecision::Approved | ReviewDecision::ApprovedForSession
+                    ) || self.fault == Some(Fault::NoMeansYes),
                     meant: meant.expect("an answer"),
                 }),
                 Step::Stop(_) if self.fault == Some(Fault::StopsLost) => {}
@@ -720,7 +734,9 @@ impl State {
                         self.core.end(call, &mut self.events);
                     }
                 }
-                Step::Patch { .. } | Step::Permissions { .. } => unreachable!("never asked"),
+                Step::Patch { .. } | Step::Permissions { .. } | Step::Effort(_) => {
+                    unreachable!("never asked")
+                }
             }
         }
     }
@@ -852,6 +868,7 @@ impl State {
                 let words = words(&text);
                 let outcome = match &mut core.active {
                     Some(turn) if turn.phase == Phase::Compacting => {
+                        self.seen.talked_over = true;
                         TurnInputSubmission::NotSubmitted {
                             reason: NotSubmittedReason::ActiveTurnNotSteerable {
                                 turn_kind: NonSteerableTurnKind::Compact,
@@ -956,13 +973,17 @@ enum Printed {
 }
 
 fn printed(block: &str) -> Option<Printed> {
-    let head = block.lines().next()?;
+    // Without colours a rule stands over what the person said.
+    let mut rows = block
+        .lines()
+        .skip_while(|row| row.chars().all(|c| c == '─'));
+    let head = rows.next()?;
     if let Some(text) = head.strip_prefix("╱ ") {
         return Some(Printed::Message(text.trim().to_string()));
     }
-    let (_, rest) = head.split_once("Run(run-")?;
-    let call = rest.split_once(')')?.0.parse().ok()?;
-    Some(if block.contains("goes on in the background") {
+    let (_, rest) = head.split_once(" Run run-")?;
+    let call = rest.split(' ').next()?.parse().ok()?;
+    Some(if head.contains("in the background") {
         Printed::Left(call)
     } else if block.contains("stopped") {
         Printed::End(call, Shown::Stopped)
@@ -1012,6 +1033,7 @@ impl Model for Chat {
             kept: vec![],
             stops: 0,
             compactions: 0,
+            refusals: 0,
             seen: Seen::default(),
             once: Once::default(),
         }]
@@ -1060,6 +1082,9 @@ impl Model for Chat {
         let core = &state.core;
         if let Some(op) = state.ops.front() {
             actions.push(Action::CoreTakesOp { returns: true });
+            if state.refusals < bound.refusals && matches!(op, Op::Say(_)) {
+                actions.push(Action::CoreRefuses);
+            }
             let cuts = matches!(op, Op::Interrupt | Op::Compact { .. })
                 && core
                     .active
@@ -1133,6 +1158,9 @@ impl Model for Chat {
                     state.typed += 1;
                     self.bound.messages[usize::from(state.typed) - 1]
                 };
+                if state.fault == Some(Fault::TalksOver) && state.ui.shown().makes_room {
+                    state.requests.push_back(Request::Say(text.into()));
+                }
                 state.ui.paste(text);
                 if action == Action::Keep {
                     state.kept.push(text);
@@ -1192,6 +1220,17 @@ impl Model for Chat {
             Action::BridgeTakesEvent => {
                 let (turn, said) = state.events.pop_front()?;
                 state.tell(turn, said);
+                state.perform(None);
+            }
+            Action::CoreRefuses => {
+                state.refusals += 1;
+                let Some(Op::Say(text)) = state.ops.pop_front() else {
+                    return None;
+                };
+                state.awaiting = false;
+                let reason = NotSubmittedReason::ServerDraining;
+                let refused = TurnInputSubmission::NotSubmitted { reason };
+                state.bridge.said(text, Ok(refused));
                 state.perform(None);
             }
             Action::CoreTakesOp { returns } => {
@@ -1344,6 +1383,7 @@ fn properties() -> Vec<Property<Chat>> {
                         == read + count(&[shown.draft], text) + count(&shown.later, text)
                 })
         }),
+        always(NOT_TALKED_OVER, |_, state| !state.seen.talked_over),
         always(NOTHING_KEPT, |_, state| {
             !state.at_rest() || {
                 let shown = state.ui.shown();
@@ -1474,6 +1514,7 @@ const NONE: Bound = Bound {
     later: 0,
     stops: 0,
     compactions: 0,
+    refusals: 0,
     calls: 0,
     asks: false,
     background: false,
@@ -1481,12 +1522,13 @@ const NONE: Bound = Bound {
     repeats: false,
     leaves: 0,
 };
-/// Three messages, sent or kept for later, a compaction and a stop.
+/// Three messages, sent or kept for later, a compaction, a refusal and a stop.
 const WORDS: Bound = Bound {
     messages: &["one", "two", "three"],
     later: 1,
     stops: 1,
     compactions: 1,
+    refusals: 1,
     ..NONE
 };
 /// The same, with the same words each time.
@@ -1625,7 +1667,7 @@ fn every_command_is_told_as_it_was() {
 
 #[test]
 fn turns_that_overlap_are_told_apart() {
-    check(TURNS, &[OVERLAP, STEERED, REFUSED, RESULT_FIRST, LEFT]);
+    check(TURNS, &[OVERLAP, STEERED, RESULT_FIRST, LEFT]);
     check(ASKING_TURNS, &[OVERLAP, SAID_NO, START_CUT]);
 }
 
@@ -1659,6 +1701,7 @@ fn each_property_catches_its_fault() {
         (Fault::EchoesLost, NOTHING_KEPT, WORDS),
         (Fault::EchoesLost, UNREAD, WORDS),
         (Fault::RefusalsLost, DELIVERED, WORDS),
+        (Fault::TalksOver, NOT_TALKED_OVER, WORDS),
         (Fault::UnreadLost, DELIVERED, SAME_WORDS),
         (Fault::ResultsLost, HONEST_END, COMMANDS),
         (Fault::EndsLost, LIVE_ROWS, COMMANDS),

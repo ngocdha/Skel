@@ -98,11 +98,21 @@ impl Span {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Line {
     pub(crate) spans: Vec<Span>,
+    /// The terminal wraps it when it is printed, so that a copy of it has no break in it: code, and
+    /// a command.
+    pub(crate) whole: bool,
 }
 
 impl Line {
     pub(crate) fn styled(content: impl Into<String>, style: Style) -> Self {
         Span::styled(content, style).into()
+    }
+
+    /// Not to be broken into rows.
+    #[must_use]
+    pub(crate) fn whole(mut self) -> Self {
+        self.whole = true;
+        self
     }
 
     /// The text without its styles.
@@ -125,13 +135,19 @@ impl Line {
 
 impl From<Span> for Line {
     fn from(span: Span) -> Self {
-        Self { spans: vec![span] }
+        Self {
+            spans: vec![span],
+            whole: false,
+        }
     }
 }
 
 impl From<Vec<Span>> for Line {
     fn from(spans: Vec<Span>) -> Self {
-        Self { spans }
+        Self {
+            spans,
+            whole: false,
+        }
     }
 }
 

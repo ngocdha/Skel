@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en" data-build="{{build}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skel interface gallery</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#f3f1ed, #121110);
+  --bar: light-dark(#fbfaf8, #1b1a18);
+  --ink: light-dark(#26231f, #e4e0da);
+  --quiet: light-dark(#6b655d, #9a938a);
+  --line: light-dark(#dcd7cf, #35322e);
+  --rust: light-dark(#a14f2c, #d17b57);
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-padding-top: 5.5rem; }
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font: 14px/1.5 system-ui, sans-serif;
+}
+header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  align-items: center;
+  padding: 10px 20px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--line);
+}
+h1 { margin: 0; font-size: 14px; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+button {
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: none;
+  color: var(--quiet);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+button[aria-pressed="true"] { border-color: var(--rust); color: var(--ink); }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--rust); outline-offset: 2px; }
+button:disabled { opacity: .5; cursor: default; }
+nav { display: flex; flex-wrap: wrap; gap: 2px 14px; flex-basis: 100%; }
+nav a { color: var(--quiet); font-size: 13px; text-decoration: none; }
+nav a:hover { color: var(--rust); }
+main { padding: 8px 20px 60px; }
+section { padding-top: 24px; }
+h2 { margin: 0; font-size: 20px; }
+section > p { margin: 2px 0 0; color: var(--quiet); }
+h3 { margin: 20px 0 8px; font-size: 14px; }
+.strip { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 14px 20px; overflow-x: auto; margin: 0 -4px; padding: 4px 4px 10px; }
+figure { flex: none; margin: 0; }
+figcaption { margin-bottom: 4px; color: var(--quiet); font-size: 12px; }
+.changed figcaption::after { content: " · changed"; color: var(--rust); font-weight: 600; }
+.window {
+  --row-height: 16px;
+  position: relative;
+  box-sizing: content-box;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: 13px/var(--row-height) var(--mono);
+  font-variant-ligatures: none;
+  white-space: pre;
+}
+.changed .window { outline: 2px solid var(--rust); outline-offset: 1px; }
+.window > div { height: var(--row-height); }
+.window span { display: inline-block; height: var(--row-height); vertical-align: top; }
+.window b {
+  display: inline-block;
+  height: var(--row-height);
+  overflow: visible;
+  font-weight: inherit;
+  text-align: center;
+  vertical-align: top;
+}
+.w1 { width: 1ch; }
+.w2 { width: 2ch; }
+.cursor, .top { position: absolute; top: calc(10px + var(--row) * var(--row-height)); }
+.cursor { width: 1ch; height: var(--row-height); margin-left: 10px; background: currentColor; opacity: .45; }
+.top { right: 0; left: 0; border-top: 1px dashed var(--rust); }
+[hidden] { display: none !important; }
+#broken {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 3;
+  max-height: 60vh;
+  margin: 0;
+  overflow: auto;
+  padding: 16px 20px;
+  border-top: 3px solid #c8503f;
+  background: #1e1a18;
+  color: #eee6df;
+  font: 12px/1.5 var(--mono);
+  white-space: pre-wrap;
+}
+#none { padding-top: 40px; color: var(--quiet); }
+{{looks}}</style>
+</head>
+<body>
+<header>
+<h1>Skel interface</h1>
+<div class="chips" role="group" aria-label="Themes">{{themes}}</div>
+<div class="chips" role="group" aria-label="Window sizes">{{sizes}}</div>
+<button type="button" id="changed" aria-pressed="false">Changed only</button>
+<nav aria-label="States">
+{{links}}</nav>
+</header>
+<main>
+{{body}}<p id="none" hidden>Nothing here changed in the last save. Turn off “Changed only”, or choose more themes and sizes.</p>
+</main>
+<pre id="broken" role="alert" hidden></pre>
+<script>
+"use strict";
+const build = document.documentElement.dataset.build;
+const figures = [...document.querySelectorAll("figure")];
+const buttons = [...document.querySelectorAll("button[data-kind]")];
+const only = document.getElementById("changed");
+
+// A page opened as a file may not be allowed to keep anything.
+const kept = (name) => {
+  try { return JSON.parse(localStorage.getItem(name)); } catch { return null; }
+};
+const keep = (name, value) => {
+  try { localStorage.setItem(name, JSON.stringify(value)); } catch { /* It is only convenience. */ }
+};
+
+const chosen = kept("skel-gallery-chosen") ?? { theme: ["dark", "light"], size: ["usual"], only: false };
+
+// What differs from the page before this one. Loading the same page again keeps the marks.
+let seen = kept("skel-gallery-seen");
+if (seen?.build !== build) {
+  const hashes = Object.fromEntries(figures.map((own) => [own.dataset.key, own.dataset.hash]));
+  const before = seen?.hashes;
+  const changed = before ? Object.keys(hashes).filter((key) => before[key] !== hashes[key]) : [];
+  seen = { build, hashes, changed };
+  keep("skel-gallery-seen", seen);
+}
+const changed = new Set(seen.changed);
+for (const own of figures) own.classList.toggle("changed", changed.has(own.dataset.key));
+
+function show() {
+  let some = false;
+  for (const own of figures) {
+    const { theme, size, key } = own.dataset;
+    own.hidden = !chosen.theme.includes(theme) || !chosen.size.includes(size)
+      || (chosen.only && !changed.has(key));
+    some ||= !own.hidden;
+  }
+  for (const part of document.querySelectorAll("article, section")) {
+    part.hidden = !part.querySelector("figure:not([hidden])");
+  }
+  for (const own of buttons) {
+    own.setAttribute("aria-pressed", chosen[own.dataset.kind].includes(own.dataset.value));
+  }
+  only.setAttribute("aria-pressed", chosen.only);
+  only.textContent = `Changed only (${changed.size})`;
+  document.getElementById("none").hidden = some;
+}
+
+for (const own of buttons) {
+  own.addEventListener("click", () => {
+    const { kind, value } = own.dataset;
+    const list = chosen[kind];
+    // The last one stays: with none there is nothing to see.
+    if (!list.includes(value)) list.push(value);
+    else if (list.length > 1) list.splice(list.indexOf(value), 1);
+    keep("skel-gallery-chosen", chosen);
+    show();
+  });
+}
+only.addEventListener("click", () => {
+  chosen.only = !chosen.only;
+  keep("skel-gallery-chosen", chosen);
+  show();
+});
+show();
+
+// The browser keeps a place in pixels, and the page may be longer or shorter the next time. This
+// keeps the state at the top of the window there.
+history.scrollRestoration = "manual";
+const articles = [...document.querySelectorAll("article")];
+const under = document.querySelector("header").offsetHeight;
+addEventListener("pagehide", () => {
+  const at = articles.findIndex((own) => !own.hidden && own.getBoundingClientRect().bottom > under);
+  if (at < 0) return;
+  const place = { name: articles[at].dataset.name, top: articles[at].getBoundingClientRect().top };
+  try { sessionStorage.setItem("skel-gallery-place", JSON.stringify(place)); } catch { /* As above. */ }
+});
+addEventListener("load", () => {
+  let place = null;
+  try { place = JSON.parse(sessionStorage.getItem("skel-gallery-place")); } catch { /* As above. */ }
+  const own = place && articles.find((one) => one.dataset.name === place.name && !one.hidden);
+  if (own) scrollBy(0, own.getBoundingClientRect().top - place.top);
+});
+
+// Served by the script that watches the sources, the page follows them.
+if (location.protocol === "http:") {
+  const broken = document.getElementById("broken");
+  const ask = async () => {
+    try {
+      const state = await (await fetch("/state", { cache: "no-store" })).json();
+      broken.hidden = !state.error;
+      broken.textContent = state.error ?? "";
+      if (!state.error && state.build && state.build !== build) return location.reload();
+      document.title = state.error ? "✗ Skel interface gallery" : "Skel interface gallery";
+    } catch { /* The script has stopped, or starts again. */ }
+    setTimeout(ask, 300);
+  };
+  ask();
+}
+</script>
+</body>
+</html>

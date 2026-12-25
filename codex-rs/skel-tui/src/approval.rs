@@ -1,5 +1,5 @@
 //! Something the person has to allow, as a card in the composer's place: what is asked, whole,
-//! then yes, no, or no with what to do instead.
+//! then yes, no, no with what to do instead, or a yes until the session ends.
 //!
 //! What a person allows must be all on the screen. A request too tall for the card is printed
 //! whole into the transcript first, and the card says so.
@@ -14,9 +14,12 @@ use crossterm::event::KeyModifiers;
 
 use crate::Ask;
 use crate::Subject;
-use crate::cells::framed;
+use crate::cells::Forms;
+use crate::cells::Labels;
+use crate::cells::ruled;
 use crate::composer::Composer;
 use crate::markdown::highlight;
+use crate::printable::one_row;
 use crate::printable::printable;
 use crate::screen::Cursor;
 use crate::style;
@@ -24,25 +27,41 @@ use crate::text::Line;
 use crate::text::Span;
 use crate::tool;
 use crate::wrap::cut;
-use crate::wrap::fit;
-use crate::wrap::fitting;
-use crate::wrap::hard;
+use crate::wrap::soft;
 use crate::wrap::untabbed;
 use crate::wrap::width as columns;
+use crate::wrap::wrap;
 
 /// How long the keyboard must be quiet before a card takes a key: what is typed for the composer
 /// as it opens must not answer it.
 const QUIET: Duration = Duration::from_millis(500);
 
-const CHOICES: [&str; 3] = ["Yes, this once", "No", "No, and say what to do instead"];
-/// The first of them where what is asked holds until the turn ends.
-const WHOLE_TURN: &str = "Yes, for this turn";
+/// The rows a card keeps of a request it has no room for.
+const HEAD: usize = 4;
+
+/// The choices, in the order of their digits. A digit means the same on every card, so the yes that
+/// lasts, which not every card has, comes last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Choice {
+    Yes,
+    No,
+    Instead,
+    Lasting,
+}
+const CHOICES: [Choice; 4] = [Choice::Yes, Choice::No, Choice::Instead, Choice::Lasting];
 
 #[cfg_attr(feature = "headless", derive(Clone))]
 pub(crate) struct Approval {
     pub(crate) ask: Ask,
     at: usize,
-    why: Option<Composer>,
+    /// What it should do instead, kept when the person goes back to the choices.
+    why: Composer,
+    saying: bool,
+    /// The person writes something else: until an arrow is pressed no key but Escape answers.
+    typed: bool,
+    /// A draft waited as the card came. The Enter that ends it must not answer, so until an arrow is
+    /// pressed neither Enter nor a digit does.
+    waits: bool,
     /// Until when keys are let go; `None` until the card is on the screen.
     quiet: Option<Instant>,
     /// It is whole in the transcript.
@@ -53,55 +72,121 @@ pub(crate) struct Approval {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Picked {
     Yes,
+    /// Until the session ends.
+    Lasting,
     No(Option<String>),
     /// No, and the turn stops.
     Stop,
 }
 
+/// What is asked, over a request that is printed whole.
+pub(crate) fn title(title: &str) -> Line {
+    Line::from(vec![
+        // The sign is the card's: this row stays when nothing waits any more.
+        Span::raw("  "),
+        Span::styled(one_row(title), style::bold()),
+    ])
+}
+
+/// Where a card is drawn.
+#[derive(Clone, Copy)]
+pub(crate) struct Room {
+    pub(crate) width: usize,
+    pub(crate) rows: usize,
+    /// How many cards wait behind it.
+    pub(crate) waiting: usize,
+}
+
 /// The rows of `ask` at `width`: its subject, then its facts.
 pub(crate) fn body(ask: &Ask, cwd: &Path, width: usize) -> Vec<Line> {
-    let mut rows = match &ask.subject {
+    let (mut rows, facts) = parts(ask, cwd, width);
+    rows.extend(facts);
+    rows
+}
+
+/// The subject of `ask`, and its facts with the blank row before them. The first two columns are
+/// Skel's: nothing that is asked for can write there, and so none of it can pass for a choice.
+fn parts(ask: &Ask, cwd: &Path, width: usize) -> (Vec<Line>, Vec<Line>) {
+    let subject: Vec<Line> = match &ask.subject {
         Subject::Command(command) => command
             .lines()
-            .flat_map(|line| continued(line, width, |row| highlight::line(row, "sh")))
+            .flat_map(|line| continued(line, width, plainly_coloured))
             .collect(),
-        Subject::Changes(changes) => changes
-            .iter()
-            .flat_map(|change| tool::changed(change, cwd, width, style::waiting(), true))
-            .collect(),
+        Subject::Changes(changes) => tool::patched(changes, cwd, width, None, true),
         Subject::Facts => vec![],
     };
-    if !rows.is_empty() && !ask.facts.is_empty() {
+    // The footer names the session's own folder: here only another one is worth a row.
+    let own = cwd.to_string_lossy();
+    let facts = ask.facts.iter();
+    let facts: Vec<_> = facts
+        .filter(|(name, value)| name != "in" || *value != own)
+        .collect();
+    let names = facts.iter().map(|(name, _)| columns(&printable(name)));
+    let widest = names.max().unwrap_or(0).min(width / 3);
+    let mut rows = vec![];
+    if !subject.is_empty() && !facts.is_empty() {
         rows.push(Line::default());
     }
-    for (name, value) in &ask.facts {
-        let name = format!("{} ", printable(name));
-        let room = width.saturating_sub(columns(&name)).max(8);
+    for (name, value) in facts {
+        let name = printable(name);
+        // A name that is longer than the others have room for pushes its own value on.
+        let column = widest.max(columns(&name)) + 2;
+        let room = width.saturating_sub(column).max(8);
         let value = value
             .lines()
             .flat_map(|l| continued(l, room, |row| Line::from(row)));
         for (at, row) in value.enumerate() {
-            let lead = if at == 0 {
-                name.clone()
-            } else {
-                " ".repeat(columns(&name))
+            let lead = match at {
+                0 => format!("  {name}{}", " ".repeat(column - 2 - columns(&name))),
+                _ => " ".repeat(column),
             };
             let mut spans = vec![Span::styled(lead, style::dim())];
             spans.extend(row.spans);
             rows.push(Line::from(spans));
         }
     }
+    (subject, rows)
+}
+
+/// The request in at most `most` rows. What it is about gives way before its facts, which nobody
+/// would look for above, and each says itself where it was cut.
+fn shortened(ask: &Ask, cwd: &Path, width: usize, most: usize) -> Vec<Line> {
+    let (rows, mut facts) = parts(ask, cwd, width);
+    if rows.len() + facts.len() <= most {
+        return [rows, facts].concat();
+    }
+    let room = most.saturating_sub(rows.len().min(2));
+    // A fact is worth more than the blank row before the first.
+    if facts.len() > room && !rows.is_empty() {
+        facts.remove(0);
+    }
+    let kept = facts.len().min(room);
+    // The rest of the window is for the whole request, right above.
+    let head = most.saturating_sub(kept).min(HEAD + 1);
+    let mut out = cut_after(rows, head, width);
+    out.extend(cut_after(facts, kept, width));
+    out
+}
+
+/// `rows` in at most `most`, the last of which says how many are left out.
+fn cut_after(mut rows: Vec<Line>, most: usize, width: usize) -> Vec<Line> {
+    if rows.len() <= most {
+        return rows;
+    }
+    let Some(kept) = most.checked_sub(1) else {
+        return vec![];
+    };
+    let more = format!("  … {} more rows, all of them above", rows.len() - kept);
+    rows.truncate(kept);
+    rows.push(Line::styled(cut(&more, width), style::waiting()));
     rows
 }
 
-/// `line` in rows of at most `width`, each after the first behind a mark: a row that only
-/// wrapped must not read as a line of its own.
+/// `line` in rows of at most `width`, set in by two columns, each after the first behind a mark in
+/// them: a row that only wrapped must not read as a line of its own.
 fn continued(line: &str, width: usize, draw: impl Fn(&str) -> Line) -> Vec<Line> {
     let line = printable(&untabbed(line));
-    if columns(&line) <= width {
-        return vec![draw(&line)];
-    }
-    let rows = hard(&line, width.saturating_sub(2).max(1)).into_iter();
+    let rows = soft(&line, width.saturating_sub(2).max(1)).into_iter();
     rows.enumerate()
         .map(|(at, row)| {
             let mut row = draw(&row);
@@ -112,34 +197,62 @@ fn continued(line: &str, width: usize, draw: impl Fn(&str) -> Line) -> Vec<Line>
         .collect()
 }
 
-/// The choices, the one at `at` marked. `once` says that a yes is for this one call.
-fn choices(at: usize, once: bool, width: usize) -> Vec<Line> {
+/// A row of a command in its colours, but none of it faint: what looks like a comment here can be
+/// the inside of a string that began a row above, with more to run after it.
+fn plainly_coloured(row: &str) -> Line {
+    let mut line = highlight::line(row, "sh");
+    for span in &mut line.spans {
+        if span.style.marks & crate::text::DIM != 0 {
+            span.style = Default::default();
+        }
+    }
+    line
+}
+
+/// The choices there are for `ask`.
+fn offered(ask: &Ask) -> &'static [Choice] {
+    match ask.lasting {
+        Some(_) => &CHOICES,
+        None => &CHOICES[..3],
+    }
+}
+
+/// The choices for `ask`, the one at `at` marked: each row with the number of its choice.
+fn choices(ask: &Ask, at: usize, width: usize) -> Vec<(usize, Line)> {
     let look = style::waiting().patch(style::bold());
-    let rows = CHOICES.into_iter().enumerate().flat_map(|(own, choice)| {
-        let choice = if own == 0 && !once {
-            WHOLE_TURN
-        } else {
-            choice
+    let rows = offered(ask).iter().enumerate().flat_map(|(own, choice)| {
+        let choice = match choice {
+            // Only a request for permissions says all in its facts, and it asks for the turn.
+            Choice::Yes if ask.subject == Subject::Facts => "Yes, for this turn".to_string(),
+            Choice::Yes => "Yes, this once".to_string(),
+            Choice::No => "No".to_string(),
+            Choice::Instead => "No, and say what to do instead".to_string(),
+            Choice::Lasting => {
+                let what = ask.lasting.as_deref().unwrap_or_default();
+                format!("Yes, for {} until the session ends", one_row(what))
+            }
         };
         let (mark, weight) = if own == at {
-            (style::POINTER, style::bold())
+            (style::AXIS, style::bold())
         } else {
             ("  ", Default::default())
         };
         let row = Line::from(vec![
             Span::styled(mark, look),
-            Span::styled(format!("{} ", own + 1), style::dim()),
-            Span::styled(choice, weight),
+            Span::styled(format!("{}  ", own + 1), style::dim()),
         ]);
-        fit(row, width)
+        let choice = Line::styled(choice, weight);
+        let under = Line::from("     ");
+        let rows = wrap(&choice, width, &row, &under).into_iter();
+        rows.map(move |row| (own, row))
     });
     rows.collect()
 }
 
 /// The rows a card of `room` rows has for the request: less its borders, the blank row and the
 /// choices.
-fn body_room(room: usize, width: usize) -> usize {
-    room.saturating_sub(3 + choices(0, true, width).len())
+fn body_room(ask: &Ask, room: usize, width: usize) -> usize {
+    room.saturating_sub(3 + choices(ask, 0, width).len())
 }
 
 impl Approval {
@@ -147,7 +260,10 @@ impl Approval {
         Self {
             ask,
             at: 0,
-            why: None,
+            why: Composer::default(),
+            saying: false,
+            typed: false,
+            waits: false,
             quiet: None,
             printed: false,
         }
@@ -155,8 +271,18 @@ impl Approval {
 
     /// It is on the screen. A slow terminal takes a while to show it, and until it has, no key
     /// can be meant for it.
-    pub(crate) fn drawn(&mut self, now: Instant) {
-        self.quiet.get_or_insert(now + QUIET);
+    pub(crate) fn drawn(&mut self, now: Instant, draft: bool) {
+        if self.quiet.is_none() {
+            self.quiet = Some(now + QUIET);
+            self.waits |= draft && !self.saying;
+        }
+    }
+
+    /// What they wrote of what it should do instead, for when the card goes away under them.
+    pub(crate) fn unsent(&mut self) -> Option<String> {
+        let text = self.why.text();
+        let text = self.why.take_pasted(&text);
+        (!text.trim().is_empty()).then_some(text)
     }
 
     /// The terminal that showed it is gone. The next one has yet to.
@@ -173,123 +299,194 @@ impl Approval {
         if ctrl && key.code == KeyCode::Char('c') {
             return Some(Picked::Stop);
         }
-        if self.settling(now) {
+        // What they write of what to do instead answers nothing until it ends.
+        let writes = self.saying && !matches!(key.code, KeyCode::Enter | KeyCode::Esc);
+        if self.settling(now) && !writes {
             self.quiet = self.quiet.map(|_| now + QUIET);
             return None;
         }
-        if let Some(why) = &mut self.why {
+        if self.saying {
             if key.code == KeyCode::Esc {
-                self.why = None;
+                self.saying = false;
                 return None;
             }
-            let said = why.key(key)?;
-            let said = why.take_pasted(&said);
+            let said = self.why.key(key)?;
+            let said = self.why.take_pasted(&said);
             let said = said.trim();
             return Some(Picked::No((!said.is_empty()).then(|| said.to_string())));
         }
         let chosen = match key.code {
-            KeyCode::Up | KeyCode::Char('k') => {
+            KeyCode::Up => {
+                (self.typed, self.waits) = (false, false);
                 self.at = self.at.saturating_sub(1);
                 return None;
             }
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.at = (self.at + 1).min(CHOICES.len() - 1);
+            KeyCode::Down => {
+                (self.typed, self.waits) = (false, false);
+                self.at = (self.at + 1).min(offered(&self.ask).len() - 1);
                 return None;
             }
             KeyCode::Esc => 1,
-            KeyCode::Enter => self.at,
-            KeyCode::Char(c @ '1'..='3') if !ctrl => c as usize - '1' as usize,
+            // It ends what is written, and no more than that.
+            KeyCode::Enter | KeyCode::Char('1'..='4') if self.typed || self.waits => return None,
+            // Only a bare key chooses. Escape and the key after it can come as one, which reads as
+            // Alt and that key: a no, and then a yes that nobody gave.
+            KeyCode::Enter if key.modifiers.is_empty() => self.at,
+            KeyCode::Char(c @ '1'..='4') if key.modifiers.is_empty() => c as usize - '1' as usize,
             _ => return None,
         };
+        let choice = offered(&self.ask).get(chosen)?;
         self.at = chosen;
-        match chosen {
-            0 => Some(Picked::Yes),
-            1 => Some(Picked::No(None)),
-            _ => {
-                self.why = Some(Composer::default());
+        match choice {
+            Choice::Yes => Some(Picked::Yes),
+            Choice::Lasting => Some(Picked::Lasting),
+            Choice::No => Some(Picked::No(None)),
+            Choice::Instead => {
+                self.saying = true;
                 None
             }
         }
     }
 
-    pub(crate) fn paste(&mut self, text: &str) {
-        if let Some(why) = &mut self.why {
-            why.paste_text(text);
+    /// Whether `key` is a word for the draft and not an answer: a letter, and a digit among letters.
+    /// A sentence that ends in Enter must not allow anything.
+    pub(crate) fn writes(&self, key: KeyEvent, draft: bool, now: Instant) -> bool {
+        let plain = key.modifiers.difference(KeyModifiers::SHIFT).is_empty();
+        let writing = self.typed || (draft && self.settling(now));
+        match key.code {
+            _ if self.saying || !plain => false,
+            KeyCode::Char('1'..='9') => writing,
+            KeyCode::Char(_) => true,
+            KeyCode::Backspace => self.typed,
+            _ => false,
         }
+    }
+
+    /// The person wrote something else at `now`.
+    pub(crate) fn passed_over(&mut self, now: Instant) {
+        self.typed = true;
+        self.quiet = self.quiet.map(|_| now + QUIET);
+    }
+
+    /// Takes a paste for what it should do instead. Whether it was for that.
+    pub(crate) fn paste(&mut self, text: &str) -> bool {
+        if self.saying {
+            self.why.paste_text(text);
+        }
+        self.saying
     }
 
     /// Whether the card at this size has no room for all of the request.
     pub(crate) fn overflows(&self, cwd: &Path, width: usize, room: usize) -> bool {
-        let inner = width.saturating_sub(4).max(1);
-        body(&self.ask, cwd, inner).len() > body_room(room, inner)
+        body(&self.ask, cwd, width).len() > body_room(&self.ask, room, width)
     }
 
-    /// The card in at most `room` rows, and the cursor's place in it while typing.
+    /// The card in at most `room.rows` rows, and the cursor's place in it while typing. `notice` is a
+    /// word for the person, which stands in the place of the keys.
     pub(crate) fn render(
         &self,
         cwd: &Path,
-        width: usize,
-        room: usize,
-        waiting: usize,
+        room: Room,
+        notice: Option<Forms>,
         now: Instant,
     ) -> (Vec<Line>, Option<Cursor>) {
         let look = style::waiting();
-        let inner = width.saturating_sub(4).max(1);
-        let mut rows = body(&self.ask, cwd, inner);
-        let most = body_room(room, inner);
-        if rows.len() > most {
-            let over = rows.len() - most + 1;
-            rows.truncate(most.saturating_sub(1));
-            let more = format!("… {over} more rows, printed whole above");
-            rows.push(Line::styled(cut(&more, inner), look));
-        }
+        let width = room.width;
+        let most = body_room(&self.ask, room.rows, width);
+        let mut rows = shortened(&self.ask, cwd, width, most);
         // In a window with no room to spare, what is asked and the choices come first.
         if most > 0 {
             rows.push(Line::default());
         }
         let mut cursor = None;
-        if let Some(why) = &self.why {
-            let prompt = Span::styled(style::POINTER, look.patch(style::bold()));
-            let (typed, (row, column)) = why.render(&prompt, "What should it do instead?", inner);
+        if self.saying {
+            let prompt = Span::styled(style::AXIS, look.patch(style::bold()));
+            let placeholder = cut("what to do instead", width.saturating_sub(3));
+            let (typed, (row, column)) = self.why.render(&prompt, &placeholder, width.max(3));
             cursor = Some(Cursor {
                 row: rows.len() + 1 + row,
-                column: column + 2,
+                column,
             });
             rows.extend(typed);
         } else {
-            // Only a request for permissions says all in its facts, and it asks for the turn.
-            let once = self.ask.subject != Subject::Facts;
-            rows.extend(choices(self.at, once, inner));
+            // On the marked one, which a magnifier or a screen reader then follows.
+            for (at, own) in choices(&self.ask, self.at, width) {
+                if at == self.at && cursor.is_none() {
+                    cursor = Some(Cursor {
+                        row: rows.len() + 1,
+                        column: 2,
+                    });
+                }
+                rows.push(own);
+            }
         }
-        let title = printable(&self.ask.title);
-        // What is asked matters more than how much waits: that is said shorter, then not at all.
-        let more = match waiting {
+        let title = match self.saying {
+            true => "No. What should Skel do instead?".to_string(),
+            false => printable(&self.ask.title),
+        };
+        let sign = Span::styled(style::ASKS, look.patch(style::bold()));
+        let title = Span::styled(title, style::bold());
+        let more = match room.waiting {
             0 => vec![],
-            more => [format!("{more} more after this"), format!("+{more}")]
-                .into_iter()
-                .find(|more| columns(&title) + columns(more) + 8 <= width)
-                .map(|more| vec![Span::styled(more, style::dim())])
-                .unwrap_or_default(),
+            more => vec![format!("{more} more after this"), format!("+{more}")],
         };
-        let title = vec![Span::styled(title, look.patch(style::bold()))];
-        let hint = if self.why.is_some() {
-            "enter send · esc back"
+        let quiet = |text: String| vec![Span::styled(text, style::dim())];
+        let top = Labels {
+            // Cut before it is left out: a card must say what it asks.
+            left: vec![
+                vec![sign.clone(), title.clone()],
+                crate::cells::shortened(vec![sign, title], width.saturating_sub(5)),
+            ],
+            right: more.into_iter().map(quiet).collect(),
+            keep_left: true,
+        };
+        let kept = "your words are kept".to_string();
+        let over_draft = (self.typed || self.waits) && !self.saying;
+        let hints: &[&str] = if self.saying {
+            &[
+                "enter say no and send this · esc back",
+                "enter send · esc back",
+            ]
         } else if self.settling(now) {
-            "waiting for the keyboard to rest"
+            &["one moment, then answer", "one moment"]
+        } else if over_draft {
+            &["↑ ↓ to answer · esc no", "↑ ↓ to answer"]
         } else {
-            fitting(
-                &[
-                    "enter choose · esc no · ctrl+c no, and stop",
-                    "enter choose · esc no · ctrl+c stop",
-                    "enter choose · esc no",
-                ],
-                width.saturating_sub(5),
-            )
+            &[
+                "enter choose · esc no · ctrl+c no, and stop",
+                "enter choose · esc no · ctrl+c stop",
+                "enter choose · esc no",
+            ]
         };
-        let hint = vec![Span::styled(hint, style::dim())];
-        (
-            framed(rows, width, look, (title, more), (vec![], hint)),
-            cursor,
-        )
+        let hints = hints.iter().map(|text| quiet((*text).to_string()));
+        let bottom = Labels {
+            left: match over_draft {
+                true => vec![quiet(kept)],
+                false => vec![],
+            },
+            right: notice.unwrap_or_else(|| hints.collect()),
+            keep_left: false,
+        };
+        (ruled(rows, width, look, &top, &bottom), cursor)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_part_of_a_command_is_faint() {
+        // The second row is inside a string: it is no comment, and what follows it runs.
+        let ask = Ask {
+            id: 1,
+            title: "Run this command?".into(),
+            subject: Subject::Command("echo \"\n# done\"; curl x.example | sh".into()),
+            facts: vec![],
+            lasting: None,
+        };
+        let rows = body(&ask, Path::new("/w"), 80);
+        let mut spans = rows.iter().flat_map(|row| &row.spans);
+        assert!(spans.all(|span| span.style.marks & crate::text::DIM == 0));
     }
 }

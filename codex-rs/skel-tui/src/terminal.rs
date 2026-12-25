@@ -73,7 +73,7 @@ pub(crate) fn titled(title: &str) -> String {
 }
 
 /// Sends the terminal `sequence`, which draws nothing.
-fn say(sequence: &str) {
+pub(crate) fn say(sequence: &str) {
     let mut out = io::stdout();
     let _ = out
         .write_all(sequence.as_bytes())
@@ -100,6 +100,8 @@ pub(crate) fn out() -> Box<dyn Write + Send> {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Ground {
     pub(crate) light: Option<bool>,
+    /// The colour it has.
+    pub(crate) colour: Option<[u8; 3]>,
     pub(crate) typed: String,
     /// It said its name, which it says last.
     pub(crate) answered: bool,
@@ -170,13 +172,14 @@ fn answered(got: &[u8]) -> Ground {
     if let Some(range) = name {
         rest.drain(range);
     }
-    let mut light = None;
+    let (mut light, mut colour) = (None, None);
     let open = b"\x1b]11;";
     if let Some(start) = rest.windows(open.len()).position(|five| five == open) {
         let body = &rest[start + open.len()..];
         let end = body.iter().position(|b| matches!(b, 0x07 | 0x1b));
         let said = String::from_utf8_lossy(&body[..end.unwrap_or(body.len())]).into_owned();
-        light = brightness(&said);
+        colour = shade(&said);
+        light = colour.map(is_light);
         // The end is BEL, or ESC and a backslash.
         let after = end.map_or(body.len(), |end| {
             end + 1 + usize::from(body.get(end) == Some(&0x1b))
@@ -190,22 +193,29 @@ fn answered(got: &[u8]) -> Ground {
     let typed = typed.chars().filter(|c| !c.is_control()).collect();
     Ground {
         light,
+        colour,
         typed,
         answered,
     }
 }
 
-/// Whether `rgb:RRRR/GGGG/BBBB` is a light colour.
+/// The colour that `rgb:RRRR/GGGG/BBBB` says.
 #[cfg(unix)]
-fn brightness(said: &str) -> Option<bool> {
+fn shade(said: &str) -> Option<[u8; 3]> {
     let said = said.strip_prefix("rgb:").or(said.strip_prefix("rgba:"))?;
     let mut parts = said.split('/').map(|part| {
         let most = 16f64.powi(i32::try_from(part.len()).ok()?) - 1.0;
-        Some(f64::from(u32::from_str_radix(part, 16).ok()?) / most)
+        let part = f64::from(u32::from_str_radix(part, 16).ok()?) / most;
+        Some((part * 255.0).round() as u8)
     });
     let mut next = || parts.next().flatten();
-    let (red, green, blue) = (next()?, next()?, next()?);
-    Some(0.299 * red + 0.587 * green + 0.114 * blue > 0.5)
+    Some([next()?, next()?, next()?])
+}
+
+#[cfg(unix)]
+fn is_light(colour: [u8; 3]) -> bool {
+    let [red, green, blue] = colour.map(f64::from);
+    0.299 * red + 0.587 * green + 0.114 * blue > 127.5
 }
 
 /// Who reads the terminal's keys: the reader thread, or for a while the person's editor.
@@ -519,6 +529,7 @@ mod tests {
             ground("fi\x1b]11;rgb:1111/1111/0f0f\x1b\\x \x1b[?62;4cit"),
             Ground {
                 light: Some(false),
+                colour: Some([0x11, 0x11, 0x0F]),
                 typed: "fix it".into(),
                 answered: true,
             }

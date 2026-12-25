@@ -94,6 +94,7 @@ impl Hosted {
             title: "Run this command?".into(),
             subject: Subject::Command("make".into()),
             facts: vec![],
+            lasting: None,
         }));
     }
 }
@@ -111,6 +112,7 @@ impl Terminal {
             paint: Paint {
                 depth: Depth::None,
                 light: None,
+                ground: None,
             },
             way: Way::Osc9,
             ascii: false,
@@ -180,7 +182,7 @@ fn a_slow_terminal_gets_the_next_frame_only_after_the_last() {
 fn a_card_takes_a_key_only_once_it_is_on_the_screen() {
     let hosted = Hosted::new(true);
     let terminal = hosted.terminal();
-    terminal.shows("Ask, or / for commands");
+    terminal.shows("/ commands ·");
     hosted.ask();
     // The frame with the card is on its way for longer than a card waits.
     let card = loop {
@@ -205,7 +207,7 @@ fn a_card_takes_a_key_only_once_it_is_on_the_screen() {
 fn a_terminal_that_lost_its_place_is_not_heard() {
     let hosted = Hosted::new(true);
     let old = hosted.terminal();
-    old.shows("Ask, or / for commands");
+    old.shows("/ commands ·");
     assert_eq!(hosted.claim(None, false), Claim::Busy);
     // One that is taken over before it is ready never shows the session.
     let hasty = hosted.comes(true);
@@ -214,7 +216,7 @@ fn a_terminal_that_lost_its_place_is_not_heard() {
     hasty.here();
     hasty.until(|down| *down == Down::Taken);
     new.here();
-    new.shows("Ask, or / for commands");
+    new.shows("/ commands ·");
     old.enter("from the old one");
     hasty.enter("from the hasty one");
     new.enter("from the new one");
@@ -241,6 +243,7 @@ fn a_terminal_that_lost_its_place_answers_no_card() {
     let answer = Request::Answer {
         id: 1,
         allow: false,
+        lasting: false,
         why: None,
     };
     assert_eq!(hosted.next(), answer);
@@ -282,7 +285,7 @@ fn a_session_without_a_terminal_rests_once_nothing_waits() {
     assert_eq!(hosted.next(), Request::Resting(true));
     let terminal = hosted.terminal();
     assert_eq!(hosted.next(), Request::Resting(false));
-    terminal.shows("Ask, or / for commands");
+    terminal.shows("/ commands ·");
     terminal.enter("go");
     assert_eq!(hosted.next(), Request::Say("go".into()));
     hosted.ui.send(Event::TurnStarted);
@@ -307,10 +310,10 @@ fn a_session_without_a_terminal_rests_once_nothing_waits() {
 fn an_ordinary_session_goes_with_its_terminal() {
     let hosted = Hosted::new(false);
     let terminal = hosted.terminal();
-    terminal.shows("Ask, or / for commands");
+    terminal.shows("/ commands ·");
     let detach = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
     terminal.up(Up::Key(detach));
-    terminal.shows("only a session started with --detachable");
+    terminal.shows("start it with --detachable");
     terminal.up(Up::Gone);
     assert_eq!(hosted.next(), Request::Lost);
 }
@@ -319,7 +322,7 @@ fn an_ordinary_session_goes_with_its_terminal() {
 fn what_was_said_last_is_heard_before_the_end() {
     let hosted = Hosted::new(true);
     let terminal = hosted.terminal();
-    terminal.shows("Ask, or / for commands");
+    terminal.shows("/ commands ·");
     terminal.enter("wait");
     terminal.enter("/quit");
     assert_eq!(hosted.next(), Request::Say("wait".into()));
@@ -344,7 +347,7 @@ fn control(c: char) -> Up {
 fn what_comes_back_while_the_editor_is_open_is_kept() {
     let hosted = Hosted::new(true);
     let terminal = hosted.terminal();
-    terminal.shows("Ask, or / for commands");
+    terminal.shows("/ commands ·");
     terminal.enter("first");
     assert_eq!(hosted.next(), Request::Say("first".into()));
     hosted.ui.send(Event::TurnStarted);
@@ -374,7 +377,7 @@ fn what_comes_back_while_the_editor_is_open_is_kept() {
 fn a_draft_outlasts_the_terminal_whose_editor_has_it() {
     let hosted = Hosted::new(true);
     let old = hosted.terminal();
-    old.shows("Ask, or / for commands");
+    old.shows("/ commands ·");
     "draft".chars().for_each(|c| old.key(c));
     old.up(control('g'));
     old.until(|down| matches!(down, Down::Editor(_)));
@@ -390,13 +393,16 @@ fn a_draft_outlasts_the_terminal_whose_editor_has_it() {
 fn a_visitor_sees_what_happened_before_their_prompt() {
     let hosted = Hosted::new(true);
     let first = hosted.terminal();
-    first.shows("Ask, or / for commands");
+    first.shows("/ commands ·");
     first.enter("go");
     assert_eq!(hosted.next(), Request::Say("go".into()));
     hosted.ui.send(Event::TurnStarted);
     first.up(Up::Gone);
     hosted.ui.entrance.release(first.number);
-    hosted.ui.send(Event::Error("no such luck".into()));
+    hosted.ui.send(Event::Error {
+        text: "no such luck".into(),
+        cause: Default::default(),
+    });
     let (end, unread) = (End::Failed, vec![]);
     hosted.ui.send(Event::TurnEnded { end, unread });
     let second = hosted.comes(false);
@@ -413,7 +419,7 @@ fn a_visitor_sees_what_happened_before_their_prompt() {
 fn whole_messages_are_shown_again() {
     let hosted = Hosted::new(true);
     let first = hosted.terminal();
-    first.shows("Ask, or / for commands");
+    first.shows("/ commands ·");
     // Each answer is printed in many pieces.
     for turn in 1..=8 {
         hosted.ui.send(Event::TurnStarted);
@@ -449,7 +455,7 @@ fn whole_messages_are_shown_again() {
 fn a_card_that_looks_like_the_last_one_takes_keys_too() {
     let hosted = Hosted::new(true);
     let terminal = hosted.terminal();
-    terminal.shows("Ask, or / for commands");
+    terminal.shows("/ commands ·");
     hosted.ask();
     // The frame that shows the first is on its way while another takes its place.
     let card = loop {
@@ -467,6 +473,7 @@ fn a_card_that_looks_like_the_last_one_takes_keys_too() {
         title: "Run this command?".into(),
         subject: Subject::Command("make".into()),
         facts: vec![],
+        lasting: None,
     }));
     terminal.up(Up::Drawn(card));
     terminal.shows("enter choose");
@@ -474,7 +481,29 @@ fn a_card_that_looks_like_the_last_one_takes_keys_too() {
     let answer = Request::Answer {
         id: 2,
         allow: true,
+        lasting: false,
         why: None,
     };
     assert_eq!(hosted.next(), answer);
+}
+
+#[test]
+fn a_card_waits_to_be_seen_again_after_the_shell_had_the_terminal() {
+    let hosted = Hosted::new(true);
+    let terminal = hosted.terminal();
+    terminal.shows("/ commands ·");
+    hosted.ask();
+    terminal.shows("enter choose");
+    let suspend = KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL);
+    terminal.up(Up::Key(suspend));
+    terminal.until(|down| *down == Down::Suspend);
+    std::thread::sleep(Duration::from_millis(700));
+    // Pressed for the shell, and read once the terminal is Skel's again.
+    terminal.up(Up::Back { size: (80, 30) });
+    terminal.key('1');
+    terminal.shows("Run this command?");
+    terminal.shows("enter choose");
+    assert!(hosted.asked.try_recv().is_err());
+    terminal.key('1');
+    assert!(matches!(hosted.next(), Request::Answer { allow: true, .. }));
 }

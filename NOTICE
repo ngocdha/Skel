@@ -8,7 +8,7 @@ Copyright (c) 2023-2025 The Ratatui Developers
 This project includes model limits from [models.dev](https://github.com/anomalyco/models.dev), licensed under the MIT license.
 Copyright (c) 2025 models.dev
 
-Skel's terminal interface (codex-rs/skel-tui) includes code derived from [Localix CLI](https://github.com/localixai/localix-cli) at revision e3b60d9738, and its layout follows [pi-open-tui](https://github.com/OldSuns/pi-open-tui) at revision 6b52d27ae7. Both are licensed under the MIT license.
+Skel's terminal interface (codex-rs/skel-tui) includes code derived from [Localix CLI](https://github.com/localixai/localix-cli) at revision e3b60d9738, and its header, composer and footer began after [pi-open-tui](https://github.com/OldSuns/pi-open-tui) at revision 6b52d27ae7. Both are licensed under the MIT license.
 Copyright (c) 2026 the llx authors
 Copyright (c) 2026 pi-open-tui contributors
 

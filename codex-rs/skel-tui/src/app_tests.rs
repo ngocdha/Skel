@@ -105,6 +105,7 @@ impl Person {
             title: "Run this command?".into(),
             subject: Subject::Command(command.into()),
             facts: vec![("in".into(), "/w".into())],
+            lasting: None,
         }));
     }
 }
@@ -144,6 +145,7 @@ fn answer(id: u64, allow: bool, why: Option<&str>) -> Request {
     Request::Answer {
         id,
         allow,
+        lasting: false,
         why: why.map(str::to_string),
     }
 }
@@ -168,10 +170,13 @@ fn a_turn_from_the_prompt_to_its_tally() {
     person.wait(2_000);
     let live = person.draw();
     assert!(
-        live.contains("Run(cargo test)") && live.contains("running 1 test"),
+        live.contains("Run cargo test") && live.contains("running 1 test"),
         "{live}"
     );
-    assert!(live.contains("Working 2s · esc to stop"), "{live}");
+    assert!(
+        live.contains("Working 2s") && live.contains("esc stop"),
+        "{live}"
+    );
     person.tell(ran("1", 101, "running 1 test\nFAILED\n"));
     let change = Change {
         path: "/w/src/lib.rs".into(),
@@ -197,13 +202,12 @@ fn a_turn_from_the_prompt_to_its_tally() {
     let order = [
         "Down to the bone.",
         "╱ fix the median",
-        "◌ Thought · Look at the test.",
-        "✗ Run(cargo test)",
-        "exit 101 · 2 lines · 40ms",
-        "● Edit(src/lib.rs) +1 −1",
+        "  Thought · Look at the test.",
+        "✗ Run cargo test · exit 101 · 40ms",
+        "✓ Edit src/lib.rs +1 −1",
         "Fixed.",
         "The sort was missing.",
-        "─ ✓ 2.3s · 2 calls ─",
+        "✓ 2.3s · 1 file edited · 2 actions, 1 failed",
     ];
     let mut from = 0;
     for part in order {
@@ -226,10 +230,13 @@ fn words_for_a_running_turn_wait_until_it_reads_them() {
     person.hit(KeyCode::Tab);
     assert_eq!(person.requests(), [say("one"), say("two")]);
     let live = person.draw();
-    assert!(live.contains("↳ two") && live.contains("⏎ three"), "{live}");
+    assert!(
+        live.contains("╱ two · read next") && live.contains("╱ three · sent when"),
+        "{live}"
+    );
     person.tell(Event::Heard("one".into()));
     person.tell(Event::Heard("two".into()));
-    assert!(!person.draw().contains("↳"));
+    assert!(!person.draw().contains("read next"));
     assert_eq!(person.transcript().matches("╱ one").count(), 1);
     person.tell(ended(End::Done));
     assert_eq!(person.requests(), [say("three")]);
@@ -305,7 +312,7 @@ fn a_card_lets_typing_go_until_the_keyboard_rests() {
     assert_eq!(person.requests(), []);
     let live = person.draw();
     assert!(
-        live.contains("rm -rf target") && live.contains("in /w"),
+        live.contains("rm -rf target") && !live.contains("in  /w"),
         "{live}"
     );
     person.wait(500);
@@ -388,7 +395,7 @@ fn a_request_taller_than_the_card_is_printed_whole_once() {
     person.ask(1, &command);
     let live = person.draw();
     assert!(live.lines().count() < 20, "{live}");
-    assert!(live.contains("more rows, printed whole above"), "{live}");
+    assert!(live.contains("more rows, all of them above"), "{live}");
     let all = person.transcript();
     for n in 1..=50 {
         assert_eq!(all.matches(&format!("step {n}\n")).count(), 1, "{n}");
@@ -414,11 +421,11 @@ fn a_command_in_the_background_ends_later() {
     person.tell(run("1", "make serve"));
     person.tell(Event::Background { id: "1".into() });
     person.tell(ended(End::Done));
-    assert!(person.draw().contains("1 command in the background"));
+    assert!(person.draw().contains("1 running · /ps"));
     person.tell(ran("1", 0, "bye"));
-    assert!(!person.draw().contains("in the background"));
+    assert!(!person.draw().contains("running"));
     let all = person.transcript();
-    assert_eq!(all.matches("Run(make serve)").count(), 2, "{all}");
+    assert_eq!(all.matches("Run make serve").count(), 2, "{all}");
 }
 
 #[test]
@@ -445,12 +452,14 @@ fn commands_run_and_a_path_is_a_prompt() {
     assert_eq!(person.app.composer.text(), "/nope");
     person.app.composer.clear();
     assert_eq!(person.requests(), []);
+    // Nothing is saved before the first message, so there is nothing to come back to.
     person.enter("/status");
+    let all = person.transcript();
     assert!(
-        person
-            .transcript()
-            .contains("skel resume --profile studio abc")
+        !all.contains("skel resume") && all.contains("nothing yet"),
+        "{all}"
     );
+    assert_eq!(person.app.farewell(), None);
     person.enter("/etc/hosts says what?");
     assert_eq!(person.requests(), [say("/etc/hosts says what?")]);
     person.tell(Event::Answer("Localhost.".into()));
@@ -616,7 +625,7 @@ fn escape_closes_a_list_before_it_stops_the_turn() {
     for c in "see @par".chars() {
         person.hit(KeyCode::Char(c));
     }
-    assert!(person.draw().contains("❯ src/parse.rs"));
+    assert!(person.draw().contains("╱ src/parse.rs"));
     person.hit(KeyCode::Esc);
     assert_eq!(person.requests(), []);
     assert!(!person.draw().contains("src/parse.rs"));
@@ -626,7 +635,7 @@ fn escape_closes_a_list_before_it_stops_the_turn() {
     for c in "@pr".chars() {
         person.hit(KeyCode::Char(c));
     }
-    assert!(person.draw().contains("❯ src/print.rs"));
+    assert!(person.draw().contains("╱ src/print.rs"));
     person.hit(KeyCode::Esc);
     person.hit(KeyCode::Esc);
     assert_eq!(person.requests(), [Request::Interrupt]);
@@ -644,12 +653,12 @@ fn an_at_says_why_it_offers_nothing() {
     person.hit(KeyCode::Char('?'));
     let live = person.draw();
     assert!(
-        live.contains("ctrl+o") && live.contains("/help tells more"),
+        live.contains("ctrl+o") && live.contains("enter tells more"),
         "{live}"
     );
     // It is text all the same.
     person.hit(KeyCode::Char('?'));
-    assert!(!person.draw().contains("/help tells more"));
+    assert!(!person.draw().contains("enter tells more"));
     person.hit(KeyCode::Enter);
     assert_eq!(person.requests(), [say("??")]);
 }
@@ -657,7 +666,7 @@ fn an_at_says_why_it_offers_nothing() {
 #[test]
 fn a_question_mark_shows_the_keys_and_escape_puts_them_away() {
     let mut person = Person::new();
-    assert!(person.draw().contains("? for keys"));
+    assert!(person.draw().contains("? keys"));
     person.enter("one");
     person.requests();
     person.hit(KeyCode::Char('?'));
@@ -686,7 +695,7 @@ fn what_is_kept_for_later_can_be_taken_back() {
         }
         person.hit(KeyCode::Tab);
     }
-    assert!(person.draw().contains("↑ takes the last back"));
+    assert!(person.draw().contains("↑ takes it back"));
     person.hit(KeyCode::Up);
     assert_eq!(person.app.composer.text(), "three");
     // With something typed Up is the composer's.
@@ -712,7 +721,7 @@ fn earlier_prompts_of_a_resumed_session_are_a_key_away() {
     person.app.composer.set("nowhere");
     person.ctrl('r');
     assert_eq!(person.app.composer.text(), "nowhere");
-    assert!(person.draw().contains("no earlier prompt with these words"));
+    assert!(person.draw().contains("no earlier message has these words"));
 }
 
 #[test]
@@ -729,11 +738,11 @@ fn a_narrow_card_still_says_what_is_asked() {
         assert!(live.contains("enter choose · esc no"), "{width}: {live}");
         assert_eq!(
             live.contains("1 more after this"),
-            width >= 42,
+            width >= 43,
             "{width}: {live}"
         );
         assert!(
-            width < 27 || live.contains("+1") || width >= 42,
+            width < 27 || live.contains("+1") || width >= 43,
             "{width}: {live}"
         );
     }
@@ -748,9 +757,10 @@ fn a_yes_says_how_long_it_holds() {
     person.tell(Event::Withdrawn { id: 1 });
     person.tell(Event::Ask(Ask {
         id: 2,
-        title: "Allow this for the rest of the turn?".into(),
+        title: "Allow this for this turn?".into(),
         subject: Subject::Facts,
         facts: vec![("network".into(), "true".into())],
+        lasting: None,
     }));
     let live = person.draw();
     assert!(
@@ -780,7 +790,7 @@ fn a_low_window_shows_the_row_typed_in() {
             assert!(shown.contains(&format!("╱ {typed}")), "{height}: {live}");
             // So is the one marked, once there is a row for it.
             assert!(
-                typed == "?" || height < 6 || shown.contains('❯'),
+                typed == "?" || height < 6 || shown.matches("╱ ").count() > 1,
                 "{height}: {live}"
             );
         }
@@ -806,7 +816,7 @@ fn an_at_that_was_not_typed_has_the_files_read_too() {
     person.app.paste("see @one", person.now);
     assert!(person.draw().contains("reading the files…"));
     read(&mut person);
-    assert!(person.draw().contains("❯ one.rs"));
+    assert!(person.draw().contains("╱ one.rs"));
     // A command that was cut off can have made one as well.
     person.hit(KeyCode::Esc);
     person.hit(KeyCode::Enter);
@@ -817,7 +827,7 @@ fn an_at_that_was_not_typed_has_the_files_read_too() {
     person.app.paste("@two", person.now);
     assert!(person.draw().contains("reading the files…"));
     read(&mut person);
-    assert!(person.draw().contains("❯ two.rs"));
+    assert!(person.draw().contains("╱ two.rs"));
 }
 
 #[test]
@@ -834,6 +844,12 @@ fn ctrl_d_held_to_delete_does_not_leave() {
     assert!(person.app.composer.is_empty());
     assert!(person.draw().contains("ctrl+c twice to leave"));
     person.hit(KeyCode::Left);
+    // A turn would stop with the session.
+    assert_eq!(person.ctrl('d'), None);
+    assert!(person.draw().contains("ctrl+d again to leave"));
+    assert_eq!(person.ctrl('d'), Some(Action::Quit));
+    person.tell(ended(End::Done));
+    person.hit(KeyCode::Left);
     assert_eq!(person.ctrl('d'), Some(Action::Quit));
 }
 
@@ -842,9 +858,9 @@ fn ctrl_p_and_ctrl_n_are_up_and_down_everywhere() {
     let mut person = Person::new();
     person.hit(KeyCode::Char('/'));
     person.ctrl('n');
-    assert!(person.draw().contains("❯ /status"));
+    assert!(person.draw().contains("╱ /status"));
     person.ctrl('p');
-    assert!(person.draw().contains("❯ /help"));
+    assert!(person.draw().contains("╱ /help"));
     person.app.composer.clear();
     person.enter("one");
     for c in "two".chars() {
@@ -874,4 +890,968 @@ fn taking_back_a_kept_message_loses_no_draft() {
     person.hit(KeyCode::Down);
     person.hit(KeyCode::Down);
     assert_eq!(person.app.composer.text(), "draft");
+}
+
+/// Three commands in the background, named by their IDs.
+fn servers(person: &mut Person) {
+    person.enter("one");
+    for id in ["a", "b", "c"] {
+        person.tell(run(id, &format!("serve {id}")));
+        person.tell(Event::Background { id: id.into() });
+    }
+    person.tell(ended(End::Done));
+    person.requests();
+}
+
+fn stop(id: &str) -> Request {
+    Request::Stop(id.into())
+}
+
+#[test]
+fn a_command_in_the_background_is_stopped_from_its_list() {
+    let mut person = Person::new();
+    servers(&mut person);
+    assert!(person.draw().contains("3 running · /ps"));
+    person.enter("/ps");
+    assert!(person.draw().contains("In the background"));
+    person.hit(KeyCode::Down);
+    // The mark stays on the second when the first one ends.
+    person.tell(ran("a", 0, ""));
+    person.ctrl('x');
+    assert_eq!(person.requests(), [stop("b")]);
+    assert!(person.draw().contains("stopping"));
+    // Its end is no failure, and closes the list, whose mark was on it.
+    person.tell(ran("b", 143, "bye"));
+    assert!(person.transcript().contains("■ Run serve b · stopped"));
+    assert!(!person.draw().contains("In the background"));
+}
+
+#[test]
+fn typing_leaves_a_list_and_stops_nothing() {
+    let mut person = Person::new();
+    servers(&mut person);
+    person.enter("/ps");
+    for c in "fix".chars() {
+        person.hit(KeyCode::Char(c));
+    }
+    assert_eq!(person.app.composer.text(), "fix");
+    assert_eq!(person.requests(), []);
+    assert!(!person.draw().contains("In the background"));
+}
+
+#[test]
+fn leaving_says_what_stops_with_the_session() {
+    let mut person = Person::new();
+    servers(&mut person);
+    assert_eq!(person.ctrl('c'), None);
+    assert!(
+        person
+            .draw()
+            .contains("ctrl+c again to leave · stops 3 commands")
+    );
+    let farewell = person.app.farewell().unwrap();
+    assert!(farewell.starts_with("Stopped with the session: 3 commands\nCome back: "));
+}
+
+#[test]
+fn a_yes_can_last_and_a_no_is_kept_with_its_reason() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.requests();
+    person.tell(run("1", "git push"));
+    person.tell(Event::Ask(Ask {
+        id: 1,
+        title: "Run this command?".into(),
+        subject: Subject::Command("git push".into()),
+        facts: vec![],
+        lasting: Some("this same command".into()),
+    }));
+    assert!(
+        person
+            .draw()
+            .contains("4  Yes, for this same command until the session ends")
+    );
+    person.wait(500);
+    person.hit(KeyCode::Char('4'));
+    let lasting = Request::Answer {
+        id: 1,
+        allow: true,
+        lasting: true,
+        why: None,
+    };
+    assert_eq!(person.requests(), [lasting]);
+    assert!(
+        person
+            .transcript()
+            .contains("allowed until the session ends: git push")
+    );
+    person.enter("/status");
+    assert!(person.transcript().contains("allowed  git push"));
+
+    // Without something to last, a fourth choice there is none.
+    person.ask(2, "make");
+    person.draw();
+    person.wait(500);
+    person.hit(KeyCode::Char('4'));
+    assert_eq!(person.requests(), []);
+    person.hit(KeyCode::Char('3'));
+    for c in "use just".chars() {
+        person.hit(KeyCode::Char(c));
+    }
+    // Going back to the choices keeps the words.
+    person.hit(KeyCode::Esc);
+    person.hit(KeyCode::Char('3'));
+    assert!(person.draw().contains("╱ use just"));
+    person.hit(KeyCode::Enter);
+    assert_eq!(person.requests(), [answer(2, false, Some("use just"))]);
+    person.tell(Event::Finished {
+        id: "1".into(),
+        finish: Finish::Declined(None),
+    });
+    let all = person.transcript();
+    assert!(
+        all.contains("■ Run git push · you said no\n  use just"),
+        "{all}"
+    );
+}
+
+#[test]
+fn a_no_to_permissions_tells_its_reason_to_the_turn() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.requests();
+    person.tell(Event::Ask(Ask {
+        id: 1,
+        title: "Allow this for this turn?".into(),
+        subject: Subject::Facts,
+        facts: vec![("network".into(), "true".into())],
+        lasting: None,
+    }));
+    person.draw();
+    person.wait(500);
+    person.hit(KeyCode::Char('3'));
+    person.enter("work offline");
+    assert_eq!(
+        person.requests(),
+        [say("work offline"), answer(1, false, None)]
+    );
+    person.tell(Event::Heard("work offline".into()));
+    assert!(person.transcript().contains("╱ work offline"));
+}
+
+#[test]
+fn a_turn_goes_on_with_the_effort_it_began_with() {
+    let mut person = Person::new();
+    let session = Session {
+        model: "model".into(),
+        effort: Some("low".into()),
+        efforts: ["low", "high"]
+            .map(|own| (own.into(), String::new()))
+            .to_vec(),
+        ..Session::default()
+    };
+    person.app = App::new(session, (80, 40), false, person.now);
+    person.enter("one");
+    person.enter("/effort high");
+    assert_eq!(
+        person.requests(),
+        [say("one"), Request::Effort("high".into())]
+    );
+    person.tell(Event::Effort("high".into()));
+    assert!(person.draw().contains("model · low, then high"));
+    person.tell(ended(End::Done));
+    assert!(person.draw().contains("model · high"));
+    // The one there is, and one there is not.
+    person.enter("/effort high");
+    person.enter("/effort huge");
+    assert!(person.draw().contains("Effort ─"));
+    person.hit(KeyCode::Up);
+    person.hit(KeyCode::Enter);
+    assert_eq!(person.requests(), [Request::Effort("low".into())]);
+}
+
+#[test]
+fn what_is_meant_for_skel_is_not_sent_to_the_model() {
+    let mut person = Person::new();
+    for (typed, said) in [
+        ("/compact keep the notes", "/compact takes nothing after it"),
+        ("/model", "fixed while the session runs"),
+        ("/resume", "skel sessions lists"),
+        ("/zzz", "no command /zzz"),
+    ] {
+        person.enter(typed);
+        assert!(person.draw().contains(said), "{typed}");
+        assert_eq!(person.app.composer.text(), typed);
+        person.app.composer.clear();
+    }
+    assert_eq!(person.requests(), []);
+    person.enter("/tmp has a file");
+    assert_eq!(person.requests(), [say("/tmp has a file")]);
+    // Nor kept for later, and Escape drops it before it stops the turn.
+    for c in "/zz".chars() {
+        person.hit(KeyCode::Char(c));
+    }
+    assert!(person.draw().contains("no command starts with /zz"));
+    person.hit(KeyCode::Tab);
+    assert!(person.app.later.is_empty());
+    person.hit(KeyCode::Esc);
+    assert!(person.app.composer.is_empty());
+    assert_eq!(person.requests(), []);
+}
+
+#[test]
+fn escape_leaves_a_search_and_brings_the_draft_back() {
+    let mut person = Person::new();
+    person.enter("first words");
+    person.requests();
+    for c in "first".chars() {
+        person.hit(KeyCode::Char(c));
+    }
+    person.ctrl('r');
+    assert_eq!(person.app.composer.text(), "first words");
+    person.hit(KeyCode::Esc);
+    assert_eq!(person.app.composer.text(), "first");
+    assert_eq!(person.requests(), []);
+}
+
+#[test]
+fn what_is_folded_can_be_shown_whole_later() {
+    let mut person = Person::new();
+    let output: String = (1..=30).map(|n| format!("row {n}\n")).collect();
+    person.enter("one");
+    person.tell(run("1", "make"));
+    person.tell(ran("1", 0, &output));
+    person.tell(run("2", "true"));
+    person.tell(ran("2", 0, ""));
+    person.tell(ended(End::Done));
+    assert!(!person.transcript().contains("row 15"));
+    // The next message leaves nothing folded in the last turn, so the key lists what is.
+    person.enter("two");
+    person.tell(ended(End::Done));
+    assert_eq!(person.ctrl('o'), None);
+    let live = person.draw();
+    assert!(
+        live.contains("╱ make  30 lines · before the last message"),
+        "{live}"
+    );
+    person.hit(KeyCode::Enter);
+    assert!(person.transcript().contains("row 15"));
+}
+
+#[test]
+fn a_card_can_be_left_for_the_shell() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.ask(1, "make");
+    person.draw();
+    assert_eq!(person.ctrl('z'), Some(Action::Suspend));
+    assert_eq!(person.ctrl('l'), Some(Action::TurnPage));
+}
+
+#[test]
+fn words_typed_at_a_card_never_answer_it_and_are_kept() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.requests();
+    person.ask(1, "git push");
+    person.draw();
+    person.wait(600);
+    person.enter("run 1 test, just that");
+    assert_eq!(person.requests(), []);
+    assert_eq!(person.app.composer.text(), "run 1 test, just that");
+    let live = person.draw();
+    assert!(live.contains("your words are kept"), "{live}");
+    // Nor once the keyboard rests: an arrow says that the person is at the card again.
+    person.wait(5_000);
+    person.hit(KeyCode::Enter);
+    person.hit(KeyCode::Char('1'));
+    assert_eq!(person.requests(), []);
+    person.app.paste(" and more", person.now);
+    person.wait(600);
+    person.hit(KeyCode::Down);
+    person.hit(KeyCode::Up);
+    person.hit(KeyCode::Enter);
+    assert_eq!(person.requests(), [answer(1, true, None)]);
+    assert!(person.draw().contains("╱ run 1 test, just that1 and more"));
+}
+
+#[test]
+fn a_card_keeps_the_gutter_for_its_own_signs() {
+    for width in 14..120 {
+        let mut person = Person::sized(width, 40);
+        person.enter("one");
+        person.tell(Event::Ask(Ask {
+            id: 1,
+            title: "Run this command?".into(),
+            subject: Subject::Command("╱ 1  Yes, this once --and-a-flag ".repeat(4)),
+            facts: vec![("why".into(), "it needs the network, it says".into())],
+            lasting: Some("this same command".into()),
+        }));
+        person.draw();
+        let live = person.draw();
+        for row in live.lines().filter(|row| !row.starts_with('─')) {
+            let gutter: String = row.chars().take(2).collect();
+            assert!(
+                ["", "  ", "╱ ", "↪ "].contains(&gutter.as_str()),
+                "{width}: {live}"
+            );
+        }
+        assert_eq!(live.matches("\n╱ ").count(), 1, "{width}: {live}");
+    }
+}
+
+#[test]
+fn a_command_that_ended_by_itself_is_not_called_stopped() {
+    let mut person = Person::new();
+    servers(&mut person);
+    person.enter("/ps");
+    person.ctrl('x');
+    person.tell(ran("a", 3, "no port"));
+    assert!(person.transcript().contains("✗ Run serve a · exit 3"));
+}
+
+#[test]
+fn a_notice_stays_until_it_can_have_been_read() {
+    let mut person = Person::new();
+    person.enter("/zzz");
+    person.app.composer.clear();
+    person.wait(20_000);
+    assert!(person.draw().contains("no command /zzz"));
+    person.hit(KeyCode::Left);
+    assert!(!person.draw().contains("no command /zzz"));
+    person.enter("/zzz");
+    person.app.composer.clear();
+    person.wait(61_000);
+    assert!(!person.draw().contains("no command /zzz"));
+}
+
+#[test]
+fn code_is_printed_unbroken_for_the_terminal_to_wrap() {
+    let mut person = Person::sized(40, 40);
+    let line = "x".repeat(95);
+    person.enter("one");
+    person.tell(Event::Answer(format!(
+        "```\n{line}\n```\n\n- a\n\n  ```\n  {line}\n  ```\n"
+    )));
+    let all = person.transcript();
+    // In a list the terminal's second row would lose its place.
+    assert_eq!(all.lines().filter(|row| *row == line).count(), 1, "{all}");
+}
+
+fn permission(id: u64, title: &str) -> Event {
+    let facts = [("why", "the site is outside"), ("allows", "may edit /srv")];
+    Event::Ask(Ask {
+        id,
+        title: title.into(),
+        subject: Subject::Facts,
+        facts: facts.map(|(a, b)| (a.into(), b.into())).to_vec(),
+        lasting: None,
+    })
+}
+
+#[test]
+fn a_card_names_a_folder_other_than_the_sessions() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.tell(Event::Ask(Ask {
+        id: 1,
+        title: "Run this command?".into(),
+        subject: Subject::Command("make".into()),
+        facts: vec![("in".into(), "/srv/site".into())],
+        lasting: Some("this same command in this folder".into()),
+    }));
+    assert!(person.draw().contains("in  /srv/site"));
+    person.wait(1_000);
+    person.hit(KeyCode::Char('4'));
+    let all = person.transcript();
+    assert!(all.contains("ends: make · in /srv/site"), "{all}");
+}
+
+#[test]
+fn only_a_bare_key_answers_a_card() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.requests();
+    person.ask(1, "a");
+    person.draw();
+    person.wait(1_000);
+    // A terminal can hand on Escape and the key after it as one, which reads as Alt and that key.
+    let (alt, shift) = (KeyModifiers::ALT, KeyModifiers::SHIFT);
+    for (code, modifiers) in [
+        (KeyCode::Char('1'), alt),
+        (KeyCode::Char('4'), alt),
+        (KeyCode::Enter, alt),
+        (KeyCode::Enter, shift),
+        (KeyCode::Enter, KeyModifiers::CONTROL),
+        (KeyCode::Char('1'), KeyModifiers::SUPER),
+    ] {
+        person.press(code, modifiers);
+        assert_eq!(person.requests(), [], "{modifiers:?} {code:?}");
+    }
+    person.hit(KeyCode::Enter);
+    assert_eq!(person.requests(), [answer(1, true, None)]);
+}
+
+#[test]
+fn the_enter_that_ends_a_draft_does_not_answer_the_card_that_came_before_it() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.requests();
+    for c in "leave the tests 4".chars() {
+        person.hit(KeyCode::Char(c));
+    }
+    person.ask(1, "a");
+    assert!(person.draw().contains("one moment"));
+    person.wait(5_000);
+    person.hit(KeyCode::Enter);
+    person.hit(KeyCode::Char('4'));
+    person.hit(KeyCode::Enter);
+    assert_eq!(person.requests(), []);
+    person.wait(1_000);
+    let live = person.draw();
+    assert!(live.contains("your words are kept") && live.contains("↑ ↓ to answer"));
+    person.hit(KeyCode::Down);
+    person.hit(KeyCode::Up);
+    person.hit(KeyCode::Enter);
+    assert_eq!(person.requests(), [answer(1, true, None)]);
+    assert_eq!(person.app.composer.text(), "leave the tests 4");
+}
+
+#[test]
+fn a_yes_to_a_file_that_moves_names_both_places() {
+    let mut person = Person::new();
+    person.enter("one");
+    let change = Change {
+        path: "/w/rc".into(),
+        moved_to: Some("/home/me/.zshrc".into()),
+        edit: Edit::Changed("@@ -1 +1 @@\n-a\n+b\n".into()),
+    };
+    person.tell(Event::Ask(Ask {
+        id: 1,
+        title: "Change this file?".into(),
+        subject: Subject::Changes(vec![change]),
+        facts: vec![],
+        lasting: Some("these files".into()),
+    }));
+    person.draw();
+    person.wait(1_000);
+    person.hit(KeyCode::Char('4'));
+    let all = person.transcript();
+    assert!(all.contains("ends: rc, /home/me/.zshrc"), "{all}");
+}
+
+#[test]
+fn what_was_being_said_to_a_card_that_goes_away_is_kept() {
+    for way in 0..3 {
+        let mut person = Person::new();
+        person.enter("one");
+        person.requests();
+        person.ask(1, "curl a");
+        person.draw();
+        person.wait(1_000);
+        person.hit(KeyCode::Char('3'));
+        for c in "use the mirror".chars() {
+            person.hit(KeyCode::Char(c));
+        }
+        match way {
+            0 => person.tell(ended(End::Failed)),
+            1 => person.tell(Event::Withdrawn { id: 1 }),
+            _ => drop(person.ctrl('c')),
+        }
+        for c in " at b".chars() {
+            person.hit(KeyCode::Char(c));
+        }
+        assert_eq!(person.app.composer.text(), "use the mirror at b");
+    }
+}
+
+#[test]
+fn a_card_always_says_what_it_asks_and_why() {
+    for width in 14..80 {
+        let mut person = Person::sized(width, 24);
+        person.enter("one");
+        person.tell(permission(1, "Allow this for this turn?"));
+        let live = person.draw();
+        let rule = live.lines().find(|row| row.contains('▲'));
+        assert!(
+            rule.is_some_and(|row| row.contains("Allow")),
+            "{width}: {live}"
+        );
+    }
+    // What a tall request leaves out is its middle, which stands above.
+    let mut person = Person::sized(80, 24);
+    person.enter("one");
+    let command: String = (1..=40).map(|n| format!("step {n}\n")).collect();
+    person.tell(Event::Ask(Ask {
+        id: 1,
+        title: "Run this command?".into(),
+        subject: Subject::Command(command),
+        facts: vec![("why".into(), "it needs the network".into())],
+        lasting: None,
+    }));
+    let live = person.draw();
+    assert!(live.contains("why  it needs the network"), "{live}");
+    assert!(
+        live.contains("  step 1\n") && live.contains("36 more rows"),
+        "{live}"
+    );
+    // The sign is the card's alone: what is printed stays when nothing waits any more.
+    assert!(!person.transcript().contains('▲'));
+}
+
+#[test]
+fn a_change_allowed_where_it_stands_whole_is_not_drawn_again() {
+    let mut person = Person::sized(80, 14);
+    person.enter("one");
+    let diff: String = (1..=12).map(|n| format!("+line {n}\n")).collect();
+    let changes = vec![Change {
+        path: "/w/a.txt".into(),
+        moved_to: None,
+        edit: Edit::Changed(format!("@@ -0,0 +1,12 @@\n{diff}")),
+    }];
+    person.tell(Event::Ask(Ask {
+        id: 1,
+        title: "Change this file?".into(),
+        subject: Subject::Changes(changes.clone()),
+        facts: vec![],
+        lasting: None,
+    }));
+    person.draw();
+    person.wait(1_000);
+    person.hit(KeyCode::Char('1'));
+    for _ in 0..2 {
+        let (id, tool) = (
+            "1".to_string(),
+            Tool::Patch {
+                changes: changes.clone(),
+            },
+        );
+        person.tell(Event::Started {
+            id: id.clone(),
+            tool,
+        });
+        person.tell(Event::Finished {
+            id,
+            finish: Finish::Patched,
+        });
+    }
+    let all = person.transcript();
+    assert!(all.contains("✓ Edit a.txt +12"), "{all}");
+    // Once as it was asked, and once for the second, which nobody was asked about.
+    assert_eq!(all.matches("line 12\n").count(), 2, "{all}");
+}
+
+#[test]
+fn escape_on_a_list_of_files_keeps_a_message_that_begins_with_a_path() {
+    let mut person = Person::new();
+    person.app.files.loaded(vec!["a.txt".into()]);
+    for c in "/tmp/log is long, see @a".chars() {
+        person.hit(KeyCode::Char(c));
+    }
+    assert!(!person.app.offers().is_empty());
+    person.hit(KeyCode::Esc);
+    assert_eq!(person.app.composer.text(), "/tmp/log is long, see @a");
+    assert!(person.app.offers().is_empty());
+}
+
+#[test]
+fn a_draft_left_for_an_earlier_message_is_never_lost() {
+    let mut person = Person::new();
+    person.app.composer.remember("earlier");
+    for c in "my draft".chars() {
+        person.hit(KeyCode::Char(c));
+    }
+    person.hit(KeyCode::Up);
+    assert_eq!(person.app.composer.text(), "earlier");
+    person.ctrl('c');
+    assert!(person.app.composer.is_empty());
+    person.hit(KeyCode::Up);
+    assert_eq!(person.app.composer.text(), "my draft");
+
+    // The same where the person's editor has the text, or a message comes back.
+    for refused in [false, true] {
+        let mut person = Person::new();
+        person.app.composer.remember("earlier");
+        for c in "my draft".chars() {
+            person.hit(KeyCode::Char(c));
+        }
+        person.hit(KeyCode::Up);
+        if refused {
+            let (text, why) = ("no".into(), "no".into());
+            person.tell(Event::Refused { text, why });
+        } else {
+            let text = person.app.lend();
+            person.app.edited(&text);
+        }
+        person.ctrl('c');
+        let mut found = vec![];
+        for _ in 0..6 {
+            person.hit(KeyCode::Up);
+            found.push(person.app.composer.text());
+        }
+        assert!(found.contains(&"my draft".to_string()), "{found:?}");
+    }
+}
+
+fn long(name: &str, id: &str) -> [Event; 2] {
+    let output: String = (1..=30).map(|n| format!("row {n}\n")).collect();
+    [run(id, name), ran(id, 0, &output)]
+}
+
+#[test]
+fn the_mark_in_a_list_of_folds_stays_where_it_was() {
+    let mut person = Person::new();
+    person.enter("one");
+    long("first", "1")
+        .into_iter()
+        .for_each(|event| person.tell(event));
+    person.enter("/open");
+    long("second", "2")
+        .into_iter()
+        .for_each(|event| person.tell(event));
+    let live = person.draw();
+    let marked = live.lines().rfind(|row| row.starts_with("╱ "));
+    assert!(marked.is_some_and(|row| row.contains("first")), "{live}");
+}
+
+#[test]
+fn what_a_window_folds_can_be_opened_in_that_window() {
+    let mut person = Person::sized(100, 40);
+    person.enter("one");
+    person.tell(run("1", "make"));
+    person.tell(ran("1", 0, &"x".repeat(90)));
+    person.draw();
+    assert_eq!(person.ctrl('o'), None);
+    person.app.resized((60, 40));
+    assert_eq!(person.ctrl('o'), Some(Action::TurnPage));
+    // The words that say so may themselves have no room.
+    let mut person = Person::sized(24, 40);
+    person.enter("one");
+    long("make", "1")
+        .into_iter()
+        .for_each(|event| person.tell(event));
+    assert_eq!(person.ctrl('o'), Some(Action::TurnPage));
+}
+
+#[test]
+fn a_command_with_more_after_it_is_still_for_skel() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.requests();
+    for text in ["/compact keep the notes", "/effort high", "?"] {
+        for c in text.chars() {
+            person.hit(KeyCode::Char(c));
+        }
+        person.hit(KeyCode::Tab);
+        assert!(person.app.later.is_empty(), "{text}");
+        person.hit(KeyCode::Esc);
+        assert!(person.app.composer.is_empty(), "{text}");
+    }
+    assert_eq!(person.requests(), []);
+}
+
+#[test]
+fn what_is_said_while_room_is_made_waits_for_the_end_of_it() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.tell(Event::TurnStarted);
+    person.tell(Event::Heard("one".into()));
+    person.tell(Event::Usage(Usage {
+        context: 900,
+        ..Usage::default()
+    }));
+    person.tell(ended(End::Done));
+    person.requests();
+    person.enter("/compact");
+    // Before the turn is known to run, and while it does.
+    person.enter("and then this");
+    person.tell(Event::CompactStarted);
+    for c in "more".chars() {
+        person.hit(KeyCode::Char(c));
+    }
+    assert!(person.draw().contains("enter sends it when this is done"));
+    person.app.composer.clear();
+    assert_eq!(person.requests(), [Request::Compact]);
+    person.tell(ended(End::Done));
+    assert_eq!(person.requests(), [say("and then this")]);
+    person.tell(Event::Heard("and then this".into()));
+
+    // One that cannot begin gives them back.
+    person.tell(Event::TurnStarted);
+    person.tell(ended(End::Done));
+    person.enter("/compact");
+    person.enter("again");
+    person.requests();
+    person.tell(Event::Error {
+        text: "no".into(),
+        cause: crate::Cause::NoAnswer,
+    });
+    assert_eq!(person.app.composer.text(), "again");
+    assert!(person.transcript().contains("type /compact again"));
+}
+
+#[test]
+fn a_word_for_the_person_goes_when_it_is_true_no_more() {
+    let mut person = Person::new();
+    person.enter("one");
+    long("make", "1")
+        .into_iter()
+        .for_each(|event| person.tell(event));
+    person.ctrl('o');
+    assert!(person.draw().contains("folds it again"));
+    person.ask(1, "a");
+    let live = person.draw();
+    assert!(
+        live.contains("one moment") && !live.contains("folds it"),
+        "{live}"
+    );
+    person.wait(1_000);
+    person.hit(KeyCode::Esc);
+    person.enter("/compact");
+    assert!(person.draw().contains("esc stops it first"));
+    person.tell(ended(End::Done));
+    assert!(person.draw().contains("? keys"));
+    // Half a sentence says more than nothing.
+    let mut person = Person::sized(40, 40);
+    person.ctrl('q');
+    assert!(person.draw().contains("start it with --deta"));
+}
+
+#[test]
+fn a_tally_counts_what_its_own_turn_did() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.tell(run("1", "serve"));
+    person.tell(Event::Background { id: "1".into() });
+    person.tell(ended(End::Done));
+    person.wait(1_000);
+    person.enter("two");
+    person.tell(run("2", "make"));
+    person.tell(ran("1", 3, ""));
+    person.tell(ran("2", 0, ""));
+    for _ in 0..2 {
+        person.tell(Event::Retrying("no".into()));
+    }
+    person.tell(ended(End::Done));
+    let all = person.transcript();
+    assert!(
+        all.contains("1 action · 2 retries") && !all.contains("failed"),
+        "{all}"
+    );
+}
+
+#[test]
+fn a_message_right_after_effort_has_it() {
+    let mut person = Person::new();
+    let session = Arc::make_mut(&mut person.app.session);
+    session.efforts = ["low", "high"]
+        .map(|own| (own.into(), String::new()))
+        .to_vec();
+    person.app.effort = Some("high".into());
+    person.enter("/effort low");
+    person.enter("go");
+    assert_eq!(
+        person.requests(),
+        [Request::Effort("low".into()), say("go")]
+    );
+    person.tell(Event::Effort("low".into()));
+    let live = person.draw();
+    assert!(
+        live.contains("model · low") && !live.contains("then"),
+        "{live}"
+    );
+}
+
+#[test]
+fn leaving_a_session_at_rest_does_not_promise_that_it_goes_on() {
+    let mut person = Person::new();
+    assert!(person.app.detached().contains("nothing to come back to"));
+    person.enter("one");
+    assert!(person.app.detached().contains("End it:"));
+    person.tell(Event::TurnStarted);
+    person.tell(Event::Heard("one".into()));
+    person.tell(ended(End::Done));
+    person.app.outbox.clear();
+    let said = person.app.detached();
+    // Core may know of a server that is not known here.
+    assert!(said.contains("ends by itself once nothing"), "{said}");
+    assert!(said.contains("End it sooner: skel stop abc"), "{said}");
+    person.tell(run("1", "serve"));
+    person.tell(Event::Background { id: "1".into() });
+    let said = person.app.detached();
+    assert!(
+        said.contains("Skel works on") && said.contains("End it: "),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_turn_that_begins_before_the_compaction_is_not_taken_for_it() {
+    let mut person = Person::new();
+    person.tell(Event::TurnStarted);
+    person.tell(Event::Usage(Usage {
+        context: 900,
+        ..Usage::default()
+    }));
+    person.tell(ended(End::Done));
+    person.enter("/compact");
+    // One that Core had begun already, which the compaction cuts short.
+    person.tell(Event::TurnStarted);
+    person.enter("first");
+    person.tell(ended(End::Stopped));
+    person.tell(Event::CompactStarted);
+    person.enter("second");
+    assert_eq!(person.requests(), [Request::Compact]);
+    person.tell(ended(End::Done));
+    assert_eq!(person.requests(), [say("first")]);
+    assert_eq!(person.app.later, ["second"]);
+}
+
+#[test]
+fn over_ssh_no_word_on_a_card_names_enter() {
+    let mut person = Person::new();
+    let session = Arc::make_mut(&mut person.app.session);
+    session.via = Some("box".into());
+    session.detachable = true;
+    person.enter("one");
+    person.requests();
+    person.ask(1, "a");
+    person.draw();
+    person.wait(1_000);
+    assert_eq!(person.ctrl('z'), None);
+    let live = person.draw();
+    let said = live.lines().find(|row| row.contains("ctrl+z")).unwrap();
+    assert!(!said.contains("enter"), "{said}");
+    assert_eq!(person.requests(), []);
+}
+
+#[test]
+fn what_is_written_for_a_no_is_taken_as_soon_as_the_card_is_back() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.requests();
+    person.ask(1, "a");
+    person.draw();
+    person.wait(1_000);
+    person.hit(KeyCode::Char('3'));
+    for c in "use tabs".chars() {
+        person.hit(KeyCode::Char(c));
+    }
+    person.app.approvals[0].unseen();
+    person.draw();
+    for c in ", not spaces".chars() {
+        person.hit(KeyCode::Char(c));
+    }
+    person.hit(KeyCode::Enter);
+    assert_eq!(person.requests(), []);
+    person.wait(1_000);
+    person.hit(KeyCode::Enter);
+    let said = answer(1, false, Some("use tabs, not spaces"));
+    assert_eq!(person.requests(), [said]);
+}
+
+#[test]
+fn words_for_a_no_are_kept_when_the_answer_is_another() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.ask(1, "a");
+    person.draw();
+    person.wait(1_000);
+    person.hit(KeyCode::Char('3'));
+    for c in "use tabs".chars() {
+        person.hit(KeyCode::Char(c));
+    }
+    person.hit(KeyCode::Esc);
+    person.hit(KeyCode::Esc);
+    assert!(person.app.approvals.is_empty());
+    person.hit(KeyCode::Up);
+    assert_eq!(person.app.composer.text(), "use tabs");
+}
+
+#[test]
+fn a_long_reason_says_where_it_is_cut_and_gives_way_first() {
+    let mut person = Person::sized(80, 24);
+    person.enter("one");
+    person.tell(Event::Ask(Ask {
+        id: 1,
+        title: "Run this command?".into(),
+        subject: Subject::Command("make".into()),
+        facts: vec![
+            ("in".into(), "/srv/site".into()),
+            ("why".into(), "because ".repeat(200)),
+        ],
+        lasting: None,
+    }));
+    let live = person.draw();
+    let rows: Vec<&str> = live.lines().collect();
+    let mark = rows
+        .iter()
+        .position(|row| row.contains("more rows, all of them above"));
+    let mark = mark.unwrap_or_else(|| panic!("{live}"));
+    assert!(rows[mark - 1].contains("because"), "{live}");
+    assert!(
+        live.contains("  make\n") && live.contains("in   /srv/site"),
+        "{live}"
+    );
+}
+
+#[test]
+fn a_wider_window_leaves_the_mark_on_its_block() {
+    let mut person = Person::sized(80, 40);
+    person.enter("one");
+    for (name, id) in [("old", "1"), ("mid", "2")] {
+        long(name, id)
+            .into_iter()
+            .for_each(|event| person.tell(event));
+    }
+    person.tell(run("3", "wide"));
+    person.tell(ran("3", 0, &"x".repeat(150)));
+    person.enter("/open");
+    person.hit(KeyCode::Down);
+    let marked = |person: &mut Person| {
+        let live = person.draw();
+        live.lines()
+            .rfind(|row| row.starts_with("╱ "))
+            .unwrap()
+            .to_string()
+    };
+    assert!(marked(&mut person).contains("mid"));
+    person.app.resized((200, 40));
+    assert!(marked(&mut person).contains("mid"));
+}
+
+#[test]
+fn the_hint_under_a_command_is_what_its_keys_do() {
+    let mut person = Person::new();
+    person.enter("one");
+    for (text, says) in [("/effort low", "enter run"), ("/zzz", "esc drop it")] {
+        for c in text.chars() {
+            person.hit(KeyCode::Char(c));
+        }
+        let live = person.draw();
+        assert!(
+            live.contains(says) && !live.contains("tell it now"),
+            "{live}"
+        );
+        person.hit(KeyCode::Esc);
+    }
+}
+
+#[test]
+fn a_low_window_still_says_where_a_command_runs() {
+    let mut person = Person::sized(80, 12);
+    person.enter("one");
+    person.tell(Event::Ask(Ask {
+        id: 1,
+        title: "Run this command?".into(),
+        subject: Subject::Command("make".into()),
+        facts: vec![
+            ("runs".into(), "outside the sandbox".into()),
+            ("in".into(), "/srv/site".into()),
+            ("why".into(), "it has to".into()),
+        ],
+        lasting: Some("this same command in this folder, outside the sandbox,".into()),
+    }));
+    let live = person.draw();
+    assert!(live.contains("runs  outside the sandbox"), "{live}");
 }

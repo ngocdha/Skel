@@ -175,10 +175,14 @@ impl Remote {
     /// How the person comes back by hand.
     fn again(&self, thread: ThreadId) -> String {
         let mut out = format!(
-            "skel --ssh {} --profile {}",
+            "skel --ssh {} {}",
             skel_tui::quoted(&self.host),
-            self.profile
+            skel_tui::named(&self.profile.to_string())
         );
+        let confirms = crate::confirms(self.team_credits_disabled, self.chatgpt_account.as_deref());
+        if let Some(confirms) = confirms {
+            out.push_str(&format!(" {confirms}"));
+        }
         if self.resume != Resume::Latest {
             return format!("{out} resume {thread}");
         }
@@ -535,8 +539,8 @@ async fn connection(
 async fn pause(host: &str, wait: Duration, signals: &mut Signals) -> Result<(), Stop> {
     let seconds = wait.as_secs_f32();
     complain(&format!(
-        "Lost the connection to {host}. The session goes on there. Trying again in {seconds} s; \
-         enter: now, ctrl+c: stop"
+        "Lost the connection to {host}. The session goes on there. Trying again in {seconds} s · \
+         enter tries now · ctrl+c gives up"
     ));
     let until = Instant::now() + wait;
     while Instant::now() < until {
@@ -551,21 +555,18 @@ async fn pause(host: &str, wait: Duration, signals: &mut Signals) -> Result<(), 
     Ok(())
 }
 
-/// Ends a session that runs on `host` without a terminal: `skel stop` there.
-pub async fn stop(host: &str, thread: Option<ThreadId>, cd: Option<PathBuf>) -> anyhow::Result<()> {
+/// Runs the Skel on `host` with `words`, without a terminal. `failed` is what to say when nothing
+/// came of it.
+async fn there(host: &str, words: Vec<String>, failed: &str) -> anyhow::Result<()> {
     known(host)?;
-    let mut words = vec!["/bin/sh".into(), "-c".into(), FIND.into(), "skel".into()];
-    if let Some(cd) = cd {
-        words.push(format!(
-            "--cd={}",
-            cd.to_str().context("--cd is not UTF-8")?
-        ));
-    }
-    words.push("stop".into());
-    words.extend(thread.map(|thread| thread.to_string()));
-    let words: Vec<String> = words.iter().map(|w| quoted(w)).collect::<Result<_, _>>()?;
+    let mut all = vec!["/bin/sh".into(), "-c".into(), FIND.into(), "skel".into()];
+    all.extend(words);
+    let all: Vec<String> = all
+        .iter()
+        .map(|w: &String| quoted(w))
+        .collect::<Result<_, _>>()?;
     let status = ssh()
-        .args(["-o", "RemoteCommand=none", "--", host, &words.join(" ")])
+        .args(["-o", "RemoteCommand=none", "--", host, &all.join(" ")])
         .stdin(Stdio::null())
         .status()
         .await
@@ -573,8 +574,49 @@ pub async fn stop(host: &str, thread: Option<ThreadId>, cd: Option<PathBuf>) -> 
     match status.code().map(u8::try_from) {
         Some(Ok(0)) => Ok(()),
         Some(Ok(code)) if i32::from(code) != FAILED => Err(Exit { code, error: None }.into()),
-        _ => bail!("nothing was stopped on {host}"),
+        _ => bail!("{failed} on {host}"),
     }
+}
+
+/// `--cd` as one word.
+fn folder(cd: Option<PathBuf>) -> anyhow::Result<Option<String>> {
+    let Some(cd) = cd else {
+        return Ok(None);
+    };
+    Ok(Some(format!(
+        "--cd={}",
+        cd.to_str().context("--cd is not UTF-8")?
+    )))
+}
+
+/// Ends a session that runs on `host` without a terminal: `skel stop` there.
+pub async fn stop(host: &str, thread: Option<ThreadId>, cd: Option<PathBuf>) -> anyhow::Result<()> {
+    let mut words: Vec<String> = folder(cd)?.into_iter().collect();
+    words.push("stop".into());
+    words.extend(thread.map(|thread| thread.to_string()));
+    there(host, words, "nothing was stopped").await
+}
+
+/// Lists the sessions on `host`: `skel sessions` there.
+pub async fn sessions(
+    host: &str,
+    all: bool,
+    most: usize,
+    profile: Option<String>,
+    cd: Option<PathBuf>,
+) -> anyhow::Result<()> {
+    // Without a folder it would list those of the home folder there.
+    let all = all || cd.is_none();
+    let mut words: Vec<String> = folder(cd)?.into_iter().collect();
+    words.extend(profile.map(|profile| format!("--profile={profile}")));
+    // So that the commands it prints are for this machine.
+    words.push(format!("--via={host}"));
+    words.push("sessions".into());
+    words.push(format!("--most={most}"));
+    if all {
+        words.push("--all".into());
+    }
+    there(host, words, "nothing was listed").await
 }
 
 /// Which session the visitor came for when it named none, so that it finds the same one again.

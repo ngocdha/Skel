@@ -1,7 +1,8 @@
 # What other terminal interfaces do, and what fits Skel
 
 Research of 24 December 2026, made before the changes of the same day to
-[Skel's terminal interface](README.md#use-the-terminal-interface). It covers
+[Skel's terminal interface](README.md#use-the-terminal-interface). The rules of the
+interface as it is now are in the [design note](terminal-interface-design.md). This covers
 other coding agents, general guides and accessibility. Contrast is measured by
 the [WCAG](https://w3c.github.io/wcag/guidelines/22/) formula, which asks for 4.5
 to 1 for text.
@@ -51,11 +52,10 @@ second.
   ends of its output. [Codex users](https://github.com/openai/codex/issues/70020)
   discuss how much to show.
 
-## Worth doing later
+## Since then
 
-- `/copy` over SSH reaches the other machine's clipboard, not yours. The OSC 52
-  sequence would fix it.
-- Ctrl+O opens the last turn only. Older ones could open in `$PAGER`.
-- The background is asked for once. Terminals can
-  [report a change](https://contour-terminal.org/vt-extensions/color-palette-update-notifications/)
-  while Skel runs.
+`/copy` asks your terminal over SSH, and `/open` prints older folded output. What
+is left to do is in the [design note](terminal-interface-design.md#worth-doing-later),
+and one thing more: the background is asked for once, while terminals can
+[report a change](https://contour-terminal.org/vt-extensions/color-palette-update-notifications/)
+while Skel runs.
