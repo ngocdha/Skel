@@ -32,7 +32,9 @@ if "-G" in arguments:
         print("ssh_config: line 1: Bad configuration option: x", file=sys.stderr)
         sys.exit(255)
     own = "yes\nlocalcommand x" if settings.get("own") else "no"
-    print(f"host box\npermitlocalcommand {own}\nserveraliveinterval 0\ncontrolpath none")
+    print(
+        f"host box\npermitlocalcommand {own}\nserveraliveinterval 0\ncontrolpath none"
+    )
     sys.exit(0)
 if "-O" in arguments:
     sys.exit(255)
@@ -63,7 +65,9 @@ env = {
     **settings["env"],
 }
 if not terminal:
-    done = subprocess.run([settings["shell"], "-c", command], env=env, cwd=root, check=False)
+    done = subprocess.run(
+        [settings["shell"], "-c", command], env=env, cwd=root, check=False
+    )
     sys.exit(done.returncode)
 master, slave = pty.openpty()
 

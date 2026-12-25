@@ -5428,7 +5428,7 @@
           "type": "array"
         },
         "allow_unix_sockets": {
-          "description": "Let sandboxed commands on Linux use Unix sockets. They can then reach programs outside the sandbox, and some of those start others for whoever asks. Defaults to false.",
+          "description": "Let sandboxed commands use Unix sockets. They can then reach programs outside the sandbox, and some of those start others for whoever asks. Defaults to false.",
           "type": "boolean"
         },
         "earlier_messages": {

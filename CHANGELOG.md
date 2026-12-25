@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Updated the Skel Cargo toolchain to Rust 1.101.0, with `anyhow`, `chrono`,
+  `encoding_rs`, `spiffe` and `webbrowser`. The suite passes with them on macOS.
 - Removed stock Codex's build and release tooling on 24 December 2026, in
   [Phase 7](skel-plan.md#phase-7-simplify-the-remaining-repository): 634
   files and about 117,000 lines. Bazel, the npm workspace, `sdk`,
@@ -18,7 +20,7 @@
 - Added the session features of
   [Phase 7.5](skel-plan.md#phase-75-session-features-and-detach), after ideas
   from [herdr](https://github.com/herdrdev/herdr). What Skel sends to a model
-  is unchanged. They are checked on Linux only so far.
+  is unchanged. They are checked on Linux and macOS.
   - The window title shows whether Skel works, needs you, is done or failed.
     It used to be lost after Ctrl+G and Ctrl+Z.
   - [Alerts](docs/skel/README.md#get-called-back) when an approval waits or a
@@ -64,8 +66,8 @@
   such as `/tmp`. Code put there runs outside the sandbox later. The same was so
   in a folder below the top of any checkout. Both are read-only now. The stored
   permissions are unchanged, so older sessions resume and requests to the model
-  are the same. Checked on Linux; the macOS rule has a test that has not run yet.
-- Sandboxed commands on Linux can no longer use
+  are the same. Checked on Linux and macOS.
+- Sandboxed commands can no longer use
   [Unix sockets](docs/skel/README.md#local-services). With network access on they
   could reach systemd or D-Bus, which start programs outside the sandbox for
   whoever asks. This too is as old as the fork. Without network access one-way
@@ -74,7 +76,8 @@
     the keyring, `gpg-agent`, Docker, and servers on a Unix socket that a command
     starts itself. `allow_unix_sockets = true` under `[skel]` brings them back.
   - Older sessions resume, and requests to the model are the same.
-  - macOS is not covered.
+  - On macOS network access opened Docker's socket and the SSH agent's in the same
+    way. The socket that looks up names stays open there.
 - New [demo](codex-rs/skel-tui/examples/demo.rs) of the terminal interface: a
   `skel-tui` example that plays scripted scenes without building Skel or
   asking a model.

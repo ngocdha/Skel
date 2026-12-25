@@ -24,7 +24,7 @@ themselves. Add `--offline` to any command once the crates are downloaded.
 ## Prerequisites
 
 - **rustup.** The [toolchain file](../../codex-rs/rust-toolchain.toml) pins
-  Rust 1.100.1, and rustup installs it on first use.
+  Rust 1.101.0, and rustup installs it on first use.
 - **A C toolchain.** On macOS, the Xcode command line tools. On Debian or
   Ubuntu, the packages the [CI setup](../../.github/actions/setup-skel-linux/action.yml)
   installs: `build-essential clang cmake libcap-dev libssl-dev pkg-config`.

@@ -67,7 +67,11 @@ assert p.recv(2) == b'ok'
         sandbox_policy_cwd: workspace.path(),
         enforce_managed_network: false,
         managed_network: None,
-        extra_allow_unix_sockets: &[AbsolutePathBuf::from_absolute_path(root).unwrap()],
+        // Without a grant no socket made outside is in reach, and this checks the hidden folder.
+        extra_allow_unix_sockets: &[
+            AbsolutePathBuf::from_absolute_path(root).unwrap(),
+            AbsolutePathBuf::from_absolute_path(workspace.path()).unwrap(),
+        ],
     })
     .unwrap();
     let output = Command::new(MACOS_PATH_TO_SEATBELT_EXECUTABLE)

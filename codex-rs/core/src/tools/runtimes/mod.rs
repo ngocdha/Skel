@@ -263,7 +263,7 @@ pub(crate) fn prepare_brokered_shell_snapshot_env(
 /// The prefix shares the script's first line, so line numbers in errors hold.
 pub(crate) fn unset_excluded_env(
     command: &mut [String],
-    shell_type: &ShellType,
+    shell_type: ShellType,
     policy: &ShellEnvironmentPolicy,
 ) {
     if !matches!(shell_type, ShellType::Bash | ShellType::Zsh | ShellType::Sh) {

@@ -203,7 +203,7 @@ checks are in the [plan history](skel-history.md).
 | [6. Remove unused applications](skel-history.md#phase-6-remove-unused-applications) | 3–6 | Runs before Phase 5. The outer applications go first, then the optional runtimes, in two commits. Core stays whole. Skel's dependency tree is unchanged, the Linux suite passes and Core's own tests are accounted for. |
 | [5. Minimal prompt, minimal toolset and model-managed context](#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context) | Scope after Phase 4 | Stage A adopts the short prompt and the four tools. Stage B adopts model-chosen checkpoints with a context meter and must also pass a Stateright model check of the tool journal. Each becomes the default once it works through DeepSeek V4.1 Flash, on the repository Phase 6 leaves. No performance is measured here. |
 | [7. Simplify the remaining repository](#phase-7-simplify-the-remaining-repository) | 2–4 | Product-only build, install and CI. The model catalog is trimmed once Phase 5 has settled the prompt. No further Core cuts. |
-| [7.5. Session features and detach](#phase-75-session-features-and-detach) | Built, macOS open | Stage A adds six small features to the interface and command line and leaves every model request unchanged. Stage B lets a session detach when the user asks. Stage C uses that to work on another machine over SSH. Only Stage A comes before Phase 8. |
+| [7.5. Session features and detach](#phase-75-session-features-and-detach) | Done, 25 December 2026 | Stage A adds six small features to the interface and command line and leaves every model request unchanged. Stage B lets a session detach when the user asks. Stage C uses that to work on another machine over SSH. Only Stage A comes before Phase 8. |
 | [8. Requalify context management after pruning](#phase-8-requalify-context-management-after-pruning) | Up to 2 | The Phase 5 Stage B fixtures and model check pass on the Phase 7 build. The live DeepSeek checks are repeated only if Phase 7 changed what Skel sends. |
 | [9. Benchmark and release](#phase-9-benchmark-and-release) | 3–5, plus the workload | The task set and runner, paired results for the Phase 5 defaults, compatibility record and tested rollback |
 
@@ -1646,7 +1646,8 @@ The note was dropped on 18 December 2026 to keep Skel lean.
   a fixed list. Three settings that Skel refuses must fail before anything
   is contacted. The device route was traced once by hand and made one
   connection, to the model; the fixture covers the hosted route only.
-  Neither check has run on macOS. Core still creates its `goals`, `memories` and
+  The fixture has passed on macOS since 25 December 2026. The trace by hand has
+  not been repeated there. Core still creates its `goals`, `memories` and
   `queue` databases in the home, each empty, because the state store opens
   them together.
 - **Trim the model catalog** once Skel's own prompt has passed Phase 5. The
@@ -1723,8 +1724,8 @@ commands.
 
 ### Phase 7.5. Session features and detach
 
-**Built on 24 December 2026, and checked on Linux only.** The
-[status](#status-of-phase-75) at the end lists what is still to be checked. The
+**Built on 24 December 2026, and checked on Linux and macOS.** The
+[status](#status-of-phase-75) at the end lists how. The
 ideas come from
 [herdr](#design-precedents), a terminal multiplexer for coding agents. Skel
 takes the parts that help a person follow and return to its own sessions,
@@ -1923,13 +1924,35 @@ case now. The worst were a repository whose own files could send
 `--worktree` to any folder, kept messages that were lost when the editor closed,
 and logins that would have been tried forever.
 
-**Still open, and needed before a release:**
+**On macOS**, 25 December 2026, version 27.3 on Apple silicon with Rust 1.101.0
+and the merged branches of that day:
 
-- Every check above on macOS. The socket, the peer check and the sandbox rule
-  were compared with Apple's sources but not run there.
-- Alerts by hand in a terminal that shows notifications, and in tmux.
-- One live SSH session between Linux and macOS through a real network
-  interruption.
+- The tests of the changed crates and Core's library pass, 8,213 in all, and so
+  do 3,461 integration tests of Core. The socket's peer check, the rule that hides
+  its folder and the rule for linked worktrees are among them.
+- All 15 fixtures pass, among them the 27 cases of the terminal, the 16 of
+  detaching and the 11 of SSH. No fault in Skel was found. Two fixtures had
+  assumed Linux: they counted a bit that macOS sets among the terminal's modes
+  for itself, and asked for the process behind a socket that had been closed.
+- Model requests match the build before this phase (`a149d16550`), apart from
+  random IDs, times and temporary paths: 26 on the hosted route, and on the device
+  route those of an unattended session and of four terminal cases, a resume among
+  them. The turn metadata of a compaction names the folder's Git state only when
+  that was ready in time, in both builds. A detachable session was not compared.
+- Alerts in real terminals. In Ghostty 1.4.0 a person saw both notifications, for
+  an approval and for the end of a turn, with another app in front. In tmux 3.8a
+  the bell comes with `focus-events` on, nothing comes without it, and
+  `notification_condition = "always"` brings the bell back. A method chosen by hand
+  gets through with `allow-passthrough` on.
+- One live SSH session from macOS to Linux, with OpenSSH 9.6 on Ubuntu 24.04 and a
+  scripted model. The network was cut during a command and while an approval
+  waited, and then packets were dropped without closing anything. Each time the
+  loss was noticed after 75 s and the same session came back. Every command ran
+  once, and a key typed while cut off answered no approval. The Linux machine was
+  a container on the same Mac, so no router or Wi-Fi change was involved.
+- Run the tests from a shell that has not turned off Ctrl-C. In a script's
+  background job two tests of `codex-exec-server` wait for a signal that never
+  comes.
 
 **Found on the way, and not part of this phase:**
 
@@ -1942,8 +1965,8 @@ and logins that would have been tried forever.
   user manager and other local services of the user, which can start programs
   outside the sandbox. This was older too. **Fixed on Linux on 24 December
   2026**: the sandbox refuses Unix sockets unless the user's own settings
-  [allow them](docs/skel/README.md#local-services). Open: a rule for macOS, and
-  Landlock on Linux 7.1 or later, which would give commands back the sockets they
+  [allow them](docs/skel/README.md#local-services). **Fixed on macOS on
+  25 December 2026** with a rule for Seatbelt. Open: Landlock on Linux 7.1 or later, which would give commands back the sockets they
   make themselves. Skel can ask the kernel for its Landlock version, 9 or later,
   and keep the ban otherwise. GitHub's Ubuntu 24.04 and 26.04 runners could not
   test it: both had Linux 7.0 on 24 December 2026. The

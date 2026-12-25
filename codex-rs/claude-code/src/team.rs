@@ -1,16 +1,17 @@
 use std::env;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
+use anyhow::ensure;
 use serde_json::Value;
 
-use crate::{
-    process,
-    protocol::{VERSION, unique_json},
-};
+use crate::process;
+use crate::protocol::VERSION;
+use crate::protocol::unique_json;
 
 pub const SETTINGS: &str = r#"{"disableAllHooks":true,"autoMemoryEnabled":false,"fallbackModel":[],"enabledPlugins":{"cc-plugin-agents-md@builtin":false,"cc-plugin-plugin-authoring@builtin":false,"cc-plugin-privacy@builtin":false,"cc-plugin-telemetry@builtin":false,"cc-plugin-verbs@builtin":false}}"#;
 

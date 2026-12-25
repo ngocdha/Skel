@@ -1,8 +1,16 @@
 use crate::team::Policy;
-use anyhow::{Result, bail, ensure};
-use serde::de::{Error, MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::{Value, json};
+use anyhow::Result;
+use anyhow::bail;
+use anyhow::ensure;
+use serde::Deserialize;
+use serde::Deserializer;
+use serde::Serialize;
+use serde::de::Error;
+use serde::de::MapAccess;
+use serde::de::SeqAccess;
+use serde::de::Visitor;
+use serde_json::Value;
+use serde_json::json;
 
 pub const VERSION: &str = "2.1.346";
 pub const MODEL: &str = "claude-haiku-5-5";

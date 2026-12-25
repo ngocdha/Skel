@@ -683,7 +683,7 @@ mod tests {
         untagged.metadata = None;
         assert_eq!(installable(&with(untagged)), None);
         let mut intent = result.clone();
-        intent.metadata = call.metadata.clone();
+        intent.metadata = call.metadata;
         assert_eq!(installable(&with(intent)), None);
         let [_, foreign] = envelopes(&pair("{}", "another step")).try_into().unwrap();
         assert_eq!(installable(&with(foreign)), None);

@@ -41,7 +41,7 @@ pub(crate) struct ShrinkLimits {
 
 impl ShrinkLimits {
     pub(crate) fn new(trigger: i64) -> Option<Self> {
-        (trigger > 0).then(|| Self {
+        (trigger > 0).then_some(Self {
             mark: trigger / 2,
             stop: trigger.saturating_mul(9) / 10,
             group_floor: trigger / 8,

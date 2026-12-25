@@ -469,7 +469,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     let settings = config::settings(&config)?;
     // Before the thread starts, and with it the first command.
     if settings.unix_sockets {
-        codex_sandboxing::linux::allow_unix_sockets();
+        codex_sandboxing::allow_unix_sockets();
     }
     prompt::apply(&mut config, batch);
     config.background_lifetime = background;

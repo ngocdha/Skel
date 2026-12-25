@@ -251,6 +251,13 @@ fn unix_socket_policy(sockets: UnixDomainSocketPolicy) -> SeatbeltPolicy {
     }
 }
 
+/// Skel only: network access is for the internet and local ports, not for the programs that listen
+/// on Unix sockets, some of which act for whoever asks. The system resolves names over one. The
+/// grants for single sockets come after this and still hold.
+const OUTSIDE_UNIX_SOCKETS_POLICY: &str = r#"(deny network-outbound (remote unix-socket))
+(allow network-outbound (remote unix-socket (literal "/private/var/run/mDNSResponder")))
+"#;
+
 fn build_seatbelt_network_policy(
     network_policy: NetworkSandboxPolicy,
     enforce_managed_network: bool,
@@ -280,6 +287,9 @@ fn build_seatbelt_network_policy(
     } else if network_policy.is_enabled() {
         // No proxy env is configured: retain the existing full-network behavior.
         rules.push_str("(allow network-outbound)\n(allow network-inbound)\n");
+        if !crate::unix_sockets::allowed() {
+            rules.push_str(OUTSIDE_UNIX_SOCKETS_POLICY);
+        }
     } else {
         return SeatbeltPolicy::default();
     }
@@ -1028,6 +1038,10 @@ mod fcntl_tests;
 #[cfg(test)]
 #[path = "seatbelt_tls_tests.rs"]
 mod tls_tests;
+
+#[cfg(test)]
+#[path = "seatbelt_unix_sockets_tests.rs"]
+mod unix_sockets_tests;
 
 #[cfg(test)]
 #[path = "seatbelt_network_tests.rs"]
