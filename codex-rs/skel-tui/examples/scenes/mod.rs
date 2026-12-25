@@ -11,6 +11,7 @@ use skel_tui::Edit;
 use skel_tui::End;
 use skel_tui::Event;
 use skel_tui::Finish;
+use skel_tui::Piece;
 use skel_tui::Subject;
 use skel_tui::Tool;
 use skel_tui::Usage;
@@ -122,6 +123,8 @@ pub struct Play<S> {
     last: u64,
     /// How long the scenes have waited, in milliseconds.
     waited: u64,
+    /// The thought of the response that is coming.
+    thought: Option<String>,
 }
 
 impl<S: Stage> Play<S> {
@@ -131,6 +134,7 @@ impl<S: Stage> Play<S> {
             usage: Usage::default(),
             last: 0,
             waited: 0,
+            thought: None,
         }
     }
 
@@ -176,23 +180,41 @@ impl<S: Stage> Play<S> {
         self.stage.wait(millis)
     }
 
-    /// Sends `text` in pieces of a word each. Skel sends a response only once it is complete.
-    fn stream(&mut self, text: &str, event: fn(String) -> Event) -> Result<(), Over> {
-        for word in text.split_inclusive(' ') {
-            self.show(event(word.to_string()));
+    /// Shows `text` in pieces of a word each, as a response comes.
+    fn stream(&mut self, text: &str, piece: fn(String) -> Piece) -> Result<(), Over> {
+        let words = text.split_inclusive(' ');
+        let long = words.clone().count() > 60;
+        for (at, word) in words.enumerate() {
+            self.show(Event::Preview(piece(word.to_string())));
             self.wait(25)?;
+            if long && at == 60 {
+                self.stage.moment("writing");
+            }
         }
         Ok(())
     }
 
     fn think(&mut self, text: &str) -> Result<(), Over> {
-        self.stream(text, Event::Thinking)?;
+        self.show(Event::Preview(Piece::Sent));
+        self.wait(300)?;
+        self.stream(text, Piece::Thinking)?;
         self.stage.moment("thinking");
+        self.wait(1_000)?;
+        self.thought = Some(text.to_string());
         Ok(())
     }
 
     fn say(&mut self, text: &str) -> Result<(), Over> {
-        self.stream(text, Event::Text)?;
+        if self.thought.is_none() {
+            self.show(Event::Preview(Piece::Sent));
+        }
+        self.stream(text, Piece::Text)?;
+        // The response is whole, and the engine tells what was said in it.
+        self.show(Event::Preview(Piece::Over));
+        if let Some(thought) = self.thought.take() {
+            self.show(Event::Thinking(thought));
+        }
+        self.show(Event::Text(text.to_string()));
         self.show(Event::Answer(text.to_string()));
         self.usage.input += 12_000;
         self.usage.cached += 9_000;

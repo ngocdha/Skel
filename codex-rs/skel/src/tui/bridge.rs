@@ -39,6 +39,7 @@ use skel_tui::Edit;
 use skel_tui::End;
 use skel_tui::Event;
 use skel_tui::Finish;
+use skel_tui::Piece;
 use skel_tui::Request;
 use skel_tui::Subject;
 use skel_tui::Tool;
@@ -364,6 +365,17 @@ impl Bridge {
             facts: shown_facts(facts),
             lasting,
         }));
+    }
+
+    /// Something of a response came that Core does not have yet. Everything that Core said before
+    /// that was taken already.
+    pub(super) fn preview(&mut self, piece: Piece) {
+        // The words of a summary are not said to the person. And while the end of the turn before
+        // has yet to come, the interface would take the piece for that turn's: such a response is
+        // shown once it is whole.
+        if !self.compacting && self.held.is_empty() {
+            self.show(Event::Preview(piece));
+        }
     }
 
     pub(super) fn event(&mut self, event: CoreEvent) -> anyhow::Result<()> {
@@ -1884,6 +1896,27 @@ mod tests {
             ),
             "{ended:?}"
         );
+    }
+
+    #[test]
+    fn a_summary_that_is_written_is_not_shown_as_an_answer() {
+        let item = |name: &str| {
+            json!({
+                "type": name, "thread_id": "01a2a86d-a56f-7eb0-94ef-e2dcfc594e04",
+                "turn_id": "1", "item": {"type": "ContextCompaction", "id": "1"},
+                "started_at_ms": 0, "completed_at_ms": 0,
+            })
+        };
+        let comes = |bridge: &mut Bridge| {
+            bridge.preview(Piece::Sent);
+            shown(bridge).contains(&Event::Preview(Piece::Sent))
+        };
+        let mut bridge = began();
+        assert!(comes(&mut bridge));
+        bridge.event(event("1", item("item_started"))).unwrap();
+        assert!(!comes(&mut bridge));
+        bridge.event(event("1", item("item_completed"))).unwrap();
+        assert!(comes(&mut bridge));
     }
 
     #[test]

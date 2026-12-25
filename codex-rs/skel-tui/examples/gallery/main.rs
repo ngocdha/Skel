@@ -25,6 +25,7 @@ use skel_tui::Cause;
 use skel_tui::Edit;
 use skel_tui::End;
 use skel_tui::Event;
+use skel_tui::Piece;
 use skel_tui::Said;
 use skel_tui::Session;
 use skel_tui::Subject;
@@ -93,7 +94,7 @@ const fn shot(name: &'static str, about: &'static str, play: fn(&mut Stills)) ->
     }
 }
 
-pub const SHOTS: [Shot; 16] = [
+pub const SHOTS: [Shot; 17] = [
     Shot {
         name: "start",
         about: "A new session, before the first prompt.",
@@ -120,6 +121,11 @@ pub const SHOTS: [Shot; 16] = [
     shot("answer", "A thought, then every kind of Markdown.", |s| {
         scene(s, "answer");
     }),
+    shot(
+        "coming",
+        "A response before it is whole, and one that never is.",
+        coming,
+    ),
     shot(
         "tools",
         "Reads, a change, commands and a failed call.",
@@ -512,6 +518,32 @@ fn queue(s: &mut Stills) {
     s.take("one told, one kept");
     s.window.enter("And one more th");
     s.take("typing another");
+}
+
+fn coming(s: &mut Stills) {
+    let come = |s: &mut Stills, piece| s.window.event(Event::Preview(piece));
+    s.begin("Why does the parser drop the last line?");
+    come(s, Piece::Sent);
+    s.pass(21_000);
+    s.take("nothing came yet");
+    come(s, Piece::Thinking("Where does `read_all` stop?".into()));
+    s.pass(14_000);
+    let found = "It stops at the last newline, so a file **without** one loses its end.";
+    come(s, Piece::Text(found.into()));
+    come(s, Piece::Call("apply_patch".into()));
+    s.pass(5_000);
+    s.take("a change is written");
+    s.window.enter("Do not change it yet");
+    s.key(KeyCode::Enter);
+    s.window.event(Event::Heard("Do not change it yet".into()));
+    come(s, Piece::Sent);
+    come(s, Piece::Text("Then this is what I would".into()));
+    s.pass(1_000);
+    s.take("cut off by a message");
+    s.key(KeyCode::Esc);
+    let (end, unread) = (End::Stopped, vec![]);
+    s.window.event(Event::TurnEnded { end, unread });
+    s.take("cut off by esc");
 }
 
 fn stopped(s: &mut Stills) {

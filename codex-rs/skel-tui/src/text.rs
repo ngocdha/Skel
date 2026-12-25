@@ -1,5 +1,10 @@
 //! Styled text: the few types the interface draws with.
 
+use std::collections::HashSet;
+use std::sync::LazyLock;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+
 /// The interface's colours by what they mean. [`crate::style::Paint`] picks the shades.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Hue {
@@ -23,10 +28,54 @@ pub(crate) enum Hue {
     RemovedWords,
 }
 
+/// A web address that a click on the text opens, as the terminal is given it: printable ASCII, and
+/// nothing that could end the sequence it is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Link(&'static str);
+
+/// Longer addresses are not made links: some terminals take no more.
+const LONGEST: usize = 2_000;
+
+impl Link {
+    /// `None` for anything but the web. A click on a file would open it with whatever its kind is
+    /// opened with, and the model may have written it.
+    pub(crate) fn new(address: &str) -> Option<Self> {
+        // Each address is kept for as long as Skel runs, once, so that a style stays as small as a
+        // colour and goes with the text wherever that is broken into rows.
+        static KEPT: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(Mutex::default);
+        let lower = address.get(..8.min(address.len()))?.to_ascii_lowercase();
+        if !lower.starts_with("https://") && !lower.starts_with("http://") {
+            return None;
+        }
+        let mut safe = String::with_capacity(address.len());
+        for byte in address.bytes() {
+            match byte {
+                0x21..=0x7e => safe.push(char::from(byte)),
+                _ => safe.push_str(&format!("%{byte:02X}")),
+            }
+        }
+        if safe.len() > LONGEST {
+            return None;
+        }
+        let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(own) = kept.get(safe.as_str()) {
+            return Some(Self(own));
+        }
+        let own: &'static str = Box::leak(safe.into_boxed_str());
+        kept.insert(own);
+        Some(Self(own))
+    }
+
+    pub(crate) fn address(self) -> &'static str {
+        self.0
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Style {
     pub(crate) fg: Option<Hue>,
     pub(crate) bg: Option<Hue>,
+    pub(crate) link: Option<Link>,
     /// A set of the constants below.
     pub(crate) marks: u8,
 }
@@ -43,6 +92,7 @@ impl Style {
         Self {
             fg: None,
             bg: None,
+            link: None,
             marks: 0,
         }
     }
@@ -65,12 +115,20 @@ impl Style {
         self
     }
 
+    /// A click on it opens `link`.
+    #[must_use]
+    pub(crate) const fn to(mut self, link: Option<Link>) -> Self {
+        self.link = link;
+        self
+    }
+
     /// `over` laid on this style: its colours win, and the marks of both stay.
     #[must_use]
     pub(crate) fn patch(self, over: Self) -> Self {
         Self {
             fg: over.fg.or(self.fg),
             bg: over.bg.or(self.bg),
+            link: over.link.or(self.link),
             marks: self.marks | over.marks,
         }
     }

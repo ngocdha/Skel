@@ -155,14 +155,9 @@ pub(crate) fn sequence(alert: Alert, folder: &str, way: Way, tmux: bool) -> Stri
 /// The list is that of the stock Codex interface. A multiplexer keeps such a sequence to itself,
 /// and passes the bell on. Over SSH only `TERM` arrives, which names Ghostty, kitty and WezTerm.
 pub(crate) fn way(env: impl Fn(&str) -> Option<String>) -> Way {
-    let set = |name| env(name).filter(|value| !value.is_empty());
+    let set = |name: &str| env(name).filter(|value| !value.is_empty());
     let term = set("TERM").unwrap_or_default();
-    let multiplexed = ["TMUX", "STY", "ZELLIJ"]
-        .iter()
-        .any(|name| set(name).is_some())
-        || term.starts_with("tmux")
-        || term.starts_with("screen");
-    if multiplexed {
+    if multiplexed(&set) {
         return Way::Bell;
     }
     // Every terminal sets `TERM`, and one started from another keeps the rest of its variables.
@@ -177,6 +172,54 @@ pub(crate) fn way(env: impl Fn(&str) -> Option<String>) -> Way {
                 None => set("KITTY_WINDOW_ID").is_some(),
             };
     if known { Way::Osc9 } else { Way::Bell }
+}
+
+/// Whether a multiplexer stands between Skel and the terminal.
+fn multiplexed(set: &impl Fn(&str) -> Option<String>) -> bool {
+    let term = set("TERM").unwrap_or_default();
+    ["TMUX", "STY", "ZELLIJ"]
+        .iter()
+        .any(|name| set(name).is_some())
+        || term.starts_with("tmux")
+        || term.starts_with("screen")
+}
+
+/// Whether the terminal is known to open an address that comes with a text (OSC 8). Others should
+/// pass over the sequence, but some print it, so only those that are known get one. A multiplexer
+/// can keep it to itself.
+pub(crate) fn links(env: impl Fn(&str) -> Option<String>) -> bool {
+    let set = |name: &str| env(name).filter(|value| !value.is_empty());
+    if multiplexed(&set) {
+        return false;
+    }
+    let term = set("TERM").unwrap_or_default();
+    let named = [
+        "xterm-ghostty",
+        "xterm-kitty",
+        "wezterm",
+        "alacritty",
+        "alacritty-direct",
+        "foot",
+        "foot-extra",
+        "foot-direct",
+    ];
+    if named.contains(&term.as_str()) {
+        return true;
+    }
+    // As for the alerts: a terminal started from another keeps the rest of its variables.
+    if !term.starts_with("xterm") {
+        return false;
+    }
+    let program = set("TERM_PROGRAM").map(|own| own.to_ascii_lowercase());
+    // VTE draws the terminals of GNOME and others, and knows links since 0.50.
+    let vte = set("VTE_VERSION").and_then(|own| own.parse::<u32>().ok());
+    match program.as_deref() {
+        Some(own) => matches!(
+            own,
+            "ghostty" | "iterm.app" | "kitty" | "wezterm" | "vscode"
+        ),
+        None => vte.is_some_and(|version| version >= 5_000) || set("WT_SESSION").is_some(),
+    }
 }
 
 /// Whether the terminal is GNU Screen, which garbles a title that is not plain. Over SSH only its

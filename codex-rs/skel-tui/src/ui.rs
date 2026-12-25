@@ -378,7 +378,7 @@ impl Port {
         Self {
             number,
             down,
-            screen: Screen::new(vec![], look.paint),
+            screen: Screen::new(vec![], look.paint).linked(look.links),
             look,
             shown: None,
             titled: String::new(),

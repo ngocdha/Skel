@@ -47,13 +47,15 @@ OVER = re.compile(r"✓ \d")
 DARK = b"\x1b]11;rgb:1212/1212/1010\x1b\\\x1b[?62;c"
 # What a terminal must not be sent by a model, a command or a server.
 HOSTILE = "\x1b]52;c;aG9zdGlsZQ==\x07\x1b[2Jhostile\u202eend"
-STYLES = re.compile(r"\x1b\[[0-9;]*m")
+# What gives text its look, and what clears the rest of its row.
+STYLES = re.compile(r"\x1b\[(?:[0-9;]*m|K)")
 # The interface's own: cursor moves, erasing, modes, the title, an alert and its two questions.
 TITLE = r"\x1b\]0;([^\x07\x1b]*)\x07"
 ALERT = r"\x1b\]9;Skel [^\x07\x1b]*\x07"
+LINK = r"\x1b\]8;(?:id=[0-9a-f]+;https?://[!-~]+|;)\x1b\\"
 OWN = re.compile(
     r"\x1b\[(?:[0-9;]*[ABCDHJKm]|\?(?:25|1004|2004|2026)[hl]|[<>]1u|2[23];0t|c)"
-    rf"|{TITLE}|{ALERT}|\x1b\]11;\?\x1b\\"
+    rf"|{TITLE}|{ALERT}|{LINK}|\x1b\]11;\?\x1b\\"
 )
 # What a terminal says when its window loses the focus and gets it.
 AWAY, BACK = "\x1b[O", "\x1b[I"
@@ -90,6 +92,11 @@ def modes(fd):
 class Model(Fixture):
     """Answers each request with the next step of the case's script."""
 
+    def do_POST(self):
+        # Skel can leave an answer before all of it has come.
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            super().do_POST()
+
     def respond(self, request, index):
         script = self.server.script
         step = script[min(index, len(script)) - 1]
@@ -116,8 +123,15 @@ class Session:
         profile="freehand",
         cwd=None,
         env=None,
+        retries=0,
     ):
         self.env = json.loads((root / "env.json").read_text())
+        if retries:
+            own = Path(self.env["SKEL_HOME"]) / "config.toml"
+            text = own.read_text().replace(
+                "max_retries = 0", f"max_retries = {retries}"
+            )
+            own.write_text(text)
         if term:
             self.env["TERM"] = term
         # Never the machine's own, which would wait for a person.
@@ -279,6 +293,10 @@ class Session:
             if fd is not None:
                 os.close(fd)
         self.master = self.slave = None
+
+    def saved(self):
+        """The session files."""
+        return Path(self.env["SKEL_HOME"]).glob("sessions/**/*.jsonl")
 
     def sent(self, kind):
         """The model's input items of `kind`, from the last request."""
@@ -491,6 +509,153 @@ def waiting(start):
     stopped(child)
     s.leave()
     require("exit -1" not in s.text, "a server that Esc stopped is shown as failed")
+
+
+def event(kind, **fields):
+    return b"data: " + encode({"type": f"response.{kind}", **fields}) + b"\n\n"
+
+
+def coming(index, words, thought="", then=(), wait=None, breaks=False):
+    """An answer as a model writes it, a few characters at a time. `wait` holds back its end."""
+    message = {"type": "message", "id": f"msg_{index}", "role": "assistant"}
+    yield event("created", response={"id": f"resp_{index}"})
+    if thought:
+        reasoning = {"type": "reasoning", "id": f"rs_{index}", "summary": []}
+        yield event("output_item.added", item={**reasoning, "content": []})
+        for word in thought.split(" "):
+            yield event("reasoning_text.delta", delta=f"{word} ", content_index=0)
+            time.sleep(0.02)
+        content = [{"type": "reasoning_text", "text": thought}]
+        yield event("output_item.done", item={**reasoning, "content": content})
+    yield event("output_item.added", item={**message, "content": []})
+    for at in range(0, len(words), 5):
+        yield event("output_text.delta", delta=words[at : at + 5])
+        time.sleep(0.02)
+    if breaks:
+        return
+    content = [{"type": "output_text", "text": words}]
+    yield event("output_item.done", item={**message, "content": content})
+    for item in then:
+        yield event("output_item.added", item={**item, "arguments": ""})
+        yield event("output_item.done", item=item)
+    if wait:
+        wait.wait(timeout=20)
+    usage = {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+    yield event("completed", response={"id": f"resp_{index}", "usage": usage})
+
+
+def writing(start):
+    """An answer is shown while it is written, and nothing of it runs before all of it is there."""
+    release = threading.Event()
+    command = {
+        "type": "function_call",
+        "id": "fc_1",
+        "call_id": "call_1",
+        "name": "exec_command",
+        "arguments": json.dumps({"cmd": "echo ran | tee ran.txt"}),
+    }
+    first = "The parser stops at the last newline.\n\nI will check **that** now."
+    thought = "Where does it stop?"
+    s = start(
+        [
+            lambda _: (200, coming(1, first, thought, [command], release)),
+            lambda _: (200, coming(2, "It does.")),
+        ]
+    )
+    s.until(READY)
+    s.say("why")
+    s.until("Where does it", "Thinking")
+    s.until("The parser stops at the last newline.", "I will check that now.")
+    s.until("Writing a command")
+    s.pump(0.5)
+    require("Run echo" not in s.text, "a call was shown before its answer was whole")
+    require(not (s.cwd / "ran.txt").exists(), "a call ran before its answer was whole")
+    saved = "".join(p.read_text() for p in s.saved())
+    require("parser stops" not in saved, "a part of an answer was saved")
+    s.forget()
+    release.set()
+    s.until("Run echo ran", "It does.", OVER)
+    require((s.cwd / "ran.txt").read_text() == "ran\n", "the call did not run")
+    require("cut off" not in s.text, "a whole answer was called cut off")
+    s.pump(0.3)
+    history = json.dumps(s.server.requests[-1]["input"])
+    require(history.count("The parser stops") == 1, "the answer was not sent once")
+    s.leave()
+    s.clean()
+
+
+def cut_off(start):
+    """An answer cut off by Esc or by a word stays on the screen, and the model never gets it."""
+    held = threading.Event()
+    s = start(
+        [
+            lambda _: (200, coming(1, "Alpha begins here", wait=held)),
+            lambda _: (200, coming(2, "Beta begins here", wait=held)),
+            lambda _: (200, coming(3, "Gamma is whole.")),
+        ]
+    )
+    s.until(READY)
+    s.say("first")
+    s.until("Alpha begins here")
+    s.key("\x1b")
+    s.until("cut off · Skel will not remember this answer", "stopped after")
+    s.pump(0.3)
+    s.forget()
+    s.say("second")
+    s.until("Beta begins here")
+    s.say("shorter")
+    s.until("cut off", "Gamma is whole.", OVER)
+    held.set()
+    history = json.dumps(s.server.requests[-1]["input"])
+    for words in ("first", "second", "shorter"):
+        require(history.count(f'"{words}"') == 1, f"{words!r} was not sent once")
+    require("begins here" not in history, "the model was sent what was cut off")
+    saved = "".join(p.read_text() for p in s.saved())
+    require("begins here" not in saved, "what was cut off was saved")
+    require("Gamma is whole." in saved, "the answer was not saved")
+    s.leave()
+    s.clean()
+
+
+def broken_off(start):
+    """An answer whose connection breaks is written again, and only the whole one is kept."""
+    s = start(
+        [
+            lambda _: (200, coming(1, "It stops at the", breaks=True)),
+            lambda _: (200, coming(2, "It stops at the last newline.")),
+        ],
+        retries=1,
+    )
+    s.until(READY)
+    s.say("why")
+    s.until("It stops at the", "Trying again")
+    s.until("It stops at the last newline.", OVER)
+    s.pump(0.3)
+    require("cut off" not in s.text, "an answer written again was called cut off")
+    require(len(s.server.requests) == 2, "the request was not sent again once")
+    s.leave()
+    s.clean()
+
+
+def links(start):
+    """A click opens an address where the terminal is known to do so, and nothing else."""
+    answer = (
+        "See [the docs](https://example.com/a) or [that](file:///etc/passwd), "
+        "[this](<https://example.com/\x07\x1b]0;x>)."
+    )
+    for term, wanted in (("alacritty", True), ("xterm-256color", False)):
+        s = start([answer], term=term)
+        s.until(READY)
+        s.say("where")
+        s.until(OVER)
+        raw = s.raw.decode(errors="replace")
+        opened = re.findall(r"\x1b\]8;id=[0-9a-f]+;([^\x1b]*)\x1b", raw)
+        require(bool(opened) == wanted, f"{term}: {opened}")
+        require("file:" not in "".join(opened), "a file can be opened by a click")
+        if wanted:
+            require("https://example.com/a" in opened, f"no link: {opened}")
+        s.leave()
+        s.clean()
 
 
 def hostile(start):
@@ -1422,6 +1587,10 @@ CASES = {
         unread,
         background,
         waiting,
+        writing,
+        cut_off,
+        broken_off,
+        links,
         hostile,
         names,
         low,

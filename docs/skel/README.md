@@ -245,10 +245,20 @@ editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
 | `/detach` | Leave a session that can detach, which goes on. |
 | `/help`, `/quit` | All keys and commands; leave. |
 
-- **Answers.** Text and thoughts appear when a response is complete, not word
-  by word. Skel processes a response only once all of it has arrived. Command
-  output is shown as it comes. A command that went well keeps the last rows of
+- **Answers.** Text and thoughts appear as the model writes them, and the rule over
+  the composer says whether it thinks, writes or writes a change. This is a preview:
+  Skel still processes a response only once all of it has arrived, so no command
+  runs and nothing is saved before that. An answer that you cut off, with Esc or a
+  message, stays on the screen and says that Skel will not remember it. One whose
+  connection broke is written again from its start. When nothing came for 15 seconds,
+  the rule says so. Command output is shown as it comes. A command that went well keeps the last rows of
   its output, and one that failed more.
+- **Links.** A click opens a web address in an answer, also one that is broken over two
+  rows, in terminals known to support that: Alacritty, foot, Ghostty, iTerm2, kitty,
+  VS Code, WezTerm, Windows Terminal and those built on VTE, such as GNOME's. Most ask
+  for Ctrl or Cmd with the click. Not in tmux, Zellij or GNU Screen, and never for a
+  file: the click would open it with whatever its kind is opened with. The address
+  always stands beside its words.
 - **Approvals.** A card shows the whole request and takes yes, no, or no with
   a reason, which the model receives. It ignores keys until the keyboard has
   been quiet for half a second. Words typed while it is open go to your draft and
@@ -467,7 +477,9 @@ the two are threads of one process. In one that can detach a socket is between
 them ([`detach.rs`](../../codex-rs/skel/src/detach.rs)).
 [`skel/src/tui/bridge.rs`](../../codex-rs/skel/src/tui/bridge.rs) translates
 between them and Core, and [`skel/src/tui.rs`](../../codex-rs/skel/src/tui.rs)
-carries out what it says. A
+carries out what it says. What is shown of a response before Core has it comes from
+[`preview.rs`](../../codex-rs/skel/src/preview.rs), which looks at the provider's
+events on their way to Core and changes none. A
 [model](../../codex-rs/skel/src/tui/model.rs) checks both in every order in which
 messages, stops, compactions, commands and their approvals can meet, also while
 the terminal goes and comes. It leaves out reads, patches, permissions, `/effort`,

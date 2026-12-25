@@ -121,6 +121,7 @@ impl Terminal {
             way: Way::Osc9,
             ascii: false,
             tmux: false,
+            links: false,
         }));
     }
 

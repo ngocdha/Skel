@@ -36,6 +36,7 @@ pub(crate) fn take() -> io::Result<Taken> {
             way: attention::way(env),
             ascii: attention::garbles(env),
             tmux: env("TMUX").is_some_and(|set| !set.is_empty()),
+            links: attention::links(env),
         },
         late: !ground.answered,
     })

@@ -6,6 +6,7 @@ use crossterm::event::KeyModifiers;
 
 use super::*;
 use crate::Ask;
+use crate::Cause;
 use crate::Change;
 use crate::Edit;
 use crate::Subject;
@@ -529,6 +530,14 @@ fn every_size_is_drawn_whole() {
         person.tell(run("1", &"word ".repeat(80)));
         person.tell(Event::Retrying("busy ".repeat(40)));
         person.draw();
+        person.tell(Event::Preview(Piece::Sent));
+        person.tell(thinks("words "));
+        person.wait(16_000);
+        person.draw();
+        person.tell(writes(&"- a **long** `list`\n".repeat(40)));
+        for _ in 0..40 {
+            person.draw();
+        }
         person.ask(1, &"word ".repeat(80));
         person.draw();
         person.tell(ended(End::Failed));
@@ -1936,4 +1945,178 @@ fn a_low_window_still_says_where_a_command_runs() {
     }));
     let live = person.draw();
     assert!(live.contains("runs  outside the sandbox"), "{live}");
+}
+
+fn thinks(text: &str) -> Event {
+    Event::Preview(Piece::Thinking(text.into()))
+}
+
+fn writes(text: &str) -> Event {
+    Event::Preview(Piece::Text(text.into()))
+}
+
+const PARSER: &str = "It stops at the last newline.\n\n- `read_all` is **where**\n- so is `rest`\n\n\
+                      ```rust\nlet end = text.len();\n```\n\nThat is all.";
+
+#[test]
+fn a_response_is_shown_while_it_comes_and_printed_once_the_engine_has_it() {
+    for size in [1, 5, 23, 400] {
+        let mut person = Person::new();
+        person.enter("why?");
+        person.tell(Event::TurnStarted);
+        person.draw();
+        let before = person.printed.clone();
+        person.tell(Event::Preview(Piece::Sent));
+        person.tell(thinks("Look at the parser."));
+        (0..9).for_each(|_| drop(person.draw()));
+        let live = person.draw();
+        assert!(live.contains("Thinking 0s"), "{live}");
+        assert!(live.contains("  Look at the parser."), "{live}");
+        person.wait(3_000);
+        let chars: Vec<char> = PARSER.chars().collect();
+        for piece in chars.chunks(size) {
+            person.tell(writes(&piece.iter().collect::<String>()));
+            person.draw();
+        }
+        (0..30).for_each(|_| drop(person.draw()));
+        assert!(person.draw().contains("Writing 3s"));
+        person.tell(Event::Preview(Piece::Over));
+        let live = person.draw();
+        assert!(live.contains("  Thought for 3s · Look at"), "{live}");
+        assert!(live.contains("It stops at the last newline."), "{live}");
+        assert!(live.contains("That is all."), "{live}");
+        assert_eq!(person.printed, before, "nothing is kept yet");
+        // The engine tells of the same words, in pieces of its own. None is written out again.
+        person.tell(Event::Thinking("Look at the parser.".into()));
+        let live = person.draw();
+        assert_eq!(live.matches("Look at the parser.").count(), 1, "{live}");
+        for piece in chars.chunks(11) {
+            person.tell(Event::Text(piece.iter().collect()));
+        }
+        let shown = person.draw();
+        let all = format!("{}\n{shown}", person.printed.join("\n"));
+        for words in ["It stops at the last newline.", "That is all."] {
+            assert_eq!(all.matches(words).count(), 1, "{words}: {all}");
+        }
+        person.tell(Event::Answer(PARSER.into()));
+        person.tell(ended(End::Done));
+        let with = person.transcript();
+
+        // Without a preview the transcript is the same, but for the time that nobody could see.
+        let mut person = Person::new();
+        person.enter("why?");
+        person.tell(Event::TurnStarted);
+        person.wait(3_000);
+        person.tell(Event::Thinking("Look at the parser.".into()));
+        person.tell(Event::Answer(PARSER.into()));
+        person.tell(ended(End::Done));
+        let without = person.transcript();
+        assert_eq!(with.replace("Thought for 3s", "Thought"), without);
+    }
+}
+
+#[test]
+fn an_answer_cut_off_stays_and_says_that_it_is_forgotten() {
+    const CUT: &str = "■ cut off · Skel will not remember this answer";
+    let begun = || {
+        let mut person = Person::new();
+        person.enter("why?");
+        person.tell(Event::TurnStarted);
+        person.tell(Event::Preview(Piece::Sent));
+        person.tell(writes("It stops at the"));
+        person.draw();
+        person
+    };
+    // By a word of the person's, which the model reads at once.
+    let mut person = begun();
+    person.enter("shorter");
+    person.tell(Event::Heard("shorter".into()));
+    let all = person.transcript();
+    let at = |what: &str| all.find(what).unwrap_or_else(|| panic!("{what}: {all}"));
+    assert!(at("It stops at the") < at(CUT) && at(CUT) < at("╱ shorter"));
+    // What was still on its way is not shown again.
+    person.tell(writes(" last newline"));
+    assert!(!person.draw().contains("newline"));
+
+    // By a stop, and by a failure.
+    for end in [End::Stopped, End::Failed] {
+        let mut person = begun();
+        if end == End::Failed {
+            person.tell(Event::Error {
+                text: "gone".into(),
+                cause: Cause::Other,
+            });
+        }
+        person.tell(ended(end));
+        let all = person.transcript();
+        assert_eq!(all.matches("It stops at the").count(), 1, "{all}");
+        assert_eq!(all.matches(CUT).count(), 1, "{all}");
+        assert_eq!(person.app.last_answer(), None);
+    }
+
+    // One that is sent again is written from its start, so nothing of the first is kept.
+    let mut person = begun();
+    person.tell(Event::Retrying("lost".into()));
+    assert!(!person.draw().contains("It stops"));
+    person.tell(Event::Preview(Piece::Sent));
+    assert!(person.draw().contains("Trying again"));
+    person.tell(writes("It stops here."));
+    person.draw();
+    let live = person.draw();
+    assert!(live.contains("It stops here.") && live.contains("Writing"));
+    person.tell(Event::Answer("It stops here.".into()));
+    person.tell(ended(End::Done));
+    let all = person.transcript();
+    assert!(!all.contains("cut off") && !all.contains("It stops at the"));
+
+    // A thought alone is only a glimpse.
+    let mut person = Person::new();
+    person.enter("why?");
+    person.tell(Event::TurnStarted);
+    person.tell(Event::Preview(Piece::Sent));
+    person.tell(thinks("Look."));
+    person.tell(ended(End::Stopped));
+    assert!(!person.transcript().contains("cut off"));
+}
+
+#[test]
+fn a_command_that_ends_in_the_background_leaves_the_response_that_comes() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.tell(Event::TurnStarted);
+    person.tell(run("1", "serve"));
+    person.tell(Event::Background { id: "1".into() });
+    person.tell(Event::Preview(Piece::Sent));
+    person.tell(writes("Alpha one."));
+    person.draw();
+    person.tell(ran("1", 0, "bye"));
+    assert!(person.draw().contains("Alpha one."));
+}
+
+#[test]
+fn nothing_that_comes_outside_a_turn_is_shown() {
+    let mut person = Person::new();
+    person.tell(Event::Preview(Piece::Sent));
+    person.tell(writes("Late."));
+    assert!(!person.draw().contains("Late."));
+}
+
+#[test]
+fn a_silent_server_is_told_of_where_there_is_room() {
+    let mut person = Person::new();
+    person.enter("why?");
+    person.tell(Event::TurnStarted);
+    person.tell(Event::Preview(Piece::Sent));
+    person.wait(20_000);
+    let live = person.draw();
+    assert!(
+        live.contains("Working 20s · nothing came for 20s"),
+        "{live}"
+    );
+    person.app.resized((40, 40));
+    let live = person.draw();
+    assert!(live.contains("Working 20s") && !live.contains("nothing"));
+    person.app.resized((80, 40));
+    person.hit(KeyCode::Esc);
+    assert!(!person.draw().contains("nothing came"));
 }

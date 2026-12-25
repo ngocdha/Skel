@@ -20,6 +20,8 @@
 //! - A turn can fail before it records the message that began it, and says nothing of that message.
 //! - The end of a command and the result of the call that ran it come in either order.
 //! - Every request to reach a host has an ID of its own, also for the same host.
+//! - Something of a response can be seen before Core has it (`preview.rs`). When that is taken, all
+//!   that Core said before it was sent has been taken too, and nothing is taken of one that is over.
 //!
 //! Where the model differs from Core:
 //! - What Core says in one go is one action, such as the start of a turn and its first message.
@@ -53,6 +55,7 @@ use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::turn_input::NotSubmittedReason;
 use serde_json::json;
 use skel_tui::Event;
+use skel_tui::Piece;
 use skel_tui::Request;
 use skel_tui::Session;
 use skel_tui::Tool;
@@ -93,6 +96,8 @@ struct Bound {
     repeats: bool,
     /// How often the terminal goes, for another one to come.
     leaves: u8,
+    /// Of how many answers something is seen before they are whole.
+    previews: u8,
 }
 
 const DELIVERED: &str = "every message is read once or given back";
@@ -116,6 +121,9 @@ const NOT_LEFT: &str = "a session that ends by itself leaves nothing undone";
 const AGAIN: &str = "what is printed for another terminal is there once";
 const SEEN: &str = "every message the turn read is shown to someone";
 
+const COMES: &str = "what comes of an answer is shown only while it comes";
+const HONEST_CUT: &str = "only an answer that was cut off is called that, and once";
+
 const RETURNED: &str = "a card is answered in another terminal than it was first shown in";
 const ALONE: &str = "a kept message is sent with nobody there";
 const RESTS: &str = "a session that someone left comes to its end";
@@ -132,6 +140,8 @@ const START_CUT: &str = "a stop catches a command as it starts";
 const SAID_NO: &str = "a command is refused";
 const NEVER_RAN: &str = "a message keeps a call from running";
 const WITHDRAWN: &str = "a card is withdrawn";
+const PART: &str = "a part of an answer is shown";
+const CUT: &str = "an answer is cut off";
 
 const HOST: &str = "network#local#https#example.com#443";
 
@@ -393,6 +403,8 @@ struct Seen {
     words: BTreeSet<String>,
     /// The cards that were on a screen that is gone.
     left_cards: BTreeSet<u64>,
+    /// How often each answer was said to be cut off.
+    cuts: BTreeMap<u8, u8>,
     /// How each command was shown to end, and which were said to go on.
     ends: BTreeMap<u8, Vec<Shown>>,
     left: BTreeMap<u8, u8>,
@@ -446,6 +458,12 @@ struct State {
     compactions: u8,
     refusals: u8,
     failures: u8,
+    /// The answers of which something is seen: how many, the one that is written now, those that
+    /// became whole, and those of which a part is on its way.
+    previews: u8,
+    writing: Option<u8>,
+    whole: BTreeSet<u8>,
+    pieces: VecDeque<u8>,
     seen: Seen,
     once: Once,
 }
@@ -462,6 +480,7 @@ impl Hash for State {
         (self.typed, &self.kept, self.stops, self.compactions).hash(state);
         (self.refusals, self.failures).hash(state);
         (self.away, self.leaves).hash(state);
+        (self.previews, self.writing, &self.whole, &self.pieces).hash(state);
         self.seen.hash(state);
     }
 }
@@ -483,6 +502,7 @@ enum Action {
     Return,
     BridgeTakesRequest,
     BridgeTakesEvent,
+    BridgeTakesPiece,
     CoreTakesOp {
         /// Whether a call that a stop cuts off still returns.
         returns: bool,
@@ -491,6 +511,8 @@ enum Action {
     CoreRefuses,
     /// It begins a turn, which fails at once.
     CoreFails,
+    /// It begins an answer, and a part of that is seen.
+    ModelWrites,
     ModelAnswers,
     /// It stops writing to read what the turn was told.
     ModelReads,
@@ -540,6 +562,9 @@ enum Fault {
     /// Another terminal gets everything twice, or only what was printed before.
     PrintsTwice,
     PrintsOldOnly,
+    /// A part of an answer is taken before what Core said earlier, or once the answer is over.
+    PiecesEarly,
+    PiecesLate,
 }
 
 struct Chat {
@@ -656,7 +681,11 @@ impl Core {
 impl State {
     /// Nothing is on its way between the parts.
     fn settled(&self) -> bool {
-        self.requests.is_empty() && self.ops.is_empty() && self.events.is_empty() && !self.awaiting
+        self.requests.is_empty()
+            && self.ops.is_empty()
+            && self.events.is_empty()
+            && self.pieces.is_empty()
+            && !self.awaiting
     }
 
     /// And the bridge holds nothing back: it takes what a turn did once the turn before it said
@@ -751,6 +780,13 @@ impl State {
         }
     }
 
+    /// What was seen to come of an answer are its words, which Core tells before its call.
+    fn tells_words(&mut self) {
+        if self.writing.is_some() {
+            self.events.push_back((self.core.id(), Said::Answer));
+        }
+    }
+
     /// The bridge takes what Core said.
     fn tell(&mut self, turn: u8, said: Said) {
         let said = match (self.fault, said) {
@@ -807,6 +843,7 @@ impl State {
                 self.seen.words.insert(text);
             }
             Some(Printed::Left(call)) => *self.seen.left.entry(call).or_default() += 1,
+            Some(Printed::Cut(answer)) => *self.seen.cuts.entry(answer).or_default() += 1,
             Some(Printed::End(call, how)) => self.seen.ends.entry(call).or_default().push(how),
             None => {}
         }
@@ -827,6 +864,7 @@ impl State {
             let known = match &what {
                 Printed::Message(text) => self.seen.words.contains(text),
                 Printed::Left(call) => self.seen.left.contains_key(call),
+                Printed::Cut(answer) => self.seen.cuts.contains_key(answer),
                 Printed::End(call, _) => self.seen.ends.contains_key(call),
             };
             if !matches!(what, Printed::Message(_)) {
@@ -983,6 +1021,8 @@ enum Printed {
     Message(String),
     /// A command goes on in the background.
     Left(u8),
+    /// An answer that was cut off.
+    Cut(u8),
     End(u8, Shown),
 }
 
@@ -992,6 +1032,10 @@ fn printed(block: &str) -> Option<Printed> {
         .lines()
         .skip_while(|row| row.chars().all(|c| c == '─'));
     let head = rows.next()?;
+    if let Some(answer) = head.strip_prefix("part-") {
+        assert!(block.contains("■ cut off"), "{block}");
+        return Some(Printed::Cut(answer.parse().ok()?));
+    }
     if let Some(text) = head.strip_prefix("╱ ") {
         return Some(Printed::Message(text.trim().to_string()));
     }
@@ -1049,6 +1093,10 @@ impl Model for Chat {
             compactions: 0,
             refusals: 0,
             failures: 0,
+            previews: 0,
+            writing: None,
+            whole: BTreeSet::new(),
+            pieces: VecDeque::new(),
             seen: Seen::default(),
             once: Once::default(),
         }]
@@ -1093,6 +1141,9 @@ impl Model for Chat {
             if !state.events.is_empty() {
                 actions.push(Action::BridgeTakesEvent);
             }
+            if !state.pieces.is_empty() {
+                actions.push(Action::BridgeTakesPiece);
+            }
         }
         let core = &state.core;
         if let Some(op) = state.ops.front() {
@@ -1116,6 +1167,9 @@ impl Model for Chat {
         if let Some(turn) = &core.active {
             match turn.phase {
                 Phase::Sampling => {
+                    if state.previews < bound.previews && state.writing.is_none() {
+                        actions.push(Action::ModelWrites);
+                    }
                     actions.push(Action::ModelAnswers);
                     if !turn.pending.is_empty() {
                         actions.push(Action::ModelReads);
@@ -1241,6 +1295,24 @@ impl Model for Chat {
                 state.tell(turn, said);
                 state.perform(None);
             }
+            Action::BridgeTakesPiece => {
+                if state.fault != Some(Fault::PiecesEarly) {
+                    while let Some((turn, said)) = state.events.pop_front() {
+                        state.tell(turn, said);
+                    }
+                }
+                let answer = state.pieces.pop_front()?;
+                if state.writing == Some(answer) || state.fault == Some(Fault::PiecesLate) {
+                    state.bridge.preview(Piece::Sent);
+                    state.bridge.preview(Piece::Text(format!("part-{answer}")));
+                }
+                state.perform(None);
+            }
+            Action::ModelWrites => {
+                state.previews += 1;
+                state.writing = Some(state.previews);
+                state.pieces.push_back(state.previews);
+            }
             Action::CoreRefuses => {
                 state.refusals += 1;
                 let Some(Op::Say(text)) = state.ops.pop_front() else {
@@ -1294,6 +1366,7 @@ impl Model for Chat {
             }
             Action::ModelReads => state.core.sample(&mut state.events),
             Action::ModelRuns { asks } => {
+                state.tells_words();
                 let (core, events) = (&mut state.core, &mut state.events);
                 core.calls += 1;
                 let (id, call) = (core.id(), core.calls);
@@ -1311,6 +1384,7 @@ impl Model for Chat {
                 }
             }
             Action::ModelWaits(on) => {
+                state.tells_words();
                 let core = &mut state.core;
                 core.calls += 1;
                 let call = core.calls;
@@ -1391,6 +1465,24 @@ impl Model for Chat {
             Action::CoreCompletes => {
                 let turn = state.core.finishing.remove(0);
                 state.events.push_back((turn, Said::TurnComplete));
+            }
+        }
+        if let Some(answer) = state.writing {
+            let samples = |core: &Core| {
+                let turn = core.active.as_ref();
+                turn.filter(|turn| turn.phase == Phase::Sampling)
+                    .map(|turn| turn.id)
+            };
+            let whole = matches!(
+                action,
+                Action::ModelAnswers | Action::ModelRuns { .. } | Action::ModelWaits(_)
+            );
+            if whole {
+                state.whole.insert(answer);
+            }
+            let other = samples(&last.core) != samples(&state.core);
+            if whole || other || action == Action::ModelReads {
+                state.writing = None;
             }
         }
         Some(state)
@@ -1509,6 +1601,14 @@ fn properties() -> Vec<Property<Chat>> {
             };
             state.away || !state.at_rest() || state.core.heard.iter().all(read)
         }),
+        always(COMES, |_, state| {
+            let coming = state.ui.shown().coming;
+            !state.caught_up() || state.writing.is_some() || coming.is_none()
+        }),
+        always(HONEST_CUT, |_, state| {
+            let mut cuts = state.seen.cuts.iter();
+            cuts.all(|(answer, times)| *times == 1 && !state.whole.contains(answer))
+        }),
         always(NOT_LEFT, |chat, state| {
             let shown = state.ui.shown();
             let said = &chat.bound.messages[..usize::from(state.typed)];
@@ -1547,6 +1647,8 @@ fn properties() -> Vec<Property<Chat>> {
         sometimes(SAID_NO, |_, state| state.once.said_no),
         sometimes(NEVER_RAN, |_, state| state.once.never_ran),
         sometimes(WITHDRAWN, |_, state| state.once.withdrawn),
+        sometimes(PART, |_, state| state.ui.shown().coming.is_some()),
+        sometimes(CUT, |_, state| !state.seen.cuts.is_empty()),
     ]
 }
 
@@ -1563,6 +1665,7 @@ const NONE: Bound = Bound {
     hosts: 0,
     repeats: false,
     leaves: 0,
+    previews: 0,
 };
 /// Three messages, sent or kept for later, a compaction, a refusal and a stop.
 const WORDS: Bound = Bound {
@@ -1684,6 +1787,17 @@ const LEFT_TURNS_TWICE: Bound = Bound {
     ..LEFT_TURNS
 };
 
+/// Two answers that are seen as they come, while a message, a stop, a command and another terminal
+/// meet them.
+const COMING: Bound = Bound {
+    messages: &["one", "two"],
+    stops: 1,
+    calls: 1,
+    leaves: 1,
+    previews: 2,
+    ..NONE
+};
+
 /// More than any bound needs. A change that gives the session states without end fails on these
 /// instead of taking all time and memory.
 const MOST_STEPS: usize = 100;
@@ -1786,6 +1900,14 @@ fn a_session_goes_on_without_its_terminal() {
 }
 
 #[test]
+fn an_answer_is_shown_while_it_comes_and_never_after() {
+    check(
+        COMING,
+        &[PART, CUT, STEERED, GIVEN_BACK, OVERLAP, NEVER_RAN],
+    );
+}
+
+#[test]
 fn each_property_catches_its_fault() {
     for (fault, property, bound) in [
         (Fault::TurnsAlike, WORKING, TURNS),
@@ -1815,6 +1937,8 @@ fn each_property_catches_its_fault() {
         (Fault::PrintsTwice, AGAIN, LEFT_CARDS),
         (Fault::PrintsOldOnly, ENDS_ONCE, LEFT_CARDS),
         (Fault::PrintsOldOnly, SEEN, LEFT_WORDS),
+        (Fault::PiecesEarly, HONEST_CUT, COMING),
+        (Fault::PiecesLate, COMES, COMING),
     ] {
         let path = run(bound, Some(fault), property).discovery(property);
         let path = path.unwrap_or_else(|| panic!("{fault:?} did not break \"{property}\""));

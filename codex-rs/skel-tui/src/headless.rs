@@ -66,6 +66,8 @@ pub struct Shown {
     /// The approvals that wait, the one in front first, each with whether it takes keys.
     pub cards: Vec<(u64, bool)>,
     pub writing: Option<String>,
+    /// What has come of a response that is not whole.
+    pub coming: Option<String>,
     pub compacting: bool,
     /// The turn only makes room, or one that does was asked for: what is said waits.
     pub makes_room: bool,
@@ -123,6 +125,7 @@ impl Headless {
             way: Way::Bell,
             ascii: false,
             tmux: false,
+            links: false,
         };
         self.app.shown_on(&look, self.now);
         self.printed()
@@ -175,6 +178,10 @@ impl Headless {
                 .map(|card| (card.ask.id, !card.settling(self.now)))
                 .collect(),
             writing: app.answer.as_ref().map(|answer| answer.text().to_string()),
+            coming: app
+                .preview
+                .as_ref()
+                .map(|own| own.written().unwrap_or_default().to_string()),
             compacting: app.compacting,
             makes_room: app.makes_room(),
         }

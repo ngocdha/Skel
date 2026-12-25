@@ -1,6 +1,9 @@
 //! What the model says of its reasoning: a peek at its latest rows while it thinks, then one row
 //! in the transcript with its first line. Ctrl+O shows all of it.
 
+use std::time::Duration;
+
+use crate::cells::clock;
 use crate::markdown;
 use crate::pace::Pace;
 use crate::printable::one_row;
@@ -26,6 +29,14 @@ impl Thought {
         self.text.push_str(text);
     }
 
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub(crate) fn says(&self) -> bool {
+        !self.text.trim().is_empty()
+    }
+
     pub(crate) fn frame(&mut self) {
         self.shown = self.pace.step(&self.text);
     }
@@ -36,7 +47,8 @@ impl Thought {
         let shown = self.text.get(..self.shown).unwrap_or_default();
         let tail = shown.len().saturating_sub(2_000);
         let tail = (tail..=shown.len()).find(|at| shown.is_char_boundary(*at));
-        let words = said_in(shown.get(tail.unwrap_or(0)..).unwrap_or_default(), width);
+        let tail = shown.get(tail.unwrap_or(0)..).unwrap_or_default();
+        let words = quietly(markdown::growing(tail, within(width)));
         let worded = words
             .into_iter()
             .filter(|row| !row.plain().trim().is_empty());
@@ -46,7 +58,7 @@ impl Thought {
 
     /// Its words; `None` when it said nothing.
     pub(crate) fn end(self) -> Option<String> {
-        (!self.text.trim().is_empty()).then_some(self.text)
+        self.says().then_some(self.text)
     }
 }
 
@@ -60,16 +72,20 @@ pub(crate) fn first(text: &str) -> String {
 }
 
 /// Whether its row in the transcript leaves something of it out.
-pub(crate) fn folds(text: &str, width: usize) -> bool {
+pub(crate) fn folds(text: &str, took: Option<Duration>, width: usize) -> bool {
     let lines = text.lines().filter(|line| !line.trim().is_empty());
-    let row = kept(text, width, false);
+    let row = kept(text, took, width, false);
     lines.count() > 1 || row.iter().any(|row| row.plain().ends_with('…'))
 }
 
-/// A thought in the transcript, an aside. It does not say how long it took: Skel's engine hands a
-/// response on once it is whole, so the time its words take to come here says nothing of that.
-pub(crate) fn kept(text: &str, width: usize, open: bool) -> Vec<Line> {
-    let head = Span::styled("  Thought", style::dim());
+/// A thought in the transcript, an aside. It says how long it took only where its words were seen
+/// to come: Skel's engine hands a response on once it is whole.
+pub(crate) fn kept(text: &str, took: Option<Duration>, width: usize, open: bool) -> Vec<Line> {
+    let head = match took {
+        Some(took) => format!("  Thought for {}", clock(took.as_secs())),
+        None => "  Thought".into(),
+    };
+    let head = Span::styled(head, style::dim());
     if open {
         let mut rows = vec![Line::from(head)];
         rows.extend(said_in(text, width));
@@ -83,9 +99,17 @@ pub(crate) fn kept(text: &str, width: usize, open: bool) -> Vec<Line> {
 
 /// Its words, dim and slanted, set in under the heading.
 pub(crate) fn said_in(text: &str, width: usize) -> Vec<Line> {
+    quietly(markdown::render(text, within(width)))
+}
+
+/// The columns its words have in a window `width` wide.
+fn within(width: usize) -> usize {
+    width.saturating_sub(2).max(8)
+}
+
+fn quietly(rows: Vec<Line>) -> Vec<Line> {
     let quiet = style::dim().patch(style::italic());
-    markdown::render(text, width.saturating_sub(2).max(8))
-        .into_iter()
+    rows.into_iter()
         .map(|row| {
             let mut spans = vec![Span::raw("  ")];
             spans.extend(row.spans.into_iter().map(|mut span| {

@@ -6,6 +6,8 @@
 //! out on a dark and on a light one alike, though less.
 
 use std::fmt::Write as _;
+use std::hash::Hash;
+use std::hash::Hasher;
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -14,6 +16,7 @@ use crate::Theme;
 use crate::text;
 use crate::text::Hue;
 use crate::text::Line;
+use crate::text::Link;
 use crate::text::Style;
 
 /// The signs, one for each state and the same everywhere. What is the person's, and the row where
@@ -226,9 +229,10 @@ impl Paint {
         }
     }
 
-    /// `line` as the terminal draws it, onto `out`.
-    pub(crate) fn put(self, out: &mut String, line: &Line) {
+    /// `line` as the terminal draws it, onto `out`; with `links`, a click opens what it leads to.
+    pub(crate) fn put(self, out: &mut String, line: &Line, links: bool) {
         let mut filled = false;
+        let mut open = None;
         for span in &line.spans {
             let style = self.untinted(span.style);
             // The ground of a row goes on to the window's edge. The terminal fills it, so
@@ -239,12 +243,20 @@ impl Paint {
             {
                 let _ = write!(out, "\x1b[{ground}m\x1b[K\x1b[0m");
             }
+            let leads = style.link.filter(|_| links);
+            if open != leads {
+                lead(out, open, leads);
+                open = leads;
+            }
             let codes = self.codes(style);
             if codes.is_empty() {
                 out.push_str(&span.content);
             } else {
                 let _ = write!(out, "\x1b[{codes}m{}\x1b[0m", span.content);
             }
+        }
+        if open.is_some() {
+            lead(out, open, None);
         }
     }
 
@@ -288,6 +300,20 @@ impl Paint {
         codes.extend(style.fg.and_then(|hue| self.text(hue)));
         codes.extend(style.bg.and_then(|hue| self.ground(hue)));
         codes.join(";")
+    }
+}
+
+/// The text from here on leads to `to` and no longer to `from` (OSC 8). The rows of an address that
+/// is broken are one link by their ID.
+fn lead(out: &mut String, from: Option<Link>, to: Option<Link>) {
+    match to {
+        Some(link) => {
+            let mut id = std::hash::DefaultHasher::new();
+            link.address().hash(&mut id);
+            let _ = write!(out, "\x1b]8;id={:x};{}\x1b\\", id.finish(), link.address());
+        }
+        None if from.is_some() => out.push_str("\x1b]8;;\x1b\\"),
+        None => {}
     }
 }
 
@@ -356,7 +382,7 @@ mod tests {
                 light,
                 ground,
             }
-            .put(&mut out, &line);
+            .put(&mut out, &line, false);
             out
         };
         assert_eq!(shown(None, Depth::True), "hi");
@@ -366,6 +392,36 @@ mod tests {
             "\x1b[48;2;50;48;47m\x1b[K\x1b[0m\x1b[48;2;50;48;47mhi\x1b[0m"
         );
         assert!(shown(Some(true), Depth::Indexed).ends_with("\x1b[48;5;255mhi\x1b[0m"));
+    }
+
+    #[test]
+    fn a_link_is_closed_in_its_row_and_sent_only_where_it_is_wanted() {
+        let to = |address| Style::new().to(Link::new(address));
+        let line = Line::from(vec![
+            text::Span::raw("see "),
+            text::Span::styled("a", to("https://e.com/a").with(text::BOLD)),
+            text::Span::styled("b", to("https://e.com/a")),
+            text::Span::styled("c", to("https://e.com/c")),
+        ]);
+        let paint = Paint {
+            depth: Depth::None,
+            light: None,
+            ground: None,
+        };
+        let put = |links| {
+            let mut out = String::new();
+            paint.put(&mut out, &line, links);
+            out
+        };
+        assert_eq!(put(false), "see \x1b[1ma\x1b[0mbc");
+        let out = put(true);
+        // Two links, the first one over two spans, and nothing leads anywhere after the row.
+        assert_eq!(out.matches("\x1b]8;id=").count(), 2, "{out:?}");
+        assert!(out.contains(";https://e.com/a\x1b\\\x1b[1ma\x1b[0mb\x1b]8;id="));
+        assert!(
+            out.ends_with(";https://e.com/c\x1b\\c\x1b]8;;\x1b\\"),
+            "{out:?}"
+        );
     }
 
     /// The WCAG contrast between two colours.
@@ -483,7 +539,7 @@ mod tests {
                 light,
                 ground,
             }
-            .put(&mut out, &line);
+            .put(&mut out, &line, false);
             out
         };
         let tinted = shown(Some(false), Depth::True);
