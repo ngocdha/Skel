@@ -291,7 +291,9 @@ impl Terminal {
             // Someone at the prompt can try again, as after an empty answer.
             let again = !self.batch
                 && !denied
-                && result.as_ref().is_err_and(|err| err.is::<RequestFailed>());
+                && result
+                    .as_ref()
+                    .is_err_and(anyhow::Error::is::<RequestFailed>);
             if let (true, Err(err)) = (again, &result) {
                 eprintln!("skel: {}", printable(&format!("{err:#}")));
                 // Settle the failed turn, but keep servers earlier turns started.

@@ -41,6 +41,9 @@
 //!   its first call. Core's session tests cover the walk back over those.
 //! - It has no token budget either. A view that keeps too much is a rejection
 //!   in the code, and a rejection is already one of the outcomes here.
+
+// The helpers are handed to iterators over `&Item` as they are.
+#![allow(clippy::trivially_copy_pass_by_ref)]
 #![allow(clippy::expect_used)]
 
 use std::cell::RefCell;

@@ -382,16 +382,16 @@ fn excluded_variables_stay_unset_after_startup_files() {
     let command = |shell: &str| vec![shell.to_string(), "-c".to_string(), script.to_string()];
 
     let mut changed = command("bash");
-    unset_excluded_env(&mut changed, &ShellType::Bash, &policy);
+    unset_excluded_env(&mut changed, ShellType::Bash, &policy);
     assert_eq!(
         changed[2],
         format!("unset FIXTURE_KEY 2>/dev/null; {script}")
     );
     let mut other = command("pwsh");
-    unset_excluded_env(&mut other, &ShellType::PowerShell, &policy);
+    unset_excluded_env(&mut other, ShellType::PowerShell, &policy);
     assert_eq!(other, command("pwsh"));
     let mut unchanged = command("bash");
-    unset_excluded_env(&mut unchanged, &ShellType::Bash, &Default::default());
+    unset_excluded_env(&mut unchanged, ShellType::Bash, &Default::default());
     assert_eq!(unchanged, command("bash"));
 
     // `BASH_ENV` stands in for a startup file: `bash -c` reads it first.

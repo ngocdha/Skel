@@ -982,7 +982,7 @@ fn project_folders(config: &Config) -> Vec<AbsolutePathBuf> {
         .config_layer_stack
         .layers_low_to_high()
         .filter(|layer| matches!(layer.name, ConfigLayerSource::Project { .. }))
-        .filter_map(|layer| layer.config_folder())
+        .filter_map(codex_config::ConfigLayerEntry::config_folder)
         .collect()
 }
 

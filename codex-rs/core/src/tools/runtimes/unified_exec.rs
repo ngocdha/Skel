@@ -475,7 +475,7 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
         if !environment_is_remote {
             super::unset_excluded_env(
                 &mut command,
-                &requested_shell.shell_type,
+                requested_shell.shell_type,
                 prepared.turn_environment.shell_environment_policy(),
             );
         }

@@ -646,8 +646,8 @@ pub fn acquire_skel_output_lock(
     let thread_name = thread_id.to_string();
     #[cfg(unix)]
     {
-        return private_fs::acquire_thread_lock(codex_home, SKEL_OUTPUT_DIR_NAME, &thread_name)
-            .map(|_inner| SkelOutputLock { _inner });
+        private_fs::acquire_thread_lock(codex_home, SKEL_OUTPUT_DIR_NAME, &thread_name)
+            .map(|_inner| SkelOutputLock { _inner })
     }
     #[cfg(not(unix))]
     {
@@ -675,7 +675,7 @@ pub fn remove_skel_output_dir(
     let thread_name = thread_id.to_string();
     #[cfg(unix)]
     {
-        return private_fs::remove_thread_dir(codex_home, SKEL_OUTPUT_DIR_NAME, &thread_name);
+        private_fs::remove_thread_dir(codex_home, SKEL_OUTPUT_DIR_NAME, &thread_name)
     }
     #[cfg(not(unix))]
     {
@@ -885,7 +885,7 @@ fn write_private(
 ) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        return private_fs::write_private(dir, path, bytes);
+        private_fs::write_private(dir, path, bytes)
     }
     #[cfg(not(unix))]
     {
