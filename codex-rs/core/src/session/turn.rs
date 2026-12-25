@@ -3668,8 +3668,7 @@ fn group_refusals<'a>(
     if reasons.len() > 1 {
         for reason in &mut reasons {
             reason.push('\n');
-            reason.push_str(crate::checkpoint::NO_CALL_RAN);
-            reason.push_str(" Correct the invalid call and resend.");
+            reason.push_str(crate::checkpoint::RESEND);
         }
     }
     Ok(Some(reasons))
