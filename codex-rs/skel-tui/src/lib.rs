@@ -13,6 +13,7 @@
 mod answer;
 mod app;
 mod approval;
+mod attention;
 mod cells;
 mod clipboard;
 mod composer;
@@ -30,6 +31,7 @@ mod mention;
 mod motion;
 mod pace;
 mod printable;
+mod relay;
 mod screen;
 mod style;
 mod terminal;
@@ -37,14 +39,31 @@ mod text;
 mod thought;
 mod tool;
 mod ui;
+mod wire;
 mod within;
 mod wrap;
 
 pub use printable::printable;
+#[cfg(unix)]
+pub use relay::Left;
+#[cfg(unix)]
+pub use relay::attach;
+pub use terminal::lend;
+pub use terminal::recover;
+pub use terminal::restore;
+pub use ui::Claim;
+pub use ui::Entrance;
+pub use ui::Last;
 pub use ui::Ui;
+pub use ui::Visitor;
+pub use ui::host;
 pub use ui::start;
+pub use wire::WIRE;
 
 use std::path::PathBuf;
+
+use serde::Deserialize;
+use serde::Serialize;
 
 /// What the interface is told about the session as it opens.
 #[derive(Clone, Debug, Default)]
@@ -58,6 +77,10 @@ pub struct Session {
     pub sandbox: String,
     pub approvals: String,
     pub cwd: PathBuf,
+    /// The shell that started Skel is in another folder, so a resume has to name this one.
+    pub elsewhere: bool,
+    /// The host that the person reached this machine by, with `skel --ssh`.
+    pub via: Option<String>,
     pub thread_id: String,
     /// The tokens at which older context is replaced, which the model's own meter counts against.
     pub limit: Option<u64>,
@@ -65,7 +88,9 @@ pub struct Session {
     pub cue: Option<u8>,
     /// What a resumed session used before.
     pub usage: Usage,
-    /// What was said earlier in a resumed session, oldest first.
+    /// The session goes on from an earlier run.
+    pub resumed: bool,
+    /// What was said earlier in it, oldest first.
     pub earlier: Vec<Said>,
     /// Warnings to show once.
     pub notes: Vec<String>,
@@ -73,6 +98,85 @@ pub struct Session {
     pub motion: bool,
     /// The prompt given on the command line.
     pub prompt: Option<String>,
+    /// When the person is alerted, and how.
+    pub alerts: Alerts,
+    /// The session can go on without a terminal.
+    pub detachable: bool,
+    /// How many messages from before the last turn a terminal that comes later shows again.
+    pub keep: usize,
+}
+
+impl Session {
+    /// The command that resumes the session from the folder Skel was started in.
+    pub(crate) fn resume(&self) -> String {
+        let (profile, id) = (&self.profile, &self.thread_id);
+        if let Some(host) = &self.via {
+            // From another machine the session brings its folder itself.
+            let host = quoted(host);
+            return format!("skel --ssh {host} --profile {profile} resume {id}");
+        }
+        let command = |cd: &str| format!("skel resume --profile {profile}{cd} {id}");
+        if !self.elsewhere {
+            return command("");
+        }
+        // A name that a terminal cannot show as it is would be another one once copied.
+        match self.cwd.to_str().filter(|cwd| printable(cwd) == *cwd) {
+            Some(cwd) if !cwd.contains(['\n', '\t']) => command(&format!(" --cd {}", quoted(cwd))),
+            _ => format!("{} (from the session's folder)", command("")),
+        }
+    }
+
+    /// The command that ends the session while it runs without a terminal.
+    pub(crate) fn stop(&self) -> String {
+        let id = &self.thread_id;
+        match &self.via {
+            Some(host) => format!("skel --ssh {} stop {id}", quoted(host)),
+            None => format!("skel stop {id}"),
+        }
+    }
+}
+
+/// `word` as a shell reads it back whole.
+pub fn quoted(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=:,@%".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        return word.to_string();
+    }
+    format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+/// When a person who looks elsewhere is alerted, and how. By default never.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Alerts {
+    /// When an approval waits.
+    pub asked: bool,
+    /// When a turn finished or failed, but not when the person stopped it.
+    pub ended: bool,
+    /// Also while the window has the focus, or does not say.
+    pub always: bool,
+    /// What the terminal is sent; without one, what it is known to show.
+    pub way: Option<Way>,
+    /// The terminal is sent nothing, and the caller alone is told, by [`Request::Alert`].
+    pub silent: bool,
+}
+
+/// What makes a terminal alert the person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Way {
+    /// A desktop notification by OSC 9.
+    Osc9,
+    /// The same by OSC 777.
+    Osc777,
+    Bell,
+}
+
+/// What the person is alerted to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Alert {
+    /// An approval waits.
+    Asked,
+    Finished,
+    Failed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -250,6 +354,11 @@ pub enum Request {
         /// What the person said beside a no.
         why: Option<String>,
     },
+    /// The person looks elsewhere and was alerted. The caller may do so in ways of its own.
+    Alert(Alert),
+    /// No terminal shows the session and nothing in it waits for one, or that is over. Only a
+    /// session that can detach says it.
+    Resting(bool),
     Quit,
     /// The terminal is gone, which is not the person leaving.
     Lost,

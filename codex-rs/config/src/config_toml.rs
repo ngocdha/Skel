@@ -441,6 +441,9 @@ pub struct ConfigToml {
     /// Controls how Codex processes model responses.
     pub responses: Option<ResponsesToml>,
 
+    /// Settings that only Skel reads, from the user's own files and never from a project.
+    pub skel: Option<SkelToml>,
+
     /// Bounded, product-owned metadata attached to every Responses API request.
     pub responses_api_metadata: Option<BTreeMap<String, String>>,
 
@@ -738,6 +741,18 @@ pub struct ToolsToml {
 pub struct CodeModeToml {
     /// Idle seconds between gRPC stream heartbeats. Zero (the default) disables them.
     pub heartbeat_interval_s: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct SkelToml {
+    /// Command to run, as a list of arguments, when Skel alerts a user who looks elsewhere.
+    pub alert_command: Option<Vec<String>>,
+    /// Messages of a resumed session that are shown again. Defaults to 12.
+    pub earlier_messages: Option<usize>,
+    /// Let sandboxed commands on Linux use Unix sockets. They can then reach programs outside the
+    /// sandbox, and some of those start others for whoever asks. Defaults to false.
+    pub allow_unix_sockets: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]

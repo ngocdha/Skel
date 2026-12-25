@@ -57,8 +57,10 @@ fn request_key_respects_network_policy(mode: NetworkSeccompMode, expected_errno:
         };
         assert_eq!(request_key_result(), (-1, Some(libc::ENOSYS)));
 
-        install_network_seccomp_filter_on_current_thread(mode, /*managed_network*/ None)
-            .expect("install network filter");
+        install_network_seccomp_filter_on_current_thread(
+            mode, /*managed_network*/ None, /*allow_unix_sockets*/ false,
+        )
+        .expect("install network filter");
         assert_eq!(request_key_result(), (-1, Some(expected_errno)));
     })
     .join()
@@ -135,6 +137,59 @@ fn full_network_without_managed_proxy_skips_network_seccomp_mode() {
     );
 }
 
+/// A datagram socket sends to any address, also one that is an end of a pair, and Linux makes a raw
+/// Unix socket a datagram one.
+#[test_case(NetworkSeccompMode::Restricted, false, &[]; "restricted")]
+#[test_case(NetworkSeccompMode::Restricted, true, &[libc::AF_UNIX]; "restricted_and_allowed")]
+#[test_case(NetworkSeccompMode::VmSocketRestricted, false, &[libc::AF_INET]; "network")]
+#[test_case(
+    NetworkSeccompMode::VmSocketRestricted, true, &[libc::AF_INET, libc::AF_UNIX];
+    "network_and_allowed"
+)]
+#[test_case(
+    NetworkSeccompMode::ProxyRouted(ProxyRouting::Explicit), true, &[libc::AF_INET];
+    "a_proxy_has_a_grant_of_its_own"
+)]
+fn unix_sockets_need_the_users_permission(
+    mode: NetworkSeccompMode,
+    allow_unix_sockets: bool,
+    domains: &[i32],
+) {
+    let domains = domains.to_vec();
+    std::thread::spawn(move || {
+        install_network_seccomp_filter_on_current_thread(
+            mode,
+            /*managed_network*/ None,
+            allow_unix_sockets,
+        )
+        .expect("install network filter");
+        // The descriptors stay open for the short life of the test.
+        let refused = |result: i32| {
+            result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        };
+        let any_datagram = domains.contains(&libc::AF_UNIX);
+        for flags in [0, libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK] {
+            for domain in [libc::AF_INET, libc::AF_UNIX, libc::AF_VSOCK] {
+                let made = unsafe { libc::socket(domain, libc::SOCK_STREAM | flags, 0) };
+                assert_eq!(refused(made), !domains.contains(&domain), "domain {domain}");
+            }
+            for (kind, allowed) in [
+                (libc::SOCK_STREAM, true),
+                (libc::SOCK_SEQPACKET, true),
+                (libc::SOCK_DGRAM, any_datagram),
+                (libc::SOCK_RAW, any_datagram),
+            ] {
+                let mut ends = [0; 2];
+                let made =
+                    unsafe { libc::socketpair(libc::AF_UNIX, kind | flags, 0, ends.as_mut_ptr()) };
+                assert_eq!(refused(made), !allowed, "pair of type {kind}");
+            }
+        }
+    })
+    .join()
+    .expect("seccomp probe thread");
+}
+
 #[cfg(target_arch = "x86_64")]
 fn syscall_result(nr: i64, arg0: i64) -> std::result::Result<i64, i32> {
     // Invalid remaining arguments keep the probes from accessing another process
@@ -157,7 +212,7 @@ fn syscall_result(nr: i64, arg0: i64) -> std::result::Result<i64, i32> {
 fn x32_restricted_syscalls_are_denied(mode: NetworkSeccompMode) {
     std::thread::spawn(move || {
         super::install_network_seccomp_filter_on_current_thread(
-            mode, /*managed_network*/ None,
+            mode, /*managed_network*/ None, /*allow_unix_sockets*/ false,
         )
         .expect("install seccomp filter on the disposable thread");
 
@@ -241,7 +296,7 @@ fn x32_preserves_allowed_calls_and_socket_conditions(mode: NetworkSeccompMode) {
             .map(|&(nr, arg0)| syscall_result(nr, arg0))
             .collect::<Vec<_>>();
         super::install_network_seccomp_filter_on_current_thread(
-            mode, /*managed_network*/ None,
+            mode, /*managed_network*/ None, /*allow_unix_sockets*/ true,
         )
         .expect("install seccomp filter on the disposable thread");
         let actual = probes

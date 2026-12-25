@@ -202,3 +202,76 @@ fi
         assert_eq!(std::fs::read_to_string(path).expect("read file"), expected);
     }
 }
+
+/// The hooks and the configuration that a linked worktree shares with its main checkout run
+/// programs outside the sandbox later on.
+#[test_case::test_case(RootLayout::Directory, ""; "direct")]
+#[test_case::test_case(RootLayout::Directory, "sub"; "in_a_subfolder")]
+#[test_case::test_case(RootLayout::Symlink, ""; "alias_outside_writable_roots")]
+#[tokio::test]
+async fn a_linked_worktree_cannot_write_the_repository_it_shares(layout: RootLayout, sub: &str) {
+    if should_skip_bwrap_tests().await {
+        eprintln!("skipping bwrap test: bwrap sandbox prerequisites are unavailable");
+        return;
+    }
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let writable = temp.path().join("writable");
+    let common = writable.join("main/.git");
+    let gitdir = common.join("worktrees/feature");
+    let worktree = temp.path().join("feature");
+    std::fs::create_dir_all(common.join("hooks")).expect("create hooks");
+    std::fs::create_dir_all(&gitdir).expect("create gitdir");
+    std::fs::create_dir_all(worktree.join("sub")).expect("create worktree");
+    std::fs::write(common.join("config"), "unchanged").expect("write config");
+    std::fs::write(gitdir.join("commondir"), "../..\n").expect("write commondir");
+    std::fs::write(
+        gitdir.join("gitdir"),
+        format!("{}/.git\n", worktree.display()),
+    )
+    .expect("write the way back");
+    let named = match layout {
+        RootLayout::Directory => gitdir.clone(),
+        RootLayout::Symlink => {
+            let aliases = temp.path().join("aliases");
+            std::fs::create_dir(&aliases).expect("create aliases directory");
+            std::os::unix::fs::symlink(&writable, aliases.join("repo")).expect("create alias");
+            aliases.join("repo/main/.git/worktrees/feature")
+        }
+    };
+    std::fs::write(
+        worktree.join(".git"),
+        format!("gitdir: {}\n", named.display()),
+    )
+    .expect("write Git pointer");
+
+    let script = r#"
+printf x > "$1/main/file" || exit 10
+printf x > file || exit 11
+cat "$1/main/.git/config" || exit 12
+for path in hooks/post-checkout config new worktrees/feature/HEAD; do
+    if (printf x > "$1/main/.git/$path") 2>/dev/null; then echo "wrote $path"; fi
+done
+if mv "$1/main/.git" "$1/main/moved" 2>/dev/null; then echo moved; fi
+"#;
+    let output = run_cmd_result_with_cwd_and_writable_roots(
+        &[
+            "/bin/sh",
+            "-c",
+            script,
+            "shared-repository-test",
+            writable.to_str().expect("UTF-8 writable root"),
+        ],
+        &worktree.join(sub),
+        std::slice::from_ref(&writable),
+        LONG_TIMEOUT_MS,
+        /*use_legacy_landlock*/ false,
+        /*network_access*/ true,
+    )
+    .await
+    .expect("sandboxed command should complete");
+    assert_eq!(
+        (output.exit_code, output.stdout.text, output.stderr.text),
+        (0, "unchanged".to_string(), String::new())
+    );
+}

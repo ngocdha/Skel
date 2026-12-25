@@ -3191,6 +3191,8 @@ fn workspace_write_protects_linked_worktree_gitdir_under_tmp() {
     .expect("write .git pointer");
     let commondir = gitdir.join("commondir");
     fs::write(&commondir, "../..\n").expect("write commondir");
+    // What the worktree shares with its main checkout runs programs outside the sandbox.
+    let hook = tmp.path().join("common/.git/new-hook");
     let allowed = tmp.path().join("allowed");
     let policy = FileSystemSandboxPolicy::workspace_write(
         &[],
@@ -3201,10 +3203,11 @@ fn workspace_write_protects_linked_worktree_gitdir_under_tmp() {
         command: vec![
             "/bin/sh".to_string(),
             "-c".to_string(),
-            "printf allowed > \"$1\" && printf changed > \"$2\"".to_string(),
+            "printf allowed > \"$1\"; printf x > \"$3\"; printf changed > \"$2\"".to_string(),
             "sh".to_string(),
             allowed.display().to_string(),
             commondir.display().to_string(),
+            hook.display().to_string(),
         ],
         file_system_sandbox_policy: &policy,
         network_sandbox_policy: NetworkSandboxPolicy::Restricted,
@@ -3232,6 +3235,10 @@ fn workspace_write_protects_linked_worktree_gitdir_under_tmp() {
     assert!(
         !output.status.success(),
         "gitdir write succeeded: {output:?}"
+    );
+    assert!(
+        !hook.exists(),
+        "shared repository write succeeded: {output:?}"
     );
     assert_eq!(
         fs::read_to_string(commondir).expect("read commondir"),

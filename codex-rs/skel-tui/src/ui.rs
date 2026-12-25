@@ -1,34 +1,44 @@
-//! The interface running: the thread that owns the terminal, the one that reads its keys, and
-//! the way in for the session's events.
+//! The interface running: the thread that keeps its state and draws it, the terminal it is shown
+//! in, and the way in for the session's events.
 
+use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::io;
 use std::io::IsTerminal;
 use std::io::Write as _;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
 use std::sync::mpsc;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::Instant;
+use std::time::SystemTime;
 
-use crossterm::event::KeyEvent;
+use serde::Deserialize;
+use serde::Serialize;
 
 use crate::Event;
 use crate::Request;
 use crate::Session;
 use crate::app::Action;
 use crate::app::App;
-use crate::clipboard;
+use crate::attention;
 use crate::git;
 use crate::git::Git;
 use crate::live;
 use crate::mention::Files;
-use crate::printable::one_row;
+use crate::relay;
 use crate::screen::Cursor;
 use crate::screen::Screen;
-use crate::style::Paint;
 use crate::terminal;
 use crate::text::Line;
+use crate::wire::Down;
+use crate::wire::Look;
+use crate::wire::Up;
 
 /// How long the interface waits for input while nothing moves.
 const IDLE: Duration = Duration::from_secs(1);
@@ -36,17 +46,194 @@ const IDLE: Duration = Duration::from_secs(1);
 /// What the interface's thread takes.
 pub(crate) enum Input {
     Event(Event),
-    Key(KeyEvent),
-    Paste(String),
-    Resize(u16, u16),
     Files(Vec<String>),
     Git(Option<Git>),
+    /// What a terminal says, by its number, and the way to it.
+    Up(u64, Up, Sender<Down>),
+    /// The person at the terminal with this number says this as they come in.
+    Prompt(u64, String),
+    /// The terminal with this number lost its place to another one.
+    Revoked(u64),
 }
 
-/// The interface running. Dropping it gives the terminal back.
-pub struct Ui {
+/// Which terminal shows the session. One at a time does.
+#[derive(Default)]
+struct Door {
+    holder: Option<(u64, Option<Visitor>)>,
+    last: u64,
+    /// The visitors who were let in, each with their latest visit.
+    known: HashMap<String, u32>,
+    /// The session ends, and takes no terminal any more.
+    closed: bool,
+    /// When a terminal last came or went.
+    used: Option<SystemTime>,
+}
+
+/// A person's `skel --ssh`, whose connections can be lost and made again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Visitor {
+    pub name: String,
+    /// Which of their connections this is. An earlier one can still be there and try to come in
+    /// when the network it came by is gone.
+    pub visit: u32,
+}
+
+/// What became of asking for the session's one place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Claim {
+    /// It is the terminal's with this number.
+    Yes(u64),
+    /// Another terminal has it.
+    Busy,
+    /// The session ends.
+    Closed,
+}
+
+/// The way to a running interface for the terminals that come and go.
+#[derive(Clone)]
+pub struct Entrance {
     inbox: Sender<Input>,
-    thread: Option<JoinHandle<Option<String>>>,
+    door: Arc<Mutex<Door>>,
+}
+
+impl Entrance {
+    fn door(&self) -> MutexGuard<'_, Door> {
+        self.door.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Asks for the place. Whoever holds it loses it to a later visit of the same visitor, or to
+    /// one that wants it anyway. A visitor may want that once: when their connection is made again,
+    /// someone they lost the session to keeps it.
+    pub fn claim(&self, visitor: Option<Visitor>, take_over: bool) -> Claim {
+        let mut door = self.door();
+        if door.closed {
+            return Claim::Closed;
+        }
+        let latest = visitor
+            .as_ref()
+            .and_then(|own| door.known.get(&own.name).copied());
+        // A visit from before the last one comes too late, also when that one has left again.
+        if let (Some(latest), Some(own)) = (latest, &visitor)
+            && own.visit <= latest
+        {
+            return Claim::Busy;
+        }
+        if let Some((holder, own)) = &door.holder {
+            let same = own
+                .as_ref()
+                .zip(visitor.as_ref())
+                .is_some_and(|(own, new)| own.name == new.name);
+            if !same && !(take_over && latest.is_none()) {
+                return Claim::Busy;
+            }
+            let _ = self.inbox.send(Input::Revoked(*holder));
+        }
+        door.last += 1;
+        let number = door.last;
+        if let Some(own) = &visitor {
+            door.known.insert(own.name.clone(), own.visit);
+        }
+        door.holder = Some((number, visitor));
+        door.used = Some(SystemTime::now());
+        Claim::Yes(number)
+    }
+
+    /// The terminal with this number is gone.
+    fn release(&self, number: u64) {
+        let mut door = self.door();
+        let held = door.holder.take_if(|(holder, _)| *holder == number);
+        if held.is_some() {
+            door.used = Some(SystemTime::now());
+        }
+    }
+
+    pub fn attached(&self) -> bool {
+        self.door().holder.is_some()
+    }
+
+    /// When a terminal last came to the session or left it.
+    pub fn used(&self) -> Option<SystemTime> {
+        self.door().used
+    }
+
+    /// Whether the session ends.
+    pub fn closed(&self) -> bool {
+        self.door().closed
+    }
+
+    /// Takes no terminal any more. Without `anyway` only if there is none now; whether it did.
+    pub fn close(&self, anyway: bool) -> bool {
+        let mut door = self.door();
+        door.closed |= anyway || door.holder.is_none();
+        door.closed
+    }
+
+    /// Shows the session in the terminal at the other end of `stream`, which holds the place
+    /// `number`, and says `prompt` for its person.
+    #[cfg(unix)]
+    pub fn attach(
+        &self,
+        stream: std::os::unix::net::UnixStream,
+        number: u64,
+        prompt: Option<String>,
+    ) -> io::Result<()> {
+        let opened = self.connect(stream, number, prompt);
+        if opened.is_err() {
+            // Else nobody would hold the place, and nobody could have it.
+            self.release(number);
+        }
+        opened
+    }
+
+    #[cfg(unix)]
+    fn connect(
+        &self,
+        stream: std::os::unix::net::UnixStream,
+        number: u64,
+        prompt: Option<String>,
+    ) -> io::Result<()> {
+        use crate::wire;
+
+        let (down, downs) = mpsc::channel::<Down>();
+        let mut writer = stream.try_clone()?;
+        std::thread::Builder::new()
+            .name("skel-to-terminal".into())
+            .spawn(move || {
+                for down in downs {
+                    // What the person did before their terminal went is still read.
+                    if wire::send(&mut writer, &down).is_err() {
+                        return;
+                    }
+                }
+                // Nothing more comes: the session is over, or this terminal's part in it.
+                let _ = writer.shutdown(std::net::Shutdown::Write);
+            })?;
+        if let Some(prompt) = prompt {
+            let _ = self.inbox.send(Input::Prompt(number, prompt));
+        }
+        let own = self.clone();
+        std::thread::Builder::new()
+            .name("skel-from-terminal".into())
+            .spawn(move || {
+                let mut reader = io::BufReader::new(stream);
+                // To its end, also when the interface is over: that is how the last word is known
+                // to have arrived.
+                while let Ok(up) = wire::receive::<Up>(&mut reader) {
+                    let _ = own.inbox.send(Input::Up(number, up, down.clone()));
+                }
+                let _ = own.inbox.send(Input::Up(number, Up::Gone, down));
+                own.release(number);
+            })?;
+        Ok(())
+    }
+}
+
+/// The interface running. Dropping it ends it, and gives the terminal back.
+pub struct Ui {
+    entrance: Entrance,
+    thread: Option<JoinHandle<Option<Sender<Down>>>>,
+    /// The thread that has this process's terminal, the way to it, and what to say after it.
+    own: Option<(JoinHandle<Option<String>>, Sender<Down>)>,
 }
 
 /// Takes the terminal and starts drawing; `send` is called with what the person wants. Fails
@@ -55,33 +242,42 @@ pub fn start(session: Session, send: impl Fn(Request) + Send + 'static) -> io::R
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other("the interface needs a terminal"));
     }
-    let size = crossterm::terminal::size()?;
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        terminal::restore();
-        previous(info);
-    }));
-    let started = terminal::enter().and_then(|()| run(session, size, send));
+    let taken = relay::take()?;
+    let started = host(session, send).and_then(|ui| own(ui, taken));
     if started.is_err() {
         terminal::restore();
     }
     started
 }
 
-fn run(
-    session: Session,
-    size: (u16, u16),
-    send: impl Fn(Request) + Send + 'static,
-) -> io::Result<Ui> {
-    let ground = terminal::ground();
-    let paint = Paint::detect(ground.light);
-    let (inbox, taken) = mpsc::channel();
-
-    let keys = inbox.clone();
+/// Shows `ui` in this process's terminal.
+fn own(mut ui: Ui, taken: relay::Taken) -> io::Result<Ui> {
+    let entrance = &ui.entrance;
+    let Claim::Yes(number) = entrance.claim(None, false) else {
+        return Err(io::Error::other("the interface has a terminal already"));
+    };
+    let (down, downs) = mpsc::channel();
+    let inbox = entrance.inbox.clone();
+    let way = down.clone();
+    let up = move |up| inbox.send(Input::Up(number, up, down.clone())).is_ok();
+    up(Up::Here(taken.look));
+    let keys = up.clone();
     std::thread::Builder::new()
         .name("skel-keys".into())
-        .spawn(move || terminal::read_keys(!ground.answered, |input| keys.send(input).is_ok()))?;
+        .spawn(move || terminal::read_keys(taken.late, keys))?;
+    let shown = std::thread::Builder::new()
+        .name("skel-terminal".into())
+        .spawn(move || match relay::show(downs.into_iter(), &up) {
+            Some(Down::Leave { farewell }) => farewell,
+            _ => None,
+        })?;
+    ui.own = Some((shown, way));
+    Ok(ui)
+}
 
+/// Starts the interface without a terminal. [`Entrance::attach`] gives it one.
+pub fn host(session: Session, send: impl Fn(Request) + Send + 'static) -> io::Result<Ui> {
+    let (inbox, taken) = mpsc::channel();
     let state = inbox.clone();
     let look = git::watch(session.cwd.clone(), move |git| {
         let _ = state.send(Input::Git(git));
@@ -93,83 +289,209 @@ fn run(
             let _ = listed.send(Input::Files(list));
         }),
     );
-
-    let folder = session.cwd.file_name().unwrap_or_default();
-    terminal::title(&format!("╱ skel · {}", one_row(&folder.to_string_lossy())));
-
-    let mut app = App::new(session, size, paint.panels(), Instant::now());
+    let mut app = App::new(session, (80, 24), false, Instant::now());
     app.files = files;
-    if !ground.typed.is_empty() {
-        app.composer.set(&ground.typed);
-    }
-    let screen = Screen::new(terminal::out(), paint);
+    let entrance = Entrance {
+        inbox,
+        door: Arc::default(),
+    };
+    let door = entrance.clone();
     let thread = std::thread::Builder::new()
         .name("skel-interface".into())
-        .spawn(move || draw(app, screen, &taken, &look, &send))?;
+        .spawn(move || run(app, &taken, &door, &look, &send))?;
     Ok(Ui {
-        inbox,
+        entrance,
         thread: Some(thread),
+        own: None,
     })
 }
 
 type Drawn = (Vec<Line>, Option<Cursor>);
 
-/// Runs until the person leaves or the session is over; what to say then.
-fn draw(
+/// The terminal that shows the session.
+struct Port {
+    number: u64,
+    down: Sender<Down>,
+    look: Look,
+    screen: Screen<Vec<u8>>,
+    shown: Option<Drawn>,
+    titled: String,
+    frames: u64,
+    /// The frame that is on its way to the screen, and whether the card in front is in it first.
+    waits: Option<u64>,
+    /// The card in front as it was drawn last.
+    card: Option<u64>,
+    /// The person's editor has the terminal, or their shell.
+    away: bool,
+    /// What was typed for the time after that.
+    typed: Vec<Up>,
+    folder: String,
+}
+
+impl Port {
+    fn new(number: u64, down: Sender<Down>, look: Look, folder: String) -> Self {
+        Self {
+            number,
+            down,
+            screen: Screen::new(vec![], look.paint),
+            look,
+            shown: None,
+            titled: String::new(),
+            frames: 0,
+            waits: None,
+            card: None,
+            away: false,
+            typed: vec![],
+            folder,
+        }
+    }
+
+    fn send(&self, down: Down) {
+        // One that is gone says so itself.
+        let _ = self.down.send(down);
+    }
+
+    /// What the screen wrote since the last call.
+    fn text(&mut self) -> String {
+        let bytes = std::mem::take(self.screen.output());
+        String::from_utf8(bytes).unwrap_or_default()
+    }
+
+    /// Draws what changed, unless the last frame is not on the screen yet: a slow terminal gets
+    /// fewer frames, and the session never waits for it.
+    fn draw(&mut self, app: &mut App, now: Instant) {
+        if self.away || self.waits.is_some() {
+            return;
+        }
+        let finished = app.take_finished();
+        let drawn = live::render(app, now);
+        let front = app.front_card();
+        if finished.is_empty() && self.shown.as_ref() == Some(&drawn) {
+            // Another card that looks the same is on the screen too.
+            self.card = front;
+            app.card_drawn(self.card, Instant::now());
+        } else {
+            // Writing to memory does not fail.
+            let _ = self
+                .screen
+                .frame(&finished, &drawn.0, drawn.1, app.width, app.height);
+            self.shown = Some(drawn);
+            self.card = front;
+            self.frames += 1;
+            self.waits = Some(self.frames);
+            let (number, text) = (self.frames, self.text());
+            self.send(Down::Frame { number, text });
+        }
+        let title = app.watch.state.title(&self.folder, self.look.ascii);
+        if self.titled != title {
+            self.send(Down::Say(terminal::titled(&title)));
+            self.titled = title;
+        }
+    }
+
+    /// Takes the live rows away, with everything drawn so far above them.
+    fn clear(&mut self, app: &mut App) {
+        let finished = app.take_finished();
+        let _ = self
+            .screen
+            .frame(&finished, &[], None, app.width, app.height);
+        let _ = self.screen.clear();
+        let text = self.text();
+        self.send(Down::Say(text));
+    }
+
+    /// The terminal is something else's for a while.
+    fn hand_over(&mut self, app: &mut App, to: Down) {
+        self.clear(app);
+        self.send(to);
+        self.away = true;
+    }
+
+    /// The window may have changed while something else had the terminal, and so may its focus.
+    fn came_back(&mut self, app: &mut App, size: (u16, u16)) {
+        app.watch.focused = None;
+        self.away = false;
+        self.titled.clear();
+        self.resize(app, size);
+    }
+
+    fn resize(&mut self, app: &mut App, size: (u16, u16)) {
+        let before = (app.width, app.height);
+        app.resized(size);
+        // A lower window drops rows, and a narrower one wraps them.
+        if before != (app.width, app.height) {
+            self.screen.resized(app.width);
+        }
+        self.shown = None;
+    }
+}
+
+/// Runs until the person leaves or the session is over; the way to the terminal it had then.
+fn run(
     mut app: App,
-    mut screen: Screen<Box<dyn io::Write + Send>>,
     taken: &mpsc::Receiver<Input>,
+    door: &Entrance,
     look: &Sender<()>,
     send: &dyn Fn(Request),
-) -> Option<String> {
-    let mut shown: Option<Drawn> = None;
+) -> Option<Sender<Down>> {
+    let folder = {
+        let cwd = &app.session.cwd;
+        let name = cwd.file_name().unwrap_or(cwd.as_os_str());
+        name.to_string_lossy().into_owned()
+    };
+    let mut port: Option<Port> = None;
     let mut over = false;
     let mut lost = false;
+    let mut resting = false;
+    let mut prompt: Option<(u64, String)> = None;
+    // The terminal that lost the session while its editor had this draft.
+    let mut late: Option<(u64, String)> = None;
     while !over {
+        if let Some(alert) = app.watch.due(Instant::now()) {
+            // Behind the person's editor it would come only once they are back.
+            let tells = |port: &&Port| !app.session.alerts.silent && !port.away;
+            if let Some(port) = port.as_ref().filter(tells) {
+                let way = app.session.alerts.way.unwrap_or(port.look.way);
+                let alert = attention::sequence(alert, &folder, way, port.look.tmux);
+                port.send(Down::Say(alert));
+            }
+            app.outbox.push(Request::Alert(alert));
+        }
         for request in app.outbox.drain(..) {
             send(request);
+        }
+        // After every request before it, so that whoever hears it knows of them.
+        let rests = app.resting() && late.is_none() && !door.attached();
+        if app.session.detachable && resting != rests {
+            resting = rests;
+            send(Request::Resting(resting));
         }
         if std::mem::take(&mut app.stale) {
             let _ = look.send(());
         }
         let now = Instant::now();
         app.frame(now);
-        let finished = app.take_finished();
-        let drawn = live::render(&app, now);
-        if !finished.is_empty() || shown.as_ref() != Some(&drawn) {
-            let size = (app.width, app.height);
-            // Nowhere to draw any more: the terminal is gone, and the session with it.
-            if screen
-                .frame(&finished, &drawn.0, drawn.1, size.0, size.1)
-                .is_err()
-            {
-                lost = true;
-                break;
-            }
-            shown = Some(drawn);
+        if let Some(port) = &mut port {
+            port.draw(&mut app, now);
         }
-        app.card_drawn(Instant::now());
-        let wait = if app.moving(now) { live::FRAME } else { IDLE };
+        let seen = port.is_some();
+        let wait = if seen && app.moving(now) {
+            live::FRAME
+        } else {
+            IDLE
+        };
+        let wait = app.watch.wait(now).map_or(wait, |due| due.min(wait));
         let first = match taken.recv_timeout(wait) {
             Ok(input) => Some(input),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => break,
         };
         // Everything that came at once is drawn once.
-        for input in first.into_iter().chain(taken.try_iter()) {
+        let mut inputs: VecDeque<Input> = first.into_iter().chain(taken.try_iter()).collect();
+        while let Some(input) = inputs.pop_front() {
             let now = Instant::now();
             let action = match input {
                 Input::Event(event) => app.event(event, now),
-                Input::Key(key) => app.key(key, now),
-                Input::Paste(text) => {
-                    app.paste(&text);
-                    None
-                }
-                Input::Resize(width, height) => {
-                    resize(&mut app, &mut screen, (width, height));
-                    shown = None;
-                    None
-                }
                 Input::Files(list) => {
                     app.files.loaded(list);
                     None
@@ -179,73 +501,202 @@ fn draw(
                     app.git = git.or(app.git.take());
                     None
                 }
+                Input::Prompt(number, text) => {
+                    prompt = Some((number, text));
+                    None
+                }
+                Input::Revoked(number) => {
+                    if let Some(old) = port.take_if(|port| port.number == number) {
+                        old.send(Down::Taken);
+                        late = app.left().map(|draft| (number, draft));
+                    }
+                    None
+                }
+                Input::Up(number, Up::Here(look), down) => {
+                    // One that lost its place before it was ready is told so.
+                    let holds = door.door().holder.as_ref().map(|(holder, _)| *holder);
+                    if holds == Some(number) {
+                        app.shown_on(&look, now);
+                        port = Some(Port::new(number, down, look, folder.clone()));
+                        // Only now, so that what happened before it is among what is printed.
+                        if let Some((_, text)) = prompt.take_if(|(own, _)| *own == number) {
+                            app.say(text, now);
+                            app.seen(now);
+                        }
+                    } else {
+                        let _ = down.send(Down::Taken);
+                    }
+                    None
+                }
+                Input::Up(number, up, _) => match &mut port {
+                    Some(own) if own.number == number => match up {
+                        Up::Gone => {
+                            port = None;
+                            app.left();
+                            // An ordinary session goes with its terminal.
+                            lost = !app.session.detachable;
+                            None
+                        }
+                        // The keys are the editor's or the shell's by now, but for those that
+                        // came first. They are for the composer as it is after that.
+                        up @ (Up::Key(_) | Up::Paste(_)) if own.away => {
+                            own.typed.push(up);
+                            None
+                        }
+                        up => {
+                            let action = told(&mut app, own, up, now);
+                            if !own.away {
+                                for up in own.typed.drain(..).rev() {
+                                    inputs.push_front(Input::Up(number, up, own.down.clone()));
+                                }
+                            }
+                            action
+                        }
+                    },
+                    // From a terminal that lost its place. Only what its person wrote counts.
+                    _ => {
+                        let left = matches!(up, Up::Edited { .. } | Up::Gone);
+                        let draft = late.take_if(|(own, _)| left && *own == number);
+                        if let (Some((_, draft)), Up::Edited { text, .. }) = (draft, up) {
+                            app.edited_late(&draft, &text);
+                        }
+                        None
+                    }
+                },
+            };
+            if lost {
+                over = true;
+                break;
+            }
+            let Some(own) = &mut port else {
+                over |= action == Some(Action::Quit);
+                if over {
+                    break;
+                }
+                continue;
             };
             match action {
                 Some(Action::Quit) => {
                     over = true;
                     break;
                 }
-                Some(Action::Copy(text)) => app.notice(clipboard::copy(&text), now),
+                Some(Action::Copy(text)) => own.send(Down::Copy(text)),
                 Some(Action::Editor) => {
-                    let _ = screen.clear();
-                    let text = terminal::editor(&app.composer.text());
-                    app.composer.restore(text.trim_end_matches('\n'));
-                    came_back(&mut app, &mut screen);
-                    shown = None;
+                    let text = app.lend();
+                    own.hand_over(&mut app, Down::Editor(text));
                 }
-                Some(Action::Suspend) => {
-                    let _ = screen.clear();
-                    terminal::suspend();
-                    came_back(&mut app, &mut screen);
-                    shown = None;
-                }
+                Some(Action::Suspend) => own.hand_over(&mut app, Down::Suspend),
                 Some(Action::TurnPage) => {
-                    let _ = screen.turn_page(app.height);
+                    // What a slow terminal has yet to get goes before the page.
+                    let finished = app.take_finished();
+                    let (width, height) = (app.width, app.height);
+                    let _ = own.screen.frame(&finished, &[], None, width, height);
+                    let _ = own.screen.turn_page(app.height);
                     app.print_page();
-                    shown = None;
+                    own.shown = None;
+                }
+                Some(Action::Detach) => {
+                    own.clear(&mut app);
+                    own.send(Down::Detached {
+                        farewell: app.detached(),
+                    });
+                    door.release(own.number);
+                    port = None;
+                    app.left();
                 }
                 None => {}
             }
         }
     }
-    let finished = app.take_finished();
-    let _ = screen.frame(&finished, &[], None, app.width, app.height);
-    let _ = screen.clear();
+    // What the person said last is sent before the session hears that they left.
+    for request in app.outbox.drain(..) {
+        send(request);
+    }
+    if let Some(port) = &mut port {
+        port.clear(&mut app);
+        port.send(Down::Leave {
+            farewell: app.farewell(),
+        });
+    }
     send(if lost { Request::Lost } else { Request::Quit });
-    app.farewell()
+    port.map(|port| port.down)
 }
 
-/// The window may have changed while something else had the terminal.
-fn came_back(app: &mut App, screen: &mut Screen<Box<dyn io::Write + Send>>) {
-    if let Ok(size) = crossterm::terminal::size() {
-        resize(app, screen, size);
+/// What the terminal that shows the session says.
+fn told(app: &mut App, port: &mut Port, up: Up, now: Instant) -> Option<Action> {
+    match up {
+        Up::Key(key) => return app.key(key, now),
+        Up::Paste(text) => app.paste(&text, now),
+        Up::Resize(width, height) => port.resize(app, (width, height)),
+        Up::Focus(focused) => app.watch.focused = Some(focused),
+        Up::Drawn(number) => {
+            if port.waits.take_if(|waits| *waits == number).is_some() {
+                app.card_drawn(port.card, now);
+            }
+        }
+        Up::Copied(notice) => app.notice(notice, now),
+        Up::Edited { text, size } => {
+            app.edited(&text);
+            port.came_back(app, size);
+        }
+        Up::Back { size } => port.came_back(app, size),
+        Up::Here(_) | Up::Gone => {}
     }
-}
-
-fn resize<W: io::Write>(app: &mut App, screen: &mut Screen<W>, (width, height): (u16, u16)) {
-    let (width, height) = (usize::from(width).max(1), usize::from(height).max(1));
-    // A lower window drops rows, and a narrower one wraps them.
-    if (width, height) != (app.width, app.height) {
-        screen.resized(width);
-    }
-    (app.width, app.height) = (width, height);
+    None
 }
 
 impl Ui {
     /// Tells the interface what happened.
     pub fn send(&self, event: Event) {
-        let _ = self.inbox.send(Input::Event(event));
+        let _ = self.entrance.inbox.send(Input::Event(event));
+    }
+
+    /// The way in for terminals of other processes.
+    pub fn entrance(&self) -> Entrance {
+        self.entrance.clone()
+    }
+
+    fn end(&mut self) -> Option<Sender<Down>> {
+        self.entrance.close(true);
+        self.send(Event::Quit);
+        self.thread.take()?.join().ok().flatten()
+    }
+
+    /// Ends the interface. The terminal that shows it, if one does, waits for the last word.
+    pub fn finish(mut self) -> Last {
+        Last(self.end())
+    }
+}
+
+/// The way to the terminal that a session had as it ended.
+pub struct Last(Option<Sender<Down>>);
+
+impl Last {
+    /// The session's process is done. The terminal ends with the same status.
+    pub fn over(self, code: u8, error: Option<String>) {
+        if let Some(down) = self.0 {
+            let _ = down.send(Down::Over { code, error });
+        }
     }
 }
 
 impl Drop for Ui {
     fn drop(&mut self) {
-        self.send(Event::Quit);
-        let farewell = self.thread.take().and_then(|thread| thread.join().ok());
+        drop(self.end());
+        let Some((own, way)) = self.own.take() else {
+            return;
+        };
+        // Heard only when the interface did not come to say it itself.
+        let _ = way.send(Down::Leave { farewell: None });
+        let farewell = own.join().ok().flatten();
         terminal::restore();
-        if let Some(farewell) = farewell.flatten() {
+        if let Some(farewell) = farewell {
             // The terminal may be gone, which must not stop the session from ending in order.
             let _ = writeln!(io::stdout(), "{}", crate::printable(&farewell));
         }
     }
 }
+
+#[cfg(test)]
+#[path = "ui_tests.rs"]
+mod tests;

@@ -179,7 +179,7 @@ impl Bridge {
                     self.answer(waiting, allow, why);
                 }
             }
-            Request::Quit | Request::Lost => {}
+            Request::Alert(_) | Request::Resting(_) | Request::Quit | Request::Lost => {}
         }
     }
 

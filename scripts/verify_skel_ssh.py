@@ -1,0 +1,514 @@
+"""Run `skel --ssh` through a stand-in for `ssh` that loses its connections.
+
+The other machine is a second Skel home on this one, reached through a login
+shell, a terminal and a PATH as `sshd` gives them (`skel_fake_ssh.py`). Each case
+drops the connection at another moment and checks that the same session comes
+back, with every command run once. No model, account or machine is contacted.
+"""
+
+import json
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from verify_skel_detach import (
+    UUID,
+    ask,
+    ended,
+    gone,
+    once,
+    slowly,
+    sockets,
+    the_socket,
+)
+from verify_skel_tui import (
+    ESCALATED,
+    READY,
+    main,
+    require,
+    run,
+)
+
+LOST = "Lost the connection to box"
+# What brings a terminal back from anything the other machine was drawing, an editor included.
+RECOVERY = (
+    b"\x1b\\\x1b[?2026l\x1b[0m\x1b7\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l"
+    b"\x1b[?1006l\x1b[?1l\x1b>\x1b7\x1b[r\x1b8"
+)
+
+
+class Far:
+    """The other machine, and this one's `ssh` to it."""
+
+    def __init__(self, start):
+        self.start = start
+        probe = start(["Unused."])
+        probe.close()
+        self.binary = probe.proc.args[0]
+        self.root = root = probe.cwd.parent
+        # The Skel home that the shared runner made is the other machine's.
+        self.env = probe.env
+        self.work = probe.cwd
+        here = root / "here"
+        (here / "bin").mkdir(parents=True)
+        (here / "work").mkdir()
+        fake = here / "bin/ssh"
+        source = Path(__file__).with_name("skel_fake_ssh.py")
+        fake.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{source}" "$@"\n')
+        fake.chmod(0o755)
+        tools = root / "tools"
+        tools.mkdir()
+        (tools / "skel").symlink_to(self.binary)
+        self.settings = {
+            "shell": "/bin/sh",
+            "path": f"{tools}:/usr/bin:/bin",
+            "env": {
+                name: self.env[name]
+                for name in ("SKEL_HOME", "TMPDIR", "LANG", "NO_PROXY", "HTTP_PROXY")
+            },
+        }
+        self.here = here
+        self.near = {
+            "HOME": str(here),
+            "SKEL_HOME": str(here / "home"),
+            "PATH": f"{here / 'bin'}:{self.env['PATH']}",
+            "FAKE_SSH": str(root),
+            "HOSTED_CHAT_API_KEY": "synthetic",
+        }
+        # What the detach helpers look for the sessions by.
+        self.session = probe
+
+    def go(
+        self,
+        script,
+        *arguments,
+        ready=True,
+        host="box",
+        cd=True,
+        profile="freehand",
+        **settings,
+    ):
+        (self.root / "ssh.json").write_text(json.dumps({**self.settings, **settings}))
+        folder = ("--cd", str(self.work)) if cd else ()
+        s = self.start(
+            script,
+            arguments=("--ssh", host, *folder, *arguments),
+            env=self.near,
+            cwd=self.here / "work",
+            profile=profile,
+        )
+        if ready:
+            s.until(READY)
+        return s
+
+    def drop(self, how="lost"):
+        (self.root / "drop.new").write_text(how)
+        (self.root / "drop.new").rename(self.root / "drop")
+
+    def calls(self):
+        """The commands that were run on the other machine."""
+        log = self.root / "ssh.log"
+        lines = [json.loads(line) for line in log.read_text().splitlines()]
+        return [line[-1] for line in lines if "-t" in line]
+
+    def files(self):
+        return list((Path(self.env["SKEL_HOME"]) / "sessions").rglob("*.jsonl"))
+
+
+def over_ssh(case):
+    def wrapped(start):
+        sessions = []
+
+        def plain(script, **options):
+            sessions.append(start(script, **options))
+            return sessions[-1]
+
+        far = Far(plain)
+        with ended(sessions):
+            try:
+                case(far)
+            finally:
+                (far.root / "over").touch()
+
+    wrapped.__name__, wrapped.__doc__ = case.__name__, case.__doc__
+    return wrapped
+
+
+def same_session(far, count=None):
+    """Every connection asked for the same session, and it has one file."""
+    calls = far.calls()
+    if count:
+        require(len(calls) == count, f"{len(calls)} connections, not {count}")
+    found = {re.findall(rf"session-id=({UUID})", call)[0] for call in calls}
+    require(len(found) == 1, f"several sessions: {found}")
+    files = far.files()
+    require(len(files) == 1 and found.pop() in files[0].name, f"{files}")
+
+
+@over_ssh
+def command(far):
+    """The connection drops during a command. It ran once, and its end is there."""
+    s = far.go([run("echo ran >> ran.txt; sleep 2; echo printed"), "It ran."])
+    s.say("run it")
+    s.until("sleep 2")
+    s.pump(0.3)
+    s.forget()
+    far.drop()
+    s.until(LOST, "Trying again in 0.5 s")
+    s.until("╱ run it", "│ printed", "It ran.", "✓")
+    s.pump(0.3)
+    require((far.work / "ran.txt").read_text() == "ran\n", "the command ran again")
+    require(len(s.server.requests) == 2, f"{len(s.server.requests)} requests")
+    once(s, "It ran.")
+    s.leave()
+    same_session(far, 2)
+    require("skel --ssh box --profile freehand resume " in s.text, "no way back")
+    require((far.root / "leaked").read_text() == "", "ssh was given a credential")
+    gone(far.session)
+    # The end of whatever the lost connection was in the middle of.
+    require(RECOVERY in s.raw, "the terminal was not brought back")
+    s.raw = s.raw.replace(RECOVERY, b"")
+    s.clean()
+
+
+@over_ssh
+def approval(far):
+    """It drops while an approval waits. No key from before it is there again answers it."""
+    s = far.go([run("echo yes >> yes.txt", **ESCALATED), "Allowed."])
+    s.say("try")
+    s.until("enter choose")
+    s.forget()
+    # The other machine's side of the lost connection is still there, and has the session.
+    far.drop("dead")
+    s.until(LOST)
+    for _ in range(60):
+        s.key("1")
+        s.pump(0.02)
+        if "Run this command?" in s.text:
+            break
+    s.key("1")
+    s.until("Run this command?")
+    s.pump(0.3)
+    require(not (far.work / "yes.txt").exists(), "a key typed ahead approved a command")
+    s.until("enter choose")
+    s.key("1")
+    s.until("Allowed.")
+    require((far.work / "yes.txt").read_text() == "yes\n", "it did not run once")
+    s.leave()
+    same_session(far, 2)
+    gone(far.session)
+
+
+@over_ssh
+def starting(far):
+    """It drops again and again while the session starts. There is one session in the end."""
+    s = far.go(["Here."], ready=False)
+    for wait in (0.02, 0.1, 0.25):
+        end = time.monotonic() + 10
+        count = len(far.calls()) if (far.root / "ssh.log").exists() else 0
+        while time.monotonic() < end and not (
+            (far.root / "ssh.log").exists() and len(far.calls()) > max(count - 1, 0)
+        ):
+            s.pump(0.01)
+        s.pump(wait)
+        s.forget()
+        far.drop()
+        s.until(LOST)
+        s.key("\r")
+        count = len(far.calls())
+        while len(far.calls()) == count:
+            s.pump(0.01)
+    s.until(READY)
+    require(len(sockets(far.session)) == 1, f"{sockets(far.session)}")
+    s.say("hello")
+    s.until("Here.", "✓")
+    require(len(s.server.requests) == 1, "the prompt was sent twice")
+    s.leave()
+    same_session(far)
+    gone(far.session)
+
+
+@over_ssh
+def finished(far):
+    """The turn ends and the session with it while nobody is there. It is resumed."""
+    s = far.go([slowly(1, "The answer."), "More."], refused=[2, 3])
+    s.say("a question")
+    s.until("Working")
+    s.forget()
+    far.drop()
+    s.until(LOST)
+    gone(far.session)
+    # The two logins that failed since the session was reached are tried again.
+    s.until("Permission denied", "Trying again in 2 s")
+    s.until("╱ a question", "The answer.", "resumed", READY)
+    s.say("and more")
+    s.until("More.")
+    s.leave()
+    same_session(far, 4)
+
+
+@over_ssh
+def latest(far):
+    """`resume` alone finds the same session again, whatever ran there meanwhile."""
+    s = far.go(["One.", "Two.", "Three."])
+    s.say("first")
+    s.until("One.", "✓")
+    s.leave()
+    s = far.go(["Two.", "Three.", "Two again."], "resume")
+    s.until("╱ first", "resumed")
+    s.forget()
+    far.drop()
+    s.until(LOST)
+    # Another session is the latest by now.
+    env = {**far.env, "TERM": "xterm-256color"}
+    subprocess.run(
+        [far.binary, "--profile", "freehand", "exec", "in between"],
+        cwd=far.work,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        check=True,
+        timeout=30,
+    )
+    s.key("\r")
+    s.until("╱ first", READY)
+    require("in between" not in s.text, "another session came back")
+    s.leave()
+    # By its ID it is found from any folder, but not opened in one that it is not of.
+    thread = re.findall(rf"resume ({UUID})", s.text)[-1]
+    s = far.go(["Unused."], "resume", thread, "--cd", "/", cd=False, ready=False)
+    s.exit(1)
+    require("original project directory" in s.text, f"{s.text!r}")
+    s = far.go(["Unused."], "resume", thread, cd=False)
+    s.until("╱ first", READY)
+    s.leave()
+
+
+@over_ssh
+def together(far):
+    """Two connections come at nearly the same time. The later one gets the session."""
+    s = far.go(["One.", "Two."])
+    s.say("first")
+    s.until("One.", "✓")
+    s.leave()
+    for wait in (0.0, 0.03, 0.06, 0.1, 0.15):
+        s = far.go(["Two."], "resume", ready=False)
+        while not (far.root / "ssh.log").exists() or not far.calls()[-1:]:
+            s.pump(0.005)
+        s.pump(0.05 + wait)
+        # The other machine does not notice that the first one is gone.
+        far.drop("dead")
+        s.until(LOST)
+        s.forget()
+        s.key("\r")
+        s.until("╱ first", READY)
+        require(len(sockets(far.session)) == 1, f"{sockets(far.session)}")
+        s.leave()
+        gone(far.session)
+        (far.root / "over").touch()
+        time.sleep(0.15)
+        (far.root / "over").unlink()
+        (far.root / "ssh.log").unlink()
+
+
+@over_ssh
+def unfinished(far):
+    """A worktree that was left half made is named, with what to do about it."""
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost"]
+    for args in (
+        ["add", "."],
+        ["commit", "-qm", "first"],
+        ["worktree", "add", "-q", "-b", "half", str(far.root / "half")],
+        ["worktree", "lock", "--reason", "initializing", str(far.root / "half")],
+    ):
+        subprocess.run([*git, *args], cwd=far.work, env=far.env, check=True)
+    began = time.monotonic()
+    s = far.go(["Unused."], "--worktree", "half", ready=False)
+    s.exit(1)
+    require("worktree remove -f -f" in s.text, f"{s.text!r}")
+    require(time.monotonic() - began < 10, "it waited for nothing")
+
+
+@over_ssh
+def moved(far):
+    """Someone took the session to another terminal there. This one does not take it back."""
+    s = far.go([slowly(6, "Late.")])
+    s.say("wait")
+    s.until("Working")
+    thread, path = the_socket(far.session)
+    s.forget()
+    far.drop()
+    s.until(LOST)
+    word = {
+        "want": "attach",
+        "profile": "freehand",
+        "take_over": True,
+        "visitor": {"name": "someone", "visit": 1},
+    }
+    connection, reply = ask(path, word)
+    require(reply["answer"] == "welcome", f"{reply}")
+    s.key("\r")
+    s.exit(1)
+    require("open in another terminal" in s.text, f"{s.text[-400:]!r}")
+    require(f"Come back: skel --ssh box --profile freehand resume {thread}" in s.text, s.text)
+    connection.close()
+
+
+@over_ssh
+def refused(far):
+    """What cannot work ends at once, and says why."""
+    s = far.go(["Unused."], ready=False, refused=[1])
+    s.exit(1)
+    require("Permission denied" in s.text and LOST not in s.text, f"{s.text!r}")
+    require("no session was opened on box" in s.text, f"{s.text!r}")
+    require(len(far.calls()) == 1, "a login that failed was tried again")
+    # Also where ssh cannot say how far it got, and where it knows no such host.
+    for settings, why in (
+        ({"refused": [1], "own": True}, "Permission denied"),
+        ({"unknown": True}, "Bad configuration option"),
+    ):
+        (far.root / "ssh.log").unlink()
+        s = far.go(["Unused."], ready=False, **settings)
+        s.exit(1)
+        require(why in s.text and LOST not in s.text, f"{settings}: {s.text!r}")
+    (far.root / "ssh.log").unlink(missing_ok=True)
+    s = far.go(["Unused."], ready=False, path="/usr/bin:/bin")
+    if shutil.which("skel", path="/usr/local/bin:/opt/homebrew/bin") is None:
+        s.exit(127)
+        require("there is no skel on this machine" in s.text, f"{s.text!r}")
+    else:
+        s.close()
+    log = far.root / "ssh.log"
+    log.unlink()
+    s = far.go(["Unused."], profile="missing", ready=False)
+    s.exit(1)
+    require("missing profile" in s.text and LOST not in s.text, f"{s.text!r}")
+    require(len(far.calls()) == 1, "a missing profile was tried again")
+    log.write_text("")
+    for host in ("-oProxyCommand=touch ran", "", "a b"):
+        # As one word, or the parser takes the host for an option itself.
+        s = far.start(
+            ["Unused."],
+            arguments=(f"--ssh={host}",),
+            env=far.near,
+            cwd=far.here / "work",
+        )
+        s.exit(1)
+        require("is not the name of a host" in s.text, f"{host!r}: {s.text!r}")
+    for arguments, why in (
+        (("exec", "hi"), "--ssh is for the terminal interface"),
+        (("resume", str(the_id()), "hi"), "type the prompt once"),
+        (("--plain",), "--ssh needs the terminal interface"),
+    ):
+        s = far.go(["Unused."], *arguments, ready=False)
+        s.exit(1)
+        require(why in s.text, f"{arguments}: {s.text!r}")
+    require(log.read_text() == "", "ssh was started")
+
+
+def the_id():
+    return "01a2a86d-a56f-7eb0-94ef-e2dcfc594e04"
+
+
+@over_ssh
+def ends(far):
+    """Leaving, quitting and stopping there are ends, and nothing is tried again."""
+    s = far.go([slowly(3, "Done.")])
+    s.say("wait")
+    s.until("Working")
+    s.key("\x11")
+    s.exit()
+    require("End it:    skel --ssh box stop " in s.text, f"{s.text[-400:]!r}")
+    thread, path = the_socket(far.session)
+    s = far.go(["Unused."], "resume", thread)
+    s.until("╱ wait")
+    connection, _ = ask(path, {"want": "stop"})
+    s.exit(130)
+    connection.close()
+    require(LOST not in s.text, "a session that was stopped was tried again")
+    require("stopped by skel stop" in s.text, f"{s.text[-400:]!r}")
+
+    # Ctrl+C while it waits leaves the session there.
+    s = far.go([slowly(4, "Done.")])
+    s.say("wait")
+    s.until("Working")
+    s.forget()
+    far.drop()
+    s.until(LOST)
+    s.proc.send_signal(signal.SIGINT)
+    s.exit(130)
+    require("Come back: skel --ssh box --profile freehand resume " in s.text, s.text)
+    require(sockets(far.session), "the session went too")
+
+    # The command it printed ends the session.
+    thread, _ = the_socket(far.session)
+    s = far.start(
+        ["Unused."],
+        arguments=("--ssh", "box", "stop", thread),
+        env=far.near,
+        cwd=far.here / "work",
+        profile=None,
+    )
+    s.exit()
+    require(f"Stopped session {thread}" in s.text, f"{s.text!r}")
+    gone(far.session)
+
+    # Nobody is there to try for once the window is closed.
+    s = far.go(["Unused."])
+    far.drop()
+    s.until(LOST)
+    s.hang_up()
+    require(s.proc.wait(timeout=10) == 130, "it goes on without a terminal")
+
+    s = far.go(["Unused."])
+    s.proc.send_signal(signal.SIGTERM)
+    s.exit(130)
+
+
+@over_ssh
+def words(far):
+    """A folder with an odd name arrives whole through each login shell."""
+    odd = far.root / "it's a\\ dir! $HOME"
+    odd.mkdir()
+    far.work = odd
+    config = Path(far.env["SKEL_HOME"]) / "config.toml"
+    trust = f"[projects.{json.dumps(str(odd))}]\ntrust_level = \"trusted\"\n"
+    config.write_text(config.read_text() + trust)
+    tried = 0
+    for name in ("sh", "bash", "zsh", "fish"):
+        shell = shutil.which(name)
+        if not shell:
+            continue
+        s = far.go([run(f"echo {name} >> ran.txt"), "Ran."], shell=shell)
+        s.say("go")
+        s.until("Ran.")
+        s.leave()
+        tried += 1
+    ran = (odd / "ran.txt").read_text().split()
+    require(len(ran) == tried and tried, f"{ran} of {tried}")
+
+
+CASES = {
+    case.__name__: case
+    for case in (
+        command,
+        approval,
+        starting,
+        finished,
+        latest,
+        together,
+        unfinished,
+        moved,
+        refused,
+        ends,
+        words,
+    )
+}
+
+
+if __name__ == "__main__":
+    main(__doc__, CASES)

@@ -6,9 +6,15 @@ mod bridge;
 mod model;
 
 use std::io::IsTerminal;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
+use codex_config::types::NotificationCondition;
+use codex_config::types::NotificationMethod;
+use codex_config::types::Notifications;
+use codex_config::types::TuiNotificationSettings;
 use codex_core_api::CodexThread;
 use codex_core_api::Config;
 use codex_core_api::EventMsg;
@@ -22,16 +28,23 @@ use codex_protocol::items::TurnItem;
 use codex_protocol::request_permissions::PermissionGrantScope;
 use codex_protocol::request_permissions::RequestPermissionsResponse;
 use codex_rollout::RolloutRecorder;
+use skel_tui::Alerts;
+use skel_tui::Last;
 use skel_tui::Request;
 use skel_tui::Said;
 use skel_tui::Session;
 use skel_tui::Ui;
+use skel_tui::Visitor;
+use skel_tui::Way;
 use tokio::sync::mpsc;
+use tokio::time::MissedTickBehavior;
 
 use self::bridge::Bridge;
 use self::bridge::Step;
 use self::bridge::tokens;
+use crate::config::Settings;
 use crate::counters::Counters;
+use crate::detach::Host;
 use crate::terminal::Signals;
 use crate::terminal::Stop;
 use crate::terminal::interrupt;
@@ -39,8 +52,6 @@ use crate::terminal::interrupt;
 /// The share of the compaction limit from which Core's meter line asks for a checkpoint
 /// (`CUE_PERCENT`, which Core keeps private).
 const CUE: u8 = 85;
-/// Messages of a resumed session that are shown again.
-const EARLIER: usize = 12;
 
 /// Whether the interface can be drawn here. Without a `TERM` that says what the
 /// terminal can do, the plain prompt is used, as with `--plain`.
@@ -86,20 +97,44 @@ pub fn describe(config: &Config, profile: &str) -> Session {
         route,
         approvals: config.permissions.approval_policy.get().to_string(),
         cwd: config.cwd.to_path_buf(),
+        elsewhere: std::env::current_dir().ok().as_deref() != Some(config.cwd.as_path()),
         cue: config
             .features
             .enabled(Feature::SkelCheckpoint)
             .then_some(CUE),
         notes: config.startup_warnings.clone(),
         motion: config.animations,
+        alerts: alerts(&config.tui_notifications),
         ..Session::default()
+    }
+}
+
+/// When the inherited `[tui]` settings want the person alerted. A list names the kinds as the
+/// stock interface does. With `notifications = false` the terminal is left alone, and only the
+/// user's own command still hears of it.
+fn alerts(settings: &TuiNotificationSettings) -> Alerts {
+    let kind = |name: &str| match &settings.notifications {
+        Notifications::Enabled(_) => true,
+        Notifications::Custom(kinds) => kinds.iter().any(|kind| kind == name),
+    };
+    Alerts {
+        asked: kind("approval-requested"),
+        ended: kind("agent-turn-complete"),
+        always: settings.condition == NotificationCondition::Always,
+        way: match settings.method {
+            NotificationMethod::Auto => None,
+            NotificationMethod::Osc9 => Some(Way::Osc9),
+            NotificationMethod::Osc777 => Some(Way::Osc777),
+            NotificationMethod::Bel => Some(Way::Bell),
+        },
+        silent: settings.notifications == Notifications::Enabled(false),
     }
 }
 
 /// The last messages of a resumed session, as they were said. What the model
 /// is given as a user can also be context that no one typed, so this reads the
 /// items Core recorded for people.
-fn earlier(history: &[RolloutItem]) -> Vec<Said> {
+fn earlier(history: &[RolloutItem], most: usize) -> Vec<Said> {
     let said = history.iter().filter_map(|item| match item {
         RolloutItem::EventMsg {
             event: EventMsg::ItemCompleted(e),
@@ -117,22 +152,35 @@ fn earlier(history: &[RolloutItem]) -> Vec<Said> {
         _ => None,
     });
     let mut said: Vec<Said> = said.collect();
-    said.split_off(said.len().saturating_sub(EARLIER))
+    said.split_off(said.len().saturating_sub(most))
 }
 
 /// Runs the session until the person leaves.
 pub async fn session(
     thread: &Arc<CodexThread>,
     mut session: Session,
-    resumed: bool,
+    own: Settings,
     signals: &mut Signals,
+    door: Option<(&mut Host, Option<Visitor>, PathBuf)>,
+) -> (anyhow::Result<()>, Option<Last>) {
+    match prepared(thread, &mut session, &own).await {
+        Ok(()) => run(thread, session, own, signals, door).await,
+        Err(err) => (Err(err), None),
+    }
+}
+
+/// Fills in what only the thread knows.
+async fn prepared(
+    thread: &Arc<CodexThread>,
+    session: &mut Session,
+    own: &Settings,
 ) -> anyhow::Result<()> {
     let settings = thread.config_snapshot().await;
     session.sandbox = settings.sandbox_policy().to_string();
     if let Some(usage) = thread.token_usage_info().await {
         session.usage = tokens(&usage);
     }
-    if resumed {
+    if session.resumed {
         // The store pages a long thread, so its whole history is only in the file.
         let path = thread.rollout_path().context("the session has no file");
         let items = match path {
@@ -143,25 +191,96 @@ pub async fn session(
             Err(err) => Err(err),
         };
         match items {
-            Ok(items) => session.earlier = earlier(&items),
+            Ok(items) => session.earlier = earlier(&items, own.earlier),
             Err(err) => session
                 .notes
                 .push(format!("could not show the earlier messages: {err:#}")),
         }
     }
+    Ok(())
+}
+
+/// How often a session that nobody watches looks whether it is done.
+const DONE: Duration = Duration::from_secs(1);
+
+async fn run(
+    thread: &Arc<CodexThread>,
+    session: Session,
+    own: Settings,
+    signals: &mut Signals,
+    door: Option<(&mut Host, Option<Visitor>, PathBuf)>,
+) -> (anyhow::Result<()>, Option<Last>) {
+    let folder = session.cwd.clone();
+    let session_detaches = door.is_some();
     let (requests, mut asked) = mpsc::unbounded_channel();
-    let ui = skel_tui::start(session, move |request| {
+    let send = move |request| {
         let _ = requests.send(request);
-    })
-    .context("start the terminal interface")?;
+    };
+    let (ui, mut host) = match door {
+        None => (skel_tui::start(session, send), None),
+        Some((host, visitor, home)) => {
+            let known = session.clone();
+            let ui = skel_tui::host(session, send);
+            let opened = ui.as_ref().map_or(Ok(()), |ui| {
+                host.open(&home, &known, visitor, ui.entrance())
+            });
+            if let (Ok(_), Err(err)) = (&ui, opened) {
+                return (Err(err), None);
+            }
+            (ui, Some(host))
+        }
+    };
+    let ui = match ui.context("start the terminal interface") {
+        Ok(ui) => ui,
+        Err(err) => return (Err(err), None),
+    };
     let mut bridge = Bridge::default();
+    // Nothing on the screen waits, and there is no screen.
+    let mut resting = false;
+    let mut looks = tokio::time::interval(DONE);
+    looks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut alerts = vec![];
+    let mut rested = false;
     let result = loop {
+        let stops = async {
+            match &mut host {
+                Some(host) => host.stops.recv().await,
+                None => std::future::pending().await,
+            }
+        };
         let step = tokio::select! {
-            stop = signals.recv() => break Err(stop.into_error()),
+            stop = signals.recv() => match stop {
+                // A terminal that hangs up is not this process's own.
+                Stop::Signal("SIGHUP") if session_detaches => continue,
+                stop => break Err(stop.into_error()),
+            },
+            Some(stream) = stops => {
+                let stop = host.as_mut().map(|host| host.stop(stream));
+                break Err(stop.unwrap_or(Stop::CtrlC).into_error());
+            }
+            // A command that was left running keeps the session, which would end it.
+            _ = looks.tick(), if resting && !bridge.running() => {
+                let idle = thread.list_background_terminals().await.is_empty();
+                if idle && ui.entrance().close(false) {
+                    rested = true;
+                    break Ok(());
+                }
+                continue;
+            }
             request = asked.recv() => match request {
                 None | Some(Request::Quit) => break Ok(()),
                 // Its signal comes too, before or after.
                 Some(Request::Lost) => break Err(Stop::Signal("SIGHUP").into_error()),
+                Some(Request::Alert(alert)) => {
+                    if let Some(command) = &own.alert {
+                        alerts.extend(command.run(alert, &folder));
+                    }
+                    Ok(())
+                }
+                Some(Request::Resting(rests)) => {
+                    resting = rests;
+                    Ok(())
+                }
                 Some(request) => {
                     bridge.request(request);
                     Ok(())
@@ -178,17 +297,26 @@ pub async fn session(
             break Err(err);
         }
     };
+    // Those who come now wait for the end, and then go on from what is saved.
+    ui.entrance().close(true);
     let running = bridge.running();
     // The run is over, so every command goes with it, as after Ctrl-C at the plain prompt.
     // After a signal they go first: the person's editor can have the terminal, and giving it
     // back waits for that to end.
     let mut ui = Some(ui);
+    let mut last = None;
     if result.is_ok() {
-        drop(ui.take());
+        last = ui.take().map(Ui::finish);
     }
     interrupt(thread, running, false, &mut Counters::default()).await;
-    drop(ui);
-    result
+    let last = last.or_else(|| ui.take().map(Ui::finish));
+    if rested {
+        // Nobody is there to see that it ended but for these.
+        for alert in alerts {
+            let _ = alert.await;
+        }
+    }
+    (result, last)
 }
 
 /// Does what the bridge says is to be done, in order.
@@ -250,4 +378,58 @@ async fn perform(bridge: &mut Bridge, thread: &Arc<CodexThread>, ui: &Ui) -> any
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn the_inherited_settings_say_when_and_how_to_alert() -> anyhow::Result<()> {
+        let of = |settings: serde_json::Value| -> anyhow::Result<Alerts> {
+            Ok(alerts(&serde_json::from_value(settings)?))
+        };
+        let on = Alerts {
+            asked: true,
+            ended: true,
+            ..Alerts::default()
+        };
+        let kinds = |kinds: &[&str]| json!({ "notifications": kinds });
+        for (settings, expected) in [
+            (json!({}), on),
+            (json!({"notifications": true}), on),
+            (
+                json!({"notifications": false}),
+                Alerts { silent: true, ..on },
+            ),
+            (kinds(&[]), Alerts::default()),
+            (
+                kinds(&["approval-requested"]),
+                Alerts { ended: false, ..on },
+            ),
+            (
+                kinds(&["agent-turn-complete", "other"]),
+                Alerts { asked: false, ..on },
+            ),
+            (
+                json!({"notification_condition": "always"}),
+                Alerts { always: true, ..on },
+            ),
+            (json!({"notification_condition": "unfocused"}), on),
+            (json!({"notification_method": "auto"}), on),
+        ] {
+            assert_eq!(of(settings.clone())?, expected, "{settings}");
+        }
+        for (method, way) in [
+            ("osc9", Way::Osc9),
+            ("osc777", Way::Osc777),
+            ("bel", Way::Bell),
+        ] {
+            let settings = json!({"notification_method": method});
+            assert_eq!(of(settings)?.way, Some(way), "{method}");
+        }
+        Ok(())
+    }
 }

@@ -1,0 +1,480 @@
+use std::sync::mpsc::Receiver;
+
+use crossterm::event::KeyCode;
+use crossterm::event::KeyEvent;
+use crossterm::event::KeyModifiers;
+
+use super::*;
+use crate::Alerts;
+use crate::Ask;
+use crate::End;
+use crate::Subject;
+use crate::Way;
+use crate::style::Depth;
+use crate::style::Paint;
+
+const SOON: Duration = Duration::from_secs(5);
+
+/// An interface without a process around it, and what it asks for.
+struct Hosted {
+    ui: Ui,
+    asked: Receiver<Request>,
+}
+
+/// A terminal as the test plays it.
+struct Terminal {
+    number: u64,
+    inbox: Sender<Input>,
+    down: Sender<Down>,
+    downs: Receiver<Down>,
+}
+
+impl Hosted {
+    fn new(detachable: bool) -> Self {
+        let session = Session {
+            profile: "p".into(),
+            thread_id: "id".into(),
+            cwd: "/w".into(),
+            keep: 12,
+            detachable,
+            alerts: Alerts {
+                asked: true,
+                ended: true,
+                ..Alerts::default()
+            },
+            ..Session::default()
+        };
+        let (requests, asked) = mpsc::channel();
+        let ui = host(session, move |request| {
+            let _ = requests.send(request);
+        });
+        Self {
+            ui: ui.unwrap(),
+            asked,
+        }
+    }
+
+    fn claim(&self, visitor: Option<(&str, u32)>, take_over: bool) -> Claim {
+        let visitor = visitor.map(|(name, visit)| Visitor {
+            name: name.into(),
+            visit,
+        });
+        self.ui.entrance.claim(visitor, take_over)
+    }
+
+    /// A terminal that has its place, and has yet to say that it is ready.
+    fn comes(&self, take_over: bool) -> Terminal {
+        let Claim::Yes(number) = self.claim(None, take_over) else {
+            panic!("no place");
+        };
+        let (down, downs) = mpsc::channel();
+        let inbox = self.ui.entrance.inbox.clone();
+        Terminal {
+            number,
+            inbox,
+            down,
+            downs,
+        }
+    }
+
+    fn terminal(&self) -> Terminal {
+        let terminal = self.comes(false);
+        terminal.here();
+        terminal
+    }
+
+    fn next(&self) -> Request {
+        self.asked.recv_timeout(SOON).unwrap()
+    }
+
+    fn ask(&self) {
+        self.ui.send(Event::TurnStarted);
+        self.ui.send(Event::Ask(Ask {
+            id: 1,
+            title: "Run this command?".into(),
+            subject: Subject::Command("make".into()),
+            facts: vec![],
+        }));
+    }
+}
+
+impl Terminal {
+    fn up(&self, up: Up) {
+        let input = Input::Up(self.number, up, self.down.clone());
+        self.inbox.send(input).unwrap();
+    }
+
+    fn here(&self) {
+        self.up(Up::Here(Look {
+            size: (80, 30),
+            typed: String::new(),
+            paint: Paint {
+                depth: Depth::None,
+                light: None,
+            },
+            way: Way::Osc9,
+            ascii: false,
+            tmux: false,
+        }));
+    }
+
+    fn key(&self, c: char) {
+        let key = KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        self.up(Up::Key(key));
+    }
+
+    fn enter(&self, text: &str) {
+        text.chars().for_each(|c| self.key(c));
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        self.up(Up::Key(enter));
+    }
+
+    /// The next message that `takes`, with every frame before it put on the screen.
+    fn until(&self, mut takes: impl FnMut(&Down) -> bool) -> Down {
+        let deadline = Instant::now() + SOON;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let down = self.downs.recv_timeout(left).unwrap();
+            let found = takes(&down);
+            if let Down::Frame { number, .. } = down {
+                self.up(Up::Drawn(number));
+            }
+            if found {
+                return down;
+            }
+        }
+    }
+
+    fn shows(&self, what: &str) {
+        self.until(|down| matches!(down, Down::Frame { text, .. } if text.contains(what)));
+    }
+}
+
+#[test]
+fn a_slow_terminal_gets_the_next_frame_only_after_the_last() {
+    let hosted = Hosted::new(true);
+    let terminal = hosted.terminal();
+    let first = terminal.downs.recv_timeout(SOON).unwrap();
+    let Down::Frame { number, .. } = first else {
+        panic!("{first:?}");
+    };
+    for text in ["one", "two", "three"] {
+        hosted.ui.send(Event::Note(text.into()));
+    }
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while let Ok(down) = terminal
+        .downs
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    {
+        assert!(!matches!(down, Down::Frame { .. }), "{down:?}");
+    }
+    terminal.up(Up::Drawn(number));
+    // What came meanwhile is one frame.
+    terminal.until(|down| {
+        matches!(down, Down::Frame { text, .. }
+            if ["one", "two", "three"].iter().all(|word| text.contains(word)))
+    });
+}
+
+#[test]
+fn a_card_takes_a_key_only_once_it_is_on_the_screen() {
+    let hosted = Hosted::new(true);
+    let terminal = hosted.terminal();
+    terminal.shows("Ask, or / for commands");
+    hosted.ask();
+    // The frame with the card is on its way for longer than a card waits.
+    let card = loop {
+        let down = terminal.downs.recv_timeout(SOON).unwrap();
+        if let Down::Frame { number, text } = down {
+            if text.contains("Run this command?") {
+                break number;
+            }
+            terminal.up(Up::Drawn(number));
+        }
+    };
+    std::thread::sleep(Duration::from_millis(700));
+    terminal.key('1');
+    terminal.up(Up::Drawn(card));
+    terminal.shows("enter choose");
+    assert!(hosted.asked.try_recv().is_err());
+    terminal.key('1');
+    assert!(matches!(hosted.next(), Request::Answer { allow: true, .. }));
+}
+
+#[test]
+fn a_terminal_that_lost_its_place_is_not_heard() {
+    let hosted = Hosted::new(true);
+    let old = hosted.terminal();
+    old.shows("Ask, or / for commands");
+    assert_eq!(hosted.claim(None, false), Claim::Busy);
+    // One that is taken over before it is ready never shows the session.
+    let hasty = hosted.comes(true);
+    old.until(|down| *down == Down::Taken);
+    let new = hosted.comes(true);
+    hasty.here();
+    hasty.until(|down| *down == Down::Taken);
+    new.here();
+    new.shows("Ask, or / for commands");
+    old.enter("from the old one");
+    hasty.enter("from the hasty one");
+    new.enter("from the new one");
+    assert_eq!(hosted.next(), Request::Say("from the new one".into()));
+    // Its end is not the end of the one that has the place.
+    old.up(Up::Gone);
+    new.enter("and again");
+    assert_eq!(hosted.next(), Request::Say("and again".into()));
+}
+
+#[test]
+fn a_terminal_that_lost_its_place_answers_no_card() {
+    let hosted = Hosted::new(true);
+    let old = hosted.terminal();
+    hosted.ask();
+    old.shows("enter choose");
+    let new = hosted.comes(true);
+    old.key('1');
+    new.here();
+    new.shows("enter choose");
+    old.key('1');
+    // The old one's keys are all taken by the time the new one's is.
+    new.key('2');
+    let answer = Request::Answer {
+        id: 1,
+        allow: false,
+        why: None,
+    };
+    assert_eq!(hosted.next(), answer);
+}
+
+#[test]
+fn only_the_same_visitor_takes_a_place_without_asking() {
+    let hosted = Hosted::new(true);
+    let number = |claim| match claim {
+        Claim::Yes(number) => number,
+        other => panic!("{other:?}"),
+    };
+    let first = number(hosted.claim(Some(("a", 1)), false));
+    assert_eq!(hosted.claim(Some(("b", 9)), false), Claim::Busy);
+    assert_eq!(hosted.claim(None, false), Claim::Busy);
+    let again = number(hosted.claim(Some(("a", 3)), false));
+    // A connection from before that one, which took its time.
+    assert_eq!(hosted.claim(Some(("a", 2)), true), Claim::Busy);
+    hosted.ui.entrance.release(again);
+    assert_eq!(hosted.claim(Some(("a", 2)), false), Claim::Busy);
+    let back = number(hosted.claim(Some(("a", 4)), false));
+    assert!(back > again);
+    let other = number(hosted.claim(Some(("b", 1)), true));
+    // Who lost it to someone does not take it back by a connection made again.
+    assert_eq!(hosted.claim(Some(("a", 5)), true), Claim::Busy);
+    assert!(first < again && again < other);
+    // The first connection ends late, and takes nothing from the last.
+    hosted.ui.entrance.release(first);
+    assert!(hosted.ui.entrance.attached());
+    assert!(!hosted.ui.entrance.close(false));
+    hosted.ui.entrance.release(other);
+    assert!(hosted.ui.entrance.close(false));
+    assert_eq!(hosted.claim(Some(("b", 2)), true), Claim::Closed);
+}
+
+#[test]
+fn a_session_without_a_terminal_rests_once_nothing_waits() {
+    let hosted = Hosted::new(true);
+    assert_eq!(hosted.next(), Request::Resting(true));
+    let terminal = hosted.terminal();
+    assert_eq!(hosted.next(), Request::Resting(false));
+    terminal.shows("Ask, or / for commands");
+    terminal.enter("go");
+    assert_eq!(hosted.next(), Request::Say("go".into()));
+    hosted.ui.send(Event::TurnStarted);
+    hosted.ui.send(Event::Heard("go".into()));
+    terminal.up(Up::Gone);
+    hosted.ui.entrance.release(terminal.number);
+    hosted.ui.send(Event::Answer("the answer".into()));
+    let unread = vec![];
+    let end = End::Done;
+    hosted.ui.send(Event::TurnEnded { end, unread });
+    // Nobody looks, so the person is called first.
+    assert_eq!(hosted.next(), Request::Alert(crate::Alert::Finished));
+    assert_eq!(hosted.next(), Request::Resting(true));
+    // Another terminal has the last turn on its screen again.
+    let terminal = hosted.terminal();
+    terminal.until(|down| {
+        matches!(down, Down::Frame { text, .. } if text.contains("go") && text.contains("the answer"))
+    });
+}
+
+#[test]
+fn an_ordinary_session_goes_with_its_terminal() {
+    let hosted = Hosted::new(false);
+    let terminal = hosted.terminal();
+    terminal.shows("Ask, or / for commands");
+    let detach = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL);
+    terminal.up(Up::Key(detach));
+    terminal.shows("only a session started with --detachable");
+    terminal.up(Up::Gone);
+    assert_eq!(hosted.next(), Request::Lost);
+}
+
+#[test]
+fn what_was_said_last_is_heard_before_the_end() {
+    let hosted = Hosted::new(true);
+    let terminal = hosted.terminal();
+    terminal.shows("Ask, or / for commands");
+    terminal.enter("wait");
+    terminal.enter("/quit");
+    assert_eq!(hosted.next(), Request::Say("wait".into()));
+    assert_eq!(hosted.next(), Request::Quit);
+    terminal.until(|down| matches!(down, Down::Leave { farewell: Some(_) }));
+    hosted.ui.finish().over(3, Some("why".into()));
+    let (code, error) = (3, Some("why".into()));
+    terminal.until(|down| {
+        *down
+            == Down::Over {
+                code,
+                error: error.clone(),
+            }
+    });
+}
+
+fn control(c: char) -> Up {
+    Up::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL))
+}
+
+#[test]
+fn what_comes_back_while_the_editor_is_open_is_kept() {
+    let hosted = Hosted::new(true);
+    let terminal = hosted.terminal();
+    terminal.shows("Ask, or / for commands");
+    terminal.enter("first");
+    assert_eq!(hosted.next(), Request::Say("first".into()));
+    hosted.ui.send(Event::TurnStarted);
+    "kept".chars().for_each(|c| terminal.key(c));
+    let tab = KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE);
+    terminal.up(Up::Key(tab));
+    "draft".chars().for_each(|c| terminal.key(c));
+    terminal.up(control('g'));
+    // Typed before the editor had the terminal: for the draft as it is after that.
+    terminal.enter("!");
+    terminal.until(|down| *down == Down::Editor("draft".into()));
+    let (end, unread) = (End::Failed, vec!["unread".into()]);
+    hosted.ui.send(Event::TurnEnded { end, unread });
+    let (text, size) = ("edited\n".into(), (80, 30));
+    terminal.up(Up::Edited { text, size });
+    let said = "unread\nkept\nedited!";
+    loop {
+        match hosted.next() {
+            Request::Say(text) => break assert_eq!(text, said),
+            Request::Alert(_) | Request::Resting(_) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_draft_outlasts_the_terminal_whose_editor_has_it() {
+    let hosted = Hosted::new(true);
+    let old = hosted.terminal();
+    old.shows("Ask, or / for commands");
+    "draft".chars().for_each(|c| old.key(c));
+    old.up(control('g'));
+    old.until(|down| matches!(down, Down::Editor(_)));
+    let new = hosted.comes(true);
+    new.here();
+    new.shows("draft");
+    let (text, size) = ("written in the old one".into(), (80, 30));
+    old.up(Up::Edited { text, size });
+    new.shows("written in the old one");
+}
+
+#[test]
+fn a_visitor_sees_what_happened_before_their_prompt() {
+    let hosted = Hosted::new(true);
+    let first = hosted.terminal();
+    first.shows("Ask, or / for commands");
+    first.enter("go");
+    assert_eq!(hosted.next(), Request::Say("go".into()));
+    hosted.ui.send(Event::TurnStarted);
+    first.up(Up::Gone);
+    hosted.ui.entrance.release(first.number);
+    hosted.ui.send(Event::Error("no such luck".into()));
+    let (end, unread) = (End::Failed, vec![]);
+    hosted.ui.send(Event::TurnEnded { end, unread });
+    let second = hosted.comes(false);
+    let prompt = Input::Prompt(second.number, "again".into());
+    second.inbox.send(prompt).unwrap();
+    second.here();
+    second.until(|down| {
+        matches!(down, Down::Frame { text, .. }
+            if text.contains("no such luck") && text.contains("again"))
+    });
+}
+
+#[test]
+fn whole_messages_are_shown_again() {
+    let hosted = Hosted::new(true);
+    let first = hosted.terminal();
+    first.shows("Ask, or / for commands");
+    // Each answer is printed in many pieces.
+    for turn in 1..=8 {
+        hosted.ui.send(Event::TurnStarted);
+        first.enter(&format!("question {turn}"));
+        let answer: Vec<String> = (1..=30).map(|n| format!("part {turn}-{n}.")).collect();
+        for part in &answer {
+            hosted.ui.send(Event::Text(format!("{part}\n\n")));
+        }
+        hosted.ui.send(Event::Answer(answer.join("\n\n")));
+        let end = End::Done;
+        hosted.ui.send(Event::TurnEnded {
+            end,
+            unread: vec![],
+        });
+        first.shows(&format!("part {turn}-30."));
+    }
+    first.up(Up::Gone);
+    hosted.ui.entrance.release(first.number);
+    let second = hosted.terminal();
+    let Down::Frame { text, .. } = second
+        .until(|down| matches!(down, Down::Frame { text, .. } if text.contains("part 8-30.")))
+    else {
+        panic!("no frame");
+    };
+    // Twelve messages before the last turn.
+    let whole = |turn: usize| {
+        text.contains(&format!("part {turn}-1.")) && text.contains(&format!("part {turn}-30."))
+    };
+    assert!((3..=8).all(whole), "{text}");
+}
+
+#[test]
+fn a_card_that_looks_like_the_last_one_takes_keys_too() {
+    let hosted = Hosted::new(true);
+    let terminal = hosted.terminal();
+    terminal.shows("Ask, or / for commands");
+    hosted.ask();
+    // The frame that shows the first is on its way while another takes its place.
+    let card = loop {
+        let down = terminal.downs.recv_timeout(SOON).unwrap();
+        if let Down::Frame { number, text } = down {
+            if text.contains("Run this command?") {
+                break number;
+            }
+            terminal.up(Up::Drawn(number));
+        }
+    };
+    hosted.ui.send(Event::Withdrawn { id: 1 });
+    hosted.ui.send(Event::Ask(Ask {
+        id: 2,
+        title: "Run this command?".into(),
+        subject: Subject::Command("make".into()),
+        facts: vec![],
+    }));
+    terminal.up(Up::Drawn(card));
+    terminal.shows("enter choose");
+    terminal.key('1');
+    let answer = Request::Answer {
+        id: 2,
+        allow: true,
+        why: None,
+    };
+    assert_eq!(hosted.next(), answer);
+}

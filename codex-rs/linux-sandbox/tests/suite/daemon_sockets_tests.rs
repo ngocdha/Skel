@@ -93,6 +93,8 @@ fn private_tmp_fixture() {
     );
     let mut command = std::process::Command::new("/tmp/sandbox");
     command
+        // The mask is what this checks, so the filter must let sockets through.
+        .arg("--allow-unix-sockets")
         .args(["--sandbox-policy-cwd", "/tmp", "--permission-profile"])
         .arg(serde_json::to_string(&profile).unwrap())
         .arg("--")
@@ -330,6 +332,7 @@ if sys.argv[6] == 'host-proc' and not os.path.isdir('/run/WSL'):
     for proc_mode in ["fresh-proc", "host-proc"] {
         let mut command = tokio::process::Command::new(codex_linux_sandbox_exe());
         command
+            .arg("--allow-unix-sockets")
             .arg("--sandbox-policy-cwd")
             .arg(workspace.path())
             .arg("--permission-profile")

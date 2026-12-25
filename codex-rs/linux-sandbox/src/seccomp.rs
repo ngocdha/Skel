@@ -38,7 +38,7 @@ use seccompiler::apply_filter;
 ///
 /// This function is responsible for:
 /// - enabling `PR_SET_NO_NEW_PRIVS` when restrictions apply, and
-/// - installing seccomp restrictions for network isolation and VM sockets.
+/// - installing seccomp restrictions for network isolation, VM sockets and Unix sockets.
 ///
 /// Filesystem restrictions are normally handled by bubblewrap. The legacy
 /// Landlock implementation is only selected by `apply_landlock_fs`.
@@ -49,6 +49,7 @@ pub(crate) fn apply_sandbox_policies_to_current_thread(
     apply_landlock_fs: bool,
     managed_network: Option<&ManagedNetworkSandboxContext>,
     proxy_routing: Option<ProxyRouting>,
+    allow_unix_sockets: bool,
 ) -> Result<()> {
     let network_seccomp_mode = network_seccomp_mode(
         network_sandbox_policy,
@@ -75,7 +76,11 @@ pub(crate) fn apply_sandbox_policies_to_current_thread(
     }
 
     if let Some(mode) = network_seccomp_mode {
-        install_network_seccomp_filter_on_current_thread(mode, managed_network)?;
+        install_network_seccomp_filter_on_current_thread(
+            mode,
+            managed_network,
+            allow_unix_sockets,
+        )?;
     }
 
     if apply_landlock_fs && !file_system_sandbox_policy.has_full_disk_write_access() {
@@ -183,9 +188,14 @@ fn install_filesystem_landlock_rules_on_current_thread(
 ///
 /// The filter is applied to the current thread so only the sandboxed child
 /// inherits it.
+///
+/// Programs outside the sandbox listen on Unix sockets, and some start others for whoever asks: the
+/// systemd user manager, D-Bus, Docker. So a command gets none, unless the user allows them with
+/// `allow_unix_sockets`. The proxy mode has a grant of its own in `managed_network`.
 fn install_network_seccomp_filter_on_current_thread(
     mode: NetworkSeccompMode,
     managed_network: Option<&ManagedNetworkSandboxContext>,
+    allow_unix_sockets: bool,
 ) -> std::result::Result<(), SandboxErr> {
     fn deny_syscall(rules: &mut BTreeMap<i64, Vec<SeccompRule>>, nr: i64) {
         add_syscall_rules(rules, nr, vec![]); // empty rule vec = unconditional match
@@ -222,6 +232,41 @@ fn install_network_seccomp_filter_on_current_thread(
             }
         }
         rules.insert(nr, syscall_rules);
+    }
+
+    let domain = |op, domain: i32| {
+        SeccompCondition::new(
+            0, // first argument (domain)
+            SeccompCmpArgLen::Dword,
+            op,
+            domain as u64,
+        )
+    };
+    let unix_sockets_allowed = match mode {
+        NetworkSeccompMode::ProxyRouted(_) => {
+            managed_network.is_some_and(|context| context.dangerously_allow_all_unix_sockets)
+        }
+        NetworkSeccompMode::Restricted | NetworkSeccompMode::VmSocketRestricted => {
+            allow_unix_sockets
+        }
+    };
+    // Connected pairs stay for communication between related processes. A datagram pair does not:
+    // its ends can still send to any address. Linux makes a raw one a datagram one.
+    let mut unix_pair_rules = Vec::new();
+    if !unix_sockets_allowed {
+        /// The type without `SOCK_CLOEXEC` and `SOCK_NONBLOCK`, as the kernel masks it.
+        const SOCK_TYPE_MASK: u64 = 0xf;
+        for kind in [libc::SOCK_DGRAM, libc::SOCK_RAW] {
+            unix_pair_rules.push(SeccompRule::new(vec![
+                domain(SeccompCmpOp::Eq, libc::AF_UNIX)?,
+                SeccompCondition::new(
+                    1, // second argument (type)
+                    SeccompCmpArgLen::Dword,
+                    SeccompCmpOp::MaskedEq(SOCK_TYPE_MASK),
+                    kind as u64,
+                )?,
+            ])?);
+        }
     }
 
     // Build rule map.
@@ -261,17 +306,17 @@ fn install_network_seccomp_filter_on_current_thread(
             deny_syscall(&mut rules, libc::SYS_getsockopt);
             deny_syscall(&mut rules, libc::SYS_setsockopt);
 
-            // For `socket` we allow AF_UNIX (arg0 == AF_UNIX) and deny
-            // everything else.
-            let unix_only_rule = SeccompRule::new(vec![SeccompCondition::new(
-                0, // first argument (domain)
-                SeccompCmpArgLen::Dword,
-                SeccompCmpOp::Ne,
-                libc::AF_UNIX as u64,
-            )?])?;
-
-            add_syscall_rules(&mut rules, libc::SYS_socket, vec![unix_only_rule.clone()]);
-            add_syscall_rules(&mut rules, libc::SYS_socketpair, vec![unix_only_rule]);
+            // Only Unix sockets are left, and of those only pairs unless the
+            // user allows more: `sendmsg` still works, and reaches any
+            // datagram socket.
+            let unix_only_rule = SeccompRule::new(vec![domain(SeccompCmpOp::Ne, libc::AF_UNIX)?])?;
+            if unix_sockets_allowed {
+                add_syscall_rules(&mut rules, libc::SYS_socket, vec![unix_only_rule.clone()]);
+            } else {
+                deny_syscall(&mut rules, libc::SYS_socket);
+            }
+            unix_pair_rules.push(unix_only_rule);
+            add_syscall_rules(&mut rules, libc::SYS_socketpair, unix_pair_rules);
         }
         NetworkSeccompMode::ProxyRouted(routing) => {
             // In proxy-routed mode we allow IP sockets in the isolated
@@ -292,7 +337,7 @@ fn install_network_seccomp_filter_on_current_thread(
                     libc::AF_INET6 as u64,
                 )?,
             ];
-            if managed_network.is_some_and(|context| context.dangerously_allow_all_unix_sockets) {
+            if unix_sockets_allowed {
                 denied_socket_conditions.push(SeccompCondition::new(
                     0,
                     SeccompCmpArgLen::Dword,
@@ -334,21 +379,21 @@ fn install_network_seccomp_filter_on_current_thread(
                 libc::AF_UNIX as u64,
             )?])?;
             add_syscall_rules(&mut rules, libc::SYS_socket, socket_rules);
-            add_syscall_rules(
-                &mut rules,
-                libc::SYS_socketpair,
-                vec![deny_non_unix_socketpair],
-            );
+            unix_pair_rules.push(deny_non_unix_socketpair);
+            add_syscall_rules(&mut rules, libc::SYS_socketpair, unix_pair_rules);
         }
         NetworkSeccompMode::VmSocketRestricted => {
-            let deny_vsock = SeccompRule::new(vec![SeccompCondition::new(
-                0,
-                SeccompCmpArgLen::Dword,
-                SeccompCmpOp::Eq,
-                libc::AF_VSOCK as u64,
-            )?])?;
-            add_syscall_rules(&mut rules, libc::SYS_socket, vec![deny_vsock.clone()]);
-            add_syscall_rules(&mut rules, libc::SYS_socketpair, vec![deny_vsock]);
+            let deny_vsock = SeccompRule::new(vec![domain(SeccompCmpOp::Eq, libc::AF_VSOCK)?])?;
+            let mut socket_rules = vec![deny_vsock.clone()];
+            if !unix_sockets_allowed {
+                socket_rules.push(SeccompRule::new(vec![domain(
+                    SeccompCmpOp::Eq,
+                    libc::AF_UNIX,
+                )?])?);
+            }
+            add_syscall_rules(&mut rules, libc::SYS_socket, socket_rules);
+            unix_pair_rules.push(deny_vsock);
+            add_syscall_rules(&mut rules, libc::SYS_socketpair, unix_pair_rules);
         }
     }
 

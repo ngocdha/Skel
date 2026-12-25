@@ -13,7 +13,9 @@ import os
 import pty
 import re
 import select
+import shlex
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -43,11 +45,15 @@ DARK = b"\x1b]11;rgb:1212/1212/1010\x1b\\\x1b[?62;c"
 # What a terminal must not be sent by a model, a command or a server.
 HOSTILE = "\x1b]52;c;aG9zdGlsZQ==\x07\x1b[2Jhostile\u202eend"
 STYLES = re.compile(r"\x1b\[[0-9;]*m")
-# The interface's own: cursor moves, erasing, modes, the title and its two questions.
+# The interface's own: cursor moves, erasing, modes, the title, an alert and its two questions.
+TITLE = r"\x1b\]0;([^\x07\x1b]*)\x07"
+ALERT = r"\x1b\]9;Skel [^\x07\x1b]*\x07"
 OWN = re.compile(
-    r"\x1b\[(?:[0-9;]*[ABCDHJKm]|\?(?:25|2004|2026)[hl]|[<>]1u|2[23];0t|c)"
-    r"|\x1b\]0;[^\x07\x1b]*\x07|\x1b\]11;\?\x1b\\"
+    r"\x1b\[(?:[0-9;]*[ABCDHJKm]|\?(?:25|1004|2004|2026)[hl]|[<>]1u|2[23];0t|c)"
+    rf"|{TITLE}|{ALERT}|\x1b\]11;\?\x1b\\"
 )
+# What a terminal says when its window loses the focus and gets it.
+AWAY, BACK = "\x1b[O", "\x1b[I"
 
 # Takes the terminal for its session, then becomes the command.
 OWN_TERMINAL = """import fcntl, os, sys, termios
@@ -94,23 +100,31 @@ class Session:
         owned=False,
         editor=None,
         config="",
+        profile="freehand",
+        cwd=None,
+        env=None,
     ):
         self.env = json.loads((root / "env.json").read_text())
         if term:
             self.env["TERM"] = term
-        if editor:
-            self.env["VISUAL"] = editor
+        # Never the machine's own, which would wait for a person.
+        self.env["VISUAL"] = editor or "true"
         if config:
             with (Path(self.env["SKEL_HOME"]) / "config.toml").open("a") as file:
                 file.write(config)
-        self.cwd = root / "work"
+        self.env.update(env or {})
+        self.cwd = cwd or root / "work"
         self.server = server
         self.raw = b""
+        # Skel took the terminal, and has to give it back as it was.
+        self.took = False
         self.found = []
         self.master, self.slave = pty.openpty()
         fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", *SIZE, 0, 0))
         self.modes = termios.tcgetattr(self.slave)
-        command = [cli.binary, *arguments, "--profile", "freehand"]
+        command = [cli.binary, *arguments]
+        if profile:
+            command += ["--profile", profile]
         if owned:
             # Closing a terminal hangs up on the session that owns it. macOS also takes
             # an owned one away as its session ends, so its modes could not be read.
@@ -149,7 +163,17 @@ class Session:
             )
             self.pump(0.05)
 
+    def titles(self):
+        """The window's titles since the last `forget`, in order."""
+        return re.findall(TITLE, self.raw.decode(errors="replace"))
+
+    def alerts(self):
+        """The notifications and bells since then. A title ends in a bell too."""
+        left = re.sub(TITLE, "", self.raw.decode(errors="replace"))
+        return [a[4:-1] or "bell" for a in re.findall(rf"{ALERT}|\x07", left)]
+
     def forget(self):
+        self.took |= b"\x1b[?2004h" in self.raw
         self.raw = b""
 
     def size(self, rows, columns):
@@ -168,6 +192,7 @@ class Session:
         while self.proc.poll() is None and time.monotonic() < end:
             self.pump(0.05)
         self.pump(0.1)
+        self.took |= b"\x1b[?2004h" in self.raw
         require(
             self.proc.poll() == code,
             f"exit {self.proc.poll()}, not {code}: {self.text[-600:]!r}",
@@ -176,13 +201,19 @@ class Session:
             termios.tcgetattr(self.slave) == self.modes,
             "the terminal's modes were not restored",
         )
-        for on, off in ((b"\x1b[?2004h", b"\x1b[?2004l"), (b"\x1b[>1u", b"\x1b[<1u")):
+        for on, off in (
+            (b"\x1b[?2004h", b"\x1b[?2004l"),
+            (b"\x1b[?1004h", b"\x1b[?1004l"),
+            (b"\x1b[>1u", b"\x1b[<1u"),
+        ):
             require(
-                self.raw.rfind(off) > self.raw.rfind(on),
+                not self.took or self.raw.rfind(off) > self.raw.rfind(on),
                 f"{on!r} was left on",
             )
         require(
-            self.raw.rfind(b"\x1b[?25h") > self.raw.rfind(b"\x1b[?25l"), "no cursor"
+            not self.took
+            or self.raw.rfind(b"\x1b[?25h") > self.raw.rfind(b"\x1b[?25l"),
+            "no cursor",
         )
 
     def leave(self):
@@ -542,6 +573,398 @@ def resume(start):
     s.leave()
 
 
+def title(start):
+    """The window's title says what the session is at, and outlasts the editor."""
+    s = start(
+        [run("echo yes > yes.txt", **ESCALATED), "Done.", (400, encode({}))],
+        editor="true",
+    )
+    s.until(READY)
+    require(s.titles() == ["╱ skel · work"], f"at the start: {s.titles()}")
+    asked = s.raw.index(b"\x1b]11;?")
+    require(s.raw.index(b"\x1b[?1004h") > asked, "a focus report could cut the answer")
+    # The editor, then a suspend, which returns at once where no shell can continue it.
+    for key in ("\x07", "\x1a"):
+        s.forget()
+        s.key(key)
+        s.pump(0.7)
+        require(s.titles() == ["╱ skel · work"], f"after {key!r}: {s.titles()}")
+        modes = re.findall(rb"\x1b\[\?1004[hl]", s.raw)
+        require(modes == [b"\x1b[?1004l", b"\x1b[?1004h"], f"focus modes: {modes}")
+    s.forget()
+    s.say("go")
+    s.until("enter choose")
+    s.key("1")
+    s.until("Done.", "✓")
+    s.pump(0.3)
+    s.key("x\x15")
+    s.pump(0.3)
+    expected = ["● working", "▲ needs you", "● working", "✓ done", "╱ skel"]
+    expected = [f"{at} · work" for at in expected]
+    require(s.titles() == expected, f"{s.titles()}")
+    s.forget()
+    s.say("fail")
+    s.until("failed after")
+    s.pump(0.3)
+    require(s.titles()[-1] == "✗ failed · work", f"{s.titles()}")
+    s.leave()
+    s.clean()
+    s = start(["Unused."], env={"STY": "1.screen"})
+    s.until(READY)
+    require(s.titles() == ["/ skel - work"], f"under GNU Screen: {s.titles()}")
+    s.leave()
+
+
+GHOSTTY = {"TERM_PROGRAM": "ghostty"}
+
+
+def alerts(start):
+    """An approval and a turn's end alert a person who looks elsewhere, once each."""
+    s = start(
+        [run("echo yes > yes.txt", **ESCALATED), "Done.", "Seen.", "Unknown."],
+        env=GHOSTTY,
+    )
+    s.until(READY)
+    s.say("a secret prompt")
+    s.key(AWAY)
+    s.until("Run this command?")
+    s.pump(2)
+    asked = "Skel needs your approval in work"
+    require(s.alerts() == [asked], f"while a card waited: {s.alerts()}")
+    s.forget()
+    s.key("1")
+    s.until("Done.")
+    s.pump(2)
+    require(s.alerts() == ["Skel is done in work"], f"at the end: {s.alerts()}")
+    s.forget()
+    s.key(BACK)
+    s.say("again")
+    s.until("Seen.")
+    s.pump(1.5)
+    # The window says nothing of its focus after the editor, so it counts as looked at.
+    s.key(AWAY)
+    s.key("\x07")
+    s.pump(0.5)
+    s.say("more")
+    s.until("Unknown.")
+    s.pump(1.5)
+    require(s.alerts() == [], f"while looked at: {s.alerts()}")
+    s.leave()
+    s.clean()
+
+
+def queued(start):
+    """A turn that a kept message follows at once is no reason to call the person."""
+
+    def slowly(_request):
+        time.sleep(2.5)
+        return "Second."
+
+    s = start([run("sleep 1; echo one"), "First.", slowly], env=GHOSTTY)
+    s.until(READY)
+    s.say("one")
+    s.until("Working")
+    s.key("two\t")
+    s.key(AWAY)
+    s.until("First.")
+    s.pump(1.8)
+    require(s.alerts() == [], f"between two turns: {s.alerts()}")
+    s.until("Second.")
+    s.pump(1.5)
+    require(s.alerts() == ["Skel is done in work"], f"at the end: {s.alerts()}")
+    s.leave()
+
+
+def bells(start):
+    """Settings choose the sequence and the kinds, and a multiplexer gets the bell."""
+    away = "[tui]\nnotifications = {}\nnotification_condition = '{}'\n"
+    s = start(["One."], env={**GHOSTTY, "TMUX": "/x,1,0"})
+    s.until(READY)
+    s.say("go")
+    s.key(AWAY)
+    s.until("One.")
+    s.pump(1.5)
+    require(s.alerts() == ["bell"], f"in tmux: {s.alerts()}")
+    s.leave()
+    s = start(
+        ["Two."],
+        env=GHOSTTY,
+        config=away.format("['approval-requested']", "always"),
+    )
+    s.until(READY)
+    s.say("go")
+    s.until("Two.")
+    s.pump(1.5)
+    require(s.alerts() == [], f"a kind left out: {s.alerts()}")
+    s.leave()
+
+
+def told(path, timeout=5):
+    """What an alert command wrote."""
+    end = time.monotonic() + timeout
+    while not path.exists() and time.monotonic() < end:
+        time.sleep(0.05)
+    time.sleep(0.1)
+    return path.read_text() if path.exists() else ""
+
+
+def alert_command(start):
+    """The user's command hears of the event and the folder. A project names none."""
+    s = start(["Unused."])
+    s.close()
+    root = s.cwd.parent
+    said, ran = root / "said", s.cwd / "ran"
+    (s.cwd / ".codex").mkdir()
+    project = s.cwd / ".codex/config.toml"
+    project.write_text(f"[skel]\nalert_command = ['/usr/bin/touch', '{ran}']\n")
+    always = "[tui]\nnotifications = false\nnotification_condition = 'always'\n"
+    s = start(["One."], config=always)
+    s.until("unsupported project-local config keys")
+    s.say("a secret prompt")
+    s.until("One.")
+    s.pump(2)
+    s.leave()
+    require(not ran.exists(), "a project's alert command ran")
+    require(s.alerts() == [], f"the terminal was told: {s.alerts()}")
+    script = f"echo $SKEL_ALERT $SKEL_ALERT_FOLDER $# ${{PWD##*/}} >> {said}; env > {said}.env"
+    own = f"[skel]\nalert_command = ['/bin/sh', '-c', '{script}']\n"
+    s = start(
+        [run("echo yes > yes.txt", **ESCALATED), "Two."],
+        config=own,
+        env={"HOSTED_CHAT_API_KEY": "synthetic", "OTHER": "kept"},
+    )
+    s.until(READY)
+    s.say("a secret prompt")
+    s.until("enter choose")
+    s.pump(1.5)
+    require(told(said) == f"needs-approval {s.cwd} 0 home\n", f"told {told(said)!r}")
+    s.key("1")
+    s.until("Two.")
+    s.pump(1.5)
+    s.leave()
+    lines = told(said).splitlines()
+    require(lines[1:] == [f"finished {s.cwd} 0 home"], f"told {lines}")
+    env = Path(f"{said}.env").read_text()
+    require("OTHER=kept" in env, "the environment was not read")
+    for hidden in ("HOSTED_CHAT_API_KEY", "CODEX_HOME", "secret"):
+        require(hidden not in env, f"the command was told {hidden}")
+    require(not ran.exists(), "a project's alert command ran")
+
+
+def batch(s, *arguments, code=0):
+    """Runs Skel unattended in the case's folder."""
+    done = subprocess.run(
+        [s.proc.args[0], "--profile", "freehand", *arguments],
+        cwd=s.cwd,
+        env=s.env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    require(done.returncode == code, f"{arguments}: {done.returncode} {done.stderr}")
+    return done
+
+
+def latest(start):
+    """`resume` alone takes the last session of this folder and model, or says why not."""
+    none = "no saved session for this folder, provider and model"
+    s = start(["Unused."], arguments=("resume",))
+    s.exit(1)
+    require(none in s.text, "no word of a missing session")
+    s = start(["One.", "Two."])
+    s.until(READY)
+    s.say("first in the interface")
+    s.until("One.", "✓")
+    s.leave()
+    batch(s, "exec", "then unattended")
+    refused = batch(s, "resume", code=1).stderr
+    require("needs the session's ID" in refused, f"unattended: {refused}")
+    s = start(["Unused."], arguments=("resume", "--plain"))
+    s.exit(1)
+    require("needs the session's ID" in s.text, f"at the plain prompt: {s.text}")
+
+    s = start(["It was two."], arguments=("resume",))
+    s.until("then unattended", "Two.", "resumed", READY)
+    require("first in the interface" not in s.text, "an older session came back")
+    # Another terminal finds it open, and gets no older one in its place.
+    other = start(["Unused."], arguments=("resume",))
+    other.exit(1)
+    require("resume the latest session, " in other.text, f"{other.text[-400:]!r}")
+    require("already has an active writer" in other.text, f"{other.text[-400:]!r}")
+    s.leave()
+
+    home = Path(s.env["SKEL_HOME"])
+    profile = (home / "freehand.config.toml").read_text()
+    (home / "other.config.toml").write_text('model = "other-model"\n' + profile)
+    s = start(["Unused."], arguments=("resume",), profile="other")
+    s.exit(1)
+    require(none in s.text, f"another model's session: {s.text[-400:]!r}")
+    # The same model with another profile is chosen, and then refused by name.
+    (home / "strict.config.toml").write_text('sandbox_mode = "read-only"\n' + profile)
+    s = start(["Unused."], arguments=("resume",), profile="strict")
+    s.exit(1)
+    require("resume the latest session, " in s.text, f"{s.text[-400:]!r}")
+
+
+def earlier(start):
+    """The user says how much of a resumed session shows again."""
+    s = start(["Answer one.", "Answer two."])
+    s.until(READY)
+    for prompt, answer in (("ask one", "Answer one."), ("ask two", "Answer two.")):
+        s.say(prompt)
+        s.until(answer, "✓")
+        s.pump(0.3)
+        s.forget()
+    s.leave()
+    s = start(["Unused."], arguments=("resume",), config="[skel]\nearlier_messages = 1\n")
+    s.until("Answer two.", "resumed", READY)
+    require("ask two" not in s.text, "more than one message showed")
+    s.leave()
+    config = Path(s.env["SKEL_HOME"]) / "config.toml"
+    config.write_text(config.read_text().replace("messages = 1", "messages = 0"))
+    s = start(["Unused."], arguments=("resume",))
+    s.until("resumed", READY)
+    require("Answer" not in s.text, "a message showed")
+    s.leave()
+
+
+def worktree(start):
+    """A branch gets a worktree, which the resume hint names and a later start reuses."""
+    s = start(["Unused."])
+    s.close()
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost"]
+    for args in (["add", "."], ["commit", "-qm", "first"]):
+        subprocess.run([*git, *args], cwd=s.cwd, env=s.env, check=True)
+    s = start([run("echo there > there.txt"), "Made."], arguments=("--worktree", "fix/one"))
+    s.until("for a new branch", READY)
+    s.say("go")
+    s.until("Made.", "✓")
+    s.leave()
+    # The hint is one command that a shell takes back.
+    hint = re.findall(r"Resume this session: skel (resume [^\r\n]*)", s.text)[-1]
+    arguments = shlex.split(hint)
+    require("--cd" in arguments, f"no folder in the hint: {hint}")
+    place = Path(arguments[arguments.index("--cd") + 1])
+    require(place.parent.parent.name == "home-worktrees", f"in {place}")
+    require((place / "there.txt").exists(), "the command ran elsewhere")
+    require(not (s.cwd / "there.txt").exists(), "the command ran in the main checkout")
+    at = arguments.index("--profile")
+    del arguments[at : at + 2]
+    for again in (arguments, ("resume", "--worktree", "fix/one")):
+        s = start(["Unused."], arguments=again)
+        s.until("Made.", "resumed", READY)
+        require("Making a worktree" not in s.text, "another worktree was made")
+        s.leave()
+    # From the worktree itself no folder is needed.
+    s = start(["Again."], arguments=("resume",), cwd=place)
+    s.until("Made.", READY)
+    s.leave()
+    require("--cd" not in s.text.split("Resume this session")[-1], "a folder too many")
+    subprocess.run(
+        ["git", "config", "filter.x.smudge", "touch ran"], cwd=s.cwd, env=s.env, check=True
+    )
+    s = start(["Unused."], arguments=("--worktree", "two"))
+    s.exit(1)
+    require("worktree add --no-track -b two" in s.text, f"{s.text[-600:]!r}")
+    s = start(["Unused."], arguments=("--worktree", "three"), profile="missing")
+    s.exit(1)
+    branches = subprocess.check_output(["git", "branch"], cwd=s.cwd, env=s.env, text=True)
+    require("two" not in branches and "three" not in branches, f"left: {branches}")
+
+
+def services(start):
+    """With network on, a command reaches the internet and no program of the person's."""
+    s = start(["Unused."])
+    s.close()
+    door, wrote = s.cwd.parent / "door", s.cwd.parent / "wrote"
+    # Stands for systemd, D-Bus or Docker: outside the sandbox it does what it is asked to.
+    service = socket.socket(socket.AF_UNIX)
+    service.bind(str(door))
+    service.listen()
+    web = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        with contextlib.suppress(OSError):
+            while True:
+                service.accept()[0].close()
+                wrote.write_text("x")
+
+    threading.Thread(target=serve, daemon=True).start()
+    ask = (
+        "python3 -c 'import socket, sys\n"
+        "socket.create_connection((\"127.0.0.1\", int(sys.argv[1])), 5)\n"
+        "print(\"online\")\n"
+        "socket.socket(socket.AF_UNIX).connect(sys.argv[2])\n"
+        "print(\"asked\")' "
+        f"{web.getsockname()[1]} {door}"
+    )
+    network = "[sandbox_workspace_write]\nnetwork_access = true\n"
+    allowed = "[skel]\nallow_unix_sockets = true\n"
+    try:
+        # Each start adds to the same file.
+        for config, reached in ((network, False), (allowed, True)):
+            s = start([run(ask), "Tried."], config=config)
+            s.until(READY)
+            s.say("go")
+            s.until("Tried.", "✓")
+            said = "".join(
+                item["output"]
+                for item in s.server.requests[1]["input"]
+                if item["type"] == "function_call_output"
+            )
+            s.leave()
+            require("online" in said, f"no network: {said[-900:]}")
+            require(("asked" in said) == reached, f"{reached}: {said[-900:]}")
+            if not reached:
+                require("not permitted" in said, f"another error: {said[-900:]}")
+            time.sleep(0.2)
+            require(wrote.exists() == reached, f"the service was asked: {not reached}")
+    finally:
+        service.close()
+        web.close()
+
+
+def shared(start):
+    """A linked worktree's session cannot write the repository it shares, where hooks are."""
+    s = start(["Unused."])
+    s.close()
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost"]
+    for args in (["add", "."], ["commit", "-qm", "first"]):
+        subprocess.run([*git, *args], cwd=s.cwd, env=s.env, check=True)
+    # The checkout is in a folder that commands may write.
+    main = s.cwd / ".git"
+    hook, config = main / "hooks/post-checkout", (main / "config").read_text()
+    tries = (
+        f"echo x > {s.cwd}/beside.txt; echo x > own.txt; git status --short; "
+        f"echo x > {hook}; echo x >> {main}/config; echo x > {main}/new; echo tried"
+    )
+    patch = f"*** Begin Patch\n*** Add File: {hook}\n+x\n*** End Patch"
+    s = start(
+        [run(tries), {"patch": patch, "call_id": "call_2"}, "Tried."],
+        arguments=("--worktree", "fix"),
+        config=f"[sandbox_workspace_write]\nwritable_roots = ['{s.cwd.parent}']\n",
+    )
+    s.until(READY)
+    s.say("go")
+    # Without the sandbox only the person could let the patch through.
+    end = time.monotonic() + 20
+    while "Tried." not in s.text and time.monotonic() < end:
+        s.pump(0.1)
+        if "enter choose" in s.text:
+            s.forget()
+            s.key("2")
+    s.until("Tried.", "✓")
+    said = json.dumps(s.server.requests[1]["input"])
+    s.leave()
+    require("?? own.txt" in said and "tried" in said, f"{said[-900:]}")
+    require((s.cwd / "beside.txt").exists(), "the check cannot fail")
+    require(said.count("Read-only file system") == 3 or sys.platform != "linux", said)
+    require(not hook.exists() and not (main / "new").exists(), "it wrote the repository")
+    require((main / "config").read_text() == config, "it wrote the configuration")
+
+
 def terminated(start):
     for name, code in (("SIGTERM", 130), ("SIGHUP", 130)):
         s = start([run(WAIT.format(name))])
@@ -630,6 +1053,16 @@ CASES = {
         editor,
         compact,
         resume,
+        title,
+        alerts,
+        queued,
+        bells,
+        alert_command,
+        latest,
+        earlier,
+        worktree,
+        shared,
+        services,
         terminated,
         closed,
         unused,
@@ -639,7 +1072,7 @@ CASES = {
 }
 
 
-def check(cli, name):
+def check(cli, name, cases=None):
     begun = time.monotonic()
     server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
     server.daemon_threads = True
@@ -668,7 +1101,7 @@ def check(cli, name):
                 return sessions[-1]
 
             try:
-                CASES[name](start)
+                (cases or CASES)[name](start)
             finally:
                 for session in sessions:
                     session.close()
@@ -678,17 +1111,20 @@ def check(cli, name):
     return {"case": name, "seconds": round(time.monotonic() - begun, 1)}
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(description=__doc__, cases=None):
+    cases = cases or CASES
+    # A shell starts a job in the background with it ignored, and so would Skel be.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    parser = argparse.ArgumentParser(description=description)
     add_cli_options(parser)
     parser.set_defaults(cli="skel")
-    parser.add_argument("--case", choices=CASES, action="append")
+    parser.add_argument("--case", choices=cases, action="append")
     args = parser.parse_args()
     cli = select_cli(parser, args)
-    names = args.case or list(CASES)
+    names = args.case or list(cases)
     failed = False
-    with ThreadPoolExecutor(4) as pool:
-        running = {name: pool.submit(check, cli, name) for name in names}
+    with ThreadPoolExecutor(min(8, os.cpu_count() or 4)) as pool:
+        running = {name: pool.submit(check, cli, name, cases) for name in names}
         for name, result in running.items():
             error = result.exception()
             failed |= error is not None

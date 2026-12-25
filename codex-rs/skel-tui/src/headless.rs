@@ -14,8 +14,11 @@ use crate::Event;
 use crate::Request;
 use crate::Session;
 use crate::Tool;
+use crate::Way;
 use crate::app::App;
+use crate::style::Paint;
 use crate::text::Line;
+use crate::wire::Look;
 
 const WIDTH: u16 = 80;
 
@@ -68,10 +71,13 @@ pub struct Shown {
 impl Headless {
     pub fn new(session: Session) -> Self {
         let now = Instant::now();
-        Self {
+        let mut own = Self {
             app: App::new(session, (WIDTH, 40), false, now),
             now,
-        }
+        };
+        // The first terminal.
+        own.come_back();
+        own
     }
 
     pub fn event(&mut self, event: Event) {
@@ -79,7 +85,7 @@ impl Headless {
     }
 
     pub fn paste(&mut self, text: &str) {
-        self.app.paste(text);
+        self.app.paste(text, self.now);
     }
 
     pub fn press(&mut self, key: Key) {
@@ -96,7 +102,32 @@ impl Headless {
 
     /// The rows are on the screen now.
     pub fn drawn(&mut self) {
-        self.app.card_drawn(self.now);
+        let front = self.app.front_card();
+        self.app.card_drawn(front, self.now);
+    }
+
+    /// The terminal goes, and the session goes on.
+    pub fn leave(&mut self) {
+        self.app.left();
+    }
+
+    /// Another terminal shows the session; what it prints first, as text.
+    pub fn come_back(&mut self) -> Vec<String> {
+        let look = Look {
+            size: (WIDTH, 40),
+            typed: String::new(),
+            paint: Paint::detect(None),
+            way: Way::Bell,
+            ascii: false,
+            tmux: false,
+        };
+        self.app.shown_on(&look, self.now);
+        self.printed()
+    }
+
+    /// Whether the interface has nothing left to wait for.
+    pub fn resting(&self) -> bool {
+        self.app.resting()
     }
 
     /// Nothing is pressed for a while.

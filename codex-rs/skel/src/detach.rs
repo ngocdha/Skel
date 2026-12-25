@@ -1,0 +1,801 @@
+//! `--detachable`: a session that outlives its terminal.
+//!
+//! The process the person starts becomes the terminal alone. It starts itself again as the
+//! session's own process, in a session of its own where a closed terminal cannot reach it, and
+//! shows what that one draws. Each of these processes runs one session, and ends with it.
+//!
+//! Terminals that come back find it by a socket. The socket is in the folder that every sandbox
+//! hides from the commands it runs (`codex_uds`), and only the same user can open that. A command
+//! without a sandbox has the person's own rights, and this keeps nothing from it.
+
+use std::io;
+use std::io::Read;
+use std::io::Write;
+use std::os::fd::AsRawFd;
+use std::os::fd::FromRawFd;
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Duration;
+use std::time::Instant;
+use std::time::UNIX_EPOCH;
+
+use anyhow::Context;
+use anyhow::bail;
+use anyhow::ensure;
+use codex_core_api::ThreadId;
+use codex_uds::prepare_shared_daemon_socket_directory;
+use serde::Deserialize;
+use serde::Serialize;
+use sha2::Digest;
+use sha2::Sha256;
+use skel_tui::Claim;
+use skel_tui::Entrance;
+use skel_tui::Last;
+use skel_tui::Left;
+use skel_tui::Visitor;
+use skel_tui::WIRE;
+use tokio::sync::mpsc;
+
+use crate::Exit;
+use crate::terminal::Signals;
+use crate::terminal::Stop;
+
+/// The hidden first argument of the session's own process.
+pub const HOST: &str = "--host";
+/// What the session's own process ends with when another one has the session at this moment. That
+/// one may be about to end, or to open it to visitors.
+pub const AGAIN: u8 = 75;
+/// How long either side waits for a word of the other's before they know each other.
+const ANSWERS: Duration = Duration::from_secs(5);
+/// How long a session may take to end: Core gets ten seconds, and the turn before it three.
+const ENDS: Duration = Duration::from_secs(20);
+/// The longest first word taken. The prompt of a resume is in it.
+const WORD: usize = 16 << 20;
+
+/// `PATH` as the person's shell has it, before this process puts its helpers first.
+static PATH: Mutex<Option<std::ffi::OsString>> = Mutex::new(None);
+/// The first terminal, of the session's own process.
+static FIRST: Mutex<Option<UnixStream>> = Mutex::new(None);
+
+/// Runs before any thread. The session's own process gets its first terminal as its input, which
+/// no command may inherit.
+pub fn prepare() -> anyhow::Result<()> {
+    *lock(&PATH) = std::env::var_os("PATH");
+    if std::env::args_os().nth(1).as_deref() != Some(HOST.as_ref()) {
+        return Ok(());
+    }
+    let null = std::fs::File::open("/dev/null").context("open /dev/null")?;
+    // SAFETY: each call takes descriptors that are open, and the new one is owned here alone.
+    let stream = unsafe {
+        let own = libc::fcntl(0, libc::F_DUPFD_CLOEXEC, 3);
+        ensure!(own >= 0, "no terminal was handed over");
+        ensure!(libc::dup2(null.as_raw_fd(), 0) == 0, "let go of the input");
+        UnixStream::from(OwnedFd::from_raw_fd(own))
+    };
+    stream
+        .local_addr()
+        .context("--host is only for Skel itself")?;
+    *lock(&FIRST) = Some(stream);
+    Ok(())
+}
+
+fn lock<T>(of: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// `PATH` as the person's shell has it.
+pub fn path() -> Option<std::ffi::OsString> {
+    lock(&PATH).clone()
+}
+
+/// Whether this process is a session's own, which has no terminal itself.
+pub fn is_host() -> bool {
+    lock(&FIRST).is_some()
+}
+
+/// The first word on a connection. Both say it in this form whatever their versions are, so that
+/// one can always tell the other what is wrong, and stop it.
+#[derive(Debug, Serialize, Deserialize)]
+struct Hello {
+    wire: u32,
+    version: String,
+    want: Want,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "want", rename_all = "snake_case")]
+enum Want {
+    Attach(Visit),
+    Stop,
+    Status,
+}
+
+/// How a terminal comes to a session.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Visit {
+    pub profile: String,
+    /// Another terminal loses the session to this one.
+    pub take_over: bool,
+    /// Who comes over SSH, and takes the place of their own earlier connection.
+    pub visitor: Option<Visitor>,
+    /// Said for the person as they come in.
+    pub prompt: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Reply {
+    wire: u32,
+    version: String,
+    thread: String,
+    profile: String,
+    cwd: PathBuf,
+    /// Whether a terminal shows it, and when one last came or went, in seconds since 1970. What was
+    /// added after the first version has to be left out by one that does not know it.
+    #[serde(default)]
+    attached: bool,
+    #[serde(default)]
+    used: u64,
+    answer: Answer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Answer {
+    Welcome,
+    /// Another terminal has the session.
+    Busy,
+    /// The two cannot talk any further.
+    OtherWire,
+    OtherProfile,
+    /// The session ends now. The connection closes when it has.
+    Ending,
+    /// In answer to [`Want::Status`].
+    Runs,
+    /// The visitor is in another container than the session, or in a sandbox.
+    Refused,
+}
+
+/// What the session's own process says on its first terminal's connection, once.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Ready {
+    /// It runs, and the connection goes on as that of a terminal.
+    Started(String),
+    /// The session asked for runs in another process already.
+    Elsewhere(String),
+}
+
+fn say(to: &mut impl Write, word: &impl Serialize) -> io::Result<()> {
+    let mut line = serde_json::to_vec(word)?;
+    line.push(b'\n');
+    to.write_all(&line)
+}
+
+/// One line, and not a byte of what follows it.
+fn hear<T: for<'a> Deserialize<'a>>(from: &mut impl Read) -> io::Result<T> {
+    let mut line = vec![];
+    let mut byte = [0];
+    while line.len() < WORD {
+        from.read_exact(&mut byte)?;
+        if byte == *b"\n" {
+            return Ok(serde_json::from_slice(&line)?);
+        }
+        line.extend(byte);
+    }
+    Err(io::Error::other("the first word is too long"))
+}
+
+/// The sockets of one Skel home.
+struct Sockets {
+    folder: PathBuf,
+    /// The folder is the user's, not the home's, and two homes can hold the same session.
+    prefix: String,
+}
+
+impl Sockets {
+    fn new(home: &Path) -> anyhow::Result<Self> {
+        let home = home.canonicalize().context("resolve the Skel home")?;
+        let digest = Sha256::digest(home.as_os_str().as_encoded_bytes());
+        let folder = prepare_shared_daemon_socket_directory()
+            .context("prepare the folder for the session's socket")?;
+        Ok(Self {
+            folder,
+            prefix: format!("skel-{}-", &format!("{digest:x}")[..8]),
+        })
+    }
+
+    fn of(&self, thread: &ThreadId) -> PathBuf {
+        self.folder.join(format!("{}{thread}.sock", self.prefix))
+    }
+
+    fn all(&self) -> io::Result<Vec<ThreadId>> {
+        let names = std::fs::read_dir(&self.folder)?
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.file_name().into_string().ok());
+        let ids = names.filter_map(|name| {
+            let id = name.strip_prefix(&self.prefix)?.strip_suffix(".sock")?;
+            ThreadId::from_string(id).ok()
+        });
+        Ok(ids.collect())
+    }
+
+    /// Asks the session's process. `None` when there is none.
+    fn ask(&self, thread: &ThreadId, want: Want) -> anyhow::Result<Option<(UnixStream, Reply)>> {
+        let mut stream = match UnixStream::connect(self.of(thread)) {
+            Ok(stream) => stream,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(err) => return Err(err).context(format!("reach session {thread}")),
+        };
+        // macOS refuses it once the other side has closed, which the read then says.
+        let _ = stream.set_read_timeout(Some(ANSWERS));
+        let hello = Hello {
+            wire: WIRE,
+            version: env!("CARGO_PKG_VERSION").into(),
+            want,
+        };
+        // It can end between the two, which is as if it had not been there.
+        if say(&mut stream, &hello).is_err() {
+            return Ok(None);
+        }
+        let reply: Reply = match hear(&mut stream) {
+            Ok(reply) => reply,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(err) => return Err(err).context(format!("session {thread} does not answer")),
+        };
+        ensure!(
+            reply.thread == thread.to_string(),
+            "another session answers for {thread}"
+        );
+        ensure!(
+            reply.answer != Answer::Refused,
+            "session {thread} runs, but in another container than this command, or outside its \
+             sandbox"
+        );
+        // As above: most answers are the last word on their connection.
+        let _ = stream.set_read_timeout(None);
+        Ok(Some((stream, reply)))
+    }
+}
+
+/// Whether the session runs in a process of its own.
+pub async fn runs(home: &Path, thread: ThreadId) -> anyhow::Result<bool> {
+    // Without the folder no session runs. Core's own lock still keeps two from one session.
+    let Ok(sockets) = Sockets::new(home) else {
+        return Ok(false);
+    };
+    let asked = tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {
+        match sockets.ask(&thread, Want::Status)? {
+            Some((stream, reply)) if reply.answer == Answer::Ending => {
+                ended(&thread, stream)?;
+                Ok(false)
+            }
+            asked => Ok(asked.is_some()),
+        }
+    });
+    asked.await?
+}
+
+/// The sessions with this folder and profile that run without a terminal, and when each last had
+/// one, in seconds since 1970.
+pub async fn left(home: &Path, cwd: &Path, profile: &str) -> anyhow::Result<Vec<(ThreadId, u64)>> {
+    let Ok(sockets) = Sockets::new(home) else {
+        return Ok(vec![]);
+    };
+    let (cwd, profile) = (cwd.to_path_buf(), profile.to_string());
+    let asked = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let mut found = vec![];
+        for thread in sockets.all()? {
+            if let Ok(Some((_, reply))) = sockets.ask(&thread, Want::Status)
+                && (reply.cwd == cwd && reply.profile == profile)
+                && (reply.answer == Answer::Runs && !reply.attached)
+            {
+                found.push((thread, reply.used));
+            }
+        }
+        Ok(found)
+    });
+    asked.await?
+}
+
+/// Waits for the end of a session that said that it comes.
+fn ended(thread: &ThreadId, mut stream: UnixStream) -> anyhow::Result<()> {
+    ensure!(
+        closes(&mut stream),
+        "session {thread} did not end within {} seconds",
+        ENDS.as_secs()
+    );
+    Ok(())
+}
+
+/// Waits until the other side of `stream` has closed it, for as long as a session may take to end.
+fn closes(stream: &mut UnixStream) -> bool {
+    let deadline = Instant::now() + ENDS;
+    let mut rest = [0; 256];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        // It fails only where the other side has closed, and then the read waits for nothing.
+        let _ = stream.set_read_timeout(Some(left));
+        match stream.read(&mut rest) {
+            Ok(0) => return true,
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err) => return err.kind() == io::ErrorKind::ConnectionReset,
+        }
+    }
+}
+
+/// Shows the session in this terminal if it runs in a process of its own; whether it did.
+pub async fn attach(home: &Path, thread: ThreadId, visit: Visit) -> anyhow::Result<bool> {
+    let Ok(sockets) = Sockets::new(home) else {
+        return Ok(false);
+    };
+    let profile = visit.profile.clone();
+    let asked = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let Some((stream, reply)) = sockets.ask(&thread, Want::Attach(visit))? else {
+            return Ok(None);
+        };
+        if reply.answer == Answer::Ending {
+            ended(&thread, stream)?;
+            return Ok(None);
+        }
+        Ok(Some((stream, reply)))
+    });
+    let Some((stream, reply)) = asked.await?? else {
+        return Ok(false);
+    };
+    match reply.answer {
+        Answer::Welcome => {}
+        Answer::Busy => bail!(
+            "session {thread} is open in another terminal; `skel resume --take-over` moves it here"
+        ),
+        Answer::OtherProfile => bail!(
+            "session {thread} runs with --profile {}, not {profile}",
+            reply.profile
+        ),
+        Answer::OtherWire | Answer::Ending | Answer::Runs | Answer::Refused => bail!(
+            "session {thread} runs in Skel {}, which this Skel {} cannot show. It goes on. Open it \
+             with that version, or end it with `skel stop {thread}` and resume it here",
+            reply.version,
+            env!("CARGO_PKG_VERSION")
+        ),
+    }
+    show(home, &thread, stream).await?;
+    Ok(true)
+}
+
+/// Gives this process's terminal to the session at the other end of `stream`.
+async fn show(home: &Path, thread: &ThreadId, stream: UnixStream) -> anyhow::Result<()> {
+    let mut signals = Signals::new()?;
+    let (done, ended) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("skel-terminal".into())
+        .spawn(move || {
+            let _ = done.send(skel_tui::attach(stream));
+        })?;
+    let left = tokio::select! {
+        left = ended => left.context("the terminal's thread ended")?,
+        // The session goes on. Only this terminal leaves it.
+        stop = signals.recv() => {
+            skel_tui::restore();
+            return Err(stop.into_error());
+        }
+    };
+    match left.context("start the terminal interface")? {
+        Left::Over { code: 0, .. } | Left::Detached => Ok(()),
+        Left::Over { code, error } => Err(Exit { code, error }.into()),
+        Left::Taken => bail!("the session is open in another terminal now"),
+        Left::Vanished => bail!(
+            "the session's process ended without a word. What it said last is in {}. \
+             `skel resume` goes on from what it saved, unless a command was running",
+            log(home, thread).display()
+        ),
+    }
+}
+
+/// Ends the session's process, as Ctrl-C does an ordinary one. Without `thread`, that of the one
+/// session that runs in `folder`.
+pub async fn stop(home: &Path, thread: Option<ThreadId>, folder: &Path) -> anyhow::Result<()> {
+    let sockets = Sockets::new(home)?;
+    let folder = folder.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let thread = match thread {
+            Some(thread) => thread,
+            None => here(&sockets, &folder)?,
+        };
+        let Some((stream, _)) = sockets.ask(&thread, Want::Stop)? else {
+            bail!("session {thread} does not run in the background");
+        };
+        ended(&thread, stream)?;
+        println!("Stopped session {thread}");
+        Ok(())
+    })
+    .await?
+}
+
+/// The one session that runs in `folder`.
+fn here(sockets: &Sockets, folder: &Path) -> anyhow::Result<ThreadId> {
+    let folder = folder
+        .canonicalize()
+        .with_context(|| format!("resolve {}", folder.display()))?;
+    let mut found = vec![];
+    let mut elsewhere = 0;
+    for thread in sockets.all()? {
+        match sockets.ask(&thread, Want::Status) {
+            Ok(Some((_, reply))) if reply.cwd == folder => found.push(thread),
+            Ok(Some(_)) => elsewhere += 1,
+            // One that does not answer is not a reason to leave the others running.
+            Ok(None) | Err(_) => {}
+        }
+    }
+    match found.as_slice() {
+        [one] => Ok(*one),
+        [] => {
+            bail!("no session of this folder runs in the background ({elsewhere} in other folders)")
+        }
+        more => {
+            let ids: Vec<String> = more.iter().map(ToString::to_string).collect();
+            bail!(
+                "name one of the sessions of this folder: {}",
+                ids.join(", ")
+            )
+        }
+    }
+}
+
+/// Starts the session's own process with this one's arguments, and shows it here.
+pub async fn launch(home: &Path, exe: Option<PathBuf>, visit: Visit) -> anyhow::Result<()> {
+    let exe = exe.context("cannot tell where this Skel is")?;
+    let (mut mine, theirs) = UnixStream::pair()?;
+    let mut host = std::process::Command::new(exe);
+    host.arg(HOST)
+        .args(std::env::args_os().skip(1))
+        .stdin(OwnedFd::from(theirs))
+        .stdout(std::process::Stdio::null());
+    // Until the session runs, what goes wrong is said here.
+    match path() {
+        Some(path) => host.env("PATH", path),
+        None => host.env_remove("PATH"),
+    };
+    // SAFETY: `setsid` is async-signal-safe.
+    unsafe {
+        host.pre_exec(|| match libc::setsid() {
+            -1 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
+    let mut child = host.spawn().context("start the session's own process")?;
+    // Else this process would keep the other end open.
+    drop(host);
+    let first = tokio::task::spawn_blocking(move || match hear::<Ready>(&mut mine) {
+        Ok(ready) => {
+            if matches!(ready, Ready::Elsewhere(_)) {
+                // It has nothing left to do.
+                let _ = child.wait();
+            }
+            Ok((ready, mine))
+        }
+        // It said what was wrong itself.
+        Err(_) => Err(child.wait()),
+    });
+    let (ready, stream) = match first.await? {
+        Ok(ready) => ready,
+        Err(status) => {
+            let code = status.ok().and_then(|status| status.code()).unwrap_or(1);
+            let code = u8::try_from(code).unwrap_or(1);
+            return Err(Exit { code, error: None }.into());
+        }
+    };
+    match ready {
+        Ready::Started(thread) => {
+            let thread = ThreadId::from_string(&thread)?;
+            show(home, &thread, stream).await
+        }
+        Ready::Elsewhere(thread) => {
+            let thread = ThreadId::from_string(&thread)?;
+            if attach(home, thread, visit).await? {
+                return Ok(());
+            }
+            // It has just ended, and is there to be resumed now.
+            let code = AGAIN;
+            Err(Exit { code, error: None }.into())
+        }
+    }
+}
+
+/// Tells the first terminal that the session it asked for runs in another process.
+pub fn elsewhere(thread: &ThreadId) -> anyhow::Result<()> {
+    let mut first = lock(&FIRST).take().context("no terminal waits")?;
+    say(&mut first, &Ready::Elsewhere(thread.to_string()))?;
+    Ok(())
+}
+
+fn log(home: &Path, thread: &ThreadId) -> PathBuf {
+    home.join("detached").join(format!("{thread}.log"))
+}
+
+/// A session's own process, as the others see it.
+pub struct Host {
+    first: Option<UnixStream>,
+    log: PathBuf,
+    /// Where the error output goes once the session runs.
+    file: std::fs::File,
+    entrance: Option<Entrance>,
+    socket: Option<Socket>,
+    /// Those who asked it to stop. Each waits until its connection closes.
+    pub stops: mpsc::UnboundedReceiver<UnixStream>,
+    stopped: mpsc::UnboundedSender<UnixStream>,
+    waiting: Vec<UnixStream>,
+}
+
+/// The file of the socket. It goes with this, unless a later process has put its own there.
+struct Socket {
+    path: PathBuf,
+    inode: u64,
+    accepts: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        self.accepts.abort();
+        let own = std::fs::symlink_metadata(&self.path).is_ok_and(|file| file.ino() == self.inode);
+        if own {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+impl Host {
+    pub fn new(home: &Path, thread: &ThreadId) -> anyhow::Result<Self> {
+        let first = lock(&FIRST).take().context("no terminal waits")?;
+        let log = log(home, thread);
+        std::fs::create_dir_all(home.join("detached"))?;
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&log)
+            .with_context(|| format!("open {}", log.display()))?;
+        let (stopped, stops) = mpsc::unbounded_channel();
+        Ok(Self {
+            first: Some(first),
+            log,
+            file,
+            entrance: None,
+            socket: None,
+            stops,
+            stopped,
+            waiting: vec![],
+        })
+    }
+
+    /// Opens the session to its first terminal, and to those that come later.
+    pub fn open(
+        &mut self,
+        home: &Path,
+        session: &skel_tui::Session,
+        visitor: Option<Visitor>,
+        entrance: Entrance,
+    ) -> anyhow::Result<()> {
+        let mut first = self.first.take().context("no terminal waits")?;
+        // Core holds the session's lock, so no other process runs it: what is left is stale.
+        let thread = ThreadId::from_string(&session.thread_id)?;
+        let path = Sockets::new(home)?.of(&thread);
+        match std::fs::remove_file(&path) {
+            Err(err) if err.kind() != io::ErrorKind::NotFound => {
+                return Err(err).context(format!("remove {}", path.display()));
+            }
+            _ => {}
+        }
+        let listener = tokio::net::UnixListener::bind(&path)
+            .with_context(|| format!("listen at {}", path.display()))?;
+        let inode = std::fs::symlink_metadata(&path)?.ino();
+        let porter = Porter {
+            reply: Reply {
+                wire: WIRE,
+                version: env!("CARGO_PKG_VERSION").into(),
+                thread: session.thread_id.clone(),
+                profile: session.profile.clone(),
+                cwd: session.cwd.clone(),
+                attached: false,
+                used: 0,
+                answer: Answer::Runs,
+            },
+            entrance: entrance.clone(),
+            stopped: self.stopped.clone(),
+        };
+        self.socket = Some(Socket {
+            path,
+            inode,
+            accepts: tokio::spawn(porter.accept(listener)),
+        });
+        self.entrance = Some(entrance.clone());
+        // The session runs. From here on nothing of this process is seen but what it draws, and
+        // its descriptor would keep the person's terminal from closing.
+        // SAFETY: both descriptors are open.
+        let moved = unsafe { libc::dup2(self.file.as_raw_fd(), 2) };
+        ensure!(moved == 2, "move the error output");
+        // The person can have left while the session started.
+        say(&mut first, &Ready::Started(session.thread_id.clone()))
+            .map_err(|_| Stop::CtrlC.into_error())?;
+        if let Claim::Yes(number) = entrance.claim(visitor, false) {
+            entrance.attach(first, number, None)?;
+        }
+        Ok(())
+    }
+
+    /// Someone asked for the end. They hear when it has come.
+    pub fn stop(&mut self, stream: UnixStream) -> Stop {
+        self.waiting.push(stream);
+        Stop::Signal("skel stop")
+    }
+
+    /// The session is saved and its commands are stopped. The terminal that showed it is told how
+    /// it went, and whoever waited for the end can go on.
+    /// `whole` says that nothing went wrong on the way out.
+    pub fn over(self, last: Option<Last>, code: u8, error: Option<String>, whole: bool) {
+        // The session's lock is free now, so a new process can take the name.
+        drop(self.socket);
+        if let Some(last) = last {
+            last.over(code, error);
+        }
+        // A terminal ends its side once it has heard. One that is stuck is not waited for long.
+        let deadline = Instant::now() + ANSWERS;
+        while self.entrance.as_ref().is_some_and(Entrance::attached) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Someone asked for these ends, and was told. Before the session opened nothing went there.
+        if whole && matches!(code, 0 | 130) || self.entrance.is_none() {
+            let _ = std::fs::remove_file(&self.log);
+        }
+        drop(self.waiting);
+    }
+}
+
+/// Answers those who come to the socket.
+#[derive(Clone)]
+struct Porter {
+    reply: Reply,
+    entrance: Entrance,
+    stopped: mpsc::UnboundedSender<UnixStream>,
+}
+
+impl Porter {
+    async fn accept(self, listener: tokio::net::UnixListener) {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                // Too many open files, most likely. It passes.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            };
+            let Some(trusted) = trusted(&stream) else {
+                continue;
+            };
+            let own = self.clone();
+            // A visitor that says nothing keeps no other one waiting. Where no thread can be had
+            // the visitor goes, and the door stays.
+            let _ = std::thread::Builder::new()
+                .name("skel-visitor".into())
+                .spawn(move || {
+                    let Ok(stream) = stream.into_std() else {
+                        return;
+                    };
+                    let _ = own.greet(stream, trusted);
+                });
+        }
+    }
+
+    fn greet(self, mut stream: UnixStream, trusted: bool) -> io::Result<()> {
+        stream.set_nonblocking(false)?;
+        let _ = stream.set_read_timeout(Some(ANSWERS));
+        let _ = stream.set_write_timeout(Some(ANSWERS));
+        let hello: Hello = hear(&mut stream)?;
+        let used = self
+            .entrance
+            .used()
+            .and_then(|at| at.duration_since(UNIX_EPOCH).ok());
+        let answer = |answer| Reply {
+            answer,
+            attached: self.entrance.attached(),
+            used: used.map_or(0, |at| at.as_secs()),
+            ..self.reply.clone()
+        };
+        if !trusted {
+            let nothing = Reply {
+                profile: String::new(),
+                cwd: PathBuf::new(),
+                ..answer(Answer::Refused)
+            };
+            return say(&mut stream, &nothing);
+        }
+        let visit = match hello.want {
+            Want::Status if self.entrance.closed() => return ending(stream, &answer),
+            Want::Status => return say(&mut stream, &answer(Answer::Runs)),
+            Want::Stop => {
+                say(&mut stream, &answer(Answer::Ending))?;
+                let _ = self.stopped.send(stream);
+                return Ok(());
+            }
+            Want::Attach(_) if hello.wire != WIRE => {
+                return say(&mut stream, &answer(Answer::OtherWire));
+            }
+            Want::Attach(visit) => visit,
+        };
+        if visit.profile != self.reply.profile {
+            return say(&mut stream, &answer(Answer::OtherProfile));
+        }
+        match self.entrance.claim(visit.visitor, visit.take_over) {
+            Claim::Yes(number) => {
+                let welcomed = say(&mut stream, &answer(Answer::Welcome));
+                // They fail where the visitor has left already.
+                let _ = stream.set_read_timeout(None);
+                let _ = stream.set_write_timeout(None);
+                // Also when it left already: it holds the place until its connection is read out.
+                self.entrance
+                    .attach(stream, number, visit.prompt.filter(|_| welcomed.is_ok()))
+            }
+            Claim::Busy => say(&mut stream, &answer(Answer::Busy)),
+            Claim::Closed => ending(stream, &answer),
+        }
+    }
+}
+
+/// Tells a visitor that the session ends. The connection closes with the process, once the session
+/// is saved.
+fn ending(mut stream: UnixStream, answer: &dyn Fn(Answer) -> Reply) -> io::Result<()> {
+    say(&mut stream, &answer(Answer::Ending))?;
+    std::mem::forget(stream);
+    Ok(())
+}
+
+/// Whether the process at the other end is in no sandbox of ours; `None` when it is not the same
+/// user's. The folder already keeps both out. This holds where a command finds another way to the
+/// socket.
+///
+/// It is no wall for a command that may use Unix sockets, by the user's setting or on macOS with the
+/// network: a service that starts programs for it, such as systemd or tmux, gives it the rights of
+/// one without a sandbox.
+fn trusted(stream: &tokio::net::UnixStream) -> Option<bool> {
+    let peer = stream.peer_cred().ok()?;
+    // SAFETY: it only reads this process's user.
+    if peer.uid() != unsafe { libc::geteuid() } {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // A sandboxed command has namespaces of its own.
+        let same = |pid: i32, space: &str| {
+            let of = |who: &str| std::fs::read_link(format!("/proc/{who}/ns/{space}")).ok();
+            let own = of("self");
+            own.is_some() && own == of(&pid.to_string())
+        };
+        let pid = peer.pid();
+        Some(pid.is_some_and(|pid| same(pid, "user") && same(pid, "pid")))
+    }
+    #[cfg(not(target_os = "linux"))]
+    Some(true)
+}

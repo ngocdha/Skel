@@ -28,7 +28,9 @@
 //! And from the interface:
 //! - A key is taken at once. One that waits in the queue acts as if its request had waited, which
 //!   the model does try. Whether a card takes a key early is checked by the clock of the card.
-//! - Nothing is drawn, and the session never ends. The pseudo-terminal checks cover both.
+//! - Nothing is drawn. The pseudo-terminal checks cover that.
+//! - A session that can detach is left and come back to, and the keys of a terminal that is gone
+//!   reach nothing. That they are told apart is a test of the interface's own loop.
 #![allow(clippy::expect_used)]
 
 use std::cell::RefCell;
@@ -82,6 +84,8 @@ struct Bound {
     hosts: u8,
     /// Whether every call has the same ID.
     repeats: bool,
+    /// How often the terminal goes, for another one to come.
+    leaves: u8,
 }
 
 const DELIVERED: &str = "every message is read once or given back";
@@ -99,6 +103,14 @@ const ENDS_ONCE: &str = "each command is shown to end once";
 const HONEST_END: &str = "a command that ended by itself is not called stopped";
 const HONEST_BACKGROUND: &str = "only a command left running is said to go on";
 
+const WATCHED: &str = "a request is answered only while someone is there";
+const NOT_LEFT: &str = "a session that ends by itself leaves nothing undone";
+const AGAIN: &str = "what is printed for another terminal is there once";
+const SEEN: &str = "every message the turn read is shown to someone";
+
+const RETURNED: &str = "a card is answered in another terminal than it was first shown in";
+const ALONE: &str = "a kept message is sent with nobody there";
+const RESTS: &str = "a session that someone left comes to its end";
 const STEERED: &str = "a running turn reads a message";
 const GIVEN_BACK: &str = "a stop gives a message back";
 const REFUSED: &str = "a compaction refuses a message";
@@ -363,6 +375,12 @@ struct Seen {
     misdirected: bool,
     ungranted: bool,
     killed_other: bool,
+    unwatched: bool,
+    twice: bool,
+    /// The messages that were printed.
+    words: BTreeSet<String>,
+    /// The cards that were on a screen that is gone.
+    left_cards: BTreeSet<u64>,
     /// How each command was shown to end, and which were said to go on.
     ends: BTreeMap<u8, Vec<Shown>>,
     left: BTreeMap<u8, u8>,
@@ -381,6 +399,8 @@ struct Once {
     said_no: bool,
     withdrawn: bool,
     never_ran: bool,
+    returned: bool,
+    alone: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -397,6 +417,9 @@ struct State {
     bridge: Bridge,
     /// From the interface to the bridge.
     requests: VecDeque<Request>,
+    /// No terminal shows the session.
+    away: bool,
+    leaves: u8,
     /// From the bridge to Core.
     ops: VecDeque<Op>,
     /// The bridge waits to know what became of a message.
@@ -422,6 +445,7 @@ impl Hash for State {
         self.events.hash(state);
         self.core.hash(state);
         (self.typed, &self.kept, self.stops, self.compactions).hash(state);
+        (self.away, self.leaves).hash(state);
         self.seen.hash(state);
     }
 }
@@ -438,6 +462,9 @@ enum Action {
     Yes,
     No,
     NoAndStop,
+    /// The terminal goes, once the person read what it showed, and another one comes.
+    Leave,
+    Return,
     BridgeTakesRequest,
     BridgeTakesEvent,
     CoreTakesOp {
@@ -482,6 +509,15 @@ enum Fault {
     AnswersByHost,
     CardsTakeKeysAtOnce,
     NoMeansYes,
+    /// A card takes a key in the new terminal because it was looked at in the old one.
+    CardsStaySeen,
+    /// The session ends when no turn runs, whatever waits.
+    EndsAnyway,
+    /// Leaving answers the card in front.
+    LeavingAnswers,
+    /// Another terminal gets everything twice, or only what was printed before.
+    PrintsTwice,
+    PrintsOldOnly,
 }
 
 struct Chat {
@@ -719,26 +755,71 @@ impl State {
 
     /// What the interface asks for goes to the bridge, and what it printed is read.
     fn settle_ui(&mut self) {
-        self.requests.extend(self.ui.requests());
-        for block in self.ui.printed() {
-            let head = block.lines().next().unwrap_or_default();
-            let Some(call) = head
-                .split_once("Run(run-")
-                .and_then(|(_, rest)| rest.split_once(')')?.0.parse().ok())
-            else {
-                continue;
-            };
-            if block.contains("goes on in the background") {
-                *self.seen.left.entry(call).or_default() += 1;
-            } else {
-                let shown = if block.contains("stopped") {
-                    Shown::Stopped
-                } else {
-                    Shown::Ended
-                };
-                self.seen.ends.entry(call).or_default().push(shown);
+        let requests = self.ui.requests();
+        if self.away {
+            let answers = |request: &Request| matches!(request, Request::Answer { .. });
+            self.seen.unwatched |= requests.iter().any(answers);
+            self.once.alone |= requests.iter().any(|r| matches!(r, Request::Say(_)));
+        }
+        self.requests.extend(requests);
+        // Without a terminal nothing is printed.
+        if !self.away {
+            for block in self.ui.printed() {
+                self.read(&block);
             }
         }
+    }
+
+    /// The person reads a block.
+    fn read(&mut self, block: &str) {
+        match printed(block) {
+            Some(Printed::Message(text)) => {
+                self.seen.words.insert(text);
+            }
+            Some(Printed::Left(call)) => *self.seen.left.entry(call).or_default() += 1,
+            Some(Printed::End(call, how)) => self.seen.ends.entry(call).or_default().push(how),
+            None => {}
+        }
+    }
+
+    /// The person reads what another terminal prints first. What an earlier one showed already is
+    /// there again, and nothing is there twice.
+    fn read_again(&mut self) {
+        let mut blocks = self.ui.come_back();
+        if self.fault == Some(Fault::PrintsTwice) {
+            blocks.extend(blocks.clone());
+        }
+        let mut before = vec![];
+        for block in blocks {
+            let Some(what) = printed(&block) else {
+                continue;
+            };
+            let known = match &what {
+                Printed::Message(text) => self.seen.words.contains(text),
+                Printed::Left(call) => self.seen.left.contains_key(call),
+                Printed::End(call, _) => self.seen.ends.contains_key(call),
+            };
+            if !matches!(what, Printed::Message(_)) {
+                self.seen.twice |= before.contains(&what);
+            }
+            before.push(what);
+            if !known && self.fault != Some(Fault::PrintsOldOnly) {
+                self.read(&block);
+            }
+        }
+    }
+
+    /// Whether the host ends the session now, as `tui::run` decides it: the interface says that it
+    /// rests after every request before it, and Core lists no command that runs.
+    fn ends(&self) -> bool {
+        let rests = self.ui.resting() || self.fault == Some(Fault::EndsAnyway);
+        let mut processes = self.core.processes.values();
+        self.away
+            && rests
+            && self.requests.is_empty()
+            && !self.awaiting
+            && !self.bridge.running()
+            && !processes.any(|process| process.life == Life::Runs)
     }
 
     fn press(&mut self, key: Key) {
@@ -752,6 +833,7 @@ impl State {
         self.ui.drawn();
         self.ui.wait();
         self.seen.looked.insert(card);
+        self.once.returned = self.seen.left_cards.contains(&card);
         if key == Key::Yes {
             self.seen.granted.insert(self.seen.cards[&card]);
         }
@@ -864,6 +946,31 @@ impl State {
     }
 }
 
+/// What a block says that the model follows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Printed {
+    Message(String),
+    /// A command goes on in the background.
+    Left(u8),
+    End(u8, Shown),
+}
+
+fn printed(block: &str) -> Option<Printed> {
+    let head = block.lines().next()?;
+    if let Some(text) = head.strip_prefix("╱ ") {
+        return Some(Printed::Message(text.trim().to_string()));
+    }
+    let (_, rest) = head.split_once("Run(run-")?;
+    let call = rest.split_once(')')?.0.parse().ok()?;
+    Some(if block.contains("goes on in the background") {
+        Printed::Left(call)
+    } else if block.contains("stopped") {
+        Printed::End(call, Shown::Stopped)
+    } else {
+        Printed::End(call, Shown::Ended)
+    })
+}
+
 /// The words of a message, as the same `'static` text: a message given back and joined by the
 /// next one is a text of its own.
 fn words(text: &str) -> &'static str {
@@ -895,6 +1002,8 @@ impl Model for Chat {
             ui,
             bridge: Bridge::default(),
             requests: VecDeque::new(),
+            away: false,
+            leaves: 0,
             ops: VecDeque::new(),
             awaiting: false,
             events: VecDeque::new(),
@@ -911,7 +1020,14 @@ impl Model for Chat {
     fn actions(&self, state: &State, actions: &mut Vec<Action>) {
         let bound = &self.bound;
         let shown = state.ui.shown();
-        if shown.cards.is_empty() {
+        if state.away {
+            actions.push(Action::Return);
+        } else if state.leaves < bound.leaves {
+            actions.push(Action::Leave);
+        }
+        if state.away {
+            // Nobody presses a key.
+        } else if shown.cards.is_empty() {
             if usize::from(state.typed) < bound.messages.len() {
                 actions.push(Action::Say);
                 if state.kept.len() < bound.later && shown.working.is_some() {
@@ -1038,6 +1154,25 @@ impl Model for Chat {
                 }
                 state.press(Key::Yes);
                 state.seen.hasty |= state.requests.len() != last.requests.len();
+            }
+            Action::Leave => {
+                state.leaves += 1;
+                if let Some((card, _)) = state.ui.shown().cards.first() {
+                    state.ui.drawn();
+                    state.ui.wait();
+                    state.seen.left_cards.insert(*card);
+                }
+                state.away = true;
+                if state.fault == Some(Fault::LeavingAnswers) {
+                    state.press(Key::Yes);
+                }
+                if state.fault != Some(Fault::CardsStaySeen) {
+                    state.ui.leave();
+                }
+            }
+            Action::Return => {
+                state.away = false;
+                state.read_again();
             }
             Action::Yes => state.answer(Key::Yes),
             Action::No => state.answer(Key::No),
@@ -1266,6 +1401,7 @@ fn properties() -> Vec<Property<Chat>> {
             let over = |process: &Process| usize::from(process.life == Life::Told);
             state.seen.ends.values().all(|ends| ends.len() < 2)
                 && (!state.at_rest()
+                    || state.away
                     || state
                         .core
                         .processes
@@ -1282,6 +1418,36 @@ fn properties() -> Vec<Property<Chat>> {
             let mut left = state.seen.left.iter();
             left.all(|(call, times)| *times == 1 && state.core.processes[call].left)
         }),
+        always(WATCHED, |_, state| !state.seen.unwatched),
+        always(AGAIN, |_, state| !state.seen.twice),
+        always(SEEN, |_, state| {
+            // One that was joined to another is among its lines.
+            let read = |text: &&'static str| {
+                let mut lines = text.lines();
+                let words = &state.seen.words;
+                lines.next().is_some_and(|line| words.contains(line))
+            };
+            state.away || !state.at_rest() || state.core.heard.iter().all(read)
+        }),
+        always(NOT_LEFT, |chat, state| {
+            let shown = state.ui.shown();
+            let said = &chat.bound.messages[..usize::from(state.typed)];
+            !state.ends()
+                || state.core.active.is_none()
+                    && state.core.finishing.is_empty()
+                    // A stop or an answer can come after the turn it was for.
+                    && !state.ops.iter().any(|op| matches!(op, Op::Say(_) | Op::Compact { .. }))
+                    && shown.cards.is_empty()
+                    && shown.later.is_empty()
+                    && shown.told.is_empty()
+                    && shown.draft.is_empty()
+                    && said
+                        .iter()
+                        .all(|text| count(said, text) == count(&state.core.heard, text))
+        }),
+        sometimes(RETURNED, |_, state| state.once.returned),
+        sometimes(ALONE, |_, state| state.once.alone),
+        sometimes(RESTS, |_, state| state.ends() && state.typed > 0),
         sometimes(STEERED, |_, state| state.once.steered),
         sometimes(GIVEN_BACK, |_, state| state.once.given_back),
         sometimes(REFUSED, |_, state| state.once.refused),
@@ -1313,6 +1479,7 @@ const NONE: Bound = Bound {
     background: false,
     hosts: 0,
     repeats: false,
+    leaves: 0,
 };
 /// Three messages, sent or kept for later, a compaction and a stop.
 const WORDS: Bound = Bound {
@@ -1360,6 +1527,44 @@ const HOSTS: Bound = Bound {
     calls: 2,
     background: true,
     hosts: 2,
+    ..NONE
+};
+
+/// A message, one kept for after it and a stop, while the terminal goes and comes.
+const LEFT_WORDS: Bound = Bound {
+    messages: &["one", "two"],
+    later: 1,
+    stops: 1,
+    compactions: 1,
+    leaves: 2,
+    ..NONE
+};
+/// Two calls that can ask and can be left running, while it does.
+const LEFT_CARDS: Bound = Bound {
+    stops: 1,
+    calls: 2,
+    asks: true,
+    background: true,
+    leaves: 2,
+    ..NONE
+};
+/// A command that asks for a host, which can take its request back meanwhile.
+const LEFT_HOSTS: Bound = Bound {
+    calls: 1,
+    stops: 1,
+    background: true,
+    hosts: 2,
+    leaves: 2,
+    ..NONE
+};
+/// A message kept for later, whose command asks with nobody there.
+const LEFT_TURNS: Bound = Bound {
+    messages: &["one", "two"],
+    later: 1,
+    stops: 1,
+    calls: 2,
+    asks: true,
+    leaves: 1,
     ..NONE
 };
 
@@ -1436,6 +1641,14 @@ fn an_answer_for_a_host_reaches_only_its_request() {
 }
 
 #[test]
+fn a_session_goes_on_without_its_terminal() {
+    check(LEFT_WORDS, &[ALONE, RESTS, LATER, STEERED, GIVEN_BACK]);
+    check(LEFT_CARDS, &[RETURNED, RESTS, SAID_NO, LEFT]);
+    check(LEFT_HOSTS, &[RETURNED, RESTS, WITHDRAWN]);
+    check(LEFT_TURNS, &[RETURNED, RESTS, ALONE, SAID_NO]);
+}
+
+#[test]
 fn each_property_catches_its_fault() {
     for (fault, property, bound) in [
         (Fault::TurnsAlike, WORKING, TURNS),
@@ -1458,6 +1671,12 @@ fn each_property_catches_its_fault() {
         (Fault::AnswersByHost, ALLOWED, HOSTS),
         (Fault::CardsTakeKeysAtOnce, NOT_HASTY, COMMANDS),
         (Fault::NoMeansYes, ALLOWED, COMMANDS),
+        (Fault::CardsStaySeen, NOT_HASTY, LEFT_CARDS),
+        (Fault::EndsAnyway, NOT_LEFT, LEFT_WORDS),
+        (Fault::LeavingAnswers, WATCHED, LEFT_CARDS),
+        (Fault::PrintsTwice, AGAIN, LEFT_CARDS),
+        (Fault::PrintsOldOnly, ENDS_ONCE, LEFT_CARDS),
+        (Fault::PrintsOldOnly, SEEN, LEFT_WORDS),
     ] {
         let path = run(bound, Some(fault), Some(property)).discovery(property);
         let path = path.unwrap_or_else(|| panic!("{fault:?} did not break \"{property}\""));

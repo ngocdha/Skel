@@ -1,0 +1,238 @@
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::os::unix::process::ExitStatusExt;
+
+use super::*;
+
+#[path = "ssh_model.rs"]
+mod model;
+
+fn remote() -> Remote {
+    Remote {
+        host: "me@box".into(),
+        profile: "deepseek".into(),
+        ..Remote::default()
+    }
+}
+
+fn ids() -> (ThreadId, Uuid) {
+    let thread = ThreadId::from_string("01a2a86d-a56f-7eb0-94ef-e2dcfc594e04").unwrap();
+    (thread, Uuid::nil())
+}
+
+#[test]
+fn a_host_is_no_option() {
+    for host in ["box", "me@box", "ssh://me@box:22", "10.0.0.1"] {
+        known(host).unwrap();
+    }
+    for host in ["", "-oProxyCommand=x", "-", "a b", "a\nb", "a\x1b"] {
+        assert!(known(host).is_err(), "{host:?}");
+    }
+}
+
+#[test]
+fn every_shell_reads_a_word_back_whole() {
+    let words = [
+        "",
+        " ",
+        "plain/Path_1.x",
+        "it's",
+        "a\\",
+        "\\'",
+        "a\\ dir!",
+        "$HOME",
+        "`id`",
+        "$(id)",
+        "\"",
+        "*",
+        "~",
+        "~/x",
+        "a;b",
+        "#x",
+        "{a,b}",
+        "=ls",
+        "^x",
+        "%self",
+        "-x",
+        "!!",
+        "'\\''!",
+        "dự án",
+        "a&b|c>d<e",
+        "[x]",
+        "(x)",
+        "a=b",
+        "100%",
+        "\\",
+        "'",
+        "!",
+    ];
+    assert_eq!(quoted("plain/Path_1.x").unwrap(), "plain/Path_1.x");
+    assert!(quoted("a\nb").is_err() && quoted("a\0").is_err());
+    let all: Vec<String> = words.iter().map(|word| quoted(word).unwrap()).collect();
+    let line = format!("/usr/bin/env printf '%s|' {}", all.join(" "));
+    let expected: String = words.iter().map(|word| format!("{word}|")).collect();
+    let mut tried = 0;
+    for shell in ["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh"] {
+        let run = std::process::Command::new(shell)
+            .args(["-c", &line])
+            .output();
+        // Those that are installed here.
+        let Ok(run) = run else {
+            continue;
+        };
+        assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{shell}");
+        tried += 1;
+    }
+    assert!(tried > 0);
+    // The text that looks for Skel stays one plain quoted word.
+    assert_eq!(quoted(FIND).unwrap(), format!("'{FIND}'"));
+}
+
+#[test]
+fn the_command_names_the_same_session_each_time() {
+    let (thread, visitor) = ids();
+    let of = |remote: &Remote, visit| {
+        let words = remote.arguments(thread, visitor, visit).unwrap();
+        words.join(" ")
+    };
+    let common =
+        format!("--detachable --profile=deepseek --visitor={visitor} --visit=1 --via=me@box");
+    let new = remote();
+    assert_eq!(of(&new, 1), format!("{common} --session-id={thread}"));
+    assert_eq!(of(&new, 7), of(&new, 1).replace("visit=1", "visit=7"));
+    let whole = Remote {
+        cd: Some("-odd dir".into()),
+        worktree: Some("fix".into()),
+        team_credits_disabled: true,
+        chatgpt_account: Some("l".into()),
+        ..remote()
+    };
+    assert_eq!(
+        of(&whole, 1),
+        format!(
+            "{common} --cd=-odd dir --worktree=fix --verified-team-credits-disabled \
+             --verified-chatgpt-account=l --session-id={thread}"
+        )
+    );
+    // Another terminal that has it by now keeps it from a connection made again.
+    let named = Remote {
+        resume: Resume::Thread(thread),
+        take_over: true,
+        ..remote()
+    };
+    let resumed = format!("{common} --session-id={thread} resume");
+    assert_eq!(of(&named, 1), format!("{resumed} --take-over {thread}"));
+    // The session itself lets a visitor take it over only once.
+    assert!(of(&named, 2).ends_with(&format!(" --take-over {thread}")));
+    // The other machine remembers for this visitor which one was the latest.
+    let latest = Remote {
+        resume: Resume::Latest,
+        ..remote()
+    };
+    assert_eq!(of(&latest, 1), format!("{common} resume"));
+    assert_eq!(
+        latest.again(thread),
+        "skel --ssh me@box --profile deepseek resume"
+    );
+    let latest = Remote {
+        cd: Some("a b".into()),
+        worktree: Some("fix".into()),
+        ..latest
+    };
+    assert_eq!(
+        latest.again(thread),
+        "skel --ssh me@box --profile deepseek --cd 'a b' --worktree fix resume"
+    );
+    let again = format!("skel --ssh me@box --profile deepseek resume {thread}");
+    assert_eq!(new.again(thread), again);
+    let command = new.command(thread, visitor, 1).unwrap();
+    assert!(command.starts_with("/bin/sh -c 'for skel in "), "{command}");
+}
+
+#[test]
+fn only_what_the_person_left_open_is_set() {
+    let usual = "permitlocalcommand no\nserveraliveinterval 0\nconnecttimeout none\n\
+        controlpath none\nsessiontype default\nstdinnull no\nforkafterauthentication no\n";
+    let settings = Settings::read(usual);
+    assert_eq!(
+        settings.options(),
+        [
+            "RemoteCommand=none",
+            "ServerAliveInterval=15",
+            "ServerAliveCountMax=4",
+            "ConnectTimeout=20",
+            "PermitLocalCommand=yes",
+            "LocalCommand=/bin/sh -c 'touch \"$SKEL_SSH_REACHED\"'",
+        ]
+    );
+    assert!(settings.tells() && !settings.shares());
+    let own = "permitlocalcommand yes\nlocalcommand x\nserveraliveinterval 30\nconnecttimeout 5\n\
+        controlpath /x/y\nsessiontype none\nstdinnull yes\n";
+    let settings = Settings::read(own);
+    assert_eq!(
+        settings.options(),
+        ["RemoteCommand=none", "SessionType=default", "StdinNull=no"]
+    );
+    assert!(!settings.tells() && settings.shares());
+    assert_eq!(Settings::default().options(), ["RemoteCommand=none"]);
+    // It may run a command, and names none.
+    assert!(Settings::read("permitlocalcommand yes\n").tells());
+    // A connection to share that would not notice a dead network is left alone.
+    let shared = Settings::read("controlpath /x/y\nserveraliveinterval 0\n");
+    assert!(!shared.shares() && shared.options().contains(&"ControlPath=none"));
+}
+
+#[test]
+fn the_waits_grow_up_to_two_minutes() {
+    let seconds: Vec<f32> = (1..=11).map(|failed| wait(failed).as_secs_f32()).collect();
+    assert_eq!(
+        seconds,
+        [0.5, 1., 2., 4., 8., 16., 32., 64., 120., 120., 120.]
+    );
+    assert_eq!(wait(0), FIRST);
+    assert_eq!(wait(u32::MAX), LONGEST);
+}
+
+#[test]
+fn only_a_lost_connection_is_made_again() {
+    let exited = |code| ExitStatus::from_raw(code << 8);
+    let killed = ExitStatus::from_raw(2);
+    for (status, reached, interrupted, expected) in [
+        (exited(0), true, false, Verdict::Over(0)),
+        (exited(3), true, false, Verdict::Over(3)),
+        (exited(127), true, false, Verdict::Over(127)),
+        (exited(255), true, false, Verdict::Lost),
+        (exited(255), false, false, Verdict::Never),
+        (exited(255), true, true, Verdict::Stopped),
+        (killed, true, false, Verdict::Stopped),
+    ] {
+        assert_eq!(
+            verdict(status, reached, interrupted),
+            expected,
+            "{status:?}"
+        );
+    }
+    // No end of Skel's own looks like one of `ssh`.
+    let ends = [
+        Outcome::Denied.into(),
+        Outcome::Cancelled.into(),
+        anyhow::anyhow!("other"),
+        crate::again(),
+    ];
+    for end in &ends {
+        assert_ne!(i32::from(Exit::of(end).code), FAILED);
+    }
+}
+
+#[test]
+fn a_visitor_gets_the_session_that_was_chosen_first() {
+    let home = tempfile::tempdir().unwrap();
+    let (visitor, other) = (Uuid::new_v4(), Uuid::new_v4());
+    let (first, second) = (ThreadId::new(), ThreadId::new());
+    let of = |visitor, thread| chosen(home.path(), visitor, thread).unwrap();
+    assert_eq!(of(visitor, None), None);
+    assert_eq!(of(visitor, Some(first)), Some(first));
+    assert_eq!(of(visitor, Some(second)), Some(first));
+    assert_eq!(of(visitor, None), Some(first));
+    assert_eq!(of(other, Some(second)), Some(second));
+}

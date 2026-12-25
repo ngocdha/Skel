@@ -1832,7 +1832,13 @@ impl FileSystemSandboxPolicy {
             FileSystemPolicyProjection::PreSandboxExecutable => false,
         };
         let resolved_gitdir_entries: Vec<ResolvedFileSystemEntry> = if include_resolved_gitdirs {
-            prepared_entries
+            // Only what no entry names already, under any alias of it.
+            let unnamed = |path: &AbsolutePathBuf| {
+                !prepared_entries
+                    .iter()
+                    .any(|entry| &entry.effective_path == path || &entry.entry.path == path)
+            };
+            let gitdirs: Vec<AbsolutePathBuf> = prepared_entries
                 .iter()
                 .filter_map(|entry| {
                     let dot_git = if entry.entry.access.can_write()
@@ -1856,14 +1862,28 @@ impl FileSystemSandboxPolicy {
                         .then(|| resolve_gitdir_from_file(&dot_git))
                         .flatten()
                 })
-                .filter(|path| !has_explicit_resolved_path_entry(resolved_entries, path))
-                .map(|path| ResolvedFileSystemEntry {
-                    path,
-                    access: FileSystemAccessMode::Read,
-                    ambient_temp_root: false,
-                    optional_read: false,
-                })
-                .collect()
+                .collect();
+            let shared: Vec<AbsolutePathBuf> = gitdirs
+                .iter()
+                .filter_map(shared_repository)
+                .chain(enclosing_checkouts(cwd))
+                .filter(unnamed)
+                .collect();
+            let gitdirs = gitdirs
+                .into_iter()
+                .filter(|path| !has_explicit_resolved_path_entry(resolved_entries, path));
+            dedup_absolute_paths(
+                gitdirs.chain(shared).collect(),
+                /*normalize_effective_paths*/ false,
+            )
+            .into_iter()
+            .map(|path| ResolvedFileSystemEntry {
+                path,
+                access: FileSystemAccessMode::Read,
+                ambient_temp_root: false,
+                optional_read: false,
+            })
+            .collect()
         } else {
             Vec::new()
         };
@@ -3156,6 +3176,73 @@ fn resolve_gitdir_from_file(dot_git: &AbsolutePathBuf) -> Option<AbsolutePathBuf
         return None;
     }
     Some(gitdir_path)
+}
+
+/// The repository that the linked worktree with this gitdir shares: its hooks and configuration run
+/// programs, and its refs and objects are every worktree's.
+///
+/// Files name it, so it is taken only where `git worktree add` puts it: the gitdir is registered
+/// below it, in `worktrees`. Anything else could make an unrelated folder read-only.
+fn shared_repository(gitdir: &AbsolutePathBuf) -> Option<AbsolutePathBuf> {
+    /// Far more than a path takes.
+    const LONGEST: u64 = 64 * 1024;
+    let gitdir = gitdir.as_path().canonicalize().ok()?;
+    let worktrees = gitdir.parent()?;
+    let shared = worktrees.parent()?;
+    let commondir = gitdir.join("commondir");
+    let file = std::fs::metadata(&commondir).ok()?;
+    if worktrees.file_name() != Some(OsStr::new("worktrees"))
+        || !file.is_file()
+        || file.len() > LONGEST
+    {
+        return None;
+    }
+    let named = std::fs::read_to_string(&commondir).ok()?;
+    let named = gitdir.join(named.trim()).canonicalize().ok()?;
+    (named == shared)
+        .then(|| AbsolutePathBuf::from_absolute_path(shared).ok())
+        .flatten()
+}
+
+/// What to protect of the checkouts around `cwd`, which can lie in a broader writable root. At the
+/// top of one the `.git` itself is protected with the other metadata of a writable root.
+///
+/// The folders on the way up can be shared, as `/tmp` is, and anyone can leave a `.git` there. So
+/// each one is looked at, since a planted one could hide the real one above it. A link is not
+/// followed, and a file counts only when the repository it names knows of it. Nothing found here
+/// restricts `cwd` itself.
+fn enclosing_checkouts(cwd: &Path) -> Vec<AbsolutePathBuf> {
+    let Ok(cwd) = cwd.canonicalize() else {
+        return Vec::new();
+    };
+    cwd.ancestors()
+        .filter_map(|folder| checkout_metadata(folder, &cwd))
+        .flatten()
+        .collect()
+}
+
+fn checkout_metadata(folder: &Path, cwd: &Path) -> Option<Vec<AbsolutePathBuf>> {
+    let dot_git = folder.join(PROTECTED_METADATA_GIT_PATH_NAME);
+    let file = std::fs::symlink_metadata(&dot_git).ok()?;
+    let dot_git = AbsolutePathBuf::from_absolute_path(dot_git).ok()?;
+    let mut found = vec![];
+    if file.is_file() {
+        let gitdir = resolve_gitdir_from_file(&dot_git)?.canonicalize().ok()?;
+        let shared = shared_repository(&gitdir)?;
+        let back = std::fs::read_to_string(gitdir.join("gitdir").as_path()).ok()?;
+        let back = gitdir.as_path().join(back.trim()).canonicalize().ok()?;
+        if back != dot_git.as_path() {
+            return None;
+        }
+        found.extend([gitdir, shared]);
+    } else if !file.is_dir() {
+        return None;
+    }
+    if folder != cwd {
+        found.push(dot_git);
+    }
+    let restricts = |path: &AbsolutePathBuf| path.as_path().starts_with(cwd);
+    (!found.iter().any(restricts)).then_some(found)
 }
 
 #[cfg(test)]
