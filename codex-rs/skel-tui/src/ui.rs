@@ -448,8 +448,9 @@ fn run(
     let mut lost = false;
     let mut resting = false;
     let mut prompt: Option<(u64, String)> = None;
-    // The terminal that lost the session while its editor had this draft.
-    let mut late: Option<(u64, String)> = None;
+    // The terminals that lost the session while their editors were open, each with its draft. More
+    // than one can be on its way: whoever comes next can lose the session too.
+    let mut late: Vec<(u64, String)> = vec![];
     while !over {
         if let Some(alert) = app.watch.due(Instant::now()) {
             // Behind the person's editor it would come only once they are back.
@@ -465,7 +466,7 @@ fn run(
             send(request);
         }
         // After every request before it, so that whoever hears it knows of them.
-        let rests = app.resting() && late.is_none() && !door.attached();
+        let rests = app.resting() && late.is_empty() && !door.attached();
         if app.session.detachable && resting != rests {
             resting = rests;
             send(Request::Resting(resting));
@@ -512,7 +513,7 @@ fn run(
                 Input::Revoked(number) => {
                     if let Some(old) = port.take_if(|port| port.number == number) {
                         old.send(Down::Taken);
-                        late = app.left().map(|draft| (number, draft));
+                        late.extend(app.left().map(|draft| (number, draft)));
                     }
                     None
                 }
@@ -561,7 +562,8 @@ fn run(
                     // From a terminal that lost its place. Only what its person wrote counts.
                     _ => {
                         let left = matches!(up, Up::Edited { .. } | Up::Gone);
-                        let draft = late.take_if(|(own, _)| left && *own == number);
+                        let at = late.iter().position(|(own, _)| left && *own == number);
+                        let draft = at.map(|at| late.remove(at));
                         if let (Some((_, draft)), Up::Edited { text, .. }) = (draft, up) {
                             app.edited_late(&draft, &text);
                         }

@@ -997,4 +997,119 @@ mod tests {
         scan.observe(&items[3]).unwrap();
         assert!(scan.observe(&items[0]).is_err());
     }
+
+    #[test]
+    fn a_step_takes_only_its_own_calls_in_order() {
+        let (a, b) = (call("a", "{}"), call("b", "{}"));
+        let step = |turn: &str, step: &str| {
+            ToolJournalEntry::group(turn, step, [&a, &b].into_iter()).unwrap()
+        };
+        let ours = step("turn", "one");
+        let after_first = |second: RolloutItem| {
+            let mut scan = ToolJournalScan::default();
+            scan.observe(&record(a.clone(), ours[0].clone())).unwrap();
+            scan.observe(&second)
+        };
+        after_first(record(b.clone(), ours[1].clone())).unwrap();
+        let longer = ToolJournalEntry {
+            count: 3,
+            ..ours[1].clone()
+        };
+        let same_id = ToolJournalEntry {
+            index: 1,
+            ..ours[0].clone()
+        };
+        for wrong in [
+            after_first(record(b.clone(), step("turn", "two").remove(1))),
+            after_first(record(b.clone(), step("other", "one").remove(1))),
+            after_first(record(b.clone(), longer)),
+            after_first(record(a.clone(), same_id)),
+            // The second call without the first.
+            ToolJournalScan::default().observe(&record(b.clone(), ours[1].clone())),
+        ] {
+            assert_eq!(wrong, Err("inconsistent tool call group"));
+        }
+    }
+
+    #[test]
+    fn custom_and_client_search_calls_are_journaled_too() {
+        let item =
+            |value: serde_json::Value| -> ResponseItem { serde_json::from_value(value).unwrap() };
+        let group =
+            |call: &ResponseItem| ToolJournalEntry::group("turn", "step", [call].into_iter());
+        let custom = item(
+            json!({"type":"custom_tool_call","call_id":"a","name":"apply_patch","input":"diff"}),
+        );
+        let done = item(json!({"type":"custom_tool_call_output","call_id":"a","output":"done"}));
+        group(&custom)
+            .unwrap()
+            .remove(0)
+            .into_outcome(&done)
+            .unwrap();
+        let search = |execution: &str| {
+            item(
+                json!({"type":"tool_search_call","call_id":"a","execution":execution,"arguments":{}}),
+            )
+        };
+        assert!(group(&search("client")).is_ok());
+        assert_eq!(group(&search("server")), Err("expected a direct tool call"));
+        let from = |namespace: &str| {
+            item(
+                json!({"type":"function_call","call_id":"a","namespace":namespace,"name":"read","arguments":"{}"}),
+            )
+        };
+        assert_ne!(group(&from("one")), group(&from("two")));
+    }
+
+    #[test]
+    fn a_view_is_not_installed_over_an_item_that_came_before_the_result() {
+        let [call, result] = envelopes(&pair("{}", "step")).try_into().unwrap();
+        let note = ResponseItemEnvelope::new(
+            serde_json::from_value(json!({"type":"message","role":"user","content":[]})).unwrap(),
+        );
+        let late = [call.clone(), note, result.clone()];
+        assert_eq!(ToolJournalEntry::recorded_result(&late, 1, &result), None);
+        let mut named = result.clone();
+        let ResponseItem::FunctionCallOutput { name, .. } = &mut named.item else {
+            unreachable!()
+        };
+        *name = Some("other".into());
+        assert_eq!(
+            ToolJournalEntry::recorded_result(&[call, named], 1, &result),
+            None
+        );
+    }
+
+    /// Two items the unit tests never put between journal records: a message
+    /// inside a step, and one between two steps.
+    #[test]
+    fn steps_are_found_across_a_message() {
+        let note = ResponseItemEnvelope::new(
+            serde_json::from_value(json!({"type":"message","role":"user","content":[]})).unwrap(),
+        );
+        let [one, two, three] = [
+            ("{}", "one"),
+            (r#"{"x":1}"#, "two"),
+            (r#"{"x":2}"#, "three"),
+        ]
+        .map(|(args, step)| envelopes(&pair(args, step)));
+        let items = [
+            vec![one[0].clone(), note.clone(), one[1].clone(), note],
+            two,
+            three,
+        ]
+        .concat();
+        assert_eq!(ToolJournalEntry::latest_group(&items[..3]), Ok(vec![0, 2]));
+        // The step before the latest did nothing and follows the message.
+        assert_eq!(
+            ToolJournalEntry::group_before_latest_skipping(&items, |group| group == [4, 5]),
+            Ok(vec![0, 2])
+        );
+        // A message right after a boundary inside a step does not hide it.
+        assert!(ToolJournalEntry::splits_group(&items, 1));
+        // A view may not bring a step the journal never recorded.
+        let foreign = envelopes(&pair(r#"{"x":9}"#, "foreign"));
+        let view = [foreign, items[6..].to_vec()].concat();
+        assert!(ToolJournalScan::check_replacement(&items, &view).is_err());
+    }
 }

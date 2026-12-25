@@ -314,17 +314,41 @@ fn a_step_that_did_nothing_is_told_from_the_recorded_text() {
         output("w", "Process exited with code 0"),
     ]));
 
-    // A step without a `checkpoint` call is always kept, whatever it says.
-    assert!(!step(vec![
-        ResponseItemEnvelope::new(exec("w")),
-        output("w", "checkpoint rejected: printed by a command"),
-    ]));
-    assert!(!step(vec![
-        ResponseItemEnvelope::new(exec("a")),
-        ResponseItemEnvelope::new(exec("b")),
-        output("a", &refused),
-        output("b", &refused),
-    ]));
+    // So is one without a `checkpoint` call, and one that a message kept from starting.
+    let two = |a: &str, b: &str| {
+        step(vec![
+            ResponseItemEnvelope::new(exec("a")),
+            ResponseItemEnvelope::new(exec("b")),
+            output("a", a),
+            output("b", &format!("{b}\n{meter}")),
+        ])
+    };
+    let invalid = format!("missing parameter `cmd`\n{RESEND}");
+    let sibling = format!("not run because another call in this group is invalid\n{RESEND}");
+    assert!(RESEND.starts_with(NO_CALL_RAN));
+    assert!(two(&invalid, &sibling));
+    assert!(two(NOT_STARTED, NOT_STARTED));
+    assert!(!two("Process exited with code 0", NOT_STARTED));
+    let one = |text: &str| {
+        step(vec![
+            ResponseItemEnvelope::new(exec("w")),
+            output("w", text),
+        ])
+    };
+    assert!(one(NOT_STARTED));
+
+    // The same words count for nothing where a file or a command printed them.
+    for text in [
+        "checkpoint rejected: printed by a command".to_string(),
+        invalid.clone(),
+        format!("Wall time: 1.0 seconds\nOutput:\n{NOT_STARTED}"),
+        format!("{NO_CALL_RAN}\nmore of the file"),
+    ] {
+        assert!(!one(&text), "{text}");
+        assert!(!two(&text, "Process exited with code 0"), "{text}");
+    }
+    let quoted = format!("const NO_CALL_RAN = \"{NO_CALL_RAN}\";\nmore of the file");
+    assert!(!two(&quoted, &quoted));
 }
 
 #[test]

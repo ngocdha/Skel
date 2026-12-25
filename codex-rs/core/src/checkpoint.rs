@@ -69,6 +69,13 @@ fn accepted_from(number: u32) -> String {
 /// Every result of a refused group holds this sentence.
 pub(crate) const NO_CALL_RAN: &str = "No call in this group ran.";
 
+/// How every result of a group ends that was refused for an invalid call.
+pub(crate) const RESEND: &str = "No call in this group ran. Correct the invalid call and resend.";
+
+/// The whole result of a call that a message or an interrupt kept from
+/// starting, as `ToolCallRuntime::aborted_before_dispatch` writes it.
+const NOT_STARTED: &str = "aborted before dispatch";
+
 /// The result of each call in a group that holds `checkpoint` and another
 /// call. A checkpoint replaces everything before it, so it cannot share a
 /// step with a call whose result it would have to summarize unseen.
@@ -358,30 +365,51 @@ fn is_checkpoint_call(item: &ResponseItem) -> bool {
     )
 }
 
-/// Whether the journaled step at the positions `group` holds a `checkpoint`
-/// call and ran nothing: a call that was not accepted, or a group refused as
-/// a whole. Decided from the recorded text, so a resumed thread agrees.
+/// Whether the journaled step at the positions `group` ran nothing: a
+/// `checkpoint` call that was not accepted, a group refused as a whole, or
+/// calls that a message or an interrupt kept from starting. Decided from the
+/// recorded text, so a resumed thread agrees.
+///
+/// A file or a command can print the same words, so they count only where Skel
+/// puts them: as the whole of a result, or at the end of each in a group. One
+/// call that was refused for its arguments says only what is wrong with them,
+/// and counts as a step that ran.
 pub(crate) fn step_did_nothing(items: &[ResponseItemEnvelope], group: &[usize]) -> bool {
     let of = |position: &usize| &items[*position].item;
-    if !group.iter().map(of).any(is_checkpoint_call) {
-        return false;
-    }
-    let calls = group
-        .iter()
-        .map(of)
-        .filter(|item| !is_tool_result(item))
-        .count();
-    let mut results = group.iter().map(of).filter_map(|item| match item {
-        ResponseItem::FunctionCallOutput { output, .. }
-        | ResponseItem::CustomToolCallOutput { output, .. } => {
-            Some(output.body.to_text().unwrap_or_default())
+    let mut calls = Vec::new();
+    let mut results = Vec::new();
+    for item in group.iter().map(of) {
+        match item {
+            ResponseItem::FunctionCallOutput { output, .. }
+            | ResponseItem::CustomToolCallOutput { output, .. } => {
+                results.push(output.body.to_text().unwrap_or_default());
+            }
+            item if is_tool_result(item) => return false,
+            call => calls.push(call),
         }
-        _ => None,
-    });
-    if calls == 1 {
-        results.all(|text| !text.starts_with(ACCEPTED_PREFIX))
-    } else {
-        results.all(|text| text.contains(NO_CALL_RAN))
+    }
+    if let [call] = calls.as_slice()
+        && is_checkpoint_call(call)
+    {
+        return results
+            .iter()
+            .all(|text| !text.starts_with(ACCEPTED_PREFIX));
+    }
+    let refused = |text: &str| calls.len() > 1 && (text == STANDALONE || text.ends_with(RESEND));
+    !results.is_empty()
+        && results.iter().all(|text| {
+            let text = without_meter(text);
+            text == NOT_STARTED || refused(text)
+        })
+}
+
+/// A result without the meter's line, which the last one of a step ends with.
+fn without_meter(text: &str) -> &str {
+    match text.rsplit_once('\n') {
+        Some((result, line)) if line.starts_with("context: ") && line.contains(" tokens (") => {
+            result
+        }
+        _ => text,
     }
 }
 

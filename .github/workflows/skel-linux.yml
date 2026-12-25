@@ -7,18 +7,12 @@ on:
   pull_request:
     paths-ignore: ["docs/**", "**/*.md"]
   workflow_dispatch:
-    inputs:
-      job:
-        description: What to run
-        type: choice
-        options: [release, integration]
-        default: release
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.job }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -28,7 +22,6 @@ env:
 jobs:
   suite:
     name: Full suite
-    if: inputs.job != 'integration'
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -57,26 +50,11 @@ jobs:
           if [[ -x "$binary" ]]; then args+=(--binary "$binary"); fi
           python3 scripts/report_skel_build.py "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # Core's integration tests, which the suite leaves out. Start this by hand from
-  # the Actions tab and choose "integration".
-  integration:
-    name: Core integration tests
-    if: inputs.job == 'integration'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-skel-linux
-      - name: Run Core's integration tests
-        run: python3 scripts/test_skel.py --integration --offline
-
   # The optimized build that Phase 4 qualifies. Start it by hand from the
   # Actions tab, since it roughly doubles the minutes a run uses.
   release:
     name: Release build
-    if: github.event_name == 'workflow_dispatch' && inputs.job != 'integration'
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:

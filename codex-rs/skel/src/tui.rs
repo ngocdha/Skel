@@ -390,7 +390,8 @@ async fn prepared(
     Ok(())
 }
 
-/// How often a session that nobody watches looks whether it is done.
+/// How often it is looked at what still runs: by a session that nobody watches, and by one in which
+/// a command left something behind.
 const DONE: Duration = Duration::from_secs(1);
 
 async fn run(
@@ -452,13 +453,15 @@ async fn run(
                 break Err(stop.unwrap_or(Stop::CtrlC).into_error());
             }
             // A command that was left running keeps the session, which would end it.
-            _ = looks.tick(), if resting && !bridge.running() => {
-                let idle = thread.list_background_terminals().await.is_empty();
-                if idle && ui.entrance().close(false) {
+            _ = looks.tick(), if resting && !bridge.running() || bridge.watches() => {
+                let runs = still_run(thread).await;
+                let done = resting && !bridge.running() && runs.is_empty();
+                if done && ui.entrance().close(false) {
                     rested = true;
                     break Ok(Over::Left);
                 }
-                continue;
+                bridge.still_run(&runs);
+                Ok(())
             }
             request = asked.recv() => match request {
                 None | Some(Request::Quit) => break Ok(Over::Left),
@@ -485,6 +488,9 @@ async fn run(
                 Err(err) => Err(err.into()),
             },
         };
+        if bridge.unsure() {
+            bridge.still_run(&still_run(thread).await);
+        }
         // What came before an error is still shown.
         let done = perform(&mut bridge, thread, &ui, &chosen).await;
         if let Err(err) = step.and(done) {
@@ -511,6 +517,15 @@ async fn run(
         }
     }
     (result, last)
+}
+
+/// The processes that Core lists: commands that run, and those that ended while something they
+/// started still does.
+async fn still_run(thread: &CodexThread) -> Vec<i32> {
+    let listed = thread.list_background_terminals().await.into_iter();
+    listed
+        .filter_map(|own| own.process_id.parse().ok())
+        .collect()
 }
 
 /// The turns after this have `effort`, or what Core makes of it. A running one goes on with its own.

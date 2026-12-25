@@ -100,6 +100,7 @@ errors can exit before emitting any events. Diagnostics go to stderr.
 Under `skel_tools`, a server that a command starts with `&` outlives the
 command and the turn. The model gets the command's exit code and a session
 ID, polls the server's output with `wait_command` and ends it with `stop`.
+In the terminal interface `/ps` lists it as it does other commands in the background.
 Ctrl-C, exiting Skel, SIGTERM and SIGHUP stop it too, and so does eviction
 when 64 commands are kept. This covers commands that run without a sandbox,
 such as approved escalations, and both the macOS and Linux sandboxes.
@@ -470,10 +471,8 @@ carries out what it says. A
 [model](../../codex-rs/skel/src/tui/model.rs) checks both in every order in which
 messages, stops, compactions, commands and their approvals can meet, also while
 the terminal goes and comes. It leaves out reads, patches, permissions, `/effort`,
-a stop from `/ps` and a yes that lasts. A
-[second one](../../codex-rs/skel/src/ssh_model.rs) checks that no order of lost
-connections starts a session twice. After a change to either, or to how Core runs turns,
-stops, approvals or commands, run it from `codex-rs`:
+a stop from `/ps`, a yes that lasts and what a command leaves behind with `&`. After a change
+to either, or to how Core runs turns, stops, approvals or commands, run it from `codex-rs`:
 
 ```sh
 cargo test --offline --locked --profile dev-small -p skel tui::model
@@ -755,8 +754,10 @@ replace the conversation before the call with its own summary. The new view
 keeps the user's messages within the usual 20,000-token budget, the project
 instructions rendered again, the last step before the call in which
 something ran, and the call with its result, each with the reasoning the
-model sent with it. A rejected `checkpoint` call
-is not such a step, so a second attempt keeps the same work as the first. The summary stays in the call's arguments and is never
+model sent with it. A rejected `checkpoint` call is not such a step, so a second
+attempt keeps the same work as the first. Nor is a group that was refused as a
+whole, or calls that a message kept from starting. A single call that was refused
+for its arguments still counts as one. The summary stays in the call's arguments and is never
 a user message. The tool's description tells the model to consider it only
 once the reading passes about 80%, and the meter's cue starts at 85%. In live
 runs the cue is what the model acted on.
@@ -2003,12 +2004,13 @@ version.
 gh workflow run skel-linux.yml --repo ngocdha/Skel
 ```
 
-To run Core's integration tests on Linux instead, choose the `integration` job.
-It runs `test_skel.py --integration` and nothing else. Add `--ref` to test
-a branch:
+Core's integration tests have a [workflow](../../.github/workflows/core-integration.yml)
+of their own. It runs with each change to Core or to a crate below it, and so after
+a merge from upstream: they notice changes to how Core runs turns, stops and approvals
+that the suite does not. To run it on any branch:
 
 ```sh
-gh workflow run skel-linux.yml --repo ngocdha/Skel -f job=integration --ref my-branch
+gh workflow run core-integration.yml --repo ngocdha/Skel --ref my-branch
 ```
 
 The [setup action](../../.github/actions/setup-skel-linux/action.yml) lifts

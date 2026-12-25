@@ -538,6 +538,11 @@ impl App {
                 }
             }
             Event::Finished { id, finish } => self.finished(&id, finish),
+            Event::LeftBehind { id, tool } => {
+                let mut left = Running::new(id, tool, now);
+                left.background = true;
+                self.calls.push(left);
+            }
             Event::Heard(text) => {
                 let same = |told: &String| told.trim() == text.trim();
                 if let Some(at) = self.opening.iter().position(same) {
@@ -638,10 +643,7 @@ impl App {
         }
         let call = self.calls.remove(at);
         let finish = match finish {
-            // The person ended it, which is no failure of its own.
-            Finish::Ran { code, output, .. } if call.stopping && !(0..=128).contains(&code) => {
-                Finish::Stopped(output)
-            }
+            finish if call.stopping => finish.stopped(),
             Finish::Declined(None) => Finish::Declined(self.refused.take()),
             finish => finish,
         };
@@ -1109,7 +1111,7 @@ impl App {
     /// so ends by itself.
     pub(crate) fn detached(&self) -> String {
         if self.resting() && self.behind() == 0 {
-            // A command can have left a server behind that only Core knows of.
+            // A command that has just ended can have left a server behind that only Core knows of yet.
             return match self.saved() {
                 true => format!(
                     "The session is saved, and ends by itself once nothing it started still runs.\n\

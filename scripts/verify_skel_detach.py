@@ -848,6 +848,56 @@ def slow(begin, start):
     gone(s)
 
 
+@detachable
+def no_answer(begin, start):
+    """The session's process ends after a visitor has come and before it answers."""
+    s = begin(["One.", "Two."])
+    s.say("first")
+    s.until("One.", OVER)
+    thread, path = the_socket(s)
+    s.leave()
+    gone(s)
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(path))
+    listener.listen()
+
+    def end():
+        connection, _ = listener.accept()
+        connection.recv(100)
+        listener.close()
+        connection.close()
+
+    threading.Thread(target=end, daemon=True).start()
+    b = back(start, s, "--detachable", thread)
+    b.until("╱ first", READY, timeout=8)
+    b.leave()
+    gone(s)
+
+
+@detachable
+def ending(begin, start):
+    """Someone comes back, by its ID, to a session that has begun to end by itself."""
+    own = "[skel]\nalert_command = ['/bin/sh', '-c', 'sleep 2.5']\n"
+    s = begin([slowly(1, "One."), "Two."], config=own)
+    s.say("first")
+    s.until("Working")
+    thread, path = the_socket(s)
+    s.key(DETACH)
+    s.exit()
+    end = time.monotonic() + 15
+    answer = None
+    while answer != "ending":
+        require(time.monotonic() < end, f"it does not end: {answer}")
+        time.sleep(0.05)
+        connection, reply = ask(path, {"want": "status"})
+        connection.close()
+        answer = reply["answer"]
+    b = back(start, s, "--detachable", thread)
+    b.until("╱ first", "One.", READY, timeout=8)
+    b.leave()
+    gone(s)
+
+
 CASES = {
     case.__name__: case
     for case in (
@@ -867,6 +917,8 @@ CASES = {
         alert,
         editor,
         slow,
+        no_answer,
+        ending,
     )
 }
 
