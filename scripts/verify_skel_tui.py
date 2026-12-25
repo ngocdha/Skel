@@ -487,9 +487,10 @@ def waiting(start):
     child = pid_in(s, "child")
     s.pump(0.5)
     s.key("\x1b")
-    s.until("stopped after")
+    s.until("stopped after", "· stopped")
     stopped(child)
     s.leave()
+    require("exit -1" not in s.text, "a server that Esc stopped is shown as failed")
 
 
 def hostile(start):
@@ -1302,6 +1303,38 @@ def processes(start):
     stopped(two)
 
 
+def left_behind(start):
+    """A server that a command started with `&` is listed, warned about and stopped like any other."""
+    serve = "sleep {} & echo $! > {}.pid; echo up"
+    s = start(
+        [
+            run(serve.format(63, "one")),
+            run(serve.format(64, "two"), "call_2"),
+            "Both are up.",
+        ]
+    )
+    s.until(READY)
+    s.say("serve")
+    s.until("Both are up.", "2 running", OVER)
+    one, two = pid_in(s, "one", runs="sleep 63"), pid_in(s, "two", runs="sleep 64")
+    s.say("/ps")
+    s.until("In the background", "ctrl+x stop")
+    s.forget()
+    s.key("\x18")
+    s.until("· stopped", "1 running")
+    stopped(one)
+    require(alive(two), "both servers were stopped")
+    s.key("\x1b")
+    s.forget()
+    s.key("\x04")
+    s.until("ctrl+d again to leave · stops")
+    require(alive(two), "one key stopped the server")
+    s.key("\x04")
+    s.exit()
+    require("Stopped with the session: " in s.text, "no word of what stopped")
+    stopped(two)
+
+
 def anew(start):
     """/new ends the session in good order and begins an empty one in the same terminal."""
     s = start(["Noted.", "Nothing."])
@@ -1416,6 +1449,7 @@ CASES = {
         edits,
         effort,
         processes,
+        left_behind,
         anew,
         sessions,
         refused,

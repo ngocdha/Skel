@@ -122,6 +122,7 @@ impl Finish {
             Self::Failed(_) => "failed".into(),
             Self::Declined(_) => "you said no".into(),
             Self::Stopped(output) => format!("{} · stopped", lines(output)),
+            Self::Ended => "ended".into(),
         }
     }
 }
@@ -198,9 +199,11 @@ pub(crate) fn finished(
 ) -> Vec<Line> {
     // Each its own sign, as at the end of a turn: colour alone would not say it to everyone.
     let sign = match finish {
-        Finish::Ran { code: 0, .. } | Finish::Read(_) | Finish::Patched | Finish::Done(_) => {
-            (style::DONE, style::done())
-        }
+        Finish::Ran { code: 0, .. }
+        | Finish::Read(_)
+        | Finish::Patched
+        | Finish::Done(_)
+        | Finish::Ended => (style::DONE, style::done()),
         Finish::Ran { .. } | Finish::Failed(_) => (style::FAILED, style::failed()),
         Finish::Declined(_) | Finish::Stopped(_) => (style::STOPPED, style::waiting()),
     };
@@ -221,6 +224,7 @@ pub(crate) fn finished(
         Finish::Failed(_) => vec![loud("failed")],
         Finish::Stopped(_) => vec![loud("stopped")],
         Finish::Declined(_) => vec![loud("you said no")],
+        Finish::Ended => vec![quiet("ended".into())],
         Finish::Patched | Finish::Done(_) => vec![],
     };
     let mut rows = headed(tool, cwd, width, open, sign, outcome);
@@ -252,7 +256,7 @@ pub(crate) fn finished(
             let why = Line::from(printable(&one_row(why)));
             rows.extend(wrap(&why, width, &set_in, &set_in));
         }
-        Finish::Read(_) | Finish::Patched | Finish::Declined(None) => {}
+        Finish::Read(_) | Finish::Patched | Finish::Declined(None) | Finish::Ended => {}
     }
     rows
 }

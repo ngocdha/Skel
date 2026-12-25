@@ -308,6 +308,12 @@ pub enum Event {
         id: String,
         finish: Finish,
     },
+    /// The command of this call has ended, and something it started still runs. It goes on in the
+    /// background until [`Event::Finished`].
+    LeftBehind {
+        id: String,
+        tool: Tool,
+    },
     /// The running turn read what the person said to it.
     Heard(String),
     /// What the person said was not taken, and why. It goes back to the composer.
@@ -443,6 +449,19 @@ pub enum Finish {
     Declined(Option<String>),
     /// The turn ended first. What it had printed.
     Stopped(String),
+    /// What the command left behind no longer runs. Nobody says how it ended.
+    Ended,
+}
+
+impl Finish {
+    /// The same for a command that was asked to stop. An exit that only a signal explains is no
+    /// failure of its own then.
+    pub fn stopped(self) -> Self {
+        match self {
+            Self::Ran { code, output, .. } if !(0..=128).contains(&code) => Self::Stopped(output),
+            own => own,
+        }
+    }
 }
 
 /// Tokens, for the whole session and in the context now.

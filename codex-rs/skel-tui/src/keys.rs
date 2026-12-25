@@ -372,6 +372,9 @@ impl App {
             "compact" if self.usage.context == 0 => {
                 self.refuse("nothing to make room for yet".into(), now);
             }
+            "compact" if self.compact_asked => {
+                self.refuse("Skel is about to make room already".into(), now);
+            }
             "compact" => {
                 self.compact_asked = true;
                 self.outbox.push(Request::Compact);

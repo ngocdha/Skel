@@ -390,6 +390,59 @@ fn a_draft_outlasts_the_terminal_whose_editor_has_it() {
 }
 
 #[test]
+fn a_draft_outlasts_every_terminal_that_comes_meanwhile() {
+    let hosted = Hosted::new(true);
+    let old = hosted.terminal();
+    old.shows("/ commands ·");
+    "draft".chars().for_each(|c| old.key(c));
+    old.up(control('g'));
+    old.until(|down| matches!(down, Down::Editor(_)));
+    for _ in 0..2 {
+        let next = hosted.comes(true);
+        next.here();
+        next.shows("draft");
+    }
+    let last = hosted.comes(true);
+    last.here();
+    last.shows("draft");
+    let (text, size) = ("written in the old one".into(), (80, 30));
+    old.up(Up::Edited { text, size });
+    last.shows("written in the old one");
+}
+
+#[test]
+fn what_two_editors_wrote_is_kept() {
+    let hosted = Hosted::new(true);
+    let first = hosted.terminal();
+    first.shows("/ commands ·");
+    "draft".chars().for_each(|c| first.key(c));
+    first.up(control('g'));
+    first.until(|down| matches!(down, Down::Editor(_)));
+    let second = hosted.comes(true);
+    second.here();
+    second.shows("draft");
+    second.up(control('g'));
+    second.until(|down| matches!(down, Down::Editor(_)));
+    let third = hosted.comes(true);
+    third.here();
+    third.shows("draft");
+    for (terminal, text) in [(&first, "from the first"), (&second, "from the second")] {
+        let (text, size) = (text.into(), (80, 30));
+        terminal.up(Up::Edited { text, size });
+    }
+    third
+        .until(|down| matches!(down, Down::Frame { text, .. } if text.contains("from the second")));
+    third.enter("");
+    let Request::Say(said) = hosted.next() else {
+        panic!("nothing was said");
+    };
+    assert!(
+        said.contains("from the first") && said.contains("from the second"),
+        "{said}"
+    );
+}
+
+#[test]
 fn a_visitor_sees_what_happened_before_their_prompt() {
     let hosted = Hosted::new(true);
     let first = hosted.terminal();

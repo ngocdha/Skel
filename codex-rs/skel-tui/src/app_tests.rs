@@ -429,6 +429,37 @@ fn a_command_in_the_background_ends_later() {
 }
 
 #[test]
+fn what_a_command_left_behind_is_in_the_background() {
+    let mut person = Person::new();
+    person.enter("serve");
+    person.tell(run("1", "serve &"));
+    person.tell(ran("1", 0, "up"));
+    let tool = Tool::Run {
+        command: "serve &".into(),
+    };
+    person.tell(Event::LeftBehind {
+        id: "1".into(),
+        tool,
+    });
+    person.tell(ended(End::Done));
+    assert!(person.draw().contains("1 running · /ps"));
+    // One key does not end the session, and with it the server.
+    assert_eq!(person.ctrl('d'), None);
+    assert!(
+        person
+            .draw()
+            .contains("ctrl+d again to leave · stops serve &")
+    );
+    person.tell(Event::Finished {
+        id: "1".into(),
+        finish: Finish::Ended,
+    });
+    assert!(!person.draw().contains("running"));
+    let all = person.transcript();
+    assert!(all.contains("Run serve & · ended"), "{all}");
+}
+
+#[test]
 fn leaving_takes_two_and_a_draft_first() {
     let mut person = Person::new();
     person.hit(KeyCode::Char('x'));
@@ -1683,6 +1714,31 @@ fn leaving_a_session_at_rest_does_not_promise_that_it_goes_on() {
         said.contains("Skel works on") && said.contains("End it: "),
         "{said}"
     );
+}
+
+#[test]
+fn room_is_asked_for_once() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.tell(Event::TurnStarted);
+    person.tell(Event::Heard("one".into()));
+    person.tell(Event::Usage(Usage {
+        context: 10,
+        ..Usage::default()
+    }));
+    person.tell(ended(End::Done));
+    person.requests();
+    person.enter("/compact");
+    person.enter("/compact");
+    assert_eq!(person.requests(), [Request::Compact]);
+    assert!(person.draw().contains("about to make room already"));
+    // What is said now waits for the end of the one, and nothing is sent to a turn that only
+    // compacts.
+    person.enter("and then this");
+    person.tell(Event::CompactStarted);
+    assert_eq!(person.requests(), []);
+    person.tell(ended(End::Done));
+    assert_eq!(person.requests(), [Request::Say("and then this".into())]);
 }
 
 #[test]

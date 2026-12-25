@@ -77,11 +77,26 @@ struct Reported {
     running: bool,
     /// The model went on without waiting for it to end.
     background: bool,
+    /// Its turn was stopped while the model waited for it, and it with the turn.
+    stopped: bool,
     /// The ID its process is stopped by.
     process: Option<i32>,
     /// How it ended, by the result of its call. Core's own word comes with more of the output,
     /// and most often first.
     returned: Option<Finish>,
+}
+
+/// A command that ended. What it started with `&` can still run, and Core tells of that only when
+/// asked.
+#[derive(Clone, Debug)]
+struct Over {
+    /// The name of its call.
+    id: String,
+    command: String,
+    /// Something of it still runs, and the interface was told.
+    left: bool,
+    /// It was asked to stop.
+    stopped: bool,
 }
 
 /// A message Core took.
@@ -140,8 +155,10 @@ pub(super) struct Bridge {
     /// while the command of the earlier one still runs.
     calls: BTreeMap<String, Call>,
     /// The name of the latest call with an ID, and of the call that a process is for.
-    named: BTreeMap<String, String>,
+    named: BTreeMap<String, Vec<(String, String)>>,
     processes: BTreeMap<i32, String>,
+    /// The commands that ended, by their processes: each until nothing of it runs.
+    over: BTreeMap<i32, Over>,
     next_call: u64,
     /// The commands started, by the session ID `wait_command` names them with.
     commands: BTreeMap<String, String>,
@@ -173,17 +190,55 @@ impl Bridge {
         self.turn.is_some() || self.expected.is_some() || !self.held.is_empty()
     }
 
+    /// Whether a command has ended since [`Self::still_run`] was told what runs.
+    pub(super) fn unsure(&self) -> bool {
+        self.over.values().any(|over| !over.left)
+    }
+
+    /// Whether something that a command left behind runs, as far as is known.
+    pub(super) fn watches(&self) -> bool {
+        !self.over.is_empty()
+    }
+
+    /// Takes the processes that Core lists: those that run, and those that ended and left something
+    /// behind which still does.
+    pub(super) fn still_run(&mut self, listed: &[i32]) {
+        let steps = &mut self.steps;
+        self.over.retain(|process, over| {
+            let runs = listed.contains(process);
+            let id = over.id.clone();
+            if runs && !over.left {
+                over.left = true;
+                let command = over.command.clone();
+                let tool = Tool::Run { command };
+                steps.push_back(Step::Show(Event::LeftBehind { id, tool }));
+            } else if !runs && over.left {
+                let finish = match over.stopped {
+                    true => Finish::Stopped(String::new()),
+                    false => Finish::Ended,
+                };
+                steps.push_back(Step::Show(Event::Finished { id, finish }));
+            }
+            runs
+        });
+    }
+
     /// A name for a call that begins with this ID.
-    fn name(&mut self, call_id: String) -> String {
+    fn name(&mut self, turn: &str, call_id: String) -> String {
         self.next_call += 1;
         let name = format!("{call_id} {}", self.next_call);
-        self.named.insert(call_id, name.clone());
+        let uses = self.named.entry(call_id).or_default();
+        uses.push((turn.to_string(), name.clone()));
         name
     }
 
-    /// The name of the call that Core means now by this ID.
-    fn named(&self, call_id: String) -> String {
-        self.named.get(&call_id).cloned().unwrap_or(call_id)
+    /// The name of the call that Core means by this ID in this turn: the latest that has it. What it
+    /// says of a command can come once a later turn has used the ID again.
+    fn named(&self, turn: &str, call_id: String) -> String {
+        let uses = self.named.get(&call_id).into_iter().flatten();
+        let own = uses.clone().rfind(|(own, _)| own == turn);
+        let use_of = own.or_else(|| uses.last());
+        use_of.map_or(call_id, |(_, name)| name.clone())
     }
 
     fn show(&mut self, event: Event) {
@@ -203,6 +258,11 @@ impl Bridge {
                     ..
                 })) = self.calls.get(&id)
                 {
+                    self.steps.push_back(Step::Stop(*process));
+                } else if let Some((process, over)) =
+                    self.over.iter_mut().find(|(_, over)| over.id == id)
+                {
+                    over.stopped = true;
                     self.steps.push_back(Step::Stop(*process));
                 }
             }
@@ -273,7 +333,7 @@ impl Bridge {
                 call_id,
                 bare,
             } => {
-                let call = self.named(call_id);
+                let call = self.named(&turn_id, call_id);
                 match allow {
                     false => drop(self.denied.insert(call)),
                     // What is written to it later is asked about too.
@@ -356,7 +416,7 @@ impl Bridge {
             }
             EventMsg::AgentMessageContentDelta(e) => self.show(Event::Text(e.delta)),
             EventMsg::AgentMessage(e) => self.show(Event::Answer(e.message)),
-            EventMsg::RawResponseItem(e) => self.item(e.item),
+            EventMsg::RawResponseItem(e) => self.item(&turn, e.item),
             EventMsg::ExecCommandBegin(e) => {
                 // Waiting on a running command is a call of its own, which its request shows.
                 if e.source != ExecCommandSource::UnifiedExecInteraction {
@@ -365,7 +425,7 @@ impl Bridge {
                     if let Some(session) = e.process_id {
                         self.commands.insert(session, command.clone());
                     }
-                    let name = self.named(e.call_id);
+                    let name = self.named(&turn, e.call_id);
                     if let Some(process) = process {
                         self.processes.insert(process, name.clone());
                     }
@@ -374,7 +434,7 @@ impl Bridge {
             }
             EventMsg::ExecCommandOutputDelta(e) => {
                 let text = String::from_utf8_lossy(&e.chunk).into_owned();
-                let id = self.named(e.call_id);
+                let id = self.named(&turn, e.call_id);
                 self.show(Event::Output { id, text });
             }
             EventMsg::ExecCommandEnd(e) => {
@@ -391,12 +451,25 @@ impl Bridge {
                 };
                 let process = e.process_id.as_ref().and_then(|id| id.parse().ok());
                 let name = process.and_then(|process: i32| self.processes.remove(&process));
-                let name = name.unwrap_or_else(|| self.named(e.call_id));
+                let name = name.unwrap_or_else(|| self.named(&turn, e.call_id));
+                if let Some(process) = process {
+                    let over = Over {
+                        id: name.clone(),
+                        command: command_text(&e.command),
+                        left: false,
+                        stopped: false,
+                    };
+                    self.over.insert(process, over);
+                }
+                let finish = match self.calls.get(&name) {
+                    Some(Call::Reported(Reported { stopped: true, .. })) => finish.stopped(),
+                    _ => finish,
+                };
                 self.finished(name, finish);
             }
             EventMsg::PatchApplyBegin(e) => {
                 let changes = changes(&e.changes);
-                let name = self.named(e.call_id);
+                let name = self.named(&turn, e.call_id);
                 self.reported(name, Tool::Patch { changes }, None);
             }
             EventMsg::PatchApplyEnd(e) => {
@@ -410,7 +483,7 @@ impl Bridge {
                     }
                 };
                 // The end can name what the beginning did not.
-                let name = self.named(e.call_id);
+                let name = self.named(&turn, e.call_id);
                 if !matches!(self.calls.get(&name), Some(Call::Reported(_))) {
                     let changes = changes(&e.changes);
                     self.reported(name.clone(), Tool::Patch { changes }, None);
@@ -554,7 +627,11 @@ impl Bridge {
             .is_some_and(|id| id.starts_with(SANDBOX_RETRY_APPROVAL_PREFIX));
         // Core's request does not say it: without this the card would look like that of a command
         // that stays inside.
-        let bare = !network && (retry || self.escalated.contains(&self.named(e.call_id.clone())));
+        let bare = !network
+            && (retry
+                || self
+                    .escalated
+                    .contains(&self.named(&e.turn_id, e.call_id.clone())));
         let waiting = Waiting::Command {
             id: e.effective_approval_id(),
             turn_id: e.turn_id.clone(),
@@ -675,6 +752,13 @@ impl Bridge {
             }
         }
         for process in self.waits.values() {
+            let call = self.processes.get(process);
+            if let Some(Call::Reported(call)) = call.and_then(|id| self.calls.get_mut(id)) {
+                call.stopped = true;
+            }
+            if let Some(over) = self.over.get_mut(process) {
+                over.stopped = true;
+            }
             self.steps.push_back(Step::Stop(*process));
         }
     }
@@ -719,7 +803,7 @@ impl Bridge {
 
     /// An item the model wrote or was given. It shows the calls Core does not
     /// report itself: a read, a wait, and any that ended before it began.
-    fn item(&mut self, item: ResponseItem) {
+    fn item(&mut self, turn: &str, item: ResponseItem) {
         match item {
             ResponseItem::FunctionCall {
                 name,
@@ -731,7 +815,7 @@ impl Bridge {
                     let args: Value = serde_json::from_str(&arguments).unwrap_or_default();
                     self.summary = args["summary"].as_str().map(str::to_string);
                 }
-                let call_id = self.name(call_id);
+                let call_id = self.name(turn, call_id);
                 if escalates(&arguments) {
                     self.escalated.insert(call_id.clone());
                 }
@@ -749,7 +833,7 @@ impl Bridge {
                 self.calls.insert(call_id, Call::Asked { tool });
             }
             ResponseItem::CustomToolCall { name, call_id, .. } => {
-                let call_id = self.name(call_id);
+                let call_id = self.name(turn, call_id);
                 let detail = String::new();
                 let tool = Tool::Other { name, detail };
                 self.calls.insert(call_id, Call::Asked { tool });
@@ -759,13 +843,13 @@ impl Bridge {
                 output,
                 ..
             } => {
-                let name = self.named(id);
+                let name = self.named(turn, id);
                 self.output(name, &output);
             }
             ResponseItem::CustomToolCallOutput {
                 call_id, output, ..
             } => {
-                let name = self.named(call_id);
+                let name = self.named(turn, call_id);
                 self.output(name, &output);
             }
             ResponseItem::Message { role, content, .. }
@@ -1456,6 +1540,7 @@ mod tests {
 
     fn calls(bridge: &mut Bridge, id: &str, arguments: &serde_json::Value) {
         bridge.item(
+            "t",
             serde_json::from_value(json!({
                 "type": "function_call", "name": "exec_command", "call_id": id,
                 "arguments": arguments.to_string(),
@@ -1605,6 +1690,206 @@ mod tests {
     }
 
     #[test]
+    fn a_yes_for_once_does_not_last() {
+        let mut bridge = began();
+        let ask = card(&mut bridge, command("1", json!(["make"]), json!({})));
+        assert!(ask.lasting.is_some());
+        bridge.request(Request::Answer {
+            id: ask.id,
+            allow: true,
+            lasting: false,
+            why: None,
+        });
+        assert!(matches!(
+            bridge.steps.pop_back(),
+            Some(Step::Command {
+                decision: ReviewDecision::Approved,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn what_a_command_left_behind_is_told_until_it_is_gone() {
+        let run = |msg: &str| {
+            event(
+                "t",
+                json!({
+                    "type": msg, "call_id": "1", "turn_id": "t", "process_id": "7",
+                    "command": ["bash", "-lc", "serve &"], "cwd": "file:///w", "parsed_cmd": [],
+                    "source": "unified_exec_startup", "aggregated_output": "", "exit_code": 0,
+                    "duration": {"secs": 1, "nanos": 0}, "status": "completed",
+                }),
+            )
+        };
+        let ended = || {
+            let mut bridge = began();
+            bridge.event(run("exec_command_begin")).unwrap();
+            assert!(!bridge.unsure());
+            bridge.event(run("exec_command_end")).unwrap();
+            assert!(bridge.unsure());
+            shown(&mut bridge);
+            bridge
+        };
+
+        // Nothing is left of most commands.
+        let mut bridge = ended();
+        bridge.still_run(&[8]);
+        assert!(shown(&mut bridge).is_empty() && !bridge.watches());
+
+        // Told once, and once more when it is gone.
+        let mut bridge = ended();
+        bridge.still_run(&[7, 8]);
+        let left = shown(&mut bridge);
+        let [Event::LeftBehind { id, tool }] = left.as_slice() else {
+            panic!("{left:?}");
+        };
+        let command = "serve &".to_string();
+        assert_eq!(*tool, Tool::Run { command });
+        bridge.still_run(&[7]);
+        assert!(shown(&mut bridge).is_empty() && bridge.watches() && !bridge.unsure());
+        bridge.still_run(&[]);
+        let gone = shown(&mut bridge);
+        assert!(
+            matches!(gone.as_slice(), [Event::Finished { id: own, finish: Finish::Ended }] if own == id)
+        );
+        assert!(!bridge.watches());
+
+        // The person can stop it, also after the turn.
+        let mut bridge = ended();
+        bridge.still_run(&[7]);
+        let id = id.clone();
+        shown(&mut bridge);
+        let complete = json!({"type": "task_complete", "turn_id": "t", "last_agent_message": "up"});
+        bridge.event(event("t", complete)).unwrap();
+        shown(&mut bridge);
+        bridge.request(Request::Stop(id));
+        assert!(matches!(bridge.steps.pop_front(), Some(Step::Stop(7))));
+        bridge.still_run(&[]);
+        let gone = shown(&mut bridge);
+        assert!(
+            matches!(
+                gone.as_slice(),
+                [Event::Finished {
+                    finish: Finish::Stopped(_),
+                    ..
+                }]
+            ),
+            "{gone:?}"
+        );
+    }
+
+    #[test]
+    fn a_call_id_used_again_in_the_next_turn_names_another_command() {
+        let command = |turn: &str, msg: &str, process: &str, runs: &str| {
+            let msg = json!({
+                "type": msg, "call_id": "1", "turn_id": turn, "process_id": process,
+                "command": ["bash", "-lc", runs], "cwd": "file:///w", "parsed_cmd": [],
+                "source": "unified_exec_startup", "aggregated_output": "", "exit_code": 0,
+                "duration": {"secs": 1, "nanos": 0}, "status": "completed",
+            });
+            event(turn, msg)
+        };
+        let call = |turn: &str, runs: &str| {
+            let item = json!({
+                "type": "function_call", "name": "exec_command", "call_id": "1",
+                "arguments": json!({"cmd": runs}).to_string(),
+            });
+            event(turn, json!({"type": "raw_response_item", "item": item}))
+        };
+        let cut = json!({
+            "type": "function_call_output", "call_id": "1",
+            "output": "Wall time: 1.0 seconds\naborted by user",
+        });
+        let mut bridge = began();
+        let aborted = |turn: &str| {
+            event(
+                turn,
+                json!({"type": "turn_aborted", "turn_id": turn, "reason": "interrupted"}),
+            )
+        };
+        for event in [
+            call("t", "make"),
+            event("t", json!({"type": "raw_response_item", "item": cut})),
+            aborted("t"),
+            event("u", json!({"type": "task_started", "turn_id": "u"})),
+            call("u", "serve"),
+            command("u", "exec_command_begin", "8", "serve"),
+        ] {
+            bridge.event(event).unwrap();
+        }
+        shown(&mut bridge);
+        // Core tells late of the command that the stop caught as it started.
+        bridge
+            .event(command("t", "exec_command_begin", "7", "make"))
+            .unwrap();
+        bridge
+            .event(command("t", "exec_command_end", "7", "make"))
+            .unwrap();
+        assert!(shown(&mut bridge).is_empty());
+        bridge.event(aborted("u")).unwrap();
+        let mut stops = bridge.steps.iter();
+        assert!(stops.any(|step| matches!(step, Step::Stop(8))));
+    }
+
+    #[test]
+    fn a_server_that_esc_ended_is_stopped_and_did_not_fail() {
+        let run = |msg: &str, code: i32| {
+            json!({
+                "type": msg, "call_id": "1", "turn_id": "t", "process_id": "7",
+                "command": ["bash", "-lc", "serve"], "cwd": "file:///w", "parsed_cmd": [],
+                "source": "unified_exec_startup", "aggregated_output": "up", "exit_code": code,
+                "duration": {"secs": 1, "nanos": 0}, "status": "completed",
+            })
+        };
+        let raw = |item: serde_json::Value| json!({"type": "raw_response_item", "item": item});
+        let waited = |code: i32| {
+            let mut bridge = began();
+            let wait = json!({"session_id": 7}).to_string();
+            for msg in [
+                run("exec_command_begin", 0),
+                raw(json!({
+                    "type": "function_call_output", "call_id": "1",
+                    "output": "Wall time: 1.0 seconds\nProcess running with session ID 7\nOutput:\n",
+                })),
+                raw(json!({
+                    "type": "function_call", "name": "wait_command", "call_id": "2",
+                    "arguments": wait,
+                })),
+                json!({"type": "turn_aborted", "turn_id": "t", "reason": "interrupted"}),
+            ] {
+                bridge.event(event("t", msg)).unwrap();
+            }
+            let stops = bridge.steps.iter();
+            let stops = stops.filter(|step| matches!(step, Step::Stop(7)));
+            assert_eq!(stops.count(), 1);
+            shown(&mut bridge);
+            let end = event("t", run("exec_command_end", code));
+            bridge.event(end).unwrap();
+            shown(&mut bridge)
+        };
+        for code in [-1, 143] {
+            let ended = waited(code);
+            assert!(
+                matches!(ended.as_slice(), [Event::Finished { finish: Finish::Stopped(out), .. }] if out == "up"),
+                "{ended:?}"
+            );
+        }
+        // It ended by itself just before.
+        let ended = waited(3);
+        assert!(
+            matches!(
+                ended.as_slice(),
+                [Event::Finished {
+                    finish: Finish::Ran { code: 3, .. },
+                    ..
+                }]
+            ),
+            "{ended:?}"
+        );
+    }
+
+    #[test]
     fn a_summary_is_the_one_that_the_model_goes_on_with() {
         let item = |kind: serde_json::Value, cut: bool| json!({"type": "ContextCompaction", "id": "1", "kind": kind, "cut": cut});
         let pass = |bridge: &mut Bridge, item: &serde_json::Value, says: Option<&str>| {
@@ -1617,6 +1902,7 @@ mod tests {
             bridge.event(event("1", of("item_started"))).unwrap();
             if let Some(says) = says {
                 bridge.item(
+                    "t",
                     serde_json::from_value(json!({
                         "type": "message", "role": "assistant",
                         "content": [{"type": "output_text", "text": says}],
@@ -1640,6 +1926,7 @@ mod tests {
         );
         // A checkpoint that was refused left its words behind.
         bridge.item(
+            "t",
             serde_json::from_value(json!({
                 "type": "function_call", "name": "checkpoint", "call_id": "1",
                 "arguments": r#"{"summary": "Stale."}"#,
@@ -1651,6 +1938,7 @@ mod tests {
             (Compacted::Summary, None)
         );
         bridge.item(
+            "t",
             serde_json::from_value(json!({
                 "type": "function_call", "name": "checkpoint", "call_id": "2",
                 "arguments": r#"{"summary": "Its own."}"#,
