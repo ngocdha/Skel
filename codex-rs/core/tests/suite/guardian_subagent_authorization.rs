@@ -17,7 +17,6 @@ use codex_history::ResponseItemEnvelope;
 use codex_history::ResumedHistory;
 use codex_history::RolloutItem;
 use codex_login::CodexAuth;
-use codex_prompts::render_review_exit_success;
 use codex_protocol::AgentPath;
 use codex_protocol::ResponseItemId;
 use codex_protocol::ThreadId;
@@ -1170,7 +1169,9 @@ async fn run_guardian_subagent_review(
                     "{}\n{SYNTHETIC_AUTHORIZATION}",
                     codex_core::review_prompts::SUMMARY_PREFIX
                 ),
-                render_review_exit_success(SYNTHETIC_REVIEW_AUTHORIZATION),
+                format!(
+                    "<user_action>\n  <context>User initiated a review task. Here's the full review output from reviewer model. User may select one or more comments to resolve.</context>\n  <action>review</action>\n  <results>\n  {SYNTHETIC_REVIEW_AUTHORIZATION}\n  </results>\n  </user_action>\n"
+                ),
                 format!(
                     "<user_shell_command>\n<command>echo test</command>\n<result>{SYNTHETIC_AUTHORIZATION}</result>\n</user_shell_command>"
                 ),
