@@ -152,7 +152,7 @@ fn accepts_dotted_names_and_ignores_extensions() {
 }
 
 #[test]
-fn rejects_overlong_name_and_wrong_metadata_types() {
+fn rejects_invalid_names_and_wrong_metadata_types() {
     let tmp = tempdir().expect("tempdir");
     let plugin_root = tmp.path().join("demo-plugin");
     fs::create_dir_all(&plugin_root).expect("create plugin root");
@@ -162,6 +162,13 @@ fn rejects_overlong_name_and_wrong_metadata_types() {
             r#"{{"$schema":"{AGENT_PLUGIN_SCHEMA_URI}","name":"{}"}}"#,
             "a".repeat(65)
         ),
+    )
+    .expect("write manifest");
+    assert_eq!(load_plugin_manifest(&plugin_root), None);
+
+    fs::write(
+        plugin_root.join("plugin.json"),
+        format!(r#"{{"$schema":"{AGENT_PLUGIN_SCHEMA_URI}","name":"UPPER"}}"#),
     )
     .expect("write manifest");
     assert_eq!(load_plugin_manifest(&plugin_root), None);
