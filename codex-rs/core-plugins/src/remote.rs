@@ -30,7 +30,6 @@ use codex_plugin_archive_verification::RemotePluginArchiveDownload;
 #[cfg(test)]
 use codex_runtime_agent_instance::RuntimeAuthSlot;
 use http::Method;
-use http::StatusCode;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value as JsonValue;
@@ -596,46 +595,6 @@ pub async fn fetch_recommended_plugins(
         .timeout(RECOMMENDED_PLUGINS_TIMEOUT);
     let response: RecommendedPluginsResponse = send_and_decode(request, &url).await?;
     Ok(recommended_plugins_mode(response))
-}
-
-#[instrument(level = "trace", skip_all)]
-pub(crate) async fn fetch_recommended_plugin_install_metadata(
-    config: &RemotePluginServiceConfig,
-    auth: Option<&CodexAuth>,
-    plugin_id: &str,
-) -> Result<Option<Vec<String>>, RemotePluginCatalogError> {
-    let auth = ensure_chatgpt_auth(auth)?;
-    let plugin = match fetch_plugin_detail_with_timeout(
-        config,
-        auth,
-        plugin_id,
-        /*include_download_urls*/ false,
-        RECOMMENDED_PLUGINS_TIMEOUT,
-    )
-    .await
-    {
-        Ok(plugin) => plugin,
-        Err(RemotePluginCatalogError::UnexpectedStatus {
-            status: StatusCode::NOT_FOUND,
-            ..
-        }) => return Ok(None),
-        Err(err) => return Err(err),
-    };
-    if plugin.id != plugin_id {
-        return Err(RemotePluginCatalogError::UnexpectedPluginId {
-            expected: plugin_id.to_string(),
-            actual: plugin.id,
-        });
-    }
-    if plugin.availability != PluginAvailability::Available
-        || plugin.installation_policy != PluginInstallPolicy::Available
-    {
-        return Ok(None);
-    }
-
-    let (app_connector_ids, _) =
-        effective_remote_plugin_apps_and_mcp_servers(&plugin.release, auth);
-    Ok(Some(app_connector_ids))
 }
 
 fn recommended_plugins_mode(response: RecommendedPluginsResponse) -> RecommendedPluginsMode {

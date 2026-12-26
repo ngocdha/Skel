@@ -14,7 +14,6 @@ mod app_info;
 mod app_tool_policy;
 mod connector_runtime;
 mod directory_cache;
-pub mod filter;
 pub mod merge;
 pub mod metadata;
 mod plugin_config;
