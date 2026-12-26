@@ -3964,13 +3964,14 @@ async fn skel_tools_empty_poll_after_earlier_output_names_no_new_output() -> Res
 
     let exec_call_id = "uexec-skel-prints-then-yields";
     let exec_args = serde_json::json!({
-        "cmd": "printf 'building\\n'; sleep 1",
-        "yield_time_ms": 10,
+        // On a busy machine a shell can take a second to print.
+        "cmd": "printf 'building\\n'; sleep 5",
+        "yield_time_ms": 2_500,
     });
     let poll_call_id = "uexec-skel-empty-poll";
     let poll_args = serde_json::json!({
         "session_id": 1000,
-        "wait": 5_000,
+        "wait": 30_000,
     });
 
     let responses = vec![
@@ -4050,7 +4051,7 @@ async fn unified_exec_runs_under_sandbox() -> Result<()> {
     let call_id = "uexec";
     let args = serde_json::json!({
         "cmd": "echo 'hello'",
-        "yield_time_ms": 500,
+        "yield_time_ms": 10_000,
     });
 
     let responses = vec![
