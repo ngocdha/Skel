@@ -522,20 +522,6 @@ impl RolloutItem {
         }
     }
 
-    /// Returns the handoff ID only when the rollout item is a valid acceptance receipt.
-    pub fn realtime_handoff_id(&self) -> Option<&str> {
-        match self {
-            Self::RealtimeItem(RealtimeItem {
-                content: RealtimeItemContent::TurnInputAccepted { handoff_id, .. },
-                ..
-            }) => Some(handoff_id),
-            Self::ResponseItem(envelope) => envelope
-                .validated_realtime_handoff()
-                .map(|(metadata, _)| metadata.handoff_id.as_str()),
-            _ => None,
-        }
-    }
-
     /// Returns the canonical realtime observation time without constructing a projection.
     pub fn realtime_observed_at_ms(&self) -> Option<i64> {
         match self {

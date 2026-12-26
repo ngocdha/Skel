@@ -273,7 +273,7 @@ pub enum Feature {
     LocalThreadStoreSharedCompression,
     /// Migrate legacy local rollout files to paginated history in the background.
     BackgroundPaginatedRolloutMigration,
-    /// Enroll paginated local threads in canonical realtime frame history.
+    /// Unused compatibility flag of the removed realtime frame history.
     RealtimeFramesLocal,
     /// Enable the Chronicle sidecar for passive screen-context memories.
     Chronicle,
