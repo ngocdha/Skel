@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `/ps` stays open when the marked command ends and leaves a server running. The shell of a
+  command such as `serve &` can end a moment after the turn. The list then closed, so Ctrl+X
+  went to the message box and stopped nothing. The command now keeps its place on the list, and
+  one that was asked to stop still says so. The `left_behind` case of the
+  [terminal fixture](scripts/verify_skel_tui.py) failed on most runs of a release build because
+  of this. Pull requests test an unoptimized build, which was too slow to show it.
+
 - Features in Core that Skel never runs are deleted, about 98,000 lines, tests included. This
   amends the plan's decision to [keep Core whole](skel-plan.md#keep-core-whole). Skel
   had them switched off, and what it sends to a model is unchanged.

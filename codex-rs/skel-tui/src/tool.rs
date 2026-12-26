@@ -87,6 +87,8 @@ pub(crate) struct Running {
     pub(crate) background: bool,
     /// The person asked for its end.
     pub(crate) stopping: bool,
+    /// What goes on once its command has ended, which it is about to.
+    pub(crate) left: Option<Tool>,
 }
 
 impl Tool {
@@ -151,6 +153,15 @@ impl Running {
             output: vec![],
             background: false,
             stopping: false,
+            left: None,
+        }
+    }
+
+    /// What the command of a call left running.
+    pub(crate) fn behind(id: String, tool: Tool, since: std::time::Instant) -> Self {
+        Self {
+            background: true,
+            ..Self::new(id, tool, since)
         }
     }
 

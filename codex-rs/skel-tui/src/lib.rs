@@ -332,8 +332,9 @@ pub enum Event {
         id: String,
         finish: Finish,
     },
-    /// The command of this call has ended, and something it started still runs. It goes on in the
-    /// background until [`Event::Finished`].
+    /// Something that the command of this call started still runs as the command ends. It goes on in
+    /// the background until [`Event::Finished`]. This comes before the command's own end, where that
+    /// is yet to be told, so that the call stays on the list all the while.
     LeftBehind {
         id: String,
         tool: Tool,
