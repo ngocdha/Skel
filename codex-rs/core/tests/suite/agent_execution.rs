@@ -591,7 +591,10 @@ async fn interrupt_retains_one_sampled_item(mut done: serde_json::Value) -> Resu
     .await;
     let test = test_codex()
         .with_config(|config| {
-            config.features.enable(Feature::MultiAgentV2).unwrap();
+            config
+                .features
+                .enable(Feature::MultiAgentV2)
+                .expect("enable agents for the worker");
             config
                 .features
                 .disable(Feature::EnableRequestCompression)

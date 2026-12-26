@@ -244,6 +244,80 @@ async fn plugin_runtime_auth_shares_registration_and_strips_cross_origin_auth() 
     }
 }
 
+/// A thread that resumes under another account must not use the first one's credentials.
+#[tokio::test]
+async fn a_manager_for_another_account_sends_that_accounts_credentials() {
+    let account = |id: &str| {
+        let claims = json!({
+            "iss": "https://auth.openai.com/", "session_id": format!("login-{id}"),
+            "https://api.openai.com/auth": {"user_id": format!("user-{id}"), "chatgpt_account_id": id},
+        });
+        let token = format!(
+            "header.{}.signature",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string())
+        );
+        let auth =
+            CodexAuth::from_external_chatgpt_tokens(&token, id, /*chatgpt_plan_type*/ None)
+                .unwrap();
+        (
+            format!("Bearer {token}"),
+            codex_login::test_support::auth_manager_from_optional_auth(Some(auth)),
+        )
+    };
+    let server = MockServer::start().await;
+    Mock::given(path("/backend-api/ps/plugins/list"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "plugins": [], "pagination": {"next_page_token": null},
+        })))
+        .mount(&server)
+        .await;
+    let home = tempfile::tempdir().unwrap();
+    let mut config = crate::test_support::load_plugins_config(home.path(), home.path()).await;
+    config.chatgpt_base_url = format!("{}/backend-api", server.uri());
+
+    let (first_token, first_auth) = account("account-a");
+    let (second_token, second_auth) = account("account-b");
+    let first = crate::test_support::test_plugins_manager_with_auth_manager(
+        home.path().to_path_buf(),
+        /*restriction_product*/ None,
+        first_auth,
+    );
+    let slot = RuntimeAuthSlot::default();
+    let second = first.for_auth_context(second_auth, Arc::clone(&slot));
+    assert!(Arc::ptr_eq(&second.runtime_auth_slot(), &slot));
+    assert!(!Arc::ptr_eq(&first.runtime_auth_slot(), &slot));
+
+    for manager in [&first, &second] {
+        let auth = manager.auth_manager().auth().await.unwrap();
+        get_remote_plugin_list_page(
+            &manager.remote_plugin_service_config(&config),
+            &auth,
+            RemotePluginScope::Global,
+            /*page_token*/ None,
+            /*collection*/ None,
+        )
+        .await
+        .unwrap();
+    }
+    let sent = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|request| {
+            ["authorization", "chatgpt-account-id"]
+                .map(|name| request.headers[name].to_str().unwrap().to_owned())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        sent,
+        [
+            [first_token, "account-a".to_owned()],
+            [second_token, "account-b".to_owned()],
+        ]
+    );
+}
+
 #[tokio::test]
 async fn custom_plugin_backend_keeps_legacy_auth_with_runtime_enabled() {
     for mode in [RuntimeAuthMode::DualHeader, RuntimeAuthMode::AssertionOnly] {

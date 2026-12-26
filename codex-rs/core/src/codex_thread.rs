@@ -659,7 +659,7 @@ impl CodexThread {
             .await
     }
 
-    /// Waits for input activity without consuming input, following native `wait_agent` behavior.
+    /// Waits for input activity without consuming input.
     ///
     /// The named turn supplies any already-buffered steering input. Subsequent activity is
     /// thread-wide: ending or replacing that turn does not end this wait. Mailbox input

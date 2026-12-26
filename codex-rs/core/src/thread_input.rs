@@ -1,11 +1,11 @@
-//! Shared, non-consuming input-activity waits for native tools and hosts.
+//! Shared, non-consuming input-activity waits for hosts.
 
 use crate::session::InputQueueActivity;
 use crate::session::session::Session;
 use std::time::Duration;
 use tokio::sync::watch;
 
-/// Why a native or host input-activity wait finished.
+/// Why a host's input-activity wait finished.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InputWaitOutcome {
     /// Agent mail was observed, including a typed agent message from a notifying injection.

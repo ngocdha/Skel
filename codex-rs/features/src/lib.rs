@@ -378,9 +378,9 @@ pub enum Feature {
     IncrementalExecTools,
     /// Expose MCP model-visible namespaces without the legacy `mcp__` prefix.
     NonPrefixedMcpToolNames,
-    /// Enable discoverable tool suggestions for apps.
+    /// Compatibility flag of the removed plugin install tools.
     ToolSuggest,
-    /// Include recommended plugins in model-visible context.
+    /// Compatibility flag of the removed plugin suggestions.
     RecommendedPlugins,
     /// Enable plugins.
     Plugins,

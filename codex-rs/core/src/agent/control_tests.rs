@@ -2676,7 +2676,7 @@ async fn spawn_agent_fork_from_paginated_parent_uses_model_context_prefix(
         "copied non-structural presentation and metadata records should not enter the child rollout"
     );
 
-    let _ = harness
+    harness
         .control
         .shutdown_live_agent(child_thread_id)
         .await
@@ -2788,7 +2788,7 @@ async fn spawn_agent_without_fork_from_paginated_parent_stays_fresh_and_paginate
         expected_dynamic_tools
     );
 
-    let _ = harness
+    harness
         .control
         .shutdown_live_agent(child_thread_id)
         .await
@@ -3381,12 +3381,12 @@ async fn spawn_agent_can_fork_parent_thread_history_with_sanitized_items() {
 
     wait_for_recorded_user_message(child_thread.as_ref(), "child task").await;
 
-    let _ = harness
+    harness
         .control
         .shutdown_live_agent(child_thread_id)
         .await
         .expect("child shutdown should submit");
-    let _ = harness
+    harness
         .control
         .shutdown_live_agent(no_hint_child_thread_id)
         .await
@@ -3683,7 +3683,7 @@ async fn spawn_agent_fork_strips_parent_usage_hints_from_compacted_history() {
         "forked child history should preserve unrelated compacted developer fragments"
     );
 
-    let _ = harness
+    harness
         .control
         .shutdown_live_agent(child_thread_id)
         .await
@@ -3837,7 +3837,7 @@ async fn spawn_agent_full_fork_restores_instructions_after_compaction_discards_p
         "full-history fork should append child instructions absent from effective compacted history"
     );
 
-    let _ = harness
+    harness
         .control
         .shutdown_live_agent(child_thread_id)
         .await
@@ -4172,7 +4172,7 @@ async fn spawn_agent_full_fork_legacy_compaction_rebuilds_child_instructions_onc
             "{case}: canonical context reconstruction must keep only the current child, managed, and model instructions"
         );
 
-        let _ = harness
+        harness
             .control
             .shutdown_live_agent(child_thread_id)
             .await
@@ -4235,7 +4235,7 @@ async fn spawn_agent_fork_flushes_parent_rollout_before_loading_history() {
         "forked child history should include unflushed assistant final answers after flushing the parent rollout"
     );
 
-    let _ = harness
+    harness
         .control
         .shutdown_live_agent(child_thread_id)
         .await
@@ -4292,7 +4292,7 @@ async fn spawn_agent_respects_legacy_max_threads_alias() {
     };
     assert_eq!(*seen_max_threads, max_threads);
 
-    let _ = control
+    control
         .shutdown_live_agent(first_agent_id)
         .await
         .expect("shutdown agent");
@@ -4337,7 +4337,7 @@ async fn spawn_agent_limit_shared_across_clones() {
     };
     assert_eq!(*max_threads, 1);
 
-    let _ = control
+    control
         .shutdown_live_agent(first_agent_id)
         .await
         .expect("shutdown agent");
@@ -5456,7 +5456,7 @@ async fn list_agent_subtree_thread_ids_includes_anonymous_and_closed_descendants
         .await
         .expect("reviewer spawn should succeed");
 
-    let _ = harness
+    harness
         .control
         .shutdown_live_agent(no_path_grandchild_thread_id)
         .await

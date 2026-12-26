@@ -302,3 +302,7 @@ impl fmt::Debug for MessageDelivery {
         f.debug_struct("MessageDelivery").finish_non_exhaustive()
     }
 }
+
+#[cfg(test)]
+#[path = "agent_communication_tests.rs"]
+mod tests;
