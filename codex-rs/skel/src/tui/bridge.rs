@@ -211,7 +211,13 @@ impl Bridge {
                 over.left = true;
                 let command = over.command.clone();
                 let tool = Tool::Run { command };
-                steps.push_back(Step::Show(Event::LeftBehind { id, tool }));
+                // Before the command's end, which is yet to be shown: told after it, the interface
+                // would take the call off its list first, and close the list if the mark is on it.
+                let end = steps.iter().position(
+                    |step| matches!(step, Step::Show(Event::Finished { id: ended, .. }) if *ended == id),
+                );
+                let left = Step::Show(Event::LeftBehind { id, tool });
+                steps.insert(end.unwrap_or(steps.len()), left);
             } else if !runs && over.left {
                 let finish = match over.stopped {
                     true => Finish::Stopped(String::new()),
@@ -1760,6 +1766,21 @@ mod tests {
         let mut bridge = ended();
         bridge.still_run(&[8]);
         assert!(shown(&mut bridge).is_empty() && !bridge.watches());
+
+        // It is told before the command's end, so that the interface never takes it off its list.
+        let mut bridge = began();
+        bridge.event(run("exec_command_begin")).unwrap();
+        shown(&mut bridge);
+        bridge.event(run("exec_command_end")).unwrap();
+        bridge.still_run(&[7]);
+        let told = shown(&mut bridge);
+        assert!(
+            matches!(
+                told.as_slice(),
+                [Event::LeftBehind { id: left, .. }, Event::Finished { id: over, .. }] if left == over
+            ),
+            "{told:?}"
+        );
 
         // Told once, and once more when it is gone.
         let mut bridge = ended();

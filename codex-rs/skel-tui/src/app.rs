@@ -651,9 +651,10 @@ impl App {
             }
             Event::Finished { id, finish } => self.finished(&id, finish, now),
             Event::LeftBehind { id, tool } => {
-                let mut left = Running::new(id, tool, now);
-                left.background = true;
-                self.calls.push(left);
+                match self.calls.iter_mut().find(|call| call.id == id) {
+                    Some(call) => call.left = Some(tool),
+                    None => self.calls.push(Running::behind(id, tool, now)),
+                }
             }
             Event::Heard(text) => {
                 let same = |told: &String| told.trim() == text.trim();
@@ -755,12 +756,25 @@ impl App {
         if !self.calls[at].background {
             self.words_over();
         }
-        if self.calls[at].background {
-            let before = self.calls[..at].iter().filter(|call| call.background);
-            let place = before.count();
-            self.unlisted(place);
-        }
-        let call = self.calls.remove(at);
+        let left = self.calls[at].left.take().map(|tool| {
+            let mut left = Running::behind(id.to_owned(), tool, now);
+            left.stopping = self.calls[at].stopping;
+            left
+        });
+        let call = match left {
+            // It is on the list already, and stays where it is, with the mark if that is on it.
+            Some(left) if self.calls[at].background => std::mem::replace(&mut self.calls[at], left),
+            left => {
+                if self.calls[at].background {
+                    let before = self.calls[..at].iter().filter(|call| call.background);
+                    let place = before.count();
+                    self.unlisted(place);
+                }
+                let call = self.calls.remove(at);
+                self.calls.extend(left);
+                call
+            }
+        };
         // The engine says zero for a command that ended before it looked. What was seen here is
         // nearer the truth than `0ms`.
         let seen = self.took(call.since, call.waited, now);

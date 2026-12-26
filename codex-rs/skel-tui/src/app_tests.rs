@@ -1074,6 +1074,58 @@ fn a_command_in_the_background_is_stopped_from_its_list() {
 }
 
 #[test]
+fn a_list_stays_open_when_the_marked_command_leaves_something_behind() {
+    let mut person = Person::new();
+    person.enter("serve");
+    for (id, command) in [("1", "one &"), ("2", "two &")] {
+        person.tell(run(id, command));
+        person.tell(Event::Background { id: id.into() });
+    }
+    person.tell(ended(End::Done));
+    person.enter("/ps");
+    person.requests();
+    // The shell of the marked one ends only now, and its server goes on.
+    let command = "one &".into();
+    person.tell(Event::LeftBehind {
+        id: "1".into(),
+        tool: Tool::Run { command },
+    });
+    person.tell(ran("1", 0, "up"));
+    let live = person.draw();
+    assert!(live.contains("In the background"), "{live}");
+    assert!(live.contains("› one &") && live.contains("two &"), "{live}");
+    assert!(person.transcript().contains("Run one &"));
+    assert_eq!(person.ctrl('x'), None);
+    assert_eq!(person.requests(), [stop("1")]);
+    person.tell(Event::Finished {
+        id: "1".into(),
+        finish: Finish::Stopped(String::new()),
+    });
+    let live = person.draw();
+    assert!(live.contains("1 running · /ps"), "{live}");
+    assert!(!live.contains("In the background"), "{live}");
+}
+
+#[test]
+fn a_command_asked_to_stop_is_still_stopping_when_it_leaves_something_behind() {
+    let mut person = Person::new();
+    person.enter("serve");
+    person.tell(run("1", "one &"));
+    person.tell(Event::Background { id: "1".into() });
+    person.tell(ended(End::Done));
+    person.enter("/ps");
+    person.ctrl('x');
+    let command = "one &".into();
+    person.tell(Event::LeftBehind {
+        id: "1".into(),
+        tool: Tool::Run { command },
+    });
+    person.tell(ran("1", 0, "up"));
+    let live = person.draw();
+    assert!(live.contains("stopping"), "{live}");
+}
+
+#[test]
 fn typing_leaves_a_list_and_stops_nothing() {
     let mut person = Person::new();
     servers(&mut person);
