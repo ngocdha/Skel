@@ -21,6 +21,43 @@ pub const SETTINGS: &str = r#"{"disableAllHooks":true,"autoMemoryEnabled":false,
 #[derive(PartialEq)]
 struct Seat(String, String);
 
+/// Why a login is not taken, for the person. It names nobody.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unfit {
+    SignedOut,
+    /// Not a Team seat of Claude's own login, or one with a key.
+    WrongAccount,
+    /// Paid usage is on for the seat.
+    CreditsOn,
+}
+
+impl std::fmt::Display for Unfit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("expected first-party Claude Team login without key or extra usage")
+    }
+}
+
+impl std::error::Error for Unfit {}
+
+impl Unfit {
+    /// Which it is, of a status that [`seat`] did not take.
+    fn of(status: &Value) -> Self {
+        let credits = &status["extraUsageEnabled"];
+        if status["loggedIn"] != true || status.get("expired").is_some_and(|v| *v != false) {
+            Self::SignedOut
+        } else if status["apiProvider"] == "firstParty"
+            && status["authMethod"] == "claude.ai"
+            && status["subscriptionType"] == "team"
+            && status["apiKeySource"].is_null()
+            && !(credits.is_null() || *credits == false)
+        {
+            Self::CreditsOn
+        } else {
+            Self::WrongAccount
+        }
+    }
+}
+
 fn seat(status: &Value) -> Result<Seat> {
     ensure!(
         status["loggedIn"] == true
@@ -30,7 +67,7 @@ fn seat(status: &Value) -> Result<Seat> {
             && status["apiKeySource"].is_null()
             && status.get("expired").is_none_or(|v| v == false)
             && (status["extraUsageEnabled"].is_null() || status["extraUsageEnabled"] == false),
-        "expected first-party Claude Team login without key or extra usage"
+        Unfit::of(status)
     );
     let field = |key: &str| {
         status[key]
@@ -334,9 +371,21 @@ impl Team {
             version == format!("{VERSION} (Claude Code)\n").as_bytes(),
             "unexpected Claude version"
         );
-        let status = check(&["--safe-mode", "--restricted", "auth", "status", "--json"])?;
-        let current =
-            seat(&unique_json(&status).map_err(|_| anyhow::anyhow!("bad login status"))?)?;
+        // Signed out, the CLI says so and fails. No other failure says anything of the login.
+        let (status, _, success) = process::run_to_end(
+            self.cli(cwd, step)
+                .args(["--safe-mode", "--restricted", "auth", "status", "--json"]),
+            &[],
+            stop,
+            Duration::from_secs(10),
+        )?;
+        let status = unique_json(&status);
+        if !success {
+            let out = status.is_ok_and(|status| status["loggedIn"] == false);
+            ensure!(!out, Unfit::SignedOut);
+            anyhow::bail!("subprocess failed");
+        }
+        let current = seat(&status.map_err(|_| anyhow::anyhow!("bad login status"))?)?;
         ensure!(
             self.seat.as_ref().is_none_or(|s| s == &current),
             "Team account changed"
@@ -428,6 +477,33 @@ mod tests {
             bad[key] = value;
             assert!(seat(&bad).is_err());
         }
+        let unfit = |key: &str, value: Value| {
+            let mut bad = ok.clone();
+            bad[key] = value;
+            let error = seat(&bad).err().unwrap();
+            // As a start wraps it.
+            let error = error.context("preflight failed");
+            *error.downcast_ref::<Unfit>().unwrap()
+        };
+        for (key, value, why) in [
+            ("loggedIn", json!(false), Unfit::SignedOut),
+            ("loggedIn", json!(null), Unfit::SignedOut),
+            ("expired", json!(true), Unfit::SignedOut),
+            ("expired", json!("yes"), Unfit::SignedOut),
+            ("apiProvider", json!("bedrock"), Unfit::WrongAccount),
+            ("authMethod", json!("api_key"), Unfit::WrongAccount),
+            ("subscriptionType", json!("max"), Unfit::WrongAccount),
+            ("apiKeySource", json!("user"), Unfit::WrongAccount),
+            ("extraUsageEnabled", json!(true), Unfit::CreditsOn),
+            ("extraUsageEnabled", json!("unknown"), Unfit::CreditsOn),
+        ] {
+            assert_eq!(unfit(key, value.clone()), why, "{key} {value}");
+        }
+        // Credits of an account that is no seat are not the first thing to say.
+        let mut both = ok.clone();
+        both["subscriptionType"] = json!("pro");
+        both["extraUsageEnabled"] = json!(true);
+        assert_eq!(Unfit::of(&both), Unfit::WrongAccount);
         let mut changed = ok;
         changed["orgId"] = json!("other");
         assert!(seat(&changed).unwrap() != seat1);

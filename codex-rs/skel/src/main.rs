@@ -17,6 +17,8 @@ mod ssh;
 mod terminal;
 mod tools;
 mod tui;
+#[cfg(unix)]
+mod window;
 mod worktree;
 
 use std::io::IsTerminal;
@@ -130,6 +132,9 @@ struct Args {
     /// The session's own process, which the one in the terminal starts.
     #[arg(long, hide = true)]
     host: bool,
+    /// The engine of a desktop window, which starts it. What a session needs comes from there.
+    #[arg(long, hide = true, exclusive = true)]
+    window: bool,
     /// At exit, stop the processes commands left in the background (session),
     /// or leave unsandboxed ones running (detached, unattended runs only).
     #[arg(
@@ -229,6 +234,8 @@ fn main() -> ExitCode {
     // Let the runtime and the arg0 alias guard drop before returning the status.
     let setup = || {
         detach::prepare()?;
+        #[cfg(unix)]
+        window::prepare()?;
         config::isolate_home()
     };
     match arg0_dispatch_with_setup(setup, run) {
@@ -321,6 +328,31 @@ impl Anew {
 
 async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     let args = Args::parse();
+    #[cfg(unix)]
+    if window::is_engine() {
+        ensure!(
+            args.window && args.command.is_none(),
+            "--window takes nothing else"
+        );
+        return window::serve(paths).await;
+    }
+    ensure!(!args.window, "--window is only for skel-desktop");
+    session(args, paths, None).await
+}
+
+/// The desktop window in the place of a terminal.
+#[cfg(unix)]
+type Front = window::Front;
+/// There is none on this system.
+#[cfg(not(unix))]
+type Front = std::convert::Infallible;
+
+/// Does what `args` say, for the window if there is one.
+async fn session(
+    args: Args,
+    paths: Arg0DispatchPaths,
+    mut window: Option<Front>,
+) -> anyhow::Result<()> {
     let host = detach::is_host();
     ensure!(args.host == host, "--host is only for Skel itself");
     if let Some(Command::Stop { thread_id }) = args.command {
@@ -410,10 +442,11 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     let _ = set_default_originator("skel".to_string());
     // The session's own process has no terminal. The one that started it has.
     let batch = !host
+        && window.is_none()
         && (args.json
             || matches!(args.command, Some(Command::Exec { .. }))
             || !std::io::stdin().is_terminal());
-    let interface = host || !batch && !args.plain && tui::available();
+    let interface = host || window.is_some() || !batch && !args.plain && tui::available();
     ensure!(
         interface || !args.detachable,
         "--detachable needs the terminal interface"
@@ -503,7 +536,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     // The first connection finds what is there. On a later one another process of the same visitor
     // can have the session at this moment.
     let returns = args.visitor.is_some() && args.visit > 1;
-    if interface && !host {
+    if interface && !host && window.is_none() {
         let named = match resume {
             Some(Resume::Thread(thread_id)) => Some(thread_id),
             _ => args.session_id,
@@ -650,7 +683,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     };
     // Only the interface shows a response before it is whole.
     let (watcher, previews) = preview::channel();
-    let started = start(
+    let starting = start(
         config,
         &profile,
         resume,
@@ -659,6 +692,17 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         subscription,
         (wanted, args.visitor, take_over),
     );
+    let started = match &mut window {
+        None => starting.await,
+        // Nobody would see a session whose window is gone by now.
+        #[cfg(unix)]
+        Some(window) => tokio::select! {
+            started = starting => started,
+            () = window.gone() => return Err(terminal::Stop::Signal("SIGHUP").into_error()),
+        },
+        #[cfg(not(unix))]
+        Some(window) => match *window {},
+    };
     let (
         manager,
         NewThread {
@@ -666,7 +710,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         },
         truncation,
         model,
-    ) = match started.await.map_err(|err| match (taken(&err), returns) {
+    ) = match started.map_err(|err| match (taken(&err), returns) {
         (true, true) => again(),
         (true, false) => {
             err.context("the session is open elsewhere; leave it there first, then resume it here")
@@ -675,6 +719,9 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     })? {
         Started::Here(started) => *started,
         Started::Elsewhere(thread_id) if host => return detach::elsewhere(&thread_id),
+        Started::Elsewhere(thread_id) if window.is_some() => {
+            bail!("session {thread_id} is open elsewhere; leave it there first")
+        }
         Started::Elsewhere(thread_id) => {
             let shown = detach::attach(&codex_home, thread_id, visit).await?;
             ensure!(
@@ -711,7 +758,11 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
                 prompt,
                 resumed,
                 detachable: host.is_some(),
-                renews: cfg!(unix) && host.is_none() && args.via.is_none() && confirms.is_none(),
+                renews: cfg!(unix)
+                    && host.is_none()
+                    && window.is_none()
+                    && args.via.is_none()
+                    && confirms.is_none(),
                 confirms,
                 codex_defaults: args.codex_defaults,
                 account,
@@ -721,14 +772,18 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
             };
             let chosen =
                 effort::Chosen::new(&codex_home, thread_id, own_effort.as_ref()).read_from(source);
-            let door = host.as_mut().map(|host| (host, visit.visitor, codex_home));
+            let place = match (host.as_mut(), window) {
+                (Some(host), _) => tui::Place::Host(host, visit.visitor, codex_home),
+                (None, Some(window)) => tui::Place::Window(window),
+                (None, None) => tui::Place::Terminal,
+            };
             let (result, terminal) = tui::session(
                 &thread,
                 session,
                 previews,
                 (settings, chosen, recall),
                 &mut signals,
-                door,
+                place,
             )
             .await;
             last = terminal;

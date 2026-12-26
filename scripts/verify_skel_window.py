@@ -1,0 +1,456 @@
+"""Speak with `skel --window` as the desktop window does, against a loopback model.
+
+Each case starts the real binary, talks to it over its pipe and checks what the
+model was sent, what ran and what is left once the pipe is gone. No model or
+account is contacted. With `--claude` the
+binary is a build with `claude-fixtures`, and it is checked how the account of a Claude seat is told.
+"""
+
+import contextlib
+import json
+import os
+import queue
+import signal
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
+
+import verify_skel_tui as tui
+from verify_skel_tui import ESCALATED, alive, call, require, run
+
+HELLO = {"hello": {"window": 1, "version": "test"}}
+WAIT = "echo $$ > {0}.pid; echo ticking; exec sleep 60"
+
+
+class Engine:
+    """`skel --window`, and the window's side of its pipe."""
+
+    def __init__(self, cli, root, server, hello=HELLO, env=None, cwd=None):
+        self.env = {**json.loads((root / "env.json").read_text()), **(env or {})}
+        self.root, self.server = root, server
+        self.cwd = cwd or root / "work"
+        self.errors = open(root / f"errors-{time.monotonic_ns()}", "w+b")
+        binary = cli if isinstance(cli, str) else cli.binary
+        self.process = subprocess.Popen(
+            [binary, "--window"],
+            cwd=root,
+            env=self.env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=self.errors,
+        )
+        # As the helper that finds a command's process wants them.
+        self.proc, self.found = self.process, []
+        self.lines, self.seen, self.run = queue.Queue(), [], None
+        self.reads = threading.Event()
+        self.reads.set()
+        threading.Thread(target=self._read, daemon=True).start()
+        if hello:
+            self.say(hello)
+            self.until("hello")
+
+    def _read(self):
+        for line in self.process.stdout:
+            self.reads.wait()
+            self.lines.put(line)
+        self.lines.put(None)
+
+    def write(self, data):
+        with contextlib.suppress(BrokenPipeError):
+            self.process.stdin.write(data)
+            self.process.stdin.flush()
+
+    def say(self, message):
+        self.write(json.dumps(message).encode() + b"\n")
+
+    def do(self, request, run=None):
+        self.say({"do": {"run": run or self.run, "request": request}})
+
+    def open(self, resume=None, profile="freehand", **more):
+        wants = {
+            "profile": profile,
+            "folder": str(self.cwd),
+            "resume": resume,
+            "team_credits_disabled": False,
+            "chatgpt_account": None,
+        }
+        self.say({"open": wants | more})
+        opened = self.until("opened")
+        self.run = opened["run"]
+        return opened["session"]
+
+    def answer(self, id, allow, why=None, lasting=False, run=None):
+        own = {"id": id, "allow": allow, "lasting": lasting, "why": why}
+        self.do({"answer": own}, run)
+
+    def next(self, timeout=20):
+        """The next message; None once the pipe is closed. Every line has to be one."""
+        try:
+            line = self.lines.get(timeout=timeout)
+        except queue.Empty:
+            raise RuntimeError(f"nothing came; last: {self.seen[-6:]} {self.stderr()}") from None
+        if line is None:
+            return None
+        require(line.endswith(b"\n"), f"a line was cut off: {line!r}")
+        message = json.loads(line)
+        [(kind, own)] = message.items()
+        if kind == "event":
+            kind, own = (own, None) if isinstance(own, str) else next(iter(own.items()))
+        self.seen.append((kind, own))
+        return kind, own
+
+    def until(self, kind, test=lambda own: True, timeout=20):
+        deadline = time.monotonic() + timeout
+        while True:
+            message = self.next(max(0.1, deadline - time.monotonic()))
+            require(message, f"the engine left before {kind}: {self.seen[-6:]} {self.stderr()}")
+            if message[0] == kind and test(message[1]):
+                return message[1]
+
+    def rest(self, timeout=25):
+        """Every message until the pipe is closed."""
+        out = []
+        while message := self.next(timeout):
+            out.append(message)
+        return out
+
+    def stderr(self):
+        self.errors.flush()
+        return Path(self.errors.name).read_text(errors="replace")[-2000:]
+
+    def ends(self, code, timeout=25):
+        require(self.process.wait(timeout) == code, f"ended with {self.process.returncode}")
+
+    def leave(self):
+        self.process.stdin.close()
+
+    def pid_in(self, name, timeout=10):
+        return tui.pid_in(self, name, timeout)
+
+    def sent(self, kind):
+        requests = self.server.requests
+        return [item for request in requests for item in request["input"] if item["type"] == kind]
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait()
+
+
+def gone(pid, what, timeout=20):
+    end = time.monotonic() + timeout
+    while alive(pid) and time.monotonic() < end:
+        time.sleep(0.05)
+    require(not alive(pid), f"{what} still runs")
+
+
+def made(engine, name):
+    return (engine.cwd / name).exists()
+
+
+def said_hello(start):
+    e = start(["Hi."], hello=None)
+    e.say({"hello": {"window": 2, "version": "9"}})
+    over = e.until("over")
+    require("not of the same version" in over["error"], over)
+    e.ends(1)
+    e = start(["Hi."], hello=None)
+    e.say({"look": {"folder": None, "most": 1}})
+    require("say hello" in e.until("over")["error"], "it answered without a hello")
+    # One that only had questions ends well, and one that said nothing too.
+    for hello in (HELLO, None):
+        e = start(["Hi."], hello=hello)
+        e.leave()
+        require([kind for kind, _ in e.rest()] in ([], ["hello"]), e.seen)
+        e.ends(0)
+
+
+def looks(start):
+    e = start(["Done."])
+    home = Path(e.env["SKEL_HOME"])
+    (home / "broken.config.toml").write_text("model = [\n")
+    (home / "keyed.config.toml").write_text(
+        'model = "m"\nmodel_provider = "own"\n[model_providers.own]\nname = "own"\n'
+        'base_url = "http://127.0.0.1:1/v1"\nwire_api = "responses"\nenv_key = "NO_SUCH_KEY"\n'
+    )
+    (home / "claude.config.toml").write_text('model = "m"\n')
+    (home / "folder.config.toml").mkdir()
+    e.say({"look": {"folder": None, "most": 5}})
+    own = e.until("home")
+    names = [profile["name"] for profile in own["profiles"]]
+    require(names == ["broken", "claude", "freehand", "keyed"], names)
+    broken, claude, freehand, _ = own["profiles"]
+    require(broken["fault"] and not freehand["fault"], own)
+    require(freehand["model"] == "fixture-model", freehand)
+    require(claude["confirms"] == "team_credits", claude)
+    require(own["sessions"] == [] and not own["more"], own)
+    e.say({"check": {"profile": "keyed"}})
+    e.say({"check": {"profile": "freehand"}})
+    keyed, free = e.until("standing"), e.until("standing")
+    require(keyed["standing"] == {"none": {"missing": "NO_SUCH_KEY"}}, keyed)
+    require(free["standing"] == {"none": {"missing": None}}, free)
+    # It can still open a session, which another one then finds.
+    e.open()
+    e.do({"say": "remember me"})
+    e.until("turn_ended")
+    other = start(["Done."])
+    other.say({"look": {"folder": str(other.cwd), "most": 5}})
+    [listed] = other.until("home")["sessions"]
+    require(listed["asked"] == "remember me" and listed["busy"], listed)
+    require(listed["profile"] == "freehand" and listed["folder"] == str(e.cwd), listed)
+    other.say({"open": {
+        "profile": "freehand", "folder": listed["folder"], "resume": listed["id"],
+        "team_credits_disabled": False, "chatgpt_account": None,
+    }})
+    require("open elsewhere" in other.until("over")["error"], other.seen)
+    e.do("quit")
+    require(e.until("over") == {"code": 0, "error": None}, e.seen)
+    e.ends(0)
+    third = start(["Done."])
+    third.say({"look": {"folder": "/", "most": 5}})
+    require(third.until("home")["sessions"] == [], "a session of another folder")
+    third.say({"look": {"folder": None, "most": 5}})
+    require(not third.until("home")["sessions"][0]["busy"], "it is over")
+
+
+def turn(start):
+    e = start([
+        run("cat; echo to-stdout; echo noise > /proc/$PPID/fd/1; echo made > b.txt", "call_1"),
+        "Both are done.",
+    ])
+    session = e.open()
+    require(session["model"] == "fixture-model" and session["cwd"] == str(e.cwd), session)
+    require(not session["resumed"] and session["sandbox"] == "workspace-write", session)
+    e.do({"say": "go\nnow"})
+    require(e.until("heard") == "go\nnow", e.seen)
+    finish = e.until("finished")["finish"]["ran"]
+    # Nothing came to the command by its input, and what it printed is in its own event.
+    require("to-stdout" in finish["output"] and made(e, "b.txt"), finish)
+    require(e.until("answer") == "Both are done.", e.seen)
+    require(e.until("turn_ended")["end"] == "done", e.seen)
+    e.do("quit")
+    require(e.rest()[-1] == ("over", {"code": 0, "error": None}), e.seen)
+    e.ends(0)
+    again = start(["Again."])
+    session = again.open(resume=session["thread_id"])
+    said = [{"person": "go\nnow"}, {"model": "Both are done."}]
+    require(session["resumed"] and session["earlier"] == said, session)
+    require(session["thread_id"] and again.run != e.run, "the run has the name of the last")
+    again.do({"say": "more"})
+    again.until("answer", lambda text: text == "Again.")
+
+
+def approvals(start):
+    names = ["one", "two", "three", "four"]
+    e = start([
+        *[run(f"echo x > {name}.txt", f"call_{name}", **ESCALATED) for name in names],
+        "Understood.",
+    ])
+    e.open()
+    e.do({"say": "try"})
+    ask = e.until("ask")
+    # Not for this run, not this question, and a yes that no window can say.
+    e.answer(ask["id"], True, run="another")
+    e.answer(ask["id"] + 1, True)
+    time.sleep(0.5)
+    require(not made(e, "one.txt"), "a stale yes ran a command")
+    e.answer(ask["id"], True)
+    second = e.until("ask")
+    require(made(e, "one.txt") and second["id"] != ask["id"], second)
+    # The first question again, and twice.
+    e.answer(ask["id"], True)
+    e.answer(ask["id"], True)
+    time.sleep(0.5)
+    require(not made(e, "two.txt"), "a yes to one command ran the next")
+    e.answer(second["id"], False, why="use a file")
+    third = e.until("ask")
+    require("use a file" in json.dumps(e.sent("function_call_output")), "the reason was lost")
+    # No and then yes: the first counts.
+    e.answer(third["id"], False)
+    e.answer(third["id"], True)
+    fourth = e.until("ask")
+    require(not made(e, "three.txt"), "a no was turned into a yes")
+    e.do("interrupt")
+    e.until("turn_ended", lambda own: own["end"] == "stopped")
+    e.answer(fourth["id"], True)
+    time.sleep(0.5)
+    require(not made(e, "two.txt") and not made(e, "four.txt"), "a late yes ran a command")
+
+
+def stops(start):
+    e = start([run(WAIT.format("cmd"), "call_1"), "Never."])
+    e.open()
+    e.do({"say": "wait"})
+    pid = e.pid_in("cmd")
+    e.do("interrupt")
+    require(e.until("turn_ended")["end"] == "stopped", e.seen)
+    gone(pid, "the command")
+    # The session goes on.
+    e.server.script = ["Still here."]
+    e.do({"say": "and now"})
+    e.until("answer", lambda text: text == "Still here.")
+
+
+def left(start):
+    """The window goes away in the middle of things."""
+    for how in ("closed", "half a yes", "nonsense", "out of turn", "terminated"):
+        e = start([
+            run(WAIT.format("server"), "call_1", yield_time_ms=300),
+            run("echo x > never.txt", "call_2", **ESCALATED),
+            "Never.",
+        ])
+        e.open()
+        e.do({"say": "wait"})
+        pid = e.pid_in("server")
+        ask = e.until("ask")
+        yes = {"id": ask["id"], "allow": True, "lasting": False, "why": None}
+        yes = json.dumps({"do": {"run": e.run, "request": {"answer": yes}}}).encode()
+        if how == "half a yes":
+            e.write(yes)
+        elif how == "nonsense":
+            e.write(b'{"do":{"run":"' + e.run.encode() + b'","request":"approve"}}\n' + yes + b"\n")
+        elif how == "out of turn":
+            e.say({"look": {"folder": None, "most": 1}})
+            e.write(yes + b"\n")
+        if how in ("closed", "half a yes"):
+            e.leave()
+        if how == "terminated":
+            e.process.send_signal(signal.SIGTERM)
+        over = [own for kind, own in e.rest() if kind == "over"]
+        require(over and over[0]["code"] == 130, (how, e.seen[-3:]))
+        e.ends(130)
+        gone(pid, f"{how}: the command in the background")
+        require(not made(e, "never.txt"), f"{how}: an unanswered command ran")
+        (e.cwd / "server.pid").unlink()
+        # What was said is saved, and goes on.
+        saved = start(["Back."])
+        saved.say({"look": {"folder": None, "most": 1}})
+        [listed] = saved.until("home")["sessions"]
+        session = saved.open(resume=listed["id"])
+        require(session["earlier"][0] == {"person": "wait"}, session["earlier"])
+        saved.do("quit")
+        saved.ends(0)
+
+
+def early(start):
+    """It goes away before the session is there."""
+    for wait in (0, 0.02, 0.05, 0.1, 0.3):
+        e = start(["Never."])
+        wants = {"profile": "freehand", "folder": str(e.cwd), "resume": None}
+        e.say({"open": wants | {"team_credits_disabled": False, "chatgpt_account": None}})
+        time.sleep(wait)
+        e.leave()
+        e.rest()
+        e.ends(130)
+        require(not e.server.requests, "it asked the model for nobody")
+    e = start(["Never."])
+    e.say({"open": {"profile": "nobody", "folder": str(e.cwd), "resume": None,
+                    "team_credits_disabled": False, "chatgpt_account": None}})
+    require("missing profile" in e.until("over")["error"], e.seen)
+    e.ends(1)
+
+
+def hung(start):
+    """The window stops reading, and then is gone."""
+    e = start([run("yes | head -c 3000000; " + WAIT.format("loud"), "call_1"), "Never."])
+    e.open()
+    e.reads.clear()
+    e.do({"say": "be loud"})
+    pid = e.pid_in("loud")
+    e.leave()
+    e.ends(130)
+    gone(pid, "the command")
+
+
+def killed(start):
+    """The engine itself is killed, and has no word in what becomes of its commands."""
+    e = start([
+        run(WAIT.format("piped"), "call_1", yield_time_ms=300),
+        run(WAIT.format("tty"), "call_2", yield_time_ms=300, tty=True),
+        run(WAIT.format("bare"), "call_3", yield_time_ms=300, **ESCALATED),
+        "They run.",
+    ])
+    e.open()
+    e.do({"say": "start them"})
+    e.answer(e.until("ask")["id"], True)
+    e.until("turn_ended")
+    pids = {name: e.pid_in(name) for name in ("piped", "tty", "bare")}
+    e.process.kill()
+    for name, pid in pids.items():
+        gone(pid, f"the {name} command", 8)
+
+
+CASES = {
+    "hello": said_hello,
+    "looks": looks,
+    "turn": turn,
+    "approvals": approvals,
+    "stops": stops,
+    "left": left,
+    "early": early,
+    "hung": hung,
+    "killed": killed,
+}
+
+# What each state of the fixture's account is told as, and in which words.
+STANDINGS = {
+    "ok": ("ready", ""),
+    "signed_out": ("signed_out", "claude auth login"),
+    "expired": ("signed_out", "claude auth login"),
+    "api_key": ("wrong_account", "Team seat"),
+    "personal": ("wrong_account", "Team seat"),
+    "credits": ("credits_on", "usage credits are on"),
+}
+
+
+def accounts(binary):
+    from verify_skel_claude import configure
+
+    for case, (kind, words) in STANDINGS.items():
+        with tui.tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp).resolve()
+            cwd, env = configure(root, False)
+            env["SKEL_FIXTURE_CASE"] = case
+            (root / "env.json").write_text(json.dumps(env))
+            e = Engine(binary, root, SimpleNamespace(requests=[]), cwd=cwd)
+            e.say({"check": {"profile": "claude"}})
+            own = e.until("standing", timeout=60)["standing"]
+            require(kind in own and words in json.dumps(own), (case, own))
+            require("example.invalid" not in json.dumps(own), "it names the account")
+            # Without the person's word there is no session, whatever the account is.
+            e.say({"open": {"profile": "claude", "folder": str(cwd), "resume": None,
+                            "team_credits_disabled": False, "chatgpt_account": None}})
+            error = e.until("over")["error"]
+            require("--verified-team-credits-disabled" in error, (case, error))
+            e.close()
+            print(json.dumps({"account": case, "told": kind}), flush=True)
+    for case, kind in (("credits_on", "credits_on"), ("other_plan", "wrong_account")):
+        with tui.tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp).resolve()
+            cwd, env = configure(root, False)
+            env["SKEL_FIXTURE_CASE"] = case
+            (root / "env.json").write_text(json.dumps(env))
+            e = Engine(binary, root, SimpleNamespace(requests=[]), cwd=cwd)
+            e.open(profile="claude", team_credits_disabled=True)
+            e.do({"say": "hi"})
+            own = e.until("standing", timeout=60)["standing"]
+            require(kind in own, (case, own))
+            require(not (root / "tmp/fixture-requests").exists(), "it asked a model")
+            e.close()
+            print(json.dumps({"account": case, "told": kind, "at": "the first message"}), flush=True)
+
+
+def main():
+    if "--claude" in sys.argv:
+        accounts(str(Path(sys.argv[sys.argv.index("--binary") + 1]).resolve()))
+        return
+    tui.Session = Engine
+    tui.main(__doc__, CASES)
+
+
+if __name__ == "__main__":
+    main()

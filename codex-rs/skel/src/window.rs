@@ -1,0 +1,465 @@
+//! `skel --window`: the engine of a desktop window, which starts it and speaks with it over its
+//! stdin and stdout, by the protocol in [`skel_events::window`].
+//!
+//! It answers questions until the window opens a session, and is that session's own process from
+//! then on. When the window goes away, however it does, the session ends as when a terminal is
+//! closed.
+
+use std::collections::VecDeque;
+use std::fs::File;
+use std::io::BufReader;
+use std::io::BufWriter;
+use std::io::Write;
+use std::os::fd::AsRawFd;
+use std::os::fd::FromRawFd;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use anyhow::Context;
+use anyhow::ensure;
+use codex_config::ProfileV2Name;
+use codex_core_api::AbsolutePathBuf;
+use codex_core_api::Arg0DispatchPaths;
+use codex_core_api::ThreadId;
+use codex_core_api::find_codex_home;
+use skel_events::Event;
+use skel_events::Request;
+use skel_events::Session;
+use skel_events::window;
+use skel_events::window::Confirms;
+use skel_events::window::Down;
+use skel_events::window::Hello;
+use skel_events::window::Home;
+use skel_events::window::Listed;
+use skel_events::window::Open;
+use skel_events::window::Profile;
+use skel_events::window::Run;
+use skel_events::window::Standing;
+use skel_events::window::Up;
+use tokio::sync::mpsc;
+
+use crate::Args;
+use crate::Command;
+use crate::Exit;
+use crate::chatgpt;
+use crate::claude;
+use crate::config;
+use crate::sessions;
+
+/// The hidden first argument of an engine.
+const WINDOW: &str = "--window";
+/// The most sessions that one look returns.
+const MOST: usize = 500;
+/// How long the window may take to read the last words. A session is saved by then.
+const READS: Duration = Duration::from_secs(2);
+/// How long the engine may outlive the window. It is more than a session takes to end: Core gets
+/// ten seconds, and the turn before it three.
+const OUTLIVES: Duration = Duration::from_secs(20);
+
+/// The window's pipe, once it is off the streams that others use.
+static PIPE: Mutex<Option<(File, File)>> = Mutex::new(None);
+
+/// Runs before any thread. The pipe carries the person's yes to a command, so no command may
+/// inherit either end of it, and nothing that is printed may get into it.
+pub fn prepare() -> anyhow::Result<()> {
+    if std::env::args_os().nth(1).as_deref() != Some(WINDOW.as_ref()) {
+        return Ok(());
+    }
+    let null = File::open("/dev/null").context("open /dev/null")?;
+    let own = |of: i32| {
+        // SAFETY: it copies a descriptor, and the copy is owned here alone.
+        unsafe {
+            let own = libc::fcntl(of, libc::F_DUPFD_CLOEXEC, 3);
+            ensure!(own >= 0, "no window is there");
+            Ok(File::from_raw_fd(own))
+        }
+    };
+    let pipe = (own(0)?, own(1)?);
+    // SAFETY: each call takes descriptors that are open.
+    unsafe {
+        ensure!(libc::dup2(null.as_raw_fd(), 0) == 0, "let go of the input");
+        // What is printed by mistake goes where errors do.
+        ensure!(libc::dup2(2, 1) == 1, "let go of the output");
+    }
+    *PIPE.lock().unwrap_or_else(PoisonError::into_inner) = Some(pipe);
+    Ok(())
+}
+
+/// Whether this process is the engine of a window.
+pub fn is_engine() -> bool {
+    PIPE.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_some()
+}
+
+/// What the window wants next. `None` once it is gone, or said something that is no message.
+type Ups = mpsc::UnboundedReceiver<Up>;
+
+/// To the window, in order.
+#[derive(Clone)]
+struct Downs(mpsc::UnboundedSender<Down>);
+
+impl Downs {
+    fn say(&self, down: Down) {
+        // A window that is gone is noticed by its own end of the pipe.
+        let _ = self.0.send(down);
+    }
+}
+
+/// Reads what the window says until it is gone, on a thread of its own: a start can keep every
+/// other one busy.
+fn listen(from: File) -> anyhow::Result<Ups> {
+    let (ups, heard) = mpsc::unbounded_channel();
+    std::thread::Builder::new()
+        .name("skel-window-in".into())
+        .spawn(move || {
+            let mut from = BufReader::new(from);
+            loop {
+                match window::read::<Up>(&mut from, window::MOST_UP) {
+                    Ok(Some(up)) => {
+                        if ups.send(up).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(err) => {
+                        eprintln!("skel: what the window said is no message: {err}");
+                        break;
+                    }
+                }
+            }
+            drop(ups);
+            // The session ends by itself now. Should anything keep it from that, nobody is left
+            // to notice.
+            std::thread::sleep(OUTLIVES);
+            eprintln!("skel: the session did not end after its window did");
+            std::process::exit(1);
+        })
+        .context("listen to the window")?;
+    Ok(heard)
+}
+
+/// Writes to the window on a thread of its own, so that a window that hangs cannot hold up a
+/// session. The receiver hears when all is written.
+fn speak(to: File) -> anyhow::Result<(Downs, std::sync::mpsc::Receiver<()>)> {
+    let (downs, mut said) = mpsc::unbounded_channel();
+    let (done, written) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("skel-window-out".into())
+        .spawn(move || {
+            let mut to = BufWriter::new(to);
+            while let Some(down) = said.blocking_recv() {
+                let mut told = window::write(&mut to, &down);
+                // More may wait already, which goes with it.
+                while told.is_ok()
+                    && let Ok(down) = said.try_recv()
+                {
+                    told = window::write(&mut to, &down);
+                }
+                if told.and_then(|()| to.flush()).is_err() {
+                    break;
+                }
+            }
+            let _ = done.send(());
+        })
+        .context("speak to the window")?;
+    Ok((Downs(downs), written))
+}
+
+/// The whole life of an engine.
+pub async fn serve(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
+    let pipe = PIPE.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let (from, to) = pipe.context("no window is there")?;
+    let (downs, written) = speak(to)?;
+    let mut ups = listen(from)?;
+    downs.say(Down::Hello(Hello::new(env!("CARGO_PKG_VERSION"))));
+    let opened = match greeted(&mut ups).await {
+        Ok(true) => desk(&mut ups, &downs).await,
+        Ok(false) => Ok(None),
+        Err(err) => Err(err),
+    };
+    let result = match opened {
+        // The window only had questions.
+        Ok(None) => return Ok(()),
+        Ok(Some(open)) => match Args::of_window(&open) {
+            Ok(args) => {
+                let front = Front::new(ups, downs.clone(), &open.profile);
+                Box::pin(crate::session(args, paths, Some(front))).await
+            }
+            Err(err) => Err(err),
+        },
+        Err(err) => Err(err),
+    };
+    let exit = result.as_ref().err().map(Exit::of);
+    let (code, error) = exit.map_or((0, None), |exit| (exit.code, exit.error));
+    downs.say(Down::Over { code, error });
+    drop(downs);
+    // The session may still hold the other end for a moment, but not after this.
+    let _ = tokio::task::spawn_blocking(move || written.recv_timeout(READS)).await;
+    result
+}
+
+/// Whether the window said hello, in the words of the same protocol.
+async fn greeted(ups: &mut Ups) -> anyhow::Result<bool> {
+    match ups.recv().await {
+        None => Ok(false),
+        Some(Up::Hello(hello)) => match hello.refusal() {
+            None => Ok(true),
+            Some(why) => anyhow::bail!("{why}"),
+        },
+        Some(_) => anyhow::bail!("the window did not say hello"),
+    }
+}
+
+/// Answers the window's questions, one after the other, until it opens a session or is gone.
+async fn desk(ups: &mut Ups, downs: &Downs) -> anyhow::Result<Option<Open>> {
+    let home = find_codex_home()?;
+    let mut waiting = VecDeque::new();
+    loop {
+        let up = match waiting.pop_front() {
+            Some(up) => up,
+            None => match ups.recv().await {
+                Some(up) => up,
+                None => return Ok(None),
+            },
+        };
+        if let Up::Open(open) = up {
+            return Ok(Some(open));
+        }
+        // Stops what an answer runs once nobody waits for it.
+        let gone = Arc::new(AtomicBool::new(false));
+        let answer = async {
+            Ok::<_, anyhow::Error>(match &up {
+                Up::Look { folder, most } => {
+                    Down::Home(look(&home, folder.as_deref(), *most).await?)
+                }
+                Up::Check { profile } => Down::Standing {
+                    profile: profile.clone(),
+                    standing: standing(&home, profile, Arc::clone(&gone)).await,
+                },
+                Up::Open(_) | Up::Hello(_) | Up::Do { .. } => {
+                    anyhow::bail!("the window said something out of turn")
+                }
+            })
+        };
+        tokio::pin!(answer);
+        loop {
+            tokio::select! {
+                answer = &mut answer => {
+                    downs.say(answer?);
+                    break;
+                }
+                more = ups.recv() => match more {
+                    Some(more) => waiting.push_back(more),
+                    None => {
+                        gone.store(true, Ordering::SeqCst);
+                        let _ = tokio::time::timeout(READS, &mut answer).await;
+                        return Ok(None);
+                    }
+                },
+            }
+        }
+    }
+}
+
+/// What there is to open.
+async fn look(home: &AbsolutePathBuf, folder: Option<&Path>, most: usize) -> anyhow::Result<Home> {
+    let mut profiles = vec![];
+    for name in config::profile_names(home) {
+        let (model, provider, fault) = match config::peek(home, &name).await {
+            Ok(own) => (own.model, own.model_provider, None),
+            Err(err) => (None, None, Some(format!("{err:#}"))),
+        };
+        let name = name.to_string();
+        profiles.push(Profile {
+            confirms: confirms(&name),
+            name,
+            model,
+            provider,
+            fault,
+        });
+    }
+    let found = sessions::find(home, folder, None, most.clamp(1, MOST)).await?;
+    let sessions = found.saved.iter().map(|(saved, profile)| Listed {
+        id: saved.thread_id.to_string(),
+        asked: saved.preview.clone(),
+        profile: profile.clone(),
+        folder: saved.cwd.clone(),
+        used: u64::try_from(saved.recency_at.timestamp()).unwrap_or_default(),
+        busy: found.state(home, &saved.thread_id).is_some(),
+    });
+    Ok(Home {
+        profiles,
+        sessions: sessions.collect(),
+        more: found.more,
+    })
+}
+
+fn confirms(profile: &str) -> Confirms {
+    match profile {
+        "claude" => Confirms::TeamCredits,
+        "chatgpt" => Confirms::ChatgptAccount,
+        _ => Confirms::Nothing,
+    }
+}
+
+/// How the account of `profile` stands. The session's own checks come again when it opens, and
+/// this takes the place of none.
+async fn standing(home: &AbsolutePathBuf, profile: &str, gone: Arc<AtomicBool>) -> Standing {
+    let unknown = |why: String| Standing::Unknown { why };
+    let asked = match profile {
+        "claude" => tokio::task::spawn_blocking(move || claude::standing(&gone)).await,
+        "chatgpt" => {
+            let home = home.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                chatgpt::standing(&home).unwrap_or_else(|err| Standing::Unknown {
+                    why: format!("{err:#}"),
+                })
+            })
+            .await
+        }
+        _ => {
+            let Ok(name) = profile.parse::<ProfileV2Name>() else {
+                return unknown("a profile cannot have this name".into());
+            };
+            return match config::missing_key(home, &name).await {
+                Ok(missing) => Standing::None { missing },
+                Err(err) => unknown(format!("{err:#}")),
+            };
+        }
+    };
+    asked.unwrap_or_else(|err| unknown(format!("the check failed: {err}")))
+}
+
+impl Args {
+    /// What the command line would say for this session. Everything that is checked of a command
+    /// line is checked of these too.
+    fn of_window(open: &Open) -> anyhow::Result<Self> {
+        ensure!(
+            open.folder.is_absolute(),
+            "the window named no folder for the session"
+        );
+        let resume = open.resume.as_deref().map(|id| {
+            ThreadId::from_string(id)
+                .map(|thread_id| Command::Resume {
+                    take_over: false,
+                    confirm_legacy_route: false,
+                    thread_id: Some(thread_id),
+                    prompt: None,
+                })
+                .context("the window named no session")
+        });
+        let profile = open.profile.parse::<ProfileV2Name>();
+        Ok(Self {
+            profile: Some(profile.context("a profile cannot have this name")?),
+            cd: Some(open.folder.clone()),
+            verified_team_credits_disabled: open.team_credits_disabled,
+            verified_chatgpt_account: open.chatgpt_account.clone(),
+            command: resume.transpose()?,
+            ..<Self as clap::Parser>::try_parse_from(["skel"])?
+        })
+    }
+}
+
+/// The window as the session has it, in the place of a terminal.
+pub struct Front {
+    ups: Option<Ups>,
+    downs: Downs,
+    run: Run,
+    profile: String,
+}
+
+impl Front {
+    fn new(ups: Ups, downs: Downs, profile: &str) -> Self {
+        Self {
+            ups: Some(ups),
+            downs,
+            run: Run(uuid::Uuid::new_v4().to_string()),
+            profile: profile.into(),
+        }
+    }
+
+    /// Returns once the window is gone, while the session still starts. What the window asks of a
+    /// session that is not there yet ends it too.
+    pub async fn gone(&mut self) {
+        if let Some(ups) = &mut self.ups {
+            let _ = ups.recv().await;
+            self.ups = None;
+        }
+    }
+
+    /// The session is there. From now on `send` gets what the window wants.
+    pub fn open(&mut self, session: Session, send: impl Fn(Request) + Send + 'static) {
+        self.downs.say(Down::Opened {
+            run: self.run.clone(),
+            session: Box::new(session),
+        });
+        let (ups, run) = (self.ups.take(), self.run.clone());
+        tokio::spawn(async move {
+            if let Some(mut ups) = ups {
+                while let Some(up) = ups.recv().await {
+                    match wanted(up, &run) {
+                        Wanted::Request(request) => send(request),
+                        Wanted::Stale => {}
+                        Wanted::Nonsense => {
+                            eprintln!("skel: the window said something out of turn");
+                            break;
+                        }
+                    }
+                }
+            }
+            send(Request::Lost);
+        });
+    }
+
+    pub fn send(&self, event: Event) {
+        let account = match &event {
+            Event::Error { text, .. } if self.profile == "claude" => claude::told(text),
+            _ => None,
+        };
+        self.downs.say(Down::Event(event));
+        if let Some(standing) = account {
+            let profile = self.profile.clone();
+            self.downs.say(Down::Standing { profile, standing });
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Wanted {
+    Request(Request),
+    /// It was meant for another engine.
+    Stale,
+    /// No window says this to a session.
+    Nonsense,
+}
+
+/// What a session does with a word of the window.
+fn wanted(up: Up, own: &Run) -> Wanted {
+    match up {
+        Up::Do { run, .. } if run != *own => Wanted::Stale,
+        Up::Do { request, .. } => match request {
+            Request::Say(_)
+            | Request::Interrupt
+            | Request::Compact
+            | Request::Stop(_)
+            | Request::Effort(_)
+            | Request::Answer { .. }
+            | Request::Quit => Wanted::Request(request),
+            // A window starts another engine for another session, and alerts the person itself.
+            Request::Alert(_) | Request::Resting(_) | Request::Anew | Request::Lost => {
+                Wanted::Nonsense
+            }
+        },
+        Up::Hello(_) | Up::Look { .. } | Up::Check { .. } | Up::Open(_) => Wanted::Nonsense,
+    }
+}
+
+#[cfg(test)]
+#[path = "window_tests.rs"]
+mod tests;
