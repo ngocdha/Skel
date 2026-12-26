@@ -147,7 +147,6 @@ mod pagination;
 mod parent_socket;
 mod plugin_config;
 mod resource_client;
-mod resource_origin;
 pub(crate) mod rmcp_client;
 pub(crate) mod runtime;
 mod sandbox_executable;
