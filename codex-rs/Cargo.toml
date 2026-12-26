@@ -3,8 +3,6 @@ members = [
     "aws-auth",
     "analytics",
     "agent-graph-store",
-    "agent-message-board-client",
-    "agent-message-board-host",
     "agent-identity",
     "agent-roles",
     "backend-client",
@@ -12,7 +10,6 @@ members = [
     "build-info",
     "attachment-store",
     "async-utils",
-    "app-server-remote-client",
     "app-server-protocol",
     "app-server-protocol-noop-macros",
     "apply-patch",
@@ -52,7 +49,6 @@ members = [
     "exec-server/tests/support",
     "execpolicy",
     "execpolicy-rules",
-    "ext/agent-message-board",
     "ext/connectors",
     "ext/extension-api",
     "ext/guardian-reviewer",
@@ -71,8 +67,6 @@ members = [
     "login",
     "codex-mcp",
     "memories/read",
-    "message-board",
-    "message-board-mcp",
     "model-provider-info",
     "mxc-sandbox",
     "models-manager",
@@ -156,7 +150,6 @@ codex-agent-roles = { path = "agent-roles" }
 codex-api = { path = "codex-api" }
 codex-attachment-store = { path = "attachment-store" }
 codex-aws-auth = { path = "aws-auth" }
-codex-app-server-remote-client = { path = "app-server-remote-client" }
 codex-app-server-protocol = { path = "app-server-protocol" }
 codex-app-server-protocol-noop-macros = { path = "app-server-protocol-noop-macros" }
 codex-apply-patch = { path = "apply-patch" }
@@ -178,11 +171,6 @@ codex-websocket-auth = { path = "websocket-auth" }
 codex-websocket-client = { path = "websocket-client" }
 codex-config = { path = "config" }
 codex-connectors = { path = "connectors" }
-codex-agent-message-board-client = { path = "agent-message-board-client" }
-codex-agent-message-board-extension = { path = "ext/agent-message-board" }
-codex-agent-message-board-host = { path = "agent-message-board-host" }
-codex-message-board = { path = "message-board" }
-codex-message-board-mcp = { path = "message-board-mcp" }
 codex-connectors-extension = { path = "ext/connectors" }
 codex-context-fragments = { path = "context-fragments" }
 codex-core = { path = "core" }

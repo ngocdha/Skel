@@ -2358,11 +2358,6 @@ async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
                 .features
                 .enable(Feature::MultiAgentV2)
                 .expect("test config should allow feature update");
-            config
-                .features
-                .enable(Feature::AgentMessageBoard)
-                .expect("test config should allow channel tools");
-            config.ephemeral = false;
             config.multi_agent_v2.expose_spawn_agent_model_overrides = false;
             config.multi_agent_v2.non_code_mode_only = true;
             config.code_mode.disable_in_process_fallback = true;
@@ -2403,7 +2398,6 @@ async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
                         wait_agent: tool_message("wait_agent"),
                         interrupt_agent: tool_message("interrupt_agent"),
                         list_agents: tool_message("list_agents"),
-                        post: tool_message("post"),
                         ..Default::default()
                     }),
                     code_mode: Some(CodeModeToolMessages {
@@ -2462,7 +2456,6 @@ async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
                         "parameters": tool["parameters"],
                     }))
                 }).into_iter().collect::<serde_json::Map<String, Value>>();
-                let channel_post = namespace_child_tool(&body, "collaboration", "post").expect("post");
                 let async_question = namespace_child_tool(&body, "message_user", "request_user_input_async")
                     .expect("async question tool");
                 json!({
@@ -2470,8 +2463,6 @@ async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
                     "async_description": async_question["description"],
                     "async_parameters": async_question["parameters"],
                     "multi_agent_messages": multi_agent_messages,
-                    "channel_post_description": channel_post["description"].as_str().expect("post description").lines().next(),
-                    "channel_post_required": channel_post["parameters"]["required"],
                     "exec_description": tool("exec")["description"],
                     "wait_description": tool("wait")["description"],
                     "wait_parameters": tool("wait")["parameters"],
@@ -2490,8 +2481,6 @@ async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
                     })))
                     .into_iter()
                     .collect::<serde_json::Map<String, Value>>(),
-                "channel_post_description": format!("post description for {model}."),
-                "channel_post_required": ["text"],
                 "exec_description": format!("Exec description for {model}.\n\nSome deferred nested tools may be omitted from this description. They are still available on the global `tools` object and listed in `ALL_TOOLS`.\nTo find one, filter `ALL_TOOLS` by `name` and `description`.\n\nTool availability can change between calls."),
                 "wait_description": format!("Wait description for {model}."),
                 "wait_parameters": wait_parameters(model),
