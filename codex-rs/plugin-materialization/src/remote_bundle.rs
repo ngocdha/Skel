@@ -63,10 +63,6 @@ impl ValidatedRemotePluginBundle {
     pub fn plugin_id(&self) -> &PluginId {
         &self.plugin_id
     }
-
-    pub fn plugin_version(&self) -> &str {
-        &self.plugin_version
-    }
 }
 
 impl std::fmt::Debug for ValidatedRemotePluginBundle {
