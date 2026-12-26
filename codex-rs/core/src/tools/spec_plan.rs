@@ -1,5 +1,3 @@
-use crate::agent::exceeds_thread_spawn_depth_limit;
-use crate::agent::next_thread_spawn_depth;
 use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::exec_policy::prompt_is_rejected_by_policy;
 use crate::image_preparation::unified_image_budget_enabled;
@@ -39,25 +37,6 @@ use crate::tools::handlers::ViewImageHandler;
 use crate::tools::handlers::WaitForEnvironmentHandler;
 use crate::tools::handlers::WriteStdinHandler;
 use crate::tools::handlers::extension_tools::ExtensionToolAdapter;
-use crate::tools::handlers::list_agent_models::ListAgentModelsHandler;
-use crate::tools::handlers::multi_agents::CloseAgentHandler;
-use crate::tools::handlers::multi_agents::ResumeAgentHandler;
-use crate::tools::handlers::multi_agents::SendInputHandler;
-use crate::tools::handlers::multi_agents::SpawnAgentHandler;
-use crate::tools::handlers::multi_agents::WaitAgentHandler;
-use crate::tools::handlers::multi_agents_common::DEFAULT_WAIT_TIMEOUT_MS;
-use crate::tools::handlers::multi_agents_common::MAX_WAIT_TIMEOUT_MS;
-use crate::tools::handlers::multi_agents_common::MIN_WAIT_TIMEOUT_MS;
-use crate::tools::handlers::multi_agents_spec::MULTI_AGENT_V1_NAMESPACE;
-use crate::tools::handlers::multi_agents_spec::SpawnAgentToolOptions;
-use crate::tools::handlers::multi_agents_spec::WaitAgentTimeoutOptions;
-use crate::tools::handlers::multi_agents_v2::FollowupTaskHandler as FollowupTaskHandlerV2;
-use crate::tools::handlers::multi_agents_v2::InterruptAgentHandler;
-use crate::tools::handlers::multi_agents_v2::ListAgentsHandler as ListAgentsHandlerV2;
-use crate::tools::handlers::multi_agents_v2::SendMessageHandler as SendMessageHandlerV2;
-use crate::tools::handlers::multi_agents_v2::SpawnAgentHandler as SpawnAgentHandlerV2;
-use crate::tools::handlers::multi_agents_v2::StopAgentHandler;
-use crate::tools::handlers::multi_agents_v2::WaitAgentHandler as WaitAgentHandlerV2;
 use crate::tools::handlers::request_user_input_spec::AsyncUserToolNamespace;
 use crate::tools::handlers::request_user_input_spec::MESSAGE_USER_NAMESPACE;
 use crate::tools::handlers::request_user_input_spec::REQUEST_USER_INPUT_ASYNC_TOOL_NAME;
@@ -66,8 +45,6 @@ use crate::tools::handlers::tool_search_spec::ToolSearchSourceListing;
 use crate::tools::handlers::view_image_spec::ViewImageToolOptions;
 use crate::tools::hosted_spec::WebSearchToolOptions;
 use crate::tools::hosted_spec::create_web_search_tool;
-use crate::tools::multi_agent_tool::multi_agent_v2_handler;
-use crate::tools::registry::NativeReview;
 use crate::tools::registry::RegisteredTool;
 use crate::tools::registry::ToolExposure;
 use crate::tools::registry::ToolRegistry;
@@ -94,7 +71,6 @@ use codex_protocol::openai_models::ConfigShellToolType;
 use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ToolMode;
-use codex_protocol::protocol::MultiAgentVersion;
 use codex_tools::IndirectNamespacePrefixes;
 use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::TOOL_SEARCH_TOOL_NAME;
@@ -126,8 +102,6 @@ struct CoreToolPlanContext<'a> {
     mcp: &'a codex_mcp::McpBinding,
     tool_suggest_candidates: Option<&'a crate::tools::router::ToolSuggestCandidates>,
     wait_for_environment_tool_config: Option<&'a Arc<crate::WaitForEnvironmentToolConfig>>,
-    default_agent_type_description: &'a str,
-    wait_agent_timeouts: WaitAgentTimeoutOptions,
 }
 
 impl CoreToolPlanContext<'_> {
@@ -178,8 +152,6 @@ pub(crate) fn build_tool_router(
         )
         .into());
     }
-    let default_agent_type_description =
-        crate::agent::role::spawn_tool_spec::build(&std::collections::BTreeMap::new());
     let wait_for_environment_tool_config = session
         .services
         .thread_extension_data
@@ -227,8 +199,6 @@ pub(crate) fn build_tool_router(
         mcp,
         tool_suggest_candidates,
         wait_for_environment_tool_config: wait_for_environment_tool_config.as_ref(),
-        default_agent_type_description: &default_agent_type_description,
-        wait_agent_timeouts: wait_agent_timeout_options(turn_context),
     };
     add_core_tool_sources(&context, &mut registry);
 
@@ -439,8 +409,6 @@ pub(crate) fn build_core_tool_registry(
     tool_suggest_candidates: Option<&crate::tools::router::ToolSuggestCandidates>,
     wait_for_environment_tool_config: Option<&Arc<crate::WaitForEnvironmentToolConfig>>,
 ) -> ToolRegistry {
-    let default_agent_type_description =
-        crate::agent::role::spawn_tool_spec::build(&std::collections::BTreeMap::new());
     let context = CoreToolPlanContext {
         tool_policy: &Default::default(),
         turn_context,
@@ -449,8 +417,6 @@ pub(crate) fn build_core_tool_registry(
         mcp,
         tool_suggest_candidates,
         wait_for_environment_tool_config,
-        default_agent_type_description: &default_agent_type_description,
-        wait_agent_timeouts: wait_agent_timeout_options(turn_context),
     };
     let mut registry = ToolRegistry::default();
     add_core_tool_sources(&context, &mut registry);
@@ -718,22 +684,18 @@ fn assemble_tool_router(
         }
     }
 
-    let (model_visible_specs, child_management_tools) = if registry.tool_policy.dynamic_tools_only {
-        let specs = registry
+    let model_visible_specs = if registry.tool_policy.dynamic_tools_only {
+        registry
             .entries()
             .map(|tool| Arc::unwrap_or_clone(tool.spec()))
-            .collect();
-        (specs, Vec::new())
+            .collect()
     } else {
-        (
-            build_model_visible_specs(
-                turn_context,
-                model_info,
-                &registry,
-                &code_mode_tool_names,
-                hosted_specs,
-            ),
-            required_child_management_tool_names(turn_context, model_info),
+        build_model_visible_specs(
+            turn_context,
+            model_info,
+            &registry,
+            &code_mode_tool_names,
+            hosted_specs,
         )
     };
     let tool_namespaces_info = include_tool_namespaces_info
@@ -741,37 +703,14 @@ fn assemble_tool_router(
             collect_tool_namespaces_info(&registry, &code_mode_tool_names, &model_visible_specs)
         })
         .filter(|info| !info.is_empty());
-    let router = ToolRouter::from_parts(
+    Ok(ToolRouter::from_parts(
         registry,
         model_visible_specs,
         tool_mode,
         code_mode_tool_names,
         exec_definitions,
         tool_namespaces_info,
-        &child_management_tools,
-    );
-    // A worker cannot fall back to a final answer. Check its tools after policy
-    // and Code Mode filtering, including on resume. It need not manage children.
-    let agents = &turn_context.config.multi_agent_v2;
-    if turn_context.multi_agent_version == MultiAgentVersion::V3
-        && turn_context.session_source.get_agent_path().is_some()
-        && !agents.disable_native_tools
-    {
-        for name in [v3_report_tool(turn_context), "stop_agent"] {
-            let tool = ToolName::new(agents.tool_namespace.clone(), name);
-            if !router.exposes_tool(&tool)
-                || !router
-                    .registered_tool(&tool)
-                    .is_some_and(|tool| is_native_agent_tool(tool, turn_context))
-            {
-                return Err(CodexErrorDetails::InvalidRequest(format!(
-                    "V3 worker needs `{name}`. Check the multi-agent configuration, model and tool policy."
-                ))
-                .into());
-            }
-        }
-    }
-    Ok(router)
+    ))
 }
 
 fn apply_direct_model_only_namespace_overrides(
@@ -979,93 +918,11 @@ pub(crate) fn tool_suggest_enabled(turn_context: &TurnContext) -> bool {
         && features.enabled(Feature::Plugins)
 }
 
-fn multi_agent_v2_enabled(turn_context: &TurnContext) -> bool {
-    turn_context.multi_agent_version.uses_v2_runtime()
-}
-
-fn model_allows_delegation(turn_context: &TurnContext, model_info: &ModelInfo) -> bool {
-    turn_context.session_source.get_agent_path().is_none()
-        || model_info
-            .multi_agent_version
-            .is_some_and(MultiAgentVersion::uses_v2_runtime)
-}
-
-fn collab_tools_enabled(turn_context: &TurnContext, model_info: &ModelInfo) -> bool {
-    match turn_context.multi_agent_version {
-        MultiAgentVersion::Disabled => false,
-        MultiAgentVersion::V1 => !exceeds_thread_spawn_depth_limit(
-            next_thread_spawn_depth(&turn_context.session_source),
-            turn_context.config.agent_max_depth,
-        ),
-        MultiAgentVersion::V2 => {
-            !turn_context.config.multi_agent_v2.disable_native_tools
-                && model_allows_delegation(turn_context, model_info)
-        }
-        MultiAgentVersion::V3 => {
-            // Even workers without delegation support need to report results and stop themselves.
-            !turn_context.config.multi_agent_v2.disable_native_tools
-                && (turn_context.session_source.get_agent_path().is_none()
-                    || model_info.multi_agent_version != Some(MultiAgentVersion::Disabled))
-        }
-    }
-}
-
 pub(super) fn is_native_agent_tool(tool: &RegisteredTool, turn: &TurnContext) -> bool {
     let name = tool.runtime.tool_name();
-    // The board registers post as a built-in extension. Client and MCP tools can share its name.
+    // A host can register post as a built-in extension. Client and MCP tools can share its name.
     name.namespace == turn.config.multi_agent_v2.tool_namespace
         && (tool.is_trusted || (name.name == "post" && !tool.runtime.is_third_party_tool()))
-}
-
-fn v3_report_tool(turn_context: &TurnContext) -> &'static str {
-    if turn_context.config.multi_agent_v2.disable_direct_message {
-        "post"
-    } else {
-        "send_message"
-    }
-}
-
-fn required_child_management_tool_names(
-    turn_context: &TurnContext,
-    model_info: &ModelInfo,
-) -> Vec<ToolName> {
-    if !collab_tools_enabled(turn_context, model_info) {
-        return Vec::new();
-    }
-
-    let (namespace, names): (_, &[&str]) = match turn_context.multi_agent_version {
-        MultiAgentVersion::Disabled => return Vec::new(),
-        MultiAgentVersion::V1 => (
-            Some(MULTI_AGENT_V1_NAMESPACE),
-            &["send_input", "wait_agent", "resume_agent", "close_agent"],
-        ),
-        MultiAgentVersion::V3 => (
-            turn_context.config.multi_agent_v2.tool_namespace.as_deref(),
-            &[v3_report_tool(turn_context), "stop_agent", "list_agents"],
-        ),
-        MultiAgentVersion::V2 => (
-            turn_context.config.multi_agent_v2.tool_namespace.as_deref(),
-            if turn_context.config.multi_agent_v2.disable_direct_message {
-                &["interrupt_agent", "list_agents"]
-            } else {
-                &[
-                    "send_message",
-                    "followup_task",
-                    "interrupt_agent",
-                    "list_agents",
-                ]
-            },
-        ),
-    };
-    let mut tools = names
-        .iter()
-        .map(|name| ToolName::new(namespace.map(str::to_owned), (*name).to_owned()))
-        .collect::<Vec<_>>();
-    if multi_agent_v2_enabled(turn_context) && turn_context.config.multi_agent_v2.wait_agent_enabled
-    {
-        tools.push(ToolName::new(namespace.map(str::to_owned), "wait_agent"));
-    }
-    tools
 }
 
 fn image_generation_available(turn_context: &TurnContext, model_info: &ModelInfo) -> bool {
@@ -1103,35 +960,6 @@ fn image_generation_available(turn_context: &TurnContext, model_info: &ModelInfo
                 .auth_manager
                 .as_deref()
                 .is_some_and(AuthManager::current_auth_uses_codex_backend))
-}
-
-fn wait_agent_timeout_options(turn_context: &TurnContext) -> WaitAgentTimeoutOptions {
-    if multi_agent_v2_enabled(turn_context) {
-        return WaitAgentTimeoutOptions {
-            default_timeout_ms: turn_context.config.multi_agent_v2.default_wait_timeout_ms,
-            min_timeout_ms: turn_context.config.multi_agent_v2.min_wait_timeout_ms,
-            max_timeout_ms: turn_context.config.multi_agent_v2.max_wait_timeout_ms,
-        };
-    }
-
-    WaitAgentTimeoutOptions {
-        default_timeout_ms: DEFAULT_WAIT_TIMEOUT_MS,
-        min_timeout_ms: MIN_WAIT_TIMEOUT_MS,
-        max_timeout_ms: MAX_WAIT_TIMEOUT_MS,
-    }
-}
-
-fn agent_type_description(
-    turn_context: &TurnContext,
-    default_agent_type_description: &str,
-) -> String {
-    let agent_type_description =
-        crate::agent::role::spawn_tool_spec::build(&turn_context.config.agent_roles);
-    if agent_type_description.is_empty() {
-        default_agent_type_description.to_string()
-    } else {
-        agent_type_description
-    }
 }
 
 pub(super) fn is_hidden_by_code_mode_only(
@@ -1465,7 +1293,6 @@ fn add_core_tool_sources(context: &CoreToolPlanContext<'_>, registry: &mut ToolR
     add_shell_tools(context, registry);
     add_mcp_resource_tools(context, registry);
     add_core_utility_tools(context, registry, id_only_context);
-    add_collaboration_tools(context, registry);
 }
 
 fn suppress_native_search(turn: &TurnContext, apps_enabled: bool) -> bool {
@@ -1815,238 +1642,6 @@ fn add_core_utility_tools(
             ),
             environment_id_description: context.executor_environment_id_description(),
         }));
-    }
-}
-
-#[instrument(level = "trace", skip_all)]
-fn add_collaboration_tools(context: &CoreToolPlanContext<'_>, registry: &mut ToolRegistry) {
-    let turn_context = context.turn_context;
-    if collab_tools_enabled(turn_context, context.model_info) {
-        let lookup_enabled = turn_context
-            .config
-            .features
-            .enabled(Feature::ModelCatalogLookup);
-        let expose_service_tier = turn_context
-            .config
-            .multi_agent_v2
-            .expose_spawn_agent_service_tier;
-        let hide_model_catalog_in_context = turn_context
-            .config
-            .features
-            .enabled(Feature::HideModelCatalogInContext);
-        if multi_agent_v2_enabled(turn_context) {
-            let model_messages = ResolvedModelMessages::from_model(context.model_info);
-            let v3 = turn_context.multi_agent_version == MultiAgentVersion::V3;
-            let disable_direct_message = turn_context.config.multi_agent_v2.disable_direct_message;
-            // The catalog's V2 descriptions promise automatic results and queue-only messages.
-            // V3 shares argument schemas, but selects descriptions for its own delivery rules.
-            let description = |tool_name| {
-                let catalog = model_messages.multi_agent_tool_description_override(tool_name);
-                if !v3
-                    || (context.model_info.multi_agent_version == Some(MultiAgentVersion::V3)
-                        && catalog.is_some())
-                {
-                    return catalog;
-                }
-                match tool_name {
-                    "spawn_agent" if disable_direct_message => Some(
-                        "Spawn a worker. Its canonical path is your path followed by its task name. Subscribe to a channel and tell the worker to post results there. Use fork_turns to choose how much history it inherits.",
-                    ),
-                    "wait_agent" if disable_direct_message => Some(
-                        "Wait for a notification, new user input or timeout. Read the agreed channel for worker results.",
-                    ),
-                    "stop_agent" if disable_direct_message && catalog.is_none() => Some(
-                        "Stop a worker's current turn and release its slot. Before stopping yourself, post your result and include your parent in agents_to_notify. A failed post in the same batch or pending input keeps your turn running. Posts do not resume stopped workers.",
-                    ),
-                    "spawn_agent" => Some(
-                        "Spawn a worker to handle the specified task. Its canonical path is your path followed by its task name. Workers report results using send_message. Use fork_turns to choose how much history they inherit.",
-                    ),
-                    "send_message" => Some(
-                        "Send a message to an agent. An idle worker starts a new turn in its existing conversation. Messages to /root follow its wake policy.",
-                    ),
-                    "wait_agent" => Some(
-                        "Wait for a message or a failure notification. The wait also ends on new user input or timeout. Reports which event ended the wait. Workers send their results with send_message.",
-                    ),
-                    _ => catalog,
-                }
-            };
-            let tools_in_code_mode = context
-                .model_info
-                .multi_agent_tools_in_code_mode
-                .unwrap_or(!turn_context.config.multi_agent_v2.non_code_mode_only);
-            let exposure = if tools_in_code_mode {
-                ToolExposure::Direct
-            } else {
-                ToolExposure::DirectModelOnly
-            };
-            let tool_namespace = turn_context.config.multi_agent_v2.tool_namespace.as_deref();
-            let native_review = if turn_context
-                .config
-                .guardian_native_multi_agent_history_enabled()
-            {
-                NativeReview::Required
-            } else {
-                NativeReview::Disabled
-            };
-            if model_allows_delegation(turn_context, context.model_info) {
-                let agent_type_description =
-                    agent_type_description(turn_context, context.default_agent_type_description);
-                let hide_spawn_agent_metadata =
-                    turn_context.config.multi_agent_v2.hide_spawn_agent_metadata;
-                if lookup_enabled
-                    && turn_context
-                        .config
-                        .multi_agent_v2
-                        .expose_spawn_agent_model_overrides
-                    && context.tool_policy.allows(&ToolName::new(
-                        tool_namespace.map(str::to_owned),
-                        "spawn_agent",
-                    ))
-                {
-                    registry.add_with_exposure(ListAgentModelsHandler, exposure);
-                }
-                let spawn = multi_agent_v2_handler(
-                    SpawnAgentHandlerV2::new(
-                        SpawnAgentToolOptions {
-                            available_models: turn_context.available_models.clone(),
-                            expose_service_tier,
-                            expose_environment_ids: turn_context
-                                .config
-                                .multi_agent_v2
-                                .expose_spawn_agent_environment_ids,
-                            multi_agent_version: turn_context.multi_agent_version,
-                            hide_model_catalog_in_context,
-                            model_catalog_in_context: turn_context
-                                .config
-                                .features
-                                .enabled(Feature::ModelCatalogInContext),
-                            agent_type_description,
-                            expose_agent_type: !turn_context.config.agent_roles.is_empty(),
-                            hide_agent_type_model_reasoning: hide_spawn_agent_metadata,
-                            expose_spawn_agent_model_overrides: turn_context
-                                .config
-                                .multi_agent_v2
-                                .expose_spawn_agent_model_overrides,
-                            usage_hint_text: turn_context
-                                .config
-                                .multi_agent_v2
-                                .usage_hint_text
-                                .clone(),
-                        },
-                        description("spawn_agent").map(str::to_owned),
-                    ),
-                    tool_namespace,
-                    // Spawn composes the selected description with inheritance and usage guidance.
-                    /*description_override*/
-                    None,
-                    model_messages.multi_agent_tool_parameters_override("spawn_agent"),
-                );
-                registry.register_trusted_with_native_review(spawn, exposure, native_review);
-            }
-            if !disable_direct_message {
-                registry.register_trusted_with_native_review(
-                    multi_agent_v2_handler(
-                        SendMessageHandlerV2,
-                        tool_namespace,
-                        description("send_message").or_else(|| {
-                            turn_context.config.features.enabled(Feature::WakeOnAgentMessages).then_some(
-                                "Send a message to an existing agent. The message is delivered promptly and can wake an idle root if configured. Use followup_task to start a turn on an idle worker.",
-                            )
-                        }),
-                        model_messages.multi_agent_tool_parameters_override("send_message"),
-                    ),
-                    exposure,
-                    native_review,
-                );
-                if !v3 {
-                    registry.register_trusted_with_native_review(
-                        multi_agent_v2_handler(
-                            FollowupTaskHandlerV2,
-                            tool_namespace,
-                            model_messages.multi_agent_tool_description_override("followup_task"),
-                            model_messages.multi_agent_tool_parameters_override("followup_task"),
-                        ),
-                        exposure,
-                        native_review,
-                    );
-                }
-            }
-            if turn_context.config.multi_agent_v2.wait_agent_enabled {
-                registry.register_trusted_with_exposure(
-                    multi_agent_v2_handler(
-                        WaitAgentHandlerV2::new(context.wait_agent_timeouts),
-                        tool_namespace,
-                        description("wait_agent"),
-                        model_messages.multi_agent_tool_parameters_override("wait_agent"),
-                    ),
-                    exposure,
-                );
-            }
-            let stop = if v3 {
-                StopAgentHandler
-            } else {
-                InterruptAgentHandler
-            };
-            registry.register_trusted_with_native_review(
-                multi_agent_v2_handler(
-                    stop,
-                    tool_namespace,
-                    description(stop.name()),
-                    model_messages.multi_agent_tool_parameters_override(stop.name()),
-                ),
-                exposure,
-                native_review,
-            );
-            registry.register_trusted_with_exposure(
-                multi_agent_v2_handler(
-                    ListAgentsHandlerV2,
-                    tool_namespace,
-                    model_messages.multi_agent_tool_description_override("list_agents"),
-                    model_messages.multi_agent_tool_parameters_override("list_agents"),
-                ),
-                exposure,
-            );
-        } else {
-            let agent_type_description =
-                agent_type_description(turn_context, context.default_agent_type_description);
-            let exposure = if context.model_info.supports_search_tool {
-                ToolExposure::Deferred
-            } else {
-                ToolExposure::Direct
-            };
-            if lookup_enabled
-                && context.tool_policy.allows(&ToolName::namespaced(
-                    MULTI_AGENT_V1_NAMESPACE,
-                    "spawn_agent",
-                ))
-            {
-                registry.add(ListAgentModelsHandler);
-            }
-            registry.add_with_exposure(
-                SpawnAgentHandler::new(SpawnAgentToolOptions {
-                    available_models: turn_context.available_models.clone(),
-                    multi_agent_version: turn_context.multi_agent_version,
-                    hide_model_catalog_in_context,
-                    model_catalog_in_context: turn_context
-                        .config
-                        .features
-                        .enabled(Feature::ModelCatalogInContext),
-                    agent_type_description,
-                    expose_agent_type: !turn_context.config.agent_roles.is_empty(),
-                    hide_agent_type_model_reasoning: false,
-                    expose_spawn_agent_model_overrides: true,
-                    expose_environment_ids: false,
-                    expose_service_tier,
-                    usage_hint_text: turn_context.config.multi_agent_v2.usage_hint_text.clone(),
-                }),
-                exposure,
-            );
-            registry.add_with_exposure(SendInputHandler, exposure);
-            registry.add_with_exposure(ResumeAgentHandler, exposure);
-            registry
-                .add_with_exposure(WaitAgentHandler::new(context.wait_agent_timeouts), exposure);
-            registry.add_with_exposure(CloseAgentHandler, exposure);
-        }
     }
 }
 

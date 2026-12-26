@@ -703,7 +703,6 @@ async fn stop_worker_waits_for_its_slot() -> Result<()> {
         })
         .with_config(|config| {
             config.features.enable(Feature::MultiAgentV2).unwrap();
-            config.multi_agent_v2.disable_native_tools = true;
         })
         .build_with_streaming_server(&server)
         .await?;

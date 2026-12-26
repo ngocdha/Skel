@@ -18,7 +18,6 @@ use crate::context::world_state::EnvironmentContextMode;
 use crate::context::world_state::EnvironmentsInstructionsState;
 use crate::context::world_state::EnvironmentsState;
 use crate::context::world_state::ManagedDeveloperInstructionsState;
-use crate::context::world_state::ModelCatalogChange;
 use crate::context::world_state::ModelCatalogState;
 use crate::context::world_state::ModelInstructionsState;
 use crate::context::world_state::MultiAgentModeState;
@@ -35,15 +34,12 @@ use crate::context::world_state::TopLevelToolsState;
 use crate::context::world_state::WorldState;
 use crate::context::world_state::WorldStateSection;
 use crate::context::world_state::format_agent_paths;
-use crate::tools::handlers::list_agent_models::agent_model_listing;
-use crate::tools::handlers::multi_agents_spec::MULTI_AGENT_V1_NAMESPACE;
 use codex_connectors::AppToolPolicyEvaluator;
 use codex_extension_api::WorldStateContributionInput;
 use codex_features::Feature;
 use codex_file_system::FileSystemSandboxContext;
 use codex_history::ResponseItemEnvelope;
 use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
-use codex_models_manager::manager::RefreshStrategy;
 use codex_prompts::ApprovalPromptContext;
 use codex_prompts::ResolvedModelMessages;
 use codex_prompts::render_model_instructions;
@@ -604,59 +600,12 @@ impl Session {
             self.services.local_agent_runtime.subagent_limit_override(),
         ) {
             let usage_hint =
-                MultiAgentUsageHintState::new(usage_hint_text).with_namespace(v2_namespace.clone());
+                MultiAgentUsageHintState::new(usage_hint_text).with_namespace(v2_namespace);
             multi_agent_mode = multi_agent_mode.with_usage_hint(&usage_hint);
             world_state.add_section(usage_hint);
         }
         world_state.add_section(multi_agent_mode);
-        if step_context.tool_router.exposes_agent_model_lookup() {
-            // Observe mid-turn refreshes without reading the disk cache on every step.
-            let listing = agent_model_listing(self, turn_context, RefreshStrategy::InMemory).await;
-            world_state.add_section(ModelCatalogChange::new(&listing));
-        }
-        let spawn_tool = match turn_context.multi_agent_version {
-            MultiAgentVersion::Disabled => None,
-            MultiAgentVersion::V1 => Some(ToolName::new(
-                Some(MULTI_AGENT_V1_NAMESPACE.to_string()),
-                "spawn_agent",
-            )),
-            MultiAgentVersion::V2 | MultiAgentVersion::V3 => turn_context
-                .config
-                .multi_agent_v2
-                .expose_spawn_agent_model_overrides
-                .then(|| {
-                    ToolName::new(
-                        turn_context.config.multi_agent_v2.tool_namespace.clone(),
-                        "spawn_agent",
-                    )
-                }),
-        };
-        let model_overrides_available =
-            spawn_tool.is_some_and(|name| step_context.tool_router.exposes_tool(&name));
-        world_state.add_section(
-            if model_overrides_available
-                && turn_context
-                    .config
-                    .features
-                    .enabled(Feature::ModelCatalogInContext)
-                && !turn_context
-                    .config
-                    .features
-                    .enabled(Feature::HideModelCatalogInContext)
-            {
-                ModelCatalogState::new(
-                    &turn_context.available_models,
-                    turn_context.multi_agent_version,
-                )
-            } else {
-                ModelCatalogState::default()
-            }
-            .with_namespace(match turn_context.multi_agent_version {
-                MultiAgentVersion::Disabled => None,
-                MultiAgentVersion::V1 => Some(ContentItemNamespace::MultiAgentV1),
-                MultiAgentVersion::V2 | MultiAgentVersion::V3 => Some(v2_namespace),
-            }),
-        );
+        world_state.add_section(ModelCatalogState);
         if !crate::guardian::is_basic_session_source(&turn_context.session_source) {
             world_state.add_section(ManagedDeveloperInstructionsState::new(
                 turn_context

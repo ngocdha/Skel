@@ -57,7 +57,6 @@ async fn recording_context(tool_mode: ToolMode) -> (Arc<Session>, Arc<StepContex
             BTreeMap::new(),
             /*exec_definitions*/ None,
             /*tool_namespaces_info*/ None,
-            &[],
         ),
     ));
     (Arc::new(session), step)

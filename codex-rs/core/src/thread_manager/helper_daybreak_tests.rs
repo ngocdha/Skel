@@ -13,7 +13,6 @@ use crate::config::Config;
 use crate::config::test_config;
 use crate::session::turn_context::NewTurnContextOptions;
 use crate::session::turn_context::TurnContext;
-use crate::tools::handlers::multi_agents_common::thread_spawn_source;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionRegistryBuilder;
@@ -23,6 +22,8 @@ use codex_extension_api::TurnStartPhase;
 use codex_features::Feature;
 use codex_login::CodexAuth;
 use codex_protocol::openai_models::SavedDaybreakChoice;
+use codex_protocol::protocol::SessionSource;
+use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::TurnAbortReason;
 use codex_protocol::turn_input::CyberAccessProgram;
 use codex_protocol::turn_input::TurnInputRequest;
@@ -83,14 +84,13 @@ async fn spawn_child(
     program_source: SpawnProgramSource,
 ) -> codex_protocol::error::Result<Arc<CodexThread>> {
     let parent_id = parent.session.thread_id();
-    let source = thread_spawn_source(
-        parent_id,
-        &parent.session_source,
-        next_thread_spawn_depth(&parent.session_source),
-        /*agent_role*/ None,
-        /*task_name*/ None,
-    )
-    .expect("native child source");
+    let source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+        parent_thread_id: parent_id,
+        depth: next_thread_spawn_depth(&parent.session_source),
+        agent_path: None,
+        agent_nickname: None,
+        agent_role: None,
+    });
     let child = parent
         .session
         .services

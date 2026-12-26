@@ -8,13 +8,8 @@ use codex_login::AuthManager;
 use codex_login::CodexAuth;
 use codex_mcp::ToolInfo;
 use codex_model_provider::create_model_provider;
-use codex_model_provider_info::AMAZON_BEDROCK_GPT_5_5_MODEL_ID;
-use codex_model_provider_info::AMAZON_BEDROCK_GPT_5_6_LUNA_MODEL_ID;
-use codex_model_provider_info::AMAZON_BEDROCK_GPT_5_6_SOL_MODEL_ID;
 use codex_model_provider_info::AMAZON_BEDROCK_PROVIDER_ID;
 use codex_model_provider_info::ModelProviderInfo;
-use codex_protocol::AgentPath;
-use codex_protocol::ThreadId;
 use codex_protocol::config_types::WebSearchMode;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::error::CodexErrorDetails;
@@ -24,9 +19,6 @@ use codex_protocol::openai_models::InputModality;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ToolMode;
 use codex_protocol::openai_models::WebSearchToolType;
-use codex_protocol::protocol::MultiAgentVersion;
-use codex_protocol::protocol::SessionSource;
-use codex_protocol::protocol::SubAgentSource;
 use codex_tools::DiscoverablePluginInfo;
 use codex_tools::DiscoverableTool;
 use codex_tools::ResponsesApiNamespaceTool;
@@ -56,7 +48,6 @@ use crate::tools::handlers::LEGACY_ENVIRONMENT_ID_DESCRIPTION;
 use crate::tools::handlers::McpHandler;
 use crate::tools::handlers::ToolSearchHandlerCache;
 use crate::tools::handlers::WaitForEnvironmentHandler;
-use crate::tools::handlers::multi_agents_spec::MULTI_AGENT_V1_NAMESPACE;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::RegisteredTool;
 use crate::tools::router::ToolRouter;
@@ -64,8 +55,6 @@ use crate::tools::router::ToolSuggestCandidates;
 use crate::tools::router::ToolSuggestPresentation;
 use crate::tools::spec_plan::append_source_tools;
 use crate::tools::spec_plan::build_core_tool_registry;
-
-const MULTI_AGENT_V2_NAMESPACE: &str = "collaboration";
 
 #[derive(Default)]
 struct ToolPlanInputs {
@@ -88,7 +77,6 @@ struct ToolPlanProbe {
     tool_mode: ToolMode,
     requires_code_mode_worker: bool,
     has_terminal_controls: bool,
-    can_manage_children: bool,
 }
 
 impl ToolPlanProbe {
@@ -143,7 +131,6 @@ impl ToolPlanProbe {
             tool_mode: router.tool_mode(),
             requires_code_mode_worker: router.requires_code_mode_worker(),
             has_terminal_controls: router.has_terminal_controls(),
-            can_manage_children: router.can_manage_children(),
         }
     }
 
@@ -648,7 +635,6 @@ async fn reviewer_tool_policy_exclude_optional_core_tools() {
     session.tool_policy = Arc::new(codex_guardian_reviewer::reviewer_tool_policy());
     set_feature(&mut turn, Feature::ViewImage, /*enabled*/ true);
     Arc::make_mut(&mut turn.config).update_plan_enabled = true;
-    turn.multi_agent_version = MultiAgentVersion::V2;
     let turn = Arc::new(turn);
     let step_context = StepContext::for_test(Arc::clone(&turn));
 
@@ -1451,11 +1437,7 @@ async fn clock_tools_in_code_mode(defer_current_time: bool) {
         let plan = probe(|turn| {
             set_features(
                 turn,
-                &[
-                    Feature::CodeMode,
-                    Feature::CurrentTimeReminder,
-                    Feature::MultiAgentV2,
-                ],
+                &[Feature::CodeMode, Feature::CurrentTimeReminder],
             );
             if code_mode_only {
                 set_feature(turn, Feature::CodeModeOnly, /*enabled*/ true);
@@ -1468,7 +1450,6 @@ async fn clock_tools_in_code_mode(defer_current_time: bool) {
                     sleep_tool: true,
                     ..CurrentTimeReminderConfig::default()
                 });
-                config.multi_agent_v2.wait_agent_enabled = false;
             });
         })
         .await;
@@ -1484,8 +1465,6 @@ async fn clock_tools_in_code_mode(defer_current_time: bool) {
         );
         let current_time_tool_name = ToolName::namespaced("clock", "curr_time").to_string();
         let sleep_tool_name = ToolName::namespaced("clock", "sleep").to_string();
-        let wait_agent_tool_name =
-            ToolName::namespaced(MULTI_AGENT_V2_NAMESPACE, "wait_agent").to_string();
         assert_eq!(
             plan.exposure(&current_time_tool_name),
             if defer_current_time {
@@ -1498,7 +1477,6 @@ async fn clock_tools_in_code_mode(defer_current_time: bool) {
             plan.exposure(&sleep_tool_name),
             ToolExposure::DirectModelOnly
         );
-        plan.assert_registered_lacks(&[wait_agent_tool_name.as_str()]);
 
         let ToolSpec::Freeform(exec) = plan.visible_spec(codex_code_mode::PUBLIC_TOOL_NAME) else {
             panic!("expected code mode exec tool");
@@ -3117,209 +3095,6 @@ async fn code_mode_excludes_configured_namespaces() {
 }
 
 #[tokio::test]
-async fn multi_agent_feature_selects_one_agent_tool_family() {
-    let v1 = probe(|turn| {
-        set_feature(turn, Feature::Collab, /*enabled*/ true);
-        set_feature(turn, Feature::MultiAgentV2, /*enabled*/ false);
-    })
-    .await;
-    v1.assert_visible_contains(&[MULTI_AGENT_V1_NAMESPACE]);
-    assert!(v1.can_manage_children);
-    v1.assert_visible_lacks(&[
-        "spawn_agent",
-        "send_input",
-        "resume_agent",
-        "wait_agent",
-        "close_agent",
-        "interrupt_agent",
-        "send_message",
-        "followup_task",
-        "assign_task",
-        "list_agents",
-    ]);
-    assert_eq!(
-        v1.namespace_function_names(MULTI_AGENT_V1_NAMESPACE),
-        &[
-            "close_agent".to_string(),
-            "resume_agent".to_string(),
-            "send_input".to_string(),
-            "spawn_agent".to_string(),
-            "wait_agent".to_string(),
-        ]
-    );
-    let ToolSpec::Namespace(namespace) = v1.visible_spec(MULTI_AGENT_V1_NAMESPACE) else {
-        panic!("expected v1 multi-agent namespace");
-    };
-    let Some(ResponsesApiNamespaceTool::Function(spawn_agent)) =
-        namespace.tools.iter().find(|tool| {
-            matches!(
-                tool,
-                ResponsesApiNamespaceTool::Function(tool) if tool.name == "spawn_agent"
-            )
-        })
-    else {
-        panic!("expected v1 spawn_agent function");
-    };
-    let properties = spawn_agent
-        .parameters
-        .properties
-        .as_ref()
-        .expect("spawn_agent should use object params");
-    for property in ["model", "reasoning_effort"] {
-        assert!(
-            properties.contains_key(property),
-            "expected v1 spawn_agent to expose `{property}`"
-        );
-    }
-    assert!(!properties.contains_key("agent_type"));
-    assert!(!properties.contains_key("service_tier"));
-
-    let v2 = probe(|turn| {
-        set_feature(turn, Feature::MultiAgentV2, /*enabled*/ true);
-        update_config(turn, |config| {
-            config.multi_agent_v2.max_concurrent_threads_per_session = 17;
-        });
-    })
-    .await;
-    v2.assert_visible_contains(&[MULTI_AGENT_V2_NAMESPACE]);
-    assert!(v2.can_manage_children);
-    v2.assert_visible_lacks(&[
-        "spawn_agent",
-        "send_message",
-        "followup_task",
-        "wait_agent",
-        "interrupt_agent",
-        "list_agents",
-        "send_input",
-        "resume_agent",
-        "assign_task",
-        "close_agent",
-    ]);
-    for tool_name in [
-        "spawn_agent",
-        "send_message",
-        "followup_task",
-        "wait_agent",
-        "interrupt_agent",
-        "list_agents",
-    ] {
-        assert!(
-            v2.namespace_function_names(MULTI_AGENT_V2_NAMESPACE)
-                .iter()
-                .any(|name| name == tool_name),
-            "expected {tool_name} in {MULTI_AGENT_V2_NAMESPACE} namespace"
-        );
-    }
-    let ToolSpec::Namespace(namespace) = v2.visible_spec(MULTI_AGENT_V2_NAMESPACE) else {
-        panic!("expected {MULTI_AGENT_V2_NAMESPACE} namespace");
-    };
-    let Some(ResponsesApiNamespaceTool::Function(spawn_agent)) =
-        namespace.tools.iter().find(|tool| {
-            matches!(
-                tool,
-                ResponsesApiNamespaceTool::Function(tool) if tool.name == "spawn_agent"
-            )
-        })
-    else {
-        panic!("expected spawn_agent in {MULTI_AGENT_V2_NAMESPACE} namespace");
-    };
-    let spawn_agent_properties = spawn_agent
-        .parameters
-        .properties
-        .as_ref()
-        .expect("spawn_agent should use object params");
-    for property in ["model", "reasoning_effort"] {
-        assert!(spawn_agent_properties.contains_key(property));
-    }
-    assert!(!spawn_agent_properties.contains_key("agent_type"));
-    assert!(!spawn_agent_properties.contains_key("service_tier"));
-    let spawn_agent_description = spawn_agent.description.as_str();
-    assert!(!spawn_agent_description.contains("max_concurrent_threads_per_session"));
-    assert!(spawn_agent_description.contains(
-        "Note that passing `fork_turns=\"none\"` will not pass any surrounding context to the spawned subagent"
-    ));
-
-    let direct_model_only = probe(|turn| {
-        set_features(
-            turn,
-            &[
-                Feature::CodeMode,
-                Feature::CodeModeOnly,
-                Feature::MultiAgentV2,
-            ],
-        );
-        update_config(turn, |config| {
-            config.multi_agent_v2.non_code_mode_only = true;
-        });
-    })
-    .await;
-    direct_model_only.assert_visible_contains(&[MULTI_AGENT_V2_NAMESPACE]);
-    direct_model_only.assert_visible_lacks(&["spawn_agent", "send_message", "wait_agent"]);
-    assert_eq!(
-        direct_model_only
-            .exposure(&ToolName::namespaced(MULTI_AGENT_V2_NAMESPACE, "spawn_agent").to_string()),
-        ToolExposure::DirectModelOnly
-    );
-}
-
-#[tokio::test]
-async fn multi_agent_v2_message_schemas_are_encrypted() {
-    let plan = probe(|turn| {
-        set_feature(turn, Feature::MultiAgentV2, /*enabled*/ true);
-    })
-    .await;
-    let ToolSpec::Namespace(namespace) = plan.visible_spec(MULTI_AGENT_V2_NAMESPACE) else {
-        panic!("expected {MULTI_AGENT_V2_NAMESPACE} namespace");
-    };
-    for tool_name in ["spawn_agent", "send_message", "followup_task"] {
-        let Some(ResponsesApiNamespaceTool::Function(tool)) = namespace.tools.iter().find(|tool| {
-            matches!(
-                tool,
-                ResponsesApiNamespaceTool::Function(tool) if tool.name == tool_name
-            )
-        }) else {
-            panic!("expected {tool_name} in {MULTI_AGENT_V2_NAMESPACE} namespace");
-        };
-        let properties = tool
-            .parameters
-            .properties
-            .as_ref()
-            .expect("tool should use object params");
-        assert_eq!(
-            properties
-                .get("message")
-                .and_then(|schema| schema.encrypted),
-            Some(true)
-        );
-    }
-}
-
-#[tokio::test]
-async fn multi_agent_v2_can_disable_wait_agent() {
-    let plan = probe(|turn| {
-        set_feature(turn, Feature::MultiAgentV2, /*enabled*/ true);
-        update_config(turn, |config| {
-            config.multi_agent_v2.wait_agent_enabled = false;
-        });
-    })
-    .await;
-
-    assert_eq!(
-        plan.namespace_function_names(MULTI_AGENT_V2_NAMESPACE),
-        &[
-            "followup_task".to_string(),
-            "interrupt_agent".to_string(),
-            "list_agents".to_string(),
-            "send_message".to_string(),
-            "spawn_agent".to_string(),
-        ]
-    );
-    plan.assert_visible_lacks(&["clock"]);
-    plan.assert_registered_lacks(&["collaboration.wait_agent", "clock.sleep"]);
-    assert!(plan.can_manage_children);
-}
-
-#[tokio::test]
 async fn tool_mode_selector_overrides_feature_flags() {
     let direct = probe(|turn| {
         set_features(turn, &[Feature::CodeMode, Feature::CodeModeOnly]);
@@ -3332,302 +3107,6 @@ async fn tool_mode_selector_overrides_feature_flags() {
         codex_code_mode::PUBLIC_TOOL_NAME,
         codex_code_mode::WAIT_TOOL_NAME,
     ]);
-}
-
-#[tokio::test]
-async fn v1_multi_agent_tools_defer_when_tool_search_available() {
-    let plan = probe(|turn| {
-        set_feature(
-            turn,
-            Feature::DeferredToolWorldState,
-            /*enabled*/ false,
-        );
-        update_turn_settings_for_test(turn, |settings| {
-            Arc::make_mut(&mut settings.model_info).supports_search_tool = true;
-        });
-        set_feature(turn, Feature::Collab, /*enabled*/ true);
-        set_feature(turn, Feature::MultiAgentV2, /*enabled*/ false);
-    })
-    .await;
-
-    plan.assert_visible_contains(&["tool_search", "list_agent_models"]);
-    plan.assert_visible_lacks(&[
-        "spawn_agent",
-        "send_input",
-        "resume_agent",
-        "wait_agent",
-        "close_agent",
-        "interrupt_agent",
-    ]);
-    for tool_name in [
-        "spawn_agent",
-        "send_input",
-        "resume_agent",
-        "wait_agent",
-        "close_agent",
-    ] {
-        let namespaced_tool_name = ToolName::namespaced(MULTI_AGENT_V1_NAMESPACE, tool_name);
-        let namespaced_tool_name = namespaced_tool_name.to_string();
-        assert!(
-            plan.registered_names.contains(&namespaced_tool_name),
-            "expected namespaced runtime for {tool_name}"
-        );
-        assert!(
-            !plan
-                .registered_names
-                .contains(&ToolName::plain(tool_name).to_string()),
-            "expected no plain runtime for deferred {tool_name}"
-        );
-        assert_eq!(plan.exposure(&namespaced_tool_name), ToolExposure::Deferred);
-    }
-    let ToolSpec::ToolSearch { description, .. } = plan.visible_spec("tool_search") else {
-        panic!("expected visible tool_search spec");
-    };
-    assert!(description.contains("- Multi-agent tools: Spawn and manage sub-agents."));
-}
-
-#[tokio::test]
-async fn model_lookup_requires_spawn_overrides() {
-    let plan = probe(|turn| {
-        set_feature(turn, Feature::MultiAgentV2, /*enabled*/ true);
-        update_config(turn, |config| {
-            config.multi_agent_v2.expose_spawn_agent_model_overrides = false;
-        });
-    })
-    .await;
-
-    plan.assert_registered_lacks(&["list_agent_models"]);
-}
-
-#[tokio::test]
-async fn multi_agent_v2_can_use_configured_tool_namespace() {
-    let namespaced = probe(|turn| {
-        set_feature(turn, Feature::MultiAgentV2, /*enabled*/ true);
-        update_config(turn, |config| {
-            config.multi_agent_v2.tool_namespace = Some("agents".to_string());
-        });
-    })
-    .await;
-
-    namespaced.assert_visible_contains(&["agents"]);
-    namespaced.assert_visible_lacks(&["assign_task"]);
-    assert!(
-        !namespaced
-            .registered_names
-            .contains(&ToolName::namespaced("agents", "assign_task").to_string()),
-        "expected no namespaced runtime for assign_task"
-    );
-    assert!(
-        !namespaced
-            .namespace_function_names("agents")
-            .iter()
-            .any(|name| name == "assign_task"),
-        "expected assign_task to be absent from agents namespace"
-    );
-    for tool_name in [
-        "spawn_agent",
-        "send_message",
-        "followup_task",
-        "wait_agent",
-        "interrupt_agent",
-        "list_agents",
-    ] {
-        namespaced.assert_visible_lacks(&[tool_name]);
-        assert!(
-            namespaced
-                .registered_names
-                .contains(&ToolName::namespaced("agents", tool_name).to_string()),
-            "expected namespaced runtime for {tool_name}"
-        );
-        assert!(
-            !namespaced
-                .registered_names
-                .contains(&ToolName::plain(tool_name).to_string()),
-            "expected no plain runtime for {tool_name}"
-        );
-        assert!(
-            namespaced
-                .namespace_function_names("agents")
-                .iter()
-                .any(|name| name == tool_name),
-            "expected {tool_name} in agents namespace"
-        );
-    }
-}
-
-#[tokio::test]
-async fn multi_agent_v2_namespace_is_supported_by_bedrock_provider() {
-    let plan = probe(|turn| {
-        set_feature(turn, Feature::MultiAgentV2, /*enabled*/ true);
-        update_config(turn, |config| {
-            config.multi_agent_v2.tool_namespace = Some("agents".to_string());
-        });
-        use_bedrock_provider(turn);
-    })
-    .await;
-
-    plan.assert_visible_contains(&["agents"]);
-    plan.assert_visible_lacks(&["spawn_agent", "send_message", "list_agents"]);
-    assert!(
-        !plan
-            .registered_names
-            .contains(&ToolName::plain("spawn_agent").to_string())
-    );
-    assert!(
-        plan.registered_names
-            .contains(&ToolName::namespaced("agents", "spawn_agent").to_string())
-    );
-}
-
-#[tokio::test]
-async fn multi_agent_v2_bedrock_workers_only_delegate_when_model_supports_v2() {
-    for (model, model_multi_agent_version, supports_delegation) in [
-        (
-            AMAZON_BEDROCK_GPT_5_6_SOL_MODEL_ID,
-            Some(MultiAgentVersion::V2),
-            true,
-        ),
-        (
-            AMAZON_BEDROCK_GPT_5_6_LUNA_MODEL_ID,
-            Some(MultiAgentVersion::V1),
-            false,
-        ),
-        (AMAZON_BEDROCK_GPT_5_5_MODEL_ID, None, false),
-    ] {
-        let plan = probe(|turn| {
-            set_feature(turn, Feature::MultiAgentV2, /*enabled*/ true);
-            update_config(turn, |config| {
-                config.multi_agent_v2.tool_namespace = Some("agents".to_string());
-            });
-            use_bedrock_provider(turn);
-            update_turn_settings_for_test(turn, |settings| {
-                Arc::make_mut(&mut settings.model_info).slug = model.to_string();
-                Arc::make_mut(&mut settings.model_info).multi_agent_version =
-                    model_multi_agent_version;
-            });
-            turn.session_source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
-                parent_thread_id: ThreadId::new(),
-                depth: 1,
-                agent_path: Some(AgentPath::try_from("/root/worker").expect("valid agent path")),
-                agent_nickname: None,
-                agent_role: None,
-            });
-        })
-        .await;
-
-        let spawn_agent_name = ToolName::namespaced("agents", "spawn_agent").to_string();
-        let followup_task_name = ToolName::namespaced("agents", "followup_task").to_string();
-        assert_eq!(plan.can_manage_children, supports_delegation);
-        if supports_delegation {
-            plan.assert_visible_contains(&["agents"]);
-            plan.assert_registered_contains(&[&spawn_agent_name, &followup_task_name]);
-        } else {
-            plan.assert_visible_lacks(&["agents"]);
-            plan.assert_registered_lacks(&[&spawn_agent_name, &followup_task_name]);
-        }
-    }
-}
-
-#[tokio::test]
-async fn multi_agent_catalog_code_mode_follows_tool_mode_and_preserves_runtime_fallback() {
-    for (catalog, non_code_mode_only, follows_tool_mode) in [
-        (None, true, false),
-        (None, false, true),
-        (Some(true), true, true),
-        (Some(false), false, false),
-    ] {
-        for tool_mode in [ToolMode::Direct, ToolMode::CodeMode, ToolMode::CodeModeOnly] {
-            let plan = probe(|turn| {
-                set_feature(turn, Feature::MultiAgentV2, /*enabled*/ true);
-                update_config(turn, |config| {
-                    config.multi_agent_v2.non_code_mode_only = non_code_mode_only;
-                    config.multi_agent_v2.tool_namespace = Some("agents".to_string());
-                });
-                update_turn_settings_for_test(turn, |settings| {
-                    let model = Arc::make_mut(&mut settings.model_info);
-                    model.tool_mode = Some(tool_mode);
-                    model.multi_agent_tools_in_code_mode = catalog;
-                });
-            })
-            .await;
-            for name in [
-                "spawn_agent",
-                "send_message",
-                "followup_task",
-                "wait_agent",
-                "interrupt_agent",
-                "list_agents",
-            ] {
-                assert_eq!(
-                    (
-                        plan.namespace_function_names("agents")
-                            .iter()
-                            .any(|tool| tool == name),
-                        plan.code_mode_tool_names
-                            .contains_key(&format!("agents__{name}")),
-                    ),
-                    (
-                        !follows_tool_mode || tool_mode != ToolMode::CodeModeOnly,
-                        follows_tool_mode && tool_mode != ToolMode::Direct,
-                    ),
-                    "{name}: catalog={catalog:?}, non_code_mode_only={non_code_mode_only}, mode={tool_mode:?}",
-                );
-            }
-        }
-    }
-}
-
-#[tokio::test]
-async fn code_mode_only_can_expose_namespaced_multi_agent_v2_as_normal_tools() {
-    let plan = probe(|turn| {
-        set_features(
-            turn,
-            &[
-                Feature::CodeMode,
-                Feature::CodeModeOnly,
-                Feature::MultiAgentV2,
-            ],
-        );
-        update_config(turn, |config| {
-            config.multi_agent_v2.non_code_mode_only = true;
-            config.multi_agent_v2.tool_namespace = Some("agents".to_string());
-        });
-    })
-    .await;
-
-    assert_eq!(
-        plan.visible_names,
-        vec![
-            "exec",
-            "wait",
-            "list_agent_models",
-            "agents",
-            // Hosted Responses tool.
-            "web_search",
-        ]
-    );
-    assert!(
-        !plan
-            .namespace_function_names("agents")
-            .iter()
-            .any(|name| name == "assign_task"),
-        "expected assign_task to be absent from agents namespace"
-    );
-    for tool_name in [
-        "spawn_agent",
-        "send_message",
-        "followup_task",
-        "wait_agent",
-        "interrupt_agent",
-        "list_agents",
-    ] {
-        assert!(
-            plan.namespace_function_names("agents")
-                .iter()
-                .any(|name| name == tool_name),
-            "expected {tool_name} in agents namespace"
-        );
-    }
 }
 
 #[tokio::test]
@@ -4049,7 +3528,7 @@ async fn hosted_web_search_and_standalone_image_generation_follow_runtime_gates(
 
     let code_mode_only = probe(|turn| {
         use_chatgpt_auth(turn);
-        set_features(turn, &[Feature::CodeModeOnly, Feature::MultiAgentV2]);
+        set_feature(turn, Feature::CodeModeOnly, /*enabled*/ true);
         set_web_search_mode(turn, WebSearchMode::Live);
         update_turn_settings_for_test(turn, |settings| {
             Arc::make_mut(&mut settings.model_info).input_modalities = vec![InputModality::Image];
@@ -4062,9 +3541,6 @@ async fn hosted_web_search_and_standalone_image_generation_follow_runtime_gates(
             // Code-mode entrypoints.
             codex_code_mode::PUBLIC_TOOL_NAME,
             codex_code_mode::WAIT_TOOL_NAME,
-            // Multi-agent v2 tools.
-            "list_agent_models",
-            MULTI_AGENT_V2_NAMESPACE,
             // Hosted Responses tools.
             "web_search",
         ]

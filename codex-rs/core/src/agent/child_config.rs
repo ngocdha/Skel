@@ -410,3 +410,7 @@ fn find_spawn_agent_model_name(
             )
         })
 }
+
+#[cfg(test)]
+#[path = "child_config_tests.rs"]
+mod tests;

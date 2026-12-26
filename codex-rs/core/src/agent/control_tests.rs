@@ -30,16 +30,8 @@ use crate::context::SubagentNotification;
 use crate::context::world_state::IncrementalToolsUpdate;
 use crate::init_state_db;
 use crate::session::SessionSettingsUpdate;
-use crate::session::step_context::StepContext;
 use crate::session::step_settings::StepSettingsUpdate;
-use crate::session::tests::update_selected_settings_for_test;
 use crate::thread_manager::StartThreadOptions;
-use crate::tools::context::ToolCallSource;
-use crate::tools::context::ToolInvocation;
-use crate::tools::context::ToolPayload;
-use crate::tools::handlers::multi_agents_common::thread_spawn_source;
-use crate::tools::handlers::multi_agents_v2::SendMessageHandler;
-use crate::tools::registry::ToolExecutor;
 use assert_matches::assert_matches;
 use codex_extension_api::ExtensionDataInit;
 use codex_extension_api::Instructions;
@@ -1364,14 +1356,19 @@ async fn spawn_v2_reload_test_child(
     parent: &CodexThread,
     task_name: &str,
 ) -> LiveAgent {
-    let source = thread_spawn_source(
-        parent.session.thread_id,
-        &parent.session_source,
-        next_thread_spawn_depth(&parent.session_source),
-        /*agent_role*/ None,
-        Some(task_name.to_string()),
-    )
-    .expect("child source");
+    let agent_path = parent
+        .session_source
+        .get_agent_path()
+        .unwrap_or_else(AgentPath::root)
+        .join(task_name)
+        .expect("child path");
+    let source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+        parent_thread_id: parent.session.thread_id,
+        depth: next_thread_spawn_depth(&parent.session_source),
+        agent_path: Some(agent_path),
+        agent_nickname: None,
+        agent_role: None,
+    });
     control
         .spawn_agent_with_metadata(
             config,
@@ -1954,31 +1951,20 @@ async fn cold_resume_with_thread_instructions_preserves_lazy_v2_child_inheritanc
         let session = &resumed_parent.thread.session;
         let turn = session.new_default_turn().await;
         assert_eq!(turn.request_country(), &admitted_country);
-        let mut issuing_step = StepContext::for_test(Arc::clone(&turn));
-        let issuing_country = RequestCountry::from_iso_code("US").unwrap();
-        update_selected_settings_for_test(
-            Arc::make_mut(&mut Arc::make_mut(&mut issuing_step).settings),
-            |selected| selected.request_country = issuing_country,
-        );
-        SendMessageHandler
-            .handle(ToolInvocation {
-                session: Arc::clone(session),
-                turn,
-                step_context: issuing_step,
-                cancellation_token: CancellationToken::new(),
-                tracker: Default::default(),
-                call_id: "queue-only-cold-load".into(),
-                tool_name: codex_tools::ToolName::plain("send_message"),
-                source: ToolCallSource::DirectPlaintextMessage,
-                payload: ToolPayload::Function {
-                    arguments: serde_json::json!({
-                        "target": target_thread_id.to_string(),
-                        "message": "hello after resume",
-                    })
-                    .to_string(),
+        session
+            .services
+            .agent_control
+            .send(SendRequest {
+                caller: session.thread_id,
+                target: AgentTarget::Id(target_thread_id),
+                resume_config: crate::agent::child_config::build_agent_resume_config(&turn)
+                    .expect("resume config"),
+                input: AgentInput::Message {
+                    message: AgentMessage::Plaintext("hello after resume".to_string()),
+                    mode: MessageDeliveryMode::QueueOnly,
+                    source_tool_call_id: None,
                 },
-                native_call: None,
-                environments: Default::default(),
+                start_options: Default::default(),
             })
             .await
             .expect("queue-only message should reload the grandchild");
@@ -2286,14 +2272,13 @@ async fn v2_spawn_resolves_reported_effort_without_changing_child_selection(
     config.model_reasoning_effort = selected_effort.clone();
     let harness = AgentControlHarness::new_with_config(home, config).await;
     let (parent_id, parent) = harness.start_thread().await;
-    let source = thread_spawn_source(
-        parent_id,
-        &parent.session_source,
-        next_thread_spawn_depth(&parent.session_source),
-        /*agent_role*/ None,
-        Some("worker".to_string()),
-    )
-    .expect("child source");
+    let source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+        parent_thread_id: parent_id,
+        depth: next_thread_spawn_depth(&parent.session_source),
+        agent_path: Some(AgentPath::root().join("worker").expect("child path")),
+        agent_nickname: None,
+        agent_role: None,
+    });
     let (agent, snapshot) = harness
         .control
         .spawn(SpawnRequest {
@@ -4788,6 +4773,164 @@ async fn multi_agent_v2_completion_ignores_dead_direct_parent() {
         )
     ));
     assert!(!has_subagent_notification(root_history.raw_items()));
+}
+
+async fn v2_root_with_control(
+    max_threads: usize,
+) -> (AgentControlHarness, Arc<CodexThread>, LocalAgentControl) {
+    let (home, mut config) = test_config().await;
+    config.features.enable(Feature::MultiAgentV2).unwrap();
+    config.multi_agent_v2.max_concurrent_threads_per_session = max_threads;
+    let harness = AgentControlHarness::new_with_config(home, config).await;
+    let (_, root) = harness.start_thread().await;
+    // A root resolves its version in its first turn, before it has children.
+    root.session.new_default_turn().await;
+    let control = root
+        .session
+        .services
+        .local_agent_runtime
+        .control(root.session.session_id());
+    (harness, root, control)
+}
+
+#[tokio::test]
+async fn v2_child_reports_each_finished_turn_but_not_an_interrupted_one() {
+    let (harness, root, control) = v2_root_with_control(/*max_threads*/ 2).await;
+    let child = spawn_v2_reload_test_child(&control, harness.config.clone(), &root, "worker").await;
+    let child = harness.manager.get_thread(child.thread_id).await.unwrap();
+    for answer in [None, Some("first done"), Some("second done")] {
+        let turn = child.session.new_default_turn().await;
+        let event = match answer {
+            None => EventMsg::TurnAborted(TurnAbortedEvent {
+                root_turn_id: None,
+                turn_id: Some(turn.sub_id.clone()),
+                client_turn_id: None,
+                started_at: None,
+                reason: TurnAbortReason::Interrupted,
+                error: None,
+                completed_at: None,
+                duration_ms: None,
+            }),
+            Some(answer) => EventMsg::TurnComplete(TurnCompleteEvent {
+                root_turn_id: None,
+                turn_id: turn.sub_id.clone(),
+                client_turn_id: None,
+                started_at: None,
+                last_agent_message: Some(answer.to_string()),
+                error: None,
+                completed_at: None,
+                duration_ms: None,
+                time_to_first_token_ms: None,
+            }),
+        };
+        child.session.send_event(turn.as_ref(), event).await;
+    }
+    let worker = AgentPath::root().join("worker").unwrap();
+    let reports = harness
+        .manager
+        .captured_ops()
+        .into_iter()
+        .filter_map(|(thread_id, op)| match op {
+            Op::InterAgentCommunication { communication, .. }
+                if thread_id == root.session.thread_id && communication.author == worker =>
+            {
+                Some((communication.content, communication.trigger_turn))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let expected = ["first done", "second done"].map(|answer| {
+        let report = crate::session_prefix::format_inter_agent_completion_message(
+            AgentPath::root(),
+            worker.clone(),
+            &AgentStatus::Completed(Some(answer.to_string())),
+        );
+        (report.expect("rendered result"), false)
+    });
+    assert_eq!(reports, expected);
+}
+
+#[tokio::test]
+async fn interrupt_and_list_reach_only_the_named_loaded_agent() {
+    let (harness, root, control) = v2_root_with_control(/*max_threads*/ 3).await;
+    let config = harness.config.clone();
+    let worker = spawn_v2_reload_test_child(&control, config.clone(), &root, "worker").await;
+    let worker_thread = harness.manager.get_thread(worker.thread_id).await.unwrap();
+    let helper = spawn_v2_reload_test_child(&control, config, &worker_thread, "helper").await;
+    let root_id = root.session.thread_id;
+    let list = async |caller: &CodexThread, prefix: Option<&str>| {
+        control
+            .list(
+                caller.session.thread_id,
+                caller.session_source.parent_thread_id(),
+                &caller.session_source,
+                prefix,
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|agent| agent.metadata.agent_path.unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        list(&root, None).await,
+        ["/root", "/root/worker", "/root/worker/helper"]
+    );
+    assert_eq!(
+        list(&worker_thread, Some("helper")).await,
+        ["/root/worker/helper"]
+    );
+
+    let interrupt = |caller, target| control.interrupt(caller, target, MultiAgentVersion::V2);
+    for (caller, target, expected) in [
+        (
+            root_id,
+            AgentTarget::Reference("/root".to_string()),
+            "root is not a spawned agent",
+        ),
+        (
+            worker.thread_id,
+            AgentTarget::Id(root_id),
+            "root is not a spawned agent",
+        ),
+        (
+            worker.thread_id,
+            AgentTarget::Id(worker.thread_id),
+            "an agent cannot interrupt itself; return your result and let the parent interrupt you if needed",
+        ),
+    ] {
+        let Err(error) = interrupt(caller, target).await else {
+            panic!("expected: {expected}");
+        };
+        assert_matches!(error.details(), CodexErrorDetails::UnsupportedOperation(message) if message == expected);
+    }
+    let target = || AgentTarget::Reference("worker".to_string());
+    assert_matches!(
+        interrupt(root_id, target()).await.unwrap(),
+        AgentInfo::Loaded { agent, .. } if agent.thread_id == worker.thread_id
+    );
+    let interrupted = |thread_id| {
+        harness
+            .manager
+            .captured_ops()
+            .iter()
+            .filter(|(id, op)| *id == thread_id && matches!(op, Op::InterruptAgent | Op::Shutdown))
+            .count()
+    };
+    assert_eq!(
+        (interrupted(worker.thread_id), interrupted(helper.thread_id)),
+        (1, 0)
+    );
+    assert_eq!(list(&root, None).await.len(), 3);
+
+    // An unloaded agent is known and already idle, but it is not listed.
+    worker_thread.shutdown_and_wait().await.unwrap();
+    harness.manager.remove_thread(&worker.thread_id).await;
+    assert_matches!(
+        interrupt(root_id, target()).await.unwrap(),
+        AgentInfo::Unloaded(metadata) if metadata.agent_id == Some(worker.thread_id)
+    );
+    assert_eq!(list(&root, None).await, ["/root", "/root/worker/helper"]);
 }
 
 #[test]

@@ -340,7 +340,6 @@ impl StepContext {
                 BTreeMap::new(),
                 /*exec_definitions*/ None,
                 /*tool_namespaces_info*/ None,
-                &[],
             )),
             loaded_agents_md: None,
         })
@@ -2603,7 +2602,7 @@ async fn item_completion_without_a_start_uses_completion_timestamp() {
 }
 
 #[tokio::test]
-async fn subagent_activity_emits_matching_start_and_completion() {
+async fn item_completion_repeats_the_start_time() {
     let (session, turn_context, rx) = make_session_and_context_with_rx().await;
     let item = codex_protocol::items::SubAgentActivityItem {
         model: Some("requested-model".to_string()),
@@ -2614,12 +2613,13 @@ async fn subagent_activity_emits_matching_start_and_completion() {
         agent_path: AgentPath::root(),
     };
 
-    crate::tools::handlers::multi_agents_v2::emit_sub_agent_activity(
-        &session,
-        &turn_context,
-        item.clone(),
-    )
-    .await;
+    let turn_item = TurnItem::SubAgentActivity(item.clone());
+    session
+        .emit_turn_item_started(&turn_context, &turn_item)
+        .await;
+    session
+        .emit_turn_item_completed(&turn_context, turn_item)
+        .await;
 
     let EventMsg::ItemStarted(started) = rx.recv().await.expect("started item event").msg else {
         panic!("expected started item event");
