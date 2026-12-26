@@ -2102,14 +2102,21 @@ the harness against binaries you trust.
 
 The [Linux workflow](../../.github/workflows/skel-linux.yml) runs on GitHub's
 x86-64 Ubuntu 24.04 runners. Every pull request and push to `main` runs the
-suite above, unless only docs changed. Its three parts run at the same time, each
-on a machine of its own:
+suite above, unless only `.md` files at the root or in `docs` changed. Its three
+parts run at the same time, each on a machine of its own:
 
 - **Fixtures**, then the [build report](release.md#build-report).
 - **Changed crates**, then [check_linux_sandbox.py](../../scripts/check_linux_sandbox.py),
   which fails if a sandbox test skipped itself unexpectedly.
 - **Core library**, then the [schemas](release.md#schemas), which fail if
   regenerating them changes a checked-in file.
+
+The workflow starts for every pull request, and
+[ci_changes.py](../../scripts/ci_changes.py) decides whether the parts have to run.
+**Suite result** is the check to require before a merge. It passes when every part
+did, or when only such `.md` files changed and all were skipped. Do not require the
+parts themselves: GitHub takes a skipped job for one that passed. Core's integration
+tests below work the same way, with **Core integration result**.
 
 Tests for Windows Subsystem for Linux (WSL) may skip. So may
 `packaged_bwrap_rejects_tampering`, which needs a build with a bundled

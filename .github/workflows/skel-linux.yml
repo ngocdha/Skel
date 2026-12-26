@@ -1,11 +1,13 @@
 name: Skel Linux x86-64
 
+# It starts for every pull request, so that its result can be a required check: a workflow that
+# does not start leaves one waiting for ever. scripts/ci_changes.py says whether the tests have to
+# run. The paths below are the same rule for main, where nothing waits.
 on:
   push:
     branches: [main]
-    paths-ignore: ["docs/**", "**/*.md"]
+    paths-ignore: ["*.md", "docs/**/*.md"]
   pull_request:
-    paths-ignore: ["docs/**", "**/*.md"]
   workflow_dispatch:
 
 permissions:
@@ -19,11 +21,28 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
 
-# The suite in three parts, each on a machine of its own. A part must not count on
-# what another one built.
 jobs:
+  changes:
+    name: What changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      run: ${{ steps.changes.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: changes
+        run: python3 scripts/ci_changes.py suite
+
+  # The suite in three parts, each on a machine of its own. A part must not count on
+  # what another one built.
   fixtures:
     name: Fixtures
+    needs: changes
+    # Skip only on a clear no. GitHub takes a skipped job for one that passed.
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -46,6 +65,9 @@ jobs:
 
   crates:
     name: Changed crates
+    needs: changes
+    # Skip only on a clear no. GitHub takes a skipped job for one that passed.
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -64,6 +86,9 @@ jobs:
 
   core:
     name: Core library
+    needs: changes
+    # Skip only on a clear no. GitHub takes a skipped job for one that passed.
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -77,6 +102,23 @@ jobs:
       - name: Check that the schemas are current
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: python3 scripts/write_skel_schemas.py --check --offline
+
+  # The check to require. The others are skipped when nothing here has to run, which GitHub
+  # takes for a pass, also when they were skipped because something broke.
+  result:
+    name: Suite result
+    needs: [changes, fixtures, crates, core]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check that every job passed or had nothing to do
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e '(if .changes.outputs.run == "false" then "skipped" else "success" end) as $want
+            | .changes.result == "success" and all(del(.changes)[]; .result == $want)' <<<"$NEEDS"
 
   # The optimized build that Phase 4 qualifies. Start it by hand from the
   # Actions tab, since it roughly doubles the minutes a run uses.

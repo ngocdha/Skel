@@ -3,6 +3,10 @@ name: Core integration tests
 # The suite in skel-linux.yml leaves these out. They notice changes to how Core runs turns, stops
 # and approvals that nothing there does, so they run with every change to Core or to a crate it may
 # use, and so after each merge from upstream. To run them on any branch, start this by hand.
+#
+# It starts for every pull request, so that its result can be a required check: a workflow that
+# does not start leaves one waiting for ever. scripts/ci_changes.py says whether the tests have to
+# run. The paths below are the same rule for main, where nothing waits.
 on:
   push:
     branches: [main]
@@ -10,19 +14,11 @@ on:
       - "codex-rs/**"
       - "!codex-rs/skel/**"
       - "!codex-rs/skel-tui/**"
-      - "!**/*.md"
+      - "scripts/ci_changes.py"
       - "scripts/test_skel.py"
       - ".github/actions/setup-skel-linux/**"
       - ".github/workflows/core-integration.yml"
   pull_request:
-    paths:
-      - "codex-rs/**"
-      - "!codex-rs/skel/**"
-      - "!codex-rs/skel-tui/**"
-      - "!**/*.md"
-      - "scripts/test_skel.py"
-      - ".github/actions/setup-skel-linux/**"
-      - ".github/workflows/core-integration.yml"
   workflow_dispatch:
 
 permissions:
@@ -37,8 +33,25 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
+  changes:
+    name: What changed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      run: ${{ steps.changes.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: changes
+        run: python3 scripts/ci_changes.py core
+
   integration:
     name: Core integration tests
+    needs: changes
+    # Skip only on a clear no. GitHub takes a skipped job for one that passed.
+    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -48,3 +61,20 @@ jobs:
       - uses: ./.github/actions/setup-skel-linux
       - name: Run Core's integration tests
         run: python3 scripts/test_skel.py --integration --offline
+
+  # The check to require. The others are skipped when nothing here has to run, which GitHub
+  # takes for a pass, also when they were skipped because something broke.
+  result:
+    name: Core integration result
+    needs: [changes, integration]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check that every job passed or had nothing to do
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e '(if .changes.outputs.run == "false" then "skipped" else "success" end) as $want
+            | .changes.result == "success" and all(del(.changes)[]; .result == $want)' <<<"$NEEDS"
