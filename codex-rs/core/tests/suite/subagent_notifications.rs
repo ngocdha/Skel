@@ -11,6 +11,8 @@ use codex_core::TurnInputRequest;
 use codex_core::TurnStartOptions;
 use codex_core::config::Config;
 use codex_extension_api::ExtensionRegistryBuilder;
+use codex_extension_api::MessageLifecycleContributor;
+use codex_extension_api::MessageLifecycleInput;
 use codex_features::Feature;
 use codex_history::RolloutItem;
 use codex_protocol::AgentPath;
@@ -61,6 +63,7 @@ use serde_json::json;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 use test_case::test_case;
 use tokio::time::Instant;
@@ -660,6 +663,22 @@ async fn run_turn(test: &TestCodex, prompt: &str) -> Result<(String, Vec<EventMs
     }
 }
 
+/// Records who published a message and who consumed it.
+#[derive(Default)]
+struct MessageObserver(Mutex<Vec<(&'static str, ThreadId)>>);
+
+impl MessageLifecycleContributor for MessageObserver {
+    fn on_publish(&self, input: &MessageLifecycleInput) {
+        let mut seen = self.0.lock().expect("observed messages");
+        seen.push(("published by", input.sender));
+    }
+
+    fn on_consumed(&self, _input: &MessageLifecycleInput, recipient: ThreadId) {
+        let mut seen = self.0.lock().expect("observed messages");
+        seen.push(("consumed by", recipient));
+    }
+}
+
 #[derive(Clone, Copy)]
 enum CompletionScenario {
     Completed,
@@ -744,8 +763,10 @@ async fn plaintext_multi_agent_v2_completion_sends_agent_message(
         ]),
     )
     .await;
+    let observer = Arc::new(MessageObserver::default());
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
+    extensions.message_lifecycle_contributor(observer.clone());
     let test = test_codex()
         .with_model("koffing")
         .with_extensions(Arc::new(extensions.build()))
@@ -783,6 +804,13 @@ async fn plaintext_multi_agent_v2_completion_sends_agent_message(
         _ => None,
     });
 
+    assert_eq!(
+        *observer.0.lock().expect("observed messages"),
+        [
+            ("published by", worker.startup_metadata().thread_id),
+            ("consumed by", test.session_configured.thread_id),
+        ],
+    );
     let request = agent_request.single_request();
     assert_eq!(
         strip_response_item_ids_from_json(strip_metadata_from_json(Value::Array(
