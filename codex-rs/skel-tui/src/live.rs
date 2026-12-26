@@ -408,9 +408,14 @@ fn open_list(app: &App) -> Option<(&'static str, &'static [&'static str])> {
                 "enter run · esc close",
             ],
         )),
-        Some(Offer::File(_)) => {
-            Some(("Files", &["enter put it in · esc close", "enter put it in"]))
-        }
+        Some(Offer::File(_)) => Some((
+            "Files",
+            &[
+                "#2-4 after a name for its lines · enter put it in · esc close",
+                "enter put it in · esc close",
+                "enter put it in",
+            ],
+        )),
         None => None,
     }
 }
@@ -443,6 +448,11 @@ fn hints(app: &App) -> &'static [&'static str] {
         (false, false) => &["enter send · shift+enter new line", "enter send"],
         // Once somebody has sent a message, the one key that shows the others is enough.
         (false, true) if app.greeted => &["? keys"],
+        (false, true) if app.composer.recalls() => &[
+            "/ commands · @ files · ↑ earlier messages · ? keys",
+            "/ commands · @ files · ? keys",
+            "? keys",
+        ],
         (false, true) => &["/ commands · @ files · ? keys", "? keys"],
     }
 }

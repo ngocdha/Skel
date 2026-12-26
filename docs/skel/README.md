@@ -220,16 +220,18 @@ around the composer is redrawn. The rules it is drawn by are in the
 | Enter | Send. While Skel works, tell it now: it stops thinking to read the message, or reads it after the command it waits for. An answer that is being written is finished first, so nothing you read is lost. Until then Up, with nothing typed, takes the message back. |
 | Tab | While Skel works, keep the message until it is done. With nothing typed, Up takes the last one back. |
 | Shift+Enter, Ctrl+J | Start a new line. |
-| Up, Down | Move between the rows of the message, then through earlier ones. After a resume those shown again are among them. Ctrl+R finds the last one with the words typed, and Esc then brings the draft back. |
+| Up, Down | Move between the rows of the message, then through [earlier ones](#earlier-messages), those of other sessions in this folder too. Ctrl+R finds the last one with the words typed, and Esc then brings the draft back. |
 | Esc | Close a list, drop a command or a search, else stop Skel and the command it waits for. Servers that earlier commands left running stay. |
-| Ctrl+O | Open or fold thoughts, long output and long changes of the last turn. When it has none, list the older ones, as `/open` does. While a card is open it opens and folds, and lists nothing. |
+| Ctrl+O | Open or fold thoughts, long output, long changes and the sources of diagrams of the last turn. When it has none, list the older ones, as `/open` does. While a card is open it opens and folds, and lists nothing. |
 | Ctrl+L | Draw the last turn again on an empty screen. |
 | Ctrl+G | Write the message in `$VISUAL` or `$EDITOR`. |
 | Ctrl+Q | Leave a [session that can detach](#leave-a-session-running), which goes on. |
 | Ctrl+C twice, Ctrl+D | Leave. Ctrl+D asks for a second one when something would stop. |
 | Ctrl+Z | Suspend Skel, until `fg`. Over SSH, suspend `ssh` itself instead, from an empty prompt: Enter, then `~` and Ctrl+Z. Not while a card is open, which Enter would answer. |
 
-Type `@` to name a project file and `/` for the commands. A `?` alone shows the
+Type `@` to name a project file or folder and `/` for the commands. A few letters are enough where
+they begin words: `@apptest` finds `app_tests.rs`. Lines can follow the name, as in `@apptest#20-40`,
+and the model reads `app_tests.rs:20-40`. A `?` alone shows the
 main keys, and `/help` lists all of them. To send a `?` by itself, press Esc and
 then Enter. The composer also takes a shell's
 editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
@@ -258,6 +260,10 @@ editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
   window. Then the thought folds to its first line, which names Ctrl+O where there is
   more. That opens all that the provider sent of it. Some send only a summary, and
   models leave things out, so it is no full account of why an answer came out as it did.
+- **Formulas and diagrams.** TeX between `$…$`, `\(…\)`, `$$…$$` or `\[…\]`, and a `math` block, is drawn
+  in Unicode. So are Mermaid flowcharts and sequence diagrams, once they are whole. Ctrl+O shows a diagram's
+  source under it, and `/copy` takes the answer as the model wrote it. What Skel cannot draw, or has no
+  room for, stays as it was written.
 - **Links.** A click opens a web address in an answer, also one that is broken over two
   rows, in terminals known to support that: Alacritty, foot, Ghostty, iTerm2, kitty,
   VS Code, WezTerm, Windows Terminal and those built on VTE, such as GNOME's. Most ask
@@ -323,6 +329,21 @@ editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
   with no rules, no motion and nothing redrawn, which also suits a screen
   reader. Skel uses it by itself when `TERM` is unset or `dumb`, or a standard
   stream is not a terminal. `skel exec`, `--json` and piped input are unchanged.
+
+### Earlier messages
+
+The up arrow and Ctrl+R also find what you said in this folder in other sessions, up to 200 messages. They
+are in `SKEL_HOME/prompts.jsonl`, which only you can read. The file loses its older half at 1 MB.
+Messages over 16 KB are not kept there. To keep none, put this in the Skel home's `config.toml`, and
+delete the file:
+
+```toml
+[history]
+persistence = "none"
+```
+
+`max_bytes` there sets another size. Your messages are in the session logs either way. `exec`, `--json`
+and `--plain` add nothing.
 
 ### Get called back
 
@@ -502,11 +523,13 @@ cargo test --offline --locked --profile dev-small -p skel tui::model
 To see a change to how the interface looks or moves without building Skel, run
 the [demo](../../codex-rs/skel-tui/examples/demo.rs) from `codex-rs`. It plays a
 script in place of the engine: no model is asked, no command is run and no file
-is changed. Name a scene (`answer`, `tools`, `approval`, `background`, `compact`
+is changed. Name a scene (`answer`, `drawings`, `tools`, `approval`, `background`, `compact`
 or `error`) on the command line or as a prompt. Any other prompt plays them all.
 `DEMO_STILL=1` stops all motion, and `DEMO_THEME` takes a [theme](#use-the-terminal-interface).
 What other interfaces do, and what of it fits here, is in the
-[research note](terminal-interface-research.md).
+[research note](terminal-interface-research.md) and the
+[comparison with opencode-native](opencode-native-comparison.md). Formulas and diagrams are laid out by the
+[`skel-draw`](../../codex-rs/skel-draw/src/lib.rs) crate.
 
 ```sh
 cargo run --offline --locked --profile dev-small -p skel-tui --example demo -- tools

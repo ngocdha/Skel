@@ -1,7 +1,7 @@
 //! What the model writes, as styled rows: paragraphs wrapped at words, headings by their weight,
 //! lists with their markers hanging, quotes behind a rule, code between two rules (its own rows
 //! hold nothing but code, so a copied one is clean), tables in columns and a link's address
-//! after its text.
+//! after its text. A formula (`math.rs`) and a Mermaid diagram are drawn, where they can be.
 
 use std::iter::Peekable;
 
@@ -27,7 +27,9 @@ use crate::wrap::untabbed;
 use crate::wrap::width as columns;
 use crate::wrap::wrap;
 
+mod drawing;
 pub(crate) mod highlight;
+mod math;
 mod table;
 
 /// The columns a nested block must leave to write in. Past this depth the nesting is no longer
@@ -39,6 +41,9 @@ const PROSE: usize = 96;
 const CODE: usize = 24;
 /// Blocks inside blocks that are walked as such; deeper ones are drawn as their text.
 const DEEPEST: usize = 24;
+/// The fences that are drawn.
+const MATH: &str = "math";
+const MERMAID: &str = "mermaid";
 /// A list's bullet by how deep the list is.
 const BULLETS: [&str; 2] = ["• ", "◦ "];
 
@@ -46,17 +51,43 @@ fn options() -> Options {
     Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
 }
 
+/// How the text is there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    /// It is still written: an address in it may not be whole, so none is a link, and a fence is its source.
+    Growing,
+    Whole,
+    /// Whole, in the transcript, where a key shows the source under each diagram.
+    Folded,
+    Open,
+}
+
 /// `text` as rows of at most `width` columns.
 pub(crate) fn render(text: &str, width: usize) -> Vec<Line> {
-    rows(text, width, true)
+    rows(text, width, Shown::Whole)
 }
 
-/// The same for a text that is still written: an address in it may not be whole, so none is a link.
+/// The same for a text that is still written.
 pub(crate) fn growing(text: &str, width: usize) -> Vec<Line> {
-    rows(text, width, false)
+    rows(text, width, Shown::Growing)
 }
 
-fn rows(text: &str, width: usize, links: bool) -> Vec<Line> {
+/// The same for an answer in the transcript. With `open` the source of a diagram is under it.
+pub(crate) fn answer(text: &str, width: usize, open: bool) -> Vec<Line> {
+    rows(text, width, if open { Shown::Open } else { Shown::Folded })
+}
+
+/// Whether there may be a diagram in `text`: whether one is drawn is a matter of the width too.
+pub(crate) fn may_fold(text: &str) -> bool {
+    text.contains(MERMAID)
+}
+
+fn rows(text: &str, width: usize, shown: Shown) -> Vec<Line> {
+    let found = math::found(text);
+    let (text, formulas) = match &found {
+        Some((marked, formulas)) => (marked.as_str(), formulas),
+        None => (text, &math::Formulas::default()),
+    };
     let parser = Parser::new_ext(text, options());
     let mut named: Vec<(usize, String, String)> = parser
         .reference_definitions()
@@ -74,16 +105,18 @@ fn rows(text: &str, width: usize, links: bool) -> Vec<Line> {
         gap: None,
         lists: 0,
         depth: 0,
-        links,
+        shown,
+        formulas,
     };
     walker.blocks();
     // An address whose link is in a part of the answer printed apart.
     named.retain(|(_, label, _)| !walker.used.contains(&label.to_lowercase()));
     walker.blank(!named.is_empty());
     for (_, label, address) in named {
-        let row = printable(&format!("[{label}]: {address}"));
+        let row = formulas.typed(&format!("[{label}]: {address}"));
+        let row = printable(&row);
         let mut row = Line::styled(row, style::dim());
-        if links {
+        if shown != Shown::Growing {
             bare(&mut row);
         }
         walker.put(&row);
@@ -110,6 +143,8 @@ pub(crate) fn last_block(text: &str) -> Option<usize> {
             _ => debug_assert!(!opens),
         }
     }
+    // Markdown sees a list or a heading in the middle of a formula.
+    let last = math::around(text, last).unwrap_or(last);
     (starts > 1 && last > 0).then_some(last)
 }
 
@@ -195,8 +230,8 @@ struct Walker<'a> {
     depth: usize,
     /// The labels of the links written by one, in lower case.
     used: Vec<String>,
-    /// A click on an address opens it.
-    links: bool,
+    shown: Shown,
+    formulas: &'a math::Formulas,
 }
 
 /// Whether `event` is part of a paragraph's text.
@@ -315,7 +350,7 @@ impl Walker<'_> {
                 break;
             }
         }
-        self.put(&Line::from(printable(&said)));
+        self.put(&Line::from(printable(&self.formulas.typed(&said))));
     }
 
     /// The text up to the next block or end, a line for each hard break.
@@ -332,7 +367,13 @@ impl Walker<'_> {
                 }
             };
             match event {
-                Event::Text(text) | Event::InlineHtml(text) => push(printable(&text), look),
+                Event::Text(text) => {
+                    if let Some(line) = lines.last_mut() {
+                        let drawn = self.formulas.drawn(&text, look);
+                        line.spans.extend(drawn.spans);
+                    }
+                }
+                Event::InlineHtml(text) => push(printable(&text), look),
                 // Code keeps to one row where a row holds it.
                 Event::Code(code) => {
                     let code = printable(&code).replace(' ', NO_BREAK.encode_utf8(&mut [0; 4]));
@@ -385,7 +426,7 @@ impl Walker<'_> {
                                 .push(Span::styled(format!(" ({address})"), style::dim()));
                         }
                         // The address stands beside its words, so nobody is led elsewhere unseen.
-                        let link = Link::new(&address).filter(|_| self.links);
+                        let link = Link::new(&address).filter(|_| self.links());
                         let words = lines.last_mut().and_then(|line| line.spans.get_mut(from..));
                         for span in words.into_iter().flatten() {
                             span.style = span.style.to(link);
@@ -395,7 +436,7 @@ impl Walker<'_> {
                 _ => {}
             }
         }
-        if self.links {
+        if self.links() {
             lines.iter_mut().for_each(bare);
         }
         lines
@@ -430,6 +471,12 @@ impl Walker<'_> {
             CodeBlockKind::Fenced(info) => info.trim(),
             CodeBlockKind::Indented => "",
         };
+        let formulas = self.formulas;
+        if let Some(formula) = formulas.marked(info) {
+            // The end of the fence that stands in its place.
+            self.events.next();
+            return self.formula(formula);
+        }
         let language = info.split([' ', ',', '{']).next().unwrap_or_default();
         let mut code = String::new();
         for event in self.events.by_ref() {
@@ -439,8 +486,40 @@ impl Walker<'_> {
                 _ => {}
             }
         }
-        // Short, so that they pass neither for a frame that the code outgrew nor for the full rules
-        // around the composer.
+        let drawing = match language {
+            _ if self.shown == Shown::Growing => None,
+            MATH => drawing::formula(code.trim(), self.room()),
+            MERMAID => drawing::diagram(&code, self.room()),
+            _ => None,
+        };
+        let Some(rows) = drawing else {
+            return self.fenced(info, &code, language);
+        };
+        rows.into_iter().for_each(|row| self.exact(row));
+        match self.shown {
+            Shown::Folded if language == MERMAID => {
+                self.exact(Line::styled("  source · ctrl+o", style::dim()));
+            }
+            Shown::Open if language == MERMAID => self.fenced(info, &code, language),
+            _ => {}
+        }
+    }
+
+    /// A formula on rows of its own, or as it was written where it is none or has no room.
+    fn formula(&mut self, own: &math::Formula) {
+        match drawing::formula(&own.tex, self.room()) {
+            Some(rows) => rows.into_iter().for_each(|row| self.exact(row)),
+            None => {
+                for line in own.typed.lines() {
+                    self.put(&Line::from(printable(&untabbed(line))));
+                }
+            }
+        }
+    }
+
+    /// `code` between two rules, the first with `info` in it. They are short, so that they pass neither for a
+    /// frame that the code outgrew nor for the full rule over the composer.
+    fn fenced(&mut self, info: &str, code: &str, language: &str) {
         // A tab in the name would make its row wider than it is counted.
         let label = one_row(info);
         let named = columns(&label);
@@ -451,9 +530,10 @@ impl Walker<'_> {
             format!("── {label} {}", "─".repeat(room - named - 4))
         };
         self.exact(Line::styled(rule, style::dim()));
+        let mut commented = false;
         for line in code.trim_end_matches('\n').lines() {
             let line = printable(&untabbed(line));
-            let line = highlight::line(&line, language);
+            let line = highlight::next_line(&line, language, &mut commented);
             // Beside a quote's rule or in a list the terminal's second row would lose its place.
             if line_width(&self.rest) == 0 && self.first.is_none() {
                 self.emit(line.whole());
@@ -485,6 +565,11 @@ impl Walker<'_> {
         for row in table.render(self.width, &first, &rest) {
             self.emit(row);
         }
+    }
+
+    /// Whether a click on an address opens it.
+    fn links(&self) -> bool {
+        self.shown != Shown::Growing
     }
 
     /// The columns left of the row's prefix.
@@ -616,6 +701,52 @@ mod tests {
             shown("| a | b |\n|---|--:|\n| x | 10 |", 30),
             "a   b\n─  ──\nx  10"
         );
+    }
+
+    const DIAGRAM: &str = "```mermaid\nflowchart LR\n  A[Lexer] --> B[Parser]\n```";
+
+    const SOURCE: &str = "── mermaid ─────────────\nflowchart LR\n  A[Lexer] --> B[Parser]\n────────────────────────";
+
+    fn rows(rows: &[Line]) -> String {
+        rows.iter().map(Line::plain).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn a_diagram_is_drawn_and_its_source_is_a_key_away() {
+        let drawn = "╭───────╮    ╭────────╮\n│ Lexer ├───→│ Parser │\n╰───────╯    ╰────────╯";
+        assert_eq!(
+            shown(&format!("So:\n\n{DIAGRAM}\n\nThen."), 60),
+            format!("So:\n\n{drawn}\n\nThen.")
+        );
+        assert_eq!(
+            rows(&answer(DIAGRAM, 60, false)),
+            format!("{drawn}\n  source · ctrl+o")
+        );
+        assert_eq!(
+            rows(&answer(DIAGRAM, 60, true)),
+            format!("{drawn}\n{SOURCE}")
+        );
+    }
+
+    /// Without the room, of a kind that is not drawn, or while it is still written.
+    #[test]
+    fn a_diagram_that_is_not_drawn_is_its_source() {
+        assert_eq!(rows(&growing(DIAGRAM, 60)), SOURCE);
+        assert!(rows(&answer(DIAGRAM, 8, false)).contains("flowchar"));
+        assert_eq!(answer(DIAGRAM, 8, false), answer(DIAGRAM, 8, true));
+        let other = DIAGRAM.replace("flowchart LR", "gantt");
+        assert_eq!(
+            rows(&answer(&other, 60, false)),
+            SOURCE.replace("flowchart LR", "gantt")
+        );
+        assert_eq!(answer(&other, 60, false), answer(&other, 60, true));
+        // A character by its number, and one that turns what follows around.
+        for hides in ["&#27;]0;x&#7;", "&#8238;x", "\u{202e}x"] {
+            let hostile = DIAGRAM.replace("Lexer", hides);
+            let said = rows(&answer(&hostile, 80, false));
+            assert!(said.contains("flowchart LR"), "{said}");
+            assert!(!said.contains(['\u{1b}', '\u{202e}']), "{said}");
+        }
     }
 
     #[test]

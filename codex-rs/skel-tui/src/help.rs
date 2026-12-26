@@ -29,8 +29,14 @@ const KEYS: [(&str, &[Pair]); 5] = [
                 "shift+enter",
                 "start a new line (also ctrl+j, or end the line with \\)",
             ),
-            ("@name", "put in a file of the project"),
-            ("↑ ↓", "go through earlier messages, a waiting one first"),
+            (
+                "@name",
+                "put in a file or folder of the project, or lines: @name#2-4",
+            ),
+            (
+                "↑ ↓",
+                "go through your earlier messages in this folder, a waiting one first",
+            ),
             ("ctrl+r", "find an earlier message with the words typed"),
             ("ctrl+g", "write in your own editor"),
         ],
@@ -65,7 +71,7 @@ const KEYS: [(&str, &[Pair]); 5] = [
         &[
             (
                 "ctrl+o",
-                "show or fold thoughts, long output and long changes",
+                "show or fold thoughts, long output, long changes and the source of a diagram",
             ),
             ("ctrl+l", "clear the screen and draw the last turn again"),
         ],

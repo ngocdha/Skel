@@ -54,6 +54,9 @@ second.
 
 ## Since then
 
+[opencode-native](opencode-native-comparison.md) was compared on 26 December 2026, on screen too. Drawn formulas
+and diagrams, lines after an `@` name, and earlier prompts across sessions came from there.
+
 On 26 December 2026 the palette was pulled apart. Rust, brick and ochre had been within
 31 degrees of hue at one lightness, and the brand and a failure were hard to tell apart on
 a single sign. Brick now leans to crimson, ochre to gold, moss is greener and slate bluer.

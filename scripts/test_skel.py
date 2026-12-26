@@ -21,6 +21,7 @@ PROFILE = "dev-small"
 # Crates whose sources differ from stock Codex. Core is tested separately.
 CRATES = [
     "skel",
+    "skel-draw",
     "skel-tui",
     "codex-api",
     "codex-apply-patch",

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The terminal interface takes over what
+  [opencode-native does better](docs/skel/opencode-native-comparison.md), in Skel's own look.
+  - **Formulas are drawn** in answers: `$O(n \log n)$` reads as O(n log n), and a fraction or a sum has
+    rows. A price or a variable with a dollar stays as it is.
+  - **Mermaid flowcharts and sequence diagrams are drawn.** Ctrl+O shows the source. The layout is
+    OpenCode's code, in the new crate `skel-draw`, with a bound on its work and two of its faults fixed.
+  - **`@` finds more.** Letters that begin words count first, so `@apptest` finds `app_tests.rs`. Folders are
+    offered, and lines can follow a name: `@apptest#20-40`.
+  - **The up arrow and Ctrl+R** also find what you said in this folder in other sessions. The messages are
+    in `SKEL_HOME/prompts.jsonl`, for you alone. `persistence = "none"` under `[history]` turns that off.
+  - A `/* … */` comment over several lines is coloured as one.
+
 - Features in Core that Skel never runs are deleted, about 98,000 lines, tests included. This
   amends the plan's decision to [keep Core whole](skel-plan.md#keep-core-whole). Skel
   had them switched off, and what it sends to a model is unchanged.

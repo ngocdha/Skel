@@ -162,7 +162,8 @@ impl Preview {
 /// The start of an answer that never became whole. The person may have read it, so it stays, and
 /// says that it is no part of the conversation.
 pub(crate) fn cut_off(text: &str, width: usize) -> Vec<Line> {
-    let mut rows = markdown::render(&mend::mended(text), width);
+    // Its last fence may have no end, and half a diagram is none.
+    let mut rows = markdown::growing(&mend::mended(text), width);
     if !rows.is_empty() {
         rows.push(Line::default());
     }

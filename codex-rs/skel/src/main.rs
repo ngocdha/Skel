@@ -9,6 +9,7 @@ mod effort;
 mod preview;
 mod prompt;
 mod read;
+mod recall;
 mod route;
 mod sessions;
 #[cfg(unix)]
@@ -621,7 +622,8 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
         prompt.as_ref().is_none_or(|text| !text.trim().is_empty()),
         "empty prompt"
     );
-    let described = interface.then(|| tui::describe(&config, &profile.to_string()));
+    let recall = recall::Recall::of(&config);
+    let described = interface.then(|| tui::describe(&config, &profile.to_string(), &recall));
     let own_effort = config.model_reasoning_effort.clone();
     let skel_tools = config.features.enabled(Feature::SkelTools);
     if !interface {
@@ -679,8 +681,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     let mut last = None;
     let mut anew = false;
     let result = match described {
-        Some(described) => {
-            let mut described = described;
+        Some(mut described) => {
             if model.assumed {
                 described.notes.push(
                     "the size of this model's context is a guess: set model_context_window in the profile to what the server has"
@@ -714,7 +715,7 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
                 &thread,
                 session,
                 previews,
-                (settings, chosen),
+                (settings, chosen, recall),
                 &mut signals,
                 door,
             )

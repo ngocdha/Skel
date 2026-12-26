@@ -388,6 +388,11 @@ impl Composer {
         }
     }
 
+    /// Whether there is an earlier entry to bring back.
+    pub(crate) fn recalls(&self) -> bool {
+        !self.earlier.is_empty()
+    }
+
     /// Whether an earlier entry is shown, and what was typed waits.
     pub(crate) fn walks(&self) -> bool {
         self.walking.is_some()

@@ -142,6 +142,8 @@ pub struct Session {
     pub before: usize,
     /// What was said earlier in it, oldest first.
     pub earlier: Vec<Said>,
+    /// What the person said in this folder before, in any session, oldest first: the up arrow has it.
+    pub recalled: Vec<String>,
     /// Warnings to show once.
     pub notes: Vec<String>,
     /// Whether anything moves.

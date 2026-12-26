@@ -59,6 +59,7 @@ use crate::counters::Counters;
 use crate::detach::Host;
 use crate::effort::Chosen;
 use crate::preview::Previews;
+use crate::recall::Recall;
 use crate::terminal::Signals;
 use crate::terminal::Stop;
 use crate::terminal::interrupt;
@@ -220,7 +221,7 @@ fn rules(config: &Config) -> usize {
 }
 
 /// What the interface shows of `config`, before the thread takes it.
-pub fn describe(config: &Config, profile: &str) -> Session {
+pub(crate) fn describe(config: &Config, profile: &str, recall: &Recall) -> Session {
     let provider = &config.model_provider;
     let host = provider
         .base_url
@@ -294,6 +295,7 @@ pub fn describe(config: &Config, profile: &str) -> Session {
         device: provider.is_device(),
         motion: config.animations,
         alerts: alerts(&config.tui_notifications),
+        recalled: recall.earlier(),
         ..Session::default()
     }
 }
@@ -358,12 +360,22 @@ pub async fn session(
     thread: &Arc<CodexThread>,
     mut session: Session,
     previews: Previews,
-    (own, chosen): (Settings, Chosen),
+    (own, chosen, recall): (Settings, Chosen, Recall),
     signals: &mut Signals,
     door: Option<(&mut Host, Option<Visitor>, PathBuf)>,
 ) -> (anyhow::Result<Over>, Option<Last>) {
     match prepared(thread, &mut session, &own).await {
-        Ok(()) => run(thread, session, previews, (own, chosen), signals, door).await,
+        Ok(()) => {
+            run(
+                thread,
+                session,
+                previews,
+                (own, chosen, recall),
+                signals,
+                door,
+            )
+            .await
+        }
         Err(err) => (Err(err), None),
     }
 }
@@ -429,7 +441,7 @@ async fn run(
     thread: &Arc<CodexThread>,
     session: Session,
     mut previews: Previews,
-    (own, chosen): (Settings, Chosen),
+    (own, chosen, recall): (Settings, Chosen, Recall),
     signals: &mut Signals,
     door: Option<(&mut Host, Option<Visitor>, PathBuf)>,
 ) -> (anyhow::Result<Over>, Option<Last>) {
@@ -512,6 +524,9 @@ async fn run(
                     Ok(())
                 }
                 Some(request) => {
+                    if let Request::Say(text) = &request {
+                        recall.keep(text);
+                    }
                     bridge.request(request);
                     Ok(())
                 }

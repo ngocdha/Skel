@@ -134,7 +134,7 @@ fn row(text: &str, took: Option<Duration>, width: usize, opens: bool) -> Line {
 
 /// Its words, dim and slanted, set in under the heading.
 pub(crate) fn said_in(text: &str, width: usize) -> Vec<Line> {
-    quietly(markdown::render(text, within(width)))
+    quietly(markdown::answer(text, within(width), true))
 }
 
 /// The columns its words have in a window `width` wide.
