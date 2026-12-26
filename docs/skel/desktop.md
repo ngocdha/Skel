@@ -72,6 +72,15 @@ python3 scripts/measure_desktop.py desktop/target/release/skel-desktop codex-rs/
 display of its own, which takes `kwin_wayland` and `dbus-run-session`, so CI does not run it. With
 `--claude` it takes a [fixture build](README.md#check-it-offline) and shows every state of an account.
 
+Measured on 27 December 2026 on an AMD graphics card (memory is Pss, in MB):
+
+| | Limit | Measured |
+| --- | --- | --- |
+| Both programs, compressed | 100 MiB | 63.2 MiB |
+| Window at rest | 150 | 74; 90 on the first run, which compiles for the graphics card |
+| Window, long made-up session streaming | 250 | 91; 144 on the first run |
+| Window, ten turns with a real engine | 250 | 120, and 45 for the engine |
+
 ## How it is built
 
 `desktop/` is a workspace of its own, and [`skel-events`](../../codex-rs/skel-events/src/lib.rs) is
