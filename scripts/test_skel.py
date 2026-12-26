@@ -29,7 +29,9 @@ CRATES = [
     "codex-claude-code",
     "codex-app-server-protocol",
     "codex-config",
+    "codex-connectors",
     "codex-core-api",
+    "codex-core-plugins",
     "codex-exec-server",
     "codex-extension-api",
     "codex-features",
@@ -38,6 +40,8 @@ CRATES = [
     "codex-model-provider-info",
     "codex-models-manager",
     "codex-network-proxy",
+    "codex-plugin-archive-verification",
+    "codex-plugin-materialization",
     "codex-prompts",
     "codex-protocol",
     "codex-rollout",
@@ -65,7 +69,7 @@ EXEC_SERVER_LINUX_SKIP = [
 ]
 # Other crates' programs that Core's integration tests start. Cargo does not
 # build them for Core's tests, which then fail as if the programs were gone.
-CORE_HELPERS = ["codex-rmcp-client", "codex-message-board-mcp"]
+CORE_HELPERS = ["codex-rmcp-client"]
 VERIFIERS = [
     ("verify_skel.py", "--cli", "skel"),
     ("verify_skel.py", "--cli", "skel", "--codex-defaults"),

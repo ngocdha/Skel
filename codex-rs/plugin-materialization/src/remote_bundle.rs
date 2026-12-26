@@ -63,10 +63,6 @@ impl ValidatedRemotePluginBundle {
     pub fn plugin_id(&self) -> &PluginId {
         &self.plugin_id
     }
-
-    pub fn plugin_version(&self) -> &str {
-        &self.plugin_version
-    }
 }
 
 impl std::fmt::Debug for ValidatedRemotePluginBundle {
@@ -327,24 +323,6 @@ pub async fn download_and_install_remote_plugin_bundle(
         })?
 }
 
-pub async fn download_and_extract_remote_plugin_bundle_to_path(
-    config: &RemotePluginServiceConfig,
-    auth: Option<&CodexAuth>,
-    bundle: ValidatedRemotePluginBundle,
-    destination: AbsolutePathBuf,
-) -> Result<AbsolutePathBuf, RemotePluginBundleInstallError> {
-    let download = download_remote_plugin_bundle(config, auth, bundle).await?;
-    tokio::task::spawn_blocking(move || {
-        extract_remote_plugin_bundle_to_path(download.bundle, download.bytes, destination)
-    })
-    .await
-    .map_err(|err| {
-        RemotePluginBundleInstallError::InvalidBundle(format!(
-            "failed to join remote plugin bundle extraction task: {err}"
-        ))
-    })?
-}
-
 /// Keeps downloaded bytes bound to the metadata used to verify them.
 pub struct DownloadedRemotePluginBundle {
     bundle: ValidatedRemotePluginBundle,
@@ -556,63 +534,6 @@ fn install_remote_plugin_bundle(
             &bundle.remote_plugin_id,
         )
         .map_err(RemotePluginBundleInstallError::from)
-}
-
-fn extract_remote_plugin_bundle_to_path(
-    bundle: ValidatedRemotePluginBundle,
-    bundle_bytes: Vec<u8>,
-    destination: AbsolutePathBuf,
-) -> Result<AbsolutePathBuf, RemotePluginBundleInstallError> {
-    if destination.as_path().exists() {
-        return Err(RemotePluginBundleInstallError::InvalidBundle(format!(
-            "plugin checkout destination already exists: {}",
-            destination.display()
-        )));
-    }
-
-    let parent = destination.as_path().parent().ok_or_else(|| {
-        RemotePluginBundleInstallError::InvalidBundle(format!(
-            "plugin checkout destination has no parent: {}",
-            destination.display()
-        ))
-    })?;
-    fs::create_dir_all(parent).map_err(|source| {
-        RemotePluginBundleInstallError::io("failed to create plugin checkout directory", source)
-    })?;
-
-    let extract_dir = tempfile::Builder::new()
-        .prefix("remote-plugin-checkout-")
-        .tempdir_in(parent)
-        .map_err(|source| {
-            RemotePluginBundleInstallError::io(
-                "failed to create remote plugin bundle extraction directory",
-                source,
-            )
-        })?;
-
-    extract_plugin_bundle_tar_gz(&bundle_bytes, extract_dir.path())?;
-    let plugin_root = find_extracted_plugin_root(extract_dir.path())?;
-    let manifest = crate::manifest::load_plugin_manifest(&plugin_root).ok_or_else(|| {
-        RemotePluginBundleInstallError::InvalidBundle(
-            "remote plugin bundle did not contain a valid plugin.json".to_string(),
-        )
-    })?;
-    if manifest.name != bundle.plugin_id.plugin_name {
-        return Err(RemotePluginBundleInstallError::InvalidBundle(format!(
-            "plugin.json name `{}` does not match remote plugin name `{}`",
-            manifest.name, bundle.plugin_id.plugin_name
-        )));
-    }
-
-    let staged_path = extract_dir.keep();
-    fs::rename(&staged_path, destination.as_path()).map_err(|source| {
-        RemotePluginBundleInstallError::io(
-            "failed to activate checked out plugin directory",
-            source,
-        )
-    })?;
-
-    Ok(destination)
 }
 
 fn prepare_extracted_remote_plugin_root(

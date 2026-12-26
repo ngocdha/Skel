@@ -29,7 +29,6 @@ use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value as JsonValue;
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -366,30 +365,6 @@ pub enum RemotePluginCatalogError {
         actual_enabled: bool,
     },
 
-    #[error("invalid plugin path `{path}`: {reason}")]
-    InvalidPluginPath { path: PathBuf, reason: String },
-
-    #[error("remote plugin `{remote_plugin_id}` is not available for plugin/share/checkout")]
-    PluginShareCheckoutNotAvailable { remote_plugin_id: String },
-
-    #[error("failed to archive plugin at `{path}`: {source}")]
-    Archive {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    #[error("failed to join plugin archive task: {0}")]
-    ArchiveJoin(#[source] tokio::task::JoinError),
-
-    #[error(
-        "plugin archive would be {bytes} bytes, exceeding the maximum upload size of {max_bytes} bytes"
-    )]
-    ArchiveTooLarge { bytes: usize, max_bytes: usize },
-
-    #[error("workspace plugin upload response did not include an etag")]
-    MissingUploadEtag,
-
     #[error("{0}")]
     UnexpectedResponse(String),
 
@@ -418,12 +393,6 @@ impl RemotePluginCatalogError {
             | Self::UnexpectedPluginId { .. }
             | Self::UnexpectedSkillName { .. }
             | Self::UnexpectedEnabledState { .. }
-            | Self::InvalidPluginPath { .. }
-            | Self::PluginShareCheckoutNotAvailable { .. }
-            | Self::Archive { .. }
-            | Self::ArchiveJoin(_)
-            | Self::ArchiveTooLarge { .. }
-            | Self::MissingUploadEtag
             | Self::UnexpectedResponse(_)
             | Self::InstalledPluginsFetchTimeout
             | Self::CacheRemove(_) => None,

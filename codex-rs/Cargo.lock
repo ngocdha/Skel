@@ -1605,65 +1605,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "codex-agent-message-board-client"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "chrono",
- "codex-extension-api",
- "codex-http-client",
- "codex-message-board",
- "codex-protocol",
- "eventsource-stream",
- "futures",
- "http 1.4.0",
- "pretty_assertions",
- "serde",
- "serde_json",
- "tokio",
- "tokio-util",
- "tracing",
- "url",
- "wiremock",
-]
-
-[[package]]
-name = "codex-agent-message-board-extension"
-version = "0.0.0"
-dependencies = [
- "codex-agent-message-board-client",
- "codex-config",
- "codex-extension-api",
- "codex-features",
- "codex-http-client",
- "codex-message-board",
- "codex-message-board-mcp",
- "codex-protocol",
- "codex-state",
- "codex-tools",
- "futures",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "codex-agent-message-board-host"
-version = "0.0.0"
-dependencies = [
- "chrono",
- "codex-agent-message-board-client",
- "codex-agent-message-board-extension",
- "codex-core",
- "codex-extension-api",
- "codex-features",
- "codex-message-board",
- "codex-protocol",
- "codex-state",
- "codex-thread-store",
- "futures",
-]
-
-[[package]]
 name = "codex-agent-roles"
 version = "0.0.0"
 dependencies = [
@@ -1783,26 +1724,6 @@ dependencies = [
 [[package]]
 name = "codex-app-server-protocol-noop-macros"
 version = "0.0.0"
-
-[[package]]
-name = "codex-app-server-remote-client"
-version = "0.0.0"
-dependencies = [
- "codex-app-server-protocol",
- "codex-uds",
- "codex-utils-absolute-path",
- "codex-utils-rustls-provider",
- "futures",
- "pretty_assertions",
- "serde",
- "serde_json",
- "tokio",
- "tokio-tungstenite",
- "tokio-util",
- "tracing",
- "url",
- "zstd 0.13.3",
-]
 
 [[package]]
 name = "codex-apply-patch"
@@ -2182,7 +2103,6 @@ dependencies = [
  "bm25",
  "chrono",
  "codex-agent-graph-store",
- "codex-agent-message-board-host",
  "codex-agent-roles",
  "codex-analytics",
  "codex-api",
@@ -2221,8 +2141,6 @@ dependencies = [
  "codex-mcp",
  "codex-mcp-extension",
  "codex-memories-read",
- "codex-message-board",
- "codex-message-board-mcp",
  "codex-model-provider",
  "codex-model-provider-info",
  "codex-models-manager",
@@ -3220,65 +3138,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "codex-message-board"
-version = "0.0.0"
-dependencies = [
- "base64 0.22.1",
- "caseless",
- "chrono",
- "codex-attachment-store",
- "codex-message-board-mcp",
- "codex-protocol",
- "codex-state",
- "codex-tools",
- "codex-utils-cached-str",
- "codex-utils-output-truncation",
- "futures",
- "pretty_assertions",
- "rmcp",
- "serde",
- "serde_json",
- "sqlx",
- "tempfile",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "codex-message-board-mcp"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "axum",
- "chrono",
- "clap",
- "codex-app-server-protocol",
- "codex-app-server-remote-client",
- "codex-attachment-store",
- "codex-message-board",
- "codex-protocol",
- "codex-state",
- "codex-tools",
- "codex-utils-absolute-path",
- "codex-utils-cargo-bin",
- "codex-utils-output-truncation",
- "codex-utils-process",
- "futures",
- "pretty_assertions",
- "rmcp",
- "serde",
- "serde_json",
- "sqlx",
- "tempfile",
- "tokio",
- "tokio-tungstenite",
- "tokio-util",
- "url",
- "uuid",
-]
-
-[[package]]
 name = "codex-model-provider"
 version = "0.0.0"
 dependencies = [
@@ -3503,21 +3362,15 @@ dependencies = [
 name = "codex-plugin-archive-verification"
 version = "0.0.0"
 dependencies = [
- "anyhow",
  "aws-lc-rs",
  "base64 0.22.1",
- "codex-core-plugins",
- "codex-exec-server",
  "codex-http-client",
- "codex-login",
  "codex-otel",
- "codex-utils-path-uri",
  "hex",
  "http 1.4.0",
  "pretty_assertions",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tracing",
@@ -4684,7 +4537,6 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "codex-agent-graph-store",
- "codex-agent-message-board-host",
  "codex-analytics",
  "codex-arg0",
  "codex-attachment-store",

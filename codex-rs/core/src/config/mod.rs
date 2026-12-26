@@ -1526,8 +1526,6 @@ pub struct MultiAgentV2Config {
     pub interrupt_at_item_boundary: bool,
     pub disable_native_tools: bool,
     pub disable_direct_message: bool,
-    pub message_board_in_memory: bool,
-    pub message_board_remote: Option<codex_features::RemoteMessageBoardConfigToml>,
     pub non_code_mode_only: bool,
 }
 
@@ -1553,8 +1551,6 @@ impl MultiAgentV2Config {
             interrupt_at_item_boundary: false,
             disable_native_tools: false,
             disable_direct_message: false,
-            message_board_in_memory: false,
-            message_board_remote: None,
             non_code_mode_only: true,
         }
     }
@@ -3132,9 +3128,6 @@ fn resolve_multi_agent_v2_config(config_toml: &ConfigToml) -> MultiAgentV2Config
     let disable_direct_message = base
         .and_then(|config| config.disable_direct_message)
         .unwrap_or(default.disable_direct_message);
-    let message_board_in_memory = base
-        .and_then(|config| config.message_board_in_memory)
-        .unwrap_or(default.message_board_in_memory);
     let subagent_developer_instructions = base
         .and_then(|config| config.subagent_developer_instructions.as_ref())
         .map(|instructions| instructions.trim().to_string());
@@ -3173,8 +3166,6 @@ fn resolve_multi_agent_v2_config(config_toml: &ConfigToml) -> MultiAgentV2Config
         interrupt_at_item_boundary,
         disable_native_tools,
         disable_direct_message,
-        message_board_in_memory,
-        message_board_remote: base.and_then(|config| config.message_board_remote.clone()),
         non_code_mode_only,
     }
 }
