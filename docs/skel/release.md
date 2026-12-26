@@ -98,7 +98,7 @@ reports them. It lists licenses and does not copy their texts.
 - `--binary PATH` packs an existing build of the same commit and skips the
   build. CI uses it to pack the binary it has just tested.
 
-Starting the [Linux workflow](README.md#linux-ci) by hand builds the release
+Starting the [release workflow](README.md#linux-ci) by hand builds the release
 binary, packs it and attaches the archive to the run as `skel-linux-x86_64`.
 
 ## Install
@@ -151,7 +151,7 @@ python3 scripts/report_skel_build.py --rebuild --binary codex-rs/target/release/
 
 The [Linux workflow](README.md#linux-ci) puts the report in each run's
 summary. Runs on pull requests measure the suite's unoptimized build. The
-release job measures the release binary and attaches the numbers as
+release workflow measures the release binary and attaches the numbers as
 `skel-linux-x86_64-build-report`.
 
 ## Audit dependencies and security fixes

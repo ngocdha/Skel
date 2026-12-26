@@ -2111,12 +2111,15 @@ parts run at the same time, each on a machine of its own:
 - **Core library**, then the [schemas](release.md#schemas), which fail if
   regenerating them changes a checked-in file.
 
+**Core integration tests** run beside them, on a pull request that changes Core or a
+crate below it, and on `main`. They notice changes to how Core runs turns, stops and
+approvals that the suite does not.
+
 The workflow starts for every pull request, and
-[ci_changes.py](../../scripts/ci_changes.py) decides whether the parts have to run.
-**Suite result** is the check to require before a merge. It passes when every part
-did, or when only such `.md` files changed and all were skipped. Do not require the
-parts themselves: GitHub takes a skipped job for one that passed. Core's integration
-tests below work the same way, with **Core integration result**.
+[ci_changes.py](../../scripts/ci_changes.py) decides which tests have to run.
+**CI result** is the check to require before a merge. It passes when every test job
+did, or was skipped because nothing in the change matters to it. Do not require the
+test jobs themselves: GitHub takes a skipped job for one that passed.
 
 Tests for Windows Subsystem for Linux (WSL) may skip. So may
 `packaged_bwrap_rejects_tampering`, which needs a build with a bundled
@@ -2128,8 +2131,8 @@ The build report is in each run's summary: the packages Skel reaches against
 the recorded list, and the startup time and memory of the suite's build. A
 difference in the list is a warning, not a failure.
 
-Starting the workflow by hand also builds the release binary, records its
-SHA-256, [packs it](release.md#package) as the run's `skel-linux-x86_64`
+The [release workflow](../../.github/workflows/release-linux.yml) is started by hand.
+It builds the release binary, records its SHA-256, [packs it](release.md#package) as the run's `skel-linux-x86_64`
 artifact, runs the fixtures against it and runs Skel's release tests. That is
 the build Phase 4 qualifies. Its report adds the cold build time, a rebuild
 after touching one file, and the sizes of the binary and the archive. The run
@@ -2137,16 +2140,13 @@ summary lists the commit, distribution, kernel, toolchain and bubblewrap
 version.
 
 ```sh
-gh workflow run skel-linux.yml --repo ngocdha/Skel
+gh workflow run release-linux.yml --repo ngocdha/Skel
 ```
 
-Core's integration tests have a [workflow](../../.github/workflows/core-integration.yml)
-of their own. It runs with each change to Core or to a crate below it, and so after
-a merge from upstream: they notice changes to how Core runs turns, stops and approvals
-that the suite does not. To run it on any branch:
+To run all tests on any branch, without a pull request:
 
 ```sh
-gh workflow run core-integration.yml --repo ngocdha/Skel --ref my-branch
+gh workflow run skel-linux.yml --repo ngocdha/Skel --ref my-branch
 ```
 
 A test that waits a fixed time for a shell passes on a quiet machine and fails now and
