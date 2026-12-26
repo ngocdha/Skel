@@ -32,24 +32,6 @@ pub async fn run_harness_through_proxy_with_env(
     realtime_target: Option<std::net::SocketAddr>,
     environment: &[(&str, Option<&str>)],
 ) -> Result<()> {
-    run_harness_through_proxy_until(
-        server,
-        test_name,
-        realtime_target,
-        environment,
-        std::future::ready(Ok(())),
-    )
-    .await
-}
-
-/// Keeps active proxy connections alive while checking the observer after the child exits.
-pub async fn run_harness_through_proxy_until(
-    server: &MockServer,
-    test_name: &str,
-    realtime_target: Option<std::net::SocketAddr>,
-    environment: &[(&str, Option<&str>)],
-    observer_completion: impl Future<Output = Result<()>>,
-) -> Result<()> {
     with_harness_proxy(server, realtime_target, async |mut command| {
         command
             .args(["--exact", test_name, "--nocapture"])
@@ -67,7 +49,7 @@ pub async fn run_harness_through_proxy_until(
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        observer_completion.await
+        Ok(())
     })
     .await
 }

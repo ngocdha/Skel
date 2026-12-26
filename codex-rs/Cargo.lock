@@ -2334,7 +2334,6 @@ dependencies = [
  "uuid",
  "walkdir",
  "which",
- "whoami 1.6.1",
  "windows-sys 0.61.2",
  "wiremock",
  "zstd 0.13.3",

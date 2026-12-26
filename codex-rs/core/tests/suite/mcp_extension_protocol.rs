@@ -14,6 +14,7 @@ use codex_core::GuardianMcpHandoffRecipient;
 use codex_core::StartThreadOptions;
 use codex_core::TurnInputRequest;
 use codex_core::config::Config;
+use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::McpProtocolMode;
@@ -22,6 +23,8 @@ use codex_extension_api::McpRequestAuthProvider;
 use codex_extension_api::McpServerContribution;
 use codex_extension_api::McpServerContributionContext;
 use codex_extension_api::McpServerContributor;
+use codex_extension_api::McpToolContext;
+use codex_extension_api::ToolLifecycleContributor;
 use codex_features::Feature;
 use codex_guardian_context::GuardianRootMessage;
 use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
@@ -482,6 +485,20 @@ impl McpToolRequestMetaProvider for InvocationMetadata {
     }
 }
 
+/// Labels every MCP call with the tool that the host captured for it.
+struct ToolLabel;
+
+impl ToolLifecycleContributor for ToolLabel {
+    fn mcp_tool_request_meta(
+        &self,
+        _thread_store: &ExtensionData,
+        _turn_store: &ExtensionData,
+        mcp_tool: &McpToolContext,
+    ) -> Option<(&'static str, Value)> {
+        Some(("x-test-tool", json!(mcp_tool.tool_info().tool.name)))
+    }
+}
+
 enum HookOutcome {
     Applies,
     Skipped,
@@ -522,6 +539,7 @@ async fn request_metadata_is_scoped_to_the_selected_tool_and_registration(
         .map(|name| McpServerContribution::set(name.into(), Box::new(config.clone())));
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.mcp_server_contributor(Arc::new(ExtensionServers(Vec::from(servers))));
+    extensions.tool_lifecycle_contributor(Arc::new(ToolLabel));
     let fixture = test_codex()
         .with_extensions(Arc::new(extensions.build()))
         .build_with_auto_env(&model)
@@ -576,6 +594,7 @@ async fn request_metadata_is_scoped_to_the_selected_tool_and_registration(
         .iter()
         .map(|call| {
             let meta = &call["params"]["_meta"];
+            assert_eq!(meta["x-test-tool"], call["params"]["name"]);
             (
                 meta["callId"].as_str().expect("dispatch call ID"),
                 meta.get("x-test-context").cloned(),

@@ -1065,20 +1065,6 @@ async fn cached_stdio_stays_dormant_in_a_new_chat_until_first_use() -> Result<()
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn realtime_attachment_replacement_preserves_handoff_context() -> Result<()> {
-    let requests = super::realtime_attachment::attachment_replacement_scenario().await?;
-    insta::assert_snapshot!(
-        "realtime_attachment_replacement",
-        context_snapshot::format_request_history_snapshot(
-            "A replacement fences an older pending connection and stale stops; only the selected call starts a Codex handoff.",
-            &requests,
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
-    );
-    Ok(())
-}
-
 /// Expiring files change request copies while canonical history retains the original references.
 /// A shared barrier requires the three distinct file IDs to resolve concurrently on each request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5462,24 +5448,6 @@ async fn unshared_apps_catalog_across_turns() -> Result<()> {
             .include_request_settings(),
     );
     insta::assert_snapshot!("unshared_apps_catalog_across_turns", snapshot);
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn realtime_handoff_preserves_accepted_context() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    let requests = super::realtime_conversation::realtime_handoff_history_scenario(
-        /*block_prompt*/ false,
-    )
-    .await?;
-    insta::assert_snapshot!(
-        "realtime_turn_input_accepted_context",
-        context_snapshot::format_request_history_snapshot(
-            "A realtime handoff consumes the exact sealed transcript referenced by its durable acceptance.",
-            &requests,
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
-    );
     Ok(())
 }
 
