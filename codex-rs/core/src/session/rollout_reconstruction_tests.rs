@@ -355,7 +355,7 @@ fn rollout_context(turn_context: &TurnContext, model: &str) -> TurnContextItem {
         comp_hash: None,
         collaboration_mode: Some(turn_context.collaboration_mode()),
         multi_agent_version: None,
-        realtime_active: Some(turn_context.realtime_active),
+        realtime_active: Some(false),
         cyber_access_program: None,
         effort: turn_context.reasoning_effort().cloned(),
         summary: Some(codex_protocol::config_types::ReasoningSummary::Auto),
@@ -612,7 +612,7 @@ async fn record_initial_history_resumed_hydrates_previous_turn_settings_from_lif
             model: previous_model.to_string(),
             comp_hash: Some("comp-hash-a".to_string()),
             cyber_access_program: None,
-            realtime_active: Some(turn_context.realtime_active),
+            realtime_active: Some(false),
         })
     );
 }
@@ -712,7 +712,7 @@ async fn reconstruct_history_rollback_keeps_history_and_metadata_in_sync_for_com
         json!({
             "model": turn_context.model_info().slug,
             "comp_hash": null,
-            "realtime_active": turn_context.realtime_active,
+            "realtime_active": false,
             "cyber_access_program": "daybreak_blue",
         })
     );
@@ -770,7 +770,7 @@ async fn reconstruct_history_rollback_keeps_history_and_metadata_in_sync_for_inc
         json!({
             "model": turn_context.model_info().slug,
             "comp_hash": null,
-            "realtime_active": turn_context.realtime_active,
+            "realtime_active": false,
             "cyber_access_program": "daybreak_blue",
         })
     );
@@ -835,7 +835,7 @@ async fn reconstruct_history_rollback_skips_non_user_turns_for_history_and_metad
             model: turn_context.model_info().slug.clone(),
             comp_hash: None,
             cyber_access_program: None,
-            realtime_active: Some(turn_context.realtime_active),
+            realtime_active: Some(false),
         })
     );
     assert_eq!(
@@ -894,7 +894,7 @@ async fn reconstruct_history_rollback_counts_inter_agent_assistant_turns() {
             model: turn_context.model_info().slug.clone(),
             comp_hash: None,
             cyber_access_program: None,
-            realtime_active: Some(turn_context.realtime_active),
+            realtime_active: Some(false),
         })
     );
     assert_eq!(
@@ -981,7 +981,7 @@ async fn record_initial_history_resumed_rollback_drops_incomplete_user_turn_comp
             model: turn_context.model_info().slug.clone(),
             comp_hash: None,
             cyber_access_program: None,
-            realtime_active: Some(turn_context.realtime_active),
+            realtime_active: Some(false),
         })
     );
     assert_eq!(
@@ -1758,7 +1758,7 @@ async fn record_initial_history_resumed_turn_context_after_compaction_reestablis
             model: previous_model.to_string(),
             comp_hash: None,
             cyber_access_program: None,
-            realtime_active: Some(turn_context.realtime_active),
+            realtime_active: Some(false),
         })
     );
     assert_eq!(
@@ -1803,7 +1803,7 @@ async fn record_initial_history_resumed_aborted_turn_without_id_clears_active_tu
             model: previous_model.to_string(),
             comp_hash: None,
             cyber_access_program: None,
-            realtime_active: Some(turn_context.realtime_active),
+            realtime_active: Some(false),
         })
     );
     assert!(session.reference_context_item().await.is_none());
@@ -1852,7 +1852,7 @@ async fn record_initial_history_resumed_unmatched_abort_preserves_active_turn_fo
             model: current_model.to_string(),
             comp_hash: None,
             cyber_access_program: None,
-            realtime_active: Some(turn_context.realtime_active),
+            realtime_active: Some(false),
         })
     );
     assert_eq!(
@@ -1885,7 +1885,7 @@ async fn record_initial_history_resumed_trailing_incomplete_turn_compaction_clea
             model: previous_model.to_string(),
             comp_hash: None,
             cyber_access_program: None,
-            realtime_active: Some(turn_context.realtime_active),
+            realtime_active: Some(false),
         })
     );
     assert!(session.reference_context_item().await.is_none());
@@ -1916,7 +1916,7 @@ async fn record_initial_history_resumed_trailing_incomplete_turn_preserves_turn_
             model: turn_context.model_info().slug.clone(),
             comp_hash: None,
             cyber_access_program: None,
-            realtime_active: Some(turn_context.realtime_active),
+            realtime_active: Some(false),
         })
     );
     assert_eq!(
@@ -1952,7 +1952,7 @@ async fn record_initial_history_resumed_replaced_incomplete_compacted_turn_clear
             model: previous_model.to_string(),
             comp_hash: None,
             cyber_access_program: None,
-            realtime_active: Some(turn_context.realtime_active),
+            realtime_active: Some(false),
         })
     );
     assert!(session.reference_context_item().await.is_none());

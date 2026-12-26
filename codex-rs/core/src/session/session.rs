@@ -95,7 +95,7 @@ pub(crate) struct Session {
     pub(super) state: Mutex<SessionState>,
     /// Serializes initial prefix publication until its reference context is installed.
     pub(super) initial_context_publication: Semaphore,
-    /// Orders settings, retained context and realtime carryover with compaction checkpoints.
+    /// Orders settings and retained context with compaction checkpoints.
     /// Keep this separate from `state` so storage I/O does not block runtime state access.
     pub(super) thread_settings_persistence: Arc<Semaphore>,
     pub(super) code_mode_message_tasks: CodeModeMessageTasks,
@@ -122,8 +122,6 @@ pub(crate) struct Session {
     pub(super) mcp_prewarm_tx: async_channel::Sender<Option<W3cTraceContext>>,
     pub(super) mcp_prewarm_shutdown: CancellationToken,
     pub(super) mcp_prewarm_task: std::sync::Mutex<Option<JoinHandle<()>>>,
-    pub(crate) conversation: Arc<RealtimeConversationManager>,
-    pub(crate) realtime_history: Option<Mutex<crate::realtime_history::RealtimeHistoryState>>,
     pub(crate) active_turn: Mutex<Option<ActiveTurn>>,
     pub(crate) async_hook_results: async_channel::Receiver<HookCompletedEvent>,
     pub(crate) input_queue: InputQueue,
@@ -699,12 +697,10 @@ async fn warm_plugins_and_skills_for_session_init(
 
 impl Session {
     pub(crate) fn turn_starts_closed(&self) -> bool {
-        self.conversation.history_recovery_required()
-            || self
-                .services
-                .local_agent_runtime
-                .suspension_root()
-                .is_some()
+        self.services
+            .local_agent_runtime
+            .suspension_root()
+            .is_some()
             || self
                 .outcome_reporting
                 .as_ref()
@@ -2243,11 +2239,6 @@ impl Session {
                 mcp_prewarm_tx,
                 mcp_prewarm_shutdown: CancellationToken::new(),
                 mcp_prewarm_task: std::sync::Mutex::new(None),
-                conversation: Arc::new(RealtimeConversationManager::new()),
-                realtime_history: (session_configuration.history_mode
-                    == ThreadHistoryMode::Paginated
-                    && services.live_thread.is_some())
-                .then(|| Mutex::new(crate::realtime_history::RealtimeHistoryState::default())),
                 active_turn: Mutex::new(None),
                 async_hook_results,
                 input_queue: InputQueue::with_controller(

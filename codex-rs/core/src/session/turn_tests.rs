@@ -1,11 +1,9 @@
 use super::*;
 use crate::context::AudioTranscriber;
 use crate::context::AudioTranscriptProvider;
-use crate::session::InputOrigin;
 use crate::session::UserInputMetadata;
 use crate::session::tests::make_session_and_context;
 use codex_extension_api::ExtensionData;
-use codex_extension_api::NativeRealtimeOrigin;
 use codex_extension_api::TurnItemContributor;
 use codex_protocol::ResponseItemId;
 use codex_protocol::items::AgentMessageContent;
@@ -278,49 +276,6 @@ async fn failed_input_save_keeps_its_sibling_and_fails_before_sampling() {
     assert_eq!(recorded, vec![&sibling]);
 }
 
-#[tokio::test]
-async fn agent_mail_clears_native_realtime_origin() {
-    use codex_protocol::AgentPath;
-    use codex_protocol::protocol::InterAgentCommunication;
-
-    let (session, turn) = make_session_and_context().await;
-    InputOrigin::Accepted(NativeRealtimeOrigin::Voice {
-        media_call_id: "rtc_a".to_owned(),
-    })
-    .record(&turn);
-    let mail = InterAgentCommunication::new(
-        AgentPath::root().join("worker").unwrap(),
-        AgentPath::root(),
-        Vec::new(),
-        "Follow up tomorrow.".to_owned(),
-        /*trigger_turn*/ false,
-    );
-    session
-        .record_inter_agent_communication(&turn, turn.model_info(), mail)
-        .await;
-    assert_eq!(
-        InputOrigin::for_tools(&turn),
-        NativeRealtimeOrigin::Ambiguous,
-    );
-}
-
-#[tokio::test]
-async fn realtime_handoff_cannot_confirm_mixed_or_unknown_early_speech() {
-    for conflicting in [Some("rtc_b"), None] {
-        let (_, turn) = make_session_and_context().await;
-        InputOrigin::transcript(Some("rtc_a")).record(&turn);
-        InputOrigin::transcript(conflicting).record(&turn);
-        InputOrigin::Accepted(NativeRealtimeOrigin::Voice {
-            media_call_id: "rtc_a".to_owned(),
-        })
-        .record(&turn);
-        assert_eq!(
-            InputOrigin::for_tools(&turn),
-            NativeRealtimeOrigin::Ambiguous
-        );
-    }
-}
-
 struct RewriteAgentMessageContributor;
 
 impl TurnItemContributor for RewriteAgentMessageContributor {
@@ -470,28 +425,5 @@ async fn plan_attempts_only_reuse_unfinished_item_ids() {
             ("delta", next_id.clone(), "Plan B".into()),
             ("complete", next_id, "Plan B".into()),
         ],
-    );
-}
-
-#[test]
-fn realtime_user_verification_notice_excludes_request_payload() {
-    let event = EventMsg::ElicitationRequest(codex_protocol::approvals::ElicitationRequestEvent {
-        turn_id: None,
-        server_name: "private-server-name".to_string(),
-        environment_id: None,
-        id: codex_protocol::mcp::RequestId::String("private-request-id".to_string()),
-        request: codex_protocol::approvals::ElicitationRequest::UserVerification {
-            meta: None,
-            title: "private-title".to_string(),
-            description: "private-description".to_string(),
-            challenge: "private-challenge".to_string(),
-        },
-    });
-    assert_eq!(
-        realtime_text_for_event(&event),
-        Some(RealtimeEventText::Handoff(
-            "<user_verification_notice>User verification is required. Please respond in the app.</user_verification_notice>".to_string(),
-            None,
-        )),
     );
 }

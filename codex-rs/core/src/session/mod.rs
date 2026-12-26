@@ -50,8 +50,6 @@ use crate::image_preparation::ImagePreparationMode;
 use crate::image_preparation::ImageResizeNoticeMode;
 use crate::image_preparation::prepare_response_items as prepare_image_response_items;
 use crate::parse_turn_item;
-use crate::realtime_conversation::RealtimeConversationManager;
-use crate::realtime_history::RealtimeEventOrder;
 use crate::session::step_context::StepContext;
 use crate::session::step_settings::ResolvedStepSettings;
 use crate::session::step_settings::StepSettings;
@@ -278,7 +276,6 @@ pub(crate) use reasoning_effort::RequestEffortUsage;
 pub(crate) use submission::Submission;
 use submission::SubmissionOp;
 mod cloud_plugins;
-mod input_origin;
 mod input_queue;
 mod mcp;
 mod mcp_prewarm;
@@ -289,8 +286,6 @@ mod model_id_mapping;
 pub(crate) mod multi_agents;
 mod plugin_selection;
 pub(crate) mod prompts;
-mod realtime_handoff;
-mod realtime_history;
 mod retained_context;
 mod rollout_budget;
 mod rollout_reconstruction;
@@ -320,7 +315,6 @@ use self::handlers::StandaloneCompaction;
 #[cfg(test)]
 use self::handlers::submission_dispatch_span;
 use self::handlers::submission_loop;
-pub(crate) use self::input_origin::InputOrigin;
 pub(crate) use self::input_queue::InputQueueActivity;
 pub(crate) use self::input_queue::InputQueueEntry;
 pub(crate) use self::input_queue::SubmittedAdditionalContext;
@@ -340,11 +334,8 @@ pub(crate) use self::step_activation::SettingsOutcome;
 #[cfg(test)]
 use self::turn::AssistantMessageStreamParsers;
 use self::turn::PreparedToolRecommendations;
-use self::turn::RealtimeEventText;
-use self::turn::agent_message_text;
 #[cfg(test)]
 use self::turn::collect_explicit_app_ids_from_skill_items;
-use self::turn::realtime_text_for_event;
 use self::turn_context::TurnContext;
 #[cfg(test)]
 mod checkpoint_tests;
@@ -2166,11 +2157,6 @@ impl Session {
         turn_context: &Arc<TurnContext>,
         rollout_items: &[RolloutItem],
     ) -> Option<PreviousTurnSettings> {
-        if let Some(history) = &self.realtime_history {
-            let mut history = history.lock().await;
-            history.observation_clock.restore(rollout_items);
-            history.restore_handoffs(rollout_items);
-        }
         let rollout_reconstruction::RolloutReconstruction {
             mut history,
             rejected_audio_file_ids,
@@ -3034,10 +3020,6 @@ impl Session {
         }
         self.maybe_publish_terminal_agent_result(turn_context, &legacy_source)
             .await;
-        self.maybe_mirror_event_text_to_realtime(&legacy_source)
-            .await;
-        self.maybe_clear_realtime_handoff_for_event(&legacy_source)
-            .await;
 
         let show_raw_agent_reasoning = self.show_raw_agent_reasoning();
         for legacy in legacy_source.as_legacy_events(show_raw_agent_reasoning) {
@@ -3157,66 +3139,6 @@ impl Session {
         }
     }
 
-    async fn maybe_mirror_event_text_to_realtime(&self, msg: &EventMsg) {
-        if self.conversation.running_state().await.is_none() {
-            return;
-        }
-        match msg {
-            EventMsg::ItemStarted(event) => {
-                if let TurnItem::AgentMessage(item) = &event.item {
-                    self.conversation
-                        .register_handoff_stream_item(
-                            item.id.clone(),
-                            item.phase.clone(),
-                            agent_message_text(item),
-                        )
-                        .await;
-                }
-                return;
-            }
-            EventMsg::AgentMessageContentDelta(event) => {
-                if let Err(err) = self
-                    .conversation
-                    .stream_handoff_delta(&event.item_id, event.delta.clone())
-                    .await
-                {
-                    debug!("failed to stream event text to realtime conversation: {err}");
-                }
-                return;
-            }
-            EventMsg::ItemCompleted(event) => {
-                if let TurnItem::AgentMessage(item) = &event.item
-                    && self.conversation.finish_handoff_stream_item(&item.id).await
-                {
-                    return;
-                }
-            }
-            _ => {}
-        }
-        let result = match realtime_text_for_event(msg) {
-            Some(RealtimeEventText::Handoff(text, phase)) => {
-                self.conversation.handoff_out(text, phase).await
-            }
-            Some(RealtimeEventText::QuietReasoning(text)) => {
-                self.conversation.send_reasoning_status(&text).await
-            }
-            None => return,
-        };
-        if let Err(err) = result {
-            debug!("failed to mirror event text to realtime conversation: {err}");
-        }
-    }
-
-    async fn maybe_clear_realtime_handoff_for_event(&self, msg: &EventMsg) {
-        if !matches!(msg, EventMsg::TurnComplete(_)) {
-            return;
-        }
-        if let Err(err) = self.conversation.handoff_complete().await {
-            debug!("failed to finalize realtime handoff output: {err}");
-        }
-        self.conversation.clear_active_handoff().await;
-    }
-
     pub(crate) async fn send_event_raw(&self, event: Event) {
         // Keep event persistence out of callers' stack frames.
         Box::pin(self.send_event_raw_with_persistence(
@@ -3252,32 +3174,7 @@ impl Session {
         let flush_guardian_completion = persist
             && matches!(event.msg, EventMsg::TurnComplete(_))
             && self.is_private_guardian_reviewer().await;
-        // Keep realtime reduction, canonical append, and delivery in the same order.
-        // This lock must not acquire SessionState or ActiveTurn: event producers can
-        // already hold those locks. Host presentation policies are synchronous.
-        let mut realtime_history = match &self.realtime_history {
-            Some(history) => {
-                let history = history.lock().await;
-                history.should_observe(&event.msg).then_some(history)
-            }
-            None => None,
-        };
         self.services.mcp_runtime.observe_event(&event.msg);
-        let (before_event, after_event) = match realtime_history.as_mut() {
-            Some(history) => {
-                let effects = history.observe(&event.msg);
-                match effects.order {
-                    RealtimeEventOrder::BeforeEvent => (Some(effects), None),
-                    RealtimeEventOrder::AfterEvent => (None, Some(effects)),
-                }
-            }
-            None => (None, None),
-        };
-        if let Some(effects) = before_event
-            && let Err(error) = self.send_realtime_history_effects(&event.id, effects).await
-        {
-            warn!("failed to persist realtime history: {error}");
-        }
         // Persist the event into rollout storage; the store applies its persistence policy.
         if persist {
             let rollout_items = vec![RolloutItem::EventMsg {
@@ -3289,18 +3186,13 @@ impl Session {
         self.services
             .rollout_thread_trace
             .record_protocol_event(&event.msg);
-        if let Some(effects) = after_event
-            && let Err(error) = self.send_realtime_history_effects(&event.id, effects).await
-        {
-            warn!("failed to persist realtime history: {error}");
-        }
         // Save the completed review and its terminal event together before the parent sees
         // the decision. Turn completion skips its separate before/after barriers for this case.
         if flush_guardian_completion && let Err(err) = self.flush_rollout().await {
             warn!("failed to flush completed Guardian review: {err}");
         }
         // Freeze timing after awaited preparation. Host predicates and observers
-        // run in the caller, outside both the history and timing locks.
+        // run in the caller, outside the timing lock.
         let captured = at_publication();
         self.deliver_event_raw(event).await;
         captured
@@ -5138,7 +5030,6 @@ impl Session {
         let step = Arc::new(StepContext {
             active_collaboration_mode,
             sampled_through_sequence: None,
-            native_realtime_origin: Default::default(),
             worker_self_stop: None,
             serving_assessment: None,
             guardian_probe: None,
@@ -5149,7 +5040,6 @@ impl Session {
                 .features
                 .enabled(Feature::InstantInterrupt)
                 .then(CancellationToken::new),
-            realtime: self.conversation.snapshot().await,
             settings,
             token_budget,
             session_telemetry,
@@ -5256,8 +5146,6 @@ impl Session {
                 std::slice::from_mut(&mut response_item),
                 model_info.truncation_policy.into(),
             );
-            // Both queued and batched agent mail can add instructions to a voice turn.
-            InputOrigin::UNKNOWN.record(turn_context);
             // Record the item and its sender at the history write, before shutdown can cancel persistence.
             self.services
                 .rollout_thread_trace
@@ -5404,10 +5292,6 @@ impl Session {
         // Wait for accepted updates to finish persisting, then keep later updates from
         // overtaking the current settings snapshot while its checkpoint is written.
         let _settings_guard = thread_settings::acquire_persistence_lock(self).await;
-        let observation_clock_floor_ms = match &self.realtime_history {
-            Some(history) => history.lock().await.observation_clock.floor_ms(),
-            None => None,
-        };
         let (compacted_item, world_state_baseline, started_item) = {
             let mut state = self.state.lock().await;
             let complete_replacement =
@@ -5557,10 +5441,7 @@ impl Session {
             state
                 .history
                 .set_world_state_baseline(world_state_baseline.clone());
-            let resume_metadata = CompactionResumeMetadata {
-                observation_clock_floor_ms,
-                ..self.compaction_resume_metadata(&state)
-            };
+            let resume_metadata = self.compaction_resume_metadata(&state);
             let compacted_item = CompactedItem {
                 message: metadata.message,
                 replacement_history: Some(replacement_history),

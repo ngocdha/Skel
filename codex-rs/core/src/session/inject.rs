@@ -111,7 +111,6 @@ impl Session {
     pub(crate) async fn history_injection_context(
         self: &Arc<Self>,
     ) -> CodexResult<Arc<TurnContext>> {
-        self.conversation.check_history_recovery()?;
         if self.reference_context_item().await.is_some() {
             let turn = self.new_inject_items_context().await;
             // Compaction can clear the baseline while we build this context.

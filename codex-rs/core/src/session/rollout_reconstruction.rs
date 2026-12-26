@@ -6,6 +6,9 @@ use codex_history::TurnAttribution;
 use codex_protocol::ContextWindowId;
 use codex_protocol::protocol::SessionContextWindow;
 use codex_protocol::protocol::ThreadHistoryMode;
+use codex_protocol::realtime::RealtimeItem;
+use codex_protocol::realtime::RealtimeItemContent;
+use codex_protocol::realtime::SessionInputReason;
 use codex_utils_output_truncation::TruncationPolicy;
 use std::collections::BTreeSet;
 
@@ -218,6 +221,37 @@ impl Session {
             },
             turn_context.model_info().truncation_policy.into(),
         )
+    }
+
+    /// Rebuilds the transcript saved when a voice session ended. Its receipt is the only
+    /// durable copy. Replaying it adds context for the next turn without a turn boundary.
+    pub(super) fn realtime_carryover_input(item: &RealtimeItem) -> Option<ResponseItemEnvelope> {
+        let RealtimeItemContent::SessionInputSaved {
+            reason: SessionInputReason::SessionEnd,
+            input_item_id,
+            input,
+            ..
+        } = &item.content
+        else {
+            return None;
+        };
+        let (mut response, _) =
+            Self::response_item_from_user_input_with_image_positions(&[ResolvedUserInput::text(
+                input.clone(),
+            )]);
+        response.set_id(Some(ResponseItemId::from_server(input_item_id.clone())));
+        if let Some(observed_at_ms) = item.observed_at_ms {
+            response.set_create_time_if_missing(serde_json::Number::from_f64(
+                observed_at_ms as f64 / 1000.0,
+            )?);
+        }
+        Some(ResponseItemEnvelope {
+            item: response,
+            metadata: Some(CodexHarnessMetadata {
+                realtime_session_end_input: true,
+                ..Default::default()
+            }),
+        })
     }
 }
 
@@ -581,8 +615,8 @@ impl ContextManager {
             .iter()
             .filter_map(|item| match item {
                 RolloutItem::RealtimeItem(item) => match &item.content {
-                    codex_protocol::realtime::RealtimeItemContent::SessionInputSaved {
-                        reason: codex_protocol::realtime::SessionInputReason::SessionEnd,
+                    RealtimeItemContent::SessionInputSaved {
+                        reason: SessionInputReason::SessionEnd,
                         input_item_id,
                         ..
                     } => Some(input_item_id.as_str()),
