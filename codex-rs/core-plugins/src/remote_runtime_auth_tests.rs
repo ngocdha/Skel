@@ -16,6 +16,7 @@ use codex_runtime_agent_instance::RuntimeAuthManager;
 use codex_runtime_agent_instance::RuntimeAuthSlot;
 use codex_runtime_agent_instance::RuntimeRegistrationMetadata;
 use codex_runtime_agent_instance::RuntimeRole;
+use http::StatusCode;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use uuid::Uuid;

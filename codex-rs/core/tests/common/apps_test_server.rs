@@ -33,8 +33,6 @@ use wiremock::matchers::path_regex;
 const CONNECTOR_ID: &str = "calendar";
 pub const LINK_ID: &str = "link_calendar";
 const CONNECTOR_NAME: &str = "Calendar";
-const DISCOVERABLE_CALENDAR_ID: &str = "connector_2128aebfecb84f64a069897515042a44";
-const DISCOVERABLE_GMAIL_ID: &str = "connector_68df038e0ba48191908c8434991bbac2";
 const CONNECTOR_DESCRIPTION: &str = "Plan events and manage your calendar.";
 const CODEX_APPS_META_KEY: &str = "_codex_apps";
 const CODEX_APPS_MCP_PATH_REGEX: &str = "^/(?:api/codex|backend-api)/ps/mcp/?$";
@@ -183,7 +181,6 @@ impl AppsTestServer {
         tools_list_behavior: AppsTestToolsListBehavior,
     ) -> Result<Self> {
         mount_oauth_metadata(server).await;
-        mount_connectors_directory(server).await;
         mount_streamable_http_json_rpc(
             server,
             CONNECTOR_NAME.to_string(),
@@ -200,7 +197,6 @@ impl AppsTestServer {
 
     pub async fn mount_hosted_plugin_runtime_searchable(server: &MockServer) -> Result<Self> {
         mount_oauth_metadata(server).await;
-        mount_connectors_directory(server).await;
         mount_streamable_http_json_rpc_at_path(
             server,
             HOSTED_PLUGIN_RUNTIME_MCP_PATH_REGEX,
@@ -221,7 +217,6 @@ impl AppsTestServer {
         connector_name: &str,
     ) -> Result<Self> {
         mount_oauth_metadata(server).await;
-        mount_connectors_directory(server).await;
         mount_streamable_http_json_rpc(
             server,
             connector_name.to_string(),
@@ -241,7 +236,6 @@ impl AppsTestServer {
         tool_loading: AppsTestToolLoading,
     ) -> Result<Self> {
         mount_oauth_metadata(server).await;
-        mount_connectors_directory(server).await;
         mount_streamable_http_json_rpc(
             server,
             CONNECTOR_NAME.to_string(),
@@ -260,7 +254,6 @@ impl AppsTestServer {
         server: &MockServer,
     ) -> Result<(Self, AppsTestServerStartupControl)> {
         mount_oauth_metadata(server).await;
-        mount_connectors_directory(server).await;
         let control = AppsTestServerStartupControl {
             initialize_attempts: Arc::new(AtomicUsize::new(0)),
             remaining_initialize_failures: Arc::new(AtomicUsize::new(0)),
@@ -340,7 +333,6 @@ impl AppsTestServer {
         tools_list_behavior: AppsTestToolsListBehavior,
     ) -> Result<Self> {
         mount_oauth_metadata(server).await;
-        mount_connectors_directory(server).await;
         mount_streamable_http_json_rpc(
             server,
             CONNECTOR_NAME.to_string(),
@@ -480,37 +472,6 @@ async fn mount_oauth_metadata(server: &MockServer) {
             "authorization_endpoint": format!("{}/oauth/authorize", server.uri()),
             "token_endpoint": format!("{}/oauth/token", server.uri()),
             "scopes_supported": [""],
-        })))
-        .mount(server)
-        .await;
-}
-
-async fn mount_connectors_directory(server: &MockServer) {
-    Mock::given(method("GET"))
-        .and(path("/connectors/directory/list"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "apps": [
-                {
-                    "id": DISCOVERABLE_CALENDAR_ID,
-                    "name": "Google Calendar",
-                    "description": "Plan events and schedules.",
-                },
-                {
-                    "id": DISCOVERABLE_GMAIL_ID,
-                    "name": "Gmail",
-                    "description": "Find and summarize email threads.",
-                }
-            ],
-            "nextToken": null
-        })))
-        .mount(server)
-        .await;
-
-    Mock::given(method("GET"))
-        .and(path("/connectors/directory/list_workspace"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "apps": [],
-            "nextToken": null
         })))
         .mount(server)
         .await;

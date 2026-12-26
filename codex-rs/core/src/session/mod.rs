@@ -35,7 +35,6 @@ use crate::context::ManagedDeveloperInstructions;
 use crate::context::ModelSwitchInstructions;
 use crate::context::MultiAgentRoleInstructions;
 use crate::context::NetworkRuleSaved;
-use crate::context::RecommendedPluginsInstructions;
 use crate::context::world_state::Placement;
 use crate::context::world_state::WorldState;
 use crate::context::world_state::WorldStateSnapshot;
@@ -332,7 +331,6 @@ pub(crate) use self::step_activation::ProposedSettings;
 pub(crate) use self::step_activation::SettingsOutcome;
 #[cfg(test)]
 use self::turn::AssistantMessageStreamParsers;
-use self::turn::PreparedToolRecommendations;
 #[cfg(test)]
 use self::turn::collect_explicit_app_ids_from_skill_items;
 use self::turn_context::TurnContext;
@@ -367,9 +365,7 @@ use crate::tools::network_approval::build_blocked_request_observer;
 use crate::tools::network_approval::build_network_policy_decider;
 #[cfg(test)]
 use crate::tools::parallel::ToolCallRuntime;
-use crate::tools::router::ToolSuggestCandidates;
 use crate::tools::sandboxing::ApprovalStore;
-use crate::tools::spec_plan::tool_suggest_enabled;
 use crate::turn_timing::TurnTimingState;
 use crate::turn_timing::record_turn_ttfm_metric;
 use crate::unified_exec::UnifiedExecProcessManager;
@@ -4870,25 +4866,16 @@ impl Session {
             }
             let captured_executor_discovery_v2 = executor_capability_discovery_v2.as_deref();
             let catalogs = self.lock_cloud_catalogs().await;
-            let (mcp, prepared_recommendations) = tokio::join!(
-                // MCP refresh can be large; keep it off the sampling request's stack.
-                Box::pin(self.mcp_runtime_for_step(
-                    turn_context.as_ref(),
-                    &settings.model_info.slug,
-                    &selected_capability_roots,
-                    captured_executor_discovery_v2,
-                    required_servers,
-                    required_plugins,
-                )),
-                async {
-                    if tool_suggest_enabled(&turn_context) {
-                        Some(PreparedToolRecommendations::load(self, &turn_context).await)
-                    } else {
-                        None
-                    }
-                },
-            );
-            let mcp = mcp?;
+            // MCP refresh can be large; keep it off the sampling request's stack.
+            let mcp = Box::pin(self.mcp_runtime_for_step(
+                turn_context.as_ref(),
+                &settings.model_info.slug,
+                &selected_capability_roots,
+                captured_executor_discovery_v2,
+                required_servers,
+                required_plugins,
+            ))
+            .await?;
             // Skill and hook admission must use the policy published with this binding.
             let mut plugin_config = turn_context.config.as_ref().clone();
             plugin_config.plugins = mcp.config().plugins.clone();
@@ -4987,10 +4974,8 @@ impl Session {
                 &environments,
                 &mcp,
                 &extension_data,
-                prepared_recommendations,
                 &dynamic_tools,
-            )
-            .await?;
+            )?;
             Ok::<_, CodexErr>((
                 executor_hook_sources,
                 mcp,
@@ -5608,32 +5593,6 @@ impl Session {
             developer_sections
                 .push(DeveloperInstructions::new(developer_instructions).render_fragment());
         }
-        let step_candidates = step_context.extension_data.get::<ToolSuggestCandidates>();
-        // Prompt-only recommendations have no install handler to capture candidates for the step.
-        let prompt_only_candidates = if !tool_suggest_enabled(turn_context)
-            && turn_context
-                .config
-                .features
-                .plugin_recommendations_enabled()
-        {
-            let started_at = std::time::Instant::now();
-            let recommendations = PreparedToolRecommendations::load(self, turn_context).await;
-            turn_context.session_telemetry.record_duration(
-                "codex.initial_context.plugin_recommendations_wait_ms",
-                started_at.elapsed(),
-                &[],
-            );
-            match recommendations {
-                PreparedToolRecommendations::Endpoint(tools) => Some(tools),
-                PreparedToolRecommendations::Legacy(_) => None,
-            }
-        } else {
-            None
-        };
-        let recommended_plugin_candidates = step_candidates
-            .as_deref()
-            .map(|candidates| candidates.tools.as_slice())
-            .or(prompt_only_candidates.as_deref());
         let context_contributors = self.services.extensions.context_contributors().to_vec();
         for contributor in &context_contributors {
             for fragment in contributor
@@ -5779,19 +5738,6 @@ impl Session {
                     "user" => contextual_user_sections.push(fragment.render_fragment()),
                     _ => {}
                 }
-            }
-
-            if next_item.is_none()
-                && let Some(recommended_plugins) =
-                    recommended_plugin_candidates.and_then(|plugins| {
-                        RecommendedPluginsInstructions::from_plugins(
-                            plugins,
-                            &ResolvedModelMessages::from_model(&step_context.settings.model_info)
-                                .plugin_recommendations(),
-                        )
-                    })
-            {
-                developer_sections.push(recommended_plugins.render_fragment());
             }
 
             if let Some(developer_message) = crate::context_manager::updates::build_rendered_message(

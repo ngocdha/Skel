@@ -2236,6 +2236,146 @@ async fn interrupt_during_mcp_startup_preserves_user_input_in_history(
     Ok(())
 }
 
+/// An interrupt while a turn waits for its MCP server ends that turn for good. It sends no model
+/// request, and neither does the server becoming ready later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupting_step_preparation_prevents_sampling() -> anyhow::Result<()> {
+    skip_if_wine_exec!(
+        Ok(()),
+        "requires a Windows test_stdio_server in the Wine-exec environment"
+    );
+    skip_if_no_network!(Ok(()));
+
+    let server = start_mock_server().await;
+    let response = mount_sse_once(
+        &server,
+        responses::sse(vec![
+            responses::ev_response_created("next-turn"),
+            responses::ev_assistant_message("next-turn-message", "done"),
+            responses::ev_completed("next-turn"),
+        ]),
+    )
+    .await;
+    let command = remote_aware_stdio_server_bin()?;
+    let environment_id = remote_aware_environment_id();
+    let fixture = test_codex()
+        .with_model_info_override("gpt-5.4", |model| model.supports_search_tool = false)
+        .with_config(move |config| {
+            // Wait for the server instead of sampling without its tools.
+            config.mcp_optional_startup_grace = Duration::ZERO;
+            let env = HashMap::from([
+                (
+                    "MCP_TEST_INITIALIZE_BARRIER_FILE".to_string(),
+                    config
+                        .cwd
+                        .join("allow-step-preparation-initialize")
+                        .to_string_lossy()
+                        .to_string(),
+                ),
+                (
+                    "MCP_TEST_PID_FILE".to_string(),
+                    config
+                        .cwd
+                        .join("step-preparation.pid")
+                        .to_string_lossy()
+                        .to_string(),
+                ),
+            ]);
+            insert_mcp_server(
+                config,
+                "step_preparation",
+                stdio_transport(command, Some(env), Vec::new()),
+                TestMcpServerOptions {
+                    environment_id,
+                    ..Default::default()
+                },
+            );
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    let model_requests = async || -> anyhow::Result<usize> {
+        let requests = server
+            .received_requests()
+            .await
+            .context("recorded requests")?;
+        Ok(requests
+            .iter()
+            .filter(|request| request.url.path().ends_with("/responses"))
+            .count())
+    };
+
+    fixture
+        .codex
+        .start_or_steer_turn(auto_approved_user_turn(&fixture, "prepare the MCP server"))
+        .await?;
+    wait_for_event(&fixture.codex, |event| {
+        matches!(event, EventMsg::TurnStarted(_))
+    })
+    .await;
+    let fs = fixture.fs();
+    let pid_file = PathUri::from_host_native_path(fixture.config.cwd.join("step-preparation.pid"))?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !fs
+            .read_file_text(&pid_file, Default::default(), /*sandbox*/ None)
+            .await
+            .is_ok_and(|pid| !pid.trim().is_empty())
+        {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .context("the MCP server should start before the turn is interrupted")?;
+    assert_eq!(
+        model_requests().await?,
+        0,
+        "sampling should wait for the MCP server"
+    );
+
+    fixture.codex.submit(Op::Interrupt).await?;
+    wait_for_event(&fixture.codex, |event| {
+        matches!(event, EventMsg::TurnAborted(_))
+    })
+    .await;
+    assert_eq!(
+        model_requests().await?,
+        0,
+        "cancelling step preparation must prevent model sampling"
+    );
+
+    fs.write_file(
+        &PathUri::from_host_native_path(
+            fixture.config.cwd.join("allow-step-preparation-initialize"),
+        )?,
+        b"ready".to_vec(),
+        Default::default(),
+        /*sandbox*/ None,
+    )
+    .await?;
+    // The next turn waits for the same server, so a revived turn would sample no later than it.
+    fixture
+        .codex
+        .start_or_steer_turn(auto_approved_user_turn(&fixture, "use the MCP server"))
+        .await?;
+    wait_for_event(&fixture.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+    assert!(
+        response
+            .single_request()
+            .tool_by_name("mcp__step_preparation", "echo")
+            .is_some(),
+        "the released server's tool should reach the next turn"
+    );
+    fixture.codex.shutdown_and_wait().await?;
+    assert_eq!(
+        model_requests().await?,
+        1,
+        "releasing the MCP server must not revive the aborted turn"
+    );
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 #[serial(mcp_cwd)]
 async fn stdio_server_uses_configured_cwd_before_runtime_fallback() -> anyhow::Result<()> {
