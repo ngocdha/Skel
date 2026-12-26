@@ -11,6 +11,8 @@ use crate::app::App;
 use crate::app::Next;
 
 pub struct Shortcut {
+    /// What it does, for whoever reads the table.
+    #[cfg_attr(not(test), expect(dead_code))]
     pub name: &'static str,
     keys: LazyLock<Keybind>,
     pub does: fn(&mut App, &mut Tx),
@@ -31,7 +33,6 @@ impl Shortcut {
 pub const NEW: usize = 0;
 pub const SIDE: usize = 1;
 pub const CHANGES: usize = 2;
-pub const WRITE: usize = 3;
 
 pub static ALL: [Shortcut; 5] = [
     Shortcut {
@@ -76,7 +77,6 @@ mod tests {
             (NEW, "New session"),
             (SIDE, "Sessions"),
             (CHANGES, "Changes"),
-            (WRITE, "Write"),
         ] {
             assert_eq!(ALL[at].name, name);
         }

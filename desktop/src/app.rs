@@ -186,7 +186,7 @@ impl App {
             edit: TextEdit::new(""),
             history: PromptHistory::default(),
             form: Form {
-                folder: TextEdit::new(&folder.unwrap_or_default()),
+                folder: TextEdit::new(folder.unwrap_or_default()),
                 profile: prefs.profile.clone(),
                 confirmed: false,
                 resume: None,
@@ -703,6 +703,7 @@ impl App {
                 }
                 Word::Says(Down::Event(event)) => {
                     let ended = matches!(event, skel_events::Event::TurnEnded { .. });
+                    let heard = matches!(event, skel_events::Event::Heard(_));
                     let now = self.now_ms;
                     if let Some(talk) = &mut self.talk {
                         let before = talk.changes.len();
@@ -713,9 +714,11 @@ impl App {
                             self.show_changes();
                         }
                     }
-                    if ended {
-                        // The list has the session now, and when it was used.
+                    // It is saved from the first message on, and its turns say when it was used.
+                    if ended || heard && !self.is_listed() {
                         self.look();
+                    }
+                    if ended {
                         self.branch = self
                             .talk
                             .as_ref()
@@ -734,6 +737,15 @@ impl App {
             talk.feed.settle();
         }
         changed
+    }
+
+    /// Whether the list has the session that is open.
+    fn is_listed(&self) -> bool {
+        let (Some(talk), Known::Is(home)) = (&self.talk, &self.known) else {
+            return false;
+        };
+        let id = &talk.session.thread_id;
+        home.sessions.iter().any(|own| own.id == *id)
     }
 
     /// The engine is there no more. Nothing it asked can be answered.
@@ -929,10 +941,8 @@ impl App {
     pub fn quit(&mut self) {
         self.leaving = true;
         self.send(Request::Quit);
-        for engine in [self.engine.take(), self.desk.take()] {
-            if let Some(engine) = engine {
-                engine.leave();
-            }
+        for engine in [self.engine.take(), self.desk.take()].into_iter().flatten() {
+            engine.leave();
         }
     }
 

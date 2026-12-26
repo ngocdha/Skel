@@ -19,7 +19,6 @@ use rune::row;
 use rune::spacer;
 use rune::text;
 use rune_kit::ButtonVariant;
-use rune_kit::Checkbox;
 use rune_kit::TextInput;
 use skel_events::one_row;
 use skel_events::window::Confirms;
@@ -288,7 +287,6 @@ fn account(app: &App, p: &Pal, profile: &Profile) -> Option<El> {
 
 /// The account fits, as far as it was asked. What only the person knows, they have to say.
 fn ready(app: &App, p: &Pal, profile: &Profile, labels: &[String]) -> El {
-    let k = &kit(p);
     let (title, box_says, more) = match profile.confirms {
         Confirms::ChatgptAccount => (
             format!(
@@ -305,15 +303,10 @@ fn ready(app: &App, p: &Pal, profile: &Profile, labels: &[String]) -> El {
              and sends nothing while credits are on.",
         ),
     };
-    let tick = Checkbox::new(app.form.confirmed)
-        .label(box_says)
-        .description(more)
-        .on_toggle_tx(|app: &mut App, tx: &mut Tx| {
-            app.form.confirmed = !app.form.confirmed;
-            tx.instant();
-        })
-        .build(k)
-        .key("confirm");
+    let tick = tick(p, "confirm", app.form.confirmed, box_says, more, |app, tx| {
+        app.form.confirmed = !app.form.confirmed;
+        tx.instant();
+    });
     let head = row()
         .gap(8.0)
         .center_y()
@@ -321,6 +314,42 @@ fn ready(app: &App, p: &Pal, profile: &Profile, labels: &[String]) -> El {
         .child(label(p, &title));
     let once = quiet(p, "You are asked for each session.").font(style::UI_SMALL);
     framed(p).child(head).child(tick).child(once)
+}
+
+/// A box to tick, with what it says. It stands out more than most: a person who misses it
+/// cannot go on, and one who ticks it has to have read it.
+fn tick(
+    p: &Pal,
+    key: &'static str,
+    on: bool,
+    says: &str,
+    more: &str,
+    toggle: impl Fn(&mut App, &mut Tx) + 'static,
+) -> El {
+    let mark = text(if on { "✓" } else { " " }).font(BODY_MED);
+    let square = row()
+        .size(18.0, 18.0)
+        .center()
+        .radius(4.0)
+        .fill(if on { p.accent } else { p.bg_base })
+        .border(1.5, if on { p.accent } else { p.muted })
+        .a11y_hidden()
+        .child(mark.color(p.on_fill));
+    row()
+        .key(key)
+        .role("checkbox")
+        .checked(on)
+        .label(says.to_owned())
+        .description(more.to_owned())
+        .w_full()
+        .gap(10.0)
+        .py(4.0)
+        .radius(6.0)
+        .focusable(true)
+        .focus_default(p)
+        .on_press(toggle)
+        .child(square)
+        .child(col().shrink().min_w(0.0).gap(2.0).child(label(p, says)).child(quiet(p, more)))
 }
 
 fn framed(p: &Pal) -> El {

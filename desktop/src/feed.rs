@@ -296,14 +296,18 @@ impl Feed {
     }
 
     /// An aside of Skel's own. The view cuts a long one off, so such a one is told as a quote,
-    /// which wraps.
+    /// which wraps, and says whose words it has: the model's look the same.
     fn note(&mut self, text: &str) {
         let text = text.trim();
         if text.chars().count() > SHORT || text.contains('\n') {
             self.close();
             self.end_step(None);
-            let quote = text.lines().map(|line| format!("> {}\n", as_written(line)));
-            let quote: String = quote.collect();
+            let mut quote = String::from("> **Skel** · ");
+            for (at, line) in text.lines().enumerate() {
+                quote.push_str(if at == 0 { "" } else { "> " });
+                quote.push_str(&as_written(line));
+                quote.push('\n');
+            }
             self.words(false, &quote, true);
             self.close();
             self.end_step(None);

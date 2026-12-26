@@ -453,7 +453,7 @@ fn a_long_aside_is_told_whole_and_as_it_was_written() {
     let told = told_by(&feed);
     assert_eq!(told.len(), 4, "{told:?}");
     assert!(
-        told[1].starts_with("text: > set \\`model\\_context\\_window\\`"),
+        told[1].starts_with("text: > **Skel** · set \\`model\\_context\\_window\\`"),
         "{told:?}"
     );
     assert!(told[1].contains("\\*server\\*"), "{told:?}");

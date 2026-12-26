@@ -82,6 +82,10 @@ fn tokens(dark: bool) -> Map<String, Value> {
         ("background-bg-layer-03", layer3),
         ("background-bg-layer-04", layer4),
         ("background-bg-accent", rust),
+        // What the person does next: the filled buttons, and the one that sends.
+        ("background-bg-contrast", rust),
+        ("background-bg-icon-button-contrast", rust),
+        ("icon-icon-contrast", own.on_fill),
         ("background-bg-code-path", tint(slate)),
         ("background-stronger", layer1),
         ("text-text-base", own.text),
@@ -199,6 +203,17 @@ mod tests {
                     shade(&tokens, &format!("state-bg-{hue}")),
                 );
                 assert!(own >= 4.0, "dark {dark}: {hue} on its tint is {own:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_filled_button_can_be_read() {
+        for dark in [false, true] {
+            let tokens = tokens(dark);
+            for fill in ["background-bg-contrast", "background-bg-accent"] {
+                let own = contrast(shade(&tokens, "text-text-contrast"), shade(&tokens, fill));
+                assert!(own >= 4.5, "dark {dark}: {fill} is {own:.2}");
             }
         }
     }
