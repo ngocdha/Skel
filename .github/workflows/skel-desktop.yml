@@ -1,0 +1,74 @@
+name: Skel desktop
+
+# The desktop window has a workspace of its own, so it is built only when something it is made of
+# changes. The engine it talks to is tested with the rest of Skel.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "desktop/**"
+      - "codex-rs/skel-events/**"
+      - "scripts/desktop_display.py"
+      - "scripts/measure_desktop.py"
+      - "scripts/verify_desktop.py"
+      - ".github/workflows/skel-desktop.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+
+jobs:
+  window:
+    name: Window
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version --verbose
+      - name: Restore downloaded crates
+        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: skel-desktop-crates-${{ hashFiles('desktop/Cargo.lock') }}
+      - name: Download locked crates
+        run: cargo fetch --locked --target x86_64-unknown-linux-gnu
+      - name: Check the formatting
+        run: rustfmt --check --config-path ../codex-rs/rustfmt.toml --edition 2024 src/main.rs
+      - name: Run Clippy
+        run: cargo clippy --locked --offline --all-targets -- -D warnings
+      # They draw into memory, and need neither a screen nor a graphics card.
+      - name: Run the tests
+        run: cargo test --locked --offline
+      - name: Check the desktop entry
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends desktop-file-utils
+          desktop-file-validate assets/skel-desktop.desktop
+      - name: Check that Skel itself has none of it
+        working-directory: codex-rs
+        run: |
+          rustup toolchain install
+          tree=$(cargo tree --locked -p skel -e normal,build --prefix none)
+          ! grep -iE '^(rune|opencode|session-view)' <<<"$tree"

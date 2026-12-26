@@ -135,6 +135,8 @@ fn window(state: App, looks: bool) -> rune::App<App> {
         )
     };
     rune::set_app_id(ID);
+    // The desktop entry has it too, where that is installed.
+    let _ = rune::set_app_icon(include_bytes!("../assets/skel-desktop.png").as_slice());
     let mut window = rune::App::new(spec).init(move || state);
     match look {
         // It follows the system by itself.

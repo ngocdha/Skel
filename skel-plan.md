@@ -172,6 +172,9 @@ in a busy session.
 | 6 | Session list, diffs, themes, profiles and account status |
 | 7 | Desktop entry, install notes, CI for `desktop/` alone, review and a second measurement |
 
+All seven are built on Linux. [The window's own page](docs/skel/desktop.md) has how to install, use
+and check it, and what it leaves out.
+
 ### Keep Core whole
 
 **Decided on 16 December 2026, amended on 26 December.** Delete the applications

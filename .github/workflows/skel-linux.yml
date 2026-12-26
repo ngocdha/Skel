@@ -6,7 +6,14 @@ name: Skel Linux x86-64
 on:
   push:
     branches: [main]
-    paths-ignore: ["*.md", "docs/**/*.md"]
+    paths-ignore:
+      - "*.md"
+      - "docs/**/*.md"
+      - "desktop/**"
+      - "scripts/desktop_display.py"
+      - "scripts/measure_desktop.py"
+      - "scripts/verify_desktop.py"
+      - ".github/workflows/skel-desktop.yml"
   pull_request:
   workflow_dispatch:
 
