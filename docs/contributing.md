@@ -20,3 +20,5 @@ Before changing Core, the model client or a fixture, run the full set with
 
 Describe which checks passed and any limitations. See the
 [Studio guide](skel/README.md) for live testing.
+
+A line to test CI with. It is not for merging.
