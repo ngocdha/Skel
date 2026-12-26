@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Four faults in the terminal interface are fixed. They were found while
+  [Proptest, Shuttle, Kani and Miri were tried](docs/skel/verification-tools.md) on the
+  interface, on one crate's pipe code and on one rule of patches. None of the four tools is part
+  of the suite: there, plain tests catch what they caught. The rest of Skel was not tried.
+  - An answer in a script of more than one byte a letter, such as Vietnamese, Greek or Japanese,
+    is shown at an even pace. Where a frame's share ended inside a letter, all that had come was
+    shown at once.
+  - A second editor (Ctrl+G) or stop (Ctrl+Z) right after the first no longer waits a second
+    before it has the keys.
+  - The command that begins a new session, which a full context shows, leaves out a folder whose
+    name a terminal cannot show as it is, as the command that resumes does.
+  - A tab in the name of a code block is drawn as a space. It made the row wider than it was
+    counted.
+  - One test now sends text that would drive a terminal through every event, card, panel and form
+    of Markdown, and fails if any of it is drawn as more than text.
+
 - The terminal interface is safer and clearer at an approval, after a critique of all of
   its states.
   - A card for a command that leaves the sandbox, or runs in a wider one, says so in red

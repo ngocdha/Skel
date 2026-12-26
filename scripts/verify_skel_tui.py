@@ -442,13 +442,18 @@ def unread(start):
     """What the turn did not read before Esc is in the composer again, each time it was said."""
 
     def slowly(_request):
-        time.sleep(3)
+        time.sleep(10)
         return "Too late."
 
     s = start([slowly])
     s.until(READY)
     s.say("begin")
     s.until("Working")
+    # `Working` is drawn before the message is saved, and the model is asked after it.
+    # Stopped before that, "begin" comes back as well.
+    end = time.monotonic() + 15
+    while not s.server.requests and time.monotonic() < end:
+        s.pump(0.02)
     s.say("plum pie")
     s.say("plum pie")
     s.until("plum pie · Skel reads this next")

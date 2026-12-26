@@ -12,6 +12,7 @@ use pulldown_cmark::Options;
 use pulldown_cmark::Parser;
 use pulldown_cmark::Tag;
 
+use crate::printable::one_row;
 use crate::printable::printable;
 use crate::style;
 use crate::text;
@@ -440,7 +441,8 @@ impl Walker<'_> {
         }
         // Short, so that they pass neither for a frame that the code outgrew nor for the full rules
         // around the composer.
-        let label = printable(info);
+        // A tab in the name would make its row wider than it is counted.
+        let label = one_row(info);
         let named = columns(&label);
         let room = self.room().min(CODE.max(named + 5)).min(60);
         let rule = if label.is_empty() || named + 5 > room {

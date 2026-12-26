@@ -189,27 +189,35 @@ impl Session {
         if !self.elsewhere {
             return command("");
         }
-        // A name that a terminal cannot show as it is would be another one once copied.
-        match self.cwd.to_str().filter(|cwd| printable(cwd) == *cwd) {
-            Some(cwd) if !cwd.contains(['\n', '\t']) => command(&format!(" --cd {}", quoted(cwd))),
-            _ => format!("{} (from the session's folder)", command("")),
+        match self.folder() {
+            Some(cd) => command(&cd),
+            None => format!("{} (from the session's folder)", command("")),
         }
+    }
+
+    /// The option that names the session's folder. `None` for a name that a terminal cannot show
+    /// as it is: it would be another one once copied, and could drive the terminal.
+    fn folder(&self) -> Option<String> {
+        let cwd = self.cwd.to_str().filter(|cwd| printable(cwd) == *cwd)?;
+        (!cwd.contains(['\n', '\t'])).then(|| format!(" --cd {}", quoted(cwd)))
     }
 
     /// The command that begins another session like this one, in its folder.
     pub(crate) fn begin(&self) -> String {
         let profile = named(&self.profile);
         let more = self.options();
-        let cwd = quoted(&self.cwd.to_string_lossy());
+        let (cd, there) = match self.folder() {
+            Some(cd) => (cd, ""),
+            None => (String::new(), " (in the session's folder)"),
+        };
         if let Some(host) = &self.via {
-            return format!("skel --ssh {} {profile}{more} --cd {cwd}", quoted(host));
+            return format!("skel --ssh {} {profile}{more}{cd}{there}", quoted(host));
         }
         let detachable = if self.detachable { " --detachable" } else { "" };
-        let cd = match self.elsewhere {
-            true => format!(" --cd {cwd}"),
-            false => String::new(),
-        };
-        format!("skel {profile}{more}{detachable}{cd}")
+        match self.elsewhere {
+            true => format!("skel {profile}{more}{detachable}{cd}{there}"),
+            false => format!("skel {profile}{more}{detachable}"),
+        }
     }
 
     /// The command that ends the session while it runs without a terminal.
@@ -598,5 +606,33 @@ mod tests {
             ..own
         };
         assert_eq!(dashed.resume(), "skel resume --profile=-p abc");
+    }
+
+    #[test]
+    fn a_folder_that_a_terminal_cannot_show_is_not_named() {
+        for folder in ["/w\u{1b}]52;c;eA==\u{7}", "/w\nx", "/w\tx", "/w\u{202e}x"] {
+            let here = Session {
+                profile: "p".into(),
+                thread_id: "abc".into(),
+                cwd: folder.into(),
+                elsewhere: true,
+                ..Session::default()
+            };
+            let there = Session {
+                via: Some("box".into()),
+                ..here.clone()
+            };
+            let folder = "(from the session's folder)";
+            assert_eq!(
+                here.resume(),
+                format!("skel resume --profile p abc {folder}")
+            );
+            let folder = "(in the session's folder)";
+            assert_eq!(here.begin(), format!("skel --profile p {folder}"));
+            assert_eq!(
+                there.begin(),
+                format!("skel --ssh box --profile p {folder}")
+            );
+        }
     }
 }
