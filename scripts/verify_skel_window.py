@@ -23,26 +23,32 @@ import verify_skel_tui as tui
 from verify_skel_tui import ESCALATED, alive, call, require, run
 
 HELLO = {"hello": {"window": 1, "version": "test"}}
+# The window takes these on a thread of its own, and what it starts inherits that they are blocked.
+BLOCKED = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
 WAIT = "echo $$ > {0}.pid; echo ticking; exec sleep 60"
 
 
 class Engine:
     """`skel --window`, and the window's side of its pipe."""
 
-    def __init__(self, cli, root, server, hello=HELLO, env=None, cwd=None):
+    def __init__(self, cli, root, server, hello=HELLO, env=None, cwd=None, stderr=None):
         self.env = {**json.loads((root / "env.json").read_text()), **(env or {})}
         self.root, self.server = root, server
         self.cwd = cwd or root / "work"
         self.errors = open(root / f"errors-{time.monotonic_ns()}", "w+b")
         binary = cli if isinstance(cli, str) else cli.binary
-        self.process = subprocess.Popen(
-            [binary, "--window"],
-            cwd=root,
-            env=self.env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=self.errors,
-        )
+        before = signal.pthread_sigmask(signal.SIG_BLOCK, BLOCKED)
+        try:
+            self.process = subprocess.Popen(
+                [binary, "--window"],
+                cwd=root,
+                env=self.env,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=stderr or self.errors,
+            )
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, before)
         # As the helper that finds a command's process wants them.
         self.proc, self.found = self.process, []
         self.lines, self.seen, self.run = queue.Queue(), [], None
@@ -322,6 +328,8 @@ def left(start):
             e.process.send_signal(signal.SIGTERM)
         over = [own for kind, own in e.rest() if kind == "over"]
         require(over and over[0]["code"] == 130, (how, e.seen[-3:]))
+        why = {"nonsense": "is no message", "out of turn": "out of turn"}.get(how, "")
+        require(why in (over[0]["error"] or ""), (how, over))
         e.ends(130)
         gone(pid, f"{how}: the command in the background")
         require(not made(e, "never.txt"), f"{how}: an unanswered command ran")
@@ -366,6 +374,24 @@ def hung(start):
     gone(pid, "the command")
 
 
+def stuck(start):
+    """The window is killed while the engine hangs in its start, and so nobody reads its errors."""
+    reader, writer = os.pipe()
+    e = start(["Never."], stderr=writer)
+    os.close(writer)
+    # Whoever reads this waits for good.
+    os.mkfifo(Path(e.env["SKEL_HOME"]) / "auth.json")
+    e.say({"open": {"profile": "freehand", "folder": str(e.cwd), "resume": None,
+                    "team_credits_disabled": False, "chatgpt_account": None}})
+    time.sleep(1.5)
+    require(e.process.poll() is None, "it did not hang")
+    os.close(reader)
+    e.leave()
+    begun = time.monotonic()
+    e.ends(1, timeout=35)
+    require(time.monotonic() - begun > 10, "it ended by itself, so this shows nothing")
+
+
 def killed(start):
     """The engine itself is killed, and has no word in what becomes of its commands."""
     e = start([
@@ -379,6 +405,10 @@ def killed(start):
     e.answer(e.until("ask")["id"], True)
     e.until("turn_ended")
     pids = {name: e.pid_in(name) for name in ("piped", "tty", "bare")}
+    for name, pid in {"engine": e.process.pid, **pids}.items():
+        status = Path(f"/proc/{pid}/status").read_text()
+        blocked = int(status.split("SigBlk:")[1].split()[0], 16)
+        require(not any(blocked >> (own - 1) & 1 for own in BLOCKED), f"{name} hears no signal")
     e.process.kill()
     for name, pid in pids.items():
         gone(pid, f"the {name} command", 8)
@@ -393,6 +423,7 @@ CASES = {
     "left": left,
     "early": early,
     "hung": hung,
+    "stuck": stuck,
     "killed": killed,
 }
 

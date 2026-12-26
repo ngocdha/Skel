@@ -26,8 +26,10 @@ use crate::app::Dialog;
 use crate::app::Next;
 
 pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
-    let Some(Dialog::Leave(next)) = &app.dialog else {
-        return vec![];
+    let next = match &app.dialog {
+        None => return vec![],
+        Some(Dialog::Link(url)) => return link(p, url, cx),
+        Some(Dialog::Leave(next)) => next,
     };
     let k = &kit(p);
     let runs = app.talk.as_ref().is_some_and(|talk| talk.running());
@@ -96,4 +98,61 @@ pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         dialog_window(cx, 1.0),
         card,
     )
+}
+
+/// Where a link of the model's leads, before anything opens it.
+fn link(p: &Pal, url: &str, cx: &Cx<App>) -> Vec<El> {
+    let k = &kit(p);
+    let close = |app: &mut App, tx: &mut Tx| {
+        app.dialog = None;
+        tx.instant();
+    };
+    let own = url.to_owned();
+    let open = button("Open in the browser", ButtonVariant::Contrast)
+        .on_press(move |app: &mut App, tx: &mut Tx| {
+            app.dialog = None;
+            let _ = tx.open_url(&own);
+            tx.instant();
+        })
+        .build(k)
+        .key("link-open");
+    let cancel = button("Cancel", ButtonVariant::Ghost)
+        .on_press(close)
+        .build(k)
+        .key("link-cancel")
+        .autofocus();
+    let title = "Open this address?";
+    let card = dialog_card(p, DialogKind::Form)
+        .key("link")
+        .role("alertdialog")
+        .label(title)
+        .described_by("link-address")
+        .modal_tx(true, close)
+        .child(
+            col()
+                .w_full()
+                .padding(16.0)
+                .gap(6.0)
+                .child(text(title).font(BODY_MED).color(p.text))
+                .child(
+                    text(url.to_owned())
+                        .key("link-address")
+                        .font(opencode_ui::style::CODE)
+                        .color(p.info)
+                        .wrap_anywhere()
+                        .selectable(true)
+                        .w_full(),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .padding(16.0)
+                .gap(8.0)
+                .child(spacer())
+                .child(cancel)
+                .child(open),
+        );
+    let window = dialog_window(cx, 1.0);
+    sized_modal("link", p, DialogSize::Normal, Fit::Content, window, card)
 }

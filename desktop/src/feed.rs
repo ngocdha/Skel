@@ -4,6 +4,7 @@
 //! that the view knows what changed. Nothing here is sent anywhere.
 
 use std::collections::BTreeMap;
+use std::collections::VecDeque;
 use std::path::Path;
 
 use opencode_kit::model::Message;
@@ -20,6 +21,7 @@ use skel_events::Finish;
 use skel_events::Piece;
 use skel_events::Said;
 use skel_events::Tool;
+use skel_events::one_row;
 use skel_events::printable;
 
 /// The most of a running command's output that is drawn: its end, which is what one looks at.
@@ -38,6 +40,8 @@ pub struct Feed {
     /// The message that takes what the model writes, while it can.
     step: Option<Step>,
     calls: BTreeMap<String, Call>,
+    /// Older context is being replaced.
+    compacting: bool,
 }
 
 #[derive(Default)]
@@ -45,12 +49,13 @@ struct Step {
     id: String,
     texts: usize,
     thoughts: usize,
-    /// The text or thought being written.
+    /// The thought or answer being written.
     open: Option<Open>,
+    /// Those of the response that comes now which are whole as far as the preview goes, in their
+    /// order. The engine tells all of it once more, and each then takes the engine's words.
+    previewed: VecDeque<Open>,
     /// It called a tool, so the next words are those of another response.
     called: bool,
-    /// The last thought is only a preview so far, and an answer stands under it.
-    thought_previewed: bool,
 }
 
 struct Open {
@@ -95,6 +100,7 @@ impl Feed {
             ids: 0,
             step: None,
             calls: BTreeMap::new(),
+            compacting: false,
         }
     }
 
@@ -179,6 +185,7 @@ impl Feed {
                 self.close();
                 self.end_step(None);
                 let id = self.id("compaction");
+                self.compacting = true;
                 self.put(
                     "session.compaction.started",
                     json!({"inputID": id, "reason": "auto"}),
@@ -360,86 +367,109 @@ impl Feed {
             self.close();
             self.end_step(None);
         }
-        let step = self.step();
-        if let Some(open) = self.open()
-            && open.thought != thought
-        {
-            let previews = open.counted.is_none();
-            if previews && counts && thought {
-                // The engine tells the whole response from its start, and this thought stands
-                // above the previewed answer already.
-                self.thought_counts();
-                return;
-            }
+        self.step();
+        let goes_on = self
+            .open()
+            .is_some_and(|open| open.thought == thought && open.counted.is_some() == counts);
+        if !goes_on {
             self.close();
-            if let Some(step) = &mut self.step {
-                step.thought_previewed = previews && !thought;
-            }
-        }
-        let kind = if thought { "reasoning" } else { "text" };
-        if let Some(step) = &mut self.step
-            && step.open.is_none()
-        {
-            let of_kind = if thought {
-                &mut step.thoughts
-            } else {
-                &mut step.texts
-            };
-            let ordinal = *of_kind;
-            *of_kind += 1;
-            step.open = Some(Open {
-                thought,
-                ordinal,
-                drawn: String::new(),
-                counted: None,
-            });
-            let id = step.id.clone();
-            self.put(
-                &format!("session.{kind}.started"),
-                json!({"assistantMessageID": id, "ordinal": ordinal}),
-            );
-            if counts && let Some(open) = self.open() {
-                open.counted = Some(String::new());
+            // The first counted words are those of the first that was previewed, and so on.
+            let adopted = counts && self.adopt(thought);
+            if !adopted {
+                self.begin(thought, counts);
             }
         }
         let Some(open) = self.open() else { return };
-        let ordinal = open.ordinal;
-        if counts {
-            let previewed = open.counted.is_none();
-            open.counted.get_or_insert_default().push_str(text);
-            if previewed {
-                // The preview showed it already. The end puts the engine's own words there.
+        if let Some(counted) = &mut open.counted {
+            counted.push_str(text);
+            // The preview showed it already, and its end puts the engine's own words there.
+            if !open.drawn.is_empty() && open.drawn.starts_with(counted.as_str()) {
                 return;
             }
         }
-        open.drawn.push_str(text);
-        let delta = shown(text);
+        self.draw(text);
+    }
+
+    /// Begins a thought or an answer.
+    fn begin(&mut self, thought: bool, counts: bool) {
+        let Some(step) = &mut self.step else { return };
+        let of_kind = if thought {
+            &mut step.thoughts
+        } else {
+            &mut step.texts
+        };
+        let ordinal = *of_kind;
+        *of_kind += 1;
+        step.open = Some(Open {
+            thought,
+            ordinal,
+            drawn: String::new(),
+            counted: counts.then(String::new),
+        });
+        let id = step.id.clone();
         self.put(
-            &format!("session.{kind}.delta"),
-            json!({"assistantMessageID": step, "ordinal": ordinal, "delta": delta}),
+            &format!("session.{}.started", kind(thought)),
+            json!({"assistantMessageID": id, "ordinal": ordinal}),
         );
+    }
+
+    /// Goes on with the next one that was previewed, which the engine tells now. Where the engine
+    /// tells something else, the preview was wrong, and all of it goes.
+    fn adopt(&mut self, thought: bool) -> bool {
+        let Some(step) = &mut self.step else {
+            return false;
+        };
+        if step
+            .previewed
+            .front()
+            .is_none_or(|next| next.thought != thought)
+        {
+            self.forget_previews();
+            return false;
+        }
+        let mut next = step.previewed.pop_front();
+        if let Some(next) = &mut next {
+            next.counted = Some(String::new());
+        }
+        step.open = next;
+        true
+    }
+
+    fn draw(&mut self, text: &str) {
+        let Some(step) = &mut self.step else { return };
+        let Some(open) = &mut step.open else { return };
+        let had = open.drawn.len();
+        match &open.counted {
+            // Only what the preview has not shown.
+            Some(counted) if counted.starts_with(open.drawn.as_str()) => {
+                open.drawn.clone_from(counted);
+            }
+            Some(_) if had > 0 => return,
+            _ => open.drawn.push_str(text),
+        }
+        let delta = shown(&open.drawn[had..]);
+        let event = json!({
+            "assistantMessageID": step.id, "ordinal": open.ordinal, "delta": delta,
+        });
+        let name = format!("session.{}.delta", kind(open.thought));
+        self.put(&name, event);
     }
 
     fn open(&mut self) -> Option<&mut Open> {
         self.step.as_mut()?.open.as_mut()
     }
 
-    fn thought_counts(&mut self) {
-        if let Some(step) = &mut self.step {
-            step.thought_previewed = false;
-        }
-    }
-
     /// The answer, whole.
     fn answer(&mut self, text: &str) {
-        let open = self.open().is_some_and(|open| !open.thought);
-        if !open {
+        let counts = self
+            .open()
+            .is_some_and(|open| !open.thought && open.counted.is_some());
+        if !counts {
             self.words(false, "", true);
         }
         if let Some(open) = self.open() {
             open.counted = Some(text.into());
         }
-        self.thought_counts();
         self.close();
     }
 
@@ -447,64 +477,61 @@ impl Feed {
     fn close(&mut self) {
         let Some(step) = &mut self.step else { return };
         let Some(open) = step.open.take() else { return };
-        let id = step.id.clone();
-        let kind = if open.thought { "reasoning" } else { "text" };
+        let words = open.counted.as_ref().unwrap_or(&open.drawn);
         // Without its words the view would take them for none.
-        let text = shown(&open.counted.unwrap_or(open.drawn));
-        self.put(
-            &format!("session.{kind}.ended"),
-            json!({"assistantMessageID": id, "ordinal": open.ordinal, "text": text}),
-        );
+        let event = json!({
+            "assistantMessageID": step.id, "ordinal": open.ordinal, "text": shown(words),
+        });
+        let name = format!("session.{}.ended", kind(open.thought));
+        if open.counted.is_none() {
+            step.previewed.push_back(open);
+        }
+        self.put(&name, event);
     }
 
     /// A preview that the engine never counted is over. What the person could read of an answer
     /// stays if it is `kept`, and says that it is no part of the conversation.
     fn uncounted(&mut self, kept: bool) {
-        let open = self.open().filter(|open| open.counted.is_none());
-        let read = open
-            .as_ref()
-            .is_some_and(|open| !open.thought && !open.drawn.trim().is_empty());
-        let open = open.map(|open| (open.thought, open.ordinal));
-        if kept && read {
+        if self.open().is_some_and(|open| open.counted.is_none()) {
             self.close();
+        }
+        let Some(step) = &mut self.step else { return };
+        let read = |own: &Open| !own.thought && !own.drawn.trim().is_empty();
+        if kept && step.previewed.iter().any(read) {
+            step.previewed.clear();
             self.note("Cut off · Skel will not remember this answer");
             return;
         }
-        let Some(step) = &mut self.step else { return };
-        let above = std::mem::take(&mut step.thought_previewed);
-        let above = above.then(|| (true, step.thoughts.saturating_sub(1)));
-        if open.is_some() {
-            step.open = None;
-        }
-        for (thought, ordinal) in open.into_iter().chain(above) {
-            self.forget(thought, ordinal);
-        }
+        self.forget_previews();
     }
 
-    /// Takes a thought or an answer of the step out again.
-    fn forget(&mut self, thought: bool, ordinal: usize) {
+    /// Takes out again what was only previewed.
+    fn forget_previews(&mut self) {
         let Some(step) = &mut self.step else { return };
-        // Those after it, of which there are none, would count from here.
-        if thought {
-            step.thoughts = ordinal;
-        } else {
-            step.texts = ordinal;
-        }
-        let id = step.id.clone();
-        let mut last = self.transcript.messages.iter_mut().rev();
-        if let Some(Message::Assistant(own)) = last.find(|message| message.id() == id) {
-            let mut seen = 0;
-            own.parts.retain(|part| {
-                let same = match part {
-                    Part::Text { .. } => !thought,
-                    Part::Reasoning { .. } => thought,
-                    Part::Tool(_) => false,
-                };
-                seen += usize::from(same);
-                !(same && seen == ordinal + 1)
-            });
-            self.transcript.bump_structural_rev();
-            self.rev += 1;
+        // From the last, so that the ones before it keep their numbers.
+        while let Some(own) = step.previewed.pop_back() {
+            let of_kind = if own.thought {
+                &mut step.thoughts
+            } else {
+                &mut step.texts
+            };
+            *of_kind = own.ordinal;
+            let mut last = self.transcript.messages.iter_mut().rev();
+            let message = last.find(|message| message.id() == step.id);
+            if let Some(Message::Assistant(message)) = message {
+                let mut seen = 0;
+                message.parts.retain(|part| {
+                    let same = match part {
+                        Part::Text { .. } => !own.thought,
+                        Part::Reasoning { .. } => own.thought,
+                        Part::Tool(_) => false,
+                    };
+                    seen += usize::from(same);
+                    !(same && seen == own.ordinal + 1)
+                });
+                self.transcript.bump_structural_rev();
+                self.rev += 1;
+            }
         }
     }
 
@@ -524,13 +551,7 @@ impl Feed {
             "session.tool.called",
             json!({"assistantMessageID": step, "id": id, "name": name, "input": input}),
         );
-        if let Tool::Patch { changes } = tool {
-            let metadata = json!({"files": files(changes)});
-            self.put(
-                "session.tool.progress",
-                json!({"assistantMessageID": step, "id": id, "metadata": metadata}),
-            );
-        }
+        // The view tells a change as made as soon as it has its lines, so they come at its end.
         self.ids += 1;
         let call = Call {
             at: self.ids,
@@ -645,6 +666,7 @@ impl Feed {
     }
 
     fn compacted(&mut self, how: Compacted, summary: Option<&str>) {
+        self.compacting = false;
         let what = match how {
             Compacted::Checkpoint => "The model's own summary replaced the older conversation.",
             Compacted::Summary => "A summary replaced the older conversation.",
@@ -664,6 +686,10 @@ impl Feed {
     fn ended(&mut self, end: End) {
         self.uncounted(end != End::Done);
         self.close();
+        if std::mem::take(&mut self.compacting) {
+            let error = json!({"type": "aborted", "message": "Stopped"});
+            self.put("session.compaction.failed", json!({"error": error}));
+        }
         // A call that the turn's end cut off never says how it ended.
         let calls = std::mem::take(&mut self.calls).into_iter();
         let (background, cut): (BTreeMap<_, _>, BTreeMap<_, _>) =
@@ -718,6 +744,10 @@ impl Call {
     }
 }
 
+fn kind(thought: bool) -> &'static str {
+    if thought { "reasoning" } else { "text" }
+}
+
 /// What a call does, on one row.
 pub fn told(tool: &Tool) -> String {
     let one = |text: &str| skel_events::one_row(text.trim());
@@ -754,12 +784,13 @@ fn named(tool: &Tool) -> (String, Value) {
             ("read".into(), input)
         }
         Tool::Patch { .. } => ("apply_patch".into(), json!({})),
-        // The view has pictures and forms of its own for some names, and takes one with a dot for
-        // a server's tool. The model can call any name, so it is drawn as no more than a name.
-        Tool::Other { name, detail } => (
-            format!("{}()", printable(name).replace('.', "·")),
-            json!({"description": printable(detail)}),
-        ),
+        // The view has pictures and forms of its own for some names, and shows of no other what it
+        // returned. So these are drawn as commands, each behind a mark that no command begins
+        // with: a wait returns what a server printed, and the model goes by that.
+        Tool::Other { name, detail } => {
+            let said = format!("# {} {}", one_row(name), printable(detail));
+            ("shell".into(), json!({"command": said.trim_end()}))
+        }
     }
 }
 

@@ -58,6 +58,39 @@ pub enum Line {
     },
 }
 
+impl std::fmt::Display for Line {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Command(own) | Self::File(own) | Self::Place(own) => f.write_str(own),
+            Self::Same(own) => write!(f, " {own}"),
+            Self::Added(own) => write!(f, "+{own}"),
+            Self::Removed(own) => write!(f, "-{own}"),
+            Self::Fact { name, value, .. } => write!(f, "{name}: {value}"),
+        }
+    }
+}
+
+/// The spaces in a row that are still drawn as they are. More could push what comes after them out
+/// of sight, or be lost where a line wraps.
+const SPACES: usize = 8;
+
+/// `line` with every long gap in it told by its length. The start of a line is left as it is.
+fn gaps(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = rest.find([' ', '\t']) {
+        let after = rest[at..].trim_start_matches([' ', '\t']);
+        let gap = &rest[at..rest.len() - after.len()];
+        out.push_str(&rest[..at]);
+        match gap.len() > SPACES && !out.is_empty() {
+            true => out.push_str(&format!(" ‹{} spaces› ", gap.len())),
+            false => out.push_str(gap),
+        }
+        rest = after;
+    }
+    out + rest
+}
+
 /// All that `ask` says, in lines. Nothing is left out: what a person allows has to be there.
 pub fn lines(ask: &Ask, cwd: &Path) -> Vec<Line> {
     let mut out = vec![];
@@ -106,12 +139,14 @@ fn changed(change: &Change, cwd: &Path, out: &mut Vec<Line>) {
         "{file}{moved} · {what} · +{added} −{removed}"
     )));
     match &change.edit {
-        Edit::Added(text) => out.extend(text.lines().map(|own| Line::Added(printable(own)))),
-        Edit::Removed(text) => out.extend(text.lines().map(|own| Line::Removed(printable(own)))),
+        Edit::Added(text) => out.extend(text.lines().map(|own| Line::Added(gaps(&printable(own))))),
+        Edit::Removed(text) => {
+            out.extend(text.lines().map(|own| Line::Removed(gaps(&printable(own)))))
+        }
         Edit::Changed(diff) => {
             let hunks = diff.find("@@").map_or("", |at| &diff[at..]);
             out.extend(hunks.lines().map(|line| {
-                let rest = |own: &str| printable(own);
+                let rest = |own: &str| gaps(&printable(own));
                 match (line.strip_prefix('+'), line.strip_prefix('-')) {
                     (Some(own), _) => Line::Added(rest(own)),
                     (_, Some(own)) => Line::Removed(rest(own)),
@@ -136,6 +171,8 @@ pub struct Card {
     from: Option<f64>,
     /// All of the request has been on the screen.
     seen: bool,
+    /// The person moved the mark. Until then a draft that waits may be what Enter is meant for.
+    pub moved: bool,
 }
 
 /// What the person did to a card.
@@ -147,8 +184,6 @@ pub enum Key {
     Escape,
     /// The number of an answer, from one.
     Digit(usize),
-    /// No, and the turn stops.
-    Stop,
     Other,
 }
 
@@ -174,6 +209,7 @@ impl Card {
             saying: false,
             from: None,
             seen: false,
+            moved: false,
         }
     }
 
@@ -237,21 +273,27 @@ impl Card {
     }
 
     pub fn key(&mut self, key: Key, now: f64) -> Took {
-        if key == Key::Stop {
-            return Took::Answers(vec![self.answer(false, false, None), Request::Interrupt]);
+        // They said no already, and only write what to do instead.
+        if self.saying && key != Key::Escape {
+            return Took::Nothing;
         }
         if self.settling(now) {
             self.disturbed(now);
             return Took::Nothing;
         }
+        if self.saying {
+            self.saying = false;
+            return Took::Moved;
+        }
         let last = self.offered().len() - 1;
+        self.moved |= matches!(key, Key::Up | Key::Down);
         match key {
             Key::Up => self.at = self.at.saturating_sub(1),
             Key::Down => self.at = (self.at + 1).min(last),
             Key::Enter => return self.choose(self.at, now),
             Key::Escape => return self.choose(1, now),
             Key::Digit(own @ 1..) if own <= last + 1 => return self.choose(own - 1, now),
-            Key::Digit(_) | Key::Other | Key::Stop => return Took::Nothing,
+            Key::Digit(_) | Key::Other => return Took::Nothing,
         }
         Took::Moved
     }
@@ -260,6 +302,9 @@ impl Card {
     pub fn choose(&mut self, at: usize, now: f64) -> Took {
         if self.settling(now) {
             self.disturbed(now);
+            return Took::Nothing;
+        }
+        if self.saying {
             return Took::Nothing;
         }
         let Some(choice) = self.offered().get(at) else {
@@ -362,10 +407,23 @@ mod tests {
     }
 
     #[test]
-    fn a_no_and_a_stop_counts_at_once() {
-        let mut card = card(&[], None);
-        let stop = Took::Answers(vec![says(false, false, None), Request::Interrupt]);
-        assert_eq!(card.key(Key::Stop, 0.0), stop);
+    fn who_writes_what_to_do_instead_has_said_no() {
+        let mut card = ready(&[], Some("this same command"));
+        assert_eq!(card.key(Key::Digit(3), 1.0), Took::Asks);
+        for key in [
+            Key::Digit(1),
+            Key::Digit(4),
+            Key::Enter,
+            Key::Up,
+            Key::Other,
+        ] {
+            assert_eq!(card.key(key, 9.0), Took::Nothing, "{key:?}");
+        }
+        assert_eq!(card.choose(0, 9.0), Took::Nothing);
+        // Escape brings the answers back, and answers nothing itself.
+        assert_eq!(card.key(Key::Escape, 9.0), Took::Moved);
+        assert!(!card.saying);
+        assert!(matches!(card.key(Key::Digit(1), 9.0), Took::Answers(_)));
     }
 
     #[test]
@@ -516,5 +574,15 @@ mod tests {
             lines(&wants, Path::new("/w")),
             [plain("network", "on", true), plain("reason", "x", false)]
         );
+    }
+
+    #[test]
+    fn a_long_gap_cannot_hide_what_comes_after_it() {
+        let wide = format!("rm -rf ./build{}~/Documents", " ".repeat(90));
+        assert_eq!(gaps(&wide), "rm -rf ./build ‹90 spaces› ~/Documents");
+        assert_eq!(gaps("ls\t\t\t\t\t\t\t\t\t;x"), "ls ‹9 spaces› ;x");
+        for plain in ["", "a b", "            indented", "a        b", "end   "] {
+            assert_eq!(gaps(plain), plain);
+        }
     }
 }

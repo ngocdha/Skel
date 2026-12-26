@@ -50,6 +50,7 @@ use crate::chatgpt;
 use crate::claude;
 use crate::config;
 use crate::sessions;
+use crate::terminal::complain;
 
 /// The hidden first argument of an engine.
 const WINDOW: &str = "--window";
@@ -60,6 +61,9 @@ const READS: Duration = Duration::from_secs(2);
 /// How long the engine may outlive the window. It is more than a session takes to end: Core gets
 /// ten seconds, and the turn before it three.
 const OUTLIVES: Duration = Duration::from_secs(20);
+
+/// Why nothing more is heard of the window, where that is more than that it left.
+static FAULT: Mutex<Option<String>> = Mutex::new(None);
 
 /// The window's pipe, once it is off the streams that others use.
 static PIPE: Mutex<Option<(File, File)>> = Mutex::new(None);
@@ -80,8 +84,14 @@ pub fn prepare() -> anyhow::Result<()> {
         }
     };
     let pipe = (own(0)?, own(1)?);
-    // SAFETY: each call takes descriptors that are open.
+    // SAFETY: each call takes descriptors that are open, and the set is filled before it is used.
     unsafe {
+        // The window takes its signals on a thread of its own and so blocks them, which its children
+        // inherit. Here they have to reach this process, and every command that it starts.
+        let mut none: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut none);
+        let let_in = libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+        ensure!(let_in == 0, "let the signals in");
         ensure!(libc::dup2(null.as_raw_fd(), 0) == 0, "let go of the input");
         // What is printed by mistake goes where errors do.
         ensure!(libc::dup2(2, 1) == 1, "let go of the output");
@@ -128,7 +138,7 @@ fn listen(from: File) -> anyhow::Result<Ups> {
                     }
                     Ok(None) => break,
                     Err(err) => {
-                        eprintln!("skel: what the window said is no message: {err}");
+                        fault(format!("what the window said is no message: {err}"));
                         break;
                     }
                 }
@@ -137,11 +147,22 @@ fn listen(from: File) -> anyhow::Result<Ups> {
             // The session ends by itself now. Should anything keep it from that, nobody is left
             // to notice.
             std::thread::sleep(OUTLIVES);
-            eprintln!("skel: the session did not end after its window did");
-            std::process::exit(1);
+            complain("skel: the session did not end after its window did");
+            // SAFETY: it ends this process, whatever the other threads do or hold.
+            unsafe { libc::_exit(1) };
         })
         .context("listen to the window")?;
     Ok(heard)
+}
+
+/// Remembers what was wrong, for the session's last word. It is said on the error output too, which
+/// can be gone by now.
+fn fault(why: String) {
+    complain(&format!("skel: {why}"));
+    FAULT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert(why);
 }
 
 /// Writes to the window on a thread of its own, so that a window that hangs cannot hold up a
@@ -197,6 +218,8 @@ pub async fn serve(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
     };
     let exit = result.as_ref().err().map(Exit::of);
     let (code, error) = exit.map_or((0, None), |exit| (exit.code, exit.error));
+    let fault = FAULT.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let error = fault.or(error);
     downs.say(Down::Over { code, error });
     drop(downs);
     // The session may still hold the other end for a moment, but not after this.
@@ -407,7 +430,7 @@ impl Front {
                         Wanted::Request(request) => send(request),
                         Wanted::Stale => {}
                         Wanted::Nonsense => {
-                            eprintln!("skel: the window said something out of turn");
+                            fault("the window said something out of turn".into());
                             break;
                         }
                     }

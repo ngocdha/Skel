@@ -17,7 +17,8 @@ your desktop session for the entry to work. To remove it, delete `skel-desktop` 
 `~/.local/bin`, `~/.local/share/applications` and `~/.local/share/icons/hicolor`, and
 `~/.config/skel-desktop.json`.
 
-It runs on Wayland and X11, and draws on the processor where there is no Vulkan driver.
+It is tested on Wayland with a Vulkan driver. Rune also has X11 and drawing on the processor, which
+nobody has tried with it yet.
 
 ## Use
 
@@ -30,13 +31,16 @@ Start it from your desktop, or with `skel-desktop [FOLDER]`. Choose a folder and
 | Enter, Shift+Enter | send, or begin a new line |
 | Esc | stop the turn, or say no to a question |
 | ↑ ↓ | earlier messages; the first ↑ takes back one that was not sent yet |
-| 1 to 4, or arrows and Enter | answer a question |
+| 1 to 4, or arrows and Enter | answer a question, while its card has the keys |
+| Page Up, Page Down | read on in a question |
 | Ctrl+N, Ctrl+B, Ctrl+D | new session, list of sessions, changes |
 | Ctrl+L, Ctrl+Q | write, quit |
 
 - **Questions** follow the rules of the [terminal interface](README.md#use-the-terminal-interface).
   An answer counts half a second after the question was on the screen, and a yes only once you have
-  scrolled through all of it.
+  scrolled through all of it. If you are writing a message, the keys stay with that. Click an answer,
+  or press Esc to say no.
+- **Links** in an answer show their whole address and ask before they open.
 - **Closing the window** stops the turn and its commands, and saves the session. It asks first if
   something runs.
 - **Keys of servers.** A program that is started from the desktop does not see what your shell

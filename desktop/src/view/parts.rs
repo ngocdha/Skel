@@ -64,7 +64,7 @@ pub fn quiet_button(p: &Pal, key: &'static str, words: String) -> El {
         .key(key)
         .role("button")
         .label(words.clone())
-        .h(22.0)
+        .h(24.0)
         .px(6.0)
         .radius(6.0)
         .center_y()

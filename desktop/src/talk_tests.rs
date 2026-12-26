@@ -35,8 +35,8 @@ fn says(text: &str) -> Act {
     Act::Send(Request::Say(text.into()))
 }
 
-fn back(text: &str) -> Act {
-    Act::GiveBack(text.into())
+fn back(texts: &[&str]) -> Act {
+    Act::GiveBack(texts.iter().map(ToString::to_string).collect())
 }
 
 /// Everything that the events lead to.
@@ -87,9 +87,9 @@ fn a_held_message_can_be_taken_back() {
 #[test]
 fn what_a_turn_did_not_read_comes_back() {
     for (end, expected) in [
-        (End::Done, vec![says("held"), back("unread")]),
-        (End::Stopped, vec![back("unread"), back("held")]),
-        (End::Failed, vec![back("unread"), back("held")]),
+        (End::Done, vec![says("held"), back(&["unread"])]),
+        (End::Stopped, vec![back(&["unread", "held"])]),
+        (End::Failed, vec![back(&["unread", "held"])]),
     ] {
         let mut talk = talk();
         talk.say("unread".into());
@@ -110,7 +110,7 @@ fn a_refused_message_comes_back_once() {
         text: "a".into(),
         why: "no".into(),
     };
-    assert_eq!(after(&mut talk, [refused]), [back("a")]);
+    assert_eq!(after(&mut talk, [refused]), [back(&["a"])]);
     assert_eq!(talk.told, ["a"]);
 }
 
@@ -137,7 +137,7 @@ fn nothing_can_be_answered_once_the_engine_is_gone() {
     after(&mut talk, [Event::TurnStarted, ask(1), writes("x")]);
     talk.say("held".into());
     talk.told.push("told".into());
-    assert_eq!(talk.lost(3), [Act::Asked, back("told"), back("held")]);
+    assert_eq!(talk.lost(3), [Act::Asked, back(&["told", "held"])]);
     assert!(talk.front().is_none() && !talk.running());
     assert_eq!(talk.lost(4), []);
 }
@@ -272,4 +272,26 @@ fn a_session_that_is_opened_twice_has_two_transcripts() {
     let old = Talk::new(Run("3".into()), session, 1);
     assert!(old.notes.is_empty());
     assert!(format!("{:?}", old.feed.transcript().messages).contains("mind this"));
+}
+
+#[test]
+fn a_message_waits_while_room_is_made() {
+    let mut talk = talk();
+    assert_eq!(talk.compact(), [Act::Send(Request::Compact)]);
+    assert_eq!(talk.compact(), [], "once is enough");
+    // Before the engine says that it began, and after.
+    assert_eq!(talk.say("one".into()), []);
+    after(&mut talk, [Event::CompactStarted]);
+    assert_eq!(talk.say("two".into()), []);
+    let acts = after(&mut talk, [ends(End::Done, &[])]);
+    assert_eq!(acts, [says("one"), says("two")]);
+    // One that cannot begin gives them back.
+    talk.compact();
+    talk.say("three".into());
+    let error = Event::Error {
+        text: "no".into(),
+        cause: Cause::Other,
+    };
+    assert_eq!(after(&mut talk, [error]), [back(&["three"])]);
+    assert!(!talk.running());
 }

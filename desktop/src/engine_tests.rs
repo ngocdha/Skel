@@ -82,6 +82,9 @@ fn the_engine_is_the_one_beside_the_window_before_any_on_the_path() {
     let elsewhere = folder.path().join("skel-desktop");
     assert_eq!(find(None, Some(&elsewhere), path()), Ok(far.clone()));
     assert_eq!(find(Some(near.clone()), None, path()), Ok(near.clone()));
+    // One without a folder is that of this folder, and none on the path.
+    let named = find(Some("Cargo.toml".into()), None, path()).unwrap();
+    assert!(named.is_absolute() && named.is_file(), "{named:?}");
     // What was named is not there: no other is taken for it.
     assert!(find(Some(folder.path().join("no")), Some(&window), path()).is_err());
     let nowhere = [PathBuf::new(), ".".into(), "bin".into()];

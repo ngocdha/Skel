@@ -10,6 +10,7 @@ sent and what ran. No model or account is contacted. `--claude` takes a build of
 """
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -161,7 +162,9 @@ class Person:
     def quits(self, how):
         """The window goes, and with it every process it had."""
         engines = self.engines()
-        how()
+        # It can be gone before it says that it took the key.
+        with contextlib.suppress(OSError, RuntimeError):
+            how()
         require(self.w.process.wait(30) is not None, "the window stays")
         for pid in engines:
             self.until(lambda pid=pid: not alive(pid), "an engine to end")
@@ -228,6 +231,10 @@ def approvals(p):
     p.asked()
     p.sees("outside")
     p.pictures("approval")
+    if p.options.pictures:
+        # The menu has the keys since then. An arrow brings them back to the card.
+        p.keys("Down", "Up")
+        p.asked()
     # The mark is on No, since a yes gives the sandbox up. A letter answers nothing and is kept.
     p.keys("Enter")
     p.until(lambda: len(p.server.requests) == 2, "the first no")
@@ -354,6 +361,64 @@ def lost(p):
     require(not p.made("never.txt"), "it ran without a yes")
 
 
+def outlived(p):
+    """The engine is killed, and what was allowed outside the sandbox ends with it."""
+    p.server.script = [run(WAIT.format("bare"), "call_1", yield_time_ms=300, **ESCALATED), "It runs."]
+    p.open()
+    p.start()
+    p.say("serve")
+    p.asked()
+    p.keys("1")
+    p.sees("It runs.")
+    pid = p.pid_in("bare")
+    p.until(lambda: len(p.engines()) == 1, "one engine")
+    os.kill(p.engines()[0], signal.SIGKILL)
+    p.there("over-resume")
+    p.until(lambda: not alive(pid), "the command to end", 8)
+
+
+def frozen(p):
+    """The engine hangs. The window goes all the same, and takes it along."""
+    p.server.script = ["Hello."]
+    p.open()
+    p.start()
+    p.say("hi")
+    p.sees("Hello.")
+    p.gone(text="Working")
+    p.until(lambda: len(p.engines()) == 1, "one engine")
+    [engine] = p.engines()
+    os.kill(engine, signal.SIGSTOP)
+    with contextlib.suppress(OSError, RuntimeError):
+        p.keys("cmd+q")
+    require(p.w.process.wait(40) is not None, "the window stays")
+    p.until(lambda: not alive(engine), "the engine to end")
+
+
+def switch(p):
+    """From one session to another and back."""
+    p.server.script = ["To the first.", "To the second."]
+    p.open()
+    p.start()
+    p.say("first one")
+    p.sees("To the first.")
+    p.gone(text="Working")
+    p.tap("new-session")
+    p.start()
+    p.say("second one")
+    p.sees("To the second.")
+    p.gone(text="Working")
+
+    def row(text):
+        found = [own for own in p.shown(role="button") if (own["key"] or "").startswith("saved-")]
+        return next((own for own in found if text in own["label"]), None)
+
+    for words, answer in (("first one", "To the first."), ("second one", "To the second.")):
+        p.until(lambda words=words: row(words) and "elsewhere" not in row(words)["label"], words)
+        p.w.tap(row(words)["key"])
+        p.sees(answer)
+        p.there("prompt")
+
+
 def ended(p):
     """SIGTERM ends the window in order."""
     p.server.script = [run(WAIT.format("cmd"), "call_1")]
@@ -423,6 +488,9 @@ CASES = {
     "interrupt": interrupt,
     "background": background,
     "lost": lost,
+    "outlived": outlived,
+    "frozen": frozen,
+    "switch": switch,
     "ended": ended,
     "failures": failures,
     "themes": themes,

@@ -34,6 +34,7 @@ use skel_events::window::Confirms;
 use skel_events::window::Down;
 use skel_events::window::Home;
 use skel_events::window::Listed;
+use skel_events::window::MOST_UP;
 use skel_events::window::Open;
 use skel_events::window::Profile;
 use skel_events::window::Run;
@@ -80,6 +81,8 @@ pub enum Stage {
 pub enum Dialog {
     /// A turn runs, and would be stopped.
     Leave(Next),
+    /// The model wrote a link, whose words can name another place than it opens.
+    Link(String),
 }
 
 /// What comes after the session that is left.
@@ -103,8 +106,9 @@ pub enum Known<T> {
 pub struct Form {
     pub folder: TextEdit,
     pub profile: Option<String>,
-    /// The person says that paid usage is off for the account. For one session, and never kept.
-    pub confirmed: bool,
+    /// The account that the person says has paid usage off: the profile, and the label it was shown
+    /// with. For one session, and never kept.
+    pub confirmed: Option<(String, Option<String>)>,
     /// The saved session to go on with.
     pub resume: Option<Listed>,
 }
@@ -147,6 +151,10 @@ pub struct App {
     after: Option<Next>,
     pub dialog: Option<Dialog>,
 
+    /// What the person wrote is more than the engine takes at once.
+    pub too_long: bool,
+    /// The question has the keys.
+    pub card_has_keys: bool,
     /// What to do instead, where the person says no to a question.
     pub why: TextEdit,
     pub branch: Option<String>,
@@ -157,6 +165,8 @@ pub struct App {
     pub changes_shown: DiffDocState,
     title: String,
     focused: bool,
+    /// Something lay over the session when it was looked at last.
+    covered: bool,
     /// The events of a made-up session that are yet to come, and when the next one does.
     coming: VecDeque<skel_events::Event>,
     next_comes: f64,
@@ -188,7 +198,7 @@ impl App {
             form: Form {
                 folder: TextEdit::new(folder.unwrap_or_default()),
                 profile: prefs.profile.clone(),
-                confirmed: false,
+                confirmed: None,
                 resume: None,
             },
             prefs,
@@ -209,6 +219,8 @@ impl App {
             leaving: false,
             after: None,
             dialog: None,
+            too_long: false,
+            card_has_keys: false,
             why: TextEdit::new(""),
             branch: None,
             side: None,
@@ -216,6 +228,7 @@ impl App {
             changes_shown: DiffDocState::new(vec![]),
             title: String::new(),
             focused: true,
+            covered: false,
             coming: VecDeque::new(),
             next_comes: 0.0,
         }
@@ -271,6 +284,16 @@ impl App {
     pub fn toggle_side(&mut self, tx: &mut Tx) {
         self.side = Some(!self.side_open());
         tx.instant();
+    }
+
+    /// Whether something lies over the session, and with it over a question there.
+    pub fn covered(&self) -> bool {
+        let beside = self.changes || self.side_open();
+        self.dialog.is_some()
+            || self.popup.is_open()
+            || self.view.diagram.is_open()
+            || self.view.media.viewing.is_some()
+            || !self.wide() && beside
     }
 
     // ---- questions -------------------------------------------------------------------------
@@ -332,6 +355,10 @@ impl App {
                 }
                 Word::Says(Down::Standing { profile, standing }) => {
                     self.questions = self.questions.saturating_sub(1);
+                    // It may be another account than the one that was confirmed.
+                    if self.form.profile.as_ref() == Some(&profile) {
+                        self.form.confirmed = None;
+                    }
                     self.standings.insert(profile, Known::Is(standing));
                 }
                 Word::Says(Down::Over { error, .. }) => self.desk_failed(error),
@@ -384,6 +411,10 @@ impl App {
 
     /// A profile that is not there any more cannot be the chosen one.
     fn settle_form(&mut self, home: &Home) {
+        // A session that goes on needs the one it was made with, and no other.
+        if self.form.resume.is_some() {
+            return;
+        }
         let there = |name: &String| home.profiles.iter().any(|own| own.name == *name);
         if !self.form.profile.as_ref().is_some_and(there) {
             let first = home.profiles.iter().find(|own| own.fault.is_none());
@@ -395,7 +426,7 @@ impl App {
         if self.form.profile.as_deref() != Some(profile) {
             self.form.profile = Some(profile.into());
             // It was said of another account.
-            self.form.confirmed = false;
+            self.form.confirmed = None;
         }
         self.check_chosen();
     }
@@ -411,7 +442,10 @@ impl App {
 
     /// What the form opens, or the first thing that is in the way.
     pub fn wanted(&self) -> Result<Open, &'static str> {
-        let profile = self.chosen().ok_or("Choose a profile")?;
+        let profile = self.chosen().ok_or(match self.form.resume {
+            Some(_) => "The profile of this session is not there any more",
+            None => "Choose a profile",
+        })?;
         if profile.fault.is_some() {
             return Err("This profile's file has a mistake");
         }
@@ -436,14 +470,14 @@ impl App {
             }
             (Confirms::Nothing, _) => {}
             (_, None | Some(Known::Asked)) => return Err("Checking the account"),
-            (confirms, Some(Known::Is(Standing::Ready { labels }))) => {
-                if !self.form.confirmed {
+            (confirms, Some(Known::Is(Standing::Ready { .. }))) => {
+                let account = self.account(profile);
+                if self.form.confirmed.is_none() || self.form.confirmed != account {
                     return Err("Confirm the box above first");
                 }
-                match confirms {
-                    Confirms::ChatgptAccount => {
-                        let label = labels.first().ok_or("No account is signed in")?;
-                        open.chatgpt_account = Some(label.clone());
+                match (confirms, account) {
+                    (Confirms::ChatgptAccount, Some((_, label))) => {
+                        open.chatgpt_account = Some(label.ok_or("No account is signed in")?);
                     }
                     _ => open.team_credits_disabled = true,
                 }
@@ -453,11 +487,30 @@ impl App {
         Ok(open)
     }
 
+    /// The account of `profile` that a confirmation would be about, once it is known to fit.
+    pub fn account(&self, profile: &Profile) -> Option<(String, Option<String>)> {
+        match self.standings.get(&profile.name) {
+            Some(Known::Is(Standing::Ready { labels })) => {
+                Some((profile.name.clone(), labels.first().cloned()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The person ticks the box, or takes that back.
+    pub fn toggle_confirmed(&mut self) {
+        let account = self.chosen().and_then(|own| self.account(own));
+        self.form.confirmed = match self.form.confirmed == account {
+            true => None,
+            false => account,
+        };
+    }
+
     /// Opens what the form says.
     pub fn open_form(&mut self, tx: &mut Tx) {
         if let Ok(open) = self.wanted() {
             // It counts for this session alone.
-            self.form.confirmed = false;
+            self.form.confirmed = None;
             self.go(Next::Open(open), tx);
         }
     }
@@ -467,7 +520,7 @@ impl App {
         let Some(profile) = saved.profile.clone() else {
             return;
         };
-        self.form.confirmed = false;
+        self.form.confirmed = None;
         self.form.resume = Some(saved);
         self.choose(&profile);
         let plain = self.chosen().map(|own| own.confirms) == Some(Confirms::Nothing);
@@ -506,7 +559,7 @@ impl App {
 
     pub fn fresh(&mut self, tx: &mut Tx) {
         self.form.resume = None;
-        self.form.confirmed = false;
+        self.form.confirmed = None;
         self.go(Next::Home, tx);
     }
 
@@ -532,6 +585,10 @@ impl App {
             // The next one can be the same session, which is free only once this one is saved.
             self.leaving = true;
             self.send(Request::Quit);
+            // One that hangs reads no request. It is ended for that, but not before its time.
+            if let Some(engine) = &mut self.engine {
+                engine.finish();
+            }
             if self.stage == Stage::Opening
                 && let Some(engine) = self.engine.take()
             {
@@ -550,6 +607,8 @@ impl App {
         match next {
             Next::Home => {
                 self.close();
+                // Whoever comes back to it may have signed in or out elsewhere.
+                self.standings.clear();
                 self.look();
             }
             Next::Open(open) => self.open(open),
@@ -609,7 +668,7 @@ impl App {
         for act in acts {
             match act {
                 Act::Send(request) => self.send(request),
-                Act::GiveBack(text) => self.give_back(&text),
+                Act::GiveBack(texts) => self.give_back(&texts.join("\n\n")),
                 Act::Asked => self.asked(tx),
             }
         }
@@ -638,8 +697,14 @@ impl App {
             Some(card) => {
                 let said = format!("Skel needs you. {}", card.ask.title);
                 tx.announce(said, LiveRegion::Assertive);
-                // Keys go to the card only from someone who is not writing.
-                if self.edit.text.is_empty() && !self.edit.is_composing() {
+                // Nothing may lie over it: what is not seen cannot be answered.
+                if !self.wide() {
+                    self.changes = false;
+                    self.side = self.side.filter(|open| !open);
+                }
+                // Keys go to the card only from someone who is not writing. From anywhere else they do,
+                // so that none is left on an answer to the question before.
+                if !self.edit.focused || self.edit.text.is_empty() && !self.edit.is_composing() {
                     self.edit.focused = false;
                     tx.focus_when_shown(CARD, false);
                 }
@@ -654,7 +719,7 @@ impl App {
         if let Some(id) = self.talk.as_ref().and_then(Talk::front) {
             tx.after_presented(move |app: &mut App, outcome, tx| {
                 // Of a window that is hidden it is told anew once that is over.
-                if matches!(outcome, rune::PresentedOutcome::Presented(_)) {
+                if matches!(outcome, rune::PresentedOutcome::Presented(_)) && !app.covered() {
                     app.on_screen(id, tx);
                 }
             });
@@ -680,6 +745,22 @@ impl App {
         tx.instant();
     }
 
+    /// Puts the person's keys where they belong now: with a question, or in the message box.
+    fn focus(&mut self, tx: &mut Tx) {
+        match self.talk.as_ref().and_then(Talk::front) {
+            Some(_) if self.edit.text.is_empty() => {
+                self.edit.focused = false;
+                tx.focus_when_shown(CARD, false);
+            }
+            _ => self.write(tx),
+        }
+    }
+
+    /// Whether the session is being left, which takes until it is saved.
+    pub fn is_leaving(&self) -> bool {
+        self.leaving
+    }
+
     /// Puts the person's keys in the message box.
     pub fn write(&mut self, tx: &mut Tx) {
         self.edit.focused = true;
@@ -700,6 +781,8 @@ impl App {
                     self.talk = Some(Talk::new(run, *session, self.now_ms));
                     self.stage = Stage::Live;
                     self.write(tx);
+                    // The one before it is free by now.
+                    self.look();
                 }
                 Word::Says(Down::Event(event)) => {
                     let ended = matches!(event, skel_events::Event::TurnEnded { .. });
@@ -775,6 +858,9 @@ impl App {
 
     /// An answer to the question in front, by its number: a click can come from one before it.
     pub fn answer(&mut self, id: u64, at: usize, tx: &mut Tx) {
+        if self.covered() {
+            return;
+        }
         let now = self.clock;
         let card = self.talk.as_mut().and_then(|talk| talk.cards.front_mut());
         if let Some(card) = card.filter(|card| card.ask.id == id) {
@@ -818,30 +904,67 @@ impl App {
 
     /// A key while a question is in front and nobody writes. Whether it was for the question.
     fn card_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.covered() {
+            return false;
+        }
         let now = self.clock;
         let card = self.talk.as_mut().and_then(|talk| talk.cards.front_mut());
         let Some(card) = card else { return false };
+        // A page at a time, so that all of it passes before their eyes.
+        let page = match ev.key {
+            Key::PageDown => 1,
+            Key::PageUp => -1,
+            _ => 0,
+        };
+        if page != 0 {
+            tx.scroll_page(request_key(card.ask.id), page);
+            return true;
+        }
         let bare = !(ev.mods.ctrl || ev.mods.alt || ev.mods.cmd || ev.mods.logo);
+        // What Enter and a digit are meant for is sure only while the card has the keys, and while
+        // no draft waits, unless the person moved the mark.
+        let own = tx.focused() == Some(CARD);
+        let waits = !self.edit.text.is_empty() && !card.moved;
         let key = match &ev.key {
-            _ if ev.is_command('c') => card::Key::Stop,
             _ if !bare => return false,
             Key::Up => card::Key::Up,
             Key::Down => card::Key::Down,
-            Key::Enter => card::Key::Enter,
             Key::Escape => card::Key::Escape,
-            Key::Text(own) => match own.parse::<usize>() {
-                Ok(digit) if own.len() == 1 => card::Key::Digit(digit),
-                // A letter is for the message box, and is not lost.
+            // That of a button is the button's. One with shift is a new line, and no answer.
+            Key::Enter if ev.mods.shift || !own && tx.focused().is_some() => return false,
+            Key::Enter if own && !waits => card::Key::Enter,
+            Key::Enter => {
+                self.focus(tx);
+                return true;
+            }
+            Key::Text(text) => match text.parse::<usize>() {
+                Ok(digit) if text.len() == 1 && own && !waits => card::Key::Digit(digit),
+                // A letter is for what they write, and is not lost.
                 _ => {
                     let _ = card.key(card::Key::Other, now);
-                    self.write(tx);
-                    self.edit.insert_user(own);
+                    let saying = card.saying;
+                    let field = match saying {
+                        true => &mut self.why,
+                        false => &mut self.edit,
+                    };
+                    field.insert_user(text);
+                    match saying {
+                        true => {
+                            self.why.focused = true;
+                            tx.focus_when_shown(WHY, false);
+                        }
+                        false => self.write(tx),
+                    }
                     tx.instant();
                     return true;
                 }
             },
             _ => return false,
         };
+        // Whatever had the keys, they are the card's from here on.
+        if !own {
+            tx.focus(CARD, false);
+        }
         if tx.key_repeat() && !matches!(key, card::Key::Up | card::Key::Down) {
             return true;
         }
@@ -853,7 +976,14 @@ impl App {
 
     pub fn say(&mut self, tx: &mut Tx) {
         let text = self.edit.text.trim().to_owned();
-        if text.is_empty() || self.stage != Stage::Live {
+        if text.is_empty() || self.stage != Stage::Live || self.leaving {
+            return;
+        }
+        // The engine takes no longer line, and would take one for a fault.
+        let length = serde_json::to_string(&text).map_or(usize::MAX, |line| line.len());
+        self.too_long = length > MOST_UP - (1 << 10);
+        if self.too_long {
+            tx.instant();
             return;
         }
         self.history.add(Entry::of(&self.edit), false);
@@ -876,8 +1006,9 @@ impl App {
         }
     }
 
-    pub fn compact(&mut self) {
-        self.send(Request::Compact);
+    pub fn compact(&mut self, tx: &mut Tx) {
+        let acts = self.talk.as_mut().map(Talk::compact);
+        self.act(acts.unwrap_or_default(), tx);
     }
 
     pub fn set_effort(&mut self, effort: &str) {
@@ -903,6 +1034,16 @@ impl App {
         self.changes = self.talk.is_some() && !self.changes;
         if self.changes {
             self.show_changes();
+        }
+        if !self.wide() {
+            // The keys go to what lies on top.
+            match self.changes {
+                true => {
+                    self.edit.focused = false;
+                    tx.focus_when_shown("changes-close", false);
+                }
+                false => self.focus(tx),
+            }
         }
         tx.instant();
     }
@@ -959,6 +1100,11 @@ impl App {
     }
 }
 
+/// The scrolling part of a question.
+pub fn request_key(id: u64) -> String {
+    format!("ask-request-{id}")
+}
+
 /// The keys of elements that others look for.
 pub const CARD: &str = "ask-card";
 pub const WHY: &str = "ask-why";
@@ -989,6 +1135,11 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     let before = std::mem::replace(&mut app.clock, now);
     app.now_ms = now_ms();
     let mut changed = app.hear_desk() | app.hear_engine(tx) | app.come(tx);
+    // A question that something lay over is read once more when that is gone.
+    let covered = app.covered();
+    if std::mem::replace(&mut app.covered, covered) != covered {
+        app.back(tx);
+    }
     // From some moment on the answers of a question count, and then it says so.
     if let Some(card) = app.talk.as_ref().and_then(|talk| talk.cards.front()) {
         changed |= card.settling(before) && !card.settling(now);
@@ -1035,7 +1186,10 @@ pub fn on_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if ev.key == Key::Escape && app.stage == Stage::Live && !tx.text_focused() {
-        app.interrupt(tx);
+        match app.changes && !app.wide() {
+            true => app.toggle_changes(tx),
+            false => app.interrupt(tx),
+        }
         return true;
     }
     false
@@ -1155,7 +1309,8 @@ impl session_view::TimelineHost for App {
             of(Placement::Separate, false),
             of(Placement::Separate, false),
             of(Placement::Separate, false),
-            of(Placement::Grouped, false),
+            // Folded together, one that failed would look like the others.
+            of(Placement::Separate, false),
             of(Placement::Separate, false),
         ])
     }
@@ -1174,7 +1329,8 @@ impl session_view::TimelineHost for App {
     /// Only addresses on the web open, by a click. A model can write any other.
     fn open_link(&mut self, url: &str, tx: &mut Tx) {
         if is_web(url) {
-            let _ = tx.open_url(url);
+            self.dialog = Some(Dialog::Link(url.into()));
+            tx.instant();
         }
     }
     // What would start another program or write a file on a click.
@@ -1240,7 +1396,16 @@ impl ComposerHost for App {
             return true;
         }
         if ev.key == Key::Escape {
-            self.interrupt(tx);
+            let asked = self
+                .talk
+                .as_ref()
+                .is_some_and(|talk| talk.front().is_some());
+            match self.changes && !self.wide() {
+                true => self.toggle_changes(tx),
+                // It is the no of a question that waits, wherever the keys are.
+                false if asked => drop(self.card_key(ev, tx)),
+                false => self.interrupt(tx),
+            }
             return true;
         }
         if let Some(up) = arrow_up(ev) {

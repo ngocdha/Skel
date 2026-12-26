@@ -23,8 +23,8 @@ use crate::words;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     Send(Request),
-    /// Words that nobody read go back to the message box.
-    GiveBack(String),
+    /// Words that nobody read go back to the message box, in the order they were said.
+    GiveBack(Vec<String>),
     /// Another question is in front now, or none.
     Asked,
 }
@@ -66,6 +66,8 @@ pub struct Talk {
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Turn {
+    /// The engine said that it began.
+    started: bool,
     compacts: bool,
     /// An answer is being written, which is not whole yet.
     writes: bool,
@@ -138,11 +140,25 @@ impl Talk {
 
     /// The person says something.
     pub fn say(&mut self, text: String) -> Vec<Act> {
-        if self.turn.is_some_and(|turn| turn.writes) {
+        // An answer would be cut off by it, and while room is made nothing is read.
+        if self.turn.is_some_and(|turn| turn.writes || turn.compacts) {
             self.held.push(text);
             return vec![];
         }
         self.tell(text)
+    }
+
+    /// The person wants older context replaced now.
+    pub fn compact(&mut self) -> Vec<Act> {
+        if self.turn.is_some() {
+            return vec![];
+        }
+        // From here on nothing that is said is read, though the engine is yet to say so.
+        self.turn = Some(Turn {
+            compacts: true,
+            ..Turn::default()
+        });
+        vec![Act::Send(Request::Compact)]
     }
 
     fn tell(&mut self, text: String) -> Vec<Act> {
@@ -173,6 +189,7 @@ impl Talk {
             Event::TurnStarted | Event::CompactStarted => {
                 let turn = self.turn.get_or_insert_default();
                 turn.compacts = event == Event::CompactStarted;
+                turn.started = true;
                 self.unseen = None;
             }
             Event::Preview(Piece::Text(text)) => {
@@ -199,7 +216,7 @@ impl Talk {
             }
             Event::Refused { text, .. } => {
                 self.unwait(text);
-                acts.push(Act::GiveBack(text.clone()));
+                acts.push(Act::GiveBack(vec![text.clone()]));
             }
             Event::Usage(usage) => self.usage = *usage,
             Event::Effort(effort) => {
@@ -223,6 +240,11 @@ impl Talk {
                 let kept = self.turn.is_some_and(|turn| turn.heard && !turn.compacts);
                 let text = words::failure(text, *cause, &self.session, kept);
                 self.feed.failed(&text, now);
+                // It could not even begin, so no end of it will come.
+                if self.turn.take_if(|turn| !turn.started).is_some() {
+                    let held = std::mem::take(&mut self.held);
+                    acts.extend((!held.is_empty()).then_some(Act::GiveBack(held)));
+                }
             }
             Event::TurnEnded { end, unread } => acts = self.ended(*end, unread),
             Event::Preview(_)
@@ -294,7 +316,7 @@ impl Talk {
         } else {
             back.extend(held);
         }
-        acts.extend(back.into_iter().map(Act::GiveBack));
+        acts.extend((!back.is_empty()).then_some(Act::GiveBack(back)));
         acts
     }
 
@@ -308,9 +330,9 @@ impl Talk {
         self.turn = None;
         self.stopping.clear();
         self.feed.lost(now);
-        let said = std::mem::take(&mut self.told).into_iter();
-        let said = said.chain(std::mem::take(&mut self.held));
-        acts.extend(said.map(Act::GiveBack));
+        let mut said = std::mem::take(&mut self.told);
+        said.append(&mut self.held);
+        acts.extend((!said.is_empty()).then_some(Act::GiveBack(said)));
         acts
     }
 

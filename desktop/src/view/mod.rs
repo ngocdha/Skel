@@ -54,10 +54,14 @@ pub fn middle(app: &App) -> f32 {
 
 pub fn root(app: &App, cx: &mut Cx<App>) -> El {
     cx.zoom(1.0);
+    // Enter presses the button that has the focus, and nothing else.
+    cx.press_on_return();
     let scale = cx.env().scale;
     opencode_ui::scroller::set_device_scale(scale);
     opencode_ui::keycap::set_scale(scale);
     opencode_ui::themes::set_active(theme::SKEL);
+    // What the person wrote is shown as they wrote it.
+    opencode_ui::readability::set_user_markdown(false);
     app.width.set(cx.window_size().0);
     style::set_narrow(!app.wide());
     let p = &pal(app.dark(cx.system_dark()));
@@ -84,7 +88,7 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
         .child(across);
     if over && app.changes {
         let whole = changes(app, p).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
-        all = all.child(whole.paint_order(2));
+        all = all.child(whole.paint_order(2).on_escape(App::toggle_changes));
     }
     if over && app.side_open() {
         all = all.child(side::over(app, p));
@@ -115,8 +119,12 @@ fn session(app: &App, p: &Pal, cx: &mut Cx<App>) -> El {
     };
     let width = session_view::style::dock_w();
     let mut foot = col().key("foot").w_full().max_w(width).px(12.0).gap(6.0);
-    foot = foot.children(footer::waiting(p, talk));
+    foot = foot.children(footer::waiting(app, p, talk));
     foot = match (&app.stage, talk.cards.front()) {
+        (Stage::Live, _) if app.is_leaving() => {
+            let words = "Saving the session and stopping what it runs";
+            foot.child(opencode_ui::widgets::status_row(p, "leaving", words))
+        }
         (Stage::Over { why }, _) => foot.child(home::over(app, p, why.as_deref())),
         (_, Some(question)) => {
             let own = card::view(app, p, question, talk.cards.len() - 1, cx);

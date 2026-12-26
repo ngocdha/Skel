@@ -131,6 +131,83 @@ fn a_preview_is_replaced_by_what_the_engine_counts() {
 }
 
 #[test]
+fn a_response_of_several_answers_is_told_once() {
+    let preview = [
+        Event::Preview(Piece::Sent),
+        coming_thought("one"),
+        coming("ALPHA"),
+        coming_thought("two"),
+        coming("OMEGA"),
+    ];
+    let whole = ["thought: one", "text: ALPHA", "thought: two", "text: OMEGA"];
+    let mut events = preview.to_vec();
+    events.push(Event::Preview(Piece::Over));
+    events.extend([
+        thinks("one"),
+        answer("ALPHA"),
+        thinks("two"),
+        answer("OMEGA"),
+    ]);
+    events.push(ends(End::Done));
+    assert_eq!(told_by(&fed(events)), whole);
+    // Broken off and sent again, nothing of the first is left.
+    let mut events = preview.to_vec();
+    events.push(Event::Retrying("reset".into()));
+    events.extend(preview.clone());
+    events.extend([
+        thinks("one"),
+        answer("ALPHA"),
+        thinks("two"),
+        answer("OMEGA"),
+    ]);
+    assert_eq!(told_by(&fed(events)), whole);
+    // Stopped, what could be read stays, and says so once.
+    let mut events = preview.to_vec();
+    events.push(ends(End::Stopped));
+    let told = told_by(&fed(events));
+    assert_eq!(told[..4], whole);
+    assert_eq!(
+        told.iter().filter(|line| line.contains("Cut off")).count(),
+        1
+    );
+}
+
+#[test]
+fn a_preview_that_was_wrong_gives_way() {
+    let feed = fed([
+        Event::Preview(Piece::Sent),
+        coming("Preview"),
+        coming_thought("late"),
+        thinks("first"),
+        answer("Said"),
+        ends(End::Done),
+    ]);
+    assert_eq!(told_by(&feed), ["thought: first", "text: Said"]);
+    let feed = fed([
+        coming("Some"),
+        Event::Text("Some more".into()),
+        answer("Some more."),
+    ]);
+    assert_eq!(told_by(&feed), ["text: Some more."]);
+}
+
+#[test]
+fn a_compaction_that_was_stopped_is_over() {
+    for end in [End::Stopped, End::Failed] {
+        let mut feed = fed([Event::Compacting, ends(end)]);
+        assert!(!feed.compacting);
+        let Some(Message::Compaction(own)) = feed.transcript.messages.first() else {
+            panic!("no compaction");
+        };
+        let status = format!("{:?}", own.status);
+        assert_eq!(status, "Failed");
+        let rev = feed.rev();
+        feed.lost(3);
+        assert!(feed.rev() > rev);
+    }
+}
+
+#[test]
 fn a_previewed_thought_before_a_call_is_told_once() {
     let feed = fed([
         Event::Preview(Piece::Sent),
@@ -400,8 +477,9 @@ fn a_name_the_model_made_up_gets_no_picture_of_its_own() {
             name: name.into(),
             detail: String::new(),
         };
-        let (drawn, _) = named(&tool);
-        assert!(drawn.ends_with("()") && !drawn.contains('.'), "{drawn}");
+        let (drawn, input) = named(&tool);
+        assert_eq!(drawn, "shell");
+        assert_eq!(input["command"], format!("# {name}"));
     }
 }
 
@@ -476,4 +554,35 @@ fn an_earlier_conversation_is_over() {
     );
     assert_eq!(told[1..], ["person: q", "text: a", "text: b"]);
     assert!(!feed.transcript.busy());
+}
+
+#[test]
+fn a_change_is_not_told_as_made_before_it_is() {
+    let changes = vec![Change {
+        path: "/w/new".into(),
+        moved_to: None,
+        edit: Edit::Added("x".into()),
+    }];
+    let started = Event::Started {
+        id: "a".into(),
+        tool: Tool::Patch { changes },
+    };
+    let drawn = |feed: &Feed| {
+        let tools = feed.transcript.messages.iter().flat_map(|m| match m {
+            Message::Assistant(own) => own.parts.iter().collect(),
+            _ => vec![],
+        });
+        tools.into_iter().any(|part| match part {
+            Part::Tool(tool) => tool.payload.metadata().to_string().contains("/w/new"),
+            _ => false,
+        })
+    };
+    let mut feed = fed([started]);
+    assert!(!drawn(&feed));
+    let over = Event::Finished {
+        id: "a".into(),
+        finish: Finish::Patched,
+    };
+    feed.take(&over, 2);
+    assert!(drawn(&feed));
 }

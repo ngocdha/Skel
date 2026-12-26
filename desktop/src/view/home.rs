@@ -117,7 +117,14 @@ pub fn form(app: &App, p: &Pal) -> El {
         let own = col()
             .gap(4.0)
             .child(label(p, if asked.is_empty() { "Untitled" } else { &asked }).wrap())
-            .child(quiet(p, folder(app, &saved.folder)));
+            .child(quiet(p, folder(app, &saved.folder)))
+            .child(quiet(
+                p,
+                format!(
+                    "profile {}",
+                    one_row(saved.profile.as_deref().unwrap_or("?"))
+                ),
+            ));
         column = column.child(own);
     } else {
         let field = TextInput::new(&app.form.folder)
@@ -303,8 +310,10 @@ fn ready(app: &App, p: &Pal, profile: &Profile, labels: &[String]) -> El {
              and sends nothing while credits are on.",
         ),
     };
-    let tick = tick(p, "confirm", app.form.confirmed, box_says, more, |app, tx| {
-        app.form.confirmed = !app.form.confirmed;
+    let account = app.account(profile);
+    let on = account.is_some() && app.form.confirmed == account;
+    let tick = tick(p, "confirm", on, box_says, more, |app, tx| {
+        app.toggle_confirmed();
         tx.instant();
     });
     let head = row()
@@ -313,7 +322,8 @@ fn ready(app: &App, p: &Pal, profile: &Profile, labels: &[String]) -> El {
         .child(text("✓").font(BODY_MED).color(p.success).a11y_hidden())
         .child(label(p, &title));
     let once = quiet(p, "You are asked for each session.").font(style::UI_SMALL);
-    framed(p).child(head).child(tick).child(once)
+    let again = row().child(check_again(p, profile));
+    framed(p).child(head).child(tick).child(once).child(again)
 }
 
 /// A box to tick, with what it says. It stands out more than most: a person who misses it
@@ -349,7 +359,14 @@ fn tick(
         .focus_default(p)
         .on_press(toggle)
         .child(square)
-        .child(col().shrink().min_w(0.0).gap(2.0).child(label(p, says)).child(quiet(p, more)))
+        .child(
+            col()
+                .shrink()
+                .min_w(0.0)
+                .gap(2.0)
+                .child(label(p, says))
+                .child(quiet(p, more)),
+        )
 }
 
 fn framed(p: &Pal) -> El {

@@ -27,8 +27,18 @@ use crate::app::Stage;
 use crate::talk::Talk;
 use crate::words;
 
-/// What was said and is not read yet.
-pub fn waiting(p: &Pal, talk: &Talk) -> Option<El> {
+/// What was said and is not read yet, and what cannot be said.
+pub fn waiting(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
+    if app.too_long {
+        let why = "This message is longer than 16 MB, which is more than Skel takes at once. Put it \
+                   in a file and name that.";
+        let why = text(why)
+            .key("too-long")
+            .role("status")
+            .font(style::UI)
+            .color(p.danger);
+        return Some(why.wrap().w_full().px(4.0));
+    }
     if talk.told.is_empty() && talk.held.is_empty() {
         return None;
     }
@@ -225,7 +235,7 @@ pub fn more(p: &Pal) -> El {
         popup::open(app, menu, "more-button", tx, |app: &mut App, id, tx| {
             match id {
                 Some("changes") => app.toggle_changes(tx),
-                Some("compact") => app.compact(),
+                Some("compact") => app.compact(tx),
                 Some("copy") => {
                     if let Some(talk) = &app.talk {
                         tx.copy(talk.session.resume());

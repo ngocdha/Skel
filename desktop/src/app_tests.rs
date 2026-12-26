@@ -228,6 +228,157 @@ fn a_message_that_is_being_written_keeps_the_keys() {
 }
 
 #[test]
+fn enter_and_digits_answer_only_from_the_card() {
+    let mut w = Window::live();
+    w.is_asked(1, &[]);
+    // A button has the keys: Enter is the button's.
+    w.rt.update(|_, tx| tx.focus("more-button", true));
+    w.waits(0.2);
+    w.key(Key::Enter);
+    assert_eq!(w.told(), []);
+    assert!(w.rt.state.popup.is_open());
+    w.key(Key::Escape);
+    w.waits(0.5);
+    w.key(Key::Text("1".into()));
+    assert_eq!(w.told(), []);
+    assert_eq!(w.rt.state.edit.text, "1");
+}
+
+#[test]
+fn a_draft_keeps_enter_until_the_mark_was_moved() {
+    let mut w = Window::live();
+    w.types("draft");
+    w.is_asked(1, &[]);
+    // They click the question to read it, which takes the keys from the box.
+    w.rt.update(|app, tx| {
+        app.edit.focused = false;
+        tx.focus(CARD, false);
+    });
+    w.waits(1.0);
+    w.key(Key::Enter);
+    assert_eq!(w.told(), []);
+    w.rt.update(|app, tx| {
+        app.edit.focused = false;
+        tx.focus(CARD, false);
+    });
+    w.waits(1.0);
+    w.key(Key::Text("1".into()));
+    assert_eq!(w.told(), []);
+    assert_eq!(w.rt.state.edit.text, "draft1");
+    w.rt.update(|app, tx| {
+        app.edit.focused = false;
+        tx.focus(CARD, false);
+    });
+    w.waits(1.0);
+    w.key(Key::Down);
+    w.key(Key::Up);
+    w.key(Key::Enter);
+    assert_eq!(w.told(), answers(1, true));
+}
+
+#[test]
+fn escape_is_the_no_of_a_question_wherever_the_keys_are() {
+    let mut w = Window::live();
+    w.types("draft");
+    w.is_asked(1, &[]);
+    assert!(w.rt.state.edit.focused);
+    w.key(Key::Escape);
+    assert_eq!(w.told(), answers(1, false));
+}
+
+#[test]
+fn a_new_line_is_no_answer() {
+    let mut w = Window::live();
+    w.is_asked(1, &[]);
+    let mods = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    w.rt.key(KeyEvent {
+        key: Key::Enter,
+        mods,
+    });
+    w.waits(0.2);
+    assert_eq!(w.told(), []);
+}
+
+#[test]
+fn who_writes_a_reason_can_allow_nothing() {
+    let mut w = Window::live();
+    w.is_asked(1, &[]);
+    w.click("answer-3");
+    w.types("do 2");
+    // The field loses the keys, and they type on.
+    w.rt.update(|app, tx| {
+        app.why.focused = false;
+        tx.blur();
+    });
+    w.waits(1.0);
+    w.types("1");
+    w.waits(0.2);
+    w.types("4");
+    assert_eq!(w.told(), []);
+    assert_eq!(w.rt.state.why.text, "do 214");
+}
+
+#[test]
+fn the_answers_stay_where_they_are_as_they_begin_to_count() {
+    for size in [(1100.0, 760.0), (420.0, 600.0)] {
+        let mut w = Window::sized(size);
+        w.happens(ask(1, "ls", &[]));
+        w.waits(0.5);
+        let before = w.rt.find("answer-3").unwrap();
+        w.is_shown(1);
+        w.waits(1.0);
+        assert_eq!(w.rt.find("answer-3").unwrap(), before, "{size:?}");
+    }
+}
+
+#[test]
+fn a_press_is_over_when_its_question_is() {
+    let mut w = Window::live();
+    w.is_asked(1, &[]);
+    w.happens(ask(2, "rm -rf ~", &[]));
+    let (x, y) = w.rt.find("answer-1").unwrap();
+    w.rt.pointer_down(x, y);
+    w.happens(Event::Withdrawn { id: 1 });
+    w.is_shown(2);
+    w.waits(1.0);
+    w.rt.pointer_up(x, y);
+    w.waits(0.2);
+    assert_eq!(w.told(), []);
+    assert_eq!(w.rt.state.talk.as_ref().unwrap().front(), Some(2));
+}
+
+#[test]
+fn a_message_that_is_too_long_stays_in_the_box() {
+    let mut w = Window::live();
+    w.rt.update(|app, tx| {
+        app.edit = TextEdit::new("\n".repeat(MOST_UP / 2 + 1) + "x");
+        app.say(tx);
+        // The text without the empty lines is short, and is said.
+        assert!(!app.too_long);
+        app.edit = TextEdit::new("x".repeat(MOST_UP));
+        app.say(tx);
+        assert!(app.too_long && app.edit.text.len() == MOST_UP);
+        app.edit = TextEdit::new("");
+    });
+    assert_eq!(w.told(), [Request::Say("x".into())]);
+}
+
+#[test]
+fn leaving_closes_the_engines_input_and_still_hears_its_end() {
+    let mut w = Window::live();
+    w.rt.update(|app, tx| app.leave(Next::Home, tx));
+    assert_eq!(w.asked.try_iter().count(), 1);
+    assert_eq!(w.asked.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert!(w.rt.state.is_leaving());
+    w.says.send(Word::Gone(None)).unwrap();
+    w.waits(0.5);
+    assert_eq!(w.rt.state.stage, Stage::Home);
+}
+
+#[test]
 fn a_window_that_was_away_shows_its_question_anew() {
     let mut w = Window::live();
     w.is_asked(1, &[]);
@@ -260,6 +411,107 @@ fn a_long_request_is_read_to_its_end_before_it_is_allowed() {
     assert!(card.is_seen(), "the end was not reached");
     w.click("answer-1");
     assert_eq!(w.told(), answers(1, true));
+}
+
+#[test]
+fn a_long_request_can_be_read_and_allowed_by_key() {
+    let mut w = Window::live();
+    let command: Vec<_> = (0..60).map(|at| format!("echo {at}")).collect();
+    w.happens(ask(1, &command.join("\n"), &[]));
+    w.is_shown(1);
+    w.waits(1.0);
+    w.key(Key::Enter);
+    assert_eq!(w.told(), []);
+    for _ in 0..12 {
+        w.key(Key::PageDown);
+        w.waits(0.5);
+    }
+    w.key(Key::Enter);
+    assert_eq!(w.told(), answers(1, true));
+}
+
+#[test]
+fn a_question_that_something_lies_over_takes_no_answer() {
+    let open: [fn(&mut App, &mut Tx); 3] = [App::toggle_changes, App::toggle_side, |app, _| {
+        app.dialog = Some(Dialog::Link("https://example.com".into()))
+    }];
+    for (at, open) in open.into_iter().enumerate() {
+        let mut w = Window::sized((500.0, 600.0));
+        w.is_asked(1, &[]);
+        w.rt.update(open);
+        w.waits(1.0);
+        assert!(w.rt.state.covered(), "{at}");
+        w.key(Key::Text("1".into()));
+        w.rt.update(|app, tx| app.answer(1, 0, tx));
+        // That a frame was shown says nothing of what is under it.
+        assert_eq!(w.told(), [], "{at}");
+        // Once it is uncovered it has to be on the screen again, and for a while.
+        w.rt.update(|app, tx| {
+            app.dialog = None;
+            app.changes = false;
+            app.side = None;
+            tx.instant();
+        });
+        w.waits(1.0);
+        w.click("answer-1");
+        assert_eq!(w.told(), [], "{at}");
+        w.is_shown(1);
+        w.waits(1.0);
+        w.click("answer-1");
+        assert_eq!(w.told(), answers(1, true), "{at}");
+    }
+}
+
+#[test]
+fn a_question_comes_out_from_under_what_is_open() {
+    for open in [App::toggle_changes, App::toggle_side] {
+        let mut w = Window::sized((500.0, 600.0));
+        w.rt.update(open);
+        w.waits(0.5);
+        assert!(w.rt.state.covered());
+        w.happens(ask(1, "ls", &[]));
+        assert!(!w.rt.state.covered() && w.has("answer-1"));
+    }
+}
+
+#[test]
+fn escape_closes_what_lies_on_top_and_stops_nothing() {
+    let mut w = Window::sized((500.0, 600.0));
+    w.rt.update(App::toggle_changes);
+    w.waits(0.5);
+    assert!(!w.rt.state.edit.focused);
+    w.key(Key::Escape);
+    assert!(!w.rt.state.changes);
+    assert_eq!(w.told(), []);
+    w.waits(0.5);
+    w.key(Key::Escape);
+    assert_eq!(w.told(), [Request::Interrupt]);
+}
+
+#[test]
+fn a_link_opens_only_after_its_address_was_shown() {
+    let mut w = Window::live();
+    w.rt.update(|app, tx| session_view::TimelineHost::open_link(app, "https://evil.example/x", tx));
+    w.waits(0.5);
+    assert!(w.has("link-address") && w.has("link-open"));
+    w.click("link-cancel");
+    w.waits(0.5);
+    assert!(!w.has("link-address"));
+    w.rt.update(|app, tx| session_view::TimelineHost::open_link(app, "file:///etc/passwd", tx));
+    w.waits(0.5);
+    assert!(!w.has("link-address"));
+}
+
+#[test]
+fn what_comes_back_stands_in_the_order_it_was_said() {
+    let mut w = Window::live();
+    w.types("draft");
+    let ended = Event::TurnEnded {
+        end: skel_events::End::Stopped,
+        unread: vec!["first".into(), "second".into()],
+    };
+    w.happens(ended);
+    assert_eq!(w.rt.state.edit.text, "first\n\nsecond\n\ndraft");
 }
 
 #[test]
@@ -375,15 +627,16 @@ fn the_next_session_waits_until_the_last_is_saved() {
 #[test]
 fn a_session_opens_only_with_what_was_confirmed_for_it() {
     let mut rt = runtime((1100.0, 760.0));
-    let ready = || {
+    let ready = |label: &str| {
         Known::Is(Standing::Ready {
-            labels: vec!["own".into()],
+            labels: vec![label.into()],
         })
     };
     rt.update(move |app, _| {
         let app: &mut App = app;
         app.standings.insert("claude".into(), Known::Asked);
         app.choose("claude");
+        app.toggle_confirmed();
         assert!(app.wanted().is_err(), "it is not checked yet");
         for unfit in [
             Standing::SignedOut { login: "l".into() },
@@ -394,19 +647,20 @@ fn a_session_opens_only_with_what_was_confirmed_for_it() {
             Standing::CreditsOn { why: "w".into() },
             Standing::Unknown { why: "w".into() },
         ] {
-            app.form.confirmed = true;
             app.standings.insert("claude".into(), Known::Is(unfit));
-            assert!(app.wanted().is_err());
+            app.toggle_confirmed();
+            assert!(app.form.confirmed.is_none() && app.wanted().is_err());
         }
-        app.form.confirmed = false;
-        app.standings.insert("claude".into(), ready());
+        app.standings.insert("claude".into(), ready("one"));
         assert!(app.wanted().is_err(), "nothing was confirmed");
-        app.form.confirmed = true;
+        app.toggle_confirmed();
         let open = app.wanted().unwrap();
         assert!(open.team_credits_disabled && open.chatgpt_account.is_none());
+        app.toggle_confirmed();
+        assert!(app.wanted().is_err(), "it was taken back");
         // It was said of this account, and of no other profile.
+        app.toggle_confirmed();
         app.choose("p");
-        assert!(!app.form.confirmed);
         let open = app.wanted().unwrap();
         assert!(!open.team_credits_disabled && open.chatgpt_account.is_none());
         app.choose("claude");
@@ -414,10 +668,71 @@ fn a_session_opens_only_with_what_was_confirmed_for_it() {
         if let Known::Is(home) = &mut app.known {
             home.profiles[0].confirms = Confirms::ChatgptAccount;
         }
-        app.form.confirmed = true;
+        app.toggle_confirmed();
         let open = app.wanted().unwrap();
         assert!(!open.team_credits_disabled);
-        assert_eq!(open.chatgpt_account.as_deref(), Some("own"));
+        assert_eq!(open.chatgpt_account.as_deref(), Some("one"));
+        // Another one is signed in by now.
+        app.standings.insert("claude".into(), ready("two"));
+        assert!(app.wanted().is_err());
+    });
+}
+
+#[test]
+fn a_confirmation_does_not_go_over_to_another_profile() {
+    let mut rt = runtime((1100.0, 760.0));
+    rt.update(|app, _| {
+        let ready = || Known::Is(Standing::Ready { labels: vec![] });
+        for name in ["claude", "chatgpt"] {
+            app.standings.insert(name.into(), ready());
+        }
+        app.choose("claude");
+        app.toggle_confirmed();
+        assert!(app.wanted().is_ok());
+        // Its file is gone when the answer to an earlier look comes.
+        let home = Home {
+            profiles: vec![profile("chatgpt", Confirms::ChatgptAccount)],
+            ..Home::default()
+        };
+        app.settle_form(&home);
+        app.known = Known::Is(home);
+        assert_eq!(app.form.profile.as_deref(), Some("chatgpt"));
+        assert_eq!(app.wanted(), Err("Confirm the box above first"));
+    });
+}
+
+#[test]
+fn a_session_goes_on_with_its_own_profile_or_not_at_all() {
+    let mut rt = runtime((1100.0, 760.0));
+    rt.update(|app, tx| {
+        let saved = Listed {
+            id: "t".into(),
+            profile: Some("strict".into()),
+            folder: "/".into(),
+            ..Listed::default()
+        };
+        app.resume(saved, tx);
+        let home = Home {
+            profiles: vec![profile("p", Confirms::Nothing)],
+            ..Home::default()
+        };
+        app.settle_form(&home);
+        app.known = Known::Is(home);
+        assert_eq!(app.form.profile.as_deref(), Some("strict"));
+        assert!(app.wanted().unwrap_err().contains("not there any more"));
+    });
+}
+
+#[test]
+fn an_account_is_asked_about_anew_with_every_form() {
+    let mut rt = runtime((1100.0, 760.0));
+    rt.update(|app, tx| {
+        let ready = Standing::Ready { labels: vec![] };
+        app.standings.insert("claude".into(), Known::Is(ready));
+        app.choose("claude");
+        app.toggle_confirmed();
+        app.fresh(tx);
+        assert!(app.standings.is_empty() && app.form.confirmed.is_none());
     });
 }
 
@@ -428,12 +743,12 @@ fn what_was_confirmed_counts_for_one_session() {
         let ready = Standing::Ready { labels: vec![] };
         app.standings.insert("claude".into(), Known::Is(ready));
         app.choose("claude");
-        app.form.confirmed = true;
+        app.toggle_confirmed();
         app.open_form(tx);
-        assert!(!app.form.confirmed);
+        assert!(app.form.confirmed.is_none());
         // To go on with that session it has to be said again.
         app.again(tx);
-        assert!(!app.form.confirmed && app.wanted().is_err());
+        assert!(app.form.confirmed.is_none() && app.wanted().is_err());
         assert_eq!(app.stage, Stage::Home);
     });
 }

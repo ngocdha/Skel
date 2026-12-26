@@ -15,6 +15,7 @@ mod view;
 mod words;
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use rune::AppSpec;
 use rune::ColorScheme;
@@ -151,7 +152,8 @@ fn window(state: App, looks: bool) -> rune::App<App> {
         .on_focus(app::on_focus)
         .on_visibility(app::on_visibility)
         .on_close_request(app::on_close)
-        .on_quit_cleanup(engine::ENDS, app::on_quit)
+        // An engine that does not end is made to, and only then may this process go.
+        .on_quit_cleanup(engine::ENDS + Duration::from_secs(2), app::on_quit)
         // It only draws what others do, so nobody misses the frames.
         .ambient_fps(60.0)
         .unfocused_fps(30.0)
@@ -171,7 +173,12 @@ fn signals(window: rune::AppHandle<App>) {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
         for own in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
-            libc::sigaddset(&mut set, own);
+            // One that is ignored stays so, as `nohup` wants it.
+            let mut now: libc::sigaction = std::mem::zeroed();
+            libc::sigaction(own, std::ptr::null(), &mut now);
+            if now.sa_sigaction != libc::SIG_IGN {
+                libc::sigaddset(&mut set, own);
+            }
         }
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
         set

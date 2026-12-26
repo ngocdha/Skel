@@ -76,6 +76,8 @@ fn find(
     path: impl Iterator<Item = PathBuf>,
 ) -> Result<PathBuf, String> {
     if let Some(named) = named {
+        // Without its folder it would be looked for on the path when it is started.
+        let named = std::path::absolute(&named).unwrap_or(named);
         return match named.is_file() {
             true => Ok(named),
             false => Err(format!("There is no {}", named.display())),
@@ -163,9 +165,15 @@ impl Engine {
         self.words.try_recv().ok()
     }
 
-    /// Lets it go. It ends by itself, and is made to if it does not.
-    pub fn leave(mut self) {
+    /// Nothing more is said to it. It takes what it was told, ends by itself and still says how, and
+    /// is made to end if it does not.
+    pub fn finish(&mut self) {
         self.ups = None;
+    }
+
+    /// Lets it go, and hears nothing more of it.
+    pub fn leave(mut self) {
+        self.finish();
     }
 }
 
