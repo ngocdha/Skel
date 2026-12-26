@@ -123,11 +123,6 @@ impl JsonSchema {
         Self::typed(JsonSchemaPrimitiveType::String, description)
     }
 
-    pub fn with_encrypted(mut self) -> Self {
-        self.encrypted = Some(true);
-        self
-    }
-
     pub fn number(description: Option<String>) -> Self {
         Self::typed(JsonSchemaPrimitiveType::Number, description)
     }

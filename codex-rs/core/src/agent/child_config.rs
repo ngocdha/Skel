@@ -1,7 +1,6 @@
 //! Prepares child configuration from captured step settings and requested overrides.
 //!
-//! Spawn and reload share live runtime policy; role and model precedence, full-history
-//! inheritance, and validation messages remain the same for each multi-agent version.
+//! Spawn and reload share live runtime policy.
 
 use crate::agent::host::AgentRuntimeServices;
 use crate::agent::role::DEFAULT_ROLE_NAME;
@@ -22,9 +21,9 @@ use codex_protocol::openai_models::ensure_reasoning_effort_supported;
 use codex_protocol::openai_models::find_model;
 use codex_protocol::protocol::MultiAgentVersion;
 
-pub(crate) const MAX_SPAWN_AGENT_MODEL_OVERRIDES: usize = 16;
+const MAX_SPAWN_AGENT_MODEL_OVERRIDES: usize = 16;
 
-pub(crate) fn model_supports_multi_agent_backend(
+fn model_supports_multi_agent_backend(
     model: &ModelPreset,
     multi_agent_version: MultiAgentVersion,
 ) -> bool {
@@ -32,15 +31,7 @@ pub(crate) fn model_supports_multi_agent_backend(
         || model.multi_agent_version != Some(MultiAgentVersion::Disabled)
 }
 
-/// Selects the existing spawn tool's role-inheritance rules.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SpawnConfigVersion {
-    V1,
-    V2,
-}
-
 pub(crate) struct SpawnConfigOptions<'a> {
-    pub(crate) version: SpawnConfigVersion,
     pub(crate) full_history_fork: bool,
     pub(crate) role_name: Option<&'a str>,
     pub(crate) model: Option<&'a str>,
@@ -55,7 +46,7 @@ pub(crate) struct PreparedSpawnConfig {
     pub(crate) role_name: Option<String>,
 }
 
-/// Resolves child settings before starting the thread, retaining the invoking tool's precedence.
+/// Resolves child settings before starting the thread.
 pub(crate) async fn prepare_agent_spawn_config(
     session: &Session,
     step_context: &StepContext,
@@ -64,9 +55,6 @@ pub(crate) async fn prepare_agent_spawn_config(
     let turn = step_context.turn.as_ref();
     let mut config =
         build_agent_spawn_config(&session.get_base_instructions().await, step_context)?;
-    if options.version == SpawnConfigVersion::V1 && options.full_history_fork {
-        reject_full_fork_agent_type_override(options.role_name)?;
-    }
     apply_requested_spawn_agent_model_overrides(
         session,
         step_context,
@@ -88,14 +76,9 @@ pub(crate) async fn prepare_agent_spawn_config(
         // Inherit the parent's thread preference before applying child role overrides.
         config.service_tier = session.thread_settings_snapshot().await.service_tier;
     }
-    if !options.full_history_fork
-        || (options.version == SpawnConfigVersion::V2 && options.role_name.is_some())
-    {
+    if !options.full_history_fork || options.role_name.is_some() {
         apply_spawn_agent_role(session, &mut config, options.role_name).await?;
-        if options.version == SpawnConfigVersion::V2
-            && options.full_history_fork
-            && config.developer_instructions.is_none()
-        {
+        if options.full_history_fork && config.developer_instructions.is_none() {
             config
                 .developer_instructions
                 .clone_from(&turn.developer_instructions);
@@ -113,8 +96,7 @@ pub(crate) async fn prepare_agent_spawn_config(
     let role_name = options
         .role_name
         .or_else(|| {
-            (options.version == SpawnConfigVersion::V2
-                && !options.full_history_fork
+            (!options.full_history_fork
                 && config
                     .agent_roles
                     .get(DEFAULT_ROLE_NAME)
@@ -136,7 +118,7 @@ pub(crate) async fn prepare_agent_spawn_config(
 /// runtime approval policy, sandbox, and cwd. Role-specific overrides are layered
 /// after this step; skipping this helper and cloning stale config state directly can send the child
 /// agent out with the wrong provider or runtime policy.
-pub(crate) fn build_agent_spawn_config(
+fn build_agent_spawn_config(
     base_instructions: &BaseInstructions,
     step_context: &StepContext,
 ) -> Result<Config, String> {
@@ -201,14 +183,6 @@ pub(crate) fn inherited_developer_instructions(turn: &TurnContext) -> Option<Str
         return Some(instructions.clone());
     }
     turn.developer_instructions.clone()
-}
-
-fn reject_full_fork_agent_type_override(agent_type: Option<&str>) -> Result<(), String> {
-    if agent_type.is_some() {
-        return Err(
-            "Full-history forked agents inherit the parent agent type; omit agent_type, or spawn without a full-history fork.".to_string());
-    }
-    Ok(())
 }
 
 /// Copies runtime-only turn state onto a child config before it is handed to `AgentControl`.
@@ -302,7 +276,7 @@ async fn apply_requested_spawn_agent_model_overrides(
     Ok(())
 }
 
-pub(crate) async fn apply_spawn_agent_service_tier(
+async fn apply_spawn_agent_service_tier(
     session: &Session,
     config: &mut Config,
     requested: Option<&str>,

@@ -430,7 +430,6 @@ pub struct TurnContext {
     // TODO(anp): Reconcile this parallel turn snapshot with TurnEnvironment::sandbox_context
     // so owner-provided environment settings govern the remaining sandbox decisions.
     pub(crate) windows_sandbox_level: WindowsSandboxLevel,
-    pub(crate) available_models: Vec<ModelPreset>,
     pub(crate) final_output_json_schema: Option<Value>,
     pub(crate) prompt_cache_ttl: Option<crate::PromptCacheTtl>,
     pub(crate) turn_metadata_state: Arc<TurnMetadataState>,
@@ -883,12 +882,6 @@ impl TurnContext {
         };
         config.model_reasoning_effort = reasoning_effort.clone();
 
-        let available_models = models_manager
-            .list_models(
-                RefreshStrategy::OnlineIfUncached,
-                config.http_client_factory(),
-            )
-            .await;
         let model_info = Arc::new(model_info);
         let mut selected = self.initial_settings.selected().clone();
         selected.collaboration_mode = selected.collaboration_mode.with_updates(
@@ -939,7 +932,6 @@ impl TurnContext {
             multi_agent_version: self.multi_agent_version,
             network: self.network.clone(),
             windows_sandbox_level: self.windows_sandbox_level,
-            available_models,
             final_output_json_schema: self.final_output_json_schema.clone(),
             prompt_cache_ttl: self.prompt_cache_ttl,
             turn_metadata_state: self.turn_metadata_state.clone(),
@@ -1119,7 +1111,6 @@ impl Session {
         multi_agent_version: MultiAgentVersion,
         per_turn_config: Config,
         step_settings: Arc<ResolvedStepSettings>,
-        models_manager: &SharedModelsManager,
         network: Option<NetworkProxy>,
         environments: TurnEnvironmentSnapshot,
         cwd: AbsolutePathBuf,
@@ -1129,7 +1120,6 @@ impl Session {
         let model_info = &step_settings.model_info;
         let session_telemetry_for_context = step_settings.telemetry(session_telemetry);
         let session_source = session_configuration.session_source.clone();
-        let available_models = models_manager.try_list_models().unwrap_or_default();
 
         let mut per_turn_config = per_turn_config;
         let configured_token_budget = per_turn_config.token_budget.clone();
@@ -1224,7 +1214,6 @@ impl Session {
             multi_agent_version,
             network,
             windows_sandbox_level: session_configuration.windows_sandbox_level,
-            available_models,
             final_output_json_schema: None,
             prompt_cache_ttl: None,
             turn_metadata_state,
@@ -1490,7 +1479,6 @@ impl Session {
             multi_agent_version,
             per_turn_config,
             step_settings,
-            &self.services.models_manager,
             self.services
                 .network_proxy
                 .load_full()

@@ -42,7 +42,6 @@ fn add_role(turn: &mut TurnContext, toml: &str) {
 
 fn child_options<'a>(role_name: Option<&'a str>, model: Option<&'a str>) -> SpawnConfigOptions<'a> {
     SpawnConfigOptions {
-        version: SpawnConfigVersion::V2,
         full_history_fork: false,
         role_name,
         model,

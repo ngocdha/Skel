@@ -28,7 +28,6 @@ use crate::runtime_auth::RuntimeAuthSlot;
 use crate::shell_snapshot::ShellSnapshot;
 use crate::shell_snapshot::SnapshotCredentialBrokerState;
 use crate::state::ActiveTurn;
-use crate::thread_manager::RequiredResumeSessionId;
 use crate::turn_metadata::ExecutionMetadata;
 use codex_analytics::ThreadProductUpdate;
 use codex_attachment_store::AttachmentStore;
@@ -1078,12 +1077,8 @@ impl Session {
             }
             InitialHistory::New | InitialHistory::Cleared | InitialHistory::Forked(_) => None,
         };
-        let required_resume_session_id = thread_extension_init
-            .remove::<RequiredResumeSessionId>()
-            .map(|required| required.0);
         // Recover a legacy V1 child's owner even if the current config disables agents.
-        let resumed_session_id = if required_resume_session_id.is_none()
-            && let Some(meta) = resumed_meta
+        let resumed_session_id = if let Some(meta) = resumed_meta
             && meta.session_id == SessionId::from(thread_id)
             && matches!(
                 session_configuration.session_source,
@@ -1104,8 +1099,7 @@ impl Session {
                 || *session_id != SessionId::from(thread_id)
         });
         // session_id is equal to the root thread's ID.
-        let session_id = required_resume_session_id
-            .or(resumed_session_id)
+        let session_id = resumed_session_id
             .or(inherited_session_id)
             .unwrap_or_else(|| {
                 if session_configuration.session_source.is_non_root_agent() {
@@ -1469,14 +1463,6 @@ impl Session {
             if let InitialHistory::Resumed(resumed) = &mut initial_history {
                 if let Some(history) = resume_context {
                     // The store can refresh the history while acquiring the rollout writer.
-                    if let Some(session_id) = required_resume_session_id
-                        && !Arc::ptr_eq(&history, &resumed.history)
-                    {
-                        local_agent_runtime
-                            .control(session_id)
-                            .ensure_resume_history_in_session(thread_id, &history, session_id)
-                            .await?;
-                    }
                     resumed.history = history;
                     resumed.history_revision = None;
                 }
