@@ -15,7 +15,7 @@ const SERVER_WAIT: &str = "mcp.binding.server_startup_wait";
 fn trace_startup() -> (
     InMemorySpanExporter,
     SdkTracerProvider,
-    tracing::subscriber::DefaultGuard,
+    (tracing::subscriber::DefaultGuard, tracing::Dispatch),
 ) {
     let exported = InMemorySpanExporter::default();
     let provider = SdkTracerProvider::builder()
@@ -29,11 +29,10 @@ fn trace_startup() -> (
                     && codex_otel::OtelProvider::trace_export_filter(meta)
             })),
     );
-    (
-        exported,
-        provider,
-        tracing::subscriber::set_default(subscriber),
-    )
+    // Keep a parallel test without a subscriber from caching these spans as disabled.
+    let interest_cache_guard = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let subscriber_guard = tracing::subscriber::set_default(subscriber);
+    (exported, provider, (subscriber_guard, interest_cache_guard))
 }
 
 fn server_wait<'a>(
