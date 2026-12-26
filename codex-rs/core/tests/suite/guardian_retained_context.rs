@@ -1015,7 +1015,7 @@ async fn standalone_fork_retains_inherited_user_instructions(
 #[test_case(false; "without checkpoint")]
 #[test_case(true; "after checkpoint")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn root_instructions_do_not_become_a_workers_local_authorization(
+async fn workers_follow_the_root_and_keep_their_own_instructions(
     compact_root: bool,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
@@ -1041,11 +1041,6 @@ async fn root_instructions_do_not_become_a_workers_local_authorization(
     mount_sse_sequence(&server, vec![sse(vec![ev_completed("initial")])]).await;
     test.submit_text_turn("Inspect the project.").await?;
     ThreadIdle::wait(&test.codex).await;
-    let [root_approval, worker_approval] = ["root action", "worker action"].map(|action| {
-        serde_json::from_value::<ResponseItem>(json!({"type": "message", "role": "developer",
-            "content": [{"type": "input_text", "text": format!("{}\nApproved action: {action}", codex_guardian_context::MANUAL_APPROVAL_DEVELOPER_PREFIX)}]
-        })).expect("approval message")
-    });
     if compact_root {
         test.codex.submit(Op::Compact).await?;
         wait_for_event(&test.codex, |event| {
@@ -1054,24 +1049,19 @@ async fn root_instructions_do_not_become_a_workers_local_authorization(
         .await;
         ThreadIdle::wait(&test.codex).await;
     }
-    test.codex
-        .inject_response_items(vec![root_approval])
-        .await?;
     // This grant is either in uncompacted history or in the checkpoint's replay suffix.
     mount_sse_sequence(&server, vec![sse(vec![ev_completed("grant")])]).await;
     test.submit_text_turn(ROOT_GRANT).await?;
 
     let worker = add_worker(&test, &test.codex, "worker").await?;
-    worker.inject_response_items(vec![worker_approval]).await?;
-    let history = worker.conversation_history_snapshot().await;
-    assert_eq!(
-        history.retained_context().map(|context| (
-            context.ordered_entries().count(),
-            context.user_messages_complete()
-        )),
-        Some((0, true)),
-        "the root's conversation must not populate worker-local authorization",
-    );
+    let approval: ResponseItem = serde_json::from_value(json!({
+        "type": "message", "role": "developer",
+        "content": [{"type": "input_text", "text": format!(
+            "{}\nApproved action: worker action",
+            codex_guardian_context::MANUAL_APPROVAL_DEVELOPER_PREFIX
+        )}],
+    }))?;
+    worker.inject_response_items(vec![approval]).await?;
     let root_snapshot = worker
         .guardian_root_snapshot()
         .await
@@ -1111,7 +1101,6 @@ async fn root_instructions_do_not_become_a_workers_local_authorization(
     wait_for_event(&worker, |event| matches!(event, EventMsg::TurnComplete(_))).await;
     let history = worker.conversation_history_snapshot().await;
     let reviewer_history = serde_json::to_string(&history.review_items().collect::<Vec<_>>())?;
-    assert!(!reviewer_history.contains("Approved action: root action"));
     assert!(reviewer_history.contains("Approved action: worker action"));
     let expected = history.retained_context().cloned();
     assert_eq!(

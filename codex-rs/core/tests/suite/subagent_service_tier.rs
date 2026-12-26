@@ -1,5 +1,6 @@
 //! Workers follow the root's service tier in active, idle and reloaded turns.
 
+use super::agent_control::HostRuntime;
 use super::critical_path_runtime::GatedTool;
 use anyhow::Context;
 use anyhow::Result;
@@ -158,5 +159,56 @@ async fn root_service_tier_change_updates_existing_worker(
     send_task(&reloaded, "Finish the work.", TurnStartOptions::default()).await?;
     wait_for_turn_complete(&reloaded).await;
     assert_request_service_tier(&reloaded_request, initial_service_tier);
+    Ok(())
+}
+
+/// If the host provides no tier, a worker keeps its own, even when it is reloaded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_worker_keeps_its_own_service_tier_after_reload() -> Result<()> {
+    let server = start_mock_server().await;
+    let mut extensions = ExtensionRegistryBuilder::new();
+    extensions.thread_lifecycle_contributor(Arc::new(HostRuntime));
+    let test = test_codex()
+        .with_model("gpt-5.6-sol")
+        .with_extensions(Arc::new(extensions.build()))
+        .with_config(|config| {
+            config.service_tier = Some("priority".to_string());
+            config.multi_agent_v2.disable_native_tools = true;
+            config
+                .features
+                .enable(Feature::MultiAgentV2)
+                .expect("enable workers");
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    let worker = add_worker(&test, &test.codex, "worker").await?;
+    let worker_id = worker.startup_metadata().thread_id;
+    let set_tier = async |thread: &CodexThread, tier: Option<&str>| {
+        submit_thread_settings(
+            thread,
+            ThreadSettingsOverrides {
+                service_tier: Some(tier.map(str::to_string)),
+                ..Default::default()
+            },
+        )
+        .await
+    };
+    set_tier(&worker, Some("flex")).await?;
+    assert_eq!(
+        test.thread_manager.try_evict_v2_thread(worker).await?,
+        ThreadEvictionOutcome::Evicted,
+    );
+    set_tier(&test.codex, None).await?;
+    test.thread_manager
+        .ensure_multi_agent_v2_child_loaded(worker_id)
+        .await?;
+    let reloaded = test.thread_manager.get_thread(worker_id).await?;
+    let request = mount_sse_once(&server, sse(vec![ev_completed("reloaded")])).await;
+    send_task(&reloaded, "Finish the work.", TurnStartOptions::default()).await?;
+    wait_for_event(&reloaded, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+    assert_request_service_tier(&request, Some("flex"));
     Ok(())
 }

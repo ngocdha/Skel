@@ -1213,6 +1213,10 @@ async fn cancelled_v2_send_finishes_reload_registration() {
     config.features.enable(Feature::Sqlite).unwrap();
     // The root leaves exactly one resident child slot available.
     config.multi_agent_v2.max_concurrent_threads_per_session = 2;
+    config
+        .permissions
+        .set_permission_profile(PermissionProfile::read_only())
+        .unwrap();
     let harness = AgentControlHarness::new_with_config(home, config).await;
     let (parent_id, parent) = harness.start_paginated_thread().await;
     let control = parent
@@ -1249,6 +1253,10 @@ async fn cancelled_v2_send_finishes_reload_registration() {
     let mut sender_config = harness.config.clone();
     sender_config.approvals_reviewer = ApprovalsReviewer::AutoReview;
     sender_config.requested_approvals_reviewer = Some(ApprovalsReviewer::AutoReview);
+    sender_config
+        .permissions
+        .set_permission_profile(PermissionProfile::Disabled)
+        .unwrap();
     let followup_request = |message: &str| SendRequest {
         caller: parent_id,
         target: AgentTarget::Id(child_id),
@@ -1301,10 +1309,11 @@ async fn cancelled_v2_send_finishes_reload_registration() {
             .evicted_environments(child_id)
             .is_none()
     );
+    let snapshot = reloaded.config_snapshot().await;
     assert_eq!(
-        reloaded.config_snapshot().await.approvals_reviewer,
-        ApprovalsReviewer::User,
-        "reload must preserve the worker's reviewer instead of inheriting its sender's request",
+        (snapshot.approvals_reviewer, snapshot.permission_profile),
+        (ApprovalsReviewer::User, PermissionProfile::read_only()),
+        "reload must preserve the worker's reviewer and permissions instead of its sender's",
     );
     // Evict and reload again with the single child slot. This also catches a leaked
     // pin or pending residency reservation left behind by the cancelled sender.

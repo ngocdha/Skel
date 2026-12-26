@@ -1,3 +1,4 @@
+use super::abort_lifecycle::AbortGate;
 use anyhow::Context;
 use anyhow::Result;
 use codex_core::AgentTreeShutdownFailure;
@@ -18,6 +19,7 @@ use codex_protocol::protocol::EnvironmentConfig;
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InterAgentCommunication;
+use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::protocol::TurnAbortReason;
@@ -664,6 +666,80 @@ async fn interrupt_retains_one_sampled_item(mut done: serde_json::Value) -> Resu
             .iter()
             .any(|item| item.to_string().contains("Discard this."))
     );
+    server.shutdown().await;
+    Ok(())
+}
+
+/// Stopping a V3 worker returns only once the worker's slot is free.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_worker_waits_for_its_slot() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let (release_item, item_gate) = oneshot::channel();
+    let chunk = |gate, events| StreamingSseChunk {
+        gate,
+        body: sse(events),
+    };
+    let (server, _) = start_streaming_sse_server(vec![
+        vec![chunk(None, vec![ev_completed("root")])],
+        vec![
+            chunk(None, vec![ev_response_created("worker")]),
+            chunk(
+                Some(item_gate),
+                vec![
+                    ev_assistant_message("item", "First result."),
+                    ev_completed("worker"),
+                ],
+            ),
+        ],
+    ])
+    .await;
+    let abort_gate = Arc::new(AbortGate::default());
+    let mut extensions = ExtensionRegistryBuilder::new();
+    extensions.turn_lifecycle_contributor(abort_gate.clone());
+    let test = test_codex()
+        .with_extensions(Arc::new(extensions.build()))
+        .with_model_info_override("gpt-5.5", |model| {
+            model.multi_agent_version = Some(MultiAgentVersion::V3);
+        })
+        .with_config(|config| {
+            config.features.enable(Feature::MultiAgentV2).unwrap();
+            config.multi_agent_v2.disable_native_tools = true;
+        })
+        .build_with_streaming_server(&server)
+        .await?;
+    // The root's first turn selects the version that its worker gets.
+    test.submit_text_turn("Prepare the work.").await?;
+    let worker = add_worker(&test, &test.codex, "worker").await?;
+    send_task(&worker, "Start the work.", TurnStartOptions::default()).await?;
+    server.wait_for_request_count(/*count*/ 2).await;
+
+    let stop = worker.stop_worker();
+    tokio::pin!(stop);
+    assert!(futures::poll!(stop.as_mut()).is_pending());
+    // The settings reply confirms the interrupt was dispatched with the sample still held.
+    worker
+        .update_thread_settings(ThreadSettingsOverrides::default())
+        .await?;
+    assert!(futures::poll!(stop.as_mut()).is_pending());
+    release_item.send(()).expect("release the sampled item");
+    // The worker still occupies its slot while its abort callback runs.
+    abort_gate.entered.notified().await;
+    assert!(
+        futures::poll!(stop.as_mut()).is_pending(),
+        "stop must wait until the worker can be evicted"
+    );
+    abort_gate.release.notify_one();
+    stop.await?;
+    assert_eq!(
+        test.thread_manager
+            .try_evict_v2_thread(Arc::clone(&worker))
+            .await?,
+        ThreadEvictionOutcome::Evicted
+    );
+    assert!(matches!(
+        wait_for_event(&worker, |event| matches!(event, EventMsg::TurnAborted(_) | EventMsg::TurnComplete(_))).await,
+        EventMsg::TurnAborted(event) if event.reason == TurnAbortReason::Interrupted
+    ));
     server.shutdown().await;
     Ok(())
 }

@@ -3875,13 +3875,19 @@ text(await tools.exec_command({
 
 const SEND_MESSAGE_ARGS: &str = r#"{"target":"/root/missing","message":"Confirm receipt."}"#;
 
-#[test_case(MultiAgentVersion::V2, "send_message", SEND_MESSAGE_ARGS; "v2 send")]
-#[test_case(MultiAgentVersion::V3, "stop_agent", r#"{"target":"/root/missing"}"#; "v3 stop")]
+const UNREGISTERED: &str = "the requested tool is unavailable on this thread";
+const UNSUPPORTED: &str = "unsupported tool for direct review";
+
+#[test_case(MultiAgentVersion::V2, "collaboration", "send_message", SEND_MESSAGE_ARGS, UNREGISTERED; "v2 send")]
+#[test_case(MultiAgentVersion::V3, "collaboration", "stop_agent", r#"{"target":"/root/missing"}"#, UNREGISTERED; "v3 stop")]
+#[test_case(MultiAgentVersion::V2, "functions", "view_image", r#"{"path":"image.png"}"#, UNSUPPORTED; "tool without a review")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn recorded_agent_call_review_requires_live_registration(
+async fn recorded_call_review_requires_a_registered_and_supported_tool(
     version: MultiAgentVersion,
+    namespace: &str,
     name: &str,
     arguments: &str,
+    expected: &str,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
@@ -3918,7 +3924,7 @@ async fn recorded_agent_call_review_requires_live_registration(
     .await;
     let call = json!({
         "type": "function_call",
-        "namespace": "collaboration",
+        "namespace": namespace,
         "name": name,
         "call_id": "recorded-call",
         "arguments": arguments,
@@ -3934,11 +3940,10 @@ async fn recorded_agent_call_review_requires_live_registration(
             &tokio_util::sync::CancellationToken::new(),
         )
         .await;
-    let error = result.expect_err("a call without a registered tool must not be reviewed");
+    let error = result.expect_err("the call must not be reviewed");
     assert!(matches!(
         error.details(),
-        CodexErrorDetails::InvalidRequest(message)
-            if message == "the requested tool is unavailable on this thread"
+        CodexErrorDetails::InvalidRequest(message) if message == expected
     ));
     assert!(mock.requests().is_empty());
     assert!(

@@ -12,6 +12,10 @@ use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::ThreadHistoryMode;
+use codex_protocol::protocol::ThreadSettingsAppliedEvent;
+use codex_protocol::protocol::ThreadSettingsOverrides;
+use codex_protocol::protocol::TurnEnvironmentRequests;
+use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_thread_store::AppendThreadItemsParams;
 use codex_thread_store::ArchiveThreadParams;
 use codex_thread_store::CreateThreadParams;
@@ -336,5 +340,67 @@ async fn cold_root_resume_overlaps_child_reads_and_applies_identities_in_graph_o
     })
     .await;
     assert!(followup.single_request().body_contains_text(LATE_EDIT));
+    Ok(())
+}
+
+/// A worker's saved environment grant still limits it after its runtime is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resumed_worker_keeps_its_saved_environment_limit() -> Result<()> {
+    let server = start_mock_server().await;
+    let test = test_codex()
+        .with_config(configure_multi_agent_v2)
+        .build_with_auto_env(&server)
+        .await?;
+    let worker = add_worker(&test, &test.codex, "worker").await?;
+    let worker_id = worker.startup_metadata().thread_id;
+    let environments = worker.environment_selections().await;
+    assert!(!environments.is_empty());
+    let mut thread_settings = worker.thread_settings_snapshot().await;
+    assert_eq!(thread_settings.spawn_environment_ids, None);
+    // Save the settings that a worker has when its parent grants it no environment.
+    thread_settings.spawn_environment_ids = Some(Vec::new());
+    let granted = EventMsg::ThreadSettingsApplied(ThreadSettingsAppliedEvent {
+        thread_id: Some(worker_id),
+        thread_settings,
+    });
+    test.thread_store
+        .append_items(AppendThreadItemsParams {
+            thread_id: worker_id,
+            items: vec![RolloutItem::EventMsg(granted)],
+        })
+        .await?;
+    worker.shutdown_and_wait().await?;
+    test.thread_manager.remove_thread(&worker_id).await;
+
+    let worker = test
+        .thread_manager
+        .load_suspended_agent(&test.codex, worker_id)
+        .await?;
+    let worker = &worker.thread;
+    assert_eq!(worker.environment_selections().await, Vec::new());
+    assert_eq!(
+        worker
+            .thread_settings_snapshot()
+            .await
+            .spawn_environment_ids,
+        Some(Vec::new())
+    );
+    let error = worker
+        .update_thread_settings(ThreadSettingsOverrides {
+            environments: Some(TurnEnvironmentRequests::new(
+                test.config.cwd.clone(),
+                environments
+                    .into_iter()
+                    .map(TurnEnvironmentSelection::into_request)
+                    .collect(),
+            )),
+            ..Default::default()
+        })
+        .await
+        .expect_err("the worker cannot attach an environment outside its grant");
+    assert!(
+        error.to_string().contains("environments granted at spawn"),
+        "{error}"
+    );
     Ok(())
 }
