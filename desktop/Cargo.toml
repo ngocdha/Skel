@@ -1,0 +1,49 @@
+[workspace]
+
+[package]
+name = "skel-desktop"
+version = "0.0.0"
+edition = "2024"
+license = "LicenseRef-MITNC-1.0"
+publish = false
+description = "Skel's desktop window. It draws a session and leaves everything else to the engine, `skel --window`."
+
+[dependencies]
+# The one crate it shares with Skel.
+skel-events = { path = "../codex-rs/skel-events" }
+
+# OpenCode's timeline, code views and widgets, and the Rune that their commit is built with. All
+# are pinned, and none is patched.
+opencode-code-view = { git = "https://github.com/anomalyco/opencode", rev = "749499592f03a9d566f94e3a5feadb7f13cef7a8" }
+opencode-kit = { git = "https://github.com/anomalyco/opencode", rev = "749499592f03a9d566f94e3a5feadb7f13cef7a8" }
+opencode-ui = { git = "https://github.com/anomalyco/opencode", rev = "749499592f03a9d566f94e3a5feadb7f13cef7a8" }
+session-view = { git = "https://github.com/anomalyco/opencode", rev = "749499592f03a9d566f94e3a5feadb7f13cef7a8" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = ["accessibility", "dbus", "gles", "png", "svg", "x11"] }
+# The same alias as OpenCode gives it, which a macro of `session-view` counts on.
+rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+serde_json = "1"
+
+[features]
+# Rune's own flags in a release build, for the tests that drive the real window.
+tooling = ["rune/tooling"]
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 2
+
+# As Skel's own release build.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+
+# Quicker to build, for the tests that drive a window.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16

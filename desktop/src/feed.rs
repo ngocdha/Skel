@@ -1,0 +1,860 @@
+//! What the engine says becomes the transcript that `session-view` draws.
+//!
+//! A transcript is fed the events of OpenCode's own protocol, which its model takes in memory, so
+//! that the view knows what changed. Nothing here is sent anywhere.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use opencode_kit::model::Message;
+use opencode_kit::model::Part;
+use opencode_kit::model::Transcript;
+use serde_json::Value;
+use serde_json::json;
+use skel_events::Change;
+use skel_events::Compacted;
+use skel_events::Edit;
+use skel_events::End;
+use skel_events::Event;
+use skel_events::Finish;
+use skel_events::Piece;
+use skel_events::Said;
+use skel_events::Tool;
+use skel_events::printable;
+
+/// The most of a running command's output that is drawn: its end, which is what one looks at.
+const LIVE: usize = 64 << 10;
+
+/// One session's transcript.
+pub struct Feed {
+    transcript: Transcript,
+    /// Moves with every change.
+    rev: u64,
+    now: i64,
+    ids: u64,
+    /// The message that takes what the model writes, while it can.
+    step: Option<Step>,
+    calls: BTreeMap<String, Call>,
+}
+
+#[derive(Default)]
+struct Step {
+    id: String,
+    texts: usize,
+    thoughts: usize,
+    /// The text or thought being written.
+    open: Option<Open>,
+    /// It called a tool, so the next words are those of another response.
+    called: bool,
+    /// The last thought is only a preview so far, and an answer stands under it.
+    thought_previewed: bool,
+}
+
+struct Open {
+    thought: bool,
+    ordinal: usize,
+    /// What is drawn of it.
+    drawn: String,
+    /// What the engine has of it; `None` while all of it is a preview.
+    counted: Option<String>,
+}
+
+struct Call {
+    step: String,
+    tool: Tool,
+    output: String,
+    /// The output was cut at its start.
+    cut: bool,
+    /// There is more than what is drawn.
+    stale: bool,
+    background: bool,
+    /// What its command started and that will still run once the command itself has ended.
+    left: Option<Tool>,
+}
+
+/// A command that runs in the background.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Running {
+    pub id: String,
+    pub what: String,
+}
+
+impl Feed {
+    /// An empty transcript. No other one in this process may have the same `name`: the view keeps
+    /// what it drew by it.
+    pub fn new(name: &str) -> Self {
+        Self {
+            transcript: Transcript::new(name.into(), vec![]),
+            rev: 1,
+            now: 0,
+            ids: 0,
+            step: None,
+            calls: BTreeMap::new(),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.transcript.session
+    }
+
+    pub fn transcript(&self) -> &Transcript {
+        &self.transcript
+    }
+
+    pub fn rev(&self) -> u64 {
+        self.rev
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.transcript.messages.is_empty()
+    }
+
+    /// What was said in the session before it was resumed.
+    pub fn earlier(&mut self, before: usize, said: &[Said], now: i64) {
+        self.now = now;
+        if before > 0 {
+            let what = match before {
+                1 => "1 earlier message is".to_owned(),
+                more => format!("{more} earlier messages are"),
+            };
+            self.note(&format!("{what} saved and not shown here"));
+        }
+        for said in said {
+            match said {
+                Said::Person(text) => self.person(text),
+                Said::Model(text) => {
+                    self.words(false, text, true);
+                    self.close();
+                    self.end_step(None);
+                }
+            }
+        }
+        self.end_step(None);
+    }
+
+    /// Takes one event at `now`, in milliseconds since 1970. What a command prints is drawn with
+    /// the next [`Self::settle`].
+    pub fn take(&mut self, event: &Event, now: i64) {
+        self.now = now;
+        match event {
+            Event::Preview(Piece::Sent) => {
+                self.uncounted(false);
+                if self.step.as_ref().is_some_and(|step| step.called) {
+                    self.end_step(None);
+                }
+            }
+            Event::Preview(Piece::Thinking(text)) => self.words(true, text, false),
+            Event::Preview(Piece::Text(text)) => self.words(false, text, false),
+            Event::Preview(Piece::Call(_) | Piece::Over) => {}
+            Event::Thinking(text) => self.words(true, text, true),
+            Event::Text(text) => self.words(false, text, true),
+            Event::Answer(text) => self.answer(text),
+            Event::Started { id, tool } => self.started(id, tool),
+            Event::Output { id, text } => {
+                if let Some(call) = self.calls.get_mut(id) {
+                    call.output.push_str(text);
+                    call.stale = true;
+                    if call.output.len() > 2 * LIVE {
+                        let at = call.output.ceil_char_boundary(call.output.len() - LIVE);
+                        call.output.drain(..at);
+                        call.cut = true;
+                    }
+                }
+            }
+            Event::Background { id } => self.in_background(id),
+            Event::LeftBehind { id, tool } => self.left_behind(id, tool),
+            Event::Finished { id, finish } => self.finished(id, finish),
+            Event::Heard(text) => {
+                self.uncounted(true);
+                self.close();
+                self.end_step(None);
+                self.person(text);
+            }
+            Event::Compacting => {
+                self.close();
+                self.end_step(None);
+                let id = self.id("compaction");
+                self.put(
+                    "session.compaction.started",
+                    json!({"inputID": id, "reason": "auto"}),
+                );
+            }
+            Event::Compacted { how, summary } => self.compacted(*how, summary.as_deref()),
+            Event::Retrying(why) => {
+                self.uncounted(false);
+                let id = self.step();
+                let error = json!({"message": printable(why)});
+                let at = self.now;
+                self.put(
+                    "session.retry.scheduled",
+                    json!({"assistantMessageID": id, "attempt": 1, "at": at, "error": error}),
+                );
+            }
+            Event::Note(text) => self.note(text),
+            Event::Warning(text) => self.note(&format!("▲ {text}")),
+            Event::Refused { why, .. } => self.note(&format!("▲ {why}")),
+            Event::TurnEnded { end, .. } => self.ended(*end),
+            // The window shows these around the transcript. A failure comes by `Self::failed`.
+            Event::TurnStarted
+            | Event::CompactStarted
+            | Event::Usage(_)
+            | Event::Ask(_)
+            | Event::Withdrawn { .. }
+            | Event::Effort(_)
+            | Event::Error { .. }
+            | Event::Quit => {}
+        }
+    }
+
+    /// Draws what running commands printed since the last time. Once a frame is enough, and each
+    /// time costs all of the output that is kept.
+    pub fn settle(&mut self) {
+        let stale: Vec<_> = self
+            .calls
+            .iter_mut()
+            .filter(|(_, call)| call.stale && !call.background)
+            .map(|(id, call)| {
+                call.stale = false;
+                (id.clone(), call.step.clone(), call.printed())
+            })
+            .collect();
+        for (id, step, output) in stale {
+            let metadata = json!({"output": output});
+            self.put(
+                "session.tool.progress",
+                json!({"assistantMessageID": step, "id": id, "metadata": metadata}),
+            );
+        }
+    }
+
+    /// The commands that go on in the background, in the order they began.
+    pub fn background(&self) -> Vec<Running> {
+        let runs = |call: &Call| call.background || call.left.is_some();
+        let running = self.calls.iter().filter(|(_, call)| runs(call));
+        running
+            .map(|(id, call)| Running {
+                id: id.clone(),
+                what: told(&call.tool),
+            })
+            .collect()
+    }
+
+    /// A failure in the person's words.
+    pub fn failed(&mut self, text: &str, now: i64) {
+        self.now = now;
+        self.uncounted(true);
+        self.close();
+        self.end_step(Some(
+            json!({"type": "skel.failed", "message": printable(text)}),
+        ));
+    }
+
+    /// The engine is gone. What it had not said to be over never will be.
+    pub fn lost(&mut self, now: i64) {
+        self.now = now;
+        self.ended(End::Stopped);
+        for (id, call) in std::mem::take(&mut self.calls) {
+            if !call.step.is_empty() {
+                let metadata = json!({"interrupted": true, "status": "killed"});
+                self.result(&call.step, &id, metadata, &call.printed());
+            }
+        }
+    }
+
+    fn id(&mut self, kind: &str) -> String {
+        self.ids += 1;
+        // The view sorts nothing by these, but a reader of a dump should be able to.
+        format!("{kind}_{:06}", self.ids)
+    }
+
+    fn put(&mut self, kind: &str, mut event: Value) {
+        event["sessionID"] = self.transcript.session.as_str().into();
+        if self.transcript.apply_from(kind, &event, self.now).is_some() {
+            self.rev += 1;
+        }
+    }
+
+    fn person(&mut self, text: &str) {
+        let id = self.id("message");
+        let created = self.now;
+        self.put(
+            "session.user.message",
+            json!({"messageID": id, "text": shown(text), "time": {"created": created}}),
+        );
+    }
+
+    fn note(&mut self, text: &str) {
+        let id = self.id("note");
+        self.put(
+            "session.synthetic",
+            json!({"eventID": id, "description": printable(text)}),
+        );
+    }
+
+    /// The step that takes what comes now, a new one if there is none.
+    fn step(&mut self) -> String {
+        if let Some(step) = &self.step {
+            return step.id.clone();
+        }
+        let id = self.id("step");
+        let started = self.now;
+        self.put(
+            "session.step.started",
+            json!({"assistantMessageID": id, "started": started}),
+        );
+        self.step = Some(Step {
+            id: id.clone(),
+            ..Step::default()
+        });
+        id
+    }
+
+    fn end_step(&mut self, error: Option<Value>) {
+        if error.is_some() {
+            self.step();
+        }
+        let Some(step) = self.step.take() else {
+            return;
+        };
+        match error {
+            None => self.put("session.step.ended", json!({"assistantMessageID": step.id})),
+            Some(error) => self.put(
+                "session.step.failed",
+                json!({"assistantMessageID": step.id, "error": error}),
+            ),
+        }
+    }
+
+    /// More of a thought or an answer: `counts` once the engine has it, and before that a preview.
+    fn words(&mut self, thought: bool, text: &str, counts: bool) {
+        if self.step.as_ref().is_some_and(|step| step.called) {
+            self.close();
+            self.end_step(None);
+        }
+        let step = self.step();
+        if let Some(open) = self.open()
+            && open.thought != thought
+        {
+            let previews = open.counted.is_none();
+            if previews && counts && thought {
+                // The engine tells the whole response from its start, and this thought stands
+                // above the previewed answer already.
+                self.thought_counts();
+                return;
+            }
+            self.close();
+            if let Some(step) = &mut self.step {
+                step.thought_previewed = previews && !thought;
+            }
+        }
+        let kind = if thought { "reasoning" } else { "text" };
+        if let Some(step) = &mut self.step
+            && step.open.is_none()
+        {
+            let of_kind = if thought {
+                &mut step.thoughts
+            } else {
+                &mut step.texts
+            };
+            let ordinal = *of_kind;
+            *of_kind += 1;
+            step.open = Some(Open {
+                thought,
+                ordinal,
+                drawn: String::new(),
+                counted: None,
+            });
+            let id = step.id.clone();
+            self.put(
+                &format!("session.{kind}.started"),
+                json!({"assistantMessageID": id, "ordinal": ordinal}),
+            );
+            if counts && let Some(open) = self.open() {
+                open.counted = Some(String::new());
+            }
+        }
+        let Some(open) = self.open() else { return };
+        let ordinal = open.ordinal;
+        if counts {
+            let previewed = open.counted.is_none();
+            open.counted.get_or_insert_default().push_str(text);
+            if previewed {
+                // The preview showed it already. The end puts the engine's own words there.
+                return;
+            }
+        }
+        open.drawn.push_str(text);
+        let delta = shown(text);
+        self.put(
+            &format!("session.{kind}.delta"),
+            json!({"assistantMessageID": step, "ordinal": ordinal, "delta": delta}),
+        );
+    }
+
+    fn open(&mut self) -> Option<&mut Open> {
+        self.step.as_mut()?.open.as_mut()
+    }
+
+    fn thought_counts(&mut self) {
+        if let Some(step) = &mut self.step {
+            step.thought_previewed = false;
+        }
+    }
+
+    /// The answer, whole.
+    fn answer(&mut self, text: &str) {
+        let open = self.open().is_some_and(|open| !open.thought);
+        if !open {
+            self.words(false, "", true);
+        }
+        if let Some(open) = self.open() {
+            open.counted = Some(text.into());
+        }
+        self.thought_counts();
+        self.close();
+    }
+
+    /// The thought or answer being written is over.
+    fn close(&mut self) {
+        let Some(step) = &mut self.step else { return };
+        let Some(open) = step.open.take() else { return };
+        let id = step.id.clone();
+        let kind = if open.thought { "reasoning" } else { "text" };
+        // Without its words the view would take them for none.
+        let text = shown(&open.counted.unwrap_or(open.drawn));
+        self.put(
+            &format!("session.{kind}.ended"),
+            json!({"assistantMessageID": id, "ordinal": open.ordinal, "text": text}),
+        );
+    }
+
+    /// A preview that the engine never counted is over. What the person could read of an answer
+    /// stays if it is `kept`, and says that it is no part of the conversation.
+    fn uncounted(&mut self, kept: bool) {
+        let open = self.open().filter(|open| open.counted.is_none());
+        let read = open
+            .as_ref()
+            .is_some_and(|open| !open.thought && !open.drawn.trim().is_empty());
+        let open = open.map(|open| (open.thought, open.ordinal));
+        if kept && read {
+            self.close();
+            self.note("□ cut off · Skel will not remember this answer");
+            return;
+        }
+        let Some(step) = &mut self.step else { return };
+        let above = std::mem::take(&mut step.thought_previewed);
+        let above = above.then(|| (true, step.thoughts.saturating_sub(1)));
+        if open.is_some() {
+            step.open = None;
+        }
+        for (thought, ordinal) in open.into_iter().chain(above) {
+            self.forget(thought, ordinal);
+        }
+    }
+
+    /// Takes a thought or an answer of the step out again.
+    fn forget(&mut self, thought: bool, ordinal: usize) {
+        let Some(step) = &mut self.step else { return };
+        // Those after it, of which there are none, would count from here.
+        if thought {
+            step.thoughts = ordinal;
+        } else {
+            step.texts = ordinal;
+        }
+        let id = step.id.clone();
+        let mut last = self.transcript.messages.iter_mut().rev();
+        if let Some(Message::Assistant(own)) = last.find(|message| message.id() == id) {
+            let mut seen = 0;
+            own.parts.retain(|part| {
+                let same = match part {
+                    Part::Text { .. } => !thought,
+                    Part::Reasoning { .. } => thought,
+                    Part::Tool(_) => false,
+                };
+                seen += usize::from(same);
+                !(same && seen == ordinal + 1)
+            });
+            self.transcript.bump_structural_rev();
+            self.rev += 1;
+        }
+    }
+
+    fn started(&mut self, id: &str, tool: &Tool) {
+        self.uncounted(false);
+        self.close();
+        // A call known by its name first may say more of itself later.
+        let step = match self.calls.get(id) {
+            Some(call) => call.step.clone(),
+            None => self.step(),
+        };
+        if let Some(own) = &mut self.step {
+            own.called = true;
+        }
+        let (name, input) = named(tool);
+        self.put(
+            "session.tool.called",
+            json!({"assistantMessageID": step, "id": id, "name": name, "input": input}),
+        );
+        if let Tool::Patch { changes } = tool {
+            let metadata = json!({"files": files(changes)});
+            self.put(
+                "session.tool.progress",
+                json!({"assistantMessageID": step, "id": id, "metadata": metadata}),
+            );
+        }
+        let call = Call {
+            step,
+            tool: tool.clone(),
+            output: String::new(),
+            cut: false,
+            stale: false,
+            background: false,
+            left: None,
+        };
+        self.calls.insert(id.into(), call);
+    }
+
+    fn in_background(&mut self, id: &str) {
+        let Some(call) = self.calls.get_mut(id).filter(|call| !call.background) else {
+            return;
+        };
+        call.background = true;
+        let (step, printed) = (call.step.clone(), call.printed());
+        let said = match printed.trim().is_empty() {
+            true => "goes on in the background".into(),
+            false => format!("{}\ngoes on in the background", printed.trim_end()),
+        };
+        self.result(&step, id, json!({"status": "completed"}), &said);
+    }
+
+    fn left_behind(&mut self, id: &str, tool: &Tool) {
+        if let Some(call) = self.calls.get_mut(id) {
+            // Its own end is yet to come, and says how the command went.
+            call.left = Some(tool.clone());
+            return;
+        }
+        self.calls.insert(id.into(), Call::behind(tool.clone()));
+    }
+
+    fn finished(&mut self, id: &str, finish: &Finish) {
+        let Some(mut call) = self.calls.remove(id) else {
+            return;
+        };
+        let step = call.step.clone();
+        if let Some(tool) = call.left.take() {
+            self.calls.insert(id.into(), Call::behind(tool));
+        } else if step.is_empty() {
+            // The command's own end was drawn long ago.
+            return;
+        }
+        match finish {
+            Finish::Ran { code, output, .. } => {
+                let metadata = json!({"exit": code, "status": "exited"});
+                self.result(&step, id, metadata, &printed(output));
+            }
+            Finish::Stopped(output) => {
+                let output = match output.is_empty() {
+                    true => call.printed(),
+                    false => printed(output),
+                };
+                let metadata = json!({"interrupted": true, "status": "killed"});
+                self.result(&step, id, metadata, &output);
+            }
+            Finish::Ended => {
+                let output = call.printed();
+                self.result(&step, id, json!({"status": "exited"}), &output);
+            }
+            Finish::Read(what) | Finish::Done(what) => {
+                self.result(&step, id, json!({}), &printed(what));
+            }
+            Finish::Patched => {
+                let Tool::Patch { changes } = &call.tool else {
+                    return self.result(&step, id, json!({}), "");
+                };
+                self.result(&step, id, json!({"files": files(changes)}), "");
+                for change in changes {
+                    if let Some(note) = undrawn(change) {
+                        self.note(&note);
+                    }
+                }
+            }
+            Finish::Failed(why) => self.refused(&step, id, why),
+            Finish::Declined(why) => {
+                let why = why.as_deref().map(|why| format!(": {why}"));
+                self.refused(
+                    &step,
+                    id,
+                    &format!("you said no{}", why.unwrap_or_default()),
+                );
+            }
+        }
+    }
+
+    fn result(&mut self, step: &str, id: &str, metadata: Value, output: &str) {
+        let content = match output.is_empty() {
+            true => json!([]),
+            false => json!([{"type": "text", "text": output}]),
+        };
+        self.put(
+            "session.tool.success",
+            json!({
+                "assistantMessageID": step, "id": id, "metadata": metadata, "content": content,
+            }),
+        );
+    }
+
+    fn refused(&mut self, step: &str, id: &str, why: &str) {
+        let error = json!({"message": unmistaken(&printed(why))});
+        self.put(
+            "session.tool.failed",
+            json!({"assistantMessageID": step, "id": id, "error": error}),
+        );
+    }
+
+    fn compacted(&mut self, how: Compacted, summary: Option<&str>) {
+        let what = match how {
+            Compacted::Checkpoint => "The model's own summary replaced the older conversation.",
+            Compacted::Summary => "A summary replaced the older conversation.",
+            Compacted::Masked => "Older command output was left out.",
+            Compacted::Shortened => "The newest command output was shortened.",
+        };
+        let text = match summary {
+            Some(summary) => format!("{what}\n\n{}", shown(summary)),
+            None => what.into(),
+        };
+        self.put(
+            "session.compaction.ended",
+            json!({"text": text, "reason": "auto"}),
+        );
+    }
+
+    fn ended(&mut self, end: End) {
+        self.uncounted(end != End::Done);
+        self.close();
+        // A call that the turn's end cut off never says how it ended.
+        let calls = std::mem::take(&mut self.calls).into_iter();
+        let (background, cut): (BTreeMap<_, _>, BTreeMap<_, _>) =
+            calls.partition(|(_, call)| call.background || call.left.is_some());
+        self.calls = background;
+        for (id, call) in cut {
+            let output = call.printed();
+            let metadata = json!({"interrupted": true, "status": "killed"});
+            self.result(&call.step, &id, metadata, &output);
+        }
+        let id = self.id("end");
+        match end {
+            End::Done => {
+                self.end_step(None);
+                self.put("session.execution.succeeded", json!({"eventID": id}));
+            }
+            End::Stopped => {
+                // The view says that a turn was stopped where its last step does.
+                self.end_step(Some(json!({"type": "aborted", "message": "Stopped"})));
+                self.put("session.execution.interrupted", json!({"eventID": id}));
+            }
+            End::Failed => {
+                self.end_step(None);
+                let error = json!({"type": "skel.failed", "message": "The turn failed"});
+                self.put(
+                    "session.execution.failed",
+                    json!({"eventID": id, "error": error}),
+                );
+            }
+        }
+    }
+}
+
+impl Call {
+    /// What a command that ended left running, which has no place of its own in the transcript.
+    fn behind(tool: Tool) -> Self {
+        Self {
+            step: String::new(),
+            tool,
+            output: String::new(),
+            cut: false,
+            stale: false,
+            background: true,
+            left: None,
+        }
+    }
+
+    fn printed(&self) -> String {
+        let cut = if self.cut { "…\n" } else { "" };
+        format!("{cut}{}", printed(&self.output))
+    }
+}
+
+/// What a call does, on one row.
+pub fn told(tool: &Tool) -> String {
+    let one = |text: &str| skel_events::one_row(text.trim());
+    match tool {
+        Tool::Run { command } => one(command),
+        Tool::Read { path, .. } => format!("Read {}", one(path)),
+        Tool::Patch { changes } => {
+            let first = changes.first().map(|own| one(&own.path.to_string_lossy()));
+            let first = first.unwrap_or_default();
+            match changes.len() {
+                0 | 1 => format!("Edit {first}"),
+                files => format!("Edit {first} and {} more", files - 1),
+            }
+        }
+        Tool::Other { name, .. } => one(name),
+    }
+}
+
+/// The name that the view draws this call by, and what it is asked for.
+fn named(tool: &Tool) -> (String, Value) {
+    match tool {
+        Tool::Run { command } => ("shell".into(), json!({"command": printable(command)})),
+        Tool::Read {
+            path,
+            offset,
+            limit,
+        } => {
+            let mut input = json!({"filePath": printable(path)});
+            for (name, value) in [("offset", offset), ("limit", limit)] {
+                if let Some(value) = value {
+                    input[name] = (*value).into();
+                }
+            }
+            ("read".into(), input)
+        }
+        Tool::Patch { .. } => ("apply_patch".into(), json!({})),
+        // The view has pictures and forms of its own for some names, and takes one with a dot for
+        // a server's tool. The model can call any name, so it is drawn as no more than a name.
+        Tool::Other { name, detail } => (
+            format!("{}()", printable(name).replace('.', "·")),
+            json!({"description": printable(detail)}),
+        ),
+    }
+}
+
+/// Text from the model or the person, which the view draws as Markdown. Its own bidi marks and
+/// controls are drawn as numbers, as in the terminal.
+fn shown(text: &str) -> String {
+    printable(text)
+}
+
+/// A program's output. The view draws its colours, so only what comes with those is kept.
+fn printed(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('\x1b') {
+        out.push_str(&plain(&rest[..at]));
+        let after = &rest[at..];
+        match colour(after) {
+            Some(end) => {
+                out.push_str(&after[..end]);
+                rest = &after[end..];
+            }
+            None => {
+                out.push_str("\\u{1b}");
+                rest = &after[1..];
+            }
+        }
+    }
+    out.push_str(&plain(rest));
+    out
+}
+
+/// Lines as a terminal leaves them: one that was drawn again with carriage returns is its end.
+fn plain(text: &str) -> String {
+    let text = text.replace("\r\n", "\n");
+    let lines = text.split('\n').map(|line| {
+        let line = line.trim_end_matches('\r');
+        printable(line.rsplit('\r').next().unwrap_or_default())
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// Where the colour code that `text` begins with ends.
+fn colour(text: &str) -> Option<usize> {
+    let codes = text.strip_prefix("\x1b[")?;
+    let end = codes.find(|c: char| !matches!(c, '0'..='9' | ';' | ':'))?;
+    codes[end..].starts_with('m').then_some(2 + end + 1)
+}
+
+/// The view takes a tool's failure with these words in it for a stop, and hides what it says. Here
+/// a stop is told apart, so a word joiner that nobody sees keeps the failure in view.
+fn unmistaken(why: &str) -> String {
+    let mut out = why.to_owned();
+    for word in ["abort", "interrupt"] {
+        let mut from = 0;
+        while let Some(at) = out[from..].to_ascii_lowercase().find(word) {
+            let at = from + at + 2;
+            out.insert(at, '\u{2060}');
+            from = at;
+        }
+    }
+    out
+}
+
+/// The changes as the view takes them, each of which has lines to draw.
+pub fn files(changes: &[Change]) -> Value {
+    let files = changes.iter().filter_map(|change| {
+        let lines = |sign: char, text: &str| -> String {
+            text.lines().map(|line| format!("{sign}{line}\n")).collect()
+        };
+        let (status, patch) = match &change.edit {
+            Edit::Added(text) => {
+                let count = text.lines().count();
+                (
+                    "added",
+                    format!("@@ -0,0 +1,{count} @@\n{}", lines('+', text)),
+                )
+            }
+            Edit::Removed(text) => {
+                let count = text.lines().count();
+                (
+                    "deleted",
+                    format!("@@ -1,{count} +0,0 @@\n{}", lines('-', text)),
+                )
+            }
+            Edit::Changed(diff) => ("modified", diff.clone()),
+        };
+        let (additions, deletions) = counts(&change.edit);
+        let path = change.moved_to.as_ref().unwrap_or(&change.path);
+        (additions + deletions > 0).then(|| {
+            json!({
+                "file": printable(&path.to_string_lossy()),
+                "status": status,
+                "additions": additions,
+                "deletions": deletions,
+                "patch": printable(&patch),
+            })
+        })
+    });
+    files.collect()
+}
+
+/// The lines that an edit adds and takes away.
+pub fn counts(edit: &Edit) -> (usize, usize) {
+    match edit {
+        Edit::Added(text) => (text.lines().count(), 0),
+        Edit::Removed(text) => (0, text.lines().count()),
+        Edit::Changed(diff) => {
+            let hunks = diff.find("@@").map_or(diff.as_str(), |at| &diff[at..]);
+            let of = |sign| hunks.lines().filter(|line| line.starts_with(sign)).count();
+            (of('+'), of('-'))
+        }
+    }
+}
+
+/// What the view has no picture of in a change that was made: a move, and a file without lines.
+fn undrawn(change: &Change) -> Option<String> {
+    let name = |path: &Path| path.to_string_lossy().into_owned();
+    if let Some(moved) = &change.moved_to {
+        return Some(format!("Moved {} to {}", name(&change.path), name(moved)));
+    }
+    match (&change.edit, counts(&change.edit)) {
+        (Edit::Added(_), (0, 0)) => Some(format!("Added {}, which is empty", name(&change.path))),
+        (Edit::Removed(_), (0, 0)) => {
+            Some(format!("Deleted {}, which was empty", name(&change.path)))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[path = "feed_tests.rs"]
+mod tests;

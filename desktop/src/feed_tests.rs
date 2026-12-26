@@ -1,0 +1,460 @@
+use opencode_kit::model::ToolStatus;
+
+use super::*;
+
+/// The transcript, a line for each thing in it.
+fn told_by(feed: &Feed) -> Vec<String> {
+    let mut out = vec![];
+    for message in &feed.transcript.messages {
+        match message {
+            Message::User { text, .. } => {
+                out.push(format!("person: {}", text.with_str(str::to_owned)));
+            }
+            Message::Assistant(own) => {
+                for part in own.parts.iter() {
+                    out.push(match part {
+                        Part::Text { text } => format!("text: {}", text.with_str(str::to_owned)),
+                        Part::Reasoning { text, .. } => {
+                            format!("thought: {}", text.as_cow())
+                        }
+                        Part::Tool(tool) => format!("{}: {:?}", tool.name, tool.status),
+                    });
+                }
+                if let Some(failure) = own.failure() {
+                    out.push(format!("failed {}: {}", failure.kind, failure.message));
+                }
+            }
+            Message::Notice(notice) => {
+                if let opencode_kit::model::NoticeKind::Text(text) = &notice.kind {
+                    out.push(format!("note: {text}"));
+                }
+            }
+            Message::Compaction(_) => out.push("compaction".into()),
+            Message::Note { text, .. } => out.push(format!("shell note: {text}")),
+        }
+    }
+    out
+}
+
+fn fed(events: impl IntoIterator<Item = Event>) -> Feed {
+    let mut feed = Feed::new("test");
+    for event in events {
+        feed.take(&event, 1_700_000_000_000);
+    }
+    feed.settle();
+    feed
+}
+
+fn thinks(text: &str) -> Event {
+    Event::Thinking(text.into())
+}
+fn coming(text: &str) -> Event {
+    Event::Preview(Piece::Text(text.into()))
+}
+fn coming_thought(text: &str) -> Event {
+    Event::Preview(Piece::Thinking(text.into()))
+}
+fn answer(text: &str) -> Event {
+    Event::Answer(text.into())
+}
+fn run(id: &str) -> Event {
+    Event::Started {
+        id: id.into(),
+        tool: Tool::Run {
+            command: "ls".into(),
+        },
+    }
+}
+fn ran(id: &str, code: i32) -> Event {
+    Event::Finished {
+        id: id.into(),
+        finish: Finish::Ran {
+            code,
+            output: "out".into(),
+            millis: 1,
+        },
+    }
+}
+fn ends(end: End) -> Event {
+    Event::TurnEnded {
+        end,
+        unread: vec![],
+    }
+}
+
+#[test]
+fn a_turn_is_told_in_its_order() {
+    let feed = fed([
+        Event::TurnStarted,
+        Event::Heard("fix it".into()),
+        thinks("one "),
+        thinks("two"),
+        run("a"),
+        ran("a", 1),
+        thinks("three"),
+        answer("done"),
+        ends(End::Done),
+    ]);
+    assert_eq!(
+        told_by(&feed),
+        [
+            "person: fix it",
+            "thought: one two",
+            "shell: Completed",
+            "thought: three",
+            "text: done",
+        ]
+    );
+    assert!(!feed.transcript.busy());
+}
+
+#[test]
+fn a_preview_is_replaced_by_what_the_engine_counts() {
+    let feed = fed([
+        Event::Preview(Piece::Sent),
+        coming_thought("think"),
+        coming("An ans"),
+        coming("wer"),
+        Event::Preview(Piece::Over),
+        thinks("thi"),
+        thinks("nk"),
+        answer("An answer."),
+        Event::Preview(Piece::Sent),
+        coming("More"),
+        answer("More."),
+        ends(End::Done),
+    ]);
+    assert_eq!(
+        told_by(&feed),
+        ["thought: think", "text: An answer.", "text: More."]
+    );
+}
+
+#[test]
+fn a_previewed_thought_before_a_call_is_told_once() {
+    let feed = fed([
+        Event::Preview(Piece::Sent),
+        coming_thought("think"),
+        Event::Preview(Piece::Call("exec_command".into())),
+        thinks("think"),
+        run("a"),
+        ran("a", 0),
+        Event::Preview(Piece::Sent),
+        coming("Done"),
+        answer("Done"),
+    ]);
+    assert_eq!(
+        told_by(&feed),
+        ["thought: think", "shell: Completed", "text: Done"]
+    );
+}
+
+#[test]
+fn a_request_that_is_sent_again_leaves_nothing_of_the_first() {
+    let feed = fed([
+        Event::Preview(Piece::Sent),
+        coming_thought("wrong"),
+        coming("Wrong"),
+        Event::Retrying("reset".into()),
+        Event::Preview(Piece::Sent),
+        coming_thought("right"),
+        coming("Right"),
+        thinks("right"),
+        answer("Right"),
+        ends(End::Done),
+    ]);
+    assert_eq!(told_by(&feed), ["thought: right", "text: Right"]);
+}
+
+#[test]
+fn an_answer_that_was_cut_off_stays_and_says_so() {
+    for (end, last) in [(End::Stopped, "failed aborted: Stopped"), (End::Failed, "")] {
+        let feed = fed([Event::Preview(Piece::Sent), coming("Half an"), ends(end)]);
+        let told = told_by(&feed);
+        assert_eq!(told[0], "text: Half an");
+        assert!(told.iter().any(|line| line.contains("cut off")), "{told:?}");
+        assert!(
+            last.is_empty() || told.contains(&last.to_string()),
+            "{told:?}"
+        );
+        assert!(!feed.transcript.busy());
+    }
+}
+
+#[test]
+fn calls_that_run_side_by_side_each_get_their_own_end() {
+    let mut events: Vec<Event> = ["a", "b", "c"].map(run).into();
+    events.push(Event::Output {
+        id: "b".into(),
+        text: "of b".into(),
+    });
+    events.extend([ran("a", 0), ran("b", 3), ran("c", 0)]);
+    let feed = fed(events);
+    assert_eq!(told_by(&feed), ["shell: Completed"; 3]);
+    let Message::Assistant(step) = &feed.transcript.messages[0] else {
+        panic!("no step");
+    };
+    let exits = step.parts.iter().map(|part| match part {
+        Part::Tool(tool) => tool.payload.summary().exit(),
+        _ => None,
+    });
+    assert_eq!(exits.collect::<Vec<_>>(), [Some(0), Some(3), Some(0)]);
+}
+
+#[test]
+fn a_call_that_the_turn_left_open_is_stopped_with_it() {
+    let feed = fed([run("a"), ends(End::Stopped)]);
+    let Message::Assistant(step) = &feed.transcript.messages[0] else {
+        panic!("no step");
+    };
+    let Some(Part::Tool(tool)) = step.parts.iter().next() else {
+        panic!("no call");
+    };
+    assert!(matches!(tool.status, ToolStatus::Completed));
+    assert!(feed.calls.is_empty());
+}
+
+#[test]
+fn a_command_in_the_background_outlives_its_turn() {
+    let mut feed = fed([
+        run("a"),
+        Event::Background { id: "a".into() },
+        answer("It runs."),
+        ends(End::Done),
+    ]);
+    let listed = [Running {
+        id: "a".into(),
+        what: "ls".into(),
+    }];
+    assert_eq!(feed.background(), listed);
+    feed.take(&ran("a", 0), 2);
+    assert_eq!(feed.background(), []);
+}
+
+#[test]
+fn what_a_command_left_behind_is_listed_until_it_ends() {
+    let tool = Tool::Run {
+        command: "serve &".into(),
+    };
+    let left = Event::LeftBehind {
+        id: "a".into(),
+        tool,
+    };
+    // Before the command's own end, as the engine tells it.
+    let mut feed = fed([run("a"), left.clone()]);
+    assert_eq!(feed.background().len(), 1);
+    feed.take(&ran("a", 0), 2);
+    assert_eq!(feed.background().len(), 1, "it still runs");
+    let over = Event::Finished {
+        id: "a".into(),
+        finish: Finish::Ended,
+    };
+    feed.take(&over, 3);
+    assert_eq!(feed.background(), []);
+    // And after it.
+    let mut feed = fed([run("a"), ran("a", 0), left]);
+    assert_eq!(feed.background().len(), 1);
+    feed.take(&over, 3);
+    assert_eq!(feed.background(), []);
+}
+
+#[test]
+fn a_message_to_the_running_turn_stands_where_it_was_read() {
+    let feed = fed([
+        Event::Heard("first".into()),
+        run("a"),
+        ran("a", 0),
+        Event::Heard("and this".into()),
+        answer("Both."),
+        ends(End::Done),
+    ]);
+    assert_eq!(
+        told_by(&feed),
+        [
+            "person: first",
+            "shell: Completed",
+            "person: and this",
+            "text: Both.",
+        ]
+    );
+}
+
+#[test]
+fn a_failure_is_shown_with_its_words() {
+    let mut feed = fed([Event::TurnStarted, Event::Heard("hi".into())]);
+    feed.failed("connection aborted by peer", 2);
+    feed.take(&ends(End::Failed), 3);
+    assert_eq!(
+        told_by(&feed),
+        [
+            "person: hi",
+            "failed skel.failed: connection aborted by peer",
+        ]
+    );
+}
+
+#[test]
+fn a_tools_failure_is_not_taken_for_a_stop() {
+    for why in [
+        "connection aborted",
+        "Interrupted system call",
+        "ABORT abort",
+    ] {
+        let kept = unmistaken(why);
+        let lower = kept.to_ascii_lowercase();
+        assert!(
+            !lower.contains("abort") && !lower.contains("interrupt"),
+            "{kept}"
+        );
+        assert_eq!(kept.replace('\u{2060}', ""), why);
+    }
+    assert_eq!(unmistaken("no such file"), "no such file");
+}
+
+#[test]
+fn an_engine_that_is_gone_leaves_nothing_running() {
+    let mut feed = fed([
+        run("a"),
+        Event::Background { id: "a".into() },
+        run("b"),
+        coming("Half"),
+    ]);
+    feed.lost(2);
+    assert_eq!(feed.background(), []);
+    assert!(feed.calls.is_empty() && feed.step.is_none());
+    assert!(!feed.transcript.busy());
+}
+
+#[test]
+fn only_the_end_of_a_long_output_is_kept_while_it_runs() {
+    let mut feed = fed([run("a")]);
+    for _ in 0..100 {
+        let text = "ự\n".repeat(1_000);
+        feed.take(
+            &Event::Output {
+                id: "a".into(),
+                text,
+            },
+            2,
+        );
+    }
+    feed.settle();
+    let call = &feed.calls["a"];
+    assert!(call.output.len() <= 2 * LIVE && call.cut);
+    assert!(call.printed().starts_with('…'));
+    let rev = feed.rev();
+    feed.settle();
+    assert_eq!(feed.rev(), rev, "nothing new is nothing to draw");
+}
+
+#[test]
+fn a_change_is_drawn_from_the_edit() {
+    let change = |edit, moved_to: Option<&str>| Change {
+        path: "/w/a".into(),
+        moved_to: moved_to.map(Into::into),
+        edit,
+    };
+    let diff = "--- a/w/a\n+++ b/w/a\n@@ -1,2 +1,2 @@\n x\n-a\n+b\n";
+    let drawn = files(&[
+        change(Edit::Added("1\n2".into()), None),
+        change(Edit::Removed("1\n".into()), None),
+        change(Edit::Changed(diff.into()), Some("/w/b")),
+        change(Edit::Added(String::new()), None),
+        change(Edit::Changed(String::new()), Some("/w/c")),
+    ]);
+    let of = |at: usize, name: &str| drawn[at][name].clone();
+    assert_eq!(drawn.as_array().unwrap().len(), 3);
+    assert_eq!(of(0, "patch"), "@@ -0,0 +1,2 @@\n+1\n+2\n");
+    assert_eq!(
+        (of(0, "status"), of(0, "additions")),
+        ("added".into(), 2.into())
+    );
+    assert_eq!(of(1, "patch"), "@@ -1,1 +0,0 @@\n-1\n");
+    // The names over a diff are no lines of it.
+    assert_eq!(
+        (of(2, "additions"), of(2, "deletions")),
+        (1.into(), 1.into())
+    );
+    assert_eq!(of(2, "file"), "/w/b");
+    let undrawn = |edit, moved| undrawn(&change(edit, moved));
+    assert_eq!(undrawn(Edit::Added("x".into()), None), None);
+    assert!(
+        undrawn(Edit::Added(String::new()), None)
+            .unwrap()
+            .contains("empty")
+    );
+    let moved = undrawn(Edit::Changed(String::new()), Some("/w/c"));
+    assert_eq!(moved.unwrap(), "Moved /w/a to /w/c");
+}
+
+#[test]
+fn a_name_the_model_made_up_gets_no_picture_of_its_own() {
+    for name in [
+        "question",
+        "todowrite",
+        "generate_image",
+        "evil.tool",
+        "shell",
+    ] {
+        let tool = Tool::Other {
+            name: name.into(),
+            detail: String::new(),
+        };
+        let (drawn, _) = named(&tool);
+        assert!(drawn.ends_with("()") && !drawn.contains('.'), "{drawn}");
+    }
+}
+
+#[test]
+fn output_keeps_its_colours_and_no_other_code() {
+    assert_eq!(
+        printed("\x1b[1;32mok\x1b[0m\r\nx"),
+        "\x1b[1;32mok\x1b[0m\nx"
+    );
+    assert_eq!(printed("10%\r50%\r100%"), "100%");
+    assert_eq!(printed("\x1b]52;c;eA==\x07"), "\\u{1b}]52;c;eA==\\u{7}");
+    assert_eq!(printed("\x1b[2Jx\x1b["), "\\u{1b}[2Jx\\u{1b}[");
+    assert_eq!(printed("a\u{202e}b"), "a\\u{202e}b");
+}
+
+#[test]
+fn every_change_moves_the_revision() {
+    let mut feed = Feed::new("test");
+    let events = [
+        Event::Heard("hi".into()),
+        coming("a"),
+        answer("ab"),
+        run("a"),
+        ran("a", 0),
+        Event::Note("n".into()),
+        Event::Compacting,
+        Event::Compacted {
+            how: Compacted::Summary,
+            summary: Some("s".into()),
+        },
+        ends(End::Done),
+    ];
+    for event in events {
+        let rev = feed.rev();
+        feed.take(&event, 1);
+        assert!(feed.rev() > rev, "{event:?}");
+    }
+}
+
+#[test]
+fn an_earlier_conversation_is_over() {
+    let mut feed = Feed::new("test");
+    let said = [
+        Said::Person("q".into()),
+        Said::Model("a".into()),
+        Said::Model("b".into()),
+    ];
+    feed.earlier(1, &said, 5);
+    let told = told_by(&feed);
+    assert_eq!(
+        told[0],
+        "note: 1 earlier message is saved and not shown here"
+    );
+    assert_eq!(told[1..], ["person: q", "text: a", "text: b"]);
+    assert!(!feed.transcript.busy());
+}
