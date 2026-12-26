@@ -23,7 +23,7 @@ fn each_state_has_a_title_of_its_own() {
         titles(false),
         [
             "╱ skel · Skel",
-            "● working · Skel",
+            "○ working · Skel",
             "▲ needs you · Skel",
             "✓ done · Skel",
             "✗ failed · Skel"

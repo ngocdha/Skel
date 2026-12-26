@@ -1,5 +1,6 @@
 use super::*;
 use codex_extension_api::ModelProposalCall;
+use codex_extension_api::ModelProposalError;
 use codex_tools::ResponsesApiTool;
 use futures::stream;
 use pretty_assertions::assert_eq;
@@ -39,7 +40,7 @@ fn done(text: &str, calls: Vec<ModelProposalCall>) -> ModelProposalEvent {
 }
 
 async fn play(
-    steps: Vec<std::result::Result<ModelProposalEvent, String>>,
+    steps: Vec<std::result::Result<ModelProposalEvent, ModelProposalError>>,
 ) -> Vec<std::result::Result<ResponseEvent, ApiError>> {
     let (request, catalog) = request(vec![ChatMessage::Tool {
         tool_call_id: "old".into(),
@@ -50,7 +51,7 @@ async fn play(
         .await
 }
 
-fn text(part: &str) -> std::result::Result<ModelProposalEvent, String> {
+fn text(part: &str) -> std::result::Result<ModelProposalEvent, ModelProposalError> {
     Ok(ModelProposalEvent::Text(part.into()))
 }
 
@@ -86,6 +87,135 @@ async fn text_streams_and_calls_follow_it_as_one_group() {
     assert!(is_chat_group_message(message, first));
     assert_eq!(group_start(first).unwrap().1, 2);
     assert!(matches!(second, ResponseItem::FunctionCall { call_id, .. } if call_id == "b"));
+}
+
+fn thought(part: &str) -> std::result::Result<ModelProposalEvent, ModelProposalError> {
+    Ok(ModelProposalEvent::Thought(part.into()))
+}
+
+fn summary(item: &ResponseItem) -> Option<&str> {
+    match item {
+        ResponseItem::Reasoning {
+            summary,
+            encrypted_content: None,
+            ..
+        } => match summary.as_slice() {
+            [ReasoningItemReasoningSummary::SummaryText { text }] => Some(text),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn a_thought_is_an_item_of_its_own_before_the_text() {
+    let events = play(vec![
+        thought("Hm, "),
+        thought("the parser."),
+        text("Looking."),
+        // The text is Core's open item by now, so this one is left out.
+        thought("LATE"),
+        Ok(done("Looking.", vec![call("a", "read", json!({"path":"1"}))])),
+    ])
+    .await;
+    let events: Vec<_> = events.into_iter().map(|e| e.unwrap()).collect();
+    let [
+        ResponseEvent::Created { .. },
+        ResponseEvent::OutputItemAdded(opened),
+        ResponseEvent::ReasoningSummaryDelta { delta: one, .. },
+        ResponseEvent::ReasoningSummaryDelta { delta: two, .. },
+        ResponseEvent::OutputItemDone(whole),
+        ResponseEvent::OutputItemAdded(ResponseItem::Message { .. }),
+        ResponseEvent::OutputTextDelta(_),
+        ResponseEvent::OutputItemDone(message),
+        ResponseEvent::OutputItemAdded(_),
+        ResponseEvent::OutputItemDone(first),
+        ResponseEvent::Completed { .. },
+    ] = events.as_slice()
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!((one.as_str(), two.as_str()), ("Hm, ", "the parser."));
+    assert_eq!(summary(opened), Some(""));
+    assert_eq!(summary(whole), Some("Hm, the parser."));
+    assert_eq!(opened.id(), whole.id());
+    assert!(is_chat_group_message(message, first));
+    assert!(!format!("{events:?}").contains("LATE"));
+}
+
+#[tokio::test]
+async fn a_thought_without_text_ends_before_the_calls() {
+    let events = play(vec![
+        thought("Read it."),
+        Ok(done("", vec![call("a", "read", json!({"path":"1"}))])),
+    ])
+    .await;
+    let events: Vec<_> = events.into_iter().map(|e| e.unwrap()).collect();
+    let [
+        ResponseEvent::Created { .. },
+        ResponseEvent::OutputItemAdded(_),
+        ResponseEvent::ReasoningSummaryDelta { .. },
+        ResponseEvent::OutputItemDone(whole),
+        ResponseEvent::OutputItemAdded(ResponseItem::FunctionCall { .. }),
+        ResponseEvent::OutputItemDone(ResponseItem::FunctionCall { .. }),
+        ResponseEvent::Completed { .. },
+    ] = events.as_slice()
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!(summary(whole), Some("Read it."));
+}
+
+#[tokio::test]
+async fn a_thought_of_a_rejected_step_is_never_whole() {
+    let events = play(vec![thought("Hm."), Ok(done("", vec![]))]).await;
+    assert!(matches!(events.last(), Some(Err(_))));
+    let whole = |event: &std::result::Result<ResponseEvent, ApiError>| {
+        matches!(event, Ok(ResponseEvent::OutputItemDone(_)))
+    };
+    assert!(!events.iter().any(whole));
+}
+
+/// Claude Code calls a conversation too long by its own count of tokens, which
+/// can come before the bytes say so. Core shortens it and asks again either way.
+#[tokio::test]
+async fn a_conversation_too_long_for_the_model_is_an_overflow() {
+    let events = play(vec![text("a"), Err(ModelProposalError::TooLong)]).await;
+    assert!(matches!(
+        events.last(),
+        Some(Err(ApiError::ContextWindowExceeded))
+    ));
+}
+
+#[test]
+fn only_the_models_window_limits_a_request() {
+    let long = "x".repeat(600 * 1024);
+    let said = vec![
+        ChatMessage::User { content: long },
+        ChatMessage::Assistant {
+            content: Some("ok".into()),
+            tool_calls: vec![],
+        },
+    ];
+    let (request, _) = request(said);
+    // More than the 256 KiB that every request was held to.
+    assert!(encode(&request, None, Some(700 * 1024)).is_ok());
+    assert!(encode(&request, None, None).is_ok());
+    let over = encode(&request, None, Some(500 * 1024)).unwrap_err();
+    assert!(matches!(
+        over.details(),
+        CodexErrorDetails::ContextWindowExceeded
+    ));
+}
+
+#[test]
+fn the_effort_goes_with_the_request_when_there_is_one() {
+    let (request, _) = request(vec![]);
+    let sent = |effort: Option<ReasoningEffortConfig>| -> Value {
+        serde_json::from_slice(&encode(&request, effort.as_ref(), None).unwrap()).unwrap()
+    };
+    assert_eq!(sent(Some(ReasoningEffortConfig::High))["effort"], "high");
+    assert_eq!(sent(None)["effort"], Value::Null);
 }
 
 #[tokio::test]
@@ -140,7 +270,10 @@ async fn a_rejected_step_releases_no_call() {
             "odd ID",
             vec![Ok(done("", vec![call("a b", "read", json!({"path":"1"}))]))],
         ),
-        ("stopped", vec![text("a"), Err("quota".into())]),
+        (
+            "stopped",
+            vec![text("a"), Err(ModelProposalError::Failed("quota".into()))],
+        ),
     ] {
         let events = play(steps).await;
         assert!(

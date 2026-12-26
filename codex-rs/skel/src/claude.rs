@@ -2,13 +2,22 @@
 use anyhow::Context;
 use anyhow::ensure;
 use codex_claude_code::protocol;
+use codex_claude_code::session::ALONE;
 use codex_claude_code::session::BILLING;
 use codex_claude_code::session::CREDITS;
+use codex_claude_code::session::Limit;
+use codex_claude_code::session::OVERLOADED;
+use codex_claude_code::session::PLAN;
+use codex_claude_code::session::Piece;
 use codex_claude_code::session::Request;
 use codex_claude_code::session::Session;
+use codex_claude_code::session::TOO_LONG;
+use codex_claude_code::session::UNREAD;
+use codex_claude_code::session::WRONG;
 use codex_claude_code::team::Team;
 use codex_extension_api::ModelProposal;
 use codex_extension_api::ModelProposalCall;
+use codex_extension_api::ModelProposalError;
 use codex_extension_api::ModelProposalEvent;
 use codex_extension_api::ModelProposalStream;
 use codex_extension_api::ModelRequestContributor;
@@ -27,6 +36,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
 
+/// Part of what a saved session is tied to, from when every session ran at this
+/// effort. A session may change its effort, so the mark stays as it was.
 const EFFORT: &str = "medium";
 /// The name Claude Code reports to Anthropic for Skel's requests. `off` leaves
 /// Claude Code's own name for print mode. Naming another program is not offered.
@@ -127,11 +138,12 @@ impl Seat {
         &mut self,
         input: &[u8],
         stop: &AtomicBool,
-        on_text: &mut dyn FnMut(&str),
+        on_piece: &mut dyn FnMut(Piece),
     ) -> anyhow::Result<ModelProposal> {
         let request = Request::parse(input)?;
         // A rollback, a compaction or a stop leaves the process with a
         // conversation that is no longer Skel's. Skel's history is the one that counts.
+        // Another effort needs another process too.
         let mut live = match self.live.take().filter(|live| live.continues(&request)) {
             Some(live) => live,
             None => {
@@ -139,10 +151,10 @@ impl Seat {
                 let (cmd, policy, login) =
                     self.team
                         .session_command(&self.project, self.label, self.started, stop)?;
-                Session::open(cmd, &request, EFFORT, policy, login, stop)?
+                Session::open(cmd, &request, policy, login, stop)?
             }
         };
-        let step = live.step(&request, stop, on_text)?;
+        let step = live.step(&request, stop, &check, on_piece)?;
         ensure!(!stop.load(Ordering::SeqCst), "interrupted");
         // Kept only after a clean step. Dropping it ends the process.
         self.live = Some(live);
@@ -162,22 +174,121 @@ impl Seat {
     }
 }
 
-fn explain(error: &anyhow::Error) -> &'static str {
-    match error.to_string().as_str() {
+/// Core runs no patch that does not parse. Told while its call is still open,
+/// Claude can send another.
+fn check(name: &str, arguments: &Value) -> Result<(), String> {
+    if name != "apply_patch" {
+        return Ok(());
+    }
+    let patch = arguments["patch"].as_str().unwrap_or_default();
+    codex_apply_patch::parse_patch(patch)
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
+
+/// The plan's limit is used up, and with credits off that ends the turn. Says
+/// which window, and how long until it starts again when that is known.
+fn limit_reached(limit: &Limit, now: u64) -> String {
+    let window = match limit.window.as_deref() {
+        Some("five_hour") => "five-hour ",
+        Some("seven_day") => "seven-day ",
+        Some("seven_day_opus") => "seven-day Opus ",
+        Some("seven_day_sonnet") => "seven-day Sonnet ",
+        _ => "",
+    };
+    let minutes = limit
+        .resets_at
+        .and_then(|at| at.checked_sub(now))
+        .map(|seconds| seconds.div_ceil(60))
+        .filter(|minutes| (1..=30 * 24 * 60).contains(minutes));
+    let wait = match minutes {
+        Some(minutes) if minutes < 60 => format!(" It resets in {minutes} min."),
+        Some(minutes) if minutes % 60 == 0 => format!(" It resets in {} h.", minutes / 60),
+        Some(minutes) => format!(" It resets in {} h {} min.", minutes / 60, minutes % 60),
+        None => String::new(),
+    };
+    format!(
+        "Claude's {window}usage limit is reached, and usage credits are off, so nothing more was sent.{wait} Resume after that"
+    )
+}
+
+/// Why a step failed, for the person. The reasons are fixed words from the
+/// adapter, and none holds anything that Claude Code or the account sent.
+fn explain(error: &anyhow::Error) -> String {
+    let version = protocol::VERSION;
+    if let Some(limit) = error.downcast_ref::<Limit>() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        return limit_reached(limit, now.map_or(0, |now| now.as_secs()));
+    }
+    let reason = error.to_string();
+    match reason.as_str() {
         BILLING => {
             "Claude Code quota or billing check failed. Verify included usage before resuming"
         }
         CREDITS => {
-            "Claude Code usage credits are on, or could not be checked. Nothing was sent. Turn them off for this seat"
+            "Claude Code says that usage credits are on for this seat. Nothing was sent. Turn them off under Organization settings, Usage"
+        }
+        UNREAD => {
+            "Claude Code could not read this seat's usage page for five seconds, so Skel cannot tell whether usage credits are off. Nothing was sent. Send the message again"
+        }
+        PLAN => {
+            "Claude Code is not logged in to a Team plan any more. Nothing was sent. Check `claude auth status`"
+        }
+        ALONE => {
+            "Claude called a tool that does not exist, or with arguments that are not JSON, and Claude Code answered it before Skel could check what paid. The turn was stopped. Send the message again"
+        }
+        OVERLOADED => {
+            "The Claude API is overloaded or failed on its side. Nothing ran. Send the message again in a moment"
+        }
+        TOO_LONG => {
+            "The conversation is too long for the model. Run /compact, then send the message again"
+        }
+        WRONG => {
+            "Claude sent calls with wrong arguments three times in a row. The turn was stopped. Send the message again, or say what the call should be"
         }
         "Team account changed" => "Claude Code account changed",
-        "login rejected" => "Claude Code login was rejected. Run `claude auth login`",
+        "login rejected" => {
+            "Claude Code login was rejected or revoked. Run `claude auth login`"
+        }
+        "expected first-party Claude Team login without key or extra usage"
+        | "missing account identity"
+        | "unexpected key source" => {
+            "Claude Code is not logged in to a Team seat with usage credits off and no API key. Check `claude auth status`"
+        }
         "timed out" => "Claude Code timed out",
+        "interrupted" => "Claude Code was stopped",
         "answer cut off or refused" => "Claude Code's answer was cut off or refused",
+        "empty answer" => "Claude answered with nothing. Send the message again",
+        "Claude Code stopped" => {
+            "Claude Code ended, or sent an event that was cut off or too large. Send the message again"
+        }
+        "identity mismatch" | "unexpected Claude version" | "Claude version link changed" => {
+            return format!(
+                "Claude Code is not version {version}, or another model answered than the one asked for. Install that version and check the model in the profile"
+            );
+        }
+        "independent activity" | "unexpected compaction" => {
+            "Claude Code retried, compacted or started work of its own. Skel does those itself, so the turn was stopped. Send the message again"
+        }
+        "unexpected capabilities"
+        | "plugin preflight mismatch"
+        | "plugin policy changed"
+        | "unexpected plugin"
+        | "unexpected managed policy inventory"
+        | "incomplete managed policy inventory"
+        | "unexpected managed policy cost or trailing inventory" => {
+            "Claude Code offers tools, plugins or servers other than Skel's. Check the plugins and the managed policy of this seat"
+        }
+        "repeated call" | "too many calls" | "output limit" => {
+            "Claude's answer repeated a call, or was too large. The turn was stopped. Send the message again"
+        }
         _ => {
-            "Claude Code check failed. Verify Team login, policy and response format before resuming"
+            return format!(
+                "Claude Code check failed: {reason}. Verify Team login, policy and response format before resuming"
+            );
         }
     }
+    .to_owned()
 }
 
 // Dropping a spawn_blocking handle does not cancel the OS process.
@@ -202,11 +313,19 @@ impl ModelRequestContributor for Adapter {
         tokio::task::spawn_blocking(move || {
             let result = match seat.lock() {
                 Ok(mut seat) => seat
-                    .step(&input, &stop, &mut |text| {
-                        let _ = tx.send(Ok(ModelProposalEvent::Text(text.to_owned())));
+                    .step(&input, &stop, &mut |piece| {
+                        let _ = tx.send(Ok(match piece {
+                            Piece::Thought(text) => ModelProposalEvent::Thought(text.to_owned()),
+                            Piece::Text(text) => ModelProposalEvent::Text(text.to_owned()),
+                        }));
                     })
-                    .map_err(|error| explain(&error).to_owned()),
-                Err(_) => Err("Claude Code session unavailable".into()),
+                    .map_err(|error| match error.to_string().as_str() {
+                        TOO_LONG => ModelProposalError::TooLong,
+                        _ => ModelProposalError::Failed(explain(&error)),
+                    }),
+                Err(_) => Err(ModelProposalError::Failed(
+                    "Claude Code session unavailable".into(),
+                )),
             };
             let _ = tx.send(result.map(ModelProposalEvent::Done));
         });
@@ -229,5 +348,59 @@ mod tests {
         for other in ["", "cli", "t3-code", "claude-vscode", "Skel"] {
             assert!(label(Some(other)).is_err(), "{other}");
         }
+    }
+
+    #[test]
+    fn a_patch_that_does_not_parse_is_refused_with_the_reason() {
+        let good = "*** Begin Patch\n*** Update File: a\n@@\n-x\n+y\n*** End Patch\n";
+        assert_eq!(check("apply_patch", &serde_json::json!({"patch": good})), Ok(()));
+        assert_eq!(check("read", &serde_json::json!({"path": "a"})), Ok(()));
+        let wrong = check("apply_patch", &serde_json::json!({"patch": "--- a\n+++ b\n"}));
+        assert!(wrong.unwrap_err().contains("*** Begin Patch"));
+    }
+
+    #[test]
+    fn a_reached_limit_says_which_one_and_how_long_it_lasts() {
+        let limit = |window: Option<&str>, resets_at| Limit {
+            window: window.map(str::to_owned),
+            resets_at,
+        };
+        let said = |limit: Limit| limit_reached(&limit, 1_000_000);
+        assert_eq!(
+            said(limit(Some("five_hour"), Some(1_000_000 + 2 * 3600 + 61))),
+            "Claude's five-hour usage limit is reached, and usage credits are off, so nothing more was sent. It resets in 2 h 2 min. Resume after that"
+        );
+        assert!(said(limit(Some("seven_day"), Some(1_000_000 + 7200))).contains("in 2 h."));
+        assert!(said(limit(Some("seven_day_opus"), Some(1_000_030))).contains("in 1 min."));
+        // A window Skel does not know, and a time that is past, missing or absurd.
+        for resets_at in [None, Some(999_999), Some(1_000_000), Some(1_000_000 + 40 * 86400)] {
+            assert_eq!(
+                said(limit(Some("other"), resets_at)),
+                "Claude's usage limit is reached, and usage credits are off, so nothing more was sent. Resume after that"
+            );
+        }
+        let error = anyhow::Error::new(limit(None, None));
+        assert!(explain(&error).starts_with("Claude's usage limit is reached"));
+    }
+
+    #[test]
+    fn a_failure_says_what_to_do_about_it() {
+        let told = |reason: &'static str| explain(&anyhow::anyhow!(reason));
+        for nothing in [CREDITS, UNREAD, PLAN] {
+            assert!(told(nothing).contains("Nothing was sent"), "{nothing}");
+        }
+        assert!(told(CREDITS).contains("are on") && told(UNREAD).contains("could not read"));
+        assert!(told(BILLING).contains("quota"));
+        assert!(told(ALONE).contains("does not exist"));
+        assert!(told(WRONG).contains("three times"));
+        assert!(told("identity mismatch").contains(protocol::VERSION));
+        assert!(told("independent activity").contains("of its own"));
+        assert!(told("Claude Code stopped").contains("ended"));
+        assert!(told(OVERLOADED).contains("in a moment"));
+        assert!(told(TOO_LONG).contains("/compact"));
+        assert_eq!(
+            told("bad event"),
+            "Claude Code check failed: bad event. Verify Team login, policy and response format before resuming"
+        );
     }
 }

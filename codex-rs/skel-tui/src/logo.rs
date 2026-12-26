@@ -113,8 +113,8 @@ mod tests {
     fn the_axis_passes_through_the_gap() {
         // Between the ring's two ends the only dots are the axis's.
         let rows = rows(DRAWN_IN);
-        let top = &rows[1].spans[8..11];
-        assert!(top.iter().any(|cell| cell.style == style::brand()));
+        let mut top = rows[0].spans.iter().chain(&rows[1].spans);
+        assert!(top.any(|cell| cell.style == style::brand()));
         for row in &rows {
             println!("{}", row.plain());
         }

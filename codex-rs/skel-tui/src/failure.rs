@@ -10,16 +10,22 @@ use crate::style;
 use crate::text::Line;
 use crate::wrap::wrap;
 
-/// The rows of a failure. `compacts` says that it was of `/compact`, not of a message.
+/// The words under a failure that has no advice of its own, once a message was taken for it. The
+/// engine keeps what was asked, so the same words sent again would be said twice.
+const KEPT: &str = "Your message is kept. Send \"go on\" to try again.";
+
+/// The rows of a failure. `compacts` says that it was of `/compact`, not of a message, and `kept`
+/// that a turn had taken the person's message when it failed.
 pub(crate) fn rows(
     text: &str,
     cause: Cause,
     session: &Session,
-    compacts: bool,
+    (compacts, kept): (bool, bool),
     width: usize,
 ) -> Vec<Line> {
     let Some((what, next)) = advice(cause, session, compacts) else {
-        return cells::error(text, None, width);
+        let next = (kept && !compacts).then_some(KEPT);
+        return cells::error(text, next, width);
     };
     let mut rows = cells::error(&what, None, width);
     let set_in = Line::from("  ");
@@ -165,7 +171,13 @@ mod tests {
             ..Session::default()
         };
         let said = |cause, session: &Session, width| {
-            let rows = rows("Codex: 401 \u{1b}[2J bad key", cause, session, false, width);
+            let rows = rows(
+                "Codex: 401 \u{1b}[2J bad key",
+                cause,
+                session,
+                (false, false),
+                width,
+            );
             assert!(rows.iter().all(|row| line_width(row) <= width), "{cause:?}");
             let rows: Vec<String> = rows.iter().map(Line::plain).collect();
             rows.join("\n")
@@ -195,7 +207,7 @@ mod tests {
             ..session.clone()
         };
         assert!(full(&here).contains("/new begins"));
-        let rows = rows("no", Cause::NoAnswer, &session, true, 100);
+        let rows = rows("no", Cause::NoAnswer, &session, (true, false), 100);
         let rows: Vec<String> = rows.iter().map(Line::plain).collect();
         let rows = rows.join("\n");
         assert!(rows.contains("type /compact again") && !rows.contains("message"));

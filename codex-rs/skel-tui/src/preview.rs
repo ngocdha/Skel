@@ -95,7 +95,8 @@ impl Preview {
         Some(now.saturating_duration_since(heard)).filter(|quiet| *quiet >= SILENT)
     }
 
-    fn writes(&self) -> bool {
+    /// Whether an answer is being written, which a message told now would cut off.
+    pub(crate) fn writes(&self) -> bool {
         !self.answer.text().trim().is_empty()
     }
 

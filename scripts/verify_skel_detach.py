@@ -26,6 +26,7 @@ from pathlib import Path
 
 from verify_skel_tui import (
     ESCALATED,
+    FAILED,
     OVER,
     PATCH,
     READY,
@@ -361,7 +362,7 @@ def key(begin, start):
     b.exit()
     b = back(start, s, thread)
     # With a draft that waits below, no key answers before an arrow was pressed.
-    b.until("Run this command?", "your words are kept")
+    b.until("Run this command?", "kept for after")
     b.pump(0.8)
     b.key("1\r")
     b.pump(0.8)
@@ -600,7 +601,7 @@ def rest(begin, start):
     s.exit()
     stays(s)
     b = back(start, s)
-    b.until("No such luck.", "failed after")
+    b.until("No such luck.", FAILED)
     b.leave()
     gone(s)
 

@@ -232,12 +232,12 @@ fn words_for_a_running_turn_wait_until_it_reads_them() {
     assert_eq!(person.requests(), [say("one"), say("two")]);
     let live = person.draw();
     assert!(
-        live.contains("╱ two · read next") && live.contains("╱ three · sent when"),
+        live.contains("╱ two · Skel reads this next") && live.contains("╱ three · sent when"),
         "{live}"
     );
     person.tell(Event::Heard("one".into()));
     person.tell(Event::Heard("two".into()));
-    assert!(!person.draw().contains("read next"));
+    assert!(!person.draw().contains("reads this next"));
     assert_eq!(person.transcript().matches("╱ one").count(), 1);
     person.tell(ended(End::Done));
     assert_eq!(person.requests(), [say("three")]);
@@ -265,7 +265,8 @@ fn what_a_stopped_turn_did_not_read_comes_back() {
     assert_eq!(person.app.composer.text(), "two\nthree\ntyping");
     assert_eq!(person.requests(), []);
     assert!(person.app.calls.is_empty());
-    assert!(person.transcript().contains("■ stopped after"));
+    let all = person.transcript();
+    assert!(all.lines().any(|row| row.starts_with("□ ")), "{all}");
 }
 
 #[test]
@@ -279,7 +280,12 @@ fn words_sent_as_a_turn_ended_begin_the_next() {
     person.tell(Event::Heard("two".into()));
     assert!(person.app.told.is_empty() && person.app.turn.is_some());
     let all = person.transcript();
-    assert!(all.find("✓").unwrap() < all.find("╱ two").unwrap(), "{all}");
+    // A turn that only answered has no tally: the next message follows the first.
+    assert!(
+        all.find("╱ one").unwrap() < all.find("╱ two").unwrap(),
+        "{all}"
+    );
+    assert!(!all.contains('✓'), "{all}");
 }
 
 #[test]
@@ -396,7 +402,10 @@ fn a_request_taller_than_the_card_is_printed_whole_once() {
     person.ask(1, &command);
     let live = person.draw();
     assert!(live.lines().count() < 20, "{live}");
-    assert!(live.contains("more rows, all of them above"), "{live}");
+    assert!(
+        live.contains("more rows · the whole request is above"),
+        "{live}"
+    );
     let all = person.transcript();
     for n in 1..=50 {
         assert_eq!(all.matches(&format!("step {n}\n")).count(), 1, "{n}");
@@ -665,7 +674,7 @@ fn escape_closes_a_list_before_it_stops_the_turn() {
     for c in "see @par".chars() {
         person.hit(KeyCode::Char(c));
     }
-    assert!(person.draw().contains("╱ src/parse.rs"));
+    assert!(person.draw().contains("› src/parse.rs"));
     person.hit(KeyCode::Esc);
     assert_eq!(person.requests(), []);
     assert!(!person.draw().contains("src/parse.rs"));
@@ -675,7 +684,7 @@ fn escape_closes_a_list_before_it_stops_the_turn() {
     for c in "@pr".chars() {
         person.hit(KeyCode::Char(c));
     }
-    assert!(person.draw().contains("╱ src/print.rs"));
+    assert!(person.draw().contains("› src/print.rs"));
     person.hit(KeyCode::Esc);
     person.hit(KeyCode::Esc);
     assert_eq!(person.requests(), [Request::Interrupt]);
@@ -693,12 +702,12 @@ fn an_at_says_why_it_offers_nothing() {
     person.hit(KeyCode::Char('?'));
     let live = person.draw();
     assert!(
-        live.contains("ctrl+o") && live.contains("enter tells more"),
+        live.contains("ctrl+o") && live.contains("enter all keys"),
         "{live}"
     );
     // It is text all the same.
     person.hit(KeyCode::Char('?'));
-    assert!(!person.draw().contains("enter tells more"));
+    assert!(!person.draw().contains("enter all keys"));
     person.hit(KeyCode::Enter);
     assert_eq!(person.requests(), [say("??")]);
 }
@@ -711,8 +720,12 @@ fn a_question_mark_shows_the_keys_and_escape_puts_them_away() {
     person.requests();
     person.hit(KeyCode::Char('?'));
     person.hit(KeyCode::Esc);
-    assert!(person.app.composer.is_empty());
-    assert_eq!(person.requests(), []);
+    // The keys go, the `?` stays, and Enter then sends it as any other message.
+    assert!(!person.draw().contains("enter all keys"));
+    assert_eq!(person.app.composer.text(), "?");
+    person.hit(KeyCode::Enter);
+    assert_eq!(person.requests(), [say("?")]);
+    person.tell(Event::Heard("?".into()));
     person.enter("?");
     assert_eq!(person.requests(), []);
     let help = person.transcript();
@@ -778,11 +791,11 @@ fn a_narrow_card_still_says_what_is_asked() {
         assert!(live.contains("enter choose · esc no"), "{width}: {live}");
         assert_eq!(
             live.contains("1 more after this"),
-            width >= 43,
+            width >= 42,
             "{width}: {live}"
         );
         assert!(
-            width < 27 || live.contains("+1") || width >= 43,
+            width < 27 || live.contains("+1") || width >= 42,
             "{width}: {live}"
         );
     }
@@ -830,7 +843,7 @@ fn a_low_window_shows_the_row_typed_in() {
             assert!(shown.contains(&format!("╱ {typed}")), "{height}: {live}");
             // So is the one marked, once there is a row for it.
             assert!(
-                typed == "?" || height < 6 || shown.matches("╱ ").count() > 1,
+                typed == "?" || height < 6 || shown.contains("› "),
                 "{height}: {live}"
             );
         }
@@ -856,7 +869,7 @@ fn an_at_that_was_not_typed_has_the_files_read_too() {
     person.app.paste("see @one", person.now);
     assert!(person.draw().contains("reading the files…"));
     read(&mut person);
-    assert!(person.draw().contains("╱ one.rs"));
+    assert!(person.draw().contains("› one.rs"));
     // A command that was cut off can have made one as well.
     person.hit(KeyCode::Esc);
     person.hit(KeyCode::Enter);
@@ -867,7 +880,7 @@ fn an_at_that_was_not_typed_has_the_files_read_too() {
     person.app.paste("@two", person.now);
     assert!(person.draw().contains("reading the files…"));
     read(&mut person);
-    assert!(person.draw().contains("╱ two.rs"));
+    assert!(person.draw().contains("› two.rs"));
 }
 
 #[test]
@@ -898,9 +911,9 @@ fn ctrl_p_and_ctrl_n_are_up_and_down_everywhere() {
     let mut person = Person::new();
     person.hit(KeyCode::Char('/'));
     person.ctrl('n');
-    assert!(person.draw().contains("╱ /status"));
+    assert!(person.draw().contains("› /status"));
     person.ctrl('p');
-    assert!(person.draw().contains("╱ /help"));
+    assert!(person.draw().contains("› /help"));
     person.app.composer.clear();
     person.enter("one");
     for c in "two".chars() {
@@ -962,7 +975,7 @@ fn a_command_in_the_background_is_stopped_from_its_list() {
     assert!(person.draw().contains("stopping"));
     // Its end is no failure, and closes the list, whose mark was on it.
     person.tell(ran("b", 143, "bye"));
-    assert!(person.transcript().contains("■ Run serve b · stopped"));
+    assert!(person.transcript().contains("□ Run serve b"));
     assert!(!person.draw().contains("In the background"));
 }
 
@@ -1009,7 +1022,7 @@ fn a_yes_can_last_and_a_no_is_kept_with_its_reason() {
     assert!(
         person
             .draw()
-            .contains("4  Yes, for this same command until the session ends")
+            .contains("4 Yes, for this same command until the session ends")
     );
     person.wait(500);
     person.hit(KeyCode::Char('4'));
@@ -1026,7 +1039,9 @@ fn a_yes_can_last_and_a_no_is_kept_with_its_reason() {
             .contains("allowed until the session ends: git push")
     );
     person.enter("/status");
-    assert!(person.transcript().contains("allowed  git push"));
+    let all = person.transcript();
+    let allowed = |row: &str| row.trim_start().starts_with("allowed") && row.contains("git push");
+    assert!(all.lines().any(allowed), "{all}");
 
     // Without something to last, a fourth choice there is none.
     person.ask(2, "make");
@@ -1050,7 +1065,7 @@ fn a_yes_can_last_and_a_no_is_kept_with_its_reason() {
     });
     let all = person.transcript();
     assert!(
-        all.contains("■ Run git push · you said no\n  use just"),
+        all.contains("□ Run git push · you said no\n  use just"),
         "{all}"
     );
 }
@@ -1104,7 +1119,7 @@ fn a_turn_goes_on_with_the_effort_it_began_with() {
     // The one there is, and one there is not.
     person.enter("/effort high");
     person.enter("/effort huge");
-    assert!(person.draw().contains("Effort ─"));
+    assert!(person.draw().contains("  Effort "));
     person.hit(KeyCode::Up);
     person.hit(KeyCode::Enter);
     assert_eq!(person.requests(), [Request::Effort("low".into())]);
@@ -1117,7 +1132,7 @@ fn what_is_meant_for_skel_is_not_sent_to_the_model() {
         ("/compact keep the notes", "/compact takes nothing after it"),
         ("/model", "fixed while the session runs"),
         ("/resume", "skel sessions lists"),
-        ("/zzz", "no command /zzz"),
+        ("/zzz", "lists the commands · no /zzz"),
     ] {
         person.enter(typed);
         assert!(person.draw().contains(said), "{typed}");
@@ -1171,7 +1186,7 @@ fn what_is_folded_can_be_shown_whole_later() {
     assert_eq!(person.ctrl('o'), None);
     let live = person.draw();
     assert!(
-        live.contains("╱ make  30 lines · before the last message"),
+        live.contains("› make  30 lines · before the last message"),
         "{live}"
     );
     person.hit(KeyCode::Enter);
@@ -1200,7 +1215,10 @@ fn words_typed_at_a_card_never_answer_it_and_are_kept() {
     assert_eq!(person.requests(), []);
     assert_eq!(person.app.composer.text(), "run 1 test, just that");
     let live = person.draw();
-    assert!(live.contains("your words are kept"), "{live}");
+    assert!(
+        live.contains("╱ run 1 test, just that · kept for after"),
+        "{live}"
+    );
     // Nor once the keyboard rests: an arrow says that the person is at the card again.
     person.wait(5_000);
     person.hit(KeyCode::Enter);
@@ -1223,7 +1241,7 @@ fn a_card_keeps_the_gutter_for_its_own_signs() {
         person.tell(Event::Ask(Ask {
             id: 1,
             title: "Run this command?".into(),
-            subject: Subject::Command("╱ 1  Yes, this once --and-a-flag ".repeat(4)),
+            subject: Subject::Command("› 1  Yes, this once --and-a-flag ".repeat(4)),
             facts: vec![("why".into(), "it needs the network, it says".into())],
             lasting: Some("this same command".into()),
         }));
@@ -1232,11 +1250,11 @@ fn a_card_keeps_the_gutter_for_its_own_signs() {
         for row in live.lines().filter(|row| !row.starts_with('─')) {
             let gutter: String = row.chars().take(2).collect();
             assert!(
-                ["", "  ", "╱ ", "↪ "].contains(&gutter.as_str()),
+                ["", "  ", "› ", "↪ "].contains(&gutter.as_str()),
                 "{width}: {live}"
             );
         }
-        assert_eq!(live.matches("\n╱ ").count(), 1, "{width}: {live}");
+        assert_eq!(live.matches("\n› ").count(), 1, "{width}: {live}");
     }
 }
 
@@ -1256,13 +1274,13 @@ fn a_notice_stays_until_it_can_have_been_read() {
     person.enter("/zzz");
     person.app.composer.clear();
     person.wait(20_000);
-    assert!(person.draw().contains("no command /zzz"));
+    assert!(person.draw().contains("no /zzz"));
     person.hit(KeyCode::Left);
-    assert!(!person.draw().contains("no command /zzz"));
+    assert!(!person.draw().contains("no /zzz"));
     person.enter("/zzz");
     person.app.composer.clear();
     person.wait(61_000);
-    assert!(!person.draw().contains("no command /zzz"));
+    assert!(!person.draw().contains("no /zzz"));
 }
 
 #[test]
@@ -1341,7 +1359,7 @@ fn the_enter_that_ends_a_draft_does_not_answer_the_card_that_came_before_it() {
         person.hit(KeyCode::Char(c));
     }
     person.ask(1, "a");
-    assert!(person.draw().contains("one moment"));
+    assert!(person.draw().contains("in a moment"));
     person.wait(5_000);
     person.hit(KeyCode::Enter);
     person.hit(KeyCode::Char('4'));
@@ -1349,7 +1367,7 @@ fn the_enter_that_ends_a_draft_does_not_answer_the_card_that_came_before_it() {
     assert_eq!(person.requests(), []);
     person.wait(1_000);
     let live = person.draw();
-    assert!(live.contains("your words are kept") && live.contains("↑ ↓ to answer"));
+    assert!(live.contains("kept for after") && live.contains("↑ ↓, then enter answers"));
     person.hit(KeyCode::Down);
     person.hit(KeyCode::Up);
     person.hit(KeyCode::Enter);
@@ -1432,7 +1450,7 @@ fn a_card_always_says_what_it_asks_and_why() {
     let live = person.draw();
     assert!(live.contains("why  it needs the network"), "{live}");
     assert!(
-        live.contains("  step 1\n") && live.contains("36 more rows"),
+        live.contains("  step 1\n") && live.contains("38 more rows"),
         "{live}"
     );
     // The sign is the card's alone: what is printed stays when nothing waits any more.
@@ -1550,7 +1568,7 @@ fn the_mark_in_a_list_of_folds_stays_where_it_was() {
         .into_iter()
         .for_each(|event| person.tell(event));
     let live = person.draw();
-    let marked = live.lines().rfind(|row| row.starts_with("╱ "));
+    let marked = live.lines().rfind(|row| row.starts_with("› "));
     assert!(marked.is_some_and(|row| row.contains("first")), "{live}");
 }
 
@@ -1585,6 +1603,10 @@ fn a_command_with_more_after_it_is_still_for_skel() {
         person.hit(KeyCode::Tab);
         assert!(person.app.later.is_empty(), "{text}");
         person.hit(KeyCode::Esc);
+        // A `?` whose keys are closed is a message to be, and goes like one.
+        if text == "?" {
+            person.app.composer.clear();
+        }
         assert!(person.app.composer.is_empty(), "{text}");
     }
     assert_eq!(person.requests(), []);
@@ -1642,7 +1664,7 @@ fn a_word_for_the_person_goes_when_it_is_true_no_more() {
     person.ask(1, "a");
     let live = person.draw();
     assert!(
-        live.contains("one moment") && !live.contains("folds it"),
+        live.contains("in a moment") && !live.contains("folds it"),
         "{live}"
     );
     person.wait(1_000);
@@ -1877,7 +1899,7 @@ fn a_long_reason_says_where_it_is_cut_and_gives_way_first() {
     let rows: Vec<&str> = live.lines().collect();
     let mark = rows
         .iter()
-        .position(|row| row.contains("more rows, all of them above"));
+        .position(|row| row.contains("more rows · the whole request is above"));
     let mark = mark.unwrap_or_else(|| panic!("{live}"));
     assert!(rows[mark - 1].contains("because"), "{live}");
     assert!(
@@ -1902,7 +1924,7 @@ fn a_wider_window_leaves_the_mark_on_its_block() {
     let marked = |person: &mut Person| {
         let live = person.draw();
         live.lines()
-            .rfind(|row| row.starts_with("╱ "))
+            .rfind(|row| row.starts_with("› "))
             .unwrap()
             .to_string()
     };
@@ -2017,7 +2039,7 @@ fn a_response_is_shown_while_it_comes_and_printed_once_the_engine_has_it() {
 
 #[test]
 fn an_answer_cut_off_stays_and_says_that_it_is_forgotten() {
-    const CUT: &str = "■ cut off · Skel will not remember this answer";
+    const CUT: &str = "□ cut off · Skel will not remember this answer";
     let begun = || {
         let mut person = Person::new();
         person.enter("why?");
@@ -2027,9 +2049,15 @@ fn an_answer_cut_off_stays_and_says_that_it_is_forgotten() {
         person.draw();
         person
     };
-    // By a word of the person's, which the model reads at once.
-    let mut person = begun();
+    // By a word of the person's that was sent before anything was written.
+    let mut person = Person::new();
+    person.enter("why?");
+    person.tell(Event::TurnStarted);
     person.enter("shorter");
+    assert_eq!(person.requests(), [say("why?"), say("shorter")]);
+    person.tell(Event::Preview(Piece::Sent));
+    person.tell(writes("It stops at the"));
+    person.draw();
     person.tell(Event::Heard("shorter".into()));
     let all = person.transcript();
     let at = |what: &str| all.find(what).unwrap_or_else(|| panic!("{what}: {all}"));
@@ -2119,4 +2147,124 @@ fn a_silent_server_is_told_of_where_there_is_room() {
     person.app.resized((80, 40));
     person.hit(KeyCode::Esc);
     assert!(!person.draw().contains("nothing came"));
+}
+
+#[test]
+fn words_sent_while_an_answer_is_written_wait_until_it_is_whole() {
+    let begun = || {
+        let mut person = Person::new();
+        person.enter("why?");
+        person.tell(Event::TurnStarted);
+        person.tell(Event::Heard("why?".into()));
+        person.tell(Event::Preview(Piece::Sent));
+        person.tell(writes("It stops at the"));
+        person.requests();
+        for c in "shorter".chars() {
+            person.hit(KeyCode::Char(c));
+        }
+        assert!(person.draw().contains("enter after this answer"));
+        person.hit(KeyCode::Enter);
+        // Told now, they would cut off what the person reads and the model then forgets.
+        assert_eq!(person.requests(), []);
+        let live = person.draw();
+        assert!(live.contains("╱ shorter · Skel reads this after"), "{live}");
+        assert!(!person.app.resting());
+        person
+    };
+    // The engine has the answer whole: now they are told.
+    let mut person = begun();
+    person.tell(Event::Answer("It stops at the last newline.".into()));
+    assert_eq!(person.requests(), [say("shorter")]);
+    assert!(person.draw().contains("╱ shorter · Skel reads this next"));
+    assert!(!person.transcript().contains("cut off"));
+
+    // The turn ends with it: they begin the next one.
+    let mut person = begun();
+    person.tell(ended(End::Done));
+    assert_eq!(person.requests(), [say("shorter")]);
+    assert!(person.transcript().contains("╱ shorter"));
+
+    // A turn that the person stops gives them back.
+    let mut person = begun();
+    person.tell(ended(End::Stopped));
+    assert_eq!(person.requests(), []);
+    assert_eq!(person.app.composer.text(), "shorter");
+}
+
+#[test]
+fn a_card_that_takes_a_guard_away_marks_no_and_says_so_loudly() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.requests();
+    person.tell(Event::Ask(Ask {
+        id: 1,
+        title: "Run this command?".into(),
+        subject: Subject::Command("sudo make install".into()),
+        facts: vec![("runs".into(), "outside the sandbox".into())],
+        lasting: None,
+    }));
+    person.draw();
+    person.wait(600);
+    let live = person.draw();
+    assert!(live.contains("› 2 No"), "{live}");
+    // Enter out of habit refuses. A yes takes its digit, or an arrow.
+    person.hit(KeyCode::Enter);
+    assert_eq!(person.requests(), [answer(1, false, None)]);
+}
+
+#[test]
+fn the_clock_stands_while_a_card_waits_for_the_person() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.tell(Event::TurnStarted);
+    person.wait(2_000);
+    person.tell(run("1", "make install"));
+    person.ask(1, "make install");
+    person.draw();
+    // The person reads, thinks and fetches a coffee. None of that is Skel's time.
+    person.wait(60_000);
+    person.hit(KeyCode::Char('1'));
+    assert_eq!(person.requests(), [say("one"), answer(1, true, None)]);
+    person.wait(3_000);
+    let live = person.draw();
+    assert!(live.contains("Working 5s"), "{live}");
+    assert!(live.contains("Run make install · 3s"), "{live}");
+    // The engine said nothing of how long it took: what was seen here stands in.
+    person.tell(Event::Finished {
+        id: "1".into(),
+        finish: Finish::Ran {
+            code: 0,
+            output: String::new(),
+            millis: 0,
+        },
+    });
+    person.tell(ended(End::Done));
+    let all = person.transcript();
+    assert!(all.contains("✓ Run make install · 3.0s"), "{all}");
+    assert!(all.contains("✓ 5.0s · 1 action"), "{all}");
+    assert!(!all.contains("0ms"), "{all}");
+}
+
+#[test]
+fn a_failure_without_advice_says_that_the_message_is_kept() {
+    let failed = |started: bool| {
+        let mut person = Person::new();
+        person.enter("one");
+        if started {
+            person.tell(Event::TurnStarted);
+        }
+        person.tell(Event::Error {
+            text: "usage credits are on, or could not be checked".into(),
+            cause: Cause::Other,
+        });
+        person.tell(ended(End::Failed));
+        person.transcript()
+    };
+    let all = failed(true);
+    assert!(
+        all.contains("Your message is kept. Send \"go on\" to try again."),
+        "{all}"
+    );
+    // One that never began took no message.
+    assert!(!failed(false).contains("is kept"));
 }

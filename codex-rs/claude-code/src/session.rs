@@ -5,14 +5,23 @@
 //! open until Skel's next request brings the result. `flow.rs` decides, and this
 //! file runs the process. Adapted from the Claude adapter in T3 Code (MIT,
 //! Copyright (c) 2026 T3 Tools Inc.), see NOTICE.
+pub use crate::arguments::Check;
+pub use crate::flow::ALONE;
 pub use crate::flow::BILLING;
 pub use crate::flow::CREDITS;
 pub use crate::flow::Call;
 use crate::flow::Flow;
+pub use crate::flow::Limit;
 pub use crate::flow::Login;
 pub use crate::flow::Message;
+pub use crate::flow::OVERLOADED;
+pub use crate::flow::PLAN;
+pub use crate::flow::Piece;
 pub use crate::flow::Request;
 pub use crate::flow::Step;
+pub use crate::flow::TOO_LONG;
+pub use crate::flow::UNREAD;
+pub use crate::flow::WRONG;
 use crate::process::Group;
 use crate::protocol::unique_json;
 use crate::team::Policy;
@@ -36,6 +45,11 @@ const MAX_LINE: u64 = 8 * 1024 * 1024;
 const REPLY_LIMIT: Duration = Duration::from_secs(30);
 const IDLE_LIMIT: Duration = Duration::from_secs(120);
 const EXIT_LIMIT: Duration = Duration::from_secs(1);
+/// Between two tries at a usage page that could not be read: five seconds in all.
+#[cfg(not(test))]
+const RECHECK_EVERY: Duration = Duration::from_millis(250);
+#[cfg(test)]
+const RECHECK_EVERY: Duration = Duration::from_millis(20);
 
 pub struct Session {
     // Dropped in this order: closing stdin asks the process to exit, then
@@ -83,6 +97,9 @@ fn arguments(cmd: &mut Command, model: &str, effort: &str) {
         "mcp__skel__*",
         "--settings",
         crate::team::SETTINGS,
+        // Thoughts as summaries. Claude Code would ask for shorter notes.
+        "--thinking-display",
+        "summarized",
     ]);
 }
 
@@ -90,12 +107,11 @@ impl Session {
     pub fn open(
         mut cmd: Command,
         request: &Request,
-        effort: &str,
         policy: Policy,
         login: Login,
         stop: &AtomicBool,
     ) -> Result<Self> {
-        arguments(&mut cmd, &request.model, effort);
+        arguments(&mut cmd, &request.model, &request.effort);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -135,7 +151,7 @@ impl Session {
         };
         session.write()?;
         while !session.flow.idle() {
-            session.advance(stop, &mut |_| {})?;
+            session.advance(stop, &|_, _| Ok(()), &mut |_| {})?;
         }
         Ok(session)
     }
@@ -145,17 +161,20 @@ impl Session {
         self.flow.continues(request)
     }
 
-    /// Run one model step. After an error the process must be dropped.
+    /// Run one model step. After an error the process must be dropped. A call
+    /// that `check` or its tool's schema refuses goes back to Claude, which
+    /// answers again within the step.
     pub fn step(
         &mut self,
         request: &Request,
         stop: &AtomicBool,
-        on_text: &mut dyn FnMut(&str),
+        check: Check,
+        on_piece: &mut dyn FnMut(Piece),
     ) -> Result<Step> {
         self.flow.begin(request)?;
         self.write()?;
         loop {
-            if let Some(step) = self.advance(stop, on_text)? {
+            if let Some(step) = self.advance(stop, check, on_piece)? {
                 return Ok(step);
             }
         }
@@ -176,7 +195,8 @@ impl Session {
     fn advance(
         &mut self,
         stop: &AtomicBool,
-        on_text: &mut dyn FnMut(&str),
+        check: Check,
+        on_piece: &mut dyn FnMut(Piece),
     ) -> Result<Option<Step>> {
         let limit = if self.flow.answering() {
             IDLE_LIMIT
@@ -194,7 +214,14 @@ impl Session {
             }
         };
         let event = unique_json(&line).map_err(|_| anyhow::anyhow!("bad event"))?;
-        let step = self.flow.receive(&event, on_text)?;
+        let step = self.flow.receive(&event, check, on_piece)?;
+        if self.flow.waits() {
+            let end = Instant::now() + RECHECK_EVERY;
+            while Instant::now() < end {
+                ensure!(!stop.load(Ordering::SeqCst), "interrupted");
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
         self.write()?;
         Ok(step)
     }

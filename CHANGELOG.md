@@ -2,14 +2,88 @@
 
 ## Unreleased
 
+- The terminal interface is safer and clearer at an approval, after a critique of all of
+  its states.
+  - A card for a command that leaves the sandbox, or runs in a wider one, says so in red
+    and opens with "No" marked. Enter alone refused nothing before: "Yes, this once" was
+    always the marked row. Press 1, or an arrow and Enter, to allow it.
+  - Words typed while a card is open show under its choices. They were kept, but nothing
+    showed them.
+  - Enter no longer cuts off an answer that is being written. The message waits until
+    the answer is whole, then Skel reads it next. A thought or a running command is
+    still interrupted as before, and Tab still keeps a message for the end of the turn.
+  - The marked row of a list or a card has `›`. The `╱` is only for what is yours, and
+    the context meter marks its 85% reading with a tick.
+  - The colours are five hues now. Failed is a crimson and no longer a red next to the
+    brand's rust, waiting is a gold, done is greener, and names and code are bluer.
+  - Less is drawn around the composer. Its rules are grey. The footer shows the context
+    as a number, and draws the meter from half full. After the first message the lower
+    rule names only `? keys`. The header no longer repeats what Skel may do, which the
+    lower rule says. A turn's tally has its time and what it did, without tokens, which
+    `/status` has. A read of a whole range has no count of lines.
+  - The composer has one plain rule over it. What Skel may do and what the keys do are
+    on a row under it, and the model is in the footer, so both edges of those rows are
+    straight. A card is drawn the same way.
+  - A result is said once. A failed or stopped call has its sign and no word after
+    it, a tally has its sign and its time, and a turn that only answered has no tally.
+    Still going is `○` and stopped is `□`, in one thin stroke with `✓` and `✗`.
+  - The words beside the logo stand at its middle, a card's choices line up with the rest,
+    and `/help` and `/status` share a column.
+  - After a live run on the Claude Code route: a command's time is the one seen in the
+    interface where the engine reports none, and no longer `0ms`. The clock of a turn and
+    of its calls stands while a card waits for you. A command that exits with an error
+    keeps its `✗`, but its exit code and the count in the tally are grey. A failure
+    without advice of its own says that your message is kept and that "go on" tries again.
+    The header says `Anthropic · Claude Code's Team login` where it said `team`. A missing
+    `claude` profile is reported before the missing option, and the farewell no longer
+    says that Skel cannot check paid usage on that route.
+  - Hints say more: what Enter does at the list of keys, where the rest of a long request
+    is, and commits ahead and behind in words where there is room. A `?` can be sent by
+    itself with Esc, then Enter.
+
+- On the experimental Claude Code route, a call with a wrong argument no longer ends the
+  turn. Skel checks every call of an answer against its tool, and a patch against the
+  patch format, while Claude Code still waits for the results. If one is wrong, none
+  runs: each gets an error that says what is wrong, and Claude answers again in the same
+  process. A third wrong answer in one step ends the turn.
+  - A call to a tool that does not exist, or with arguments that are not JSON, still ends
+    the turn. Claude Code answers those itself and asks the model again before Skel has
+    read what paid.
+  - Claude's thoughts show as they are written and stay in the transcript, folded, as
+    on the other routes. Skel asks Claude Code for summaries, saves them with the session
+    and sends them to no model. They were dropped before.
+  - `model_reasoning_effort` and `/effort` choose low, medium or high. It was always medium.
+  - A turn that ends says why and what to do: the plan's limit and when it resets, an
+    overloaded API, a conversation that is too long, a rejected login, another version of
+    Claude Code. Most of these gave the same "check failed" line before.
+  - The Stateright model has answers with a wrong call. Two new properties: every call
+    of such an answer gets an error and none runs, and no answer is sent back before
+    something said what paid.
+  - The check for usage credits refused a prompt whenever Claude Code gave no usage
+    page at that moment, with a message that said credits were on "or could not be
+    checked". A live session lost every other prompt this way, though credits were off.
+    Skel now asks again for five seconds, and says which it was: credits are on, the
+    page could not be read, or the login is no longer a Team plan. A prompt still goes
+    out only after a page that says credits are off.
+  - A conversation has 976,000 tokens, not 65,536, and no limit of 256 KiB. Both were
+    left from when a process answered once. Skel no longer sets
+    `CLAUDE_CODE_DISABLE_1M_CONTEXT`, with which Claude Code stopped at 176,000. The new
+    size is what Claude Code takes for both models, measured with the real CLI. When a
+    conversation is called too long, Skel shortens it and asks again.
+    - A long conversation uses up the plan's limit faster. Whether a Team seat is
+      charged for the part above 200,000 tokens is not known. With usage credits off
+      Skel sends nothing, and credits that are reported as in use end the turn.
+  - Core edits: `client/proposal.rs` for thoughts, the effort and the size of a
+    request, one case in `client/chat.rs` that leaves a saved thought out of what a
+    model is sent, and the effort passed along in `client.rs`.
 - Skel's own prompt, tools and checkpoint are the default for every model and route.
   They were on for `hosted_responses` only, and the checkpoint was refused on Chat and
   Claude Code. `--codex-defaults` brings back Codex's prompt and tools for a session.
   - A session from before this change needs that option to resume, except one that already
     had all three on.
   - The settings `skel_prompt`, `skel_tools` and `skel_checkpoint` still turn off one part.
-  - On the Chat and Claude Code routes a call with a wrong argument still ends the turn. On
-    Responses the model is told and goes on.
+  - On the Chat routes a call with a wrong argument still ends the turn. On Responses and
+    Claude Code the model is told and goes on.
 - The experimental Claude Code route keeps one process for a conversation instead of
   starting one for each step. Answers show as they are written, Claude calls Skel's tools
   directly, and a message sent while a command runs reaches it. It now needs Claude Code

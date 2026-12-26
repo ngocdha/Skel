@@ -51,7 +51,7 @@ impl Attention {
         let folder = short(one_row(folder), NAME);
         let (sign, plain, word) = match self {
             Self::Idle => ("╱", "/", "skel"),
-            Self::Working => ("●", "*", "working"),
+            Self::Working => ("○", "*", "working"),
             Self::Asked => ("▲", "!", "needs you"),
             Self::Done => ("✓", "+", "done"),
             Self::Failed => ("✗", "x", "failed"),

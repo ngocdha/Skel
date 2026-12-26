@@ -13,6 +13,10 @@
 //! - What paid for an answer is reported right after its end, and only when that
 //!   changed. A round trip that Skel starts after the end comes back after it.
 //! - A message queued before the last result joins the next model request.
+//! - A call with wrong arguments is asked for like any other, and an error for it
+//!   goes to the model as its result.
+//! - The usage page comes from Claude Code's own copy, which is missing for one
+//!   read at times.
 //!
 //! What it leaves out: text and thinking, the tool listing, damaged or unknown
 //! events, time limits, and a usage page that lags behind the account. The tests
@@ -34,6 +38,10 @@ struct Bound {
     steers: u8,
     stops: u8,
     rewrites: u8,
+    /// Answers whose last call has wrong arguments.
+    wrongs: u8,
+    /// Times that Claude Code has no copy of the usage page for one read.
+    aways: u8,
 }
 
 const BOUND: Bound = Bound {
@@ -42,6 +50,8 @@ const BOUND: Bound = Bound {
     steers: 1,
     stops: 2,
     rewrites: 1,
+    wrongs: 1,
+    aways: 1,
 };
 
 /// How Claude Code might differ from the picture. Each must break a property,
@@ -59,13 +69,17 @@ enum Differs {
     LosesResult,
     /// Nothing says what paid.
     NoReport,
+    /// A wrong call never reaches Skel. Claude Code answers it and asks the model
+    /// again, as it does for a tool that does not exist.
+    AnswersAlone,
 }
 
 const NOT_ON_CREDITS: &str = "no call runs from an answer that credits paid for";
-const KNOWN_PAID: &str = "no answer is used before something said what paid";
+const KNOWN_PAID: &str = "no answer is used or sent back before something said what paid";
 const ONE_CHARGE: &str = "credits pay for one answer at most";
 const REPLIES_ONCE: &str = "each call gets its own result, once";
 const SAME_HISTORY: &str = "every model request holds Skel's history, whole and in order";
+const SENT_BACK: &str = "every call of a wrong answer gets an error, and none runs";
 const NO_FALSE_ALARM: &str = "a step fails only over credits";
 const NEVER_STUCK: &str = "a step in progress can always go on";
 const FINISHED: &str = "a turn with calls ends well";
@@ -75,6 +89,7 @@ const RESTARTED: &str = "a new process takes over a history with results";
 const CAUGHT: &str = "credits end a turn before its calls run";
 const REFUSED: &str = "a prompt is held back because credits are on";
 const REWRITTEN: &str = "a new process takes over a rewritten history";
+const CORRECTED: &str = "a step uses the answer that follows a wrong one";
 
 struct Conversation {
     bound: Bound,
@@ -91,6 +106,10 @@ struct Claude {
     /// A turn is open, and the model is the next to speak once no call is left.
     turn: bool,
     reported: Option<bool>,
+    /// The last answer was wrong, so each of its calls is owed an error.
+    wrong: bool,
+    /// The next read of the usage page finds no copy.
+    away: bool,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -116,6 +135,12 @@ struct State {
     steers: u8,
     stops: u8,
     rewrites: u8,
+    wrongs: u8,
+    aways: u8,
+    /// Calls of wrong answers. None may run.
+    refused: BTreeSet<String>,
+    /// The step in progress had a wrong answer.
+    again: bool,
     /// Skel has read a report from this process.
     told: bool,
     seen: BTreeSet<&'static str>,
@@ -138,12 +163,16 @@ enum Action {
     Rewrite,
     /// The seat's plan runs out while its credits are on.
     CreditsPay,
+    /// Claude Code drops its copy of the usage page, as it does to fetch another.
+    PageAway,
     ToSkel,
     ToClaude,
     /// The model answers with this many calls. The first can be asked for early.
+    /// The last has wrong arguments.
     Answer {
         calls: u8,
         early: bool,
+        wrong: bool,
     },
     /// Claude Code asks for a call.
     Ask(usize),
@@ -194,15 +223,21 @@ impl State {
     fn request(&self) -> Request {
         Request {
             model: MODEL.into(),
+            effort: crate::protocol::EFFORT.into(),
             system: "S".into(),
             messages: self.history.clone(),
-            tools: vec![json!({"name": "run"})],
+            tools: vec![json!({
+                "name": "run",
+                "inputSchema": {"type": "object", "additionalProperties": false},
+            })],
             names: vec!["run".into()],
         }
     }
 
     fn flush(&mut self) {
         if let Some(flow) = &mut self.flow {
+            // A pause before these lines changes no order.
+            flow.waits();
             self.to_claude.extend(flow.take());
         }
     }
@@ -249,12 +284,13 @@ impl State {
         self.opening = false;
         self.busy = false;
         self.told = false;
+        self.again = false;
     }
 
     fn receive(&mut self, event: &Value) {
         let Some(flow) = &mut self.flow else { return };
         self.told |= event["type"] == "rate_limit_event";
-        match flow.receive(event, &mut |_| {}) {
+        match flow.receive(event, &|_, _| Ok(()), &mut |_| {}) {
             Ok(None) if self.opening && flow.idle() => {
                 self.opening = false;
                 let request = self.request();
@@ -271,6 +307,12 @@ impl State {
                 self.busy = false;
                 if !self.told {
                     self.broken.insert(KNOWN_PAID);
+                }
+                if step.calls.iter().any(|call| self.refused.contains(&call.id)) {
+                    self.broken.insert(SENT_BACK);
+                }
+                if std::mem::take(&mut self.again) {
+                    self.seen.insert(CORRECTED);
                 }
                 self.history.push(Message::Assistant {
                     content: (!step.text.is_empty()).then_some(step.text),
@@ -308,6 +350,12 @@ impl State {
                 Some("initialize") => self.to_skel.push_back(reply(json!({
                     "claude_code_version": VERSION, "account": {"apiProvider": "firstParty"}
                 }))),
+                Some("get_usage") if std::mem::take(&mut self.claude.away) => {
+                    self.to_skel.push_back(reply(json!({
+                        "subscription_type": "team", "rate_limits_available": false,
+                        "rate_limits": null
+                    })));
+                }
                 Some("get_usage") => {
                     let on = self.credits && differs != Differs::WrongPage;
                     self.to_skel.push_back(reply(json!({
@@ -350,7 +398,8 @@ impl State {
     fn result(&mut self, line: &Value, differs: Differs) {
         let reply = &line["response"];
         let id = reply["request_id"].as_str().unwrap_or_default();
-        let text = reply["response"]["mcp_response"]["result"]["content"][0]["text"].as_str();
+        let result = &reply["response"]["mcp_response"]["result"];
+        let text = result["content"][0]["text"].as_str();
         let asked = self
             .claude
             .calls
@@ -364,9 +413,21 @@ impl State {
             return;
         }
         self.claude.calls.remove(at);
-        self.claude.held.push(format!("result {id} {text}"));
-        if !text.ends_with(id) && text != "stopped" {
-            self.broken.insert(REPLIES_ONCE);
+        if self.claude.wrong {
+            // Skel's history has neither the wrong answer nor these.
+            self.claude.held.push(format!("wrong result {id}"));
+            if result["isError"] != true || !text.starts_with("Skel did not run") {
+                self.broken.insert(SENT_BACK);
+            }
+            // The model answers again after this, so what paid has to be known.
+            if !self.told {
+                self.broken.insert(KNOWN_PAID);
+            }
+        } else {
+            self.claude.held.push(format!("result {id} {text}"));
+            if (!text.ends_with(id) && text != "stopped") || !result["isError"].is_null() {
+                self.broken.insert(REPLIES_ONCE);
+            }
         }
         // All results are in, so what is queued goes with them.
         if self.claude.calls.is_empty() && differs != Differs::DropsQueued {
@@ -400,7 +461,7 @@ impl State {
             }}));
     }
 
-    fn reply(&mut self, calls: u8, early: bool, differs: Differs) {
+    fn reply(&mut self, calls: u8, early: bool, wrong: bool, differs: Differs) {
         // Results of calls that ran together may be in any order.
         let sorted = |parts: Vec<String>| {
             let mut parts = parts;
@@ -411,7 +472,9 @@ impl State {
             parts
         };
         let history = sorted(self.history.iter().map(part).collect());
-        if sorted(self.claude.held.clone()) != history {
+        let held = self.claude.held.iter();
+        let held = held.filter(|part| !part.starts_with("wrong")).cloned();
+        if sorted(held.collect()) != history {
             self.broken.insert(SAME_HISTORY);
         }
         if self.steers > 0
@@ -432,19 +495,35 @@ impl State {
                 json!({"type": "content_block_start", "index": index,
                 "content_block": {"type": "tool_use", "id": id, "name": "run"}}),
             ));
+            if wrong && index + 1 == ids.len() {
+                self.to_skel
+                    .push_back(stream(json!({"type": "content_block_delta", "index": index,
+                    "delta": {"type": "input_json_delta", "partial_json": "{\"x\":1}"}})));
+            }
         }
         if calls == 0 {
             self.to_skel
                 .push_back(stream(json!({"type": "content_block_delta", "index": 0,
                 "delta": {"type": "text_delta", "text": "done"}})));
         }
-        self.claude.held.push(format!("answered {}", ids.join(" ")));
-        self.claude.calls = ids.iter().map(|id| (id.clone(), false)).collect();
+        let alone = wrong && differs == Differs::AnswersAlone;
+        self.claude.wrong = wrong;
+        if wrong {
+            self.wrongs += 1;
+            self.again = true;
+            self.refused.extend(ids.iter().cloned());
+            self.claude.held.push("wrong answer".into());
+        } else {
+            self.claude.held.push(format!("answered {}", ids.join(" ")));
+        }
+        if !alone {
+            self.claude.calls = ids.iter().map(|id| (id.clone(), false)).collect();
+        }
         if self.credits {
             self.charges += 1;
             self.charged.extend(ids);
         }
-        if early {
+        if early && !alone {
             self.ask(0);
         }
         let stop = if calls == 0 { "end_turn" } else { "tool_use" };
@@ -491,6 +570,10 @@ impl Model for Conversation {
             steers: 0,
             stops: 0,
             rewrites: 0,
+            wrongs: 0,
+            aways: 0,
+            refused: BTreeSet::new(),
+            again: false,
             told: false,
             seen: BTreeSet::new(),
             broken: BTreeSet::new(),
@@ -517,6 +600,14 @@ impl Model for Conversation {
         if !state.credits {
             actions.push(Action::CreditsPay);
         }
+        // It only matters to a read that is on its way, so only then is it tried.
+        let reads = |line: &Value| line["request"]["subtype"] == "get_usage";
+        if !state.claude.away
+            && state.aways < self.bound.aways
+            && state.to_claude.iter().any(reads)
+        {
+            actions.push(Action::PageAway);
+        }
         if !state.to_skel.is_empty() {
             actions.push(Action::ToSkel);
         }
@@ -527,12 +618,21 @@ impl Model for Conversation {
             actions.push(Action::Answer {
                 calls: 0,
                 early: false,
+                wrong: false,
             });
             // The last answer in the bound is a final one, so that turns end.
             if state.answers + 1 < self.bound.answers {
                 for calls in 1..=2 {
                     for early in [false, true] {
-                        actions.push(Action::Answer { calls, early });
+                        for wrong in [false, true] {
+                            if !wrong || state.wrongs < self.bound.wrongs {
+                                actions.push(Action::Answer {
+                                    calls,
+                                    early,
+                                    wrong,
+                                });
+                            }
+                        }
                     }
                 }
             }
@@ -588,6 +688,10 @@ impl Model for Conversation {
                 state.history[0] = Message::User { content };
             }
             Action::CreditsPay => state.credits = true,
+            Action::PageAway => {
+                state.aways += 1;
+                state.claude.away = true;
+            }
             Action::ToSkel => {
                 let event = state.to_skel.pop_front()?;
                 state.receive(&event);
@@ -596,7 +700,11 @@ impl Model for Conversation {
                 let line = state.to_claude.pop_front()?;
                 state.read(&line, self.differs);
             }
-            Action::Answer { calls, early } => state.reply(calls, early, self.differs),
+            Action::Answer {
+                calls,
+                early,
+                wrong,
+            } => state.reply(calls, early, wrong, self.differs),
             Action::Ask(at) => state.ask(at),
         }
         if state.charges > 1 {
@@ -625,6 +733,7 @@ impl Model for Conversation {
             Property::always(SAME_HISTORY, |_, s: &State| {
                 !s.broken.contains(SAME_HISTORY)
             }),
+            Property::always(SENT_BACK, |_, s: &State| !s.broken.contains(SENT_BACK)),
             Property::always(NO_FALSE_ALARM, |_, s: &State| {
                 !s.broken.contains(NO_FALSE_ALARM)
             }),
@@ -636,6 +745,7 @@ impl Model for Conversation {
             Property::sometimes(CAUGHT, |_, s: &State| s.seen.contains(CAUGHT)),
             Property::sometimes(REFUSED, |_, s: &State| s.seen.contains(REFUSED)),
             Property::sometimes(REWRITTEN, |_, s: &State| s.seen.contains(REWRITTEN)),
+            Property::sometimes(CORRECTED, |_, s: &State| s.seen.contains(CORRECTED)),
         ]
     }
 }
@@ -682,6 +792,7 @@ fn the_model_notices_when_claude_code_differs() {
         (Differs::DropsQueued, NO_FALSE_ALARM),
         (Differs::WrongPage, ONE_CHARGE),
         (Differs::LosesResult, NEVER_STUCK),
+        (Differs::AnswersAlone, NO_FALSE_ALARM),
     ] {
         let checker = Conversation {
             bound: BOUND,

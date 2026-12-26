@@ -96,7 +96,8 @@ fn under_header(app: &App, now: Instant) -> (Vec<Line>, Option<Cursor>) {
                 waiting: app.approvals.len() - 1,
             };
             let notice = notice(app);
-            let (mut rows, cursor) = approval.render(&app.session.cwd, room, notice, now);
+            let draft = app.composer.text();
+            let (mut rows, cursor) = approval.render(&app.session.cwd, room, notice, &draft, now);
             // The top is what a window too low would cut off, and the top says what is asked.
             if rows.len() + 1 < app.height {
                 rows.push(foot(app));
@@ -108,6 +109,10 @@ fn under_header(app: &App, now: Instant) -> (Vec<Line>, Option<Cursor>) {
             let mut above = waiting(app);
             // The last rows of a low window are the ones kept.
             above.truncate(app.height.saturating_sub(rows.len() + 1));
+            // One blank row over the rule in every state, as under an answer that is coming.
+            if !above.is_empty() && app.height >= LOW && above.len() + rows.len() + 2 < app.height {
+                above.push(Line::default());
+            }
             let cursor = cursor.map(|cursor| Cursor {
                 row: above.len() + cursor.row,
                 ..cursor
@@ -134,7 +139,7 @@ fn running(app: &App, now: Instant, room: usize) -> Vec<Line> {
     let each = room.saturating_sub(1) / calls.len().max(1);
     let mut out = vec![];
     for call in &calls {
-        let took = now.saturating_duration_since(call.since);
+        let took = app.took(call.since, call.waited, now);
         let printed = each.saturating_sub(1).min(tool::LIVE);
         let rows = call.live(&app.session.cwd, app.width, took, printed);
         if rows.len() > 1 && !out.is_empty() {
@@ -169,7 +174,7 @@ fn waiting(app: &App) -> Vec<Line> {
                 .map_or(vec![], |own| own.live(width, app.height)),
         });
     }
-    let words = app.told.len() + app.later.len();
+    let words = app.told.len() + app.answered.len() + app.later.len();
     if low && words > 1 {
         out.push(set_in(&format!("{words} messages wait"), style::dim()));
         return out;
@@ -193,7 +198,17 @@ fn waiting(app: &App) -> Vec<Line> {
         ]));
     };
     for text in &app.told {
-        own(text, &["read next", "next"]);
+        own(text, &["Skel reads this next", "next"]);
+    }
+    for text in &app.answered {
+        own(
+            text,
+            &[
+                "Skel reads this after its answer",
+                "after the answer",
+                "next",
+            ],
+        );
     }
     for (at, text) in app.later.iter().enumerate() {
         let last = at + 1 == app.later.len();
@@ -203,7 +218,7 @@ fn waiting(app: &App) -> Vec<Line> {
                 true => &[
                     "sent when this is done · ↑ takes it back",
                     "later · ↑ takes it back",
-                    "later · ↑",
+                    "later",
                 ],
                 false => &["sent when this is done", "later"],
             },
@@ -227,7 +242,7 @@ fn state(app: &App, now: Instant) -> Forms {
     let Some(turn) = &app.turn else {
         return vec![];
     };
-    let took = now.saturating_duration_since(turn.since);
+    let took = app.took(turn.since, turn.waited, now);
     let doing = if turn.stopping {
         "Stopping"
     } else if app.compacting {
@@ -288,15 +303,14 @@ fn composer(app: &App, now: Instant) -> (Vec<Line>, Option<Cursor>) {
         rows.truncate(most);
         row -= start;
     }
-    // The rules are the brand's while it is the person's turn to speak.
-    let look = if app.turn.is_some() {
-        style::dim()
-    } else {
-        style::brand()
-    };
+    // Quiet: they are the largest thing drawn here, and the brand's colour is for the sign that
+    // says whose turn it is, not for two rows of ink.
+    let look = style::dim();
+    // The rule says what the session is at, and nothing while it is the person's turn. Which model
+    // answers is in the footer.
     let top = Labels {
         left: state(app, now),
-        right: model(app),
+        right: vec![],
         keep_left: true,
     };
     let list = open_list(app);
@@ -371,7 +385,10 @@ fn open_list(app: &App) -> Option<(&'static str, &'static [&'static str])> {
         None => {}
     }
     if app.keys_shown() {
-        return Some(("Keys", &["enter tells more · esc close", "esc close"]));
+        return Some((
+            "Keys",
+            &["enter all keys · esc back to the message", "enter all keys"],
+        ));
     }
     match app.offers().first() {
         Some(Offer::Command(..)) => Some((
@@ -400,6 +417,11 @@ fn hints(app: &App) -> &'static [&'static str] {
         return &["enter sends it when this is done", "enter later"];
     }
     match (app.turn.is_some(), app.composer.is_empty()) {
+        // An answer that is being written is not cut off for it.
+        (true, false) if app.writing_answer() => &[
+            "enter after this answer · tab when all is done",
+            "enter next · tab later",
+        ],
         (true, false) => &[
             "enter tell it now · tab when this is done",
             "enter now · tab later",
@@ -409,6 +431,8 @@ fn hints(app: &App) -> &'static [&'static str] {
             false => &["esc stop"],
         },
         (false, false) => &["enter send · shift+enter new line", "enter send"],
+        // Once somebody has sent a message, the one key that shows the others is enough.
+        (false, true) if app.greeted => &["? keys"],
         (false, true) => &["/ commands · @ files · ? keys", "? keys"],
     }
 }
@@ -476,6 +500,7 @@ fn foot(app: &App) -> Line {
         context: app.usage.context,
         limit: session.limit,
         cue: session.cue,
+        model: model(app),
     };
     footer::place(&place, app.width)
 }

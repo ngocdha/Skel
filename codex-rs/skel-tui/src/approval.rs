@@ -27,6 +27,7 @@ use crate::text::Line;
 use crate::text::Span;
 use crate::tool;
 use crate::wrap::cut;
+use crate::wrap::cut_start;
 use crate::wrap::soft;
 use crate::wrap::untabbed;
 use crate::wrap::width as columns;
@@ -37,7 +38,7 @@ use crate::wrap::wrap;
 const QUIET: Duration = Duration::from_millis(500);
 
 /// The rows a card keeps of a request it has no room for.
-const HEAD: usize = 4;
+const HEAD: usize = 2;
 
 /// The choices, in the order of their digits. A digit means the same on every card, so the yes that
 /// lasts, which not every card has, comes last.
@@ -77,6 +78,15 @@ pub(crate) enum Picked {
     No(Option<String>),
     /// No, and the turn stops.
     Stop,
+}
+
+/// The fact that says a command leaves the sandbox, or runs in a wider one.
+const GUARD: &str = "runs";
+
+/// Whether a yes to `ask` takes a guard away. Such a card marks no yes as it opens, and what it
+/// says of the guard stands out.
+fn risky(ask: &Ask) -> bool {
+    ask.facts.iter().any(|(name, _)| name == GUARD)
 }
 
 /// What is asked, over a request that is printed whole.
@@ -141,7 +151,16 @@ fn parts(ask: &Ask, cwd: &Path, width: usize) -> (Vec<Line>, Vec<Line>) {
                 _ => " ".repeat(column),
             };
             let mut spans = vec![Span::styled(lead, style::dim())];
-            spans.extend(row.spans);
+            if name == GUARD {
+                let loud = style::failed().patch(style::bold());
+                spans.extend(
+                    row.spans
+                        .into_iter()
+                        .map(|span| Span::styled(span.content, loud)),
+                );
+            } else {
+                spans.extend(row.spans);
+            }
             rows.push(Line::from(spans));
         }
     }
@@ -176,7 +195,10 @@ fn cut_after(mut rows: Vec<Line>, most: usize, width: usize) -> Vec<Line> {
     let Some(kept) = most.checked_sub(1) else {
         return vec![];
     };
-    let more = format!("  … {} more rows, all of them above", rows.len() - kept);
+    let more = format!(
+        "  … {} more rows · the whole request is above",
+        rows.len() - kept
+    );
     rows.truncate(kept);
     rows.push(Line::styled(cut(&more, width), style::waiting()));
     rows
@@ -233,33 +255,36 @@ fn choices(ask: &Ask, at: usize, width: usize) -> Vec<(usize, Line)> {
             }
         };
         let (mark, weight) = if own == at {
-            (style::AXIS, style::bold())
+            (style::MARK, style::bold())
         } else {
             ("  ", Default::default())
         };
         let row = Line::from(vec![
             Span::styled(mark, look),
-            Span::styled(format!("{}  ", own + 1), style::dim()),
+            // The number on the second edge and the words on the third, as everywhere.
+            Span::styled(format!("{} ", own + 1), style::dim()),
         ]);
         let choice = Line::styled(choice, weight);
-        let under = Line::from("     ");
+        let under = Line::from("    ");
         let rows = wrap(&choice, width, &row, &under).into_iter();
         rows.map(move |row| (own, row))
     });
     rows.collect()
 }
 
-/// The rows a card of `room` rows has for the request: less its borders, the blank row and the
-/// choices.
-fn body_room(ask: &Ask, room: usize, width: usize) -> usize {
-    room.saturating_sub(3 + choices(ask, 0, width).len())
+/// The rows a card of `room` rows has for the request: less its borders, the blank row, the
+/// choices, and the row of a `draft` typed meanwhile.
+fn body_room(ask: &Ask, room: usize, width: usize, draft: bool) -> usize {
+    room.saturating_sub(3 + usize::from(draft) + choices(ask, 0, width).len())
 }
 
 impl Approval {
     pub(crate) fn new(ask: Ask) -> Self {
+        // Enter takes the marked row, and a habit must not take a guard away.
+        let at = usize::from(risky(&ask));
         Self {
             ask,
-            at: 0,
+            at,
             why: Composer::default(),
             saying: false,
             typed: false,
@@ -377,8 +402,9 @@ impl Approval {
     }
 
     /// Whether the card at this size has no room for all of the request.
-    pub(crate) fn overflows(&self, cwd: &Path, width: usize, room: usize) -> bool {
-        body(&self.ask, cwd, width).len() > body_room(&self.ask, room, width)
+    pub(crate) fn overflows(&self, cwd: &Path, width: usize, room: usize, draft: bool) -> bool {
+        let draft = draft && !self.saying;
+        body(&self.ask, cwd, width).len() > body_room(&self.ask, room, width, draft)
     }
 
     /// The card in at most `room.rows` rows, and the cursor's place in it while typing. `notice` is a
@@ -388,11 +414,13 @@ impl Approval {
         cwd: &Path,
         room: Room,
         notice: Option<Forms>,
+        draft: &str,
         now: Instant,
     ) -> (Vec<Line>, Option<Cursor>) {
         let look = style::waiting();
         let width = room.width;
-        let most = body_room(&self.ask, room.rows, width);
+        let drafted = !self.saying && !draft.trim().is_empty();
+        let most = body_room(&self.ask, room.rows, width, drafted);
         let mut rows = shortened(&self.ask, cwd, width, most);
         // In a window with no room to spare, what is asked and the choices come first.
         if most > 0 {
@@ -419,6 +447,21 @@ impl Approval {
                 }
                 rows.push(own);
             }
+            // What is typed meanwhile is seen, as anywhere else, though the card has the keys.
+            let draft = one_row(draft.trim());
+            if !draft.is_empty() {
+                let room = width.saturating_sub(2);
+                let kept = " · kept for after";
+                let said = match room.saturating_sub(columns(kept)) {
+                    0..8 => (cut_start(&draft, room), ""),
+                    room => (cut_start(&draft, room), kept),
+                };
+                rows.push(Line::from(vec![
+                    Span::styled(style::AXIS, style::dim()),
+                    Span::raw(said.0),
+                    Span::styled(said.1, style::dim()),
+                ]));
+            }
         }
         let title = match self.saying {
             true => "No. What should Skel do instead?".to_string(),
@@ -437,10 +480,9 @@ impl Approval {
                 vec![sign.clone(), title.clone()],
                 crate::cells::shortened(vec![sign, title], width.saturating_sub(5)),
             ],
-            right: more.into_iter().map(quiet).collect(),
+            right: vec![],
             keep_left: true,
         };
-        let kept = "your words are kept".to_string();
         let over_draft = (self.typed || self.waits) && !self.saying;
         let hints: &[&str] = if self.saying {
             &[
@@ -448,9 +490,9 @@ impl Approval {
                 "enter send · esc back",
             ]
         } else if self.settling(now) {
-            &["one moment, then answer", "one moment"]
+            &["keys answer in a moment", "in a moment"]
         } else if over_draft {
-            &["↑ ↓ to answer · esc no", "↑ ↓ to answer"]
+            &["↑ ↓, then enter answers · esc no", "↑ ↓ to answer"]
         } else {
             &[
                 "enter choose · esc no · ctrl+c no, and stop",
@@ -459,12 +501,22 @@ impl Approval {
             ]
         };
         let hints = hints.iter().map(|text| quiet((*text).to_string()));
+        let right = notice.unwrap_or_else(|| hints.collect());
+        // Under the choices, since a rule has one label, and that one says what is asked. How many
+        // more wait is said in words as long as the shortest hint fits beside them: the last of
+        // the keys says less.
+        let wide = |spans: &Vec<Span>| -> usize { spans.iter().map(|s| columns(&s.content)).sum() };
+        let least = right.last().map_or(0, wide);
+        let mut left: Vec<Vec<Span>> = more.into_iter().map(quiet).collect();
+        if left
+            .first()
+            .is_some_and(|long| 2 + wide(long) + 2 + least <= width)
+        {
+            left.truncate(1);
+        }
         let bottom = Labels {
-            left: match over_draft {
-                true => vec![quiet(kept)],
-                false => vec![],
-            },
-            right: notice.unwrap_or_else(|| hints.collect()),
+            left,
+            right,
             keep_left: false,
         };
         (ruled(rows, width, look, &top, &bottom), cursor)

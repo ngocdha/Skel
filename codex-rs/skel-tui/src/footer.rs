@@ -3,11 +3,12 @@
 //! is on the composer's lower rule (`terms.rs`), and what a turn took and used under that turn.
 //!
 //! ```text
-//!   ~/skel on main · 2 changed, 1 new ↑2  ● 2 running · /ps   context ━━━━────────╱─ 31%
+//!   ~/skel on main · 2 changed, 1 new ↑2  ○ 2 running · /ps   context ━━━━────────┼─ 31%
 //! ```
 
 use std::path::Path;
 
+use crate::cells::Forms;
 use crate::git::Git;
 use crate::printable::one_row;
 use crate::style;
@@ -17,6 +18,13 @@ use crate::text::Style;
 use crate::tool::home;
 use crate::wrap::cut;
 use crate::wrap::line_width;
+
+/// Where on the meter the model is asked to checkpoint: a tick, and not the axis, which is the
+/// person's sign.
+const CUE: &str = "┼";
+
+/// The share of the context from which the meter is drawn beside the number.
+const SHOWN: f64 = 0.5;
 
 /// The cells of the context's meter.
 const METER: usize = 14;
@@ -52,10 +60,11 @@ fn row(mut left: Vec<Part>, mut right: Vec<Part>, width: usize) -> Line {
         each.sum()
     };
     loop {
+        // Wider than the gap between two parts of one side, so that the sides read as two.
         let gap = if left.is_empty() || right.is_empty() {
             0
         } else {
-            2
+            4
         };
         if wide(&left) + gap + wide(&right) <= room {
             break;
@@ -102,6 +111,8 @@ pub(crate) struct Place<'a> {
     pub(crate) context: u64,
     pub(crate) limit: Option<u64>,
     pub(crate) cue: Option<u8>,
+    /// The model that answers, the longest way to say it first.
+    pub(crate) model: Forms,
 }
 
 pub(crate) fn place(place: &Place, width: usize) -> Line {
@@ -133,8 +144,16 @@ pub(crate) fn place(place: &Place, width: usize) -> Line {
             (15, short),
         ]));
     }
-    let meter = meter(place.context, place.limit, place.cue);
-    row(left, meter.into_iter().collect(), width)
+    // Which model answers matters more than the counts of a branch, and less than the folder.
+    let weights = [6, 12];
+    let model = place.model.iter().cloned().zip(weights);
+    let model: Vec<_> = model.map(|(form, weight)| (weight, form)).collect();
+    let mut right = vec![];
+    if !model.is_empty() {
+        right.push(Part::new(model));
+    }
+    right.extend(meter(place.context, place.limit, place.cue));
+    row(left, right, width)
 }
 
 /// The branch, then what is not committed in words, then the commits it is ahead and behind.
@@ -174,8 +193,20 @@ fn branch(git: &Git) -> Part {
         true => vec![],
         false => vec![quiet(apart)],
     };
+    // In words while there is room: the arrows alone say little to someone who never saw them.
+    let mut words = vec![];
+    for (count, what) in [(git.ahead, "ahead"), (git.behind, "behind")] {
+        if count > 0 {
+            words.push(format!("{count} {what}"));
+        }
+    }
+    let worded = match words.is_empty() {
+        true => vec![],
+        false => vec![quiet(format!(" · {}", words.join(", ")))],
+    };
     let short = cut(&head, 16);
     let forms = vec![
+        (0, [named(head.clone()), counts.clone(), worded].concat()),
         (1, [named(head.clone()), counts, apart.clone()].concat()),
         (2, [named(head), total.clone(), apart].concat()),
         (6, [named(short.clone()), total].concat()),
@@ -187,8 +218,8 @@ fn branch(git: &Git) -> Part {
     }
 }
 
-/// How full the context is: a line filled to where it is, with the logo's axis where the model
-/// is asked to checkpoint.
+/// How full the context is: a line filled to where it is, with a tick where the model is asked
+/// to checkpoint.
 fn meter(context: u64, limit: Option<u64>, cue: Option<u8>) -> Option<Part> {
     let limit = limit.filter(|limit| *limit > 0)?;
     let share = context as f64 / limit as f64;
@@ -205,8 +236,8 @@ fn meter(context: u64, limit: Option<u64>, cue: Option<u8>) -> Option<Part> {
     let mark = cue.map(|_| ((cue_share * METER as f64) as usize).min(METER - 1));
     let mut spans: Vec<Span> = (0..METER)
         .map(|at| match (Some(at) == mark, at < filled) {
-            (true, true) => Span::styled("╱", look),
-            (true, false) => Span::styled("╱", style::brand()),
+            (true, true) => Span::styled(CUE, look),
+            (true, false) => Span::styled(CUE, style::brand()),
             (false, true) => Span::styled(
                 "━",
                 if share >= cue_share {
@@ -226,11 +257,14 @@ fn meter(context: u64, limit: Option<u64>, cue: Option<u8>) -> Option<Part> {
     spans.insert(0, name.clone());
     spans.push(Span::raw(" "));
     spans.push(percent.clone());
-    Some(Part::new(vec![
-        (5, spans),
-        (7, vec![name, percent.clone()]),
-        (20, vec![percent]),
-    ]))
+    let mut forms = vec![(7, vec![name, percent.clone()]), (20, vec![percent])];
+    // The number says it while there is room to spare. The line is for when it runs out.
+    if share >= SHOWN {
+        // Near the limit it matters more than how hard the model thinks or what the branch has.
+        let weight = if share >= cue_share { 9 } else { 5 };
+        forms.insert(0, (weight, spans));
+    }
+    Some(Part::new(forms))
 }
 
 #[cfg(test)]
@@ -254,6 +288,7 @@ mod tests {
                 context: 180_000,
                 limit: Some(200_000),
                 cue: Some(85),
+                model: vec![],
             };
             let row = super::place(&place, width);
             assert!(line_width(&row) <= width.max(1), "{width}: {}", row.plain());
@@ -261,7 +296,7 @@ mod tests {
         };
         assert_eq!(
             shown(114, None),
-            "  /srv/project on a-rather-long-branch-name · 1 staged, 2 changed  ● 2 running · /ps    context ━━━━━━━━━━━╱━─ 90%"
+            "  /srv/project on a-rather-long-branch-name · 1 staged, 2 changed  ○ 2 running · /ps    context ━━━━━━━━━━━┼━─ 90%"
         );
         let narrow = shown(40, None);
         assert!(

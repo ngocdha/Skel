@@ -289,9 +289,9 @@ impl Team {
             ("CLAUDE_CODE_DISABLE_ATTACHMENTS", "1"),
             ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
             ("CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS", "1"),
-            // Neither may move a request to something that costs credits.
+            // None may move a request to something that costs credits. The 1M
+            // context is left on: it is the window of both models.
             ("CLAUDE_CODE_DISABLE_FAST_MODE", "1"),
-            ("CLAUDE_CODE_DISABLE_1M_CONTEXT", "1"),
             ("CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK", "1"),
             ("CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK", "1"),
         ]);

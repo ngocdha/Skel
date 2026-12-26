@@ -548,11 +548,14 @@ fn coming(s: &mut Stills) {
     s.take("a change is written");
     s.window.enter("Do not change it yet");
     s.key(KeyCode::Enter);
+    s.take("a message waits for the answer");
+    // Core has the response whole, so the message is told, and the next response begins.
+    s.window.event(Event::Answer(found.into()));
     s.window.event(Event::Heard("Do not change it yet".into()));
     come(s, Piece::Sent);
     come(s, Piece::Text("Then this is what I would".into()));
     s.pass(1_000);
-    s.take("cut off by a message");
+    s.take("the message was read, and the next answer comes");
     s.key(KeyCode::Esc);
     let (end, unread) = (End::Stopped, vec![]);
     s.window.event(Event::TurnEnded { end, unread });

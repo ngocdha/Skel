@@ -446,7 +446,9 @@ advice is followed only some of the time. Still open:
   the default;
 - the repeated-command guard, whose limits come from recorded runs;
 - argument errors on the Chat wire, which still rejects the whole batch. This
-  matters more since the tools are the default there, for Claude Code too;
+  matters more since the tools are the default there. Claude Code no longer
+  shares it: its adapter sends a wrong call back to the model before Core sees
+  the answer;
 - a sandboxed server on Linux cannot outlive Skel under
   `--background detached`, because bubblewrap ends the namespace with its
   parent. Dropping that would let sandboxed processes outlive their
@@ -1543,6 +1545,53 @@ from what 2.1.355 was seen to do.
   [check with the real CLI](scripts/verify_skel_claude_cli.py) covers the usual order, and
   has to be run again when the pinned version changes. The account's usage page may lag,
   which the model leaves out.
+
+**Wrong calls in that model, 25 December 2026.** The adapter now sends an answer back
+when one of its calls has wrong arguments, so the model's Claude Code can give such an
+answer, with the wrong call last.
+
+- **Why in the adapter.** The real CLI, run with a dummy key against a model server on
+  the same machine, hands a call that does not fit its tool to Skel's tool server, and
+  gives Skel's error to the model as the call's result. So the correction stays in the
+  process, and Core, whose Chat projection rejects a whole batch, never sees the answer.
+- **Properties.** Two more, always: every call of a wrong answer gets an error and none
+  runs, and no answer is sent back before something said what paid. The history property
+  now leaves out the answers that were sent back, which Skel's history does not hold.
+- **Bound.** One wrong answer more: about 1,900,000 distinct states in 9 seconds on the
+  same machine.
+- **Proof that it can fail.** A fifth way to differ, Claude Code answering a wrong call
+  itself, must break the step. Of four bugs planted in the new code, the model found two
+  at once: a right call of a wrong answer released, and an error without its flag. It
+  missed an answer sent back before the report, which gave it the second property. The
+  fourth, a count of corrections that is never reset, needs more wrong answers than the
+  bound has, and a unit test finds it.
+- **What it leaves out.** A call to a tool that does not exist, and arguments that are
+  not JSON. Claude Code answers those itself and asks the model again without waiting,
+  so the adapter ends the turn. The fixtures cover both.
+
+**A usage page that is not there, 26 December 2026.** A live session on Sonnet 5.6 lost
+every other prompt to the check for usage credits, though credits were off. Claude Code
+answers `get_usage` from its own copy of the seat's page, in a millisecond, and the copy
+did not change in 200 seconds of watching. The refusals came 38 and 208 ms into a
+prompt, too soon for a page to be fetched, which fits an answer without a copy. The
+check took any such answer for credits that might be on. The adapter now asks again for five seconds, and says whether credits are
+on, the page could not be read, or the plan changed.
+
+- **In the model.** Claude Code may have no copy for one read, at any read. The step
+  must still go on, and the properties about what paid still hold: about 5,700,000
+  distinct states in 28 seconds. Of three bugs planted in the new check, the model found
+  two: never asking again, and taking a missing page for credits that are off. A count
+  of tries that is never reset needs more reads than the bound has, and a test finds it.
+- **Not shown.** Why Claude Code has no copy at those moments. No answer after a real
+  model request was looked at here, since that needs a live run. The message of a
+  refusal now says which case it was.
+- **The size of a conversation** was 65,536 tokens with a limit of 256 KiB, from when a
+  process answered once. With the real CLI and a model server on the same machine,
+  Claude Code took a prompt after 176,000 tokens and refused one after 177,000, for both
+  models, and 976,000 against 977,000 without `CLAUDE_CODE_DISABLE_1M_CONTEXT`. The
+  setting was removed the same day, and the route has 976,000. Whether a Team seat pays
+  for the part above 200,000 from usage credits is not known. The two checks on credits
+  are what stands against that.
 
 **Both models trimmed, 25 December 2026.** Edits planted in the real code, one at a
 time, showed what each model finds that nothing else does.

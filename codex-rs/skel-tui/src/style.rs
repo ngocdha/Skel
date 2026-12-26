@@ -19,15 +19,17 @@ use crate::text::Line;
 use crate::text::Link;
 use crate::text::Style;
 
-/// The signs, one for each state and the same everywhere. What is the person's, and the row where
-/// they are: the logo's axis.
+/// The signs, one for each state and the same everywhere. What is the person's: the logo's
+/// axis.
 pub(crate) const AXIS: &str = "╱ ";
+/// The marked row of a list or a card, which Enter takes.
+pub(crate) const MARK: &str = "› ";
 pub(crate) const DONE: &str = "✓ ";
 pub(crate) const FAILED: &str = "✗ ";
 /// Stopped, or refused.
-pub(crate) const STOPPED: &str = "■ ";
+pub(crate) const STOPPED: &str = "□ ";
 /// Still going.
-pub(crate) const GOING: &str = "● ";
+pub(crate) const GOING: &str = "○ ";
 /// Waits for the person.
 pub(crate) const ASKS: &str = "▲ ";
 /// The axis, swinging. It never lies flat, which would read as more of the rule it stands in.
@@ -138,24 +140,28 @@ impl Paint {
         let (shades, indexed, ansi) = match hue {
             // None of the sixteen is it. Yellow means a warning everywhere, which is Ochre's.
             Hue::Rust => ([0xD2_7F_5C, 0xA1_4F_2C, 0xC2_6D_4A], [173, 94, 173], None),
+            // Each of the others is a hue of its own, well away from Rust: at the size of one sign
+            // a brick red ten degrees from the brand read as the brand. Brick leans to crimson and
+            // Ochre to gold, which is also the brightest on a dark ground, since it waits for the
+            // person.
             Hue::Moss => (
-                [0x81_9D_66, 0x54_6E_39, 0x7E_9A_63],
+                [0x7F_AF_6A, 0x3C_72_2E, 0x6F_9C_5A],
                 [107, 22, 107],
                 Some(32),
             ),
             Hue::Ochre => (
-                [0xBE_8B_33, 0x85_5D_11, 0xB8_86_2F],
+                [0xD8_B2_43, 0x7D_62_00, 0xB8_92_2A],
                 [179, 58, 136],
                 Some(33),
             ),
             Hue::Brick => (
-                [0xE7_71_5E, 0xB3_3D_2D, 0xC8_50_3F],
-                [203, 124, 167],
+                [0xF2_66_7F, 0xBE_1E_45, 0xD6_47_67],
+                [204, 125, 168],
                 Some(31),
             ),
             Hue::Slate => (
-                [0x7B_99_AA, 0x4D_6A_7B, 0x6C_8A_9C],
-                [109, 24, 67],
+                [0x6F_A6_CC, 0x2C_6A_96, 0x5B_93_BC],
+                [110, 24, 67],
                 Some(36),
             ),
             Hue::Panel | Hue::Added | Hue::AddedWords | Hue::Removed | Hue::RemovedWords => {

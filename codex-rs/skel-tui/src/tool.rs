@@ -80,6 +80,8 @@ pub(crate) struct Running {
     pub(crate) id: String,
     pub(crate) tool: Tool,
     pub(crate) since: std::time::Instant,
+    /// How long cards had waited for the person, in all, as it began.
+    pub(crate) waited: std::time::Duration,
     output: Vec<u8>,
     /// Its command goes on while the model does something else.
     pub(crate) background: bool,
@@ -105,6 +107,18 @@ impl Tool {
             Self::Other { name, .. } => one_row(name),
         }
     }
+}
+
+/// Whether a read of the lines it names returned `what` and no less: then the count only repeats
+/// the range.
+fn whole_range(tool: &Tool, what: &str) -> bool {
+    let Tool::Read {
+        limit: Some(limit), ..
+    } = tool
+    else {
+        return false;
+    };
+    what == cells::count(usize::try_from(*limit).unwrap_or(usize::MAX), "line")
 }
 
 impl Finish {
@@ -133,6 +147,7 @@ impl Running {
             id,
             tool,
             since,
+            waited: std::time::Duration::ZERO,
             output: vec![],
             background: false,
             stopping: false,
@@ -217,12 +232,15 @@ pub(crate) fn finished(
             let took = quiet(cells::duration(Duration::from_millis(*millis)));
             match code {
                 0 => vec![took],
-                code => vec![loud(&format!("exit {code}")), quiet(" · ".into()), took],
+                // The sign is the one thing coloured: a test that fails is no alarm.
+                code => vec![quiet(format!("exit {code} · ")), took],
             }
         }
+        // A range that came whole says how many lines it is.
+        Finish::Read(what) if whole_range(tool, what) => vec![],
         Finish::Read(what) => vec![quiet(one_row(what))],
-        Finish::Failed(_) => vec![loud("failed")],
-        Finish::Stopped(_) => vec![loud("stopped")],
+        // The sign has said these two.
+        Finish::Failed(_) | Finish::Stopped(_) => vec![],
         Finish::Declined(_) => vec![loud("you said no")],
         Finish::Ended => vec![quiet("ended".into())],
         Finish::Patched | Finish::Done(_) => vec![],
@@ -263,7 +281,7 @@ pub(crate) fn finished(
 
 /// A call whose command goes on in the background.
 pub(crate) fn backgrounded(tool: &Tool, cwd: &Path, width: usize) -> Vec<Line> {
-    let outcome = vec![Span::styled("in the background · /ps", style::dim())];
+    let outcome = vec![Span::styled("in the background", style::dim())];
     headed(
         tool,
         cwd,

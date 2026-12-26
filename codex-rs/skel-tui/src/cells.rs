@@ -2,7 +2,7 @@
 //! error, a checkpoint and what a turn came to; and the rules around what the person writes.
 //!
 //! Every block keeps to three edges. The first two columns hold one sign or nothing: `╱` is the
-//! person's, `✓` done, `✗` failed, `■` stopped or refused, `●` still going and `▲` waits for the
+//! person's, `✓` done, `✗` failed, `□` stopped or refused, `○` still going and `▲` waits for the
 //! person. What Skel says begins at the third column, and what a call printed after a rule of its
 //! own there. Only what the model writes begins at the first one, so that it can be copied.
 
@@ -97,15 +97,11 @@ pub(crate) struct Labels {
     pub(crate) keep_left: bool,
 }
 
-/// A rule as wide as the window, its labels set in as long as they fit: `─ left ─── right ─`. A
-/// full rule is where the person speaks: around the composer, and around a card.
-pub(crate) fn rule(width: usize, look: Style, labels: &Labels) -> Line {
+/// The longest forms of both labels that `fits` holds, and of two such pairs the one that keeps
+/// what matters more. Neither, where even the shortest do not fit.
+fn fitting(labels: &Labels, fits: impl Fn(&[Span], &[Span]) -> bool) -> (Vec<Span>, Vec<Span>) {
     let none = vec![];
     let form = |forms: &'_ Forms, at: usize| forms.get(at).cloned().unwrap_or_else(|| none.clone());
-    let wide = |spans: &Vec<Span>| -> usize {
-        let own: usize = spans.iter().map(|span| columns(&span.content)).sum();
-        if spans.is_empty() { 0 } else { own + 2 }
-    };
     let (lefts, rights) = (labels.left.len(), labels.right.len());
     // The pair that is shortened the least, and of two such the one that keeps what matters more.
     let mut pairs: Vec<(usize, usize)> = (0..=lefts)
@@ -119,13 +115,22 @@ pub(crate) fn rule(width: usize, look: Style, labels: &Labels) -> Line {
         };
         (gone, kept == all, left + right, kept)
     });
-    let fitting = pairs
+    let mut fitting = pairs
         .into_iter()
         .map(|(l, r)| (form(&labels.left, l), form(&labels.right, r)));
-    let fitting = fitting
-        .into_iter()
-        .find(|(left, right)| wide(left) + wide(right) + 3 <= width);
-    let (left, right) = fitting.unwrap_or_default();
+    fitting
+        .find(|(left, right)| fits(left, right))
+        .unwrap_or_default()
+}
+
+/// A rule as wide as the window, its labels set in as long as they fit: `─ left ─── right ─`. A
+/// full rule is over the place where the person speaks: the composer, and a card.
+pub(crate) fn rule(width: usize, look: Style, labels: &Labels) -> Line {
+    let wide = |spans: &[Span]| -> usize {
+        let own: usize = spans.iter().map(|span| columns(&span.content)).sum();
+        if spans.is_empty() { 0 } else { own + 2 }
+    };
+    let (left, right) = fitting(labels, |left, right| wide(left) + wide(right) + 3 <= width);
     let middle = width.saturating_sub(wide(&left) + wide(&right) + 2);
     let mut spans = vec![];
     let mut line = "─".to_string();
@@ -151,7 +156,31 @@ fn cut_plain(text: &str, room: usize) -> String {
     text.chars().take(room).collect()
 }
 
-/// `rows` between two rules.
+/// A quiet row under the place where the person speaks: `left` from the third column, as every
+/// aside, and `right` up to the window's edge, where the footer under it ends too. No line joins
+/// them: two labels on a rule read as a row of words with dashes between.
+pub(crate) fn beside(width: usize, labels: &Labels) -> Line {
+    let own = |spans: &[Span]| -> usize { spans.iter().map(|span| columns(&span.content)).sum() };
+    let needs = |left: &[Span], right: &[Span]| {
+        let gap = if left.is_empty() || right.is_empty() {
+            0
+        } else {
+            2
+        };
+        2 + own(left) + gap + own(right)
+    };
+    let (left, right) = fitting(labels, |left, right| needs(left, right) <= width);
+    let space = width.saturating_sub(2 + own(&left) + own(&right));
+    let mut spans = vec![Span::raw(" ".repeat(width.min(2)))];
+    spans.extend(left);
+    if !right.is_empty() {
+        spans.push(Span::raw(" ".repeat(space)));
+        spans.extend(right);
+    }
+    Line::from(spans)
+}
+
+/// `rows` under a rule, and over a quiet row that says what the keys do.
 pub(crate) fn ruled(
     rows: Vec<Line>,
     width: usize,
@@ -161,7 +190,7 @@ pub(crate) fn ruled(
 ) -> Vec<Line> {
     let mut out = vec![rule(width, look, top)];
     out.extend(rows);
-    out.push(rule(width, look, bottom));
+    out.push(beside(width, bottom));
     out
 }
 
@@ -256,17 +285,16 @@ pub(crate) struct Tally {
     pub(crate) failed: usize,
     /// How often a request broke and was sent again.
     pub(crate) retries: usize,
-    pub(crate) input: u64,
-    pub(crate) cached: u64,
-    pub(crate) output: u64,
 }
 
-/// What a turn came to: how it ended, how long it took and what it used.
+/// What a turn came to: how it ended, how long it took and what it did. What it used is in
+/// `/status`, and the footer says how full the context is.
 pub(crate) fn tally(tally: &Tally, width: usize) -> Vec<Line> {
     let (mark, look, verb) = match tally.end {
-        End::Done => ("✓ ", style::done(), ""),
-        End::Stopped => ("■ ", style::waiting(), "stopped after "),
-        End::Failed => ("✗ ", style::failed(), "failed after "),
+        End::Done => (style::DONE, style::done(), ""),
+        // The sign says how it ended, and the words after it how long it took.
+        End::Stopped => (style::STOPPED, style::waiting(), ""),
+        End::Failed => (style::FAILED, style::failed(), ""),
     };
     let quiet = |text: String| vec![Span::styled(text, style::dim())];
     let mut parts = vec![quiet(format!("{verb}{}", duration(tally.took)))];
@@ -277,9 +305,10 @@ pub(crate) fn tally(tally: &Tally, width: usize) -> Vec<Line> {
         let mut part = quiet(count(tally.calls, "action"));
         if tally.failed > 0 {
             part.push(Span::styled(", ", style::dim()));
+            // Quiet under a turn that went well: its own sign says how it ended.
             part.push(Span::styled(
                 format!("{} failed", tally.failed),
-                style::failed(),
+                style::dim(),
             ));
         }
         parts.push(part);
@@ -288,14 +317,6 @@ pub(crate) fn tally(tally: &Tally, width: usize) -> Vec<Line> {
         0 => {}
         1 => parts.push(quiet("1 retry".into())),
         more => parts.push(quiet(format!("{more} retries"))),
-    }
-    if tally.input + tally.output > 0 {
-        let mut used = format!("{} in", tokens(tally.input));
-        if tally.cached > 0 {
-            used.push_str(&format!(", {} cached", tokens(tally.cached)));
-        }
-        parts.push(quiet(used));
-        parts.push(quiet(format!("{} out", tokens(tally.output))));
     }
     // Parts go from the end until the row holds the rest.
     let mut row = vec![Span::styled(mark, look)];
@@ -399,14 +420,11 @@ mod tests {
             calls: 5,
             failed: 1,
             retries: 2,
-            input: 12_100,
-            cached: 9_000,
-            output: 420,
         };
         let row = &plain(&tally(&done, 100))[0];
         assert_eq!(
             row,
-            "✓ 12s · 2 files edited · 5 actions, 1 failed · 2 retries · 12.1k in, 9k cached · 420 out"
+            "✓ 12s · 2 files edited · 5 actions, 1 failed · 2 retries"
         );
         for width in 8..100 {
             assert!(line_width(&tally(&done, width)[0]) <= width, "{width}");

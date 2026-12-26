@@ -117,6 +117,7 @@ impl App {
         self.notice
             .take_if(|(.., since)| now.saturating_duration_since(*since) >= NOTICE);
         let action = self.pressed(key, now);
+        self.asks_changed(now);
         self.seen(now);
         action
     }
@@ -202,7 +203,8 @@ impl App {
                     Offer::File(_) => self.complete(&offers),
                 }
             }
-            KeyCode::Esc if self.keys_shown() => self.composer.clear(),
+            // The `?` stays, and Enter then sends it as a message.
+            KeyCode::Esc if self.keys_shown() => self.dismissed = true,
             // Not where a message that begins with a path has a list of files open.
             KeyCode::Esc if matches!(offers.first(), Some(Offer::Command(..))) => {
                 self.composer.clear();
@@ -243,6 +245,8 @@ impl App {
                 }
             }
             _ => {
+                // A `?` whose keys were closed is a message.
+                let lone = self.dismissed && self.composer.is("?");
                 self.dismissed = false;
                 self.composer.drawn_at(live::typing_width(self.width));
                 let was = self.composer.text();
@@ -254,6 +258,10 @@ impl App {
                 self.offered = 0;
                 if let Some(text) = sent {
                     let text = self.composer.take_pasted(&text);
+                    if lone && text.trim() == "?" {
+                        self.say(text, now);
+                        return None;
+                    }
                     return self.submit(text, now);
                 }
             }
@@ -329,7 +337,7 @@ impl App {
                         match self.elsewhere(name) {
                             Some(why) => why,
                             // With the word still there, a `/` more would make it a path.
-                            None => format!("no command /{name} · esc, then / lists them"),
+                            None => format!("esc, then / lists the commands · no /{name}"),
                         },
                         now,
                     );
@@ -482,7 +490,7 @@ impl App {
     /// Whether the keys show under the composer: while `?` is all there is in it. It is typed as
     /// any other character, so a prompt can begin with it.
     pub(crate) fn keys_shown(&self) -> bool {
-        self.composer.is("?")
+        self.composer.is("?") && !self.dismissed
     }
 
     /// Why `/` or `@` offers nothing for what is typed after it.

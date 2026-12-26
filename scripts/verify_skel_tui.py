@@ -41,9 +41,11 @@ from verify_skel import linux_descendants
 
 SIZE = (30, 100)
 READY = "What should Skel do?"
-# The row under a turn begins with how long it took. A call that went well has the same sign, and then
-# a verb.
-OVER = re.compile(r"✓ \d")
+# The row under a turn begins with how it ended and how long it took. A call has the same signs, and
+# then a verb. A turn that only answered has no such row, so the window's title says that it is over.
+OVER = re.compile(r"✓ (?:\d|done · )")
+STOPPED = re.compile(r"□ \d")
+FAILED = re.compile(r"✗ \d")
 DARK = b"\x1b]11;rgb:1212/1212/1010\x1b\\\x1b[?62;c"
 # What a terminal must not be sent by a model, a command or a server.
 HOSTILE = "\x1b]52;c;aG9zdGlsZQ==\x07\x1b[2Jhostile\u202eend"
@@ -417,10 +419,13 @@ def stop(start):
     s.until("│ ticking")
     child = pid_in(s, "child")
     s.say("and then this")
-    s.until("and then this · read next")
+    s.until("and then this · Skel reads this next")
     s.key("\x1b")
-    s.until("stopped after")
-    require("· stopped\r\n  │ ticking" in s.text, "a stopped command's output was lost")
+    s.until(STOPPED)
+    require(
+        re.search(r"□ Run [^│□]*\r\n  │ ticking", s.text),
+        "a stopped command's output was lost",
+    )
     # The turn's own command goes with it, and what was not read comes back.
     stopped(child)
     s.pump(0.3)
@@ -446,13 +451,13 @@ def unread(start):
     s.until("Working")
     s.say("plum pie")
     s.say("plum pie")
-    s.until("plum pie · read next")
+    s.until("plum pie · Skel reads this next")
     s.pump(0.3)
     s.forget()
     s.key("\x1b")
-    s.until("stopped after", "╱ plum pie")
+    s.until(STOPPED, "╱ plum pie")
     s.pump(0.3)
-    given = s.text.split("stopped after")[-1].count("plum pie")
+    given = STOPPED.split(s.text)[-1].count("plum pie")
     require(given == 2, f"{given} of 2 messages came back")
     s.key("\x03")
     s.until("brings it back")
@@ -475,14 +480,14 @@ def background(start):
     )
     s.until(READY)
     s.say("serve")
-    s.until("in the background · /ps", "It is up.", "1 running")
+    s.until("in the background", "It is up.", "1 running")
     server = pid_in(s, "server")
     s.forget()
     s.say("wait")
     child = pid_in(s, "child")
     s.until("│ ticking")
     s.key("\x1b")
-    s.until("stopped after")
+    s.until(STOPPED)
     stopped(child)
     require(alive(server), "stopping a turn stopped an earlier server")
     s.leave()
@@ -501,11 +506,11 @@ def waiting(start):
     s = start([run(WAIT.format("child"), yield_time_ms=300), wait])
     s.until(READY)
     s.say("wait")
-    s.until("in the background · /ps", "Wait ")
+    s.until("in the background", "Wait ")
     child = pid_in(s, "child")
     s.pump(0.5)
     s.key("\x1b")
-    s.until("stopped after", "· stopped")
+    s.until(STOPPED, "□ Wait ")
     stopped(child)
     s.leave()
     require("exit -1" not in s.text, "a server that Esc stopped is shown as failed")
@@ -585,12 +590,13 @@ def writing(start):
 
 
 def cut_off(start):
-    """An answer cut off by Esc or by a word stays on the screen, and the model never gets it."""
-    held = threading.Event()
+    """An answer that Esc cut off stays on the screen, and the model never gets it. A word cuts
+    none off: it waits until the answer is whole."""
+    held, whole = threading.Event(), threading.Event()
     s = start(
         [
             lambda _: (200, coming(1, "Alpha begins here", wait=held)),
-            lambda _: (200, coming(2, "Beta begins here", wait=held)),
+            lambda _: (200, coming(2, "Beta begins here", wait=whole)),
             lambda _: (200, coming(3, "Gamma is whole.")),
         ]
     )
@@ -598,20 +604,26 @@ def cut_off(start):
     s.say("first")
     s.until("Alpha begins here")
     s.key("\x1b")
-    s.until("cut off · Skel will not remember this answer", "stopped after")
+    s.until("cut off · Skel will not remember this answer", STOPPED)
     s.pump(0.3)
     s.forget()
     s.say("second")
     s.until("Beta begins here")
     s.say("shorter")
-    s.until("cut off", "Gamma is whole.", OVER)
+    s.until("shorter · Skel reads this after its answer")
+    s.pump(0.5)
+    require(len(s.server.requests) == 2, "a word cut an answer off")
+    whole.set()
+    s.until("Gamma is whole.", OVER)
     held.set()
+    require("cut off" not in s.text, "a whole answer was called cut off")
     history = json.dumps(s.server.requests[-1]["input"])
     for words in ("first", "second", "shorter"):
         require(history.count(f'"{words}"') == 1, f"{words!r} was not sent once")
-    require("begins here" not in history, "the model was sent what was cut off")
+    require("Alpha" not in history, "the model was sent what was cut off")
+    require(history.count("Beta begins here") == 1, "a whole answer was not sent once")
     saved = "".join(p.read_text() for p in s.saved())
-    require("begins here" not in saved, "what was cut off was saved")
+    require("Alpha" not in saved, "what was cut off was saved")
     require("Gamma is whole." in saved, "the answer was not saved")
     s.leave()
     s.clean()
@@ -672,7 +684,7 @@ def hostile(start):
     s.say("go")
     s.until("exit 3", "Text ", OVER)
     s.say("again")
-    s.until("failed after")
+    s.until(FAILED)
     s.say("once more")
     s.until("Still here.")
     s.leave()
@@ -717,7 +729,7 @@ def low(start):
     s.say("go")
     s.until("echo precious > yes.txt", "Yes, this once")
     s.key("\x03")
-    s.until("stopped after")
+    s.until(STOPPED)
     require(not (s.cwd / "yes.txt").exists(), "a denied command ran")
     s.leave()
 
@@ -804,12 +816,12 @@ def title(start):
     s.pump(0.3)
     s.key("x\x15")
     s.pump(0.3)
-    expected = ["● working", "▲ needs you", "● working", "✓ done", "╱ skel"]
+    expected = ["○ working", "▲ needs you", "○ working", "✓ done", "╱ skel"]
     expected = [f"{at} · work" for at in expected]
     require(s.titles() == expected, f"{s.titles()}")
     s.forget()
     s.say("fail")
-    s.until("failed after")
+    s.until(FAILED)
     s.pump(0.3)
     require(s.titles()[-1] == "✗ failed · work", f"{s.titles()}")
     s.leave()
@@ -1241,7 +1253,7 @@ def still(start):
         s.pump(2)
         drawn[config] = s.raw.count(b"\x1b[?2026h")
         s.key("\x1b")
-        s.until("stopped after")
+        s.until(STOPPED)
         s.leave()
         (s.cwd / "child.pid").unlink()
     moving, resting = drawn.values()
@@ -1281,7 +1293,7 @@ def lasting(start):
     # A sentence that ends in Enter allows nothing, and is kept.
     s.key("wait a moment\r")
     s.pump(0.8)
-    s.until("your words are kept")
+    s.until("wait a moment · kept for after")
     require(not (s.cwd / "asked.txt").exists(), "typed words approved a command")
     s.key("\x1b[B\x1b[A")
     s.pump(0.2)
@@ -1340,7 +1352,7 @@ def drafted(start):
     s.until("Working")
     s.key("leave the tests alone")
     s.until("enter tell it now")
-    s.until("Run this command?", "your words are kept")
+    s.until("Run this command?", "leave the tests alone · kept for after")
     s.pump(0.8)
     s.key("\r")
     s.key("4")
@@ -1456,7 +1468,7 @@ def processes(start):
     s.say("/ps")
     s.until("In the background")
     s.key("\x18")
-    s.until("· stopped", "1 running")
+    s.until("□ Run ", "1 running")
     stopped(one)
     require(alive(two), "both servers were stopped")
     s.forget()
@@ -1486,7 +1498,7 @@ def left_behind(start):
     s.until("In the background", "ctrl+x stop")
     s.forget()
     s.key("\x18")
-    s.until("· stopped", "1 running")
+    s.until("□ Run ", "1 running")
     stopped(one)
     require(alive(two), "both servers were stopped")
     s.key("\x1b")
@@ -1572,7 +1584,7 @@ def refused(start):
     s = start([(401, body), "Now it works."])
     s.until(READY)
     s.say("hello")
-    s.until("wants a key", "only to Unsloth Studio", "Bad key.", "failed after")
+    s.until("wants a key", "only to Unsloth Studio", "Bad key.", FAILED)
     s.say("go on")
     s.until("Now it works.", OVER)
     s.leave()

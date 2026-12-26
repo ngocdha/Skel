@@ -44,14 +44,27 @@ pub struct ModelProposalCall {
 }
 
 pub enum ModelProposalEvent {
+    /// A piece of what the model thinks, to show while the step runs. It is kept
+    /// for the person and never sent to a model.
+    Thought(String),
     /// A piece of `ModelProposal::text`, to show while the step runs.
     Text(String),
     /// The whole step. Nothing may act before it, and nothing follows it.
     Done(ModelProposal),
 }
 
+/// Why a step gave nothing.
+#[derive(Debug, PartialEq)]
+pub enum ModelProposalError {
+    /// The conversation no longer fits the model. Core may shorten it and ask again.
+    TooLong,
+    /// Anything else, in words for the person.
+    Failed(String),
+}
+
 /// Dropping the stream must stop the step.
-pub type ModelProposalStream = BoxStream<'static, Result<ModelProposalEvent, String>>;
+pub type ModelProposalStream =
+    BoxStream<'static, Result<ModelProposalEvent, ModelProposalError>>;
 
 /// Checks model requests and creates request-scoped response interceptors.
 pub trait ModelRequestContributor: Send + Sync + std::fmt::Debug {

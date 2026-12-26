@@ -217,7 +217,7 @@ around the composer is redrawn. The rules it is drawn by are in the
 
 | Key | What it does |
 | --- | --- |
-| Enter | Send. While Skel works, tell it now: it stops writing to read the message, or reads it after the command it waits for. |
+| Enter | Send. While Skel works, tell it now: it stops thinking to read the message, or reads it after the command it waits for. An answer that is being written is finished first, so nothing you read is lost. |
 | Tab | While Skel works, keep the message until it is done. With nothing typed, Up takes the last one back. |
 | Shift+Enter, Ctrl+J | Start a new line. |
 | Up, Down | Move between the rows of the message, then through earlier ones. After a resume those shown again are among them. Ctrl+R finds the last one with the words typed, and Esc then brings the draft back. |
@@ -230,13 +230,14 @@ around the composer is redrawn. The rules it is drawn by are in the
 | Ctrl+Z | Suspend Skel, until `fg`. Over SSH, suspend `ssh` itself instead, from an empty prompt: Enter, then `~` and Ctrl+Z. Not while a card is open, which Enter would answer. |
 
 Type `@` to name a project file and `/` for the commands. A `?` alone shows the
-main keys, and `/help` lists all of them. The composer also takes a shell's
+main keys, and `/help` lists all of them. To send a `?` by itself, press Esc and
+then Enter. The composer also takes a shell's
 editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
 
 | Command | What it does |
 | --- | --- |
 | `/status` | What Skel may do, what it used, what runs and how to come back. |
-| `/effort` | How hard the model thinks, from the next message on. `/effort low` chooses without the list. Only on the Responses routes, for a model whose levels are known or whose profile names an effort. A resumed session keeps the choice until the profile's own effort is changed. `exec`, `--json` and `--plain` go by the profile. |
+| `/effort` | How hard the model thinks, from the next message on. `/effort low` chooses without the list. Only on the Responses routes, for a model whose levels are known or whose profile names an effort, and with the [`claude` profile](#use-claude-code), which takes low, medium and high. A resumed session keeps the choice until the profile's own effort is changed. `exec`, `--json` and `--plain` go by the profile. |
 | `/ps` | The commands in the background. Enter shows what one printed last, and Ctrl+X stops it. |
 | `/open` | What was folded, the newest first. Enter prints it whole. |
 | `/copy` | Copy the last answer. Over SSH your terminal is asked to take it, which some refuse, so paste to check. |
@@ -265,8 +266,11 @@ editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
   always stands beside its words.
 - **Approvals.** A card shows the whole request and takes yes, no, or no with
   a reason, which the model receives. It ignores keys until the keyboard has
-  been quiet for half a second. Words typed while it is open go to your draft and
-  answer nothing. With a draft waiting, press an arrow key first, then answer. The
+  been quiet for half a second. Words typed while it is open go to your draft, which
+  shows under the choices, and answer nothing. With a draft waiting, press an arrow key
+  first, then answer. A card for a command that leaves the sandbox, or runs in a wider
+  one, says so in red and marks "No", so Enter out of habit refuses: press 1, or an
+  arrow and Enter, to allow it. The
   card says when a command would run outside the sandbox, or in a wider one where
   your profile denies reads, and which command wants
   the network or gets input. A request too long for the card is printed whole above
@@ -279,15 +283,15 @@ editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
   input to a running command, permissions for a turn, or a change that comes
   with a reason. A resumed session asks again. An allowed command that runs a
   script also runs what the script says later. `/status` lists what was allowed.
-- **What Skel may do** stands on the rule under the composer, in plain words.
+- **What Skel may do** stands on the row under the composer, in plain words.
   `/status` has the profile's own words beside them. What takes a guard away,
   such as network access, stands out.
 - **Failures** say what to do next where Skel can tell, over the server's own
   words. Your message is kept, so after a server that was busy or did not answer
-  "go on" is enough. A new key needs a resume, and another model or a full context
+  "go on" is enough. A failure that Skel has no advice for says so too. A new key needs a resume, and another model or a full context
   a new session. Repeat a failed `/compact` with `/compact`.
-- **Context.** The meter counts against the limit at which Skel compacts, as
-  the model's own meter does. The slanted mark is the 85% reading from which
+- **Context.** The footer's number counts against the limit at which Skel compacts, as
+  the model's own meter does. From half full a meter is drawn beside it, and its tick is the 85% reading from which
   the model is asked for a [checkpoint](#model-chosen-checkpoints).
 - **Git state.** When the checkout's own configuration names a filter program,
   the footer shows the branch without counts, because counting would run it.
@@ -312,7 +316,7 @@ editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
 - **Motion.** Set `animations = false` under `[tui]` in `config.toml` to stop
   all of it.
 - **Window title.** It says what the session is at, then its folder:
-  `● working`, `▲ needs you`, `✓ done` or `✗ failed`. A key press turns the
+  `○ working`, `▲ needs you`, `✓ done` or `✗ failed`. A key press turns the
   last two back to `╱ skel`. GNU Screen gets plain ASCII.
 - **Plain prompt.** `--plain` keeps the line prompt: one line after another,
   with no rules, no motion and nothing redrawn, which also suits a screen
@@ -1807,7 +1811,8 @@ This opt-in hosted route sends instructions, transcript, tool schemas and tool
 results to Claude via the official CLI. Only use it with projects approved for
 hosted processing. It requires the native Claude Code 2.1.355 installation,
 a first-party Claude.ai Team login and one of two models, `claude-haiku-5-5` or
-`claude-sonnet-5-6`. The example names Haiku. Both run at medium effort.
+`claude-sonnet-5-6`. The example names Haiku. Both run at medium effort unless
+`model_reasoning_effort` in the profile, or `/effort`, says `low` or `high`.
 Login and refresh stay with Claude Code. The [probe report](claude-probe.md)
 describes the billing and isolation checks.
 
@@ -1849,6 +1854,20 @@ compaction and the saved history.
 - **Tools.** Claude Code's own are off. Skel's go to it under their own names, over the
   process's input and output, so no port is opened. A call stays open while Skel asks
   for approval and runs it.
+- **Wrong calls.** Skel checks every call of an answer against its tool before any runs:
+  the arguments it takes and their types, and for `apply_patch` that the patch parses.
+  If one is wrong, none runs. Each gets an error that says what is wrong, and Claude
+  answers again in the same turn. The person sees both answers' text and only the second
+  one's calls, and Skel's history holds only those. After two answers sent back in one
+  step, a third wrong one ends the turn.
+- **Thoughts.** Skel asks Claude Code for summaries of what the model thinks. They show
+  as they are written and stay in the transcript, folded. Skel saves them with the
+  session for the person and sends them to no model: Claude Code keeps its own copy
+  while its process lives, and a new process starts without them. A thought that
+  comes after an answer's text has begun is not shown.
+- **Effort.** Low, medium or high, as an argument to Claude Code. A change starts another
+  process, which has no prompt cache. Claude Code also takes `xhigh` and `max`, which
+  only some models do, so Skel does not offer them.
 - **History.** A second prompt, or a message sent while a command runs, goes to the same
   process. After a stop, a rollback, a compaction or a resume Skel starts another and
   gives it the saved conversation as data. The new process has no prompt cache.
@@ -1858,10 +1877,26 @@ compaction and the saved history.
   said whether a program may set its own. `SKEL_CLAUDE_LABEL=off` leaves Claude Code's name
   for print mode, `sdk-cli`. Skel offers no other name.
 
-Skel limits projected input to 256 KiB. A preflight command has ten seconds, and an
+Skel gives a conversation on this route 976,000 tokens, and replaces its older part
+from 878,400. That is what Claude Code 2.1.355 takes before it calls the next prompt
+too long: the window of 1,000,000 that it has for both models, less the 24,000 it keeps
+back for the answer. If Claude Code or Anthropic still calls a conversation too long,
+Skel shortens it and asks again, as on the other routes. Until 26 December 2026 the
+route had 65,536 tokens and a limit of 256 KiB, from when a process answered once, and
+Skel set `CLAUDE_CODE_DISABLE_1M_CONTEXT`, with which Claude Code takes 176,000. A long
+conversation uses up the plan's limit faster. Whether a Team seat is charged for the
+part above 200,000 tokens [is not known](#never-spend-claude-credits).
+
+A preflight command has ten seconds, and an
 answer may be silent for two minutes. Text shows as it comes, but Skel checks the whole
 answer before a call can run. Anything unexpected ends the process and the turn: another
-model or login, a retry, a compaction, a hook, an unknown tool or a cut-off answer.
+model or login, a retry, a compaction, a hook or a cut-off answer. So does a call to a
+tool that does not exist, or one whose arguments are not JSON. Claude Code answers those
+itself and asks the model again before Skel has read what paid for the first answer.
+
+The message that ends a turn says which it was and what to do: the plan's limit with the
+time until it resets, an overloaded API, a conversation too long for the model, a login
+that was rejected, another version of Claude Code, and so on.
 The trace records `claude_code_session`. Haiku Low is reserved for
 [plumbing checks](claude-probe.md#reproduce).
 
@@ -1872,10 +1907,11 @@ in which Claude Code could charge for more, and what Skel does about each.
 
 | What could cost money | What Skel does |
 | --- | --- |
-| [Usage credits](https://code.claude.com/docs/en/costs#add-usage-credits-to-your-subscription) carry on when the plan's limit is reached. | Before every prompt it reads the seat's usage page through Claude Code, which starts no model. Unless credits are off, it sends nothing. |
+| [Usage credits](https://code.claude.com/docs/en/costs#add-usage-credits-to-your-subscription) carry on when the plan's limit is reached. | Before every prompt it asks Claude Code for the seat's usage page, which starts no model. Unless the page says that credits are off, it sends nothing. Claude Code answers from its own copy of the page, which stayed the same for the 200 seconds it was watched, so a change at the account can take that long or longer to show. When it has no copy, Skel asks again for five seconds. |
 | Credits are turned on in the middle of a turn. | It reads what paid for each answer before a call can run. Any sign of credits ends the turn. One answer may have been charged by then. |
 | An API key takes [precedence over the login](https://code.claude.com/docs/en/authentication#authentication-precedence). | It refuses to start with a provider key or proxy in the environment, ignores keys and helpers in settings files, and checks which login the process uses. |
-| A [model](https://code.claude.com/docs/en/model-config#fable-and-usage-credits), [fast mode](https://code.claude.com/docs/en/fast-mode) or a 1M context that is billed to credits. In print mode Claude Code does not ask first. | It accepts Haiku 5.5 and Sonnet 5.6 only, and turns off fast mode, the 1M context and model fallbacks. |
+| A [model](https://code.claude.com/docs/en/model-config#fable-and-usage-credits) or [fast mode](https://code.claude.com/docs/en/fast-mode) that is billed to credits. In print mode Claude Code does not ask first. | It accepts Haiku 5.5 and Sonnet 5.6 only, and turns off fast mode and model fallbacks. |
+| A long conversation. Both models run with their whole window of 1,000,000 tokens since 26 December 2026, and it is not known whether a Team seat is charged for the part above 200,000. | Nothing of its own. The two rows on usage credits apply: with credits off nothing is sent, and credits that Claude Code reports as in use end the turn. |
 | Another plan, which may have no included usage. | It accepts a Team seat only. |
 
 **The sure way is the account itself.** With usage credits off, a request over the limit
@@ -1901,8 +1937,9 @@ python3 scripts/verify_skel_claude.py --binary codex-rs/target/debug/skel-fixtur
 
 The same build can run the real CLI with a dummy key, an empty home and a
 [model server on this machine](../../scripts/verify_skel_claude_cli.py). It checks what
-Claude Code sends and that nothing in the project reaches it. Run it when the pinned
-version changes.
+Claude Code sends and that nothing in the project reaches it: the effort, the request
+for summaries of thoughts, and Skel's error for a wrong call as that call's result. Run
+it when the pinned version changes.
 
 ```sh
 python3 scripts/verify_skel_claude_cli.py --binary codex-rs/target/debug/skel-fixture \
@@ -2120,7 +2157,7 @@ tree based on `420c4962bb`. Its SHA-256 was
 | Hosted Chat | 13 recovery cases passed over loopback TLS. Partial groups and a changed host stopped before a proxy connection. | Pending |
 | Hosted Responses | Five [loopback TLS cases](../../scripts/verify_skel_hosted_responses.py) passed, including HTTP fallback after a rejected upgrade, repair and cold resume with a rotated synthetic key. | Pending |
 | Custom hosted Responses | Seven [loopback TLS cases](../../scripts/verify_skel_custom_responses.py), four verifier cases and 23 [recovery cases](../../scripts/verify_skel_recovery.py) passed, including interrupted writes and a torn checkpoint. | [DeepSeek Flash](#verify-deepseek-responses) passed default and zero-temperature probes, a verified repair, [post-turn compaction and cold resume](#check-compaction-and-resume), and [again](#repeat-on-the-phase-4-code) on the Phase 4 code. With Skel's prompt and tools it passed a [multi-step task](#run-the-multi-step-task), two cold resumes and a returned argument error and patch failure on Linux. Crash tests used loopback only. |
-| Claude Code Team | 36 [fixture cases](../../scripts/verify_skel_claude.py) passed on Linux, including rejected credentials, usage credits, duplicate calls, quota recovery, denial, steering, compaction, and child cancellation by Ctrl-C or SIGTERM. The [real CLI](../../scripts/verify_skel_claude_cli.py) passed a repair and resume against a local model server. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64, before the route was rebuilt. Since then Sonnet 5.6 passed one unattended repair and resume on Linux. [No more live runs are planned](../../skel-history.md#subscription-only-qualification). |
+| Claude Code Team | 40 [fixture cases](../../scripts/verify_skel_claude.py) passed on Linux, including rejected credentials, usage credits, duplicate calls, calls sent back for a wrong argument, a chosen effort, a thought shown and reopened, quota recovery, denial, steering, compaction, and child cancellation by Ctrl-C or SIGTERM. The [real CLI](../../scripts/verify_skel_claude_cli.py) passed a repair and resume against a local model server at each effort, with thoughts saved and two calls sent back. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64, before the route was rebuilt. Since then Sonnet 5.6 passed one unattended repair and resume on Linux. [No more live runs are planned](../../skel-history.md#subscription-only-qualification). |
 | ChatGPT subscription | [Browser callback](../../codex-rs/skel/src/chatgpt/browser.rs), [signed-token and refresh tests](../../codex-rs/skel/src/chatgpt_tests.rs) and [credential isolation](../../scripts/verify_agent_routes.py) passed on macOS arm64. | Open-source sign-in and public catalog access passed. [Automated browser spending check](#check-spending-controls-on-a-personal-plan) passed on macOS for one Plus account. Batch and interactive repairs, cold resume, denial and interruption passed on macOS arm64. Direct CLI access to billing settings, live refresh and sign-out qualification, and native Linux checks remain open. |
 
 On 15 December, Skel registered with OpenAI’s open-source browser flow

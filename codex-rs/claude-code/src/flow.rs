@@ -2,6 +2,10 @@
 //!
 //! This does no input or output. `session.rs` runs it over a process, and the
 //! Stateright model in `flow_model.rs` runs it over every order of events.
+use crate::arguments::Check;
+use crate::arguments::mismatch;
+use crate::protocol::EFFORT;
+use crate::protocol::EFFORTS;
 use crate::protocol::MODELS;
 use crate::protocol::VERSION;
 use crate::protocol::included;
@@ -22,7 +26,53 @@ const SERVER: &str = "skel";
 const MAX_CALLS: usize = 64;
 const MAX_ANSWER: usize = 1024 * 1024;
 pub const BILLING: &str = "quota, overage or unknown billing";
-pub const CREDITS: &str = "usage credits are on or unknown";
+/// The seat's usage page says that credits are on, or that they can pay.
+pub const CREDITS: &str = "usage credits are on";
+/// The page could not be read, also after asking again. Claude Code answers from
+/// its own copy of the page, and has none for a moment at times.
+pub const UNREAD: &str = "the usage page could not be read";
+pub const PLAN: &str = "not a Team plan";
+/// How often a step asks again for a page that could not be read. `session.rs`
+/// waits `Flow::waits` before each.
+const MAX_RECHECKS: u8 = 20;
+/// Claude Code answers a call to a tool that does not exist, or with arguments
+/// that are not JSON, and asks the model again before Skel knows what paid.
+pub const ALONE: &str = "Claude Code answered a call by itself";
+pub const WRONG: &str = "wrong arguments again";
+/// A request failed on Anthropic's side, with 500 or above. Nothing was answered.
+pub const OVERLOADED: &str = "the Claude API failed or is overloaded";
+pub const TOO_LONG: &str = "the conversation is too long for the model";
+/// How often one step may send an answer back.
+const MAX_CORRECTIONS: u8 = 2;
+const NOT_RUN: &str = "Skel did not run this call";
+
+/// The plan's own limit is used up and nothing else pays, so the request was
+/// refused. As Claude Code reports it: which window, and when it starts again in
+/// seconds since 1970.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Limit {
+    pub window: Option<String>,
+    pub resets_at: Option<u64>,
+}
+
+impl std::fmt::Display for Limit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the plan's limit is reached")
+    }
+}
+
+impl std::error::Error for Limit {}
+
+fn limit(info: &Value) -> Option<Limit> {
+    let credits = info["isUsingOverage"] == true
+        || info["overageInUse"] == true
+        || info["overageEnabled"] == true
+        || ["allowed", "allowed_warning"].map(Value::from).contains(&info["overageStatus"]);
+    (info["status"] == "rejected" && !credits).then(|| Limit {
+        window: info["rateLimitType"].as_str().map(str::to_owned),
+        resets_at: info["resetsAt"].as_u64(),
+    })
+}
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(tag = "role", rename_all = "lowercase")]
@@ -80,6 +130,8 @@ impl TryFrom<WireCall> for Call {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct Request {
     pub(crate) model: String,
+    /// How hard the model is to think. A process has one for all its answers.
+    pub(crate) effort: String,
     pub(crate) system: String,
     pub(crate) messages: Vec<Message>,
     tools: Vec<Value>,
@@ -91,6 +143,7 @@ impl Request {
         #[derive(Deserialize)]
         struct Wire {
             model: String,
+            effort: Option<String>,
             messages: Vec<Message>,
             tools: Vec<Tool>,
         }
@@ -106,6 +159,8 @@ impl Request {
         }
         let wire: Wire = serde_json::from_slice(input).context("invalid model request")?;
         ensure!(MODELS.contains(&wire.model.as_str()), "unexpected model");
+        let effort = wire.effort.unwrap_or_else(|| EFFORT.into());
+        ensure!(EFFORTS.contains(&effort.as_str()), "unexpected effort");
         let mut messages = wire.messages;
         let first = messages
             .iter()
@@ -136,12 +191,22 @@ impl Request {
             .collect();
         Ok(Self {
             model: wire.model,
+            effort,
             system,
             messages,
             tools,
             names,
         })
     }
+}
+
+/// A piece of an answer as it is written.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Piece<'a> {
+    /// What the model thinks, as the summary that Claude Code was asked for. It is
+    /// for the person. Skel sends it to no model, and no step holds it.
+    Thought(&'a str),
+    Text(&'a str),
 }
 
 #[derive(Debug, PartialEq)]
@@ -169,6 +234,9 @@ enum Stage {
     Checking(String),
     /// Claude Code has yet to ask for some of the results.
     Replying,
+    /// The same for an answer that Skel will not run: every call of it gets an
+    /// error, and Claude answers again in this step. True once one was sent.
+    Correcting(bool),
     Answering,
     /// What paid for an answer is reported right after it, and only when that
     /// changed. This round trip collects the report before a call can run.
@@ -184,6 +252,7 @@ pub(crate) struct Flow {
     login: Login,
     policy: Policy,
     model: String,
+    effort: String,
     system: String,
     tools: Vec<Value>,
     names: Vec<String>,
@@ -203,6 +272,12 @@ pub(crate) struct Flow {
     started: BTreeSet<String>,
     used: BTreeSet<String>,
     answer: Answer,
+    /// Answers of this step that were sent back.
+    corrections: u8,
+    /// How often this step asked again for the usage page.
+    rechecks: u8,
+    /// The next lines are to go out only after a pause.
+    waits: bool,
     sent: u64,
     initialized: bool,
     included: bool,
@@ -215,6 +290,7 @@ impl Flow {
             login,
             policy,
             model: request.model.clone(),
+            effort: request.effort.clone(),
             system: request.system.clone(),
             tools: request.tools.clone(),
             names: request.names.clone(),
@@ -228,6 +304,9 @@ impl Flow {
             started: BTreeSet::new(),
             used: BTreeSet::new(),
             answer: Answer::default(),
+            corrections: 0,
+            rechecks: 0,
+            waits: false,
             sent: 0,
             initialized: false,
             // Only a plan reports what paid for a request.
@@ -264,10 +343,23 @@ impl Flow {
         std::mem::take(&mut self.out)
     }
 
+    /// Whether to pause before writing what `take` gives: the usage page could
+    /// not be read just now, and is asked for again.
+    pub(crate) fn waits(&mut self) -> bool {
+        std::mem::take(&mut self.waits)
+    }
+
+    // Read from the seat's usage page as Claude Code has it. It starts no model.
+    fn check(&mut self) {
+        let id = self.control(json!({"subtype": "get_usage", "skip_behaviors": true}));
+        self.stage = Stage::Checking(id);
+    }
+
     /// Whether the request carries on from what this process already holds.
     pub(crate) fn continues(&self, request: &Request) -> bool {
         if !self.idle()
             || request.model != self.model
+            || request.effort != self.effort
             || request.system != self.system
             || request.tools != self.tools
         {
@@ -295,14 +387,14 @@ impl Flow {
         ensure!(self.idle(), "a step is in progress");
         self.next.clone_from(&request.messages);
         self.answer = Answer::default();
+        self.corrections = 0;
+        self.rechecks = 0;
         self.queued = None;
         if self.open.is_empty() {
             if self.login == Login::Loopback {
                 self.ask();
             } else {
-                // Read from the seat's usage page. It starts no model.
-                let id = self.control(json!({"subtype": "get_usage", "skip_behaviors": true}));
-                self.stage = Stage::Checking(id);
+                self.check();
             }
             return Ok(());
         }
@@ -339,6 +431,7 @@ impl Flow {
 
     // Calls can arrive one at a time, each after the reply to the one before.
     fn deliver(&mut self) {
+        let correcting = matches!(self.stage, Stage::Correcting(_));
         let ready: Vec<_> = self
             .results
             .keys()
@@ -349,7 +442,11 @@ impl Flow {
             if let (Some(text), Some((request, call))) =
                 (self.results.remove(&id), self.waiting.remove(&id))
             {
-                let result = json!({"content": [{"type": "text", "text": text}]});
+                let mut result = json!({"content": [{"type": "text", "text": text}]});
+                if correcting {
+                    result["isError"] = true.into();
+                    self.stage = Stage::Correcting(true);
+                }
                 self.respond(&request, &call, result);
             }
         }
@@ -358,12 +455,101 @@ impl Flow {
         }
     }
 
+    /// What a call asks for, or what is wrong with it.
+    fn arguments(&self, name: &str, text: &str, check: Check) -> Result<Value, String> {
+        let tool = self
+            .tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .ok_or_else(|| format!("no tool is called `{name}`"))?;
+        let arguments = if text.is_empty() {
+            json!({})
+        } else {
+            // A repeated key could hide what a call really does.
+            unique_json(text.as_bytes()).map_err(|_| {
+                if serde_json::from_str::<Value>(text).is_ok() {
+                    "an argument is given twice"
+                } else {
+                    "the arguments are not valid JSON"
+                }
+            })?
+        };
+        if let Some(wrong) = mismatch(&tool["inputSchema"], &arguments, "") {
+            return Err(wrong);
+        }
+        if !arguments.is_object() {
+            return Err("the arguments must be an object".into());
+        }
+        check(name, &arguments)?;
+        Ok(arguments)
+    }
+
+    /// The answer as a step. Without one, Claude is being told what was wrong
+    /// with its calls, and answers again. No call of such an answer runs.
+    fn checked(&mut self, check: Check) -> Result<Option<Step>> {
+        let answer = std::mem::take(&mut self.answer);
+        ensure!(
+            !answer.calls.is_empty() || !answer.text[answer.kept..].trim().is_empty(),
+            "empty answer"
+        );
+        let mut calls = Vec::new();
+        let mut wrong = BTreeMap::new();
+        for (_, id, name, text) in &answer.calls {
+            ensure!(self.used.insert(id.clone()), "repeated call");
+            match self.arguments(name, text, check) {
+                Ok(arguments) => calls.push(Call {
+                    id: id.clone(),
+                    name: name.clone(),
+                    arguments,
+                }),
+                Err(reason) => {
+                    wrong.insert(id.clone(), reason);
+                }
+            }
+        }
+        if wrong.is_empty() {
+            return Ok(Some(Step {
+                text: answer.text,
+                calls,
+                usage: json!(answer.usage),
+            }));
+        }
+        ensure!(self.corrections < MAX_CORRECTIONS, WRONG);
+        self.corrections += 1;
+        self.results = answer
+            .calls
+            .iter()
+            .map(|(_, id, ..)| {
+                let text = match wrong.get(id) {
+                    Some(reason) => {
+                        format!("{NOT_RUN}: {reason}. Send it again with correct arguments.")
+                    }
+                    None => format!(
+                        "{NOT_RUN}, because another call in the same answer was wrong. Send it again."
+                    ),
+                };
+                (id.clone(), text)
+            })
+            .collect();
+        // What was shown stays, and the next answer adds to it.
+        self.answer = Answer {
+            kept: answer.text.len(),
+            text: answer.text,
+            thought: answer.thought,
+            ..Answer::default()
+        };
+        self.stage = Stage::Correcting(false);
+        self.deliver();
+        Ok(None)
+    }
+
     /// Take one event. After an error the process must be dropped. A step is
     /// returned once it is whole, paid by the plan and safe to act on.
     pub(crate) fn receive(
         &mut self,
         event: &Value,
-        on_text: &mut dyn FnMut(&str),
+        check: Check,
+        on_piece: &mut dyn FnMut(Piece),
     ) -> Result<Option<Step>> {
         ensure!(
             event["parent_tool_use_id"].is_null(),
@@ -371,8 +557,21 @@ impl Flow {
         );
         match event["type"].as_str() {
             Some("stream_event") => {
+                let begins = event["event"]["type"] == "message_start";
+                if begins && self.stage == Stage::Correcting(true) {
+                    // Claude Code answered the rest by itself. It waited for Skel
+                    // first, so what paid for the answer is known.
+                    self.results.clear();
+                    self.stage = Stage::Answering;
+                }
+                let alone = match self.stage {
+                    Stage::Settling(_) | Stage::Unpaid => !self.answer.calls.is_empty(),
+                    Stage::Correcting(_) => true,
+                    _ => false,
+                };
+                ensure!(!(begins && alone), ALONE);
                 ensure!(self.stage == Stage::Answering, failure(event));
-                if event["event"]["type"] == "message_start" {
+                if begins {
                     ensure!(
                         self.initialized
                             && self
@@ -382,7 +581,7 @@ impl Flow {
                         "message left out of the model request"
                     );
                 }
-                self.answer.push(&event["event"], &self.model, on_text)?;
+                self.answer.push(&event["event"], &self.model, on_piece)?;
                 if self.answer.finished {
                     self.stage = if self.answer.calls.is_empty() {
                         Stage::Finishing
@@ -404,12 +603,16 @@ impl Flow {
             Some("control_response") => self.replied(&event["response"])?,
             Some("control_request") => {
                 self.serve(event)?;
-                if self.stage == Stage::Replying {
+                if matches!(self.stage, Stage::Replying | Stage::Correcting(_)) {
                     self.deliver();
                 }
             }
             Some("rate_limit_event") => {
-                ensure!(included(&event["rate_limit_info"]), BILLING);
+                let info = &event["rate_limit_info"];
+                if let Some(limit) = limit(info) {
+                    return Err(limit.into());
+                }
+                ensure!(included(info), BILLING);
                 self.included = true;
             }
             Some("assistant") => ensure!(
@@ -429,14 +632,9 @@ impl Flow {
         if self.stage != Stage::Unpaid || !self.included {
             return Ok(None);
         }
-        let step = std::mem::take(&mut self.answer).step()?;
-        for call in &step.calls {
-            ensure!(
-                self.names.binary_search(&call.name).is_ok(),
-                "unknown tool in the answer"
-            );
-            ensure!(self.used.insert(call.id.clone()), "repeated call");
-        }
+        let Some(step) = self.checked(check)? else {
+            return Ok(None);
+        };
         self.open.clone_from(&step.calls);
         self.seen = std::mem::take(&mut self.next);
         self.seen.push(Message::Assistant {
@@ -470,14 +668,20 @@ impl Flow {
             }
             Stage::Checking(_) => {
                 let credits = &reply["rate_limits"]["extra_usage"];
-                ensure!(
-                    reply["subscription_type"] == "team"
-                        && reply["rate_limits_available"] == true
-                        && credits["is_enabled"] == false
-                        && (credits["credits_can_pay"].is_null()
-                            || credits["credits_can_pay"] == "no"),
-                    CREDITS
-                );
+                let can_pay = &credits["credits_can_pay"];
+                // Nothing is sent unless the page says that credits are off.
+                let read = reply["rate_limits_available"] == true
+                    && credits["is_enabled"].is_boolean()
+                    && (can_pay.is_null() || can_pay == "no" || can_pay == "yes");
+                if !read {
+                    ensure!(self.rechecks < MAX_RECHECKS, UNREAD);
+                    self.rechecks += 1;
+                    self.waits = true;
+                    self.check();
+                    return Ok(());
+                }
+                ensure!(reply["subscription_type"] == "team", PLAN);
+                ensure!(credits["is_enabled"] == false && can_pay != "yes", CREDITS);
                 self.ask();
             }
             _ => self.stage = Stage::Unpaid,
@@ -629,12 +833,20 @@ impl Flow {
     }
 }
 
+// As Claude Code 2.1.355 labels a request that the API refused, on the notice
+// that stands in for the answer and on the result after it.
 fn failure(event: &Value) -> &'static str {
     let error = event["error"].as_str().unwrap_or_default();
-    if event["api_error_status"] == 429 || ["rate_limit", "billing_error"].contains(&error) {
+    let status = event["api_error_status"].as_u64().unwrap_or_default();
+    if status == 429 || ["rate_limit", "billing_error"].contains(&error) {
         BILLING
-    } else if event["api_error_status"] == 401 || error.starts_with("authentication") {
+    } else if [401, 403].contains(&status) || error.starts_with("authentication") {
         "login rejected"
+    } else if [&event["api_error"], &event["terminal_reason"]].contains(&&json!("prompt_too_long"))
+    {
+        TOO_LONG
+    } else if status >= 500 || error == "server_error" {
+        OVERLOADED
     } else {
         "unexpected or unsuccessful answer"
     }
@@ -678,6 +890,12 @@ pub(crate) fn blocks(messages: &[Message]) -> Vec<Value> {
 struct Answer {
     model_started: bool,
     text: String,
+    /// How much of the text is from answers that were sent back.
+    kept: usize,
+    /// A thought was shown, so the next one is a paragraph of its own.
+    thought: bool,
+    /// The block in progress has shown some of its thought.
+    thinking: bool,
     calls: Vec<(u64, String, String, String)>,
     size: usize,
     usage: BTreeMap<&'static str, u64>,
@@ -686,7 +904,7 @@ struct Answer {
 }
 
 impl Answer {
-    fn push(&mut self, event: &Value, model: &str, on_text: &mut dyn FnMut(&str)) -> Result<()> {
+    fn push(&mut self, event: &Value, model: &str, on_piece: &mut dyn FnMut(Piece)) -> Result<()> {
         let kind = event["type"].as_str().context("bad event")?;
         ensure!(
             self.model_started != (kind == "message_start") || kind == "ping",
@@ -724,17 +942,31 @@ impl Answer {
                 let part = match delta["type"].as_str() {
                     Some("text_delta") => delta["text"].as_str(),
                     Some("input_json_delta") => delta["partial_json"].as_str(),
-                    Some("thinking_delta" | "signature_delta") => return Ok(()),
+                    Some("thinking_delta") => delta["thinking"].as_str(),
+                    Some("signature_delta") => return Ok(()),
                     _ => None,
                 }
                 .context("unexpected content")?;
                 self.size += part.len();
                 ensure!(self.size <= MAX_ANSWER, "output limit");
-                if delta["type"] == "text_delta" {
-                    self.text.push_str(part);
+                if delta["type"] == "thinking_delta" {
+                    // Shown and never kept here. Each block is a paragraph.
                     if !part.is_empty() {
-                        on_text(part);
+                        if self.thought && !self.thinking {
+                            on_piece(Piece::Thought("\n\n"));
+                        }
+                        (self.thought, self.thinking) = (true, true);
+                        on_piece(Piece::Thought(part));
                     }
+                } else if delta["type"] == "text_delta" {
+                    if !part.is_empty() {
+                        if self.kept > 0 && self.text.len() == self.kept {
+                            self.text.push_str("\n\n");
+                            on_piece(Piece::Text("\n\n"));
+                        }
+                        on_piece(Piece::Text(part));
+                    }
+                    self.text.push_str(part);
                 } else {
                     let call = self.calls.last_mut().context("arguments without a call")?;
                     ensure!(event["index"] == call.0, "mixed calls");
@@ -760,7 +992,8 @@ impl Answer {
                 ensure!(self.stop.is_some(), "missing stop reason");
                 self.finished = true;
             }
-            "content_block_stop" | "ping" => {}
+            "content_block_stop" => self.thinking = false,
+            "ping" => {}
             _ => bail!("unexpected event"),
         }
         Ok(())
@@ -780,37 +1013,6 @@ impl Answer {
             }
         }
         Ok(())
-    }
-
-    fn step(self) -> Result<Step> {
-        ensure!(
-            !self.calls.is_empty() || !self.text.trim().is_empty(),
-            "empty answer"
-        );
-        let calls = self
-            .calls
-            .into_iter()
-            .map(|(_, id, name, text)| {
-                // A repeated key could hide what a call really does.
-                let arguments = if text.is_empty() {
-                    json!({})
-                } else {
-                    unique_json(text.as_bytes())
-                        .map_err(|_| anyhow::anyhow!("invalid arguments"))?
-                };
-                ensure!(arguments.is_object(), "invalid arguments");
-                Ok(Call {
-                    id,
-                    name,
-                    arguments,
-                })
-            })
-            .collect::<Result<_>>()?;
-        Ok(Step {
-            text: self.text,
-            calls,
-            usage: json!(self.usage),
-        })
     }
 }
 
