@@ -140,6 +140,8 @@
   gone: it ran none of the code. Five cases in the detach and SSH fixtures take its
   place. The [plan](skel-plan.md#stage-b-model-managed-context) has what was measured.
 - Core's integration tests run in CI with every change to Core or a crate below it.
+- The Linux workflow runs the suite's three parts at the same time, in a job each. What it
+  checks is unchanged. `test_skel.py` takes `--crates` and `--core` for one part.
 - The fixtures of the built-in OpenAI route refuse a WebSocket upgrade as HTTP/1.1. They did
   so as HTTP/1.0, which Skel took for a broken handshake and tried again for three seconds
   at every start, so the immediate fallback to HTTP was never tested. The recovery cases

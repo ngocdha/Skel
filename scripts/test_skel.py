@@ -171,7 +171,7 @@ def modified_crates(known):
     return sorted(extra)
 
 
-def rust_tests(suite, cargo):
+def crate_tests(suite, cargo):
     packages = list(CRATES)
     if sys.platform == "linux":
         packages.append("codex-linux-sandbox")
@@ -184,13 +184,17 @@ def rust_tests(suite, cargo):
         )
         suite.results.append(("every modified crate is in CRATES", 1, 0))
     test = ["cargo", "test", *cargo, "--no-fail-fast"]
-    selected = [flag for name in packages for flag in ("-p", name)]
+    test += [flag for name in packages for flag in ("-p", name)]
     if sys.platform == "linux":
-        selected += ["--", *(f"--skip={name}" for name in EXEC_SERVER_LINUX_SKIP)]
-    suite.run("changed crates", [*test, *selected], cwd=WORKSPACE, env=cargo_env())
+        test += ["--", *(f"--skip={name}" for name in EXEC_SERVER_LINUX_SKIP)]
+    suite.run("changed crates", test, cwd=WORKSPACE, env=cargo_env())
+
+
+def core_tests(suite, cargo):
+    test = ["cargo", "test", *cargo, "--no-fail-fast", "-p", "codex-core", "--lib"]
     suite.run(
         "core library",
-        [*test, "-p", "codex-core", "--lib", "--", "--skip", CORE_SKIP],
+        [*test, "--", "--skip", CORE_SKIP],
         cwd=WORKSPACE,
         env=cargo_env(),
     )
@@ -268,9 +272,19 @@ def fixtures(suite, binary, claude_binary):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     only = parser.add_mutually_exclusive_group()
-    only.add_argument("--rust", action="store_true", help="run only the Rust tests")
+    # CI runs --fixtures, --crates and --core in a job each. Together they must
+    # stay all of the suite.
     only.add_argument(
         "--fixtures", action="store_true", help="run only the fixture scripts"
+    )
+    only.add_argument(
+        "--crates", action="store_true", help="run only the changed crates' tests"
+    )
+    only.add_argument(
+        "--core", action="store_true", help="run only the Core library's tests"
+    )
+    only.add_argument(
+        "--rust", action="store_true", help="run --crates and --core, not the fixtures"
     )
     only.add_argument(
         "--integration",
@@ -286,7 +300,7 @@ def main():
         "--offline", action="store_true", help="do not let Cargo download crates"
     )
     args = parser.parse_args()
-    if args.binary and (args.rust or args.integration):
+    if args.binary and (args.rust or args.crates or args.core or args.integration):
         parser.error("--binary only applies to the fixtures")
     if args.binary and not args.binary.is_file():
         parser.error(f"no such file: {args.binary}")
@@ -298,20 +312,23 @@ def main():
     if args.integration:
         integration_tests(suite, cargo)
         return suite.report()
+    everything = not (args.fixtures or args.crates or args.core or args.rust)
     with tempfile.TemporaryDirectory() as tmp:
         if args.binary:
             print("Skipping Claude Code. Its offline checks need a fixture build.")
             fixtures(suite, args.binary.resolve(), None)
             return suite.report()
-        if not args.rust:
+        if everything or args.fixtures:
             # The fixture build cannot start the real Claude CLI. Build it first
             # so the target directory is left with the ordinary binary.
             claude = build(suite, cargo, Path(tmp) / "skel-claude", "claude-fixtures")
             binary = build(suite, cargo, Path(tmp) / "skel")
             if binary:
                 fixtures(suite, binary, claude)
-        if not args.fixtures:
-            rust_tests(suite, cargo)
+    if everything or args.rust or args.crates:
+        crate_tests(suite, cargo)
+    if everything or args.rust or args.core:
+        core_tests(suite, cargo)
     return suite.report()
 
 

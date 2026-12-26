@@ -2030,15 +2030,15 @@ python3 scripts/test_skel.py
 
 It builds Skel, runs the fixture scripts below, then tests the changed crates
 and the Core library. `just test-skel` does the same. Later checks still run
-after a failure, and the exit code is 1 if any failed. Use `--fixtures` or
-`--rust` for one half, or `--binary "$agent"` to check an existing build with
-the fixtures. No check contacts a model or an account. Cargo may download
-locked crates unless you pass `--offline`. On an M4 Mac it takes about
-15 minutes, mostly compilation and the recovery suite. It leaves out the
-stock comparison, timing probes, live trials and Core's integration tests.
-Run those tests with `--integration`, which first builds the helper programs
-they start. Plain `cargo test -p codex-core` does not build them, so tests
-that need them fail.
+after a failure, and the exit code is 1 if any failed. Use `--fixtures`,
+`--crates` or `--core` for one part, `--rust` for the last two, or
+`--binary "$agent"` to check an existing build with the fixtures. No check
+contacts a model or an account. Cargo may download locked crates unless you pass
+`--offline`. On an M4 Mac it takes about 15 minutes, mostly compilation and the
+recovery suite. It leaves out the stock comparison, timing probes, live trials
+and Core's integration tests. Run those tests with `--integration`, which first
+builds the helper programs they start. Plain `cargo test -p codex-core` does
+not build them, so tests that need them fail.
 
 The tests use Python 3.11+, Git, a POSIX shell, a PTY and a loopback listener.
 The hosted Responses, Chat and recovery verifiers also need the OpenSSL CLI with `req -addext` support.
@@ -2101,21 +2101,25 @@ the harness against binaries you trust.
 ### Linux CI
 
 The [Linux workflow](../../.github/workflows/skel-linux.yml) runs on GitHub's
-x86-64 Ubuntu 24.04 runner. Every pull request and push to `main` runs the
-suite above, unless only docs changed. It then runs
-[check_linux_sandbox.py](../../scripts/check_linux_sandbox.py), which fails if
-a sandbox test skipped itself unexpectedly, and
-[regenerates the schemas](release.md#schemas), failing if a checked-in file
-changes. Tests for Windows Subsystem for
-Linux (WSL) may skip. So may `packaged_bwrap_rejects_tampering`, which needs a
-build with a bundled bubblewrap and its digest in `CODEX_BWRAP_SHA256`. This
-workflow has no such build, so it never runs that test. The summary lists every
-skip. One test needs root, so the script runs it again with sudo.
+x86-64 Ubuntu 24.04 runners. Every pull request and push to `main` runs the
+suite above, unless only docs changed. Its three parts run at the same time, each
+on a machine of its own:
 
-Each run ends with a [build report](release.md#build-report) in its summary:
-the packages Skel reaches against the recorded list, and the startup time
-and memory of the suite's build. A difference in the list is a warning, not
-a failure.
+- **Fixtures**, then the [build report](release.md#build-report).
+- **Changed crates**, then [check_linux_sandbox.py](../../scripts/check_linux_sandbox.py),
+  which fails if a sandbox test skipped itself unexpectedly.
+- **Core library**, then the [schemas](release.md#schemas), which fail if
+  regenerating them changes a checked-in file.
+
+Tests for Windows Subsystem for Linux (WSL) may skip. So may
+`packaged_bwrap_rejects_tampering`, which needs a build with a bundled
+bubblewrap and its digest in `CODEX_BWRAP_SHA256`. This workflow has no such
+build, so it never runs that test. The summary lists every skip. One test needs
+root, so the script runs it again with sudo.
+
+The build report is in each run's summary: the packages Skel reaches against
+the recorded list, and the startup time and memory of the suite's build. A
+difference in the list is a warning, not a failure.
 
 Starting the workflow by hand also builds the release binary, records its
 SHA-256, [packs it](release.md#package) as the run's `skel-linux-x86_64`

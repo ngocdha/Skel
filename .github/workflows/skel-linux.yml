@@ -19,27 +19,21 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: never
 
+# The suite in three parts, each on a machine of its own. A part must not count on
+# what another one built.
 jobs:
-  suite:
-    name: Full suite
+  fixtures:
+    name: Fixtures
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The suite compares with the base to find crates it does not test.
-          fetch-depth: 2
       - id: setup
         uses: ./.github/actions/setup-skel-linux
-      - name: Run the Skel suite
-        run: python3 scripts/test_skel.py --offline
-      - name: Check that no sandbox test was skipped
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: python3 scripts/check_linux_sandbox.py --offline
-      - name: Check that the schemas are current
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: python3 scripts/write_skel_schemas.py --check --offline
+      - name: Run the fixtures
+        run: python3 scripts/test_skel.py --fixtures --offline
       # Graph drift on every run, with startup and memory for the suite's build.
       - name: Report the build
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -49,6 +43,40 @@ jobs:
           binary=codex-rs/target/dev-small/skel
           if [[ -x "$binary" ]]; then args+=(--binary "$binary"); fi
           python3 scripts/report_skel_build.py "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  crates:
+    name: Changed crates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The suite compares with the base to find crates it does not test.
+          fetch-depth: 2
+      - id: setup
+        uses: ./.github/actions/setup-skel-linux
+      - name: Test the changed crates
+        run: python3 scripts/test_skel.py --crates --offline
+      - name: Check that no sandbox test was skipped
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: python3 scripts/check_linux_sandbox.py --offline
+
+  core:
+    name: Core library
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup
+        uses: ./.github/actions/setup-skel-linux
+      - name: Test the Core library
+        run: python3 scripts/test_skel.py --core --offline
+      - name: Check that the schemas are current
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: python3 scripts/write_skel_schemas.py --check --offline
 
   # The optimized build that Phase 4 qualifies. Start it by hand from the
   # Actions tab, since it roughly doubles the minutes a run uses.
