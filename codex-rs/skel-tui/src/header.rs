@@ -29,12 +29,12 @@ pub(crate) fn rows(session: &Session, width: usize, after: Duration, tall: bool)
         Span::styled(format!(" {version}"), style::dim()),
     ];
     if width < BESIDE + WORDS || !tall {
-        // The axis would make it the person's words. What it may edit is on the composer's rule.
+        // The axis would make it the person's words. What it may edit is under the composer.
         let mut row = vec![Span::raw("  ")];
         row.extend(name);
         return vec![Line::from(shortened(row, width))];
     }
-    // What the session may do is on the composer's lower rule, where it stays in view: said here
+    // What the session may do is on the row under the composer, where it stays in view: said here
     // too, it would be said twice on the first screen.
     let mut words = vec![Line::from(name), Line::from(LINE), Line::default()];
     let facts = [
@@ -91,7 +91,7 @@ mod tests {
         for row in ["profile   studio", "sends to  127.0.0.1:8001"] {
             assert!(wide.contains(row), "{wide}");
         }
-        // The composer's lower rule has these, and one place is enough.
+        // The row under the composer has these, and one place is enough.
         for word in ["may edit", "asks", "network", "anything you can"] {
             assert!(!wide.contains(word), "{wide}");
         }

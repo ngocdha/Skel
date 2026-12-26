@@ -461,6 +461,7 @@ async fn run(
     let settings = thread.config_snapshot().await;
     let files = settings.permission_profile.file_system_sandbox_policy();
     bridge.denies_reads = files.has_denied_read_restrictions();
+    bridge.cwd = folder.to_string_lossy().into_owned();
     // Nothing on the screen waits, and there is no screen.
     let mut resting = false;
     let mut looks = tokio::time::interval(DONE);

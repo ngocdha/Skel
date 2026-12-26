@@ -7,20 +7,28 @@
   - A card for a command that leaves the sandbox, or runs in a wider one, says so in red
     and opens with "No" marked. Enter alone refused nothing before: "Yes, this once" was
     always the marked row. Press 1, or an arrow and Enter, to allow it.
+  - A card that asks for more permissions, for a command or for the turn, does the same.
+    Enter alone allowed `network on` or `may edit /srv`.
+  - Ctrl+O opens and folds the last turn's output and thoughts while a card is open. It
+    did nothing there, though the rows above the card named it.
+  - A yes that lasts for a command in another folder names that folder, where it said
+    "this folder".
   - Words typed while a card is open show under its choices. They were kept, but nothing
     showed them.
   - Enter no longer cuts off an answer that is being written. The message waits until
     the answer is whole, then Skel reads it next. A thought or a running command is
     still interrupted as before, and Tab still keeps a message for the end of the turn.
+    Up takes a message back while it waits. When the answer breaks off, what waited is
+    told at once, so messages keep the order they were sent in.
   - The marked row of a list or a card has `›`. The `╱` is only for what is yours, and
     the context meter marks its 85% reading with a tick.
   - The colours are five hues now. Failed is a crimson and no longer a red next to the
     brand's rust, waiting is a gold, done is greener, and names and code are bluer.
-  - Less is drawn around the composer. Its rules are grey. The footer shows the context
-    as a number, and draws the meter from half full. After the first message the lower
-    rule names only `? keys`. The header no longer repeats what Skel may do, which the
-    lower rule says. A turn's tally has its time and what it did, without tokens, which
-    `/status` has. A read of a whole range has no count of lines.
+  - Less is drawn around the composer. Its rule is grey. The footer shows the context
+    as a number, and draws the meter from half full. After the first message the row
+    under the composer names only `? keys`. The header no longer repeats what Skel may
+    do, which that row says. A turn's tally has its time and what it did, without
+    tokens, which `/status` has. A read of a whole range has no count of lines.
   - The composer has one plain rule over it. What Skel may do and what the keys do are
     on a row under it, and the model is in the footer, so both edges of those rows are
     straight. A card is drawn the same way.

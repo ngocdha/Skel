@@ -1,6 +1,6 @@
 //! The row under the composer: where the session works, what runs in the background and how full
 //! the context is. As the window narrows, what matters least goes first. What the session may do
-//! is on the composer's lower rule (`terms.rs`), and what a turn took and used under that turn.
+//! is on the row over this one (`terms.rs`), and what a turn took and did under that turn.
 //!
 //! ```text
 //!   ~/skel on main · 2 changed, 1 new ↑2  ○ 2 running · /ps   context ━━━━────────┼─ 31%

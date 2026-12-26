@@ -1,8 +1,8 @@
 //! The live area under the transcript: what the model is writing, what runs, the composer (or
-//! what waits for an answer) between its two rules, and the footer.
+//! what waits for an answer) under its rule, and the footer.
 //!
-//! The upper rule says what the session is at and which model answers, the lower one what it may
-//! do and what the keys do now. The rows between are the person's.
+//! The rule says what the session is at, or what a card asks. The rows under it are the person's.
+//! Then a row says what Skel may do and what the keys do now, and the footer which model answers.
 
 use std::time::Duration;
 use std::time::Instant;
@@ -200,14 +200,24 @@ fn waiting(app: &App) -> Vec<Line> {
     for text in &app.told {
         own(text, &["Skel reads this next", "next"]);
     }
-    for text in &app.answered {
+    for (at, text) in app.answered.iter().enumerate() {
+        // ↑ takes what is kept for after the turn first.
+        let last = at + 1 == app.answered.len() && app.later.is_empty();
         own(
             text,
-            &[
-                "Skel reads this after its answer",
-                "after the answer",
-                "next",
-            ],
+            match last && app.composer.is_empty() {
+                true => &[
+                    "Skel reads this after its answer · ↑ takes it back",
+                    "after the answer · ↑ takes it back",
+                    "after the answer",
+                    "next",
+                ],
+                false => &[
+                    "Skel reads this after its answer",
+                    "after the answer",
+                    "next",
+                ],
+            },
         );
     }
     for (at, text) in app.later.iter().enumerate() {
@@ -281,7 +291,7 @@ pub(crate) fn typing_width(width: usize) -> usize {
     width.max(3)
 }
 
-/// The composer between its rules, with what its text brings up under it, or the footer; and where
+/// The composer under its rule, with what its text brings up under it, or the footer; and where
 /// its cursor is.
 fn composer(app: &App, now: Instant) -> (Vec<Line>, Option<Cursor>) {
     let width = app.width;
@@ -303,8 +313,8 @@ fn composer(app: &App, now: Instant) -> (Vec<Line>, Option<Cursor>) {
         rows.truncate(most);
         row -= start;
     }
-    // Quiet: they are the largest thing drawn here, and the brand's colour is for the sign that
-    // says whose turn it is, not for two rows of ink.
+    // Quiet: it is the largest thing drawn here, and the brand's colour is for the sign that says
+    // whose turn it is, not for a row of ink.
     let look = style::dim();
     // The rule says what the session is at, and nothing while it is the person's turn. Which model
     // answers is in the footer.

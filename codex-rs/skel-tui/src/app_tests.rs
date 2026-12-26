@@ -2268,3 +2268,151 @@ fn a_failure_without_advice_says_that_the_message_is_kept() {
     // One that never began took no message.
     assert!(!failed(false).contains("is kept"));
 }
+
+#[test]
+fn a_card_that_asks_for_permissions_marks_no() {
+    let wide = "network on\nmay edit /srv";
+    let turn = (Subject::Facts, "allows", "Yes, for this turn");
+    let command = (Subject::Command("make install".into()), "also allows");
+    for (subject, name, yes) in [turn, (command.0, command.1, "Yes, this once")] {
+        let mut person = Person::new();
+        person.enter("one");
+        person.requests();
+        let ask = |id| {
+            Event::Ask(Ask {
+                id,
+                title: "Allow this?".into(),
+                subject: subject.clone(),
+                facts: vec![(name.into(), wide.into())],
+                lasting: None,
+            })
+        };
+        person.tell(ask(1));
+        person.draw();
+        person.wait(600);
+        let live = person.draw();
+        assert!(live.contains(&format!("  1 {yes}\n› 2 No")), "{live}");
+        person.hit(KeyCode::Enter);
+        assert_eq!(person.requests(), [answer(1, false, None)]);
+        person.tell(ask(2));
+        person.draw();
+        person.wait(600);
+        person.hit(KeyCode::Char('1'));
+        assert_eq!(person.requests(), [answer(2, true, None)]);
+    }
+}
+
+#[test]
+fn messages_are_told_in_the_order_they_were_sent() {
+    let begun = || {
+        let mut person = Person::new();
+        person.enter("why?");
+        person.tell(Event::TurnStarted);
+        person.tell(Event::Heard("why?".into()));
+        person.tell(Event::Preview(Piece::Sent));
+        person.requests();
+        person
+    };
+    // The answer that the first one waited for is written again from its start.
+    let mut person = begun();
+    person.tell(writes("It stops at the"));
+    person.enter("first");
+    assert_eq!(person.requests(), []);
+    person.tell(Event::Retrying("broken".into()));
+    person.enter("second");
+    assert_eq!(person.requests(), [say("first"), say("second")]);
+
+    // The model reads what it was told before, and that cut the answer off.
+    let mut person = begun();
+    person.enter("zero");
+    person.tell(writes("It stops at the"));
+    person.enter("first");
+    assert_eq!(person.requests(), [say("zero")]);
+    person.tell(Event::Heard("zero".into()));
+    person.enter("second");
+    assert_eq!(person.requests(), [say("first"), say("second")]);
+
+    // A turn that fails is told nothing more: all of it is the person's again, in order.
+    let mut person = begun();
+    person.tell(writes("It stops at the"));
+    person.enter("first");
+    person.tell(Event::Error {
+        text: "no".into(),
+        cause: Cause::Other,
+    });
+    person.enter("second");
+    assert_eq!(person.requests(), []);
+    person.tell(ended(End::Failed));
+    assert_eq!(person.app.composer.text(), "first\nsecond");
+}
+
+#[test]
+fn what_waits_for_the_answer_can_be_taken_back() {
+    let mut person = Person::new();
+    person.enter("why?");
+    person.tell(Event::TurnStarted);
+    person.tell(Event::Heard("why?".into()));
+    person.tell(Event::Preview(Piece::Sent));
+    person.tell(writes("It stops at the"));
+    person.requests();
+    person.enter("one");
+    person.enter("two");
+    for c in "later".chars() {
+        person.hit(KeyCode::Char(c));
+    }
+    person.hit(KeyCode::Tab);
+    // The one that is sent last comes back first, and only that one says so.
+    for text in ["later", "two", "one"] {
+        let live = person.draw();
+        let says = |row: &&str| row.contains("↑ takes it back");
+        let rows: Vec<&str> = live.lines().filter(says).collect();
+        assert!(
+            matches!(rows.as_slice(), [row] if row.starts_with(&format!("╱ {text} · "))),
+            "{live}"
+        );
+        person.hit(KeyCode::Up);
+        assert_eq!(person.app.composer.text(), text);
+        assert!(!person.draw().contains("takes it back"));
+        person.app.composer.clear();
+    }
+    // Nothing of it is sent when the answer is whole.
+    person.tell(Event::Answer("It stops at the last newline.".into()));
+    assert_eq!(person.requests(), []);
+}
+
+#[test]
+fn what_is_folded_opens_under_a_card() {
+    let mut person = Person::new();
+    person.enter("one");
+    person.requests();
+    person.ask(1, "make");
+    person.draw();
+    person.wait(600);
+    // No list opens where nobody would see it, and take the keys.
+    assert_eq!(person.ctrl('o'), None);
+    assert!(person.app.panel.is_none());
+    assert!(person.draw().contains("nothing is folded in this turn"));
+    person.hit(KeyCode::Char('1'));
+    let output: String = (1..=30).map(|n| format!("row {n}\n")).collect();
+    person.tell(run("1", "seq"));
+    person.tell(ran("1", 0, &output));
+    person.ask(2, "make install");
+    assert!(!person.transcript().contains("row 15"));
+    person.wait(600);
+    person.requests();
+    for open in [true, false] {
+        assert_eq!(person.ctrl('o'), Some(Action::TurnPage));
+        person.printed.clear();
+        person.app.print_page();
+        assert_eq!(person.transcript().contains("row 15"), open);
+        // The card stays as it was, with its keys.
+        let live = person.draw();
+        assert!(
+            live.contains("› 1 Yes") && live.contains("enter choose"),
+            "{live}"
+        );
+    }
+    assert_eq!(person.requests(), []);
+    person.hit(KeyCode::Enter);
+    assert_eq!(person.requests(), [answer(2, true, None)]);
+}
