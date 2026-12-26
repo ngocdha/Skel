@@ -22,6 +22,7 @@ PROFILE = "dev-small"
 CRATES = [
     "skel",
     "skel-draw",
+    "skel-events",
     "skel-tui",
     "codex-api",
     "codex-apply-patch",

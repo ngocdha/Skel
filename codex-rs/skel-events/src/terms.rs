@@ -1,0 +1,61 @@
+//! What a session may do, in plain words, the same in every interface. The profile's own words are
+//! for whoever writes one.
+
+use crate::one_row;
+
+/// What commands may write, briefly and at length.
+pub fn writes(sandbox: &str, approvals: &str) -> (String, String) {
+    let (short, long) = match sandbox {
+        // Every change is asked about, in this folder too.
+        "workspace-write" if approvals == "untrusted" => {
+            ("edits this folder", "this folder, once you allow it")
+        }
+        "danger-full-access" if approvals == "untrusted" => {
+            ("full access", "anything you can, once you allow it")
+        }
+        "read-only" => ("reads only", "nothing, it only reads"),
+        "workspace-write" => ("edits this folder", "this folder, without asking"),
+        "danger-full-access" => ("full access", "anything you can, without asking"),
+        "external-sandbox" => ("sandboxed elsewhere", "what the sandbox around it allows"),
+        own => return (one_row(own), one_row(own)),
+    };
+    (short.into(), long.into())
+}
+
+/// When the person is asked, briefly and at length. Where nothing keeps a command in, there is no
+/// more to ask for, and only one that looks dangerous is asked about.
+pub fn asks(approvals: &str, sandbox: &str) -> (String, String) {
+    let open = matches!(sandbox, "danger-full-access" | "external-sandbox");
+    let (short, long) = match approvals {
+        "on-request" if open => (
+            "asks if dangerous",
+            "only before a command that looks dangerous",
+        ),
+        "on-request" => ("asks before more", "before it does more than that"),
+        "never" => ("never asks", "never; what is not allowed fails"),
+        "untrusted" => ("asks first", "before each edit and most commands"),
+        "granular" => ("asks for some things", "for some things only"),
+        own => return (one_row(own), one_row(own)),
+    };
+    (short.into(), long.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_word_that_is_not_known_is_shown_and_not_explained() {
+        let (own, long) = writes("new\u{202e}-kind", "never");
+        assert_eq!(
+            (own.as_str(), long.as_str()),
+            ("new\\u{202e}-kind", "new\\u{202e}-kind")
+        );
+        assert_eq!(asks("sometimes", "read-only").0, "sometimes");
+        assert_eq!(
+            asks("on-request", "external-sandbox").0,
+            "asks if dangerous"
+        );
+        assert_eq!(asks("on-request", "read-only").0, "asks before more");
+    }
+}
