@@ -103,6 +103,44 @@ async fn a_role_selects_the_model_and_keeps_live_permissions(full_history_fork: 
     );
 }
 
+#[tokio::test]
+async fn a_child_takes_only_a_known_model_and_a_supported_effort() {
+    let (session, mut turn) = make_session_and_context().await;
+    Arc::make_mut(&mut turn.config).agent_default_subagent_model = Some("gpt-5.5".to_string());
+    let step = StepContext::for_test(Arc::new(turn));
+    let options = child_options(/*role_name*/ None, /*model*/ None);
+    let child = prepare_agent_spawn_config(&session, &step, options)
+        .await
+        .expect("prepare the child");
+    assert_eq!(child.config.model.as_deref(), Some("gpt-5.5"));
+    for (model, effort, expected) in [
+        (
+            Some("no-such-model"),
+            None,
+            "Unknown model `no-such-model` for spawn_agent. Available models: ",
+        ),
+        (
+            None,
+            Some(ReasoningEffort::Custom("no-such-effort".to_string())),
+            "Reasoning effort `no-such-effort` is not supported for model `gpt-5.5`.",
+        ),
+    ] {
+        let Err(error) = prepare_agent_spawn_config(
+            &session,
+            &step,
+            SpawnConfigOptions {
+                reasoning_effort: effort,
+                ..child_options(/*role_name*/ None, model)
+            },
+        )
+        .await
+        else {
+            panic!("expected: {expected}");
+        };
+        assert!(error.starts_with(expected), "{error}");
+    }
+}
+
 /// The root's preferred tier wins over a role's, unless the child's model lacks it.
 #[tokio::test]
 async fn a_child_takes_the_root_service_tier_that_its_model_supports() {

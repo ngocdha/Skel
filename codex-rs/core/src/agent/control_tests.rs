@@ -4617,6 +4617,14 @@ async fn interrupt_and_list_reach_only_the_named_loaded_agent() {
         assert_matches!(error.details(), CodexErrorDetails::UnsupportedOperation(message) if message == expected);
     }
     let target = || AgentTarget::Reference("worker".to_string());
+    // Stopping waits for the worker's slot, which only the third version tracks.
+    let Err(error) = control
+        .interrupt(root_id, target(), MultiAgentVersion::V3)
+        .await
+    else {
+        panic!("a V2 worker cannot be stopped");
+    };
+    assert_matches!(error.details(), CodexErrorDetails::UnsupportedOperation(message) if message == "stop_agent requires a V3 worker");
     assert_matches!(
         interrupt(root_id, target()).await.unwrap(),
         AgentInfo::Loaded { agent, .. } if agent.thread_id == worker.thread_id
@@ -4643,6 +4651,57 @@ async fn interrupt_and_list_reach_only_the_named_loaded_agent() {
         AgentInfo::Unloaded(metadata) if metadata.agent_id == Some(worker.thread_id)
     );
     assert_eq!(list(&root, None).await, ["/root", "/root/worker/helper"]);
+}
+
+#[tokio::test]
+async fn a_worker_can_message_its_root_but_not_give_it_a_task() {
+    let (harness, root, control) = v2_root_with_control(/*max_threads*/ 2).await;
+    let config = harness.config.clone();
+    let worker = spawn_v2_reload_test_child(&control, config.clone(), &root, "worker").await;
+    let send = |mode| {
+        control.send(SendRequest {
+            caller: worker.thread_id,
+            target: AgentTarget::Reference("/root".to_string()),
+            resume_config: config.clone(),
+            input: AgentInput::Message {
+                message: AgentMessage::Encrypted("sealed report".to_string()),
+                mode,
+                source_tool_call_id: None,
+            },
+            start_options: Default::default(),
+        })
+    };
+    let Err(error) = send(MessageDeliveryMode::TriggerTurn).await else {
+        panic!("a task for the root should be refused");
+    };
+    assert_matches!(error.details(), CodexErrorDetails::UnsupportedOperation(message) if message == "Follow-up tasks can't target the root agent");
+    let receipt = send(MessageDeliveryMode::QueueOnly).await.unwrap();
+    assert_eq!(receipt.thread_id, root.session.thread_id);
+    let messages = harness
+        .manager
+        .captured_ops()
+        .into_iter()
+        .filter_map(|(thread_id, op)| match op {
+            Op::InterAgentCommunication { communication, .. }
+                if thread_id == root.session.thread_id =>
+            {
+                Some(communication)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [message] = messages.as_slice() else {
+        panic!("expected one message, got {messages:?}");
+    };
+    assert_eq!(
+        (
+            message.author.as_str(),
+            message.recipient.as_str(),
+            message.encrypted_content.as_deref(),
+            message.trigger_turn,
+        ),
+        ("/root/worker", "/root", Some("sealed report"), false)
+    );
 }
 
 #[test]
