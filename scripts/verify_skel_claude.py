@@ -21,7 +21,7 @@ from verify_skel import (
     verify,
     wait_for_terminal,
 )
-from verify_skel_tui import OVER, READY, Session
+from verify_skel_tui import OVER, READY, STOPPED, Session
 
 PROFILE = Path(__file__).resolve().parents[1] / "docs/skel/claude.config.toml"
 MODEL = "claude-haiku-5-5"
@@ -236,7 +236,7 @@ def terminal(binary, root):
         while not marker.is_file() and time.monotonic() < end:
             s.pump(0.05)
         s.key("\x1b")
-        s.until("topped")
+        s.until(STOPPED)
         s.pump(0.5)
         expect(3, 7, "a stopped answer")
         say("FOURTH-35", {"text": "FOURTH-35"})
