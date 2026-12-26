@@ -5,6 +5,7 @@ use codex_core::StartIfIdleSubmission;
 use codex_core::TurnInput;
 use codex_core::TurnInputRequest;
 use codex_core::config::Config;
+use codex_core::config::Constrained;
 use codex_exec_server::CreateDirectoryOptions;
 use codex_exec_server::ExecutorFileSystem;
 use codex_extension_api::ExtensionFuture;
@@ -12,6 +13,7 @@ use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::SkillInvocationContributor;
 use codex_extension_api::SkillInvocationInput;
 use codex_extension_api::SkillInvocationKind;
+use codex_features::Feature;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::Settings;
@@ -38,6 +40,7 @@ use core_test_support::skip_if_remote;
 use core_test_support::skip_if_wine_exec;
 use core_test_support::test_codex::test_codex;
 use core_test_support::test_codex::turn_permission_fields;
+use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -489,5 +492,97 @@ async fn idle_user_turn_includes_skill_instructions_in_the_first_request() -> Re
         "expected queued skill instructions in the first request, got {user_texts:?}"
     );
 
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn never_policy_skips_a_missing_skill_mcp_server_without_prompting() -> Result<()> {
+    skip_if_wine_exec!(
+        Ok(()),
+        "skill paths require matching host and executor path conventions"
+    );
+    skip_if_no_network!(Ok(()));
+
+    let server = start_mock_server().await;
+    let response_mock = mount_sse_once(
+        &server,
+        sse(vec![ev_response_created("resp-1"), ev_completed("resp-1")]),
+    )
+    .await;
+    let test = test_codex()
+        .with_config(|config| {
+            config.permissions.approval_policy = Constrained::allow_any(AskForApproval::Never);
+            config
+                .permissions
+                .set_permission_profile(PermissionProfile::read_only())
+                .expect("test config should allow a restricted permission profile");
+            config
+                .features
+                .enable(Feature::SkillMcpDependencyInstall)
+                .expect("skill MCP dependency installation should be available");
+        })
+        .with_workspace_setup(|cwd, fs| async move {
+            let agents_dir = cwd.join(".agents/skills/dependency-skill/agents");
+            write_repo_skill(
+                cwd,
+                Arc::clone(&fs),
+                "dependency-skill",
+                "Requires an MCP server.",
+                "Follow the dependency instructions.",
+            )
+            .await?;
+            fs.create_directory(
+                &PathUri::from_host_native_path(&agents_dir)?,
+                CreateDirectoryOptions {
+                    recursive: true,
+                    follow_symlinks: true,
+                },
+                /*sandbox*/ None,
+            )
+            .await?;
+            fs.write_file(
+                &PathUri::from_host_native_path(agents_dir.join("openai.yaml"))?,
+                b"dependencies:\n  tools:\n    - type: mcp\n      value: missing-skill-server\n      transport: streamable_http\n      url: http://127.0.0.1:1/mcp\n"
+                    .to_vec(),
+                Default::default(),
+                /*sandbox*/ None,
+            )
+            .await?;
+            Ok(())
+        })
+        .build_with_auto_env(&server)
+        .await?;
+
+    test.codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "Work with $dependency-skill".to_string(),
+            text_elements: Vec::new(),
+        }]))
+        .await?;
+    let event = wait_for_event(&test.codex, |event| {
+        matches!(
+            event,
+            EventMsg::RequestUserInput(_) | EventMsg::TurnComplete(_)
+        )
+    })
+    .await;
+    assert!(
+        matches!(event, EventMsg::TurnComplete(_)),
+        "a missing MCP server must not be offered under the never policy: {event:?}"
+    );
+
+    let user_texts = response_mock.single_request().message_input_texts("user");
+    assert!(
+        user_texts.iter().any(|text| {
+            text.contains("<skill>\n<name>dependency-skill</name>")
+                && text.contains("Follow the dependency instructions.")
+        }),
+        "the turn should go on with the selected skill: {user_texts:?}"
+    );
+    let saved = std::fs::read_to_string(test.codex_home_path().join("config.toml"));
+    assert!(
+        !saved.unwrap_or_default().contains("missing-skill-server"),
+        "the missing MCP server must not be installed"
+    );
     Ok(())
 }

@@ -3860,6 +3860,77 @@ async fn prompt_mode_waits_for_approval_when_annotations_do_not_require_approval
 }
 
 #[tokio::test]
+async fn never_policy_denies_a_call_that_needs_approval_without_prompting() {
+    let (session, mut turn_context, rx_event) = make_session_and_context_with_rx().await;
+    *session.active_turn.lock().await = Some(ActiveTurn::default());
+    let mutable_turn_context = Arc::get_mut(&mut turn_context).expect("single turn context ref");
+    let permissions = &mut Arc::make_mut(&mut mutable_turn_context.config).permissions;
+    permissions
+        .approval_policy
+        .set(AskForApproval::Never)
+        .expect("test setup should allow updating approval policy");
+    permissions
+        .set_permission_profile(PermissionProfile::read_only())
+        .expect("test setup should allow updating permission profile");
+    let invocation = McpInvocation {
+        server: "custom_server".to_string(),
+        environment_id: None,
+        tool: "write_tool".to_string(),
+        arguments: None,
+    };
+    let metadata = McpToolApprovalMetadata {
+        annotations: Some(annotations(Some(false), Some(true), Some(true))),
+        connector_id: None,
+        link_id: None,
+        connector_name: None,
+        connector_description: None,
+        connected_account_email: None,
+        plugin_id: None,
+        tool_title: Some("Write Tool".to_string()),
+        tool_description: None,
+        mcp_app_resource_uri: None,
+        mcp_app_ui: None,
+        codex_apps_meta: None,
+        openai_file_input_optional_fields: None,
+    };
+
+    let decision = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        maybe_request_mcp_tool_approval(
+            &session,
+            &StepContext::for_test(Arc::clone(&turn_context)),
+            &CancellationToken::new(),
+            "call-never",
+            &invocation,
+            &ToolName::namespaced(&invocation.server, &invocation.tool),
+            &HookToolName::new("mcp__test__tool"),
+            &metadata,
+            &approval_config(&turn_context),
+            thread_permission_source(&turn_context),
+            test_environment_id(&turn_context),
+            &McpServerKey::unscoped(&invocation.server),
+            McpToolApprovalPolicy::for_server(AppToolApproval::Prompt),
+            turn_context.config.approvals_reviewer,
+        ),
+    )
+    .await
+    .expect("the call must be answered without a person");
+
+    assert_eq!(
+        decision,
+        Some(McpToolApproval {
+            grant: None,
+            decision: ReviewDecision::denied(
+                "MCP tool call requires approval, but approval policy is never",
+            ),
+            source: Some(ApprovalResolutionSource::User),
+            cancellation_reason: None,
+        })
+    );
+    assert!(rx_event.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn full_access_mode_skips_mcp_tool_approval_for_all_approval_modes() {
     let (session, mut turn_context) = make_session_and_context().await;
     Arc::make_mut(&mut turn_context.config)
