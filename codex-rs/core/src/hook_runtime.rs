@@ -70,7 +70,6 @@ use crate::event_mapping::user_input_parts;
 use crate::guardian::GuardianReviewContext;
 use crate::hook_environment_executor::with_environment_hooks;
 use crate::hook_environment_executor::with_tool_environment_hooks;
-use crate::session::InputOrigin;
 use crate::session::TurnInput;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
@@ -849,11 +848,11 @@ pub(crate) async fn record_pending_input(
         }
         // Raw steers can imitate any context wrapper and have no verified source.
         TurnInput::ResponseItem(item) => {
-            sess.record_input_item(turn_context, model_info, item, InputOrigin::UNKNOWN)
+            sess.record_input_item(turn_context, model_info, item)
                 .await?;
         }
         TurnInput::FunctionCallOutput(item) => {
-            sess.record_input_item(turn_context, model_info, item.clone(), InputOrigin::UNKNOWN)
+            sess.record_input_item(turn_context, model_info, item.clone())
                 .await?;
             if let ResponseItem::FunctionCallOutput {
                 id: Some(id),

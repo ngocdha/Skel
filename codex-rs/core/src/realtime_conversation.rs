@@ -245,14 +245,13 @@ impl RealtimeHandoffAdmission {
         session: &Session,
         text: String,
         metadata: Option<codex_history::RealtimeSessionInputMetadata>,
-        media_call_id: Option<&str>,
     ) -> std::io::Result<()> {
         let Ok(_permit) = self.gate.acquire().await else {
             return Ok(());
         };
         // Fanout drains completed speech before final carryover.
         if !self.retired.load(Ordering::Acquire) {
-            transcript_tail::record(session, text, metadata, media_call_id).await?;
+            transcript_tail::record(session, text, metadata).await?;
         }
         Ok(())
     }
@@ -2238,7 +2237,6 @@ async fn handle_start_inner(
         );
     let fanout = async move {
         let source = handoff_source.as_ref();
-        let media_call_id = source.map(|source| source.media_call_id.as_str());
         let ev = |msg| Event {
             id: sub_id.clone(),
             msg,
@@ -2275,7 +2273,7 @@ async fn handle_start_inner(
                 )))
                 .await;
             if !completed.is_empty() {
-                let (entries, metadata, chunk_call_id) = if frames_enabled {
+                let (entries, metadata) = if frames_enabled {
                     if let Err(err) = sess_clone.wait_for_realtime_handoffs().await {
                         warn!("could not settle realtime handoffs before chunk: {err}");
                         handoff_error =
@@ -2290,16 +2288,15 @@ async fn handle_start_inner(
                     let Some(session_id) = history.active_session_id().map(str::to_owned) else {
                         break;
                     };
-                    let chunk_call_id = history.live_media_call_id(source, &session_id, &sources);
                     let metadata = codex_history::RealtimeSessionInputMetadata {
                         event_id: uuid::Uuid::now_v7().to_string(),
                         realtime_session_id: session_id,
                         observed_at_ms: history.observation_clock.now_ms(),
                         source_event_ids: sources,
                     };
-                    (entries, Some(metadata), chunk_call_id)
+                    (entries, Some(metadata))
                 } else {
-                    (completed.clone(), None, media_call_id)
+                    (completed.clone(), None)
                 };
                 if let Some(delta) = realtime_transcript_delta(&entries) {
                     let text = wrap_realtime_delegation_input(
@@ -2309,7 +2306,7 @@ async fn handle_start_inner(
                         /*preserve_transcript*/ true,
                     );
                     if let Err(err) = route_handoffs
-                        .record_transcript(&sess_clone, text, metadata, chunk_call_id)
+                        .record_transcript(&sess_clone, text, metadata)
                         .await
                     {
                         warn!("failed to save realtime transcript: {err}");
@@ -2356,13 +2353,7 @@ async fn handle_start_inner(
                         )
                         .await
                 } else if let Some(text) = text {
-                    transcript_tail::record(
-                        &sess_clone,
-                        text,
-                        /*metadata*/ None,
-                        media_call_id,
-                    )
-                    .await
+                    transcript_tail::record(&sess_clone, text, /*metadata*/ None).await
                 } else {
                     Ok(())
                 };

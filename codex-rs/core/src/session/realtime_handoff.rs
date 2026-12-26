@@ -4,14 +4,9 @@ use super::InputOrigin;
 use super::session::Session;
 use super::turn_input;
 use crate::realtime_conversation::AttestedHandoffSource;
-use crate::realtime_conversation::RealtimeConversationManager;
 use crate::realtime_history::handoff::HandoffSettlement;
-use crate::realtime_history::handoff::PreparedRealtimeInput;
-use crate::state::SessionState;
 use codex_history::CodexHarnessMetadata;
-use codex_history::RealtimeHandoffMetadata;
 use codex_history::ResponseItemEnvelope;
-use codex_history::RolloutItem;
 use codex_protocol::ResponseItemId;
 use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::ErrorEvent;
@@ -28,158 +23,10 @@ use codex_protocol::turn_input::TurnInputRequest;
 use codex_protocol::turn_input::TurnInputSubmission;
 use codex_protocol::turn_input::TurnStartOptions;
 use codex_user_input::ResolvedUserInput;
-use codex_utils_output_truncation::TruncationPolicy;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// Cancellation requires recovery until live history and any handoff ID reflect the seal.
-pub(super) struct RealtimeSealGuard {
-    conversation: Option<Arc<RealtimeConversationManager>>,
-}
-
-impl RealtimeSealGuard {
-    fn new(conversation: Arc<RealtimeConversationManager>) -> Self {
-        Self {
-            conversation: Some(conversation),
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.conversation = None;
-    }
-}
-
-impl Drop for RealtimeSealGuard {
-    fn drop(&mut self) {
-        if let Some(conversation) = self.conversation.take() {
-            conversation.mark_history_recovery_required();
-            drop(tokio::spawn(async move {
-                conversation.stop_for_history_recovery().await;
-            }));
-        }
-    }
-}
-
 impl Session {
-    /// Persist and flush the projected chunk before publishing its sole model input.
-    pub(super) async fn record_realtime_chunk_input(
-        &self,
-        state: &mut SessionState,
-        mut envelope: ResponseItemEnvelope,
-        settings_event: Option<EventMsg>,
-        policy: TruncationPolicy,
-    ) -> std::io::Result<ResponseItemEnvelope> {
-        let is_chunk = envelope
-            .metadata
-            .as_ref()
-            .is_some_and(|metadata| metadata.realtime_session_input.is_some());
-        if self.conversation.history_recovery_required() || !is_chunk {
-            return Err(std::io::Error::other("invalid realtime chunk input"));
-        }
-        state.history.prepare_item_sampling(&mut envelope);
-        let staged = state.history.stage_realtime_input(&mut envelope);
-        let items = settings_event
-            .into_iter()
-            .map(RolloutItem::EventMsg)
-            .chain(std::iter::once(RolloutItem::ResponseItem(envelope.clone())))
-            .collect::<Vec<_>>();
-        let live = self
-            .live_thread_for_persistence("record realtime transcript chunk")
-            .map_err(std::io::Error::other)?;
-        let mut guard = RealtimeSealGuard::new(Arc::clone(&self.conversation));
-        live.append_items(&items)
-            .await
-            .map_err(std::io::Error::other)?;
-        live.flush().await.map_err(std::io::Error::other)?;
-        if self.conversation.history_recovery_required() {
-            return Err(std::io::Error::other(
-                "realtime history recovery is required",
-            ));
-        }
-        state
-            .history
-            .record_sealed_realtime_input(&envelope, staged, policy);
-        guard.disarm();
-        Ok(envelope)
-    }
-
-    pub(super) async fn record_realtime_handoff_input(
-        &self,
-        state: &mut SessionState,
-        turn_id: &str,
-        mut envelope: ResponseItemEnvelope,
-        prepared: &PreparedRealtimeInput,
-        settings_event: Option<EventMsg>,
-        policy: TruncationPolicy,
-    ) -> std::io::Result<(ResponseItemEnvelope, RealtimeSealGuard)> {
-        if self.conversation.history_recovery_required() {
-            return Err(std::io::Error::other(
-                "realtime history recovery is required",
-            ));
-        }
-        let replay = prepared.cached_envelope.is_some();
-        if !replay {
-            envelope.metadata.get_or_insert_default().realtime_handoff = Some(Box::new(
-                self.realtime_handoff_metadata(prepared, turn_id).await?,
-            ));
-        }
-        if envelope.item.turn_id() != Some(turn_id) || envelope.realtime_handoff_item().is_none() {
-            return Err(std::io::Error::other("invalid realtime accepted input"));
-        }
-        // Reserve sequence and order without adding model-facing content. A failed
-        // seal may leave a gap, but siblings cannot reuse an uncertain input's ID.
-        state.history.prepare_item_sampling(&mut envelope);
-        let staged_retained_context = state.history.stage_realtime_input(&mut envelope);
-        let live = self
-            .live_thread_for_persistence("accept realtime handoff")
-            .map_err(std::io::Error::other)?;
-        if let Some(event) = settings_event {
-            live.append_items(&[RolloutItem::EventMsg(event)])
-                .await
-                .map_err(std::io::Error::other)?;
-        }
-        let prepared = self
-            .cache_realtime_handoff(prepared.id, envelope.clone())
-            .await?;
-        let mut seal_guard = RealtimeSealGuard::new(Arc::clone(&self.conversation));
-        // Confirm an uncertain write before another input can advance history. The store
-        // contract makes this retry idempotent even when the first write actually landed.
-        if let Err(first_error) = live
-            .seal_realtime_input(prepared.new_items.clone(), envelope.clone())
-            .await
-            && let Err(error) = live
-                .seal_realtime_input(prepared.new_items.clone(), envelope.clone())
-                .await
-        {
-            tracing::warn!(%first_error, %error, "could not confirm realtime input seal");
-            self.conversation.mark_history_recovery_required();
-            seal_guard.disarm();
-            return Err(std::io::Error::other(error));
-        }
-        if self.conversation.history_recovery_required() {
-            return Err(std::io::Error::other(
-                "realtime history recovery is required",
-            ));
-        }
-        // Fresh recording exposes the source only after capturing the review backup;
-        // a cached retry replays its already persisted provenance.
-        let fresh_source = if replay {
-            None
-        } else {
-            envelope
-                .metadata
-                .as_mut()
-                .and_then(|metadata| metadata.retained_source.take())
-        };
-        state
-            .history
-            .record_sealed_realtime_input(&envelope, staged_retained_context, policy);
-        if let Some(source) = fresh_source {
-            envelope.metadata.get_or_insert_default().retained_source = Some(source);
-        }
-        Ok((envelope, seal_guard))
-    }
-
     pub(crate) async fn route_realtime_handoff(
         self: &Arc<Self>,
         handoff: &codex_protocol::protocol::RealtimeHandoffRequested,
@@ -350,84 +197,6 @@ impl Session {
             }),
         })
         .await;
-    }
-
-    /// UUID and exact text must both match a reserved internal input. Client UUIDs alone
-    /// do not attach realtime provenance to an ordinary prompt.
-    pub(crate) async fn pending_realtime_handoff(
-        &self,
-        id: Uuid,
-        input: &[ResolvedUserInput],
-    ) -> Option<PreparedRealtimeInput> {
-        let [ResolvedUserInput::Text { text, .. }] = input else {
-            return None;
-        };
-        let prepared = self
-            .realtime_history
-            .as_ref()?
-            .lock()
-            .await
-            .pending_handoff(id)?;
-        (prepared.reserved && prepared.receipt.is_none() && prepared.input == *text)
-            .then_some(prepared)
-    }
-
-    pub(crate) async fn realtime_handoff_metadata(
-        &self,
-        prepared: &PreparedRealtimeInput,
-        turn_id: &str,
-    ) -> std::io::Result<RealtimeHandoffMetadata> {
-        let history = self
-            .realtime_history
-            .as_ref()
-            .ok_or_else(|| std::io::Error::other("realtime history is disabled"))?;
-        let observed_at_ms = history.lock().await.observation_clock.now_ms();
-        Ok(RealtimeHandoffMetadata {
-            event_id: prepared.id.to_string(),
-            realtime_session_id: prepared.session_id.clone(),
-            observed_at_ms,
-            handoff_id: prepared.handoff_id.clone(),
-            mode: if turn_id == prepared.id.to_string() {
-                RealtimeHandoffMode::Start
-            } else {
-                RealtimeHandoffMode::Steer
-            },
-            source_event_ids: prepared.sources.clone(),
-        })
-    }
-
-    pub(crate) async fn cache_realtime_handoff(
-        &self,
-        id: Uuid,
-        envelope: ResponseItemEnvelope,
-    ) -> std::io::Result<PreparedRealtimeInput> {
-        self.realtime_history
-            .as_ref()
-            .ok_or_else(|| std::io::Error::other("realtime history is disabled"))?
-            .lock()
-            .await
-            .cache_handoff_input(id, envelope)
-            .ok_or_else(|| std::io::Error::other("realtime handoff is no longer pending"))
-    }
-
-    pub(super) async fn finish_realtime_handoff(
-        &self,
-        prepared: &PreparedRealtimeInput,
-        envelope: &ResponseItemEnvelope,
-        mut seal_guard: RealtimeSealGuard,
-    ) {
-        if let Some(history) = &self.realtime_history {
-            history
-                .lock()
-                .await
-                .finish_handoff(prepared.id, envelope.item.turn_id());
-        }
-        seal_guard.disarm();
-        self.publish_realtime_acceptance(&prepared.new_items).await;
-        if let Some(receipt) = envelope.realtime_handoff_item() {
-            self.publish_realtime_acceptance(std::slice::from_ref(&receipt))
-                .await;
-        }
     }
 
     pub(crate) async fn bind_realtime_handoffs_to_turn(

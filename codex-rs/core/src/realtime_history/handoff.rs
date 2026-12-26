@@ -42,7 +42,6 @@ pub(super) struct V3Utterance {
 pub(crate) struct PreparedRealtimeInput {
     pub(crate) id: Uuid,
     pub(crate) session_id: String,
-    pub(crate) handoff_id: String,
     pub(crate) sources: Vec<String>,
     consumed_event_ids: Vec<String>,
     pub(crate) input: String,
@@ -337,7 +336,6 @@ impl RealtimeHistoryState {
         let prepared = PreparedRealtimeInput {
             id: Uuid::now_v7(),
             session_id,
-            handoff_id: handoff.handoff_id.clone(),
             sources,
             consumed_event_ids,
             input,
@@ -392,7 +390,6 @@ impl RealtimeHistoryState {
         let prepared = PreparedRealtimeInput {
             id,
             session_id,
-            handoff_id: handoff_id.clone(),
             sources,
             consumed_event_ids,
             input,
@@ -440,27 +437,6 @@ impl RealtimeHistoryState {
         }
         input.reserved = true;
         true
-    }
-
-    pub(crate) fn pending_handoff(&self, id: Uuid) -> Option<PreparedRealtimeInput> {
-        self.handoff_inputs
-            .values()
-            .find(|input| input.id == id)
-            .cloned()
-    }
-
-    /// Keep the exact annotated input across an uncertain append or flush outcome.
-    pub(crate) fn cache_handoff_input(
-        &mut self,
-        id: Uuid,
-        envelope: ResponseItemEnvelope,
-    ) -> Option<PreparedRealtimeInput> {
-        let input = self
-            .handoff_inputs
-            .values_mut()
-            .find(|input| input.id == id)?;
-        input.cached_envelope.get_or_insert(envelope);
-        Some(input.clone())
     }
 
     /// A definite rejection frees its sources; an uncertain seal retains the exact candidate.

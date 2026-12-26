@@ -480,11 +480,6 @@ enum HistorySource<'a> {
     Tool(&'a CancellationToken),
 }
 
-enum RealtimeRecord<'a> {
-    Handoff(&'a crate::realtime_history::handoff::PreparedRealtimeInput),
-    Chunk,
-}
-
 /// Queue and lifecycle endpoints for a running [`Session`].
 ///
 /// Runtime state lives on `Session`; keeping these endpoints separate lets all
@@ -4411,30 +4406,17 @@ impl Session {
         image_preparations: Vec<ImagePreparationMetadata>,
     ) -> u64 {
         // Ordinary history persistence retains its existing best-effort behavior.
-        self.record_prepared_items(
-            turn_context,
-            model_info,
-            items,
-            image_preparations,
-            /*realtime*/ None,
-            /*origin*/ None,
-        )
-        .await
-        .unwrap_or_default()
+        self.record_prepared_items(turn_context, model_info, items, image_preparations)
+            .await
+            .unwrap_or_default()
     }
 
-    #[expect(
-        clippy::await_holding_invalid_type,
-        reason = "a durable realtime admission must publish history atomically with respect to other history writers"
-    )]
     async fn record_prepared_items(
         &self,
         turn_context: &TurnContext,
         model_info: &ModelInfo,
         mut items: Vec<ResponseItemEnvelope>,
         image_preparations: Vec<ImagePreparationMetadata>,
-        realtime: Option<RealtimeRecord<'_>>,
-        origin: Option<InputOrigin>,
     ) -> std::io::Result<u64> {
         // Save the originating history budget for replay.
         // Preserve any existing tool-specific override.
@@ -4457,8 +4439,7 @@ impl Session {
             .any(|envelope| crate::context_manager::is_user_turn_boundary(&envelope.item));
         // Prepare settings before publishing review evidence so there is no await
         // between recording the revision and handing the append to the session.
-        let prepare_before_recording = realtime.is_some() || self.preserve_review_writes;
-        let mut early_guard = if prepare_before_recording
+        let mut early_guard = if self.preserve_review_writes
             && has_user_turn_boundary
             && self.reference_context_item().await.is_none()
         {
@@ -4469,17 +4450,16 @@ impl Session {
         let initial_settings_pending = early_guard.is_some()
             && self.reference_context_item().await.is_none()
             && self.state.lock().await.initial_settings_pending();
-        let mut early_settings = if initial_settings_pending {
+        let early_settings = if initial_settings_pending {
             Some(thread_settings::applied_event(self).await)
         } else {
             None
         };
-        let mut response_items = items
+        let response_items = items
             .iter()
             .map(|envelope| envelope.item.clone())
             .collect::<Vec<_>>();
-        let mut review_write = None;
-        let mut pending_handoff = None;
+        let review_write;
         {
             let mut state = self.state.lock().await;
             let pending_orders = turn_context
@@ -4515,57 +4495,13 @@ impl Session {
                         });
                 }
             }
-            if let Some(RealtimeRecord::Handoff(prepared)) = realtime {
-                let envelope = if let Some(cached) = &prepared.cached_envelope {
-                    cached.clone()
-                } else {
-                    let [envelope] = items.as_slice() else {
-                        return Err(std::io::Error::other(
-                            "realtime admission must contain one input",
-                        ));
-                    };
-                    envelope.clone()
-                };
-                let (envelope, guard) = self
-                    .record_realtime_handoff_input(
-                        &mut state,
-                        &turn_context.sub_id,
-                        envelope,
-                        prepared,
-                        early_settings.take(),
-                        policy,
-                    )
-                    .await?;
-                pending_handoff = Some((prepared, guard));
-                response_items = vec![envelope.item.clone()];
-                items = vec![envelope];
-            } else if matches!(&realtime, Some(RealtimeRecord::Chunk)) {
-                let [envelope] = items.as_slice() else {
-                    return Err(std::io::Error::other(
-                        "realtime chunk must contain one input",
-                    ));
-                };
-                let envelope = self
-                    .record_realtime_chunk_input(
-                        &mut state,
-                        envelope.clone(),
-                        early_settings.take(),
-                        policy,
-                    )
-                    .await?;
-                response_items = vec![envelope.item];
-            } else {
-                state
-                    .pending_audio_duration_ids
-                    .extend(file_audio::file_ids(&items).cloned());
-                let ((), token) = self.record_review_evidence(&mut state.history, |history| {
-                    history.record_annotated_items(&mut items, policy);
-                });
-                review_write = token;
-            }
-            if let Some(origin) = origin {
-                origin.record(turn_context);
-            }
+            state
+                .pending_audio_duration_ids
+                .extend(file_audio::file_ids(&items).cloned());
+            let ((), token) = self.record_review_evidence(&mut state.history, |history| {
+                history.record_annotated_items(&mut items, policy);
+            });
+            review_write = token;
             if initial_settings_pending {
                 state.take_initial_settings_pending();
             }
@@ -4586,58 +4522,53 @@ impl Session {
                     metadata: image,
                 });
         }
-        if let Some((prepared, guard)) = pending_handoff {
-            self.finish_realtime_handoff(prepared, &items[0], guard)
-                .await;
-        } else if !matches!(&realtime, Some(RealtimeRecord::Chunk)) {
-            let settings_guard = if !prepare_before_recording
-                && has_user_turn_boundary
-                && self.reference_context_item().await.is_none()
-            {
-                Some(thread_settings::acquire_persistence_lock(self).await)
-            } else {
-                None
-            };
-            let initial_settings = if settings_guard.is_some()
-                && self.reference_context_item().await.is_none()
-                && self.state.lock().await.take_initial_settings_pending()
-            {
-                Some(thread_settings::applied_event(self).await)
-            } else {
-                early_settings
-            };
-            let rollout_items = initial_settings
-                .into_iter()
-                .map(RolloutItem::EventMsg)
-                .chain(items.into_iter().map(RolloutItem::ResponseItem))
-                .collect::<Vec<_>>();
-            if rollout_items
-                .iter()
-                .any(RolloutItem::is_tool_journal_record)
-            {
-                // Bypass best-effort persistence. The local writer acknowledges
-                // these records only after syncing the canonical rollout.
-                if review_write.is_some() {
-                    return Err(std::io::Error::other(
-                        "cannot journal a deferred review write",
-                    ));
-                }
-                self.live_thread()
-                    .ok_or_else(|| std::io::Error::other("missing tool journal"))?
-                    .append_items(&rollout_items)
-                    .await
-                    .map_err(std::io::Error::other)?;
-            } else if let Some(write) = review_write {
-                if let Some(recording) =
-                    self.start_review_write(rollout_items, write, early_guard.take())
-                {
-                    let _ = recording.await;
-                }
-            } else {
-                self.persist_rollout_items(&rollout_items).await;
+        let settings_guard = if !self.preserve_review_writes
+            && has_user_turn_boundary
+            && self.reference_context_item().await.is_none()
+        {
+            Some(thread_settings::acquire_persistence_lock(self).await)
+        } else {
+            None
+        };
+        let initial_settings = if settings_guard.is_some()
+            && self.reference_context_item().await.is_none()
+            && self.state.lock().await.take_initial_settings_pending()
+        {
+            Some(thread_settings::applied_event(self).await)
+        } else {
+            early_settings
+        };
+        let rollout_items = initial_settings
+            .into_iter()
+            .map(RolloutItem::EventMsg)
+            .chain(items.into_iter().map(RolloutItem::ResponseItem))
+            .collect::<Vec<_>>();
+        if rollout_items
+            .iter()
+            .any(RolloutItem::is_tool_journal_record)
+        {
+            // Bypass best-effort persistence. The local writer acknowledges
+            // these records only after syncing the canonical rollout.
+            if review_write.is_some() {
+                return Err(std::io::Error::other(
+                    "cannot journal a deferred review write",
+                ));
             }
-            drop(settings_guard);
+            self.live_thread()
+                .ok_or_else(|| std::io::Error::other("missing tool journal"))?
+                .append_items(&rollout_items)
+                .await
+                .map_err(std::io::Error::other)?;
+        } else if let Some(write) = review_write {
+            if let Some(recording) =
+                self.start_review_write(rollout_items, write, early_guard.take())
+            {
+                let _ = recording.await;
+            }
+        } else {
+            self.persist_rollout_items(&rollout_items).await;
         }
+        drop(settings_guard);
         drop(early_guard);
         if turn_context.config.memories.disable_on_external_context
             && let Some(item) = response_items
@@ -6749,10 +6680,6 @@ impl Session {
         metadata: UserInputMetadata,
         persist_context: PersistContext,
     ) -> std::io::Result<()> {
-        let realtime = match metadata.realtime_handoff_id {
-            Some(id) => self.pending_realtime_handoff(id, input).await,
-            None => None,
-        };
         let display_input = input
             .iter()
             .map(ResolvedUserInput::to_user_input)
@@ -6784,40 +6711,18 @@ impl Session {
                 ..Default::default()
             }),
         };
-        let record_result = async {
-            let (items, images) = self
-                .prepare_input_items(turn_context, model_info, vec![envelope])
-                .await?;
-            apply_prepared_image_file_ids(
-                &mut user_message_item,
-                &items,
-                &user_image_content_indices,
-            );
-            self.record_prepared_items(
-                turn_context,
-                model_info,
-                items,
-                images,
-                realtime.as_ref().map(RealtimeRecord::Handoff),
-                (!input.is_empty())
-                    .then_some(InputOrigin::Accepted(metadata.native_realtime_origin)),
-            )
-            .await
-        }
-        .await;
-        if let Err(error) = record_result {
-            if let Some(prepared) = realtime {
-                self.reject_realtime_handoff(prepared.id).await;
-            }
-            return Err(error);
-        }
+        let (items, images) = self
+            .prepare_input_items(turn_context, model_info, vec![envelope])
+            .await?;
+        apply_prepared_image_file_ids(&mut user_message_item, &items, &user_image_content_indices);
+        self.record_prepared_items(turn_context, model_info, items, images)
+            .await?;
         if metadata.origin.is_user() {
             self.services
                 .analytics_events_client
                 .track_accepted_user_input(&turn_context.sub_id, metadata.used_dictation);
         }
         // Existing clients use this accepted input item to identify delegated turns.
-        // The realtime receipt adds provenance without changing that live contract.
         user_message_item.client_id = client_id;
         let turn_item = TurnItem::UserMessage(user_message_item);
         self.emit_turn_item_started(turn_context, &turn_item).await;

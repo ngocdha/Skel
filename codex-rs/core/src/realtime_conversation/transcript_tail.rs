@@ -1,6 +1,5 @@
 //! Records realtime transcript chunks in model and client history without inference.
 
-use crate::session::InputOrigin;
 use crate::session::new_submission_id;
 use crate::session::session::Session;
 use codex_history::RealtimeSessionInputMetadata;
@@ -25,7 +24,6 @@ pub(super) async fn record(
     session: &Session,
     text: String,
     metadata: Option<RealtimeSessionInputMetadata>,
-    media_call_id: Option<&str>,
 ) -> std::io::Result<()> {
     let mut recording_context = session.new_inject_items_context().await;
     Arc::get_mut(&mut recording_context)
@@ -67,12 +65,7 @@ pub(super) async fn record(
             .realtime_session_input = Some(Box::new(metadata));
     }
     session
-        .record_input_item(
-            &turn,
-            turn.model_info(),
-            envelope,
-            InputOrigin::transcript(media_call_id),
-        )
+        .record_input_item(&turn, turn.model_info(), envelope)
         .await?;
 
     // ItemCompleted is the existing source for thread/items/list. Keep the legacy

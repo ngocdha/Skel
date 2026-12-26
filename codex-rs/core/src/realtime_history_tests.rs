@@ -851,62 +851,6 @@ fn recovered_v3_speech_excludes_exact_consumed_frames_and_precedes_new_chunks() 
         RecoveredSessionStatus::Ending
     );
 }
-#[tokio::test]
-async fn handoff_settlement_releases_rejected_sources_but_preserves_uncertain_seals() {
-    use codex_protocol::models::ResponseItem;
-    use codex_protocol::protocol::RealtimeHandoffRequested;
-    let mut state = started_state();
-    state.frame_enrollment = Some(true);
-    let source = observe_realtime(
-        &mut state,
-        RealtimeEvent::InputTranscriptDone(RealtimeTranscriptDone {
-            text: "speech".into(),
-        }),
-    )
-    .items
-    .remove(0)
-    .id;
-    let request = RealtimeHandoffRequested {
-        handoff_id: "handoff".into(),
-        item_id: "item".into(),
-        input_transcript: "speech".into(),
-        active_transcript: Vec::new(),
-    };
-    let prepared = state.prepare_handoff(&request).unwrap();
-    assert!(state.reserve_handoff(prepared.id));
-    let handoff::HandoffSettlement::Wait(settlement) = state.pending_handoff_settlement().unwrap()
-    else {
-        panic!("reserved handoff should wait for settlement");
-    };
-    state.reject_handoff(prepared.id);
-    settlement.notified().await;
-    assert!(matches!(
-        state.pending_handoff_settlement().unwrap(),
-        handoff::HandoffSettlement::Settled
-    ));
-
-    let retry = state.prepare_handoff(&request).unwrap();
-    assert_eq!(retry.sources, vec![source]);
-    assert!(state.reserve_handoff(retry.id));
-    state
-        .cache_handoff_input(retry.id, ResponseItem::CompactionTrigger {}.into())
-        .unwrap();
-    state.reject_handoff(retry.id);
-    assert!(state.pending_handoff_settlement().is_err());
-    assert!(
-        state.prepare_carryover("hangup").is_none(),
-        "an uncertain seal must not release sources to carryover"
-    );
-    let same = state.prepare_handoff(&request).unwrap();
-    assert_eq!(same.id, retry.id);
-    assert!(state.reserve_handoff(same.id));
-    state.finish_handoff(same.id, /*turn_id*/ None);
-    assert!(matches!(
-        state.pending_handoff_settlement().unwrap(),
-        handoff::HandoffSettlement::Settled
-    ));
-}
-
 #[test]
 fn handoff_seals_stable_prefix_and_rejection_recomputes_sources() {
     use codex_protocol::protocol::RealtimeHandoffRequested;
