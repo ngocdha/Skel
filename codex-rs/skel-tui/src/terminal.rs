@@ -228,6 +228,8 @@ const GIVE_WAY: Duration = Duration::from_secs(1);
 struct Keys {
     turn: Mutex<Turn>,
     changed: Condvar,
+    /// How long the editor waits for the reader to give way.
+    limit: Duration,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -242,9 +244,14 @@ enum Turn {
 
 impl Keys {
     const fn new() -> Self {
+        Self::within(GIVE_WAY)
+    }
+
+    const fn within(limit: Duration) -> Self {
         Self {
             turn: Mutex::new(Turn::Reader),
             changed: Condvar::new(),
+            limit,
         }
     }
 
@@ -253,15 +260,22 @@ impl Keys {
     }
 
     /// The reader's, between two reads: while the editor wants the terminal or has it, nothing
-    /// is read until it is given back.
+    /// is read until it is given back. An editor that asks while the reader still waits for the
+    /// one before is given way to as well, or it would wait out its limit.
     fn between(&self) {
         let mut turn = self.turn();
-        if *turn == Turn::Asked {
-            *turn = Turn::Editor;
-            self.changed.notify_all();
+        loop {
+            match *turn {
+                Turn::Reader => return,
+                Turn::Asked => {
+                    *turn = Turn::Editor;
+                    self.changed.notify_all();
+                }
+                Turn::Editor => {}
+            }
+            let woken = self.changed.wait(turn);
+            turn = woken.unwrap_or_else(PoisonError::into_inner);
         }
-        let given = self.changed.wait_while(turn, |turn| *turn != Turn::Reader);
-        drop(given.unwrap_or_else(PoisonError::into_inner));
     }
 
     /// The editor's: the terminal, once the reader gave way; `wake` gets it out of its read.
@@ -271,7 +285,7 @@ impl Keys {
         let asked = self.turn();
         let given = self
             .changed
-            .wait_timeout_while(asked, GIVE_WAY, |turn| *turn == Turn::Asked);
+            .wait_timeout_while(asked, self.limit, |turn| *turn == Turn::Asked);
         drop(given.unwrap_or_else(PoisonError::into_inner));
     }
 
@@ -516,6 +530,136 @@ fn draft(dir: &std::path::Path, text: &str) -> io::Result<std::path::PathBuf> {
         }
     }
     Err(taken)
+}
+
+/// The hand-over of the keys, with a reader as [`read_keys`] is one on a thread of its own.
+#[cfg(test)]
+mod hand_over {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc;
+    use std::thread;
+
+    use super::*;
+
+    /// The editor's limit here: far longer than the real one, so that a machine with much else
+    /// to do is not taken for a reader that does not give way.
+    const LIMIT: Duration = Duration::from_secs(30);
+    /// Far more than a reader that is there takes to give way, and far less than [`LIMIT`].
+    const SOON: Duration = Duration::from_secs(5);
+    /// Long enough for a thread that can go on to do so.
+    const A_WHILE: Duration = Duration::from_millis(30);
+
+    struct Reader {
+        keys: Arc<Keys>,
+        reading: Arc<AtomicBool>,
+        /// Ends its read: whether the terminal is gone.
+        wake: mpsc::Sender<bool>,
+        ended: mpsc::Receiver<()>,
+    }
+
+    impl Reader {
+        fn start() -> Self {
+            let keys = Arc::new(Keys::within(LIMIT));
+            let reading = Arc::new(AtomicBool::new(false));
+            let (wake, woken) = mpsc::channel();
+            let (end, ended) = mpsc::channel();
+            let (own, read) = (Arc::clone(&keys), Arc::clone(&reading));
+            thread::spawn(move || {
+                loop {
+                    own.between();
+                    read.store(true, Ordering::SeqCst);
+                    let gone = woken.recv().unwrap_or(true);
+                    read.store(false, Ordering::SeqCst);
+                    if gone {
+                        break;
+                    }
+                }
+                let _ = end.send(());
+            });
+            let reader = Self {
+                keys,
+                reading,
+                wake,
+                ended,
+            };
+            assert!(reader.reads_within(SOON));
+            reader
+        }
+
+        fn reads(&self) -> bool {
+            self.reading.load(Ordering::SeqCst)
+        }
+
+        fn reads_within(&self, wait: Duration) -> bool {
+            let until = Instant::now() + wait;
+            while !self.reads() && Instant::now() < until {
+                thread::sleep(Duration::from_millis(1));
+            }
+            self.reads()
+        }
+
+        /// How long the editor waited for the terminal. `after_waking` runs once the reader is
+        /// woken and before the editor waits for it.
+        fn take(&self, after_waking: impl FnOnce()) -> Duration {
+            let asked = Instant::now();
+            self.keys.take(|| {
+                let _ = self.wake.send(false);
+                after_waking();
+            });
+            asked.elapsed()
+        }
+
+        /// The terminal goes: the reader ends, and does not wait for anything.
+        fn end(self) {
+            let _ = self.wake.send(true);
+            assert!(self.ended.recv_timeout(SOON).is_ok());
+        }
+    }
+
+    #[test]
+    fn the_editor_has_the_terminal_to_itself_and_gives_it_back() {
+        let reader = Reader::start();
+        assert!(reader.take(|| ()) < SOON);
+        // A wake-up that says nothing, as the system may send one.
+        reader.keys.changed.notify_all();
+        assert!(!reader.reads_within(A_WHILE));
+        reader.keys.give_back();
+        assert!(reader.reads_within(SOON));
+        reader.end();
+    }
+
+    #[test]
+    fn a_second_editor_right_after_the_first_does_not_wait() {
+        let reader = Reader::start();
+        reader.take(|| ());
+        reader.keys.give_back();
+        assert!(reader.take(|| ()) < SOON);
+        assert!(!reader.reads());
+        reader.keys.give_back();
+        reader.end();
+    }
+
+    #[test]
+    fn a_reader_that_was_quick_has_given_way_all_the_same() {
+        let reader = Reader::start();
+        // The reader does all it can before the editor waits for it.
+        assert!(reader.take(|| thread::sleep(A_WHILE)) < SOON);
+        assert!(!reader.reads());
+        reader.keys.give_back();
+        reader.end();
+    }
+
+    #[test]
+    fn an_editor_still_opens_when_nothing_reads_the_keys() {
+        let (done, taken) = mpsc::channel();
+        thread::spawn(move || {
+            Keys::within(A_WHILE).take(|| ());
+            let _ = done.send(());
+        });
+        assert!(taken.recv_timeout(SOON).is_ok());
+    }
 }
 
 #[cfg(all(test, unix))]

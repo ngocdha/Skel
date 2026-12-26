@@ -43,6 +43,8 @@ impl Pace {
 
 /// The end of the word `at` falls in, if it ends soon; else the nearest place `text` may be cut.
 fn word_end(text: &str, at: usize) -> usize {
+    // A frame's share is counted in bytes and can end inside a character.
+    let at = text.ceil_char_boundary(at);
     let rest = text.get(at..).unwrap_or_default();
     match rest
         .char_indices()
@@ -52,9 +54,7 @@ fn word_end(text: &str, at: usize) -> usize {
         Some((end, _)) => at + end,
         // The last word of what came: all of it.
         None if rest.chars().count() <= WORD => text.len(),
-        None => (at..=text.len())
-            .find(|cut| text.is_char_boundary(*cut))
-            .unwrap_or(text.len()),
+        None => at,
     }
 }
 
