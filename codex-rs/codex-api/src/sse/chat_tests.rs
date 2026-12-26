@@ -492,6 +492,35 @@ fn split_at(body: &[u8], at: usize) -> StreamResponse {
 }
 
 #[tokio::test]
+async fn every_line_ending_gives_the_same_answer_at_every_split_point() {
+    let stop = event(json!({"content":"ok"}), Some("stop"));
+    let call = json!({"index":0,"id":"a","function":{"name":"one","arguments":"{}"}});
+    let calls = event(json!({"tool_calls":[call]}), Some("tool_calls"));
+    for (answer, expected_calls) in [(stop, 0), (calls, 1)] {
+        // A line may end with CR and LF, with LF, or with CR alone.
+        for ending in ["\r\n", "\n", "\r"] {
+            let body = format!(": ping\r\n\r\n{answer}{DONE}").replace("\r\n", ending);
+            for at in 0..=body.len() {
+                let events = spawn_stream(
+                    split_at(body.as_bytes(), at),
+                    Duration::from_secs(2),
+                    move |calls, _| {
+                        assert_eq!(calls.len(), expected_calls);
+                        Ok(vec![])
+                    },
+                )
+                .collect::<Vec<_>>()
+                .await;
+                assert!(
+                    matches!(events.last(), Some(Ok(ResponseEvent::Completed { .. }))),
+                    "split at {at} of {body:?}: {events:?}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn the_done_frame_ends_the_answer_at_every_split_point() {
     let stop = event(json!({"content":"ok"}), Some("stop"));
     let call = json!({"index":0,"id":"a","function":{"name":"one","arguments":"{}"}});
