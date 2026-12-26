@@ -17,7 +17,6 @@ pub use codex_plugin_materialization::manifest;
 pub mod marketplace;
 pub mod marketplace_add;
 mod marketplace_policy;
-pub mod marketplace_remove;
 mod marketplace_staging;
 pub mod marketplace_upgrade;
 mod npm_source;
@@ -38,7 +37,6 @@ pub mod startup_sync;
 pub use codex_plugin_materialization::store;
 #[cfg(test)]
 mod test_support;
-pub mod toggles;
 mod tool_suggest_metadata;
 
 pub(crate) use git_policy::PluginGitMode;
