@@ -13,7 +13,6 @@ Scenario: True mid-turn continuation compaction after tool output: compact reque
     [02] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
@@ -29,7 +28,6 @@ Scenario: True mid-turn continuation compaction after tool output: compact reque
     [02] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
@@ -49,7 +47,6 @@ Scenario: True mid-turn continuation compaction after tool output: compact reque
     [02] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>

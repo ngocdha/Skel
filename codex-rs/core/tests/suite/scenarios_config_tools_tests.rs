@@ -23,10 +23,13 @@ max_concurrent_threads_per_session = 3
 "#;
 
 async fn settings_session() -> Result<(wiremock::MockServer, TestCodex)> {
-    settings_session_with_config(ORIGINAL).await
+    settings_session_with_config(ORIGINAL, /*agents_enabled*/ false).await
 }
 
-async fn settings_session_with_config(config: &str) -> Result<(wiremock::MockServer, TestCodex)> {
+async fn settings_session_with_config(
+    config: &str,
+    agents_enabled: bool,
+) -> Result<(wiremock::MockServer, TestCodex)> {
     let server = start_mock_server().await;
     let home = Arc::new(TempDir::new()?);
     fs::write(home.path().join("config.toml"), config)?;
@@ -34,7 +37,10 @@ async fn settings_session_with_config(config: &str) -> Result<(wiremock::MockSer
         .with_home(home)
         .with_model("gpt-6-astra")
         .with_extensions(skills_extensions())
-        .with_config(configure_scenario_catalog)
+        .with_config(move |config| {
+            configure_scenario_catalog(config);
+            config.agents_enabled = agents_enabled;
+        })
         .build_with_auto_env(&server)
         .await?;
     Ok((server, test))
@@ -81,7 +87,8 @@ async fn concurrency_hint_follows_config_tools_even_when_skill_is_disabled(
     expect_hint: bool,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
-    let (server, test) = settings_session_with_config(config).await?;
+    // The hint is about how many agents may run, so it needs agents to be on.
+    let (server, test) = settings_session_with_config(config, /*agents_enabled*/ true).await?;
     let mock = core_test_support::responses::mount_sse_once(&server, sse_completed("done")).await;
     test.submit_text_turn("Plan the review.").await?;
     let request = mock.single_request();

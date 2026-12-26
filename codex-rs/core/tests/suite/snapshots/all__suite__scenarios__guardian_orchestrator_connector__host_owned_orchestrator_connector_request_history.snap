@@ -1,6 +1,5 @@
 ---
 source: core/tests/suite/scenarios_guardian_orchestrator_connector.rs
-assertion_line: 171
 expression: "context_snapshot::normalize_json_lines(&snapshot)"
 ---
 Scenario: Guardian reviews a host-owned orchestrator connector, then the parent uses its calendar tool and continues.
@@ -16,7 +15,6 @@ Scenario: Guardian reviews a host-owned orchestrator connector, then the parent 
         Deferred tool namespaces:
         - mcp__codex_apps__calendar: Plan events and manage your calendar.
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
@@ -167,7 +165,6 @@ Scenario: Guardian reviews a host-owned orchestrator connector, then the parent 
         Deferred tool namespaces:
         - mcp__codex_apps__calendar: Plan events and manage your calendar.
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>

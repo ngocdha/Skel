@@ -325,10 +325,6 @@ async fn direct_tools_move_to_deferred_discovery(exec_header: Option<&'static st
             config.code_mode.excluded_tool_namespaces = vec!["tickets".into()];
             config
                 .features
-                .disable(Feature::ModelCatalogLookup)
-                .expect("keep list_agent_models out of the functions namespace updates");
-            config
-                .features
                 .enable(Feature::NonPrefixedMcpToolNames)
                 .expect("allow echo in the functions namespace");
             config.non_prefixed_mcp_tool_servers = Some(vec!["functions".into()]);

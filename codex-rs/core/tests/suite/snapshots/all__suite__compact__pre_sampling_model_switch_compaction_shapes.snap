@@ -13,7 +13,6 @@ Scenario: Pre-sampling compaction on model switch to a smaller context window: c
     [02] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
@@ -29,7 +28,6 @@ Scenario: Pre-sampling compaction on model switch to a smaller context window: c
     [02] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
@@ -50,7 +48,6 @@ Scenario: Pre-sampling compaction on model switch to a smaller context window: c
     [03] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>

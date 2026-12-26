@@ -6,21 +6,13 @@ Scenario: Available file references pass through. A later request replaces missi
 
 ## Window 1
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=201f29b5f1f92e3f):
-        - namespace/functions; hash=7611e06869d676cc
+00:additional_tools/developer (2; hash=085be67e0c6ff88d):
+        - namespace/functions; hash=b9fa78cad3343139
           - custom/exec
           - function/wait
           - function/request_user_input_async
-          - function/list_agent_models
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=0fedd908bc854590
-          - function/followup_task
-          - function/interrupt_agent
-          - function/list_agents
-          - function/send_message
-          - function/spawn_agent
-          - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>
 02:message/developer[2]:
@@ -29,37 +21,25 @@ Scenario: Available file references pass through. A later request replaces missi
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-03:message/developer:
-    <MULTI_AGENT_ROLE>
-04:message/developer:
-    <MULTI_AGENT_MODE>
-05:message/user:
+03:message/user:
     <ENVIRONMENT_CONTEXT>
-06:message/user[5]:
+04:message/user[5]:
     [01] Compare these images.
     [02] <input_image:file_id>
     [03] <input_image:file_id>
     [04] <input_image:file_id>
     [05] <input_image:file_id>
-07:configuration_update:reasoning={"effort":"low"}
+05:configuration_update:reasoning={"effort":"low"}
 
-## Window 2 (after request 1: input diverged at item 06)
+## Window 2 (after request 1: input diverged at item 04)
 -- request 2 (turn) --
-00:additional_tools/developer (3; hash=201f29b5f1f92e3f):
-        - namespace/functions; hash=7611e06869d676cc
+00:additional_tools/developer (2; hash=085be67e0c6ff88d):
+        - namespace/functions; hash=b9fa78cad3343139
           - custom/exec
           - function/wait
           - function/request_user_input_async
-          - function/list_agent_models
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=0fedd908bc854590
-          - function/followup_task
-          - function/interrupt_agent
-          - function/list_agents
-          - function/send_message
-          - function/spawn_agent
-          - function/wait_agent
 01:message/developer:
     <MODEL_INSTRUCTIONS>
 02:message/developer[2]:
@@ -68,20 +48,16 @@ Scenario: Available file references pass through. A later request replaces missi
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-03:message/developer:
-    <MULTI_AGENT_ROLE>
-04:message/developer:
-    <MULTI_AGENT_MODE>
-05:message/user:
+03:message/user:
     <ENVIRONMENT_CONTEXT>
-06:message/user[5]:
+04:message/user[5]:
     [01] Compare these images.
     [02] [image unavailable]
     [03] <input_image:file_id>
     [04] [image unavailable]
     [05] <input_image:file_id>
-07:configuration_update:reasoning={"effort":"low"}
-08:message/assistant:
+05:configuration_update:reasoning={"effort":"low"}
+06:message/assistant:
     The images are available.
-09:message/user:
+07:message/user:
     Compare them again.

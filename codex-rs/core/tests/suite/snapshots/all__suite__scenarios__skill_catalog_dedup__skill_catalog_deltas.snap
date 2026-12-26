@@ -16,21 +16,13 @@ Settings:
   text: {"verbosity":"low"}
   tool_choice: "auto"
 -- request 1 (turn) --
-00:additional_tools/developer (3; hash=201f29b5f1f92e3f):
-        - namespace/functions; hash=7611e06869d676cc
+00:additional_tools/developer (2; hash=085be67e0c6ff88d):
+        - namespace/functions; hash=b9fa78cad3343139
           - custom/exec
           - function/wait
           - function/request_user_input_async
-          - function/list_agent_models
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=0fedd908bc854590
-          - function/followup_task
-          - function/interrupt_agent
-          - function/list_agents
-          - function/send_message
-          - function/spawn_agent
-          - function/wait_agent
 01:message/developer:
     You are a coding agent running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open...I. You are expected to be precise, safe, and helpful. [hash=5125daec1ed78d99]
 
@@ -75,27 +67,7 @@ Settings:
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-03:message/developer:
-    <multi_agent_role>You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
-
-    At the start of your turn, you are the active agent.
-    You can spawn sub-agents to handle subtasks, and those sub-agents can spawn their own sub-agents.
-    All agents in the team, including the agents that you can assign tasks to, are equally intelligent and capable, and have access to the same set of tools.
-
-    You can use `spawn_agent` to create a new agent, `followup_task` to give an existing agent a new task an...message to a running agent without triggering a turn. [hash=7d40ff8b58977202]
-    Child agents can also spawn their own sub-agents.
-    <OMITTED 16 LINES; ~234 TOKENS; hash=b2e94283a8c22327>
-    - All agents use the same current working directory.
-    - As a result, edits made by one agent are immediately visible to all other agents.
-
-    When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.
-
-    There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.
-
-    Full-history forks (`fork_turns` omitted or `"all"`) inherit the parent model and reasoning effort and d... so, set `fork_turns` to `"none"`.</multi_agent_role> [hash=d5928243dc643bcc]
-04:message/developer:
-    <multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. D...elegation, or parallel agent work.</multi_agent_mode> [hash=2b6e037067b4390c]
-05:message/user:
+03:message/user:
     <environment_context>
       <cwd><CWD></cwd>
       <shell><HOST_SHELL></shell>
@@ -103,35 +75,35 @@ Settings:
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="disabled"><...e="unrestricted" /></permission_profile></filesystem> [hash=d40b2f45cb028888]
     </environment_context>
-06:message/user:
+04:message/user:
     Inspect the available skills.
-07:configuration_update:reasoning={"effort":"low"}
+05:configuration_update:reasoning={"effort":"low"}
 -- request 2 (turn) --
-08:message/developer:
+06:message/developer:
     <skills_instructions>
     ## Host skills update
     ### Added or updated skills:
     - release-notes: Draft release notes grouped by feature and bug fix. (file: r0/release-notes/SKILL.md)
     </skills_instructions>
-09:message/user:
+07:message/user:
     Check the release-notes skill.
 -- request 3 (turn) --
-10:message/developer:
+08:message/developer:
     <skills_instructions>
     ## Host skills update
     ### Added or updated skills:
     - incident-summary: Summarize incidents and follow-up actions. (file: r0/incident-summary/SKILL.md)
     </skills_instructions>
-11:message/user:
+09:message/user:
     Check the incident-summary skill.
 -- request 4 (turn) --
-12:message/user:
+10:message/user:
     List the available skills after removing browser-testing.
 -- request 5 (turn) --
-13:message/user:
+11:message/user:
     Continue with the same skills.
 -- request 6 (turn) --
-14:message/user:
+12:message/user:
     <environment_context>
       <cwd><CWD 2></cwd>
       <shell><HOST_SHELL></shell>
@@ -139,30 +111,22 @@ Settings:
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD 2></root></workspace_roots><permission_profile type="disabled"...e="unrestricted" /></permission_profile></filesystem> [hash=46e2a5c52f0891de]
     </environment_context>
-15:message/user:
+13:message/user:
     Resume with the same skills.
-16:configuration_update:reasoning={"effort":"low"}
+14:configuration_update:reasoning={"effort":"low"}
 -- request 7 (compaction) --
-17:compaction_trigger
+15:compaction_trigger
 
 ## Window 2 (after request 7: input diverged at item 02)
 Settings: same as window 1
 -- request 8 (turn) --
-00:additional_tools/developer (3; hash=201f29b5f1f92e3f):
-        - namespace/functions; hash=7611e06869d676cc
+00:additional_tools/developer (2; hash=085be67e0c6ff88d):
+        - namespace/functions; hash=b9fa78cad3343139
           - custom/exec
           - function/wait
           - function/request_user_input_async
-          - function/list_agent_models
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=0fedd908bc854590
-          - function/followup_task
-          - function/interrupt_agent
-          - function/list_agents
-          - function/send_message
-          - function/spawn_agent
-          - function/wait_agent
 01:message/developer:
     You are a coding agent running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open...I. You are expected to be precise, safe, and helpful. [hash=5125daec1ed78d99]
 
@@ -217,27 +181,7 @@ Settings: same as window 1
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-08:message/developer:
-    <multi_agent_role>You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
-
-    At the start of your turn, you are the active agent.
-    You can spawn sub-agents to handle subtasks, and those sub-agents can spawn their own sub-agents.
-    All agents in the team, including the agents that you can assign tasks to, are equally intelligent and capable, and have access to the same set of tools.
-
-    You can use `spawn_agent` to create a new agent, `followup_task` to give an existing agent a new task an...message to a running agent without triggering a turn. [hash=7d40ff8b58977202]
-    Child agents can also spawn their own sub-agents.
-    <OMITTED 16 LINES; ~234 TOKENS; hash=b2e94283a8c22327>
-    - All agents use the same current working directory.
-    - As a result, edits made by one agent are immediately visible to all other agents.
-
-    When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.
-
-    There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.
-
-    Full-history forks (`fork_turns` omitted or `"all"`) inherit the parent model and reasoning effort and d... so, set `fork_turns` to `"none"`.</multi_agent_role> [hash=d5928243dc643bcc]
-09:message/developer:
-    <multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. D...elegation, or parallel agent work.</multi_agent_mode> [hash=2b6e037067b4390c]
-10:message/user:
+08:message/user:
     <environment_context>
       <cwd><CWD 2></cwd>
       <shell><HOST_SHELL></shell>
@@ -245,13 +189,13 @@ Settings: same as window 1
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD 2></root></workspace_roots><permission_profile type="disabled"...e="unrestricted" /></permission_profile></filesystem> [hash=46e2a5c52f0891de]
     </environment_context>
-11:message/user:
+09:message/user:
     Resume with the same skills.
-12:compaction:encrypted=true; chars=24; hash=68820eb5ac69d541
-13:message/user:
+10:compaction:encrypted=true; chars=24; hash=68820eb5ac69d541
+11:message/user:
     Continue after compaction.
 -- request 9 (turn) --
-14:message/user:
+12:message/user:
     <environment_context>
       <cwd><CWD 3></cwd>
       <shell><HOST_SHELL></shell>
@@ -259,33 +203,25 @@ Settings: same as window 1
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD 3></root></workspace_roots><permission_profile type="disabled"...e="unrestricted" /></permission_profile></filesystem> [hash=84b040355e543755]
     </environment_context>
-15:message/user:
+13:message/user:
     Continue with a smaller skills list budget.
-16:configuration_update:reasoning={"effort":"low"}
+14:configuration_update:reasoning={"effort":"low"}
 -- request 10 (turn) --
-17:message/user:
+15:message/user:
     Check the translation skill.
 -- request 11 (compaction) --
-18:compaction_trigger
+16:compaction_trigger
 
 ## Window 3 (after request 11: input diverged at item 07)
 Settings: same as window 1
 -- request 12 (turn) --
-00:additional_tools/developer (3; hash=201f29b5f1f92e3f):
-        - namespace/functions; hash=7611e06869d676cc
+00:additional_tools/developer (2; hash=085be67e0c6ff88d):
+        - namespace/functions; hash=b9fa78cad3343139
           - custom/exec
           - function/wait
           - function/request_user_input_async
-          - function/list_agent_models
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=0fedd908bc854590
-          - function/followup_task
-          - function/interrupt_agent
-          - function/list_agents
-          - function/send_message
-          - function/spawn_agent
-          - function/wait_agent
 01:message/developer:
     You are a coding agent running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open...I. You are expected to be precise, safe, and helpful. [hash=5125daec1ed78d99]
 
@@ -346,27 +282,7 @@ Settings: same as window 1
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-11:message/developer:
-    <multi_agent_role>You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
-
-    At the start of your turn, you are the active agent.
-    You can spawn sub-agents to handle subtasks, and those sub-agents can spawn their own sub-agents.
-    All agents in the team, including the agents that you can assign tasks to, are equally intelligent and capable, and have access to the same set of tools.
-
-    You can use `spawn_agent` to create a new agent, `followup_task` to give an existing agent a new task an...message to a running agent without triggering a turn. [hash=7d40ff8b58977202]
-    Child agents can also spawn their own sub-agents.
-    <OMITTED 16 LINES; ~234 TOKENS; hash=b2e94283a8c22327>
-    - All agents use the same current working directory.
-    - As a result, edits made by one agent are immediately visible to all other agents.
-
-    When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.
-
-    There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.
-
-    Full-history forks (`fork_turns` omitted or `"all"`) inherit the parent model and reasoning effort and d... so, set `fork_turns` to `"none"`.</multi_agent_role> [hash=d5928243dc643bcc]
-12:message/developer:
-    <multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. D...elegation, or parallel agent work.</multi_agent_mode> [hash=2b6e037067b4390c]
-13:message/user:
+11:message/user:
     <environment_context>
       <cwd><CWD 3></cwd>
       <shell><HOST_SHELL></shell>
@@ -374,47 +290,39 @@ Settings: same as window 1
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD 3></root></workspace_roots><permission_profile type="disabled"...e="unrestricted" /></permission_profile></filesystem> [hash=84b040355e543755]
     </environment_context>
-14:message/user:
+12:message/user:
     Check the translation skill.
-15:compaction:encrypted=true; chars=24; hash=68820eb5ac69d541
-16:message/user:
+13:compaction:encrypted=true; chars=24; hash=68820eb5ac69d541
+14:message/user:
     Continue after compacting the smaller skills list.
 -- request 13 (turn) --
-17:message/user:
+15:message/user:
     Continue after editing translation.
 -- request 14 (turn) --
-18:message/user:
+16:message/user:
     Continue after removing translation.
 -- request 15 (turn) --
-19:message/user:
+17:message/user:
     Check the updated code-review skill.
 -- request 16 (turn) --
-20:message/user:
+18:message/user:
     Continue after removing more skills.
 -- request 17 (turn) --
-21:message/user:
+19:message/user:
     Check the documentation skill.
 -- request 18 (compaction) --
-22:compaction_trigger
+20:compaction_trigger
 
 ## Window 4 (after request 18: input diverged at item 10)
 Settings: same as window 1
 -- request 19 (turn) --
-00:additional_tools/developer (3; hash=201f29b5f1f92e3f):
-        - namespace/functions; hash=7611e06869d676cc
+00:additional_tools/developer (2; hash=085be67e0c6ff88d):
+        - namespace/functions; hash=b9fa78cad3343139
           - custom/exec
           - function/wait
           - function/request_user_input_async
-          - function/list_agent_models
         - namespace/clock: Tools for reading and waiting on time.; hash=f402e8c5e9b5e317
           - function/sleep
-        - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=0fedd908bc854590
-          - function/followup_task
-          - function/interrupt_agent
-          - function/list_agents
-          - function/send_message
-          - function/spawn_agent
-          - function/wait_agent
 01:message/developer:
     You are a coding agent running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open...I. You are expected to be precise, safe, and helpful. [hash=5125daec1ed78d99]
 
@@ -485,27 +393,7 @@ Settings: same as window 1
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-17:message/developer:
-    <multi_agent_role>You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
-
-    At the start of your turn, you are the active agent.
-    You can spawn sub-agents to handle subtasks, and those sub-agents can spawn their own sub-agents.
-    All agents in the team, including the agents that you can assign tasks to, are equally intelligent and capable, and have access to the same set of tools.
-
-    You can use `spawn_agent` to create a new agent, `followup_task` to give an existing agent a new task an...message to a running agent without triggering a turn. [hash=7d40ff8b58977202]
-    Child agents can also spawn their own sub-agents.
-    <OMITTED 16 LINES; ~234 TOKENS; hash=b2e94283a8c22327>
-    - All agents use the same current working directory.
-    - As a result, edits made by one agent are immediately visible to all other agents.
-
-    When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.
-
-    There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.
-
-    Full-history forks (`fork_turns` omitted or `"all"`) inherit the parent model and reasoning effort and d... so, set `fork_turns` to `"none"`.</multi_agent_role> [hash=d5928243dc643bcc]
-18:message/developer:
-    <multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. D...elegation, or parallel agent work.</multi_agent_mode> [hash=2b6e037067b4390c]
-19:message/user:
+17:message/user:
     <environment_context>
       <cwd><CWD 3></cwd>
       <shell><HOST_SHELL></shell>
@@ -513,8 +401,8 @@ Settings: same as window 1
       <timezone><HOST_TIMEZONE></timezone>
       <filesystem><workspace_roots><root><CWD 3></root></workspace_roots><permission_profile type="disabled"...e="unrestricted" /></permission_profile></filesystem> [hash=84b040355e543755]
     </environment_context>
-20:message/user:
+18:message/user:
     Check the documentation skill.
-21:compaction:encrypted=true; chars=24; hash=68820eb5ac69d541
-22:message/user:
+19:compaction:encrypted=true; chars=24; hash=68820eb5ac69d541
+20:message/user:
     Continue with the rebuilt skills catalog.

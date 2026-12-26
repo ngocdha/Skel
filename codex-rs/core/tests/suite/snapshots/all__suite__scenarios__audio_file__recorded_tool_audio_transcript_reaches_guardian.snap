@@ -1,6 +1,5 @@
 ---
 source: core/tests/suite/scenarios_audio_file_tests.rs
-assertion_line: 292
 expression: snapshot
 ---
 Scenario: Inline and file-backed tool audio send the same tool-attributed transcript to Guardian.
@@ -14,7 +13,6 @@ Scenario: Inline and file-backed tool audio send the same tool-attributed transc
     [02] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
@@ -102,7 +100,6 @@ Scenario: Inline and file-backed tool audio send the same tool-attributed transc
     [02] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
