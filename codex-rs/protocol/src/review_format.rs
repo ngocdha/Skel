@@ -80,3 +80,7 @@ pub fn render_review_output_text(output: &ReviewOutputEvent) -> String {
         sections.join("\n\n")
     }
 }
+
+#[cfg(test)]
+#[path = "review_format_tests.rs"]
+mod tests;

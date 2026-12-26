@@ -1,6 +1,5 @@
 ---
 source: core/tests/suite/scenarios_guardian_direct_mcp.rs
-assertion_line: 174
 expression: snapshot
 ---
 Scenario: A live MCP denial and a direct approval render the same action; neither dispatches the tool.
@@ -16,7 +15,6 @@ Scenario: A live MCP denial and a direct approval render the same action; neithe
         Deferred tool namespaces:
         - mcp__codex_apps__calendar: Plan events and manage your calendar.
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
@@ -107,7 +105,6 @@ Scenario: A live MCP denial and a direct approval render the same action; neithe
         Deferred tool namespaces:
         - mcp__codex_apps__calendar: Plan events and manage your calendar.
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>

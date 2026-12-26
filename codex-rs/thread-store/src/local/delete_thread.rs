@@ -128,9 +128,6 @@ pub(super) async fn delete_thread(
     let thread_rollouts = ThreadRollouts::from_index(&reference_index, thread_id);
     check_attached_children(&reference_index, &[thread_id])?;
     ensure_no_external_references(&reference_index, std::slice::from_ref(&thread_rollouts))?;
-    if let Some(cleanup) = &store.thread_data_cleanup {
-        cleanup(vec![thread_id]).await?;
-    }
     let found_rollout =
         match delete_thread_after_reference_check(store, thread_rollouts, &mut writer_guards).await
         {
@@ -176,9 +173,6 @@ pub(super) async fn delete_threads(
         .collect::<Vec<_>>();
     check_attached_children(&reference_index, &lock_thread_ids)?;
     ensure_no_external_references(&reference_index, thread_rollouts.as_slice())?;
-    if let Some(cleanup) = &store.thread_data_cleanup {
-        cleanup(thread_ids.clone()).await?;
-    }
     for thread_rollouts in thread_rollouts {
         match delete_thread_after_reference_check(store, thread_rollouts, &mut writer_guards).await
         {

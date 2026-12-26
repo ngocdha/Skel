@@ -760,6 +760,21 @@ fn tool_type_change_keeps_the_callable_name_available() {
     );
 }
 
+/// The labels saved and sent with each item, spelled out so that a change to one is noticed.
+fn content_kinds(items: &[ResponseItem]) -> Vec<String> {
+    items
+        .iter()
+        .flat_map(|item| {
+            let item = serde_json::to_value(item).unwrap();
+            item["internal_chat_message_metadata_passthrough"]["content_item_kinds"]
+                .as_array()
+                .unwrap()
+                .clone()
+        })
+        .map(|kind| kind.as_str().unwrap().to_string())
+        .collect()
+}
+
 #[test]
 fn namespace_removals_emit_one_notice() {
     let original = TopLevelToolsState::new(
@@ -791,8 +806,10 @@ fn namespace_removals_emit_one_notice() {
     )
     .unwrap();
     let (_, updates) = current.render_diff(PreviousSectionState::Known(&snapshot));
+    let updates = merge_world_state_updates(updates);
+    assert_eq!(content_kinds(&updates), ["tools.removed_definition"]);
     assert_eq!(
-        merge_world_state_updates(updates),
+        updates,
         vec![ContextualUserFragment::into(RemovedTools {
             messages: Default::default(),
             namespaces: vec!["function".to_string(), "other".to_string()],
@@ -990,12 +1007,14 @@ fn hidden_exec_is_not_reintroduced_and_returning_exec_restores_full_catalog() {
     )
     .unwrap()
     .with_incremental_exec_tools(Some(make_exec_definitions(Vec::new())));
+    let updates = merge_world_state_updates(
+        without_entries
+            .render_diff(PreviousSectionState::Known(&restored))
+            .1,
+    );
+    assert_eq!(content_kinds(&updates[3..]), ["tools.removed_definition"]);
     assert_eq!(
-        merge_world_state_updates(
-            without_entries
-                .render_diff(PreviousSectionState::Known(&restored))
-                .1
-        ),
+        updates,
         vec![
             hint,
             item(vec![wait_only]),

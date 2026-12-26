@@ -396,15 +396,6 @@ impl CodexThread {
             .await
     }
 
-    /// Reads this thread's configured clock.
-    pub fn current_time(&self) -> CodexResult<DateTime<Utc>> {
-        self.session
-            .services
-            .time_provider
-            .current_time(self.session.thread_id)
-            .map_err(|error| CodexErr::Io(std::io::Error::other(error)))
-    }
-
     /// Returns the session telemetry handle for thread-scoped production instrumentation.
     pub fn session_telemetry(&self) -> SessionTelemetry {
         self.session.services.session_telemetry.clone()
@@ -535,10 +526,6 @@ impl CodexThread {
         Some(task.turn_context.capture_current_model_info().slug.clone())
     }
 
-    pub fn tool_policy(&self) -> &codex_extension_api::ToolPolicy {
-        &self.session.tool_policy
-    }
-
     pub async fn shutdown_and_wait(&self) -> CodexResult<()> {
         self.io.shutdown_and_wait().await
     }
@@ -650,11 +637,6 @@ impl CodexThread {
         op: Op,
         trace: Option<W3cTraceContext>,
     ) -> CodexResult<String> {
-        if self.tool_policy().dynamic_tools_only && matches!(op, Op::Review { .. }) {
-            return Err(CodexErr::InvalidRequest(
-                "This session policy does not support delegated reviews. Use turn/start.".into(),
-            ));
-        }
         // Use the same admission guard as MAv2 sends, retaining it through dispatch.
         let residency_guard = if matches!(op, Op::InterAgentCommunication { .. }) {
             self.session
@@ -677,7 +659,7 @@ impl CodexThread {
             .await
     }
 
-    /// Waits for input activity without consuming input, following native `wait_agent` behavior.
+    /// Waits for input activity without consuming input.
     ///
     /// The named turn supplies any already-buffered steering input. Subsequent activity is
     /// thread-wide: ending or replacing that turn does not end this wait. Mailbox input
@@ -1890,23 +1872,6 @@ impl CodexThread {
             .mcp_runtime
             .matching_status_snapshot(config, auth, keys, context)
             .await
-    }
-
-    /// Reads an app resource using the current authority of its originating tool call.
-    pub async fn read_mcp_resource_for_call(
-        &self,
-        call_id: &str,
-        params: ReadResourceRequestParams,
-    ) -> anyhow::Result<serde_json::Value> {
-        self.session.refresh_mcp_if_dirty().await;
-        let result = self
-            .session
-            .services
-            .mcp_runtime
-            .read_resource_for_call(self.session.thread_id, call_id, params)
-            .await?;
-
-        Ok(serde_json::to_value(result)?)
     }
 
     pub async fn start_mcp_event_stream(

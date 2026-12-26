@@ -99,9 +99,18 @@ def inherited(sentinels):
 
     return f"""
 notify = {touch("notify")}
+experimental_realtime_ws_base_url = "wss://api.openai.com/v1"
+experimental_realtime_ws_model = "voice-model"
 
 [analytics]
 enabled = true
+
+[audio]
+microphone = "USB Mic"
+
+[realtime]
+version = "v2"
+voice = "marin"
 
 [features]
 apps = true
@@ -112,6 +121,9 @@ goals = true
 view_image = true
 browser_use = true
 computer_use = true
+realtime_conversation = true
+in_app_voice = true
+realtime_frames_local = false
 
 [skills.bundled]
 enabled = true

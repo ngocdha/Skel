@@ -49,13 +49,13 @@ use core_test_support::responses::ev_custom_tool_call;
 use core_test_support::responses::ev_function_call;
 use core_test_support::responses::ev_function_call_with_namespace;
 use core_test_support::responses::ev_response_created;
-use core_test_support::responses::mount_sse_once_match;
 use core_test_support::responses::mount_sse_sequence;
 use core_test_support::responses::namespace_child_tool;
 use core_test_support::responses::sse;
 use core_test_support::skip_if_no_network;
 use core_test_support::wait_for_event;
 use core_test_support::wait_for_mcp_server;
+use core_test_support::workers::add_worker;
 use pretty_assertions::assert_eq;
 use rmcp::model::ReadResourceRequestParams;
 use serde::Deserialize;
@@ -334,64 +334,10 @@ fn config_with_mcp_marker(base: &Config, marker: &str) -> Config {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn root_and_spawned_subagent_receive_distinct_mcp_session_sources() -> Result<()> {
+async fn root_and_worker_receive_distinct_mcp_session_sources() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
-    const PARENT_PROMPT: &str = "spawn an agent to verify its MCP session source";
-    const CHILD_PROMPT: &str = "child: report that MCP configuration completed";
-    const SPAWN_CALL_ID: &str = "mcp-session-source-spawn";
-
     let server = responses::start_mock_server().await;
-    let spawn_args = serde_json::to_string(&json!({ "message": CHILD_PROMPT }))?;
-    mount_sse_once_match(
-        &server,
-        |request: &Request| {
-            std::str::from_utf8(&request.body).is_ok_and(|body| body.contains(PARENT_PROMPT))
-                && !request.headers.contains_key("x-openai-subagent")
-        },
-        sse(vec![
-            ev_response_created("resp-parent-spawn"),
-            ev_function_call_with_namespace(
-                SPAWN_CALL_ID,
-                "multi_agent_v1",
-                "spawn_agent",
-                &spawn_args,
-            ),
-            ev_completed("resp-parent-spawn"),
-        ]),
-    )
-    .await;
-    let child_response = mount_sse_once_match(
-        &server,
-        |request: &Request| {
-            std::str::from_utf8(&request.body).is_ok_and(|body| body.contains(CHILD_PROMPT))
-                && request
-                    .headers
-                    .get("x-openai-subagent")
-                    .and_then(|value| value.to_str().ok())
-                    == Some("collab_spawn")
-        },
-        sse(vec![
-            ev_response_created("resp-child"),
-            ev_assistant_message("msg-child", "child done"),
-            ev_completed("resp-child"),
-        ]),
-    )
-    .await;
-    mount_sse_once_match(
-        &server,
-        |request: &Request| {
-            std::str::from_utf8(&request.body).is_ok_and(|body| body.contains(SPAWN_CALL_ID))
-                && !request.headers.contains_key("x-openai-subagent")
-        },
-        sse(vec![
-            ev_response_created("resp-parent-complete"),
-            ev_assistant_message("msg-parent", "parent done"),
-            ev_completed("resp-parent-complete"),
-        ]),
-    )
-    .await;
-
     let observed_sources = Arc::new(Mutex::new(Vec::new()));
     let mut extensions = ExtensionRegistryBuilder::<Config>::new();
     extensions.mcp_server_contributor(Arc::new(SessionSourceMcpContributor {
@@ -399,17 +345,15 @@ async fn root_and_spawned_subagent_receive_distinct_mcp_session_sources() -> Res
     }));
     let test = core_test_support::test_codex::test_codex()
         .with_extensions(Arc::new(extensions.build()))
+        .with_config(|config| {
+            config
+                .features
+                .enable(Feature::MultiAgentV2)
+                .expect("enable workers");
+        })
         .build(&server)
         .await?;
-
-    test.submit_turn(PARENT_PROMPT).await?;
-    tokio::time::timeout(Duration::from_secs(/*secs*/ 10), async {
-        while child_response.requests().is_empty() {
-            tokio::time::sleep(Duration::from_millis(/*millis*/ 10)).await;
-        }
-    })
-    .await?;
-
+    add_worker(&test, &test.codex, "worker").await?;
     let observed_sources = observed_sources
         .lock()
         .expect("observed sources lock should not be poisoned");

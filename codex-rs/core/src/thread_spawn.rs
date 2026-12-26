@@ -1,17 +1,12 @@
-//! Shared native MAv2 child preparation and spawning.
+//! Prepares a native MAv2 child from the settings that a step captured.
 //!
-//! Callers supply captured step settings; the configured agent backend owns child lifetimes.
+//! The caller starts the child and owns its lifetime.
 
-use crate::agent::api::AgentInput;
-use crate::agent::api::SpawnRequest;
 use crate::agent::child_config::SpawnConfigOptions;
-use crate::agent::child_config::SpawnConfigVersion;
 use crate::agent::child_config::prepare_agent_spawn_config;
 use crate::agent::helper_daybreak::turn::explicit_program_for_spawn;
 use crate::agent::next_thread_spawn_depth;
-use crate::agent::types::AgentMessage;
 use crate::agent::types::LiveAgent;
-use crate::agent::types::MessageDeliveryMode;
 use crate::agent::types::SpawnAgentForkMode;
 use crate::agent::types::SpawnAgentOptions;
 use crate::agent::types::SpawnProgramSource;
@@ -27,7 +22,6 @@ use codex_protocol::error::CodexErr;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
-use codex_tool_call_id::ToolCallId;
 
 /// Child creation options; omitted overrides retain native MAv2 inheritance and role rules.
 pub struct ThreadCreateRequest {
@@ -38,44 +32,6 @@ pub struct ThreadCreateRequest {
     pub model: Option<String>,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub service_tier: Option<String>,
-}
-
-pub(crate) struct ThreadSpawnRequest {
-    pub task_name: String,
-    /// Explicit encoding: hosts normally provide plaintext; native tools can forward ciphertext.
-    pub message: AgentMessage,
-    /// `None` starts fresh; `FullHistory` uses native fork preparation.
-    pub fork_mode: Option<SpawnAgentForkMode>,
-    pub agent_type: Option<String>,
-    pub model: Option<String>,
-    pub reasoning_effort: Option<ReasoningEffort>,
-    pub service_tier: Option<String>,
-}
-
-impl ThreadSpawnRequest {
-    pub(crate) fn into_parts(
-        self,
-    ) -> Result<(ThreadCreateRequest, AgentMessage), ThreadSpawnError> {
-        let message_text = match &self.message {
-            AgentMessage::Plaintext(text) | AgentMessage::Encrypted(text) => text,
-        };
-        if message_text.trim().is_empty() {
-            return Err(ThreadSpawnError::Preparation(
-                "Empty message can't be sent to an agent".to_string(),
-            ));
-        }
-        Ok((
-            ThreadCreateRequest {
-                task_name: self.task_name,
-                fork_mode: self.fork_mode,
-                agent_type: self.agent_type,
-                model: self.model,
-                reasoning_effort: self.reasoning_effort,
-                service_tier: self.service_tier,
-            },
-            self.message,
-        ))
-    }
 }
 
 pub(crate) struct ChildSpawnSettings {
@@ -91,61 +47,13 @@ pub struct ThreadSpawnResult {
     pub task_name: AgentPath,
 }
 
-/// Separates preparation errors from backend failures to preserve native tool error reporting.
+/// Separates preparation errors, which the caller can correct, from backend failures.
 #[derive(Debug, thiserror::Error)]
 pub enum ThreadSpawnError {
     #[error("{0}")]
     Preparation(String),
     #[error(transparent)]
     Backend(#[from] CodexErr),
-}
-
-pub(crate) async fn spawn(
-    session: &Session,
-    step_context: &StepContext,
-    call_id: &ToolCallId,
-    request: ThreadSpawnRequest,
-    environment_ids: Option<Vec<String>>,
-) -> Result<ThreadSpawnResult, ThreadSpawnError> {
-    let (request, message) = request.into_parts()?;
-    let (mut settings, task_name) = prepare(session, step_context, call_id, request).await?;
-    if let Some(ids) = environment_ids {
-        let selected = step_context
-            .inherited_environments
-            .select_for_child(&ids)
-            .map_err(ThreadSpawnError::Preparation)?;
-        settings.options.environments = Some(selected);
-        settings.config.spawn_environment_ids = Some(ids);
-    }
-    let request = SpawnRequest {
-        caller: session.thread_id,
-        config: settings.config,
-        input: AgentInput::Message {
-            message,
-            mode: MessageDeliveryMode::TriggerTurn,
-            source_tool_call_id: session
-                .services
-                .rollout_thread_trace
-                .is_enabled()
-                .then(|| call_id.clone()),
-        },
-        source: settings.source,
-        options: settings.options,
-    };
-    let (agent, config) = session.services.agent_control.spawn(request).await?;
-    step_context
-        .turn
-        .session_telemetry
-        .record_multi_agent_spawned(
-            session.session_id(),
-            &step_context.turn.sub_id,
-            agent.thread_id,
-        );
-    Ok(ThreadSpawnResult {
-        agent,
-        config,
-        task_name,
-    })
 }
 
 /// Prepare the native child settings without choosing its coordination backend.
@@ -172,7 +80,6 @@ pub(crate) async fn prepare(
         session,
         step_context,
         SpawnConfigOptions {
-            version: SpawnConfigVersion::V2,
             full_history_fork: matches!(fork_mode, Some(SpawnAgentForkMode::FullHistory)),
             role_name,
             model: model.as_deref(),

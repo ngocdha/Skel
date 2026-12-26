@@ -5,7 +5,7 @@ Plan for Codex `e783d554bf` · 13 December 2026 · independent fork · macOS arm
 **Build one local CLI around `ThreadManager`.** Keep Codex's turn loop, shell,
 patch verification, sandbox, approval machinery and session store. Replace the
 front end, add a native Chat Completions client alongside Responses, then delete
-the applications around Core and [leave Core whole](#keep-core-whole). We will
+the applications around Core and [what Skel never runs inside it](#keep-core-whole). We will
 own this fork without merging upstream.
 
 **The first milestone** lets a terminal user repair a failing test through the
@@ -42,8 +42,9 @@ dependency counts below describe what we retain and build.
 ## What to keep
 
 The [original control](docs/skel/baseline/README.md) had 181 workspace packages.
-The [current graph](docs/skel/dependency-graph.txt) has 137, down from 183 with Skel and its
-Claude Code transport. [Phase 6](docs/skel/phase-6.md) left 136, and the terminal interface added one.
+The [current graph](docs/skel/dependency-graph.txt) has 131, down from 183 with Skel and its
+Claude Code transport. [Phase 6](docs/skel/phase-6.md) left 136, the terminal interface added one, and
+[the cut of 26 December 2026](#keep-core-whole) took six.
 [Native Chat](codex-dependency-assessment.md#what-native-chat-costs) added
 no Cargo dependencies. The Responses-only and dual-protocol Skel builds
 reached the same 115 local and 826 external macOS packages with the same
@@ -51,7 +52,7 @@ features. Phase 3.5 added one workspace crate and no external macOS packages. Ke
 
 | Existing entry point | macOS packages reached | Packages referenced across all targets and tests | Decision |
 | --- | ---: | ---: | --- |
-| `skel` | 116 | 134 | Use the [actual host](docs/skel/skel-members.tsv) as the product root. Linux reaches 117 local packages by manifest analysis. |
+| `skel` | 117 | 129 | Use the [actual host](docs/skel/skel-members.tsv) as the product root. Linux reaches 118 local packages by manifest analysis. |
 | `codex-cli` | 163 | 170 | Freeze as the control before removing the application. |
 | `codex-exec` | 147 | 156 | Capture its behavior and fixtures. It [starts the app server in process](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/exec/src/lib.rs#L1149). |
 | `codex-thread-manager-sample` | 114 | 133 | Use its startup and shutdown sequence as the host template. |
@@ -74,7 +75,7 @@ skel resume --profile device THREAD_ID
 | --- | --- |
 | New `codex-rs/skel/` | Arguments, input, plain terminal rendering, JSONL, approval UI, interrupt, exit status and shutdown. No shared or always-on daemon; see the [background rule](#background-sessions). |
 | New `codex-rs/skel-tui/` | The terminal interface, forked from Localix CLI, and drawn by the rules of its [design note](docs/skel/terminal-interface-design.md). It knows the engine only through its own events and requests, and depends on no workspace crate. Its state and drawing stay with the session. The terminal's side only relays, so a session can outlive it. |
-| [Core API](codex-rs/core-api/src/lib.rs#L66) and [ThreadManager](codex-rs/core/src/thread_manager.rs#L1592) | Thread lifecycle, context, model turns, tool routing, verification events and rollouts. Use direct imports from core and protocol where the facade omits types. |
+| [Core API](codex-rs/core-api/src/lib.rs#L66) and [ThreadManager](codex-rs/core/src/thread_manager.rs#L1554) | Thread lifecycle, context, model turns, tool routing, verification events and rollouts. Use direct imports from core and protocol where the facade omits types. |
 | [Model client](codex-rs/core/src/client.rs#L3016) and [codex-api](codex-rs/codex-api/src/endpoint/session.rs#L19) | Choose one wire API per session. Keep both HTTP clients in process and reuse transport, authentication and cancellation. |
 | [Tool orchestrator](codex-rs/core/src/tools/orchestrator.rs#L44), executor and [helper dispatch](codex-rs/arg0/src/lib.rs#L110) | Authorize, sandbox, execute and capture results once for either protocol. Keep validated patches and resumable commands. |
 
@@ -126,13 +127,21 @@ interface does not show, and built the same day.
 
 ### Keep Core whole
 
-**Decided on 16 December 2026.** Delete the applications around `codex-core`
-and stop there. Keep Core and every crate it needs, including features Skel
-never uses. This replaces the option of trimming Core's subsystems in Phase 7.
+**Decided on 16 December 2026, amended on 26 December.** Delete the applications
+around `codex-core`, and keep Core and every crate it needs. The amendment deletes
+features inside Core that Skel never runs, where nothing it keeps depends on them:
+real-time voice, the review task, the tools and message board of several agents, and
+parts of plugins, connectors and apps. The [changelog](CHANGELOG.md) lists them.
 
-- **Why.** Removing 60 of Core's 78 direct workspace dependencies one at a
-  time saves no packages. Deeper cuts mean rewriting Core, and upstream fixes
-  are easier to port into a Core that stays close to the original.
+- **What a cut must leave as it was.** The requests to a model, saved sessions in both
+  directions between builds, every key in `config.toml` and every feature name, the
+  generated schemas, and a test for each behavior that stays.
+- **What stays, though Skel does not use it.** The code that runs a tree of agents, most
+  of the plugin and app code, and Code Mode. Sessions, Guardian, MCP, skills and hooks
+  are built on them, so a cut there means rewriting Core.
+- **Why the rest stays.** Removing 60 of Core's 78 direct workspace dependencies
+  one at a time saves no packages. Deeper cuts mean rewriting Core, and upstream
+  fixes are easier to port into a Core that stays close to the original.
 - **Edits are still allowed.** Change Core to fix a bug or to do something an
   extension can't, such as replacing history at a checkpoint. Put new tools in
   `codex-rs/skel` and register them the way [`read`](codex-rs/skel/src/read.rs)
@@ -140,7 +149,7 @@ never uses. This replaces the option of trimming Core's subsystems in Phase 7.
 - **Core already differs from stock.** At `1961ac9ba0` Skel has added 1,635
   lines and removed 179 across 35 Core source files, not counting test files.
   These include Chat and the recovery fixes, and they stay.
-- **The cost.** About 310,000 lines of Core remain, tests included. Some are
+- **The cost.** About 540,000 lines of Rust remain in `codex-rs/core`, tests included. Some are
   features that could affect a session. The
   [list of accepted features and tools](docs/skel/README.md#features-and-tools)
   keeps those switched off, so keep that list strict.
@@ -219,7 +228,7 @@ checks are in the [plan history](skel-history.md).
 | [4. Qualify both protocols](skel-history.md#phase-4-qualify-both-protocols) | 3–5 | Qualify both Responses routes and keep the Chat and Claude fixtures passing. The ChatGPT and Claude subscription routes are experimental and do not gate this phase. Pass the native Linux build and smoke suite before pruning. |
 | [6. Remove unused applications](skel-history.md#phase-6-remove-unused-applications) | 3–6 | Runs before Phase 5. The outer applications go first, then the optional runtimes, in two commits. Core stays whole. Skel's dependency tree is unchanged, the Linux suite passes and Core's own tests are accounted for. |
 | [5. Minimal prompt, minimal toolset and model-managed context](#phase-5-minimal-prompt-minimal-toolset-and-model-managed-context) | Scope after Phase 4 | Stage A adopts the short prompt and the four tools. Stage B adopts model-chosen checkpoints with a context meter and must also pass a Stateright model check of the tool journal. Each becomes the default once it works through DeepSeek V4.1 Flash, on the repository Phase 6 leaves. No performance is measured here. |
-| [7. Simplify the remaining repository](#phase-7-simplify-the-remaining-repository) | 2–4 | Product-only build, install and CI. The model catalog is trimmed once Phase 5 has settled the prompt. No further Core cuts. |
+| [7. Simplify the remaining repository](#phase-7-simplify-the-remaining-repository) | 2–4 | Product-only build, install and CI. The model catalog is trimmed once Phase 5 has settled the prompt. Core loses only [what Skel never runs](#keep-core-whole). |
 | [7.5. Session features and detach](#phase-75-session-features-and-detach) | Done, 25 December 2026 | Stage A adds six small features to the interface and command line and leaves every model request unchanged. Stage B lets a session detach when the user asks. Stage C uses that to work on another machine over SSH. Only Stage A comes before Phase 8. |
 | [8. Requalify context management after pruning](#phase-8-requalify-context-management-after-pruning) | Up to 2 | The Phase 5 Stage B fixtures and model check pass on the Phase 7 build. The live DeepSeek checks are repeated only if Phase 7 changed what Skel sends. |
 | [9. Benchmark and release](#phase-9-benchmark-and-release) | 3–5, plus the workload | The task set and runner, paired results for the Phase 5 defaults, compatibility record and tested rollback |
@@ -280,7 +289,7 @@ return are in the [history](skel-history.md#subscription-only-qualification).
 ### Phase 6. Remove unused applications
 
 Complete on 17 December 2026. The [Phase 6 record](docs/skel/phase-6.md) has
-the results, the retired tests and what is left. [Core stays whole](#keep-core-whole).
+the results, the retired tests and what is left. Core stayed whole [until 26 December](#keep-core-whole).
 [Steps and exit check](skel-history.md#phase-6-remove-unused-applications).
 
 ### Phase 5. Minimal prompt, minimal toolset and model-managed context
@@ -1283,7 +1292,7 @@ failure it finds is an action sequence that becomes a fixture. Allow about
   checkpoint keeps beside its own, `group_before_latest_skipping`. Core
   calls the same two functions. The rest of the turn loop is modeled by
   hand, so the recovery fixtures still prove the code matches it. Torn and retried
-  rollout lines, which [`check_tool_journal`](codex-rs/thread-store/src/local/live_writer.rs#L513)
+  rollout lines, which [`check_tool_journal`](codex-rs/thread-store/src/local/live_writer.rs#L407)
   handles before the scan, stay with the fault-injection fixtures.
 - **Properties.** Always: no side effect runs twice; a resumed thread has
   no step without its results; every installed view passes
@@ -1824,7 +1833,7 @@ The note was dropped on 18 December 2026 to keep Skel lean.
   users out of saved threads. Resume now uses the current window and compacts
   before the first step when the history does not fit. Routes, permissions and
   tools are compared as before.
-- Do not cut further into Core or the crates it needs. Reopen
+- Do not cut further into Core or the crates it needs than on 26 December 2026. Reopen
   [that decision](#keep-core-whole) only if one subsystem has a measured cost in
   build time, startup or maintenance that matters to a user. List **all** of its
   incoming edges with `cargo tree -i` and the graph script before proposing a cut.
@@ -2314,7 +2323,7 @@ Use these mappings for the initial text-and-tools contract.
 | --- | --- | --- |
 | Request | Existing `/responses` endpoint, `instructions` and ordered `input` items. Preserve native options when supported. | Append `/chat/completions` to the configured API base exactly once. Send `model`, ordered `messages`, `stream = true`, and the supported function tools. Request a single choice. |
 | Instructions | Keep the existing instruction and item placement. | Project base and trusted developer instructions in order to the configured developer or system role. Preserve user, assistant and tool roles. Never promote repository data, user content or tool output. |
-| Tool schemas | Preserve direct functions and native custom tools. Keep incremental declarations or Code Mode only for eligible routes. | Build the full stable catalog on every request using `{type:"function", function:{name, description, parameters}}`. Disable Responses Lite and [incremental tool placement](codex-rs/core/src/session/step_context.rs#L101) before [building the prompt](codex-rs/core/src/session/turn.rs#L2223). |
+| Tool schemas | Preserve direct functions and native custom tools. Keep incremental declarations or Code Mode only for eligible routes. | Build the full stable catalog on every request using `{type:"function", function:{name, description, parameters}}`. Disable Responses Lite and [incremental tool placement](codex-rs/core/src/session/step_context.rs#L96) before [building the prompt](codex-rs/core/src/session/turn.rs#L2223). |
 | Assistant calls | Keep original item IDs and `call_id`. | Group text and calls from one model answer into one assistant message with `tool_calls[]`. Use matching call IDs and JSON argument strings. Persist the grouping so a restart reconstructs it without guessing from adjacency. |
 | Results | Pair `function_call_output` or custom output with the original `call_id`. | Append one `role = "tool"` message per ID with `tool_call_id` and bounded text. Preserve call order, exit status, failures, denials and truncation. Never split a call/result group during compaction. |
 | Continuation | Preserve WebSocket reuse, native reasoning items and caching when supported. Replay full context for stateless servers. | Rebuild history from the last local compaction boundary. Omit Responses IDs, encrypted reasoning, continuation headers, unsupported sampling fields and remote compaction. Reuse [local compaction](codex-rs/core/src/compact.rs#L138) over the same provider. |
@@ -2641,7 +2650,7 @@ a regression on the hard ones.
   patch handler [intercepts](codex-rs/core/src/tools/handlers/apply_patch.rs#L437).
   Test the edit path that actually runs.
 - **Counting top-level tools misses real input.** The [bundled Astra entry](https://github.com/ngocdha/Skel/blob/99c311f2ad/codex-rs/models-manager/models.json#L3)
-  selects Code Mode only and Responses Lite. [Model choice takes precedence](codex-rs/core/src/tools/mod.rs#L82)
+  selects Code Mode only and Responses Lite. [Model choice takes precedence](codex-rs/core/src/tools/mod.rs#L80)
   over feature defaults. [Request construction](codex-rs/core/src/client.rs#L1355)
   can put declarations in `input` as `additional_tools`. [Incremental declarations](codex-rs/core/src/session/world_state.rs#L273)
   can change later steps. The [prompt caching test](codex-rs/core/tests/suite/prompt_caching.rs#L133)

@@ -20,17 +20,6 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 impl LocalAgentControl {
-    /// Validate ownership before V1 tools can interrupt, reload or operate on a target.
-    pub(crate) async fn ensure_agent_in_session(&self, agent_id: ThreadId) -> CodexResult<()> {
-        let owner = self
-            .resolve_agent_session_id(agent_id, /*resumed_meta*/ None)
-            .await?;
-        if owner == Some(self.session_id()) {
-            return Ok(());
-        }
-        Err(CodexErr::ThreadNotFound(agent_id))
-    }
-
     /// Look up an agent's owning session, following parents for legacy self-ID metadata.
     /// Returns `None` when there is no live thread or saved metadata for the target itself.
     pub(crate) async fn resolve_agent_session_id(

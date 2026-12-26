@@ -1625,23 +1625,6 @@ impl PluginsManager {
         )
     }
 
-    pub async fn build_and_cache_remote_installed_plugin_marketplaces(
-        &self,
-        config: &PluginsConfigInput,
-        auth: Option<&CodexAuth>,
-        visible_marketplaces: &[&str],
-        on_effective_plugins_changed: Option<EffectivePluginsChangedCallback>,
-    ) -> Result<Vec<crate::remote::RemoteMarketplace>, RemotePluginCatalogError> {
-        self.build_and_cache_remote_installed_plugin_marketplaces_with_display_assets(
-            config,
-            auth,
-            visible_marketplaces,
-            on_effective_plugins_changed,
-            InstalledPluginDisplayAssets::Include,
-        )
-        .await
-    }
-
     /// Fetch installed runtime metadata without optional display enrichment.
     pub async fn build_and_cache_remote_installed_plugin_marketplaces_with_display_assets(
         &self,

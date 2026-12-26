@@ -7,9 +7,12 @@ use crate::session::step_context::StepContext;
 use crate::session::tests::make_session_and_context;
 use crate::tools::context::ToolPayload;
 use crate::tools::handlers::McpHandler;
+use crate::tools::handlers::extension_tools::ExtensionToolAdapter;
 use crate::tools::registry::CoreToolRuntime;
+use crate::tools::registry::NativeReview;
 use crate::tools::registry::RegisteredTool;
 use crate::tools::registry::ToolExposure;
+use crate::tools::registry::ToolRegistry;
 use crate::tools::spec_plan::append_source_tools;
 use crate::tools::spec_plan::build_core_tool_registry;
 use crate::tools::spec_plan::extension_tool_executors;
@@ -46,53 +49,38 @@ use super::tool_log_payload;
 struct ExtensionEchoContributor;
 
 #[tokio::test]
-async fn build_tool_call_retains_native_evidence_only_for_reviewed_mav2_tools() {
-    for review_enabled in [false, true] {
-        for namespace in [None, Some("team")] {
-            let (_, mut turn) = make_session_and_context().await;
-            turn.multi_agent_version = codex_protocol::protocol::MultiAgentVersion::V2;
-            let config = Arc::make_mut(&mut turn.config);
-            config.multi_agent_v2.tool_namespace = namespace.map(str::to_owned);
-            if review_enabled {
-                config
-                    .features
-                    .enable(codex_features::Feature::GuardianNativeMultiAgentHistory)
-                    .unwrap();
-            } else {
-                config
-                    .features
-                    .disable(codex_features::Feature::GuardianNativeMultiAgentHistory)
-                    .unwrap();
-            }
-            let step = StepContext::for_test(Arc::new(turn));
-            let router = test_tool_router(&step, Vec::new(), Vec::new(), &[]);
-            for (name, mutating) in [
-                ("spawn_agent", true),
-                ("send_message", true),
-                ("followup_task", true),
-                ("interrupt_agent", true),
-                ("list_agents", false),
-                ("wait_agent", false),
-            ] {
-                let item: ResponseItem = serde_json::from_value(json!({
-                    "type": "function_call",
-                    "id": "fc_review",
-                    "call_id": "call-review",
-                    "namespace": namespace,
-                    "name": name,
-                    "arguments": r#"{"message":"opaque-message"}"#,
-                    "encrypted_content": "opaque-replay",
-                    "encrypted_function_args": ["message"],
-                }))
-                .unwrap();
-                let call = router.build_tool_call(&item).unwrap().unwrap();
-                assert_eq!(
-                    call.native_call.as_deref(),
-                    (review_enabled && mutating).then_some(&item),
-                    "{name}, namespace={namespace:?}, review_enabled={review_enabled}",
-                );
-            }
-        }
+async fn build_tool_call_keeps_the_native_call_only_for_a_review() {
+    for review in [NativeReview::Disabled, NativeReview::Required] {
+        let mut registry = ToolRegistry::default();
+        registry.register_trusted_with_native_review(
+            Arc::new(ExtensionToolAdapter::new(Arc::new(ExtensionEchoExecutor))),
+            ToolExposure::Direct,
+            review,
+        );
+        let (_, turn) = make_session_and_context().await;
+        let router = ToolRouter::from_registry(
+            &turn,
+            turn.model_info(),
+            registry,
+            Vec::new(),
+            &Default::default(),
+        );
+        let item: ResponseItem = serde_json::from_value(json!({
+            "type": "function_call",
+            "id": "fc_review",
+            "call_id": "call-review",
+            "namespace": "extension/",
+            "name": "echo",
+            "arguments": r#"{"message":"opaque-message"}"#,
+            "encrypted_content": "opaque-replay",
+            "encrypted_function_args": ["message"],
+        }))
+        .unwrap();
+        let call = router.build_tool_call(&item).unwrap().unwrap();
+        assert_eq!(
+            call.native_call.as_deref(),
+            (review == NativeReview::Required).then_some(&item)
+        );
     }
 }
 
@@ -189,7 +177,6 @@ fn test_tool_router(
         step_context.turn.model_info(),
         &step_context.environments,
         step_context.mcp.as_ref(),
-        /*tool_suggest_candidates*/ None,
         /*wait_for_environment_tool_config*/ None,
     );
     let hosted_specs = append_source_tools(

@@ -1,7 +1,3 @@
-#[path = "plugin_measurement_catalog.rs"]
-mod measurement_catalog;
-pub(crate) use measurement_catalog::fetch_measurement_reference_bundle;
-
 use crate::app_mcp_routing::apply_app_mcp_routing_policy;
 use crate::loader::plugin_app_declarations_from_value;
 use crate::store::PLUGINS_CACHE_DIR;
@@ -33,9 +29,7 @@ use codex_plugin::prompt_safe_plugin_description;
 use codex_plugin_archive_verification::RemotePluginArchiveDownload;
 #[cfg(test)]
 use codex_runtime_agent_instance::RuntimeAuthSlot;
-use codex_utils_absolute_path::AbsolutePathBuf;
 use http::Method;
-use http::StatusCode;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value as JsonValue;
@@ -93,17 +87,9 @@ pub(crate) fn new_with_runtime_auth(
     )
 }
 
-mod account_skills;
 mod catalog_cache;
 mod plugin_capabilities;
 mod remote_installed_plugin_sync;
-mod search;
-
-pub use account_skills::AccountSkill;
-pub use account_skills::fetch_cloud_account_skills;
-pub use account_skills::fetch_cloud_builtin_skill_files;
-pub use account_skills::is_cloud_skill_uri;
-mod share;
 
 #[cfg(test)]
 #[path = "remote_tests.rs"]
@@ -119,24 +105,6 @@ pub use remote_installed_plugin_sync::mark_remote_plugin_cache_mutation_in_fligh
 pub(crate) use remote_installed_plugin_sync::remote_installed_plugin_bundle_sync_gate;
 pub use remote_installed_plugin_sync::sync_remote_installed_plugin_bundles_once;
 pub(crate) use remote_installed_plugin_sync::sync_remote_installed_plugin_bundles_once_with_snapshot;
-pub use search::RemotePluginSearchPage;
-pub use search::RemotePluginSearchRequest;
-pub use search::search_remote_plugins;
-pub use share::RemotePluginShareAccessPolicy;
-
-pub use share::RemotePluginSharePrincipal;
-
-pub use share::RemotePluginShareSaveResult;
-pub use share::RemotePluginShareTarget;
-pub use share::RemotePluginShareTargetRole;
-pub use share::RemotePluginShareUpdateDiscoverability;
-pub use share::RemotePluginShareUpdateTargetsResult;
-pub use share::checkout_remote_plugin_share;
-pub use share::delete_remote_plugin_share;
-pub use share::list_remote_plugin_shares;
-pub use share::load_plugin_share_remote_ids_by_local_path;
-pub use share::save_remote_plugin_share;
-pub use share::update_remote_plugin_share_targets;
 
 const OPENAI_CURATED_REMOTE_COLLECTION_KEY: &str = "vertical";
 const RECOMMENDED_PLUGINS_TIMEOUT: Duration = Duration::from_secs(5);
@@ -252,10 +220,12 @@ pub struct RemotePluginShareContext {
     pub can_publish_to_workspace: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct RemotePluginShareSummary {
-    pub summary: RemotePluginSummary,
-    pub local_plugin_path: Option<AbsolutePathBuf>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemotePluginSharePrincipal {
+    pub principal_type: RemotePluginSharePrincipalType,
+    pub principal_id: String,
+    pub role: RemotePluginSharePrincipalRole,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -625,46 +595,6 @@ pub async fn fetch_recommended_plugins(
         .timeout(RECOMMENDED_PLUGINS_TIMEOUT);
     let response: RecommendedPluginsResponse = send_and_decode(request, &url).await?;
     Ok(recommended_plugins_mode(response))
-}
-
-#[instrument(level = "trace", skip_all)]
-pub(crate) async fn fetch_recommended_plugin_install_metadata(
-    config: &RemotePluginServiceConfig,
-    auth: Option<&CodexAuth>,
-    plugin_id: &str,
-) -> Result<Option<Vec<String>>, RemotePluginCatalogError> {
-    let auth = ensure_chatgpt_auth(auth)?;
-    let plugin = match fetch_plugin_detail_with_timeout(
-        config,
-        auth,
-        plugin_id,
-        /*include_download_urls*/ false,
-        RECOMMENDED_PLUGINS_TIMEOUT,
-    )
-    .await
-    {
-        Ok(plugin) => plugin,
-        Err(RemotePluginCatalogError::UnexpectedStatus {
-            status: StatusCode::NOT_FOUND,
-            ..
-        }) => return Ok(None),
-        Err(err) => return Err(err),
-    };
-    if plugin.id != plugin_id {
-        return Err(RemotePluginCatalogError::UnexpectedPluginId {
-            expected: plugin_id.to_string(),
-            actual: plugin.id,
-        });
-    }
-    if plugin.availability != PluginAvailability::Available
-        || plugin.installation_policy != PluginInstallPolicy::Available
-    {
-        return Ok(None);
-    }
-
-    let (app_connector_ids, _) =
-        effective_remote_plugin_apps_and_mcp_servers(&plugin.release, auth);
-    Ok(Some(app_connector_ids))
 }
 
 fn recommended_plugins_mode(response: RecommendedPluginsResponse) -> RecommendedPluginsMode {

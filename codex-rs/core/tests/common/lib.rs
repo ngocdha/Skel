@@ -49,6 +49,7 @@ pub mod streaming_sse;
 pub mod test_codex;
 mod test_environment;
 pub mod tracing;
+pub mod workers;
 
 pub(crate) use test_environment::TestEnvironment;
 pub use test_environment::TestTargetOs;
@@ -270,6 +271,8 @@ pub async fn load_default_config_for_test_with_cloud_config_bundle(
             .disable(feature)
             .expect("test config should allow disabling features");
     }
+    // Skel has no agent tools, so it turns agents off.
+    config.agents_enabled = false;
     config
 }
 
@@ -486,6 +489,30 @@ impl ThreadIdle {
         tokio::time::timeout(std::time::Duration::from_secs(10), idle.0.notified())
             .await
             .expect("thread should become idle after turn completion");
+    }
+}
+
+/// Returns once `codex` has handled every operation submitted before this call.
+/// Also consumes the events sent up to then, so later waits see only newer ones.
+pub async fn wait_for_submissions(codex: &CodexThread) {
+    use codex_protocol::protocol::Op;
+
+    // No turn has this ID, so the operation only answers.
+    let (reply, handled) = tokio::sync::oneshot::channel();
+    codex
+        .submit(Op::InterruptIfNoPendingInput {
+            turn_id: "no-such-turn".to_string(),
+            reply,
+        })
+        .await
+        .expect("submit queue barrier");
+    let interrupted = tokio::time::timeout(tokio::time::Duration::from_secs(10), handled)
+        .await
+        .expect("timeout waiting for the submission queue")
+        .expect("submission loop ended unexpectedly");
+    assert!(!interrupted, "the barrier must not interrupt a turn");
+    for _ in 0..codex.queued_event_count() {
+        codex.next_event().await.expect("stream ended unexpectedly");
     }
 }
 

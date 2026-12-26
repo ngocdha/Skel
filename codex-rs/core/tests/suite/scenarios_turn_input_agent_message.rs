@@ -9,7 +9,6 @@ use codex_features::Feature;
 use codex_protocol::AgentPath;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InterAgentCommunication;
-use codex_protocol::protocol::Op;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 use core_test_support::context_snapshot;
@@ -20,6 +19,7 @@ use core_test_support::streaming_sse::StreamingSseChunk;
 use core_test_support::streaming_sse::start_streaming_sse_server;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
+use core_test_support::wait_for_submissions;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
@@ -145,11 +145,7 @@ async fn agent_followup_preserves_native_boundaries(
             .to_model_input_item(),
         ])
         .await?;
-    child.submit(Op::RealtimeConversationListVoices).await?;
-    wait_for_event(&child, |event| {
-        matches!(event, EventMsg::RealtimeConversationListVoicesResponse(_))
-    })
-    .await;
+    wait_for_submissions(&child).await;
     let message = |text: &str| {
         TurnInputRequest::new(TurnInput::InterAgentCommunication(
             InterAgentCommunication::new(

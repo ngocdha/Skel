@@ -15,7 +15,6 @@ use std::time::Duration;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
-use codex_agent_graph_store::AgentGraphStore;
 use codex_analytics::AnalyticsEventsClient;
 use codex_attachment_store::AttachmentStore;
 use codex_config::CloudConfigBundleLoader;
@@ -66,7 +65,6 @@ use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EnvironmentConfig;
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::EventMsg;
-use codex_protocol::protocol::RealtimeConversationVersion as RealtimeWsVersion;
 use codex_protocol::protocol::SandboxPolicy;
 use codex_protocol::protocol::SessionConfiguredEvent;
 use codex_protocol::protocol::SessionSource;
@@ -433,7 +431,6 @@ pub struct TestCodexBuilder {
     models_manager: Option<SharedModelsManager>,
     model_catalog_settings: Option<ModelCatalogSettings>,
     thread_store: Option<Arc<dyn ThreadStore>>,
-    agent_graph_store: Option<Arc<dyn AgentGraphStore>>,
     image_store: Arc<dyn AttachmentStore>,
 }
 
@@ -451,11 +448,6 @@ impl TestCodexBuilder {
 
     pub fn with_thread_store(mut self, thread_store: Arc<dyn ThreadStore>) -> Self {
         self.thread_store = Some(thread_store);
-        self
-    }
-
-    pub fn with_agent_graph_store(mut self, agent_graph_store: Arc<dyn AgentGraphStore>) -> Self {
-        self.agent_graph_store = Some(agent_graph_store);
         self
     }
 
@@ -744,8 +736,6 @@ impl TestCodexBuilder {
         };
         self.config_mutators.push(Box::new(move |config| {
             config.model_provider.supports_websockets = true;
-            config.experimental_realtime_ws_model = Some("realtime-test-model".to_string());
-            config.realtime.version = RealtimeWsVersion::V1;
         }));
         let test_env = TestEnv::local().await?;
         Box::pin(self.build_with_home_and_base_url(
@@ -879,21 +869,10 @@ impl TestCodexBuilder {
         environment_manager: Arc<codex_exec_server::EnvironmentManager>,
     ) -> anyhow::Result<TestCodex> {
         let state_db = codex_core::init_state_db(&config).await;
-        let thread_store = self.thread_store.clone().unwrap_or_else(|| {
-            let sqlite = config.sqlite_config().clone();
-            ThreadStoreBuilder::from_config(&config, state_db.clone())
-                .with_additional_cleanup(move |thread_ids| {
-                    let sqlite = sqlite.clone();
-                    Box::pin(async move {
-                        codex_agent_message_board_host::delete_agent_message_boards(
-                            &sqlite,
-                            &thread_ids,
-                        )
-                        .await
-                    })
-                })
-                .build()
-        });
+        let thread_store = self
+            .thread_store
+            .clone()
+            .unwrap_or_else(|| ThreadStoreBuilder::from_config(&config, state_db.clone()).build());
         let installation_id = resolve_installation_id(&config.codex_home).await?;
         let user_instructions_provider =
             self.user_instructions_provider.clone().unwrap_or_else(|| {
@@ -921,10 +900,6 @@ impl TestCodexBuilder {
         );
         let thread_manager = Arc::new_cyclic(|manager| {
             let mut extensions = self.extensions.to_builder();
-            codex_agent_message_board_host::install_agent_message_board(
-                &mut extensions,
-                manager.clone(),
-            );
             if config.features.enabled(Feature::GuardianV2) {
                 codex_guardian_v2::install(&mut extensions, auth_manager.clone(), manager.clone());
             } else {
@@ -941,9 +916,7 @@ impl TestCodexBuilder {
                 self.analytics_events_client.clone(),
                 Arc::clone(&self.image_store),
                 Arc::clone(&thread_store),
-                self.agent_graph_store.clone().or_else(|| {
-                    codex_core::local_agent_graph_store_from_state_db(state_db.as_ref())
-                }),
+                codex_core::local_agent_graph_store_from_state_db(state_db.as_ref()),
                 /*attestation_provider*/ None,
                 /*external_time_provider*/ self.external_time_provider.clone(),
             );
@@ -1637,7 +1610,6 @@ pub fn test_codex() -> TestCodexBuilder {
         models_manager: None,
         model_catalog_settings: None,
         thread_store: None,
-        agent_graph_store: None,
         image_store: codex_core::passthrough_image_store(),
     }
 }

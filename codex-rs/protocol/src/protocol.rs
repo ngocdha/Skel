@@ -3,7 +3,6 @@
 //! Uses a SQ (Submission Queue) / EQ (Event Queue) pattern to asynchronously communicate
 //! between user and agent.
 
-use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::fmt;
@@ -12,7 +11,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
-use std::time::SystemTime;
 
 use strum_macros::EnumIter;
 
@@ -83,7 +81,6 @@ use serde_with::serde_as;
 use strum_macros::Display;
 use strum_macros::IntoStaticStr;
 use tokio::sync::oneshot;
-use tokio::sync::watch;
 use tracing::error;
 use ts_rs::TS;
 
@@ -148,7 +145,6 @@ pub const COLLABORATION_MODE_CLOSE_TAG: &str = "</collaboration_mode>";
 pub const MULTI_AGENT_MODE_OPEN_TAG: &str = "<multi_agent_mode>";
 pub const MULTI_AGENT_MODE_CLOSE_TAG: &str = "</multi_agent_mode>";
 pub const REALTIME_CONVERSATION_OPEN_TAG: &str = "<realtime_conversation>";
-pub const REALTIME_CONVERSATION_CLOSE_TAG: &str = "</realtime_conversation>";
 pub const CONTEXT_WINDOW_OPEN_TAG: &str = "<context_window>";
 pub const CONTEXT_WINDOW_CLOSE_TAG: &str = "</context_window>";
 pub const CONTEXT_WINDOW_GUIDANCE_OPEN_TAG: &str = "<context_window_guidance>";
@@ -182,112 +178,6 @@ pub struct W3cTraceContext {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub tracestate: Option<String>,
-}
-
-#[derive(Clone, PartialEq)]
-pub struct ConversationStartParams {
-    /// Whether Codex response handoffs are managed through explicit client append calls.
-    pub client_managed_handoffs: bool,
-    /// Whether a realtime V3 delegation produces an acknowledgement filler.
-    /// `None` preserves the Realtime API's default behavior.
-    pub delegation_ack_filler: Option<bool>,
-    /// Whether to route any remaining transcript tail through Codex when the session ends.
-    /// TODO: Remove this rollout knob once transcript-tail flushing is always enabled.
-    pub flush_transcript_tail_on_session_end: bool,
-    /// Sends automatic Codex responses as realtime conversation items instead of handoff appends.
-    pub codex_responses_as_items: bool,
-    /// Optional prefix added to automatic Codex response items when `codex_responses_as_items` is set.
-    pub codex_response_item_prefix: Option<String>,
-    /// Selects how automatic Codex handoffs are routed in Frameless Bidi sessions.
-    /// Realtime V1 and V2 ignore this setting.
-    pub codex_response_handoff_mode: CodexResponseHandoffMode,
-    /// Relays public reasoning summaries as quiet context for realtime V3 delegations.
-    pub backend_reasoning_status: bool,
-    /// Optional client-selected BEM prefixes keyed by `analysis`, `commentary`, and `final`.
-    pub codex_response_handoff_channel_prefixes: Option<BTreeMap<String, Vec<String>>>,
-    /// Overrides the configured realtime model for this session only.
-    pub model: Option<String>,
-    /// Selects whether the realtime session should produce text or audio output.
-    pub output_modality: RealtimeOutputModality,
-    /// Whether to append Codex's startup context to the realtime backend prompt.
-    pub include_startup_context: bool,
-    /// Complete role-bearing text items to include in the initial realtime session history.
-    pub initial_items: Vec<ConversationTextParams>,
-    /// Developer instructions given to Codex when this realtime session starts.
-    pub realtime_start_instructions: Option<String>,
-    /// Developer instructions given to Codex when this realtime session ends.
-    pub realtime_end_instructions: Option<String>,
-    pub prompt: Option<Option<String>>,
-    pub realtime_session_id: Option<String>,
-    /// Client-generated identifier for the product voice session. This is distinct from the
-    /// Realtime API session identifier.
-    pub voice_session_id: Option<String>,
-    pub transport: Option<ConversationStartTransport>,
-    /// Overrides the configured realtime protocol version for this session only.
-    pub version: Option<RealtimeConversationVersion>,
-}
-
-/// Authentication selected by the embedding host for an existing call.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum RealtimeExistingCallAuth {
-    /// Use the model provider's authentication and runtime destination checks.
-    #[default]
-    ModelProvider,
-    /// Use the selected auth manager's external headers and the host's transport.
-    /// The trusted host must authorize the destination, call owner, and calling
-    /// workload before selecting this mode. Never derive it from a client URL.
-    ExternalHeaders,
-}
-
-/// Controls connection admission and authentication for an in-process attachment.
-#[derive(Debug, Clone, Default)]
-pub struct RealtimeAttachmentOptions {
-    /// Set the watch to `true` to cancel a pending connection.
-    /// Dropping the sender while its value is `false` lets the attempt continue.
-    pub cancel: Option<watch::Receiver<bool>>,
-    /// Optional caller deadline for publishing the connection. Cleanup can finish later.
-    pub start_before: Option<SystemTime>,
-    /// Applies only to existing calls; external headers require an explicit host-selected URL.
-    pub existing_call_auth: RealtimeExistingCallAuth,
-    /// Let host extensions attribute accepted handoffs to this existing media call.
-    /// Set only when the host selected a trusted endpoint that authenticates the
-    /// attachment to the exact call. Never opt in from public request parameters.
-    pub attest_realtime_origin: bool,
-}
-
-/// A caller-owned realtime sideband. Dropping either direction seals input and ends
-/// the attachment after accepted messages drain. The caller supplies bounded channels
-/// and one complete JSON message per item.
-#[derive(Debug)]
-pub struct RealtimeSidebandTransport {
-    pub incoming: tokio::sync::mpsc::Receiver<String>,
-    pub outgoing: tokio::sync::mpsc::Sender<String>,
-}
-
-impl fmt::Debug for ConversationStartParams {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Text, instructions, and transport endpoints can contain credentials.
-        f.debug_struct("ConversationStartParams")
-            .field("output_modality", &self.output_modality)
-            .field("initial_items_count", &self.initial_items.len())
-            .field("version", &self.version)
-            .finish_non_exhaustive()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum ConversationStartTransport {
-    Websocket,
-    Webrtc {
-        sdp: String,
-    },
-    ExistingCall {
-        call_id: String,
-        /// Endpoint selected by the embedding runtime for this call's sideband.
-        /// This is an in-process override, not a client-supplied API parameter.
-        /// `None` uses the configured endpoint or the default public API.
-        sideband_base_url: Option<String>,
-    },
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
@@ -351,66 +241,6 @@ pub struct RealtimeVoicesList {
     pub v3: Vec<RealtimeVoice>,
     pub default_v1: RealtimeVoice,
     pub default_v2: RealtimeVoice,
-}
-
-impl RealtimeVoicesList {
-    pub fn builtin() -> Self {
-        Self {
-            v1: vec![
-                RealtimeVoice::Juniper,
-                RealtimeVoice::Maple,
-                RealtimeVoice::Spruce,
-                RealtimeVoice::Ember,
-                RealtimeVoice::Vale,
-                RealtimeVoice::Breeze,
-                RealtimeVoice::Arbor,
-                RealtimeVoice::Sol,
-                RealtimeVoice::Cove,
-            ],
-            v2: vec![
-                RealtimeVoice::Alloy,
-                RealtimeVoice::Ash,
-                RealtimeVoice::Ballad,
-                RealtimeVoice::Coral,
-                RealtimeVoice::Echo,
-                RealtimeVoice::Sage,
-                RealtimeVoice::Shimmer,
-                RealtimeVoice::Verse,
-                RealtimeVoice::Marin,
-                RealtimeVoice::Cedar,
-            ],
-            v3: vec![
-                RealtimeVoice::Juniper,
-                RealtimeVoice::Maple,
-                RealtimeVoice::Spruce,
-                RealtimeVoice::Ember,
-                RealtimeVoice::Vale,
-                RealtimeVoice::Breeze,
-                RealtimeVoice::Arbor,
-                RealtimeVoice::Sol,
-                RealtimeVoice::Cove,
-                RealtimeVoice::Marin,
-                RealtimeVoice::Aube,
-                RealtimeVoice::Bubbie,
-                RealtimeVoice::Haetsal,
-                RealtimeVoice::Hanul,
-                RealtimeVoice::Himari,
-                RealtimeVoice::Leher,
-                RealtimeVoice::Miko,
-                RealtimeVoice::Neer,
-                RealtimeVoice::Porto,
-                RealtimeVoice::Rindo,
-                RealtimeVoice::Rio,
-                RealtimeVoice::Rivage,
-                RealtimeVoice::Selva,
-                RealtimeVoice::Sonna,
-                RealtimeVoice::Tinta,
-                RealtimeVoice::Viola,
-            ],
-            default_v1: RealtimeVoice::Cove,
-            default_v2: RealtimeVoice::Marin,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema, TS)]
@@ -505,17 +335,6 @@ pub enum RealtimeEvent {
     Error(String),
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct ConversationAudioParams {
-    pub frame: RealtimeAudioFrame,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConversationTextParams {
-    pub text: String,
-    pub role: ConversationTextRole,
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(rename_all = "snake_case")]
@@ -524,11 +343,6 @@ pub enum ConversationTextRole {
     User,
     Developer,
     Assistant,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ConversationSpeechParams {
-    pub text: String,
 }
 
 /// Supported sparse changes to one live task's current settings, regardless of
@@ -719,55 +533,6 @@ pub enum Op {
     /// Use this when callers intentionally want to stop long-lived background shells.
     CleanBackgroundTerminals,
 
-    /// Start a realtime conversation stream.
-    #[debug("RealtimeConversationStart {{ session_id: {:?}, version: {:?}, output_modality: {:?} }}", _0.realtime_session_id, _0.version, _0.output_modality)]
-    RealtimeConversationStart(ConversationStartParams),
-
-    /// Start a realtime conversation and report completion of the connection attempt.
-    /// If cancellation wins, completion acknowledges connection cleanup.
-    RealtimeConversationAttach {
-        params: ConversationStartParams,
-        options: RealtimeAttachmentOptions,
-        reply: oneshot::Sender<CodexResult<()>>,
-    },
-
-    /// Attach an existing call using caller-provided I/O without opening a socket.
-    RealtimeConversationAttachStream {
-        params: ConversationStartParams,
-        transport: RealtimeSidebandTransport,
-        reply: oneshot::Sender<CodexResult<()>>,
-    },
-
-    /// Send audio input to the running realtime conversation stream.
-    #[debug("RealtimeConversationAudio {{ item_id: {:?}, sample_rate: {}, num_channels: {}, samples_per_channel: {:?} }}", _0.frame.item_id, _0.frame.sample_rate, _0.frame.num_channels, _0.frame.samples_per_channel)]
-    RealtimeConversationAudio(ConversationAudioParams),
-
-    /// Send text input to the running realtime conversation stream.
-    #[debug("RealtimeConversationText {{ role: {:?} }}", _0.role)]
-    RealtimeConversationText(ConversationTextParams),
-
-    /// Append speakable text to the running realtime conversation stream.
-    #[debug("RealtimeConversationSpeech")]
-    RealtimeConversationSpeech(ConversationSpeechParams),
-
-    /// Close the running realtime conversation stream.
-    RealtimeConversationClose,
-
-    /// End the identified logical call, including after its transport owner is lost.
-    RealtimeConversationEnd {
-        realtime_session_id: String,
-        reply: oneshot::Sender<CodexResult<()>>,
-    },
-
-    /// Disconnect only the matching transport after earlier start operations finish.
-    RealtimeConversationDetach {
-        realtime_session_id: String,
-        reply: oneshot::Sender<CodexResult<()>>,
-    },
-
-    /// Request the list of voices supported by realtime conversation streams.
-    RealtimeConversationListVoices,
-
     /// Resume an interrupted regular turn.
     #[debug("RecoverTurn {{ requested_settings: {thread_settings:?} }}")]
     RecoverTurn {
@@ -893,18 +658,6 @@ pub enum Op {
     /// model.
     #[debug("SetThreadMemoryMode {{ mode: {mode:?} }}")]
     SetThreadMemoryMode { mode: ThreadMemoryMode },
-
-    /// Request a code review from the agent.
-    #[debug(
-        "Review {{ target: {} }}",
-        match &review_request.target {
-            ReviewTarget::UncommittedChanges => "uncommitted_changes",
-            ReviewTarget::BaseBranch { .. } => "base_branch",
-            ReviewTarget::Commit { .. } => "commit",
-            ReviewTarget::Custom { .. } => "custom",
-        },
-    )]
-    Review { review_request: ReviewRequest },
 
     /// Record that the user approved one retry of a concrete Guardian-denied action.
     // Assessment events are transient; retain the review identity when approving a retry.
@@ -1110,16 +863,6 @@ impl Op {
             Self::InterruptAgent => "interrupt_agent",
             Self::InterruptIfNoPendingInput { .. } => "interrupt_if_no_pending_input",
             Self::CleanBackgroundTerminals => "clean_background_terminals",
-            Self::RealtimeConversationStart(_) => "realtime_conversation_start",
-            Self::RealtimeConversationAttach { .. } => "realtime_conversation_attach",
-            Self::RealtimeConversationAttachStream { .. } => "realtime_conversation_attach_stream",
-            Self::RealtimeConversationAudio(_) => "realtime_conversation_audio",
-            Self::RealtimeConversationText(_) => "realtime_conversation_text",
-            Self::RealtimeConversationSpeech(_) => "realtime_conversation_speech",
-            Self::RealtimeConversationClose => "realtime_conversation_close",
-            Self::RealtimeConversationEnd { .. } => "realtime_conversation_end",
-            Self::RealtimeConversationDetach { .. } => "realtime_conversation_detach",
-            Self::RealtimeConversationListVoices => "realtime_conversation_list_voices",
             Self::RecoverTurn { .. } => "recover_turn",
             Self::SuspendTurnAndShutdown { .. } => "suspend_turn_and_shutdown",
             Self::ThreadSettings { .. } => "thread_settings",
@@ -1136,7 +879,6 @@ impl Op {
             Self::ReloadUserConfig => "reload_user_config",
             Self::Compact => "compact",
             Self::SetThreadMemoryMode { .. } => "set_thread_memory_mode",
-            Self::Review { .. } => "review",
             Self::ApproveGuardianDeniedAction { .. } => "approve_guardian_denied_action",
             Self::Shutdown => "shutdown",
             Self::RunUserShellCommand { .. } => "run_user_shell_command",
@@ -1557,6 +1299,7 @@ pub enum EventMsg {
     /// Warning issued by the guardian automatic approval reviewer.
     GuardianWarning(WarningEvent),
 
+    // Core no longer sends the realtime events. They are part of the rollout schema.
     /// Realtime conversation lifecycle start event.
     RealtimeConversationStarted(RealtimeConversationStartedEvent),
 
@@ -4052,15 +3795,6 @@ pub enum ReviewTarget {
     Custom { instructions: String },
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, JsonSchema, TS)]
-/// Review request sent to the review session.
-pub struct ReviewRequest {
-    pub target: ReviewTarget,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub user_facing_hint: Option<String>,
-}
-
 /// Structured review result produced by a child review session.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, JsonSchema, TS)]
 pub struct ReviewOutputEvent {
@@ -5088,10 +4822,6 @@ pub struct CollabResumeEndEvent {
     /// resume.
     pub status: AgentStatus,
 }
-
-#[cfg(test)]
-#[path = "conversation_start_params_tests.rs"]
-mod conversation_start_params_tests;
 
 #[cfg(test)]
 mod tests {
@@ -6519,41 +6249,6 @@ mod tests {
                 "realtime_session_id": "conv_1",
                 "version": "v2"
             })
-        );
-    }
-
-    #[test]
-    fn realtime_voice_list_is_stable() {
-        assert_eq!(
-            RealtimeVoicesList::builtin(),
-            RealtimeVoicesList {
-                v1: vec![
-                    RealtimeVoice::Juniper,
-                    RealtimeVoice::Maple,
-                    RealtimeVoice::Spruce,
-                    RealtimeVoice::Ember,
-                    RealtimeVoice::Vale,
-                    RealtimeVoice::Breeze,
-                    RealtimeVoice::Arbor,
-                    RealtimeVoice::Sol,
-                    RealtimeVoice::Cove,
-                ],
-                v2: vec![
-                    RealtimeVoice::Alloy,
-                    RealtimeVoice::Ash,
-                    RealtimeVoice::Ballad,
-                    RealtimeVoice::Coral,
-                    RealtimeVoice::Echo,
-                    RealtimeVoice::Sage,
-                    RealtimeVoice::Shimmer,
-                    RealtimeVoice::Verse,
-                    RealtimeVoice::Marin,
-                    RealtimeVoice::Cedar,
-                ],
-                v3: RealtimeVoicesList::builtin().v3,
-                default_v1: RealtimeVoice::Cove,
-                default_v2: RealtimeVoice::Marin,
-            }
         );
     }
 

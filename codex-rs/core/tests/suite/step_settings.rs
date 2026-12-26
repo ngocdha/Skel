@@ -50,7 +50,6 @@ use codex_protocol::openai_models::ModelsResponse;
 use codex_protocol::openai_models::MultiAgentMessages;
 use codex_protocol::openai_models::MultiAgentModeMessages;
 use codex_protocol::openai_models::MultiAgentRoleMessages;
-use codex_protocol::openai_models::MultiAgentToolMessages;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::openai_models::ReasoningEffortPreset;
 use codex_protocol::openai_models::ToolMessage;
@@ -122,8 +121,6 @@ use test_case::test_case;
 use super::rmcp_client::remote_aware_environment_id;
 use super::rmcp_client::remote_aware_stdio_server_bin;
 
-#[path = "step_settings/agent_spawn_tests.rs"]
-mod agent_spawn;
 mod code_mode_notifications;
 mod environment_selection;
 
@@ -2297,26 +2294,6 @@ async fn model_activation_uses_destination_metadata_defaults(
 async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
-    const MULTI_AGENT_TOOLS: [&str; 6] = [
-        "spawn_agent",
-        "send_message",
-        "followup_task",
-        "wait_agent",
-        "interrupt_agent",
-        "list_agents",
-    ];
-
-    let parameters = |model: &str| {
-        json!({
-            "type": "object",
-            "properties": {
-                "target": {"type": "string", "description": format!("Agent on {model}.")},
-                "message": {"type": "string", "encrypted": true},
-            },
-            "required": ["target"],
-            "additionalProperties": false,
-        })
-    };
     let wait_parameters = |model: &str| {
         json!({
             "type": "object",
@@ -2354,17 +2331,6 @@ async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
     .await;
     let test = step_settings_test()
         .with_config(move |config| {
-            config
-                .features
-                .enable(Feature::MultiAgentV2)
-                .expect("test config should allow feature update");
-            config
-                .features
-                .enable(Feature::AgentMessageBoard)
-                .expect("test config should allow channel tools");
-            config.ephemeral = false;
-            config.multi_agent_v2.expose_spawn_agent_model_overrides = false;
-            config.multi_agent_v2.non_code_mode_only = true;
             config.code_mode.disable_in_process_fallback = true;
             for model in &mut config
                 .model_catalog
@@ -2379,12 +2345,6 @@ async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
                 model
                     .experimental_supported_tools
                     .push("send_user_message_async".to_string());
-                let tool_message = |name| {
-                    Some(ToolMessage {
-                        description: Some(format!("{name} description for {}.", model.slug).into()),
-                        parameters: Some(parameters(&model.slug).to_string().into()),
-                    })
-                };
                 model
                     .model_messages
                     .as_mut()
@@ -2395,16 +2355,6 @@ async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
                             format!("Async message description for {}.", model.slug).into(),
                         ),
                         parameters: Some(async_parameters(&model.slug).to_string().into()),
-                    }),
-                    multi_agent: Some(MultiAgentToolMessages {
-                        spawn_agent: tool_message("spawn_agent"),
-                        send_message: tool_message("send_message"),
-                        followup_task: tool_message("followup_task"),
-                        wait_agent: tool_message("wait_agent"),
-                        interrupt_agent: tool_message("interrupt_agent"),
-                        list_agents: tool_message("list_agents"),
-                        post: tool_message("post"),
-                        ..Default::default()
                     }),
                     code_mode: Some(CodeModeToolMessages {
                         exec: Some(ToolMessage {
@@ -2455,23 +2405,12 @@ async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
                     body["tools"].as_array().expect("request tools")
                         .iter().find(|tool| tool["name"] == name).expect(name)
                 };
-                let multi_agent_messages = MULTI_AGENT_TOOLS.map(|name| {
-                    let tool = namespace_child_tool(&body, "collaboration", name).expect(name);
-                    (name.to_string(), json!({
-                        "description": tool["description"].as_str().expect("tool description").trim(),
-                        "parameters": tool["parameters"],
-                    }))
-                }).into_iter().collect::<serde_json::Map<String, Value>>();
-                let channel_post = namespace_child_tool(&body, "collaboration", "post").expect("post");
                 let async_question = namespace_child_tool(&body, "message_user", "request_user_input_async")
                     .expect("async question tool");
                 json!({
                     "model": body["model"],
                     "async_description": async_question["description"],
                     "async_parameters": async_question["parameters"],
-                    "multi_agent_messages": multi_agent_messages,
-                    "channel_post_description": channel_post["description"].as_str().expect("post description").lines().next(),
-                    "channel_post_required": channel_post["parameters"]["required"],
                     "exec_description": tool("exec")["description"],
                     "wait_description": tool("wait")["description"],
                     "wait_parameters": tool("wait")["parameters"],
@@ -2483,15 +2422,6 @@ async fn tool_messages_follow_mid_turn_model_changes() -> Result<()> {
                 "model": model,
                 "async_description": format!("Async message description for {model}."),
                 "async_parameters": async_parameters(model),
-                "multi_agent_messages": MULTI_AGENT_TOOLS
-                    .map(|name| (name.to_string(), json!({
-                        "description": format!("{name} description for {model}."),
-                        "parameters": parameters(model),
-                    })))
-                    .into_iter()
-                    .collect::<serde_json::Map<String, Value>>(),
-                "channel_post_description": format!("post description for {model}."),
-                "channel_post_required": ["text"],
                 "exec_description": format!("Exec description for {model}.\n\nSome deferred nested tools may be omitted from this description. They are still available on the global `tools` object and listed in `ALL_TOOLS`.\nTo find one, filter `ALL_TOOLS` by `name` and `description`.\n\nTool availability can change between calls."),
                 "wait_description": format!("Wait description for {model}."),
                 "wait_parameters": wait_parameters(model),

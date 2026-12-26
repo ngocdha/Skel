@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- Features in Core that Skel never runs are deleted, about 98,000 lines, tests included. This
+  amends the plan's decision to [keep Core whole](skel-plan.md#keep-core-whole). Skel
+  had them switched off, and what it sends to a model is unchanged.
+  - **Real-time voice**: the engine, its endpoint, prompts, history and settings in Core,
+    `codex-api`, `codex-prompts`, `codex-thread-store` and `codex-backend-client`.
+  - **The review task** and the helper thread that ran it. Guardian does not use them and stays.
+  - **The tools with which a model starts and steers other agents**, and their shared message
+    board with its six crates. The code that runs a tree of agents stays, since every
+    session, Guardian and shutdown go through it.
+  - **Parts of plugins, connectors and apps**: the tools that suggest and install plugins,
+    plugin sharing, search, removal and measurements, the lists of connectors, the approval
+    sentences written for ChatGPT apps, and the record of which app call made a widget.
+    The rest is tied to MCP, skills and hooks, and stays.
+  - **Nothing in a Skel home has to change.** Every key in `config.toml` and every feature
+    name is still accepted, though those of the deleted features do nothing. Sessions
+    saved before resume, and an older Skel can resume those saved now. The first resume of
+    an older session saves one extra line, which the model does not see.
+  - **Two rare differences.** A session that stock Codex saved in the middle of a voice call
+    keeps its transcript, but the model is no longer told that the call ended. Under a
+    managed policy that forces apps, plugins and tool suggestions on, with a ChatGPT
+    sign-in, Skel no longer fetches recommended plugins and names them to the model.
+  - The suite now also tests the crates this work changed: `codex-backend-client`,
+    `codex-connectors`, `codex-core-api`, `codex-core-plugins`, `codex-mcp`,
+    `codex-plugin-archive-verification`, `codex-plugin-materialization` and `codex-prompts`.
+    Core's tests run with agents off, as Skel does.
+
 - Backported three upstream Codex fixes on 26 December 2026. Reviewed
   `968b740042..f8cc658d46` (through #70646), and by subject the commits since the fork
   that earlier reviews had left outside the sandbox crates. Future backports should

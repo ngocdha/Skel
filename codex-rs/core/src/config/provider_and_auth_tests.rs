@@ -842,6 +842,34 @@ fn test_resolve_oss_provider_explicit_overrides_global() {
     assert_eq!(result, Some("explicit-provider".to_string()));
 }
 
+/// A Guardian review sees encrypted agent history only if OpenAI serves the reviewed thread.
+/// It gets a worker's encrypted reply only if OpenAI serves the reviewer too.
+#[tokio::test]
+async fn guardian_native_agent_history_requires_openai() {
+    let mut config = test_config().await;
+    for (enabled, provider, reviewer, expected) in [
+        (true, "openai", "openai", (true, true)),
+        (true, "openai", "litellm-hybrid", (true, false)),
+        (false, "openai", "openai", (false, false)),
+        (true, "amazon-bedrock-runtime", "openai", (false, false)),
+        (true, "litellm-hybrid", "openai", (false, false)),
+    ] {
+        config.model_provider_id = provider.to_owned();
+        config
+            .features
+            .set_enabled(Feature::GuardianNativeMultiAgentHistory, enabled)
+            .expect("set the native agent history flag");
+        assert_eq!(
+            (
+                config.guardian_native_multi_agent_history_enabled(),
+                config.guardian_quotes_subagent_replies(reviewer),
+            ),
+            expected,
+            "enabled {enabled}, provider {provider}, reviewer {reviewer}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn declare_apply_patch_holds_except_on_vertex() {
     let mut config = test_config().await;

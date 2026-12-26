@@ -6,7 +6,6 @@ use std::sync::OnceLock;
 use crate::agents_md::LoadedAgentsMd;
 use crate::config::TokenBudgetConfig;
 use crate::environment_selection::TurnEnvironmentSnapshot;
-use crate::realtime_conversation::RealtimeConversationSnapshot;
 use crate::session::step_settings::ResolvedStepSettings;
 use crate::session::turn_context::TurnContext;
 use crate::session::turn_context::TurnEnvironment;
@@ -41,8 +40,6 @@ pub(crate) struct WorkerSelfStop {
 pub(crate) struct StepContext {
     /// Input prefix captured for this normal inference attempt, acknowledged with its output.
     pub(crate) sampled_through_sequence: Option<u64>,
-    /// Input origin frozen when sampling begins; unrelated steers cannot retarget an issued tool.
-    pub(crate) native_realtime_origin: codex_extension_api::NativeRealtimeOrigin,
     /// Only tools from this V3 sampling attempt can stop its automatic follow-up.
     pub(crate) worker_self_stop: Option<Arc<WorkerSelfStop>>,
     /// Final serving value for this invocation; retained by its code cell across waits.
@@ -55,8 +52,6 @@ pub(crate) struct StepContext {
     pub(crate) turn_cancellation: CancellationToken,
     /// Preempts this request and yields its code-mode observations when user input arrives.
     pub(crate) preempt: Option<CancellationToken>,
-    /// Realtime call activity and instructions captured for this sampling request.
-    pub(crate) realtime: RealtimeConversationSnapshot,
     /// One immutable settings version captured before request preparation.
     pub(crate) settings: Arc<ResolvedStepSettings>,
     /// None until the first Plan turn. Carried into replacement context during compaction.
@@ -141,12 +136,10 @@ impl StepContext {
 
     /// Persist the context captured for this request, even after a live update.
     pub(crate) fn to_turn_context_item(&self) -> TurnContextItem {
-        let mut item = self.turn.context_item_with_mode(
+        self.turn.context_item_with_mode(
             self.active_collaboration_mode
                 .map(|_| self.settings.effective_collaboration_mode()),
-        );
-        item.realtime_active = Some(self.realtime.active);
-        item
+        )
     }
 
     pub(crate) fn model_context(&self) -> ModelInvocationContext {

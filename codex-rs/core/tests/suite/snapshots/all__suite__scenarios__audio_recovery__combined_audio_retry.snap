@@ -1,6 +1,5 @@
 ---
 source: core/tests/suite/scenarios_audio_recovery_tests.rs
-assertion_line: 96
 expression: "context_snapshot::format_request_history_snapshot(\"Each combined rejection permanently evicts one historical occurrence. Follow-up and restart keep the same surviving clips.\",\n&requests, &ContextSnapshotOptions::default().rewrite_known_segments(),)"
 ---
 Scenario: Each combined rejection permanently evicts one historical occurrence. Follow-up and restart keep the same surviving clips.
@@ -14,7 +13,6 @@ Scenario: Each combined rejection permanently evicts one historical occurrence. 
     [02] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
@@ -40,7 +38,6 @@ Scenario: Each combined rejection permanently evicts one historical occurrence. 
     [02] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
@@ -63,7 +60,6 @@ Scenario: Each combined rejection permanently evicts one historical occurrence. 
     [02] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>

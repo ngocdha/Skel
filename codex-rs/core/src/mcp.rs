@@ -170,24 +170,6 @@ impl McpManager {
         self.plugins_manager.auth_manager()
     }
 
-    pub fn runtime_auth_for_config(
-        &self,
-        config: &Config,
-    ) -> Option<(
-        codex_runtime_agent_instance::RuntimeAuthSlot,
-        codex_features::RuntimeAuthMode,
-    )> {
-        config
-            .features
-            .enabled(Feature::RuntimeAgentInstances)
-            .then(|| {
-                (
-                    self.plugins_manager.runtime_auth_slot(),
-                    config.runtime_auth_mode,
-                )
-            })
-    }
-
     pub fn codex_apps_tools_cache(&self) -> ConnectorRuntimeManager<ToolInfo> {
         self.codex_apps_tools_cache.clone()
     }

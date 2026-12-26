@@ -13,7 +13,6 @@ use crate::config::Config;
 use crate::config::test_config;
 use crate::session::turn_context::NewTurnContextOptions;
 use crate::session::turn_context::TurnContext;
-use crate::tools::handlers::multi_agents_common::thread_spawn_source;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionRegistryBuilder;
@@ -23,7 +22,12 @@ use codex_extension_api::TurnStartPhase;
 use codex_features::Feature;
 use codex_login::CodexAuth;
 use codex_protocol::openai_models::SavedDaybreakChoice;
+use codex_protocol::protocol::Op;
+use codex_protocol::protocol::SessionSource;
+use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::TurnAbortReason;
+use codex_protocol::protocol::TurnSettingsUpdate;
+use codex_protocol::protocol::TurnSettingsUpdateOutcome;
 use codex_protocol::turn_input::CyberAccessProgram;
 use codex_protocol::turn_input::TurnInputRequest;
 use codex_protocol::turn_input::TurnStartOptions;
@@ -83,14 +87,13 @@ async fn spawn_child(
     program_source: SpawnProgramSource,
 ) -> codex_protocol::error::Result<Arc<CodexThread>> {
     let parent_id = parent.session.thread_id();
-    let source = thread_spawn_source(
-        parent_id,
-        &parent.session_source,
-        next_thread_spawn_depth(&parent.session_source),
-        /*agent_role*/ None,
-        /*task_name*/ None,
-    )
-    .expect("native child source");
+    let source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+        parent_thread_id: parent_id,
+        depth: next_thread_spawn_depth(&parent.session_source),
+        agent_path: None,
+        agent_nickname: None,
+        agent_role: None,
+    });
     let child = parent
         .session
         .services
@@ -160,10 +163,12 @@ async fn paused_helpers(
         }
     }
     config.model_catalog = Some(catalog);
-    config
-        .features
-        .enable(Feature::DaybreakProgramPropagation)
-        .expect("enable propagation");
+    for feature in [
+        Feature::DaybreakProgramPropagation,
+        Feature::StepModelSwitching,
+    ] {
+        config.features.enable(feature).expect("enable feature");
+    }
     let mut manager = ThreadManager::with_models_provider_home_and_state_for_tests(
         CodexAuth::create_dummy_chatgpt_auth_for_testing(),
         config.model_provider.clone(),
@@ -319,6 +324,28 @@ async fn native_spawn_captures_the_saved_choice(
     assert_eq!(saved(child.thread_extension_data()), expected);
     assert_eq!(saved(&child_turn.extension_data), expected);
     assert_eq!(child_turn.cyber_access_program, explicit);
+    if expected.is_some() {
+        // The saved choice was resolved for this model, so the turn keeps it.
+        let (reply, outcome) = tokio::sync::oneshot::channel();
+        child
+            .submit(Op::TurnSettings {
+                turn_id: child_turn.sub_id.clone(),
+                update: TurnSettingsUpdate {
+                    model: Some("another-model".into()),
+                    ..Default::default()
+                },
+                reply,
+            })
+            .await
+            .expect("submit a model change");
+        assert_eq!(
+            outcome.await.expect("answer to the model change"),
+            TurnSettingsUpdateOutcome::Rejected {
+                reason: "Change the model on the next turn when using a saved Daybreak choice"
+                    .into(),
+            }
+        );
+    }
 
     if stored == Some(true) {
         let constructed = child

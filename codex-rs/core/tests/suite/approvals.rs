@@ -5,8 +5,8 @@ use anyhow::Result;
 #[cfg(unix)]
 use codex_config::test_support::CloudConfigBundleFixture;
 use codex_config::types::ApprovalsReviewer;
-use codex_core::CodexThread;
 use codex_core::TurnInputRequest;
+use codex_core::TurnStartOptions;
 use codex_core::config::Constrained;
 use codex_core::config::ThreadStoreConfig;
 use codex_core::sandboxing::SandboxPermissions;
@@ -44,7 +44,6 @@ use core_test_support::responses::ev_apply_patch_custom_tool_call;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_function_call;
-use core_test_support::responses::ev_function_call_with_namespace;
 use core_test_support::responses::ev_response_created;
 use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::mount_sse_once_match;
@@ -58,6 +57,8 @@ use core_test_support::test_codex::test_codex;
 use core_test_support::test_codex::turn_permission_fields;
 use core_test_support::wait_for_event;
 use core_test_support::wait_for_event_with_timeout;
+use core_test_support::workers::add_worker;
+use core_test_support::workers::send_task;
 use pretty_assertions::assert_eq;
 use regex_lite::Regex;
 use serde_json::Value;
@@ -881,27 +882,6 @@ fn body_contains(req: &Request, text: &str) -> bool {
     bytes
         .and_then(|body| String::from_utf8(body).ok())
         .is_some_and(|body| body.contains(text))
-}
-
-async fn wait_for_spawned_thread(test: &TestCodex) -> Result<Arc<CodexThread>> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    loop {
-        let ids = test.thread_manager.list_thread_ids().await;
-        if let Some(thread_id) = ids
-            .iter()
-            .find(|id| **id != test.session_configured.thread_id)
-        {
-            return test
-                .thread_manager
-                .get_thread(*thread_id)
-                .await
-                .map_err(anyhow::Error::from);
-        }
-        if tokio::time::Instant::now() >= deadline {
-            anyhow::bail!("timed out waiting for spawned thread");
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
 }
 
 fn scenarios() -> Vec<ScenarioSpec> {
@@ -2630,7 +2610,7 @@ async fn approving_execpolicy_amendment_persists_policy_and_skips_future_prompts
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn spawned_subagent_execpolicy_amendment_propagates_to_parent_session() -> Result<()> {
+async fn worker_execpolicy_amendment_propagates_to_parent_session() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
@@ -2658,38 +2638,17 @@ async fn spawned_subagent_execpolicy_amendment_propagates_to_parent_session() ->
         config.workspace_roots = config.permissions.workspace_roots().to_vec();
         config
             .features
-            .enable(Feature::Collab)
+            .enable(Feature::MultiAgentV2)
             .expect("test config should allow feature update");
     });
     let test = builder.build(&server).await?;
 
-    const PARENT_PROMPT: &str = "spawn a child that repeats a command";
     const CHILD_PROMPT: &str = "run the same command twice";
-    const SPAWN_CALL_ID: &str = "spawn-child-1";
     const CHILD_CALL_ID_1: &str = "child-touch-1";
     const PARENT_CALL_ID_2: &str = "parent-touch-2";
 
     let child_file = test.cwd.path().join("subagent-allow-prefix.txt");
     let _ = fs::remove_file(&child_file);
-
-    let spawn_args = serde_json::to_string(&json!({
-        "message": CHILD_PROMPT,
-    }))?;
-    mount_sse_once_match(
-        &server,
-        |req: &Request| body_contains(req, PARENT_PROMPT),
-        sse(vec![
-            ev_response_created("resp-parent-1"),
-            ev_function_call_with_namespace(
-                SPAWN_CALL_ID,
-                "multi_agent_v1",
-                "spawn_agent",
-                &spawn_args,
-            ),
-            ev_completed("resp-parent-1"),
-        ]),
-    )
-    .await;
 
     let child_cmd_args = serde_json::to_string(&json!({
         "cmd": "touch subagent-allow-prefix.txt",
@@ -2698,7 +2657,7 @@ async fn spawned_subagent_execpolicy_amendment_propagates_to_parent_session() ->
     }))?;
     mount_sse_once_match(
         &server,
-        |req: &Request| body_contains(req, CHILD_PROMPT) && !body_contains(req, SPAWN_CALL_ID),
+        |req: &Request| body_contains(req, CHILD_PROMPT) && !body_contains(req, CHILD_CALL_ID_1),
         sse(vec![
             ev_response_created("resp-child-1"),
             ev_function_call(CHILD_CALL_ID_1, "exec_command", &child_cmd_args),
@@ -2714,17 +2673,6 @@ async fn spawned_subagent_execpolicy_amendment_propagates_to_parent_session() ->
             ev_response_created("resp-child-2"),
             ev_assistant_message("msg-child-2", "child done"),
             ev_completed("resp-child-2"),
-        ]),
-    )
-    .await;
-
-    mount_sse_once_match(
-        &server,
-        |req: &Request| body_contains(req, SPAWN_CALL_ID),
-        sse(vec![
-            ev_response_created("resp-parent-2"),
-            ev_assistant_message("msg-parent-2", "parent done"),
-            ev_completed("resp-parent-2"),
         ]),
     )
     .await;
@@ -2749,15 +2697,8 @@ async fn spawned_subagent_execpolicy_amendment_propagates_to_parent_session() ->
     )
     .await;
 
-    submit_turn(
-        &test,
-        PARENT_PROMPT,
-        approval_policy,
-        sandbox_policy.clone(),
-    )
-    .await?;
-
-    let child = wait_for_spawned_thread(&test).await?;
+    let child = add_worker(&test, &test.codex, "worker").await?;
+    send_task(&child, CHILD_PROMPT, TurnStartOptions::default()).await?;
     let approval_event = wait_for_event_with_timeout(
         &child,
         |event| {

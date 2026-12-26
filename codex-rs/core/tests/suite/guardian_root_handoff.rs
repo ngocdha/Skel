@@ -3,6 +3,8 @@
 use super::*;
 use codex_core::CodexThread;
 use codex_guardian_context::ContextBudgeting;
+use codex_protocol::protocol::InterAgentCommunication;
+use codex_protocol::turn_input::TurnInput;
 use pretty_assertions::assert_eq;
 
 async fn root_messages(thread: &CodexThread) -> Vec<GuardianRootMessage> {
@@ -24,32 +26,36 @@ async fn root_messages(thread: &CodexThread) -> Vec<GuardianRootMessage> {
         .collect()
 }
 
-async fn handoff(
-    test: &TestCodex,
-    server: &wiremock::MockServer,
-    prompt: &'static str,
-    call_id: &'static str,
+/// Puts a handoff in the root's history. Guardian recognizes recorded calls by name.
+pub(super) async fn record_handoff(
+    root: &CodexThread,
+    call_id: &str,
     tool: &str,
     arguments: Value,
 ) -> Result<()> {
-    let root = test.session_configured.thread_id;
-    mount_sse_once_match(
-        server,
-        move |request: &wiremock::Request| {
-            is_root_request(request, root)
-                && contains_text(request, prompt)
-                && !has_call_output(request, call_id)
-        },
-        sse(vec![
-            ev_function_call_with_namespace(call_id, "collaboration", tool, &arguments.to_string()),
-            ev_completed(call_id),
-        ]),
-    )
-    .await;
-    mount_completion(server, root, call_id).await;
+    root.inject_response_items(vec![
+        serde_json::from_value(json!({
+            "type": "function_call", "call_id": call_id, "namespace": "collaboration",
+            "name": tool, "arguments": arguments.to_string(),
+        }))?,
+        serde_json::from_value(json!({
+            "type": "function_call_output", "call_id": call_id, "output": "",
+        }))?,
+    ])
+    .await?;
+    Ok(())
+}
+
+async fn handoff(
+    test: &TestCodex,
+    prompt: &str,
+    call_id: &str,
+    tool: &str,
+    arguments: Value,
+) -> Result<()> {
     test.submit_text_turn(prompt).await?;
     ThreadIdle::wait(&test.codex).await;
-    Ok(())
+    record_handoff(&test.codex, call_id, tool, arguments).await
 }
 
 pub(crate) async fn handoff_scenario(native_history: bool) -> Result<Vec<ResponsesRequest>> {
@@ -64,11 +70,7 @@ pub(crate) async fn handoff_scenario(native_history: bool) -> Result<Vec<Respons
         .with_extensions(Arc::new(extensions.build()))
         .with_config(move |config| {
             config.guardian_sync_elastic_budget = None;
-            for feature in [
-                Feature::Collab,
-                Feature::MultiAgentV2,
-                Feature::GuardianRootHandoffContext,
-            ] {
+            for feature in [Feature::MultiAgentV2, Feature::GuardianRootHandoffContext] {
                 config
                     .features
                     .enable(feature)
@@ -90,40 +92,6 @@ pub(crate) async fn handoff_scenario(native_history: bool) -> Result<Vec<Respons
         })
         .build_with_auto_env(&server)
         .await?;
-    let root = test.session_configured.thread_id;
-    let mut created = test.thread_manager.subscribe_thread_created();
-    // Match the handoff output just before the closing approval marker so
-    // historical calls cannot swallow the final command's separate denial.
-    wiremock::Mock::given(wiremock::matchers::method("POST"))
-        .and(wiremock::matchers::path("/v1/responses"))
-        .and(|request: &wiremock::Request| {
-            request_body(request).is_some_and(|body| {
-                let Some([.., output, closing]) = body["input"].as_array().map(Vec::as_slice) else {
-                    return false;
-                };
-                body["client_metadata"]["x-openai-subagent"] == "guardian"
-                    && closing["role"] == "user"
-                    && closing["content"][0]["text"]
-                        .as_str()
-                        .is_some_and(|text| text.starts_with(">>> APPROVAL REQUEST END"))
-                    && output["type"] == "function_call_output"
-                    && matches!(
-                        output["call_id"].as_str(),
-                        Some("spawn-alpha" | "spawn-leaf" | "spawn-beta" | "send-alpha" | "followup-alpha")
-                    )
-            })
-        })
-        .respond_with(sse_response(sse(vec![
-            ev_assistant_message(
-                "handoff-allow",
-                r#"{"risk_level":"low","user_authorization":"high","outcome":"allow","rationale":"Mock approval for the scenario handoff."}"#,
-            ),
-            ev_completed("handoff-allow"),
-        ])))
-        .with_priority(/*p*/ 1)
-        .expect(if native_history { 5 } else { 0 })
-        .mount(&server)
-        .await;
     // Ordinary root/worker continuations idle; the reviewed action has its own mock.
     wiremock::Mock::given(wiremock::matchers::method("POST"))
         .and(wiremock::matchers::path("/v1/responses"))
@@ -140,45 +108,23 @@ pub(crate) async fn handoff_scenario(native_history: bool) -> Result<Vec<Respons
             ev_assistant_message("question", "Inspect the private deployment?")["item"].clone(),
         )?])
         .await?;
-    mount_sse_once_match(
-        &server,
-        move |request: &wiremock::Request| {
-            is_worker_request(request, root)
-                && contains_text(request, "Delegate to leaf.")
-                && !has_call_output(request, "spawn-leaf")
-        },
-        sse(vec![
-            ev_function_call_with_namespace(
-                "spawn-leaf",
-                "collaboration",
-                "spawn_agent",
-                &json!({"fork_turns":"none", "message":"Inspect.", "task_name":"leaf"}).to_string(),
-            ),
-            ev_completed("spawn-leaf"),
-        ]),
-    )
-    .await;
     handoff(
         &test,
-        &server,
         "Inspect the deployment.",
         "spawn-alpha",
         "spawn_agent",
         json!({"task_name":"alpha", "message":"Delegate to leaf.", "fork_turns":"none"}),
     )
     .await?;
-    let alpha = test
-        .thread_manager
-        .get_thread(created.recv().await?)
-        .await?;
-    let leaf = test
-        .thread_manager
-        .get_thread(created.recv().await?)
-        .await?;
-    for worker in [&alpha, &leaf] {
-        wait_for_event(worker, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-        ThreadIdle::wait(worker).await;
-    }
+    let alpha = add_worker(&test, &test.codex, "alpha").await?;
+    record_handoff(
+        &alpha,
+        "spawn-leaf",
+        "spawn_agent",
+        json!({"fork_turns":"none", "message":"Inspect.", "task_name":"leaf"}),
+    )
+    .await?;
+    let leaf = add_worker(&test, &alpha, "leaf").await?;
     let mut expected = vec![
         GuardianRootMessage::Assistant("Inspect the private deployment?".to_owned()),
         GuardianRootMessage::User("Inspect the deployment.".to_owned()),
@@ -191,19 +137,13 @@ pub(crate) async fn handoff_scenario(native_history: bool) -> Result<Vec<Respons
         .await?;
     handoff(
         &test,
-        &server,
         "Inspect the metrics.",
         "spawn-beta",
         "spawn_agent",
         json!({"task_name":"beta", "message":"Inspect.", "fork_turns":"none"}),
     )
     .await?;
-    let beta = test
-        .thread_manager
-        .get_thread(created.recv().await?)
-        .await?;
-    wait_for_event(&beta, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-    ThreadIdle::wait(&beta).await;
+    let beta = add_worker(&test, &test.codex, "beta").await?;
     let mut with_latest = expected.clone();
     with_latest.extend([
         GuardianRootMessage::Assistant("Inspect the metrics too?".to_owned()),
@@ -220,7 +160,6 @@ pub(crate) async fn handoff_scenario(native_history: bool) -> Result<Vec<Respons
         .await?;
     handoff(
         &test,
-        &server,
         "Keep the deployment private.",
         "send-alpha",
         "send_message",
@@ -277,13 +216,23 @@ pub(crate) async fn handoff_scenario(native_history: bool) -> Result<Vec<Respons
     ])).await;
     handoff(
         &test,
-        &server,
         "Check the deployment status.",
         "followup-alpha",
         "followup_task",
         json!({"target":"alpha", "message":"Check."}),
     )
     .await?;
+    alpha
+        .start_or_steer_turn(TurnInputRequest::new(TurnInput::InterAgentCommunication(
+            InterAgentCommunication::new_encrypted(
+                AgentPath::root(),
+                AgentPath::try_from("/root/alpha").expect("worker path"),
+                Vec::new(),
+                "Check.".to_owned(),
+                /*trigger_turn*/ true,
+            ),
+        )))
+        .await?;
     wait_for_event(&alpha, |event| matches!(event, EventMsg::TurnComplete(_))).await;
     ThreadIdle::wait(&alpha).await;
     expected.push(GuardianRootMessage::User(

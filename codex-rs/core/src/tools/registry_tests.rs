@@ -745,19 +745,19 @@ async fn hook_updates_use_validated_payload_bytes_for_freshness() -> anyhow::Res
         ),
         (
             "negative_zero_repair",
-            "wait_agent",
-            r#"{"timeout_ms":-0}"#,
+            "echo",
+            r#"{"value":-0}"#,
             None,
             false,
-            Some(r#"{"timeout_ms":0}"#),
+            Some(r#"{"value":0}"#),
         ),
         (
             "integer_zero_identity",
-            "wait_agent",
-            r#"{"timeout_ms":0}"#,
+            "echo",
+            r#"{"value":0}"#,
             None,
             false,
-            Some(r#"{"timeout_ms":0}"#),
+            Some(r#"{"value":0}"#),
         ),
     ] {
         let stack = codex_config::ConfigLayerStack::new(
@@ -773,10 +773,7 @@ async fn hook_updates_use_validated_payload_bytes_for_freshness() -> anyhow::Res
             Default::default(),
             Default::default(),
         )?;
-        let (session, mut turn) = crate::session::tests::make_session_and_context().await;
-        Arc::make_mut(&mut turn.config)
-            .multi_agent_v2
-            .min_wait_timeout_ms = 1;
+        let (session, turn) = crate::session::tests::make_session_and_context().await;
         let executor = Arc::new(EchoInputHook {
             calls: AtomicUsize::new(0),
         });
@@ -795,9 +792,6 @@ async fn hook_updates_use_validated_payload_bytes_for_freshness() -> anyhow::Res
         let tool_name = codex_tools::ToolName::plain(name);
         let handler: Box<dyn CoreToolRuntime> = match name {
             "update_plan" => Box::new(crate::tools::handlers::PlanHandler),
-            "wait_agent" => {
-                Box::new(crate::tools::handlers::multi_agents_v2::WaitAgentHandler::default())
-            }
             _ => Box::new(TestHandler {
                 tool_name: tool_name.clone(),
             }),
@@ -874,51 +868,6 @@ async fn hook_updates_use_validated_payload_bytes_for_freshness() -> anyhow::Res
         session.hooks().shutdown().await;
     }
     Ok(())
-}
-
-#[tokio::test]
-async fn spawn_agent_function_tools_use_agent_matcher_alias() {
-    let (session, turn) = crate::session::tests::make_session_and_context().await;
-    let session = Arc::new(session);
-    let turn = Arc::new(turn);
-
-    let hook_payloads = [
-        codex_tools::ToolName::plain("spawn_agent"),
-        codex_tools::ToolName::namespaced(DEFAULT_FUNCTION_NAMESPACE, "spawn_agent"),
-        codex_tools::ToolName::namespaced(MULTI_AGENT_V1_NAMESPACE, "spawn_agent"),
-    ]
-    .into_iter()
-    .map(|tool_name| {
-        let handler = TestHandler {
-            tool_name: tool_name.clone(),
-        };
-        let invocation = ToolInvocation {
-            payload: ToolPayload::Function {
-                arguments: serde_json::json!({ "message": "inspect this repo" }).to_string(),
-            },
-            ..test_invocation(Arc::clone(&session), Arc::clone(&turn), "call-1", tool_name)
-        };
-        handler.pre_tool_use_payload(&invocation)
-    })
-    .collect::<Vec<_>>();
-
-    assert_eq!(
-        hook_payloads,
-        vec![
-            Some(PreToolUsePayload {
-                tool_name: HookToolName::spawn_agent(),
-                tool_input: serde_json::json!({ "message": "inspect this repo" }),
-            }),
-            Some(PreToolUsePayload {
-                tool_name: HookToolName::spawn_agent(),
-                tool_input: serde_json::json!({ "message": "inspect this repo" }),
-            }),
-            Some(PreToolUsePayload {
-                tool_name: HookToolName::spawn_agent(),
-                tool_input: serde_json::json!({ "message": "inspect this repo" }),
-            }),
-        ]
-    );
 }
 
 #[tokio::test]
@@ -1482,7 +1431,6 @@ async fn intercepted_patch_hook_cancellation_reports_execution_outcome(
         BTreeMap::new(),
         /*exec_definitions*/ None,
         /*tool_namespaces_info*/ None,
-        &[],
     ));
     let step = StepContext::for_test(turn).with_tool_router_for_test(router);
     let tracker = Arc::new(tokio::sync::Mutex::new(

@@ -7,7 +7,6 @@ use super::AgentMessageBoardNotification;
 use super::ContextualUserFragment;
 use super::GuardianRetainedInstructions;
 use super::InternalModelContextFragment;
-use super::RecommendedPluginsInstructions;
 use super::SubagentNotification;
 use super::TurnAborted;
 use super::UnsupportedMedia;
@@ -28,10 +27,20 @@ const CONTEXTUAL_USER_FRAGMENT_MATCHERS: &[fn(&str) -> bool] = &[
     TurnAborted::matches_text,
     SubagentNotification::matches_text,
     InternalModelContextFragment::matches_text,
-    // compatibility for user-role recommendation messages in existing rollouts
-    RecommendedPluginsInstructions::matches_text,
+    is_legacy_plugin_recommendation,
     is_legacy_warning,
 ];
+
+// Older rollouts stored plugin recommendations as user messages. Nothing writes them now.
+fn is_legacy_plugin_recommendation(text: &str) -> bool {
+    let (open, close) = ("<recommended_plugins>", "</recommended_plugins>");
+    let text = text.trim();
+    text.get(..open.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(open))
+        && text
+            .get(text.len().saturating_sub(close.len())..)
+            .is_some_and(|end| end.eq_ignore_ascii_case(close))
+}
 
 // Older rollouts stored these harness warnings as user messages.
 fn is_legacy_warning(text: &str) -> bool {

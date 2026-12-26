@@ -196,14 +196,6 @@ impl JsonToolOutput {
         }
     }
 
-    pub fn with_success(value: JsonValue, success: Option<bool>) -> Self {
-        Self {
-            value,
-            success,
-            contains_external_context: false,
-        }
-    }
-
     pub fn with_external_context(mut self) -> Self {
         self.contains_external_context = true;
         self

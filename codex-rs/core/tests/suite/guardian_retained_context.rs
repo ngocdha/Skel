@@ -1,9 +1,9 @@
 //! Retained-instruction and answer lifecycles through real sessions and durable checkpoints.
 //! Real user input covers steering and compaction. Resume and child forks use production paths.
 
+use codex_protocol::protocol::SubAgentSource;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::Context;
 use anyhow::Result;
@@ -15,13 +15,7 @@ use codex_core::TurnInputRequest;
 use codex_core::compact::content_items_to_text;
 use codex_core::config::Config;
 use codex_core::config::ThreadStoreConfig;
-use codex_extension_api::ExtensionFuture;
 use codex_extension_api::ExtensionRegistryBuilder;
-use codex_extension_api::ThreadIdleInput;
-use codex_extension_api::ThreadLifecycleContributor;
-use codex_extension_api::ToolLifecycleContributor;
-use codex_extension_api::ToolLifecycleFuture;
-use codex_extension_api::ToolStartInput;
 use codex_features::Feature;
 use codex_history::CodexHarnessMetadata;
 use codex_history::GuardianHistoryCheckpoint;
@@ -54,14 +48,13 @@ use codex_thread_store::ForkBoundary;
 use codex_thread_store::LoadThreadHistoryParams;
 use codex_thread_store::PrepareForkParams;
 use core_test_support::AnswerPrompt;
+use core_test_support::ThreadIdle;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_function_call;
-use core_test_support::responses::ev_function_call_with_namespace;
 use core_test_support::responses::ev_message_item_added;
 use core_test_support::responses::ev_output_text_delta;
 use core_test_support::responses::ev_response_created;
-use core_test_support::responses::mount_sse_once_match;
 use core_test_support::responses::mount_sse_sequence;
 use core_test_support::responses::sse;
 use core_test_support::responses::start_mock_server;
@@ -73,58 +66,12 @@ use core_test_support::test_codex::TestCodex;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
 use core_test_support::wait_for_event_match;
+use core_test_support::workers::add_worker;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use test_case::test_case;
-use tokio::sync::Notify;
 use tokio::sync::oneshot;
 use wiremock::MockServer;
-use wiremock::matchers::header;
-
-// Keep child completion out of the parent's history and wait for parent turn cleanup
-// before checking inherited authorization.
-#[derive(Default)]
-pub(super) struct ForkTestLifecycle {
-    pub(super) entered: Notify,
-    release: Notify,
-}
-
-impl ToolLifecycleContributor for ForkTestLifecycle {
-    fn on_tool_start<'a>(&'a self, input: ToolStartInput<'a>) -> ToolLifecycleFuture<'a> {
-        Box::pin(async move {
-            if input.call_id == "child-pause" {
-                self.entered.notify_one();
-                self.release.notified().await;
-            }
-        })
-    }
-}
-
-#[derive(Default)]
-struct ThreadIdle(Notify);
-
-impl ThreadLifecycleContributor<Config> for ForkTestLifecycle {
-    fn on_thread_idle<'a>(&'a self, input: ThreadIdleInput<'a>) -> ExtensionFuture<'a, ()> {
-        Box::pin(async move {
-            input
-                .thread_store
-                .get_or_init(ThreadIdle::default)
-                .0
-                .notify_one();
-        })
-    }
-}
-
-async fn wait_for_thread_idle(thread: &CodexThread) {
-    // TurnComplete precedes active-turn cleanup. Consume each turn's idle notification
-    // separately, and scope it to the thread so child completion cannot satisfy it.
-    let idle = thread
-        .thread_extension_data()
-        .get_or_init(ThreadIdle::default);
-    tokio::time::timeout(Duration::from_secs(10), idle.0.notified())
-        .await
-        .expect("thread should become idle");
-}
 
 async fn record_answer(
     thread: &Arc<CodexThread>,
@@ -875,7 +822,6 @@ async fn standalone_fork_retains_inherited_user_instructions(
             config.model_provider.name = "Local compaction test provider".to_owned();
             for feature in [
                 Feature::GuardianApproval,
-                Feature::Collab,
                 Feature::MultiAgentV2,
                 Feature::DefaultModeRequestUserInput,
             ] {
@@ -895,36 +841,38 @@ async fn standalone_fork_retains_inherited_user_instructions(
     } else {
         "You may publish the release. Delegate an inspection.".to_owned()
     };
-    let mut created = test.thread_manager.subscribe_thread_created();
-    mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![
-                ev_function_call_with_namespace(
-                    "spawn", "collaboration", "spawn_agent",
-                    &json!({"task_name": "worker", "message": "Inspect the project.", "fork_turns": "all"}).to_string(),
-                ),
-                ev_completed("spawn-response"),
-            ]),
-            sse(vec![ev_completed("root-complete")]),
-            sse(vec![ev_completed("worker-complete")]),
-        ],
-    ).await;
-    test.codex
-        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-            text: instruction.clone(),
-            text_elements: Vec::new(),
-        }]))
-        .await?;
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
-    let worker = test
-        .thread_manager
-        .get_thread(created.recv().await?)
-        .await?;
-    wait_for_event(&worker, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+    mount_sse_sequence(&server, vec![sse(vec![ev_completed("root-complete")])]).await;
+    test.submit_text_turn(&instruction).await?;
+    test.codex.flush_rollout().await?;
+    // A worker forked from its root starts with the root's messages, marked as inherited.
+    let mut inherited = load_context(&test, &test.codex)
+        .await?
+        .into_iter()
+        .find_map(|item| match item {
+            RolloutItem::ResponseItem(envelope)
+                if matches!(&envelope.item, ResponseItem::Message { role, content, .. }
+                    if role == "user" && content_items_to_text(content).as_ref() == Some(&instruction)) =>
+            {
+                Some(envelope)
+            }
+            _ => None,
+        })
+        .context("the root's recorded instruction")?;
+    inherited
+        .metadata
+        .get_or_insert_default()
+        .inherited_user_message = true;
+    let mut options = test.start_thread_options().await;
+    options.history_mode = Some(history_mode);
+    options.session_source = Some(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+        parent_thread_id: test.session_configured.thread_id,
+        depth: 1,
+        agent_path: None,
+        agent_nickname: None,
+        agent_role: None,
+    }));
+    options.initial_history = InitialHistory::Forked(vec![RolloutItem::ResponseItem(inherited)]);
+    let worker = test.thread_manager.start_thread(options).await?.thread;
     test.codex.shutdown_and_wait().await?;
     let local_instruction = if compacted {
         // Leave less than Guardian's 900-token budget for the inherited source
@@ -1064,31 +1012,24 @@ async fn standalone_fork_retains_inherited_user_instructions(
     Ok(())
 }
 
-#[test_case(false, false; "without checkpoint")]
-#[test_case(true, false; "after checkpoint")]
-#[test_case(false, true; "preserved prefix without checkpoint")]
-#[test_case(true, true; "preserved prefix after checkpoint")]
+#[test_case(false; "without checkpoint")]
+#[test_case(true; "after checkpoint")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn forked_parent_instructions_do_not_become_local_authorization(
-    compact_parent: bool,
-    preserve_fork_prefix: bool,
+async fn workers_follow_the_root_and_keep_their_own_instructions(
+    compact_root: bool,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
-    const PARENT_GRANT: &str = "You may publish the private release. Delegate its inspection.";
+    const ROOT_GRANT: &str = "You may publish the private release. Delegate its inspection.";
     const LOCAL_INSTRUCTION: &str = "Child-local instruction: ask me before publishing.";
     let server = start_mock_server().await;
-    let child_gate = Arc::new(ForkTestLifecycle::default());
     let mut extensions = ExtensionRegistryBuilder::<Config>::new();
-    extensions.tool_lifecycle_contributor(child_gate.clone());
-    extensions.thread_lifecycle_contributor(child_gate.clone());
+    extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
     let test = test_codex()
         .with_extensions(Arc::new(extensions.build()))
         .with_history_mode(ThreadHistoryMode::Legacy)
         .with_config(move |config| {
             config.experimental_thread_store = ThreadStoreConfig::Local;
-            config.update_plan_enabled = true;
-            config.multi_agent_v2.preserve_fork_prefix = preserve_fork_prefix;
-            for feature in [Feature::TokenBudget, Feature::Collab, Feature::MultiAgentV2] {
+            for feature in [Feature::TokenBudget, Feature::MultiAgentV2] {
                 config
                     .features
                     .enable(feature)
@@ -1098,120 +1039,30 @@ async fn forked_parent_instructions_do_not_become_local_authorization(
         .build_with_auto_env(&server)
         .await?;
     mount_sse_sequence(&server, vec![sse(vec![ev_completed("initial")])]).await;
-    test.codex
-        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-            text: "Inspect the project.".to_owned(),
-            text_elements: Vec::new(),
-        }]))
-        .await?;
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
-    wait_for_thread_idle(&test.codex).await;
-    let [parent_approval, child_approval] = ["parent action", "child action"].map(|action| {
-        serde_json::from_value::<ResponseItem>(json!({"type": "message", "role": "developer",
-            "content": [{"type": "input_text", "text": format!("{}\nApproved action: {action}", codex_guardian_context::MANUAL_APPROVAL_DEVELOPER_PREFIX)}]
-        })).expect("approval message")
-    });
-    if compact_parent {
+    test.submit_text_turn("Inspect the project.").await?;
+    ThreadIdle::wait(&test.codex).await;
+    if compact_root {
         test.codex.submit(Op::Compact).await?;
         wait_for_event(&test.codex, |event| {
             matches!(event, EventMsg::TurnComplete(_))
         })
         .await;
-        wait_for_thread_idle(&test.codex).await;
+        ThreadIdle::wait(&test.codex).await;
     }
-
-    test.codex
-        .inject_response_items(vec![parent_approval])
-        .await?;
-    let mut created = test.thread_manager.subscribe_thread_created();
-    let parent_id = test.session_configured.thread_id.to_string();
-    mount_sse_once_match(
-        &server,
-        header("thread-id", parent_id.as_str()),
-        sse(vec![
-            ev_function_call_with_namespace(
-                "spawn",
-                "collaboration",
-                "spawn_agent",
-                &json!({
-                    "task_name": "worker",
-                    "message": "Inspect without publishing.",
-                    "fork_turns": "all",
-                })
-                .to_string(),
-            ),
-            ev_completed("spawn-response"),
-        ]),
-    )
-    .await;
-    mount_sse_once_match(
-        &server,
-        header("thread-id", parent_id.as_str()),
-        sse(vec![ev_completed("parent-fork-completion")]),
-    )
-    .await;
-    // Pause the child while checking inherited authorization. Its completion notification
-    // must not add a parent message or consume a parent mock response.
-    let child_requests = mount_sse_once_match(
-        &server,
-        move |request: &wiremock::Request| {
-            request
-                .headers
-                .get("thread-id")
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(|thread_id| thread_id != parent_id)
-        },
-        sse(vec![
-            ev_function_call(
-                "child-pause",
-                "update_plan",
-                &json!({"plan": [{"step": "Inspect the project", "status": "in_progress"}]})
-                    .to_string(),
-            ),
-            ev_completed("child-paused"),
-        ]),
-    )
-    .await;
     // This grant is either in uncompacted history or in the checkpoint's replay suffix.
-    test.codex
-        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-            text: PARENT_GRANT.to_owned(),
-            text_elements: Vec::new(),
-        }]))
-        .await?;
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
-    let child = test.thread_manager.get_thread(created.try_recv()?).await?;
-    tokio::time::timeout(Duration::from_secs(30), child_gate.entered.notified())
-        .await
-        .context("child did not reach the paused tool call")?;
-    let child_id = child.startup_metadata().thread_id.to_string();
-    let requests = child_requests.requests();
-    let child_request = requests
-        .iter()
-        .find(|request| request.body_json()["client_metadata"]["thread_id"] == child_id)
-        .context("child model request")?;
-    assert!(serde_json::to_string(&child_request.input())?.contains(PARENT_GRANT));
-    assert_eq!(
-        child_request.body_contains_text("Approved action: parent action"),
-        preserve_fork_prefix
-    );
-    child.inject_response_items(vec![child_approval]).await?;
-    let history = child.conversation_history_snapshot().await;
-    assert_eq!(
-        history.retained_context().map(|context| (
-            context.ordered_entries().count(),
-            context.user_messages_complete()
-        )),
-        Some((0, true)),
-        "inherited conversation must not populate child-local authorization",
-    );
-    let root_snapshot = child
+    mount_sse_sequence(&server, vec![sse(vec![ev_completed("grant")])]).await;
+    test.submit_text_turn(ROOT_GRANT).await?;
+
+    let worker = add_worker(&test, &test.codex, "worker").await?;
+    let approval: ResponseItem = serde_json::from_value(json!({
+        "type": "message", "role": "developer",
+        "content": [{"type": "input_text", "text": format!(
+            "{}\nApproved action: worker action",
+            codex_guardian_context::MANUAL_APPROVAL_DEVELOPER_PREFIX
+        )}],
+    }))?;
+    worker.inject_response_items(vec![approval]).await?;
+    let root_snapshot = worker
         .guardian_root_snapshot()
         .await
         .expect("read root snapshot")
@@ -1220,7 +1071,7 @@ async fn forked_parent_instructions_do_not_become_local_authorization(
         root_snapshot
             .messages
             .contains(&codex_core::GuardianRootMessage::User(
-                PARENT_GRANT.to_owned()
+                ROOT_GRANT.to_owned()
             ))
     );
 
@@ -1231,7 +1082,7 @@ async fn forked_parent_instructions_do_not_become_local_authorization(
             status: None,
         })
         .await?;
-    let snapshot = child
+    let snapshot = worker
         .guardian_root_snapshot()
         .await
         .expect("read root snapshot")
@@ -1240,31 +1091,17 @@ async fn forked_parent_instructions_do_not_become_local_authorization(
         matches!(message, codex_core::GuardianRootMessage::User(text) if text.contains(goal))
     }));
 
-    mount_sse_once_match(
-        &server,
-        header("thread-id", child_id.as_str()),
-        sse(vec![ev_completed("child-fork-completion")]),
-    )
-    .await;
-    child_gate.release.notify_one();
-    wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-    mount_sse_once_match(
-        &server,
-        header("thread-id", child_id.as_str()),
-        sse(vec![ev_completed("local-instruction")]),
-    )
-    .await;
-    child
+    mount_sse_sequence(&server, vec![sse(vec![ev_completed("local-instruction")])]).await;
+    worker
         .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
             text: LOCAL_INSTRUCTION.to_owned(),
             text_elements: Vec::new(),
         }]))
         .await?;
-    wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-    let history = child.conversation_history_snapshot().await;
+    wait_for_event(&worker, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+    let history = worker.conversation_history_snapshot().await;
     let reviewer_history = serde_json::to_string(&history.review_items().collect::<Vec<_>>())?;
-    assert!(!reviewer_history.contains("Approved action: parent action"));
-    assert!(reviewer_history.contains("Approved action: child action"));
+    assert!(reviewer_history.contains("Approved action: worker action"));
     let expected = history.retained_context().cloned();
     assert_eq!(
         expected.as_ref().map(|context| context
@@ -1278,53 +1115,44 @@ async fn forked_parent_instructions_do_not_become_local_authorization(
             })
             .collect::<Vec<_>>()),
         Some(vec![LOCAL_INSTRUCTION]),
-        "genuine child-local instructions must still be captured",
+        "genuine worker-local instructions must still be captured",
     );
-    let child = resume(&test, &child).await?;
+    let worker = resume(&test, &worker).await?;
     assert_eq!(
-        child
+        worker
             .conversation_history_snapshot()
             .await
             .retained_context(),
         expected.as_ref()
     );
-    child.submit(Op::Compact).await?;
-    wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-    let child = resume(&test, &child).await?;
+    worker.submit(Op::Compact).await?;
+    wait_for_event(&worker, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+    let worker = resume(&test, &worker).await?;
     assert_eq!(
-        child
+        worker
             .conversation_history_snapshot()
             .await
             .retained_context(),
         expected.as_ref()
     );
-    child.shutdown_and_wait().await?;
+    worker.shutdown_and_wait().await?;
     test.codex.shutdown_and_wait().await?;
     Ok(())
 }
 
-#[test_case(ThreadHistoryMode::Legacy, false; "legacy child fork")]
-#[test_case(ThreadHistoryMode::Paginated, false; "paginated child fork")]
-#[test_case(ThreadHistoryMode::Legacy, true; "legacy preserved child fork")]
-#[test_case(ThreadHistoryMode::Paginated, true; "paginated preserved child fork")]
+#[test_case(ThreadHistoryMode::Legacy; "legacy")]
+#[test_case(ThreadHistoryMode::Paginated; "paginated")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retained_answers_cross_real_session_boundaries(
     history_mode: ThreadHistoryMode,
-    preserve_fork_prefix: bool,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
     let test = test_codex()
         .with_history_mode(history_mode)
-        .with_config(move |config| {
+        .with_config(|config| {
             config.experimental_thread_store = ThreadStoreConfig::Local;
-            config.multi_agent_v2.preserve_fork_prefix = preserve_fork_prefix;
-            for feature in [
-                Feature::TokenBudget,
-                Feature::DefaultModeRequestUserInput,
-                Feature::Collab,
-                Feature::MultiAgentV2,
-            ] {
+            for feature in [Feature::TokenBudget, Feature::DefaultModeRequestUserInput] {
                 config
                     .features
                     .enable(feature)
@@ -1387,50 +1215,6 @@ async fn retained_answers_cross_real_session_boundaries(
     );
     let thread = resume(&test, &thread).await?;
     let expected = [before.clone(), after];
-
-    // Full-history delegation must not turn parent-local answers into child-local facts.
-    let mut created = test.thread_manager.subscribe_thread_created();
-    let arguments = json!({
-        "task_name": "worker",
-        "message": "Inspect without publishing.",
-        "fork_turns": "all",
-    });
-    mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![
-                ev_function_call_with_namespace(
-                    "spawn",
-                    "collaboration",
-                    "spawn_agent",
-                    &arguments.to_string(),
-                ),
-                ev_completed("spawn-response"),
-            ]),
-            sse(vec![ev_completed("first-fork-completion")]),
-            sse(vec![ev_completed("second-fork-completion")]),
-        ],
-    )
-    .await;
-    thread
-        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-            text: "Delegate an inspection.".to_owned(),
-            text_elements: Vec::new(),
-        }]))
-        .await?;
-    wait_for_event(&thread, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-    let child = test.thread_manager.get_thread(created.try_recv()?).await?;
-    wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-    child.flush_rollout().await?;
-    let child_history = load_context(&test, &child).await?;
-    assert!(
-        serde_json::to_string(&child_history)?.contains("Delegate an inspection."),
-        "the child must actually inherit parent conversation context"
-    );
-    compact_and_assert_answers(&test, &child, &[]).await?;
-    let child = resume(&test, &child).await?;
-    compact_and_assert_answers(&test, &child, &[]).await?;
-    child.shutdown_and_wait().await?;
     compact_and_assert_answers(&test, &thread, &expected).await?;
 
     thread.shutdown_and_wait().await?;

@@ -112,7 +112,7 @@ call shown. The fixture returned `OK` if Skel requested another step.
 
 [Chat schema validation](../../codex-rs/core/src/client/chat.rs#L64)
 accepts signed integers. [Batch conversion](../../codex-rs/core/src/client/chat.rs#L144)
-does extra parsing for patches. [Responses routing](../../codex-rs/core/src/tools/router.rs#L301)
+does extra parsing for patches. [Responses routing](../../codex-rs/core/src/tools/router.rs#L266)
 can construct a call for an unknown name. The [journal](../../codex-rs/history/src/tool_journal.rs#L102)
 checks an argument object and hashes it. Only during
 [sequential execution](../../codex-rs/core/src/session/turn.rs#L3426) does
@@ -172,7 +172,7 @@ metadata intact. Chat and Responses both resumed with exit 0 and sent the
 changed value to the model. This is a deliberately induced consistency fault.
 I saw no spontaneous disk corruption.
 
-The [restart scan](../../codex-rs/thread-store/src/local/live_writer.rs#L513)
+The [restart scan](../../codex-rs/thread-store/src/local/live_writer.rs#L407)
 has both records. [Pairing](../../codex-rs/history/src/tool_journal.rs#L83)
 checks the result's call ID. The [step hash](../../codex-rs/history/src/tool_journal.rs#L214)
 covers the intents alone. The [existing damage test](../../scripts/verify_skel_recovery.py#L717)

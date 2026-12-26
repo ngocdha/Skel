@@ -827,32 +827,6 @@ pub struct MultiAgentToolMessages {
     pub post: Option<ToolMessage>,
 }
 
-impl MultiAgentToolMessages {
-    /// Returns the catalog entry for a tool, independently of its runtime namespace.
-    pub fn by_name(&self, name: &str) -> Option<&ToolMessage> {
-        match name {
-            "spawn_agent" => &self.spawn_agent,
-            "send_message" => &self.send_message,
-            "followup_task" => &self.followup_task,
-            "wait_agent" => &self.wait_agent,
-            "interrupt_agent" => &self.interrupt_agent,
-            "stop_agent" => &self.stop_agent,
-            "list_agents" => &self.list_agents,
-            "create_channel" => &self.create_channel,
-            "get_channels" => &self.get_channels,
-            "list_threads" => &self.list_threads,
-            "search_posts" => &self.search_posts,
-            "read_thread" => &self.read_thread,
-            "read_post" => &self.read_post,
-            "subscribe" => &self.subscribe,
-            "unsubscribe" => &self.unsubscribe,
-            "post" => &self.post,
-            _ => return None,
-        }
-        .as_ref()
-    }
-}
-
 /// Model-owned descriptions and parameters for the built-in MCP resource helpers.
 #[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq, TS, JsonSchema)]
 pub struct McpResourceToolMessages {

@@ -384,8 +384,6 @@ pub struct TurnContext {
     pub(crate) history_sequence_at_start: u64,
     pub(crate) client_turn_id: Option<String>,
     pub(crate) trace_id: Option<String>,
-    /// Call state at turn creation; model requests use the `StepContext` snapshot.
-    pub(crate) realtime_active: bool,
     pub(crate) code_mode_available: bool,
     /// Turn-scoped configuration. Read step-specific settings such as service tier and
     /// approvals reviewer from the corresponding `StepContext` instead.
@@ -430,7 +428,6 @@ pub struct TurnContext {
     // TODO(anp): Reconcile this parallel turn snapshot with TurnEnvironment::sandbox_context
     // so owner-provided environment settings govern the remaining sandbox decisions.
     pub(crate) windows_sandbox_level: WindowsSandboxLevel,
-    pub(crate) available_models: Vec<ModelPreset>,
     pub(crate) final_output_json_schema: Option<Value>,
     pub(crate) prompt_cache_ttl: Option<crate::PromptCacheTtl>,
     pub(crate) turn_metadata_state: Arc<TurnMetadataState>,
@@ -481,72 +478,6 @@ impl TurnContext {
         self.turn_metadata_state
             .root_turn_id()
             .unwrap_or_else(|| self.sub_id.clone())
-    }
-
-    /// Builds a review turn with shared session grants and fresh turn-local state.
-    pub(super) fn for_review(
-        &self,
-        sub_id: String,
-        config: Arc<Config>,
-        step_settings: Arc<ResolvedStepSettings>,
-        available_models: Vec<ModelPreset>,
-        turn_metadata_state: Arc<TurnMetadataState>,
-    ) -> Self {
-        let session_telemetry = step_settings.telemetry(&self.session_telemetry);
-        let extension_data = Arc::new(codex_extension_api::ExtensionData::new(sub_id.clone()));
-        extension_data.insert_arc(self.skills_snapshot());
-        if let Some(discovery) = self.extension_data.get::<HostSkillDiscovery>() {
-            extension_data.insert_arc(discovery);
-        }
-
-        Self {
-            sub_id,
-            history_sequence_at_start: self.history_sequence_at_start,
-            client_turn_id: None,
-            trace_id: current_span_trace_id(),
-            realtime_active: self.realtime_active,
-            code_mode_available: self.code_mode_available,
-            overridden_direct_only_tool_namespaces: None,
-            configured_token_budget: config.token_budget.clone(),
-            use_model_token_budget_defaults: config.features.enabled(Feature::TokenBudget)
-                && !has_explicit_settings(&config),
-            config,
-            auth_manager: self.auth_manager.clone(),
-            initial_settings: Arc::clone(&step_settings),
-            disabled_plugin_ids: self.disabled_plugin_ids.clone(),
-            active_host_plugin_identities: None,
-            next_step_settings: ArcSwap::from(step_settings),
-            session_telemetry,
-            provider: self.provider.clone(),
-            session_source: self.session_source.clone(),
-            root_capabilities_restricted: self.root_capabilities_restricted,
-            history_mode: self.history_mode,
-            parent_thread_id: self.parent_thread_id,
-            originator: self.originator.clone(),
-            initial_environments: self.initial_environments.clone(),
-            available_models,
-            current_date: self.current_date.clone(),
-            timezone: self.timezone.clone(),
-            app_server_client_name: self.app_server_client_name.clone(),
-            developer_instructions: None,
-            multi_agent_version: MultiAgentVersion::Disabled,
-            network: self.network.clone(),
-            windows_sandbox_level: self.windows_sandbox_level,
-            #[allow(deprecated)]
-            cwd: self.cwd.clone(),
-            final_output_json_schema: None,
-            prompt_cache_ttl: None,
-            turn_metadata_state,
-            extension_data,
-            turn_timing_state: Arc::new(TurnTimingState::default()),
-            terminal_error: Arc::new(Mutex::new(None)),
-            retained_prompts: Arc::default(),
-            session_grants: Arc::clone(&self.session_grants),
-            turn_grants: Arc::default(),
-            server_model_warning_emitted: AtomicBool::new(false),
-            model_verification_emitted: AtomicBool::new(false),
-            cyber_access_program: None,
-        }
     }
 
     /// Returns current session and turn grants for this environment.
@@ -949,12 +880,6 @@ impl TurnContext {
         };
         config.model_reasoning_effort = reasoning_effort.clone();
 
-        let available_models = models_manager
-            .list_models(
-                RefreshStrategy::OnlineIfUncached,
-                config.http_client_factory(),
-            )
-            .await;
         let model_info = Arc::new(model_info);
         let mut selected = self.initial_settings.selected().clone();
         selected.collaboration_mode = selected.collaboration_mode.with_updates(
@@ -975,7 +900,6 @@ impl TurnContext {
             history_sequence_at_start: self.history_sequence_at_start,
             client_turn_id: self.client_turn_id.clone(),
             trace_id: self.trace_id.clone(),
-            realtime_active: self.realtime_active,
             code_mode_available: self.code_mode_available,
             config: Arc::new(config),
             overridden_direct_only_tool_namespaces: self
@@ -1005,7 +929,6 @@ impl TurnContext {
             multi_agent_version: self.multi_agent_version,
             network: self.network.clone(),
             windows_sandbox_level: self.windows_sandbox_level,
-            available_models,
             final_output_json_schema: self.final_output_json_schema.clone(),
             prompt_cache_ttl: self.prompt_cache_ttl,
             turn_metadata_state: self.turn_metadata_state.clone(),
@@ -1054,7 +977,8 @@ impl TurnContext {
             comp_hash: self.model_info().comp_hash.clone(),
             collaboration_mode,
             multi_agent_version: Some(self.multi_agent_version),
-            realtime_active: Some(self.realtime_active),
+            // Skel has no voice session. Saved turns keep the field.
+            realtime_active: Some(false),
             cyber_access_program: self.cyber_access_program,
             effort: self.reasoning_effort().cloned(),
             summary: Some(ReasoningSummaryConfig::None),
@@ -1185,7 +1109,6 @@ impl Session {
         multi_agent_version: MultiAgentVersion,
         per_turn_config: Config,
         step_settings: Arc<ResolvedStepSettings>,
-        models_manager: &SharedModelsManager,
         network: Option<NetworkProxy>,
         environments: TurnEnvironmentSnapshot,
         cwd: AbsolutePathBuf,
@@ -1195,7 +1118,6 @@ impl Session {
         let model_info = &step_settings.model_info;
         let session_telemetry_for_context = step_settings.telemetry(session_telemetry);
         let session_source = session_configuration.session_source.clone();
-        let available_models = models_manager.try_list_models().unwrap_or_default();
 
         let mut per_turn_config = per_turn_config;
         let configured_token_budget = per_turn_config.token_budget.clone();
@@ -1262,7 +1184,6 @@ impl Session {
             history_sequence_at_start: 0,
             client_turn_id: None,
             trace_id: current_span_trace_id(),
-            realtime_active: false,
             code_mode_available: true,
             config: per_turn_config,
             overridden_direct_only_tool_namespaces: None,
@@ -1290,7 +1211,6 @@ impl Session {
             multi_agent_version,
             network,
             windows_sandbox_level: session_configuration.windows_sandbox_level,
-            available_models,
             final_output_json_schema: None,
             prompt_cache_ttl: None,
             turn_metadata_state,
@@ -1556,7 +1476,6 @@ impl Session {
             multi_agent_version,
             per_turn_config,
             step_settings,
-            &self.services.models_manager,
             self.services
                 .network_proxy
                 .load_full()
@@ -1592,7 +1511,6 @@ impl Session {
                 })
                 .collect(),
         );
-        turn_context.realtime_active = self.conversation.running_state().await.is_some();
         turn_context.history_sequence_at_start = self.state.lock().await.history.input_sequence();
 
         turn_context.client_turn_id = options.client_turn_id;

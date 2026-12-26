@@ -1,16 +1,9 @@
-//! Connector-domain app metadata used by directory discovery, caching, and tool selection.
-//!
-//! The Serde implementations decode connector-directory response metadata and persist normalized
-//! app information in the connector-directory disk cache. They do not define the app-server wire
-//! format; `codex-app-server-protocol` owns separate API types for that boundary.
+//! Connector-domain app metadata used by tool selection.
 
-use serde::Deserialize;
-use serde::Serialize;
 use std::collections::HashMap;
 
 /// Branding supplied by the connector directory for an app.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AppBranding {
     pub category: Option<String>,
     pub developer: Option<String>,
@@ -21,26 +14,21 @@ pub struct AppBranding {
 }
 
 /// Review state supplied by the connector directory for an app.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AppReview {
     pub status: String,
 }
 
 /// Screenshot metadata supplied by the connector directory for an app.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AppScreenshot {
     pub url: Option<String>,
-    #[serde(alias = "file_id")]
     pub file_id: Option<String>,
-    #[serde(alias = "user_prompt")]
     pub user_prompt: String,
 }
 
 /// Extended metadata supplied by the connector directory for an app.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AppMetadata {
     pub review: Option<AppReview>,
     pub categories: Option<Vec<String>>,
@@ -55,9 +43,8 @@ pub struct AppMetadata {
     pub show_in_composer_when_unlinked: Option<bool>,
 }
 
-/// Connector metadata used by connector discovery, caching, and tool selection.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-#[serde(rename_all = "camelCase")]
+/// Connector metadata used by tool selection.
+#[derive(Debug, Clone, PartialEq)]
 pub struct AppInfo {
     pub id: String,
     pub name: String,
@@ -71,11 +58,8 @@ pub struct AppInfo {
     pub app_metadata: Option<AppMetadata>,
     pub labels: Option<HashMap<String, String>>,
     pub install_url: Option<String>,
-    #[serde(default)]
     pub is_accessible: bool,
-    #[serde(default = "default_enabled")]
     pub is_enabled: bool,
-    #[serde(default)]
     pub plugin_display_names: Vec<String>,
 }
 
@@ -95,10 +79,6 @@ impl AppInfo {
                     })
             })
     }
-}
-
-const fn default_enabled() -> bool {
-    true
 }
 
 fn non_empty_category(category: Option<&str>) -> Option<String> {

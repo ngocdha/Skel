@@ -2,6 +2,7 @@
 use anyhow::Result;
 use codex_core::StartThreadOptions;
 use codex_core::TurnInputRequest;
+use codex_core::TurnStartOptions;
 use codex_features::Feature;
 use codex_login::CodexAuth;
 use codex_model_provider_info::ModelProviderInfo;
@@ -38,7 +39,6 @@ use core_test_support::load_default_config_for_test;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_function_call;
-use core_test_support::responses::ev_function_call_with_namespace;
 use core_test_support::responses::ev_response_created;
 use core_test_support::responses::mount_models_once;
 use core_test_support::responses::mount_models_once_with_delay;
@@ -54,6 +54,8 @@ use core_test_support::test_codex::test_codex;
 use core_test_support::test_codex::turn_permission_fields;
 use core_test_support::wait_for_event;
 use core_test_support::wait_for_event_match;
+use core_test_support::workers::add_worker;
+use core_test_support::workers::send_task;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use std::sync::Arc;
@@ -121,13 +123,8 @@ async fn child_loads_remote_tool_search_with_thread_provider_headers(
         .with_config(|config| {
             config
                 .features
-                .enable(Feature::Collab)
-                .expect("enable collaboration");
-            config
-                .features
-                .disable(Feature::MultiAgentV2)
-                .expect("disable multi-agent v2");
-            config.agent_max_depth = 2;
+                .enable(Feature::MultiAgentV2)
+                .expect("enable multi-agent v2");
         })
         .build_with_auto_env(&server)
         .await?;
@@ -149,7 +146,7 @@ async fn child_loads_remote_tool_search_with_thread_provider_headers(
     if matches!(cache, ChildCatalogCache::Cold) {
         tokio::fs::remove_file(cache_home.path().join("models_cache.codex_work_cca.json")).await?;
     }
-    assert_child_retains_tool_search(&mut test, &server).await
+    assert_child_retains_tool_search(&test, &server).await
 }
 
 #[derive(Debug, Default)]
@@ -207,20 +204,15 @@ async fn child_preserves_parent_catalog_after_cache_write_failure() -> Result<()
         },
     )
     .await;
-    let mut test = test_codex()
+    let test = test_codex()
         .with_model(REMOTE_MODEL_SLUG)
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_model_catalog_settings(ModelCatalogSettings::with_cache(cache.clone()))
         .with_config(|config| {
             config
                 .features
-                .enable(Feature::Collab)
-                .expect("enable collaboration");
-            config
-                .features
-                .disable(Feature::MultiAgentV2)
-                .expect("disable multi-agent v2");
-            config.agent_max_depth = 2;
+                .enable(Feature::MultiAgentV2)
+                .expect("enable multi-agent v2");
         })
         .build_with_auto_env(&server)
         .await?;
@@ -255,7 +247,7 @@ async fn child_preserves_parent_catalog_after_cache_write_failure() -> Result<()
             .supports_search_tool
     );
 
-    assert_child_retains_tool_search(&mut test, &server).await?;
+    assert_child_retains_tool_search(&test, &server).await?;
     assert_eq!(
         manager
             .get_model_info(REMOTE_MODEL_SLUG, &model_config)
@@ -266,31 +258,21 @@ async fn child_preserves_parent_catalog_after_cache_write_failure() -> Result<()
     Ok(())
 }
 
-async fn assert_child_retains_tool_search(test: &mut TestCodex, server: &MockServer) -> Result<()> {
+async fn assert_child_retains_tool_search(test: &TestCodex, server: &MockServer) -> Result<()> {
     let responses = mount_sse_sequence(
         server,
         vec![
-            sse(vec![
-                ev_response_created("parent-spawn"),
-                ev_function_call_with_namespace(
-                    "spawn-child",
-                    "multi_agent_v1",
-                    "spawn_agent",
-                    &json!({"message": "Say done."}).to_string(),
-                ),
-                ev_completed("parent-spawn"),
-            ]),
-            sse(vec![ev_response_created("done-1"), ev_completed("done-1")]),
-            sse(vec![ev_response_created("done-2"), ev_completed("done-2")]),
+            sse(vec![ev_completed("root")]),
+            sse(vec![ev_completed("child")]),
         ],
     )
     .await;
-    let mut created = test.thread_manager.subscribe_thread_created();
-    test.submit_turn("Spawn a child.").await?;
-    let child_id = timeout(Duration::from_secs(10), created.recv()).await??;
-    let child = test.thread_manager.get_thread(child_id).await?;
+    test.submit_turn("Say done.").await?;
+    let child = add_worker(test, &test.codex, "worker").await?;
+    send_task(&child, "Say done.", TurnStartOptions::default()).await?;
     wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
     let requests = responses.requests();
+    let child_id = child.startup_metadata().thread_id;
     let child_request = requests
         .iter()
         .find(|request| request.header("thread-id") == Some(child_id.to_string()))
@@ -1887,8 +1869,6 @@ async fn failed_catalog_refresh_preserves_tool_search_on_the_next_turn() -> Resu
                 .features
                 .enable(Feature::ApiKeyModelDiscovery)
                 .unwrap();
-            config.features.enable(Feature::Collab).unwrap();
-            config.features.disable(Feature::MultiAgentV2).unwrap();
         })
         .build_with_auto_env(&server)
         .await?;

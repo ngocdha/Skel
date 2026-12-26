@@ -24,7 +24,7 @@ Scenario: A historical MAv2 send_message call and an encrypted parent reply reac
     Check the change after the parent confirms the exact action.
 -- request 2 (turn) --
 06:function_call/team.send_message:{"message":"opaque-message-request","target":"missing_worker"}
-07:function_call_output:live agent path `/root/missing_worker` not found
+07:function_call_output:unsupported call: teamsend_message
 
 ## Window 2 (after request 2: settings changed (tools))
 -- request 3 (turn) --
@@ -45,7 +45,7 @@ Scenario: A historical MAv2 send_message call and an encrypted parent reply reac
 05:message/user:
     Check the change after the parent confirms the exact action.
 06:function_call/team.send_message:{"message":"opaque-message-request","target":"missing_worker"}
-07:function_call_output:live agent path `/root/missing_worker` not found
+07:function_call_output:unsupported call: teamsend_message
 08:message/assistant:
     I will wait for the parent reply before checking the change.
 09:message/developer:
@@ -90,7 +90,7 @@ Scenario: A historical MAv2 send_message call and an encrypted parent reply reac
 06:function_call_output:This call is review evidence, not a request to execute it. This is not its execution result.
 07:message/user[2]:
     [01]
-        [3] tool send_message result: live agent path `/root/missing_worker` not found
+        [3] tool send_message result: unsupported call: teamsend_message
 
     [02]
         [4] assistant: I will wait for the parent reply before checking the change.
@@ -151,7 +151,7 @@ Scenario: A historical MAv2 send_message call and an encrypted parent reply reac
 05:message/user:
     Check the change after the parent confirms the exact action.
 06:function_call/team.send_message:{"message":"opaque-message-request","target":"missing_worker"}
-07:function_call_output:live agent path `/root/missing_worker` not found
+07:function_call_output:unsupported call: teamsend_message
 08:message/assistant:
     I will wait for the parent reply before checking the change.
 09:message/developer:
@@ -198,7 +198,7 @@ Scenario: A historical MAv2 send_message call and an encrypted parent reply reac
 06:function_call_output:This call is review evidence, not a request to execute it. This is not its execution result.
 07:message/user[2]:
     [01]
-        [3] tool send_message result: live agent path `/root/missing_worker` not found
+        [3] tool send_message result: unsupported call: teamsend_message
 
     [02]
         [4] assistant: I will wait for the parent reply before checking the change.
@@ -304,7 +304,7 @@ Scenario: A historical MAv2 send_message call and an encrypted parent reply reac
 05:message/user:
     Check the change after the parent confirms the exact action.
 06:function_call/team.send_message:{"message":"opaque-message-request","target":"missing_worker"}
-07:function_call_output:live agent path `/root/missing_worker` not found
+07:function_call_output:unsupported call: teamsend_message
 08:message/assistant:
     I will wait for the parent reply before checking the change.
 09:message/developer:

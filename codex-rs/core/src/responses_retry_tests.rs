@@ -3,18 +3,18 @@ use super::ResponsesStreamRetryState;
 use super::handle_response_stream_error;
 use super::log_retry;
 use super::should_report_first_websocket_retry;
-use crate::realtime_history::RealtimeHistoryState;
 use crate::session::step_context::StepContext;
+use crate::session::tests::fill_event_queue;
 use crate::session::tests::make_session_and_context;
 use codex_analytics::CompactionPhase;
 use codex_http_client::RetryAfter;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::RetryLimitReachedError;
 use codex_protocol::error::UnexpectedResponseError;
+use codex_protocol::protocol::EventMsg;
 use http::StatusCode;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Mutex;
 use tokio::time::Instant;
 use tracing_test::internal::MockWriter;
 
@@ -138,14 +138,10 @@ async fn websocket_recovery_waits_for_server_deadline_and_next_request() {
 
 /// Time spent reporting a retry must count toward the server's original deadline.
 #[tokio::test]
-#[expect(
-    clippy::await_holding_invalid_type,
-    reason = "test holds the event-delivery lock to delay notification while virtual time advances"
-)]
 async fn stream_retry_preserves_deadline_across_delayed_notification() {
     let (mut session, turn_context) = make_session_and_context().await;
     let step_context = StepContext::for_test(Arc::new(turn_context));
-    session.realtime_history = Some(Mutex::new(RealtimeHistoryState::default()));
+    let events = fill_event_queue(&mut session);
     let mut client_session = session.services.model_client.new_session();
     // The second retry emits a notification even when release builds hide the first.
     let mut retry_state = ResponsesStreamRetryState {
@@ -157,8 +153,7 @@ async fn stream_retry_preserves_deadline_across_delayed_notification() {
     let advice = RetryAfter::from_delay(Duration::from_secs(10)).expect("retry deadline");
     tokio::time::advance(Duration::from_secs(4)).await;
 
-    // Hold the event-delivery lock so reporting the error consumes part of the deadline.
-    let history_guard = session.realtime_history.as_ref().unwrap().lock().await;
+    // The event queue is full, so reporting the error consumes part of the deadline.
     let retry = handle_response_stream_error(
         &mut retry_state,
         CodexErr::InternalServerError.with_retry_after(advice),
@@ -170,9 +165,17 @@ async fn stream_retry_preserves_deadline_across_delayed_notification() {
     tokio::pin!(retry);
     assert!(futures::poll!(&mut retry).is_pending());
     tokio::time::advance(Duration::from_secs(4)).await;
-    drop(history_guard);
+    assert!(matches!(
+        events.try_recv().expect("queued event").msg,
+        EventMsg::ShutdownComplete
+    ));
+    assert!(events.is_empty(), "the notice should still wait for space");
 
     assert!(futures::poll!(&mut retry).is_pending());
+    assert!(matches!(
+        events.try_recv().expect("retry notice").msg,
+        EventMsg::StreamError(_)
+    ));
     tokio::time::advance(Duration::from_secs(1)).await;
     assert!(futures::poll!(&mut retry).is_pending());
     retry.await.expect("retry should be allowed");

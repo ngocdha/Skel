@@ -10,7 +10,6 @@ use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
 #[cfg(test)]
 use crate::tools::handlers::ToolSearchHandlerCache;
-use crate::tools::handlers::list_agent_models::LIST_AGENT_MODELS_TOOL_NAME;
 use crate::tools::handlers::request_tool_namespace;
 use crate::tools::registry::AnyToolResult;
 use crate::tools::registry::NativeReview;
@@ -32,7 +31,6 @@ use codex_protocol::models::SearchToolCallParams;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ToolMode;
 use codex_tool_call_id::ToolCallId;
-use codex_tools::DiscoverableTool;
 use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
@@ -110,19 +108,6 @@ pub struct ToolRouter {
     code_mode_tool_names: BTreeMap<String, ToolName>,
     exec_definitions: Option<Arc<codex_code_mode::ExecDefinitions>>,
     tool_namespaces_info: Option<TurnToolNamespacesInfo>,
-    can_manage_children: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ToolSuggestPresentation {
-    ListTool,
-    RecommendationContext,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct ToolSuggestCandidates {
-    pub(crate) tools: Vec<DiscoverableTool>,
-    pub(crate) presentation: ToolSuggestPresentation,
 }
 
 impl ToolRouter {
@@ -151,22 +136,15 @@ impl ToolRouter {
         code_mode_tool_names: BTreeMap<String, ToolName>,
         exec_definitions: Option<Arc<codex_code_mode::ExecDefinitions>>,
         tool_namespaces_info: Option<TurnToolNamespacesInfo>,
-        child_management_tools: &[ToolName],
     ) -> Self {
-        let mut router = Self {
+        Self {
             registry,
             model_visible_specs: model_visible_specs.into(),
             tool_mode,
             code_mode_tool_names,
             exec_definitions,
             tool_namespaces_info,
-            can_manage_children: false,
-        };
-        router.can_manage_children = !child_management_tools.is_empty()
-            && child_management_tools
-                .iter()
-                .all(|name| router.exposes_tool(name));
-        router
+        }
     }
 
     pub(crate) fn model_visible_specs(&self) -> Arc<[ToolSpec]> {
@@ -204,19 +182,6 @@ impl ToolRouter {
                 || self.exposes_tool(&ToolName::plain(
                     crate::tools::handlers::shell_spec::WAIT_COMMAND_TOOL_NAME,
                 )))
-    }
-
-    /// Whether the configured collaboration backend's child-management tools remain exposed.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn can_manage_children(&self) -> bool {
-        self.can_manage_children
-    }
-
-    pub(crate) fn exposes_agent_model_lookup(&self) -> bool {
-        let name = ToolName::plain(LIST_AGENT_MODELS_TOOL_NAME);
-        self.registered_tool(&name)
-            .is_some_and(|tool| tool.is_trusted)
-            && self.exposes_tool(&name)
     }
 
     // Answers if the tool plan lets the model invoke the tool directly, through code mode, or deferred tool search.

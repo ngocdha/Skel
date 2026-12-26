@@ -78,8 +78,8 @@ A second wire format alone no longer justifies a second engine.
 
 ## Current pruning inventory
 
-The [refreshed graph](docs/skel/dependency-graph.txt) has **136 workspace
-packages and 735 macOS workspace edges** since [Phase 6](docs/skel/phase-6.md),
+The [refreshed graph](docs/skel/dependency-graph.txt) has **131 workspace
+packages and 701 macOS workspace edges** since 26 December 2026,
 down from 183 and 1,158. Phase 4 route checks use
 `codex-model-provider` and `sha2` directly. Both packages were already
 in the Skel build. The [Skel manifest list](docs/skel/skel-members.tsv)
@@ -89,9 +89,9 @@ still matter when copying member manifests unchanged.
 
 | Roots | macOS local | Linux local | All local manifests |
 | --- | ---: | ---: | ---: |
-| Skel | 116 | 117 | 134 |
-| Skel and schema generator | 117 | 118 | 135 |
-| Skel, schema generator and bubblewrap | 118 | 119 | 136 |
+| Skel | 117 | 118 | 129 |
+| Skel and schema generator | 118 | 119 | 130 |
+| Skel, schema generator and bubblewrap | 119 | 120 | 131 |
 
 The last row is the whole workspace. Replacing the sample with Skel swapped
 one root and added
@@ -103,11 +103,11 @@ if shipped. Its vendored files are outside the package count.
 
 The CLI, TUI, exec front end, app server and app-server client implementations
 were absent from Skel's production graph and are now deleted. Keep the protocol
-types. Two paths mattered when retaining tests. Only the first remains.
+types. Two paths mattered when retaining tests. Neither remains.
 
-- [Core's dev dependency](codex-rs/core/Cargo.toml#L165) on
-  [`codex-message-board-mcp`](codex-rs/message-board-mcp/Cargo.toml#L25)
-  retains `codex-app-server-remote-client`.
+- Core's dev dependency on
+  [`codex-message-board-mcp`](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/message-board-mcp/Cargo.toml#L25)
+  retained `codex-app-server-remote-client`. Both were deleted on 26 December 2026.
 - Core reaches analytics and plugin archive verification. The latter's
   former [dev dependency](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/plugin-archive-verification/Cargo.toml#L28) on
   `app_test_support` retained the nested `app-server/tests/common` package.
@@ -121,8 +121,8 @@ has since been removed. These are resolution checks only. Release builds,
 test binaries, vendored assets and installed helpers still need verification.
 
 Stock Codex stayed intact through Phase 4. [Phase 6](docs/skel/phase-6.md) then
-deleted what this union does not reach and left
-[Core whole](skel-plan.md#keep-core-whole).
+deleted what this union does not reach. Core stayed whole until
+[26 December](skel-plan.md#keep-core-whole).
 
 ## Original Codex control
 

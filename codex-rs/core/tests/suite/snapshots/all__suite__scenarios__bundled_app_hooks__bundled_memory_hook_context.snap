@@ -1,6 +1,5 @@
 ---
 source: core/tests/suite/scenarios_bundled_app_hooks.rs
-assertion_line: 132
 expression: "context_snapshot::format_request_history_snapshot(\"A bundled App-only hook injects memory at startup and after compaction without saved trust.\",\n&requests, &ContextSnapshotOptions::default().rewrite_known_segments(),)"
 ---
 Scenario: A bundled App-only hook injects memory at startup and after compaction without saved trust.
@@ -15,7 +14,6 @@ Scenario: A bundled App-only hook injects memory at startup and after compaction
     [03] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
@@ -34,7 +32,6 @@ Scenario: A bundled App-only hook injects memory at startup and after compaction
     [03] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
@@ -57,7 +54,6 @@ Scenario: A bundled App-only hook injects memory at startup and after compaction
     [03] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>

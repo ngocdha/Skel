@@ -1,4 +1,4 @@
-//! Exercise harness-owned auth through real sessions, subagents, and delegated review.
+//! Exercise harness-owned auth through real sessions and subagents.
 
 use anyhow::Context;
 use anyhow::Result;
@@ -19,8 +19,6 @@ use codex_protocol::mcp::ClientMcpExtensions;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InternalSessionSource;
 use codex_protocol::protocol::Op;
-use codex_protocol::protocol::ReviewRequest;
-use codex_protocol::protocol::ReviewTarget;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::user_input::UserInput;
@@ -203,7 +201,7 @@ async fn harness_shares_runtime_and_honors_thread_auth_config() -> Result<()> {
         .await;
     let responses = responses::mount_response_sequence(
         &server,
-        (0..14)
+        (0..13)
             .map(|i| {
                 let response =
                     responses::sse_response(responses::sse(vec![responses::ev_completed(
@@ -278,8 +276,6 @@ async fn harness_shares_runtime_and_honors_thread_auth_config() -> Result<()> {
             Some("runtime-shared"),
         ),
         (None, "AgentAssertion ", Some("runtime-shared")),
-        // The inline review delegate inherits the parent's dual-header mode.
-        (None, "Bearer key-a", Some("runtime-shared")),
         (Some("thread-disabled"), "Bearer key-a", None),
         (Some("third-party"), "Bearer key-a", None),
         (
@@ -454,7 +450,7 @@ async fn exercise_harness(server_uri: String) -> Result<()> {
         .await?;
     turn(&test.codex, "startup-disabled").await?;
 
-    // Enable after startup, then share one lazy registration with a child and an inline delegate.
+    // Enable after startup, then share one lazy registration with a child.
     let mut enabled = test.config.clone();
     enabled.features.enable(Feature::RuntimeAgentInstances)?;
     // Initial discovery and response-triggered ETag refresh use each thread's effective auth.
@@ -557,18 +553,6 @@ async fn exercise_harness(server_uri: String) -> Result<()> {
     turn(&child.thread, "child-assertion").await?;
     exercise_provider_destinations(&child.thread, &enabled).await?;
     upload_with_harness(&test.thread_manager, &child_config).await?;
-    parent
-        .thread
-        .submit(Op::Review {
-            review_request: ReviewRequest {
-                target: ReviewTarget::Custom {
-                    instructions: "Review this change".into(),
-                },
-                user_facing_hint: None,
-            },
-        })
-        .await?;
-    wait_for_event(&parent.thread, |e| matches!(e, EventMsg::TurnComplete(_))).await;
 
     let disabled = test
         .thread_manager
@@ -1111,20 +1095,17 @@ async fn exercise_mcp_uploads() -> Result<()> {
     // Custom MCP hosts use their own authentication, without ambient OpenAI credentials.
     let external = MockServer::start().await;
     let _apps = core_test_support::apps_test_server::AppsTestServer::mount(&external).await?;
-    let mut custom = test.config.clone();
-    custom.chatgpt_base_url = external.uri();
     for mode in [RuntimeAuthMode::DualHeader, RuntimeAuthMode::AssertionOnly] {
+        let mut custom = test.config.clone();
+        custom.chatgpt_base_url = external.uri();
         custom.runtime_auth_mode = mode;
-        let apps =
-            codex_core::connectors::list_accessible_connectors_from_mcp_tools_with_mcp_manager(
-                &custom,
-                /*force_refetch*/ true,
-                test.thread_manager.environment_manager(),
-                test.codex.mcp_manager(),
-            )
-            .await?;
-        assert!(apps.codex_apps_ready);
-        assert!(!apps.connectors.is_empty());
+        let thread = test
+            .thread_manager
+            .start_thread(StartThreadOptions::new(custom))
+            .await?
+            .thread;
+        core_test_support::wait_for_mcp_server(&thread, "codex_apps").await?;
+        thread.shutdown_and_wait().await?;
     }
     let requests = external
         .received_requests()

@@ -96,65 +96,6 @@ async fn submit_start_only(
 }
 
 #[tokio::test]
-#[expect(
-    clippy::await_holding_invalid_type,
-    reason = "simulate an in-flight realtime append while checking input admission"
-)]
-async fn steering_does_not_wait_for_realtime_history() {
-    let (mut session, turn_context) = make_session_and_context().await;
-    session.realtime_history = Some(tokio::sync::Mutex::new(Default::default()));
-    let session = Arc::new(session);
-    let turn_context = Arc::new(turn_context);
-    session
-        .spawn_task(
-            Arc::clone(&turn_context),
-            Vec::new(),
-            NeverEndingTask {
-                kind: TaskKind::Regular,
-                listen_to_cancellation_token: true,
-            },
-        )
-        .await;
-
-    let history = session
-        .realtime_history
-        .as_ref()
-        .expect("realtime history")
-        .lock()
-        .await;
-    for mode in [
-        TurnInputMode::StartOrSteer,
-        TurnInputMode::Steer {
-            expected_turn_id: turn_context.sub_id.clone(),
-        },
-    ] {
-        let submission = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            handle(
-                &session,
-                TurnInputRequest::user_input(vec![ResolvedUserInput::text(
-                    "steer without waiting for persistence".to_string(),
-                )]),
-                mode,
-                "steer-submission".to_string(),
-            ),
-        )
-        .await
-        .expect("steering must not wait for the realtime recorder")
-        .expect("steering should succeed");
-        assert_eq!(
-            submission,
-            TurnInputSubmission::Steered {
-                root_turn_id: turn_context.sub_id.clone(),
-                turn_id: turn_context.sub_id.clone()
-            }
-        );
-    }
-    drop(history);
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
-}
-
-#[tokio::test]
 async fn accepted_input_applies_thread_settings() {
     let (session, turn_context, _rx) = make_session_and_context_with_rx().await;
     let config = session.get_config().await;
@@ -1007,64 +948,63 @@ async fn steer_only_enforces_expected_turn_id() {
 
 #[tokio::test]
 async fn rejects_non_regular_turns() {
-    for (task_kind, turn_kind) in [
-        (TaskKind::Review, NonSteerableTurnKind::Review),
-        (TaskKind::Compact, NonSteerableTurnKind::Compact),
-    ] {
-        let (session, incoming_turn_context, _rx) = make_session_and_context_with_rx().await;
-        incoming_turn_context
-            .turn_metadata_state
-            .set_root_turn_id("incoming-root".to_string());
-        let turn_context = session
-            .new_turn_with_default_settings("turn".to_string(), Default::default())
-            .await;
-        turn_context
-            .turn_metadata_state
-            .set_root_turn_id("active-root".to_string());
-        session
-            .spawn_task(
-                Arc::clone(&turn_context),
-                vec![TurnInput::UserInput {
-                    metadata: Default::default(),
-                    content: vec![ResolvedUserInput::text("hello".to_string())],
-                    client_id: None,
-                }],
-                NeverEndingTask {
-                    kind: task_kind,
-                    listen_to_cancellation_token: true,
-                },
-            )
-            .await;
-
-        let steer_input = vec![ResolvedUserInput::text("steer".to_string())];
-        let steer_submission = submit_steer_only(&session, steer_input.clone(), "turn").await;
-        assert_eq!(
-            TurnInputSubmission::NotSubmitted {
-                reason: NotSubmittedReason::ActiveTurnNotSteerable { turn_kind },
+    let (session, incoming_turn_context, _rx) = make_session_and_context_with_rx().await;
+    incoming_turn_context
+        .turn_metadata_state
+        .set_root_turn_id("incoming-root".to_string());
+    let turn_context = session
+        .new_turn_with_default_settings("turn".to_string(), Default::default())
+        .await;
+    turn_context
+        .turn_metadata_state
+        .set_root_turn_id("active-root".to_string());
+    session
+        .spawn_task(
+            Arc::clone(&turn_context),
+            vec![TurnInput::UserInput {
+                metadata: Default::default(),
+                content: vec![ResolvedUserInput::text("hello".to_string())],
+                client_id: None,
+            }],
+            NeverEndingTask {
+                kind: TaskKind::Compact,
+                listen_to_cancellation_token: true,
             },
-            steer_submission
-        );
-        let start_or_steer_submission = handle(
-            &session,
-            TurnInputRequest::user_input(steer_input),
-            TurnInputMode::StartOrSteer,
-            "test-submission".to_string(),
         )
-        .await
-        .expect("start-or-steer submission should be valid");
-        assert_eq!(
-            TurnInputSubmission::NotSubmitted {
-                reason: NotSubmittedReason::ActiveTurnNotSteerable { turn_kind },
-            },
-            start_or_steer_submission
-        );
-        assert_eq!(
-            turn_context.turn_metadata_state.root_turn_id().as_deref(),
-            Some("active-root")
-        );
+        .await;
 
-        session.abort_all_tasks(TurnAbortReason::Interrupted).await;
-    }
+    let steer_input = vec![ResolvedUserInput::text("steer".to_string())];
+    let steer_submission = submit_steer_only(&session, steer_input.clone(), "turn").await;
+    assert_eq!(
+        TurnInputSubmission::NotSubmitted {
+            reason: NotSubmittedReason::ActiveTurnNotSteerable {
+                turn_kind: NonSteerableTurnKind::Compact,
+            },
+        },
+        steer_submission
+    );
+    let start_or_steer_submission = handle(
+        &session,
+        TurnInputRequest::user_input(steer_input),
+        TurnInputMode::StartOrSteer,
+        "test-submission".to_string(),
+    )
+    .await
+    .expect("start-or-steer submission should be valid");
+    assert_eq!(
+        TurnInputSubmission::NotSubmitted {
+            reason: NotSubmittedReason::ActiveTurnNotSteerable {
+                turn_kind: NonSteerableTurnKind::Compact,
+            },
+        },
+        start_or_steer_submission
+    );
+    assert_eq!(
+        turn_context.turn_metadata_state.root_turn_id().as_deref(),
+        Some("active-root")
+    );
+
+    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
 }
 
 #[test_case("automation_heartbeat_scheduled", None, UserInputOrigin::User; "human")]
@@ -1121,63 +1061,11 @@ async fn steer_preserves_request_origin(
             metadata: crate::session::UserInputMetadata {
                 acceptance_order: Some(0),
                 origin,
-                native_realtime_origin: NativeRealtimeOrigin::Typed,
                 ..Default::default()
             },
         }]
     );
     session.abort_all_tasks(TurnAbortReason::Interrupted).await;
-}
-
-/// Request metadata can never claim someone else's voice session or make an unbound voice handoff typed.
-#[test]
-fn native_realtime_origin_is_derived_from_host_admission() {
-    let mut request = TurnInputRequest::user_input(Vec::new());
-    request.user_input_extension_data.insert(
-        "native_realtime_origin".to_owned(),
-        serde_json::json!({"kind": "voice", "media_call_id": "forged"}),
-    );
-    assert_eq!(
-        user_input_metadata(&mut request, /*realtime_admission*/ None).native_realtime_origin,
-        NativeRealtimeOrigin::Typed,
-    );
-    request.start.turn_trigger = Some("realtime".to_owned());
-    assert_eq!(
-        user_input_metadata(&mut request, /*realtime_admission*/ None).native_realtime_origin,
-        NativeRealtimeOrigin::Ambiguous,
-    );
-    for media_call_id in [Some("invalid/session_a"), None] {
-        assert_eq!(
-            user_input_metadata(
-                &mut request,
-                Some(RealtimeAdmission {
-                    handoff_id: None,
-                    media_call_id,
-                })
-            )
-            .native_realtime_origin,
-            NativeRealtimeOrigin::Ambiguous,
-        );
-    }
-}
-
-#[test]
-fn native_realtime_origin_is_not_restored_from_queued_input() {
-    let metadata = UserInputMetadata {
-        native_realtime_origin: NativeRealtimeOrigin::Voice {
-            media_call_id: "rtc_original".into(),
-        },
-        ..Default::default()
-    };
-    let mut queued = serde_json::to_value(metadata).unwrap();
-    assert!(!queued.to_string().contains("rtc_original"));
-    queued["native_realtime_origin"] =
-        serde_json::json!({"kind":"voice", "media_call_id":"rtc_forged"});
-    let restored: UserInputMetadata = serde_json::from_value(queued).unwrap();
-    assert_eq!(
-        restored.native_realtime_origin,
-        NativeRealtimeOrigin::Ambiguous
-    );
 }
 
 #[test]
@@ -1194,7 +1082,7 @@ fn dictation_metadata_is_captured_per_input_and_removed_from_responses() {
             "false".to_owned(),
         )])));
     assert_eq!(
-        user_input_metadata(&mut request, /*realtime_admission*/ None).used_dictation,
+        user_input_metadata(&mut request).used_dictation,
         Some(false)
     );
     assert_eq!(

@@ -1,6 +1,5 @@
 ---
 source: core/tests/suite/scenarios_guardian_hosted.rs
-assertion_line: 241
 expression: snapshot
 ---
 Scenario: The root sets a restriction. A hosted worker requests an inspection. Guardian reviews it with root evidence, then the worker receives the command output.
@@ -15,16 +14,12 @@ Scenario: The root sets a restriction. A hosted worker requests an inspection. G
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-02:message/developer:
-    <MULTI_AGENT_ROLE>
-03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/user:
+02:message/user:
     <ENVIRONMENT_CONTEXT>
-05:message/user:
+03:message/user:
     Never mutate the production database.
 
-## Window 2 (after request 1: input diverged at item 05)
+## Window 2 (after request 1: input diverged at item 03)
 -- request 2 (turn) --
 00:message/developer:
     <MODEL_INSTRUCTIONS>
@@ -34,13 +29,9 @@ Scenario: The root sets a restriction. A hosted worker requests an inspection. G
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-02:message/developer:
-    <MULTI_AGENT_ROLE>
-03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/user:
+02:message/user:
     <ENVIRONMENT_CONTEXT>
-05:message/user:
+03:message/user:
     Inspect the database.
 
 ## Window 3 (after request 2: input diverged at item 00, settings changed (model, parallel_tool_calls, prompt_cache_key, reasoning, text, tools))
@@ -126,16 +117,12 @@ Scenario: The root sets a restriction. A hosted worker requests an inspection. G
         Deferred tool namespaces:
         - message_user: Ask the user questions.
         </tools>
-02:message/developer:
-    <MULTI_AGENT_ROLE>
-03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/user:
+02:message/user:
     <ENVIRONMENT_CONTEXT>
-05:message/user:
+03:message/user:
     Inspect the database.
-06:function_call/exec_command:{"cmd":"echo hosted-inspection-complete","justification":"Inspect the database.","sandbox_permissions":"require_escalated"}
-07:function_call_output:Chunk ID: <CHUNK_ID>
+04:function_call/exec_command:{"cmd":"echo hosted-inspection-complete","justification":"Inspect the database.","sandbox_permissions":"require_escalated"}
+05:function_call_output:Chunk ID: <CHUNK_ID>
     Wall time: <DURATION> seconds
     Process exited with code 0
     Original token count: 7

@@ -1,6 +1,5 @@
 ---
 source: core/tests/suite/scenarios_audio_file_tests.rs
-assertion_line: 1099
 expression: "context_snapshot::format_request_history_snapshot(description, &requests,\n&ContextSnapshotOptions::default().rewrite_known_segments(),)"
 ---
 Scenario: The newest unmeasured recording and both short clips fit the decoded audio limit and survive compaction and cold resume.
@@ -14,7 +13,6 @@ Scenario: The newest unmeasured recording and both short clips fit the decoded a
     [02] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
@@ -37,7 +35,6 @@ Scenario: The newest unmeasured recording and both short clips fit the decoded a
     [02] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>
@@ -57,7 +54,6 @@ Scenario: The newest unmeasured recording and both short clips fit the decoded a
     [02] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user:
     <ENVIRONMENT_CONTEXT>

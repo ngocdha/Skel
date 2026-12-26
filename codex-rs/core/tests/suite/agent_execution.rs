@@ -1,31 +1,50 @@
+use super::abort_lifecycle::AbortGate;
 use anyhow::Context;
 use anyhow::Result;
 use codex_core::AgentTreeShutdownFailure;
 use codex_core::AgentTreeShutdownFailureReason;
+use codex_core::ThreadEvictionOutcome;
+use codex_core::TurnInputRequest;
+use codex_core::TurnStartOptions;
 use codex_core::windows_sandbox::WindowsSandboxLevelExt;
 use codex_exec_server::CreateDirectoryOptions;
+use codex_extension_api::ExtensionRegistryBuilder;
 use codex_features::Feature;
+use codex_protocol::AgentPath;
 use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::models::PermissionProfileSnapshot;
+use codex_protocol::protocol::AgentStatus;
 use codex_protocol::protocol::EnvironmentConfig;
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::InterAgentCommunication;
+use codex_protocol::protocol::MultiAgentVersion;
+use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadSettingsOverrides;
+use codex_protocol::protocol::TurnAbortReason;
 use codex_protocol::protocol::TurnEnvironmentRequests;
+use codex_protocol::protocol::TurnEnvironmentSelection;
+use codex_protocol::user_input::UserInput;
+use core_test_support::ThreadIdle;
 use core_test_support::apps_test_server::AppsTestServer;
 use core_test_support::responses::ResponseMock;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
-use core_test_support::responses::ev_function_call_with_namespace;
+use core_test_support::responses::ev_function_call;
 use core_test_support::responses::ev_response_created;
-use core_test_support::responses::mount_sse_once_match;
+use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::sse;
 use core_test_support::responses::start_mock_server;
 use core_test_support::skip_if_no_network;
+use core_test_support::streaming_sse::StreamingSseChunk;
+use core_test_support::streaming_sse::start_streaming_sse_server;
 use core_test_support::submit_thread_settings;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
+use core_test_support::wait_for_event_match;
+use core_test_support::workers::add_worker;
+use core_test_support::workers::send_task;
 use futures::FutureExt;
 use pretty_assertions::assert_eq;
 use serde_json::json;
@@ -33,210 +52,19 @@ use std::sync::Arc;
 use std::time::Duration;
 use test_case::test_case;
 use tokio::net::TcpListener;
-
-const FIRST_PROMPT: &str = "spawn the first worker";
-const FIRST_TASK: &str = "first worker task";
-const SECOND_TASK: &str = "second worker task";
-const MULTI_AGENT_V2_NAMESPACE: &str = "collaboration";
-
-fn body_contains(request: &wiremock::Request, text: &str) -> bool {
-    serde_json::from_slice::<serde_json::Value>(&request.body)
-        .is_ok_and(|body| body.to_string().contains(text))
-}
-
-fn has_function_call_output(request: &wiremock::Request, call_id: &str) -> bool {
-    serde_json::from_slice::<serde_json::Value>(&request.body).is_ok_and(|body| {
-        body.get("input")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|items| {
-                items.iter().any(|item| {
-                    item.get("type").and_then(serde_json::Value::as_str)
-                        == Some("function_call_output")
-                        && item.get("call_id").and_then(serde_json::Value::as_str) == Some(call_id)
-                })
-            })
-    })
-}
-
-async fn mount_root_collaboration_call(
-    server: &wiremock::MockServer,
-    prompt: &'static str,
-    call_id: &'static str,
-    tool_name: &'static str,
-    arguments: serde_json::Value,
-) -> ResponseMock {
-    let response_id = format!("resp-{call_id}");
-    mount_sse_once_match(
-        server,
-        move |request: &wiremock::Request| body_contains(request, prompt),
-        sse(vec![
-            ev_response_created(&response_id),
-            ev_function_call_with_namespace(
-                call_id,
-                MULTI_AGENT_V2_NAMESPACE,
-                tool_name,
-                &arguments.to_string(),
-            ),
-            ev_completed(&response_id),
-        ]),
-    )
-    .await;
-
-    let completion_id = format!("resp-{call_id}-complete");
-    let mut answer = ev_assistant_message(&format!("msg-{call_id}"), "collaboration completed");
-    answer["item"]["phase"] = json!("final_answer");
-    mount_sse_once_match(
-        server,
-        move |request: &wiremock::Request| has_function_call_output(request, call_id),
-        sse(vec![
-            ev_response_created(&completion_id),
-            answer,
-            ev_completed(&completion_id),
-        ]),
-    )
-    .await
-}
-
-async fn mount_completed_worker(
-    server: &wiremock::MockServer,
-    task: &'static str,
-    parent_call_id: &'static str,
-) -> ResponseMock {
-    let response_id = format!("resp-worker-{parent_call_id}");
-    let mut answer =
-        ev_assistant_message(&format!("msg-worker-{parent_call_id}"), "worker completed");
-    answer["item"]["phase"] = json!("final_answer");
-    mount_sse_once_match(
-        server,
-        move |request: &wiremock::Request| {
-            body_contains(request, task) && !has_function_call_output(request, parent_call_id)
-        },
-        sse(vec![
-            ev_response_created(&response_id),
-            answer,
-            ev_completed(&response_id),
-        ]),
-    )
-    .await
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v2_nested_spawn_checks_shared_active_execution_capacity() -> Result<()> {
-    let server = start_mock_server().await;
-    let first_args = serde_json::to_string(&json!({
-        "message": FIRST_TASK,
-        "task_name": "first",
-    }))?;
-    mount_sse_once_match(
-        &server,
-        |request: &wiremock::Request| body_contains(request, FIRST_PROMPT),
-        sse(vec![
-            ev_response_created("first-response"),
-            ev_function_call_with_namespace(
-                "first-call",
-                MULTI_AGENT_V2_NAMESPACE,
-                "spawn_agent",
-                &first_args,
-            ),
-            ev_completed("first-response"),
-        ]),
-    )
-    .await;
-    let second_args = serde_json::to_string(&json!({
-        "message": SECOND_TASK,
-        "task_name": "second",
-    }))?;
-    mount_sse_once_match(
-        &server,
-        |request: &wiremock::Request| {
-            body_contains(request, FIRST_TASK)
-                && body_contains(request, r#"\"agent_name\":\"/root/first\""#)
-        },
-        sse(vec![
-            ev_response_created("first-worker-response"),
-            ev_function_call_with_namespace(
-                "second-call",
-                MULTI_AGENT_V2_NAMESPACE,
-                "spawn_agent",
-                &second_args,
-            ),
-            ev_completed("first-worker-response"),
-        ]),
-    )
-    .await;
-    let second_followup = mount_sse_once_match(
-        &server,
-        |request: &wiremock::Request| has_function_call_output(request, "second-call"),
-        sse(vec![
-            ev_response_created("second-followup-response"),
-            ev_assistant_message("second-followup-message", "blocked"),
-            ev_completed("second-followup-response"),
-        ]),
-    )
-    .await;
-    mount_sse_once_match(
-        &server,
-        |request: &wiremock::Request| {
-            has_function_call_output(request, "first-call")
-                && body_contains(request, r#"\"agent_name\":\"/root\""#)
-        },
-        sse(vec![
-            ev_response_created("first-followup-response"),
-            ev_assistant_message("first-followup-message", "spawned"),
-            ev_completed("first-followup-response"),
-        ]),
-    )
-    .await;
-
-    let mut builder = test_codex()
-        .with_model("gpt-5.6-sol")
-        .with_config(|config| {
-            config
-                .features
-                .enable(Feature::Collab)
-                .expect("test config should allow feature update");
-            config
-                .features
-                .enable(Feature::MultiAgentV2)
-                .expect("test config should allow feature update");
-            config.multi_agent_v2.max_concurrent_threads_per_session = 2;
-        });
-    let test = builder.build(&server).await?;
-    test.submit_turn(FIRST_PROMPT).await?;
-
-    let second_output = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if let Some(output) = second_followup.function_call_output_text("second-call") {
-                return output;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await?;
-    assert_eq!(
-        second_output,
-        "collab spawn failed: agent thread limit reached"
-    );
-    assert_eq!(test.thread_manager.list_thread_ids().await.len(), 2);
-
-    Ok(())
-}
+use tokio::sync::oneshot;
 
 #[tokio::test]
 #[tracing_test::traced_test]
 async fn child_turn_start_preserves_root_attribution() -> Result<()> {
     let server = start_mock_server().await;
-    mount_root_collaboration_call(
-        &server,
-        FIRST_PROMPT,
-        "first-call",
-        "spawn_agent",
-        json!({
-            "message": FIRST_TASK, "task_name": "first", "fork_turns": "none",
-        }),
-    )
-    .await;
-    let worker = mount_completed_worker(&server, FIRST_TASK, "first-call").await;
+    let answer = |id: &str, text: &str| {
+        let mut answer = ev_assistant_message(id, text);
+        answer["item"]["phase"] = json!("final_answer");
+        sse(vec![answer, ev_completed(id)])
+    };
+    mount_sse_once(&server, answer("msg-root", "work delegated")).await;
+    let worker_requests = mount_sse_once(&server, answer("msg-worker", "worker completed")).await;
     let test = test_codex()
         .with_model("gpt-5.6-sol")
         .with_config(|config| {
@@ -246,20 +74,36 @@ async fn child_turn_start_preserves_root_attribution() -> Result<()> {
                 headers: Default::default(),
                 tls: None,
             };
-            config.features.enable(Feature::Collab).unwrap();
             config.features.enable(Feature::MultiAgentV2).unwrap();
         })
         .build_with_auto_env(&server)
         .await?;
-    test.submit_turn(FIRST_PROMPT).await?;
-    let thread_ids = test.thread_manager.list_thread_ids().await;
-    assert_eq!(thread_ids.len(), 2);
+    let worker = add_worker(&test, &test.codex, "first").await?;
+    test.codex
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "delegate the first task".to_owned(),
+            text_elements: Vec::new(),
+        }]))
+        .await?;
+    let root_turn = wait_for_event_match(&test.codex, |event| match event {
+        EventMsg::TurnComplete(event) => Some(event.turn_id.clone()),
+        _ => None,
+    })
+    .await;
+    send_task(
+        &worker,
+        "finish the first task",
+        TurnStartOptions {
+            parent_turn_id: Some(root_turn.clone()),
+            root_turn_id: Some(root_turn),
+            ..Default::default()
+        },
+    )
+    .await?;
+    wait_for_event(&worker, |event| matches!(event, EventMsg::TurnComplete(_))).await;
     let mut starts = Vec::new();
-    for thread_id in thread_ids {
-        let thread = test.thread_manager.get_thread(thread_id).await?;
-        if thread_id != test.session_configured.thread_id {
-            wait_for_event(&thread, |event| matches!(event, EventMsg::TurnComplete(_))).await;
-        }
+    for thread in [&test.codex, &worker] {
+        let thread_id = thread.startup_metadata().thread_id;
         thread.flush_rollout().await?;
         let history = test
             .thread_store
@@ -278,7 +122,7 @@ async fn child_turn_start_preserves_root_attribution() -> Result<()> {
             }
         }
     }
-    worker.single_request();
+    worker_requests.single_request();
     assert_eq!(starts.len(), 2);
     assert_ne!(starts[0].1.turn_id, starts[1].1.turn_id);
     let root_turn_id = &starts
@@ -304,7 +148,7 @@ async fn child_turn_start_preserves_root_attribution() -> Result<()> {
                 .find(|line| line.contains(&format!(" conversation.id={id}")))
                 .expect("response log");
             let (agent, item, text) = if *id == test.session_configured.thread_id {
-                ("main", "msg-first-call", "collaboration completed")
+                ("main", "msg-root", "work delegated")
             } else {
                 assert!(line.contains(&format!(
                     " parent.conversation.id=\"{}\"",
@@ -312,7 +156,7 @@ async fn child_turn_start_preserves_root_attribution() -> Result<()> {
                 )));
                 assert!(line.contains(&format!(" parent.turn.id={root_turn_id:?}")));
                 assert!(line.contains(" initiating.agent.path=\"/root\""));
-                ("subagent", "msg-worker-first-call", "worker completed")
+                ("subagent", "msg-worker", "worker completed")
             };
             for field in [
                 format!(" agent.type={agent:?}"),
@@ -330,80 +174,40 @@ async fn child_turn_start_preserves_root_attribution() -> Result<()> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ResidencyReload {
-    Sender,
-    SenderChangesWorkspace,
-    SenderPendingConfiguration,
-    OwnerChangesWorkspace,
-    OwnerNarrowsPermissions,
-    OwnerPreservesStricterChild,
-    OwnerRevokesWorkspaceRoot,
-    OwnerPendingConfiguration,
+enum OwnerChange {
+    Workspace,
+    NarrowsPermissions,
+    PreservesStricterChild,
+    RevokesWorkspaceRoot,
+    PendingConfiguration,
 }
 
-#[test_case(ResidencyReload::Sender; "sender preserves stricter child")]
-#[test_case(ResidencyReload::SenderChangesWorkspace; "sender retains child workspace")]
-#[test_case(ResidencyReload::SenderPendingConfiguration; "sender follows pending owner configuration")]
-#[test_case(ResidencyReload::OwnerChangesWorkspace; "owner retains child workspace")]
-#[test_case(ResidencyReload::OwnerNarrowsPermissions; "owner narrows cached permissions")]
-#[test_case(ResidencyReload::OwnerPreservesStricterChild; "owner preserves stricter child")]
-#[test_case(ResidencyReload::OwnerRevokesWorkspaceRoot; "owner revokes cached workspace root")]
-#[test_case(ResidencyReload::OwnerPendingConfiguration; "owner pending configuration blocks cached authority")]
+#[test_case(OwnerChange::Workspace; "owner retains child workspace")]
+#[test_case(OwnerChange::NarrowsPermissions; "owner narrows cached permissions")]
+#[test_case(OwnerChange::PreservesStricterChild; "owner preserves stricter child")]
+#[test_case(OwnerChange::RevokesWorkspaceRoot; "owner revokes cached workspace root")]
+#[test_case(OwnerChange::PendingConfiguration; "owner pending configuration blocks cached authority")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v2_residency_reload_preserves_inherited_environment_and_tools(
-    reload: ResidencyReload,
+    change: OwnerChange,
 ) -> Result<()> {
-    const EVICT_PROMPT: &str = "spawn the replacement worker";
-    const FOLLOWUP_PROMPT: &str = "continue the original worker";
     const FOLLOWUP_TASK: &str = "continue work in the original environment";
 
     let server = start_mock_server().await;
-    mount_root_collaboration_call(
-        &server,
-        FIRST_PROMPT,
-        "first-call",
-        "spawn_agent",
-        json!({ "message": FIRST_TASK, "task_name": "first", "fork_turns": "none" }),
-    )
-    .await;
-    mount_completed_worker(&server, FIRST_TASK, "first-call").await;
-
-    mount_root_collaboration_call(
-        &server,
-        EVICT_PROMPT,
-        "replacement-call",
-        "spawn_agent",
-        json!({ "message": SECOND_TASK, "task_name": "replacement", "fork_turns": "none" }),
-    )
-    .await;
-    mount_completed_worker(&server, SECOND_TASK, "replacement-call").await;
-
-    mount_root_collaboration_call(
-        &server,
-        FOLLOWUP_PROMPT,
-        "followup-call",
-        "followup_task",
-        json!({ "target": "first", "message": FOLLOWUP_TASK }),
-    )
-    .await;
-    let reloaded_worker_request =
-        mount_completed_worker(&server, FOLLOWUP_TASK, "followup-call").await;
-
+    let mut extensions = ExtensionRegistryBuilder::new();
+    extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
     let mut builder = test_codex()
         .with_model("gpt-5.6-sol")
+        .with_extensions(Arc::new(extensions.build()))
         .with_exec_server_url("none")
         .with_config(move |config| {
-            for feature in [
-                Feature::Collab,
-                Feature::MultiAgentV2,
-                Feature::SubagentThreadEnvironments,
-            ] {
+            for feature in [Feature::MultiAgentV2, Feature::SubagentThreadEnvironments] {
                 config
                     .features
                     .enable(feature)
                     .expect("test config should allow feature update");
             }
-            if reload == ResidencyReload::OwnerChangesWorkspace {
+            if change == OwnerChange::Workspace {
                 config
                     .features
                     .enable(Feature::DeferredExecutor)
@@ -417,31 +221,23 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
         });
     let test = builder.build_with_remote_and_local_env(&server).await?;
     let mut child_environment = test.executor_environment().selection().clone();
-    let (child_permissions, parent_permissions) = match reload {
-        ResidencyReload::Sender
-        | ResidencyReload::SenderChangesWorkspace
-        | ResidencyReload::OwnerChangesWorkspace => (
+    let (child_permissions, parent_permissions) = match change {
+        OwnerChange::Workspace => (
             PermissionProfile::read_only(),
             PermissionProfile::workspace_write(),
         ),
-        ResidencyReload::SenderPendingConfiguration => (
-            PermissionProfile::read_only(),
-            PermissionProfile::read_only(),
-        ),
-        ResidencyReload::OwnerNarrowsPermissions => {
+        OwnerChange::NarrowsPermissions => {
             (PermissionProfile::Disabled, PermissionProfile::read_only())
         }
-        ResidencyReload::OwnerPreservesStricterChild => {
+        OwnerChange::PreservesStricterChild => {
             (PermissionProfile::read_only(), PermissionProfile::Disabled)
         }
-        ResidencyReload::OwnerRevokesWorkspaceRoot | ResidencyReload::OwnerPendingConfiguration => {
-            (
-                PermissionProfile::workspace_write(),
-                PermissionProfile::workspace_write(),
-            )
-        }
+        OwnerChange::RevokesWorkspaceRoot | OwnerChange::PendingConfiguration => (
+            PermissionProfile::workspace_write(),
+            PermissionProfile::workspace_write(),
+        ),
     };
-    if reload == ResidencyReload::OwnerRevokesWorkspaceRoot {
+    if change == OwnerChange::RevokesWorkspaceRoot {
         child_environment.cwd = test.workspace_path_uri("retained")?;
         child_environment.workspace_roots = vec![
             child_environment.cwd.clone(),
@@ -498,7 +294,7 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
                 /*connect_timeout*/ None,
             )?;
     }
-    let deferred_executor = if reload == ResidencyReload::OwnerChangesWorkspace {
+    let deferred_executor = if change == OwnerChange::Workspace {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         child_environment.environment_id = "deferred-child".to_string();
         test.thread_manager
@@ -517,45 +313,60 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
     } else {
         None
     };
-    let pending_owner = reload == ResidencyReload::SenderPendingConfiguration;
-    let mut initial_environment = child_environment.clone();
-    if pending_owner {
-        initial_environment.config = EnvironmentConfigState::Pending;
-    }
-    let mut created_threads = test.thread_manager.subscribe_thread_created();
 
-    submit_thread_settings(
-        &test.codex,
-        ThreadSettingsOverrides {
-            environments: Some(TurnEnvironmentRequests::new(
-                test.config.cwd.clone(),
-                vec![initial_environment.clone().into_request()],
-            )),
-            ..Default::default()
-        },
+    let set_environment = async |environment: &TurnEnvironmentSelection| {
+        submit_thread_settings(
+            &test.codex,
+            ThreadSettingsOverrides {
+                environments: Some(TurnEnvironmentRequests::new(
+                    test.config.cwd.clone(),
+                    vec![environment.clone().into_request()],
+                )),
+                ..Default::default()
+            },
+        )
+        .await
+    };
+    set_environment(&child_environment).await?;
+    let first_thread = add_worker(&test, &test.codex, "first").await?;
+    let first_thread_id = first_thread.startup_metadata().thread_id;
+    mount_sse_once(&server, sse(vec![ev_completed("first-task")])).await;
+    send_task(
+        &first_thread,
+        "first worker task",
+        TurnStartOptions::default(),
     )
     .await?;
-    test.submit_text_turn(FIRST_PROMPT).await?;
-    let first_thread_id = created_threads.recv().await?;
-    let first_thread = test.thread_manager.get_thread(first_thread_id).await?;
     wait_for_event(first_thread.as_ref(), |event| {
         matches!(event, EventMsg::TurnComplete(_))
     })
     .await;
-
+    ThreadIdle::wait(&first_thread).await;
     let evicted_thread = Arc::downgrade(&first_thread);
-    drop(first_thread);
+    assert_eq!(
+        test.thread_manager
+            .try_evict_v2_thread(first_thread)
+            .await?,
+        ThreadEvictionOutcome::Evicted
+    );
+    assert!(
+        test.thread_manager
+            .get_thread(first_thread_id)
+            .await
+            .is_err()
+    );
+    assert!(
+        evicted_thread.upgrade().is_none(),
+        "evicted child must be dropped"
+    );
 
     let mut parent_environment = child_environment.clone();
-    if matches!(
-        reload,
-        ResidencyReload::SenderChangesWorkspace | ResidencyReload::OwnerChangesWorkspace
-    ) {
+    if change == OwnerChange::Workspace {
         parent_environment.cwd = test.workspace_path_uri("owner-only-root")?;
     }
-    if reload == ResidencyReload::OwnerRevokesWorkspaceRoot {
+    if change == OwnerChange::RevokesWorkspaceRoot {
         parent_environment.workspace_roots.truncate(1);
-    } else if reload == ResidencyReload::OwnerPendingConfiguration {
+    } else if change == OwnerChange::PendingConfiguration {
         parent_environment.config = EnvironmentConfigState::Pending;
     } else {
         let EnvironmentConfigState::Ready(parent_config) = &mut parent_environment.config else {
@@ -563,160 +374,78 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
         };
         parent_config.permission_profile = PermissionProfileSnapshot::legacy(parent_permissions);
     }
-    let sender_reload = matches!(
-        reload,
-        ResidencyReload::Sender | ResidencyReload::SenderChangesWorkspace
-    ) || pending_owner;
-    if sender_reload && !pending_owner {
-        submit_thread_settings(
-            &test.codex,
-            ThreadSettingsOverrides {
-                environments: Some(TurnEnvironmentRequests::new(
-                    test.config.cwd.clone(),
-                    vec![parent_environment.clone().into_request()],
-                )),
-                ..Default::default()
-            },
-        )
-        .await?;
-    }
-    test.submit_text_turn(EVICT_PROMPT).await?;
-    let replacement_thread_id = created_threads.recv().await?;
-    let replacement_thread = test
-        .thread_manager
-        .get_thread(replacement_thread_id)
-        .await?;
-    wait_for_event(replacement_thread.as_ref(), |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
-    assert!(
-        test.thread_manager
-            .get_thread(first_thread_id)
-            .await
-            .is_err()
-    );
-
-    assert!(
-        evicted_thread.upgrade().is_none(),
-        "evicted child must be dropped"
-    );
-
     // Complete startup only after eviction has captured the child as Starting.
     let deferred_executor = deferred_executor.map(|(attach, shutdown, executor)| {
         attach.send(()).expect("release executor startup");
         (shutdown, executor)
     });
-    if !sender_reload {
-        submit_thread_settings(
-            &test.codex,
-            ThreadSettingsOverrides {
-                environments: Some(TurnEnvironmentRequests::new(
-                    test.config.cwd.clone(),
-                    vec![parent_environment.clone().into_request()],
-                )),
-                ..Default::default()
-            },
-        )
-        .await?;
-        assert_eq!(
-            test.codex.config_snapshot().await.environments.environments,
-            vec![parent_environment]
-        );
-        // Resume is nonblocking: retry while the released executor finishes startup.
-        let result = tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                let result = test
-                    .thread_manager
-                    .ensure_multi_agent_v2_child_loaded(first_thread_id)
-                    .await;
-                if reload != ResidencyReload::OwnerChangesWorkspace
-                    || !result.as_ref().is_err_and(|err| {
-                        err.to_string()
-                            .contains("has no matching ready environment binding")
-                    })
-                {
-                    break result;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .context("child should resume after deferred startup completes")?;
-        let expected_error = match reload {
-            ResidencyReload::OwnerRevokesWorkspaceRoot
-            | ResidencyReload::OwnerPendingConfiguration => {
-                Some("has no matching ready environment binding")
-            }
-            ResidencyReload::OwnerNarrowsPermissions
-            | ResidencyReload::OwnerPreservesStricterChild
-                if test.executor_environment().environment().is_remote() =>
+    set_environment(&parent_environment).await?;
+    assert_eq!(
+        test.codex.config_snapshot().await.environments.environments,
+        vec![parent_environment]
+    );
+    // Resume is nonblocking: retry while the released executor finishes startup.
+    let result = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let result = test
+                .thread_manager
+                .ensure_multi_agent_v2_child_loaded(first_thread_id)
+                .await;
+            if change != OwnerChange::Workspace
+                || !result.as_ref().is_err_and(|err| {
+                    err.to_string()
+                        .contains("has no matching ready environment binding")
+                })
             {
-                Some("permissions changed on a remote executor")
+                break result;
             }
-            ResidencyReload::Sender
-            | ResidencyReload::SenderChangesWorkspace
-            | ResidencyReload::SenderPendingConfiguration
-            | ResidencyReload::OwnerChangesWorkspace
-            | ResidencyReload::OwnerNarrowsPermissions
-            | ResidencyReload::OwnerPreservesStricterChild => None,
-        };
-        if let Some(expected_error) = expected_error {
-            let error = result.expect_err("reload must reject stale owner authority");
-            assert!(
-                error.to_string().contains(expected_error),
-                "unexpected reload error: {error}"
-            );
-            assert!(
-                test.thread_manager
-                    .get_thread(first_thread_id)
-                    .await
-                    .is_err()
-            );
-            return Ok(());
+            tokio::task::yield_now().await;
         }
-        result?;
-        let EnvironmentConfigState::Ready(child_config) = &mut child_environment.config else {
-            unreachable!("successfully reloaded child environment config should be ready");
-        };
-        child_config.permission_profile =
-            PermissionProfileSnapshot::legacy(PermissionProfile::read_only());
+    })
+    .await
+    .context("child should resume after deferred startup completes")?;
+    let expected_error = match change {
+        OwnerChange::RevokesWorkspaceRoot | OwnerChange::PendingConfiguration => {
+            Some("has no matching ready environment binding")
+        }
+        OwnerChange::NarrowsPermissions | OwnerChange::PreservesStricterChild
+            if test.executor_environment().environment().is_remote() =>
+        {
+            Some("permissions changed on a remote executor")
+        }
+        OwnerChange::Workspace
+        | OwnerChange::NarrowsPermissions
+        | OwnerChange::PreservesStricterChild => None,
+    };
+    if let Some(expected_error) = expected_error {
+        let error = result.expect_err("reload must reject stale owner authority");
+        assert!(
+            error.to_string().contains(expected_error),
+            "unexpected reload error: {error}"
+        );
+        assert!(
+            test.thread_manager
+                .get_thread(first_thread_id)
+                .await
+                .is_err()
+        );
+        return Ok(());
     }
+    result?;
+    let EnvironmentConfigState::Ready(child_config) = &mut child_environment.config else {
+        unreachable!("successfully reloaded child environment config should be ready");
+    };
+    child_config.permission_profile =
+        PermissionProfileSnapshot::legacy(PermissionProfile::read_only());
 
-    test.submit_text_turn(FOLLOWUP_PROMPT).await?;
+    let reloaded_worker_request =
+        mount_sse_once(&server, sse(vec![ev_completed("follow-up-task")])).await;
     let reloaded_worker = test.thread_manager.get_thread(first_thread_id).await?;
+    send_task(&reloaded_worker, FOLLOWUP_TASK, TurnStartOptions::default()).await?;
     wait_for_event(reloaded_worker.as_ref(), |event| {
         matches!(event, EventMsg::TurnComplete(_))
     })
     .await;
-    if pending_owner {
-        assert_eq!(
-            reloaded_worker.environment_selections().await,
-            vec![initial_environment.clone()]
-        );
-        let EnvironmentConfigState::Ready(config) = &child_environment.config else {
-            unreachable!("expected resolved owner configuration");
-        };
-        test.codex
-            .environment_ready(&initial_environment, config.clone())
-            .await?;
-        let selections = tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                let selections = reloaded_worker.environment_selections().await;
-                if selections
-                    .iter()
-                    .all(|selection| selection.config != EnvironmentConfigState::Pending)
-                {
-                    break selections;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .context("reloaded child should receive the original owner's configuration result")?;
-        assert_eq!(selections, vec![child_environment]);
-        return Ok(());
-    }
     assert_eq!(
         reloaded_worker
             .config_snapshot()
@@ -761,11 +490,261 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
     Ok(())
 }
 
-#[path = "agent_eviction_tests.rs"]
-mod eviction_tests;
+/// Mail that an idle worker has not read outlives its runtime and comes before its next task.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unread_mail_survives_eviction_and_precedes_the_next_task() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let mut extensions = ExtensionRegistryBuilder::new();
+    extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
+    let test = test_codex()
+        .with_extensions(Arc::new(extensions.build()))
+        .with_config(|config| {
+            config.features.enable(Feature::MultiAgentV2).unwrap();
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    let worker = add_worker(&test, &test.codex, "worker").await?;
+    let worker_id = worker.startup_metadata().thread_id;
+    let first = mount_sse_once(&server, sse(vec![ev_completed("first")])).await;
+    send_task(&worker, "Start the work.", TurnStartOptions::default()).await?;
+    wait_for_event(&worker, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+    ThreadIdle::wait(&worker).await;
+    for note in ["First note.", "Second note."] {
+        worker
+            .submit(Op::InterAgentCommunication {
+                communication: InterAgentCommunication::new(
+                    AgentPath::root(),
+                    AgentPath::root().join("worker").expect("worker path"),
+                    Vec::new(),
+                    note.to_owned(),
+                    /*trigger_turn*/ false,
+                ),
+                start_options: TurnStartOptions::default(),
+            })
+            .await?;
+    }
+    // The reply shows that the worker has taken both notes in.
+    worker
+        .update_thread_settings(ThreadSettingsOverrides::default())
+        .await?;
+    assert_eq!(
+        test.thread_manager.try_evict_v2_thread(worker).await?,
+        ThreadEvictionOutcome::Evicted
+    );
+    assert!(test.thread_manager.get_thread(worker_id).await.is_err());
 
-#[path = "agent_permission_reload_tests.rs"]
-mod permission_reload_tests;
+    test.thread_manager
+        .ensure_multi_agent_v2_child_loaded(worker_id)
+        .await?;
+    let worker = test.thread_manager.get_thread(worker_id).await?;
+    let next = mount_sse_once(&server, sse(vec![ev_completed("next")])).await;
+    send_task(&worker, "Finish the work.", TurnStartOptions::default()).await?;
+    wait_for_event(&worker, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+    let next = next.single_request();
+    assert!(next.input().starts_with(&first.single_request().input()));
+    let messages = next
+        .inputs_of_type("agent_message")
+        .iter()
+        .filter_map(|message| message["content"][0]["text"].as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    let expected = [
+        "Start the work.",
+        "First note.",
+        "Second note.",
+        "Finish the work.",
+    ];
+    assert_eq!(messages.len(), expected.len(), "{messages:?}");
+    for (message, text) in messages.iter().zip(expected) {
+        assert!(message.ends_with(text), "{messages:?}");
+    }
+    Ok(())
+}
+
+/// An interrupted worker keeps the item that it was sampling and nothing after it.
+#[test_case(ev_assistant_message("sampled", "Keep this answer."); "message")]
+#[test_case(ev_function_call("sampled", "exec_command", r#"{"cmd":"exit 0"}"#); "tool")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupt_retains_one_sampled_item(mut done: serde_json::Value) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    done["item"]["id"] = json!("sampled");
+    if done["item"]["type"] == "message" {
+        done["item"]["phase"] = json!("final_answer");
+    }
+    let chunk = |gate, events| StreamingSseChunk {
+        gate,
+        body: sse(events),
+    };
+    let (release_item, item_gate) = oneshot::channel();
+    let (_finish_response, response_gate) = oneshot::channel();
+    let (server, _) = start_streaming_sse_server(vec![
+        vec![
+            chunk(None, vec![ev_response_created("worker")]),
+            chunk(
+                Some(item_gate),
+                vec![done.clone(), ev_assistant_message("later", "Discard this.")],
+            ),
+            chunk(Some(response_gate), vec![ev_completed("worker")]),
+        ],
+        vec![chunk(None, vec![ev_completed("resume")])],
+    ])
+    .await;
+    let test = test_codex()
+        .with_config(|config| {
+            config
+                .features
+                .enable(Feature::MultiAgentV2)
+                .expect("enable agents for the worker");
+            config
+                .features
+                .disable(Feature::EnableRequestCompression)
+                .expect("capture uncompressed request bodies");
+            config.multi_agent_v2.interrupt_at_item_boundary = true;
+        })
+        .build_with_streaming_server(&server)
+        .await?;
+    let worker = add_worker(&test, &test.codex, "worker").await?;
+    send_task(&worker, "Start the work.", TurnStartOptions::default()).await?;
+    server.wait_for_request_count(/*count*/ 1).await;
+    worker.submit(Op::InterruptAgent).await?;
+    // The settings reply confirms the worker accepted the interrupt while its item is held.
+    worker
+        .update_thread_settings(ThreadSettingsOverrides::default())
+        .await?;
+    wait_for_event(&worker, |event| matches!(event, EventMsg::TurnStarted(_))).await;
+    let resumed = worker.start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+        text: "Resume.".into(),
+        text_elements: vec![],
+    }]));
+    tokio::pin!(resumed);
+    assert!(futures::poll!(resumed.as_mut()).is_pending());
+    assert_eq!(worker.agent_status().await, AgentStatus::Running);
+    release_item.send(()).expect("release the sampled item");
+    let next = |event: &EventMsg| match event {
+        EventMsg::RawResponseItem(raw) => raw.item.id().is_some_and(|id| id.as_str() == "sampled"),
+        EventMsg::TurnStarted(_) | EventMsg::TurnAborted(_) | EventMsg::TurnComplete(_) => true,
+        _ => false,
+    };
+    assert!(matches!(
+        wait_for_event(&worker, next).await,
+        EventMsg::RawResponseItem(_)
+    ));
+    assert!(matches!(
+        wait_for_event(&worker, next).await,
+        EventMsg::TurnAborted(event) if event.reason == TurnAbortReason::Interrupted
+    ));
+    assert!(matches!(
+        resumed.await?,
+        codex_core::TurnInputSubmission::Started { .. }
+    ));
+    wait_for_event(&worker, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+    let requests = server.requests().await;
+    assert_eq!(requests.len(), 2);
+    let first: serde_json::Value = serde_json::from_slice(&requests[0])?;
+    let resumed: serde_json::Value = serde_json::from_slice(&requests[1])?;
+    let prefix = first["input"].as_array().context("worker input")?;
+    let items = resumed["input"].as_array().context("resumed input")?;
+    assert_eq!(items.get(..prefix.len()), Some(prefix.as_slice()));
+    assert_eq!(
+        items
+            .iter()
+            .filter(|item| item["role"] == "user"
+                && item["content"] == json!([{"type": "input_text", "text": "Resume."}]))
+            .count(),
+        1
+    );
+    let retained = &items[prefix.len()];
+    if done["item"]["type"] == "message" {
+        assert_eq!(retained["content"], done["item"]["content"]);
+        assert_eq!(retained["phase"], done["item"]["phase"]);
+    } else {
+        assert_eq!(retained["arguments"], done["item"]["arguments"]);
+        assert_eq!(retained["call_id"], "sampled");
+        let output = &items[prefix.len() + 1];
+        assert_eq!(output["call_id"], "sampled");
+        assert_eq!(output["output"], "aborted before dispatch");
+    }
+    assert!(
+        !items
+            .iter()
+            .any(|item| item.to_string().contains("Discard this."))
+    );
+    server.shutdown().await;
+    Ok(())
+}
+
+/// Stopping a V3 worker returns only once the worker's slot is free.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_worker_waits_for_its_slot() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let (release_item, item_gate) = oneshot::channel();
+    let chunk = |gate, events| StreamingSseChunk {
+        gate,
+        body: sse(events),
+    };
+    let (server, _) = start_streaming_sse_server(vec![
+        vec![chunk(None, vec![ev_completed("root")])],
+        vec![
+            chunk(None, vec![ev_response_created("worker")]),
+            chunk(
+                Some(item_gate),
+                vec![
+                    ev_assistant_message("item", "First result."),
+                    ev_completed("worker"),
+                ],
+            ),
+        ],
+    ])
+    .await;
+    let abort_gate = Arc::new(AbortGate::default());
+    let mut extensions = ExtensionRegistryBuilder::new();
+    extensions.turn_lifecycle_contributor(abort_gate.clone());
+    let test = test_codex()
+        .with_extensions(Arc::new(extensions.build()))
+        .with_model_info_override("gpt-5.5", |model| {
+            model.multi_agent_version = Some(MultiAgentVersion::V3);
+        })
+        .with_config(|config| {
+            config.features.enable(Feature::MultiAgentV2).unwrap();
+        })
+        .build_with_streaming_server(&server)
+        .await?;
+    // The root's first turn selects the version that its worker gets.
+    test.submit_text_turn("Prepare the work.").await?;
+    let worker = add_worker(&test, &test.codex, "worker").await?;
+    send_task(&worker, "Start the work.", TurnStartOptions::default()).await?;
+    server.wait_for_request_count(/*count*/ 2).await;
+
+    let stop = worker.stop_worker();
+    tokio::pin!(stop);
+    assert!(futures::poll!(stop.as_mut()).is_pending());
+    // The settings reply confirms the interrupt was dispatched with the sample still held.
+    worker
+        .update_thread_settings(ThreadSettingsOverrides::default())
+        .await?;
+    assert!(futures::poll!(stop.as_mut()).is_pending());
+    release_item.send(()).expect("release the sampled item");
+    // The worker still occupies its slot while its abort callback runs.
+    abort_gate.entered.notified().await;
+    assert!(
+        futures::poll!(stop.as_mut()).is_pending(),
+        "stop must wait until the worker can be evicted"
+    );
+    abort_gate.release.notify_one();
+    stop.await?;
+    assert_eq!(
+        test.thread_manager
+            .try_evict_v2_thread(Arc::clone(&worker))
+            .await?,
+        ThreadEvictionOutcome::Evicted
+    );
+    assert!(matches!(
+        wait_for_event(&worker, |event| matches!(event, EventMsg::TurnAborted(_) | EventMsg::TurnComplete(_))).await,
+        EventMsg::TurnAborted(event) if event.reason == TurnAbortReason::Interrupted
+    ));
+    server.shutdown().await;
+    Ok(())
+}
 
 /// Tree shutdown waits for all admitted members, even after registry removal, without crossing
 /// into another root's tree.
@@ -777,33 +756,18 @@ async fn tree_shutdown_waits_for_children_without_affecting_other_roots() -> Res
     use codex_protocol::protocol::SessionSource;
 
     let server = start_mock_server().await;
-    mount_root_collaboration_call(
-        &server,
-        FIRST_PROMPT,
-        "first-call",
-        "spawn_agent",
-        json!({"message": FIRST_TASK, "task_name": "first", "fork_turns": "none"}),
-    )
-    .await;
-    mount_completed_worker(&server, FIRST_TASK, "first-call").await;
     let test = test_codex()
         .with_model("gpt-5.6-sol")
         .with_config(|config| {
-            config.features.enable(Feature::Collab).unwrap();
             config.features.enable(Feature::MultiAgentV2).unwrap();
         })
         .build_with_auto_env(&server)
         .await?;
-    test.submit_turn(FIRST_PROMPT).await?;
     let root_id = test.session_configured.thread_id;
-    let worker_id = test
-        .thread_manager
-        .list_thread_ids()
-        .await
-        .into_iter()
-        .find(|id| *id != root_id)
-        .expect("spawned worker");
-    let worker = test.thread_manager.get_thread(worker_id).await?;
+    let worker = add_worker(&test, &test.codex, "worker").await?;
+    let worker_id = worker.startup_metadata().thread_id;
+    mount_sse_once(&server, sse(vec![ev_completed("worker-done")])).await;
+    send_task(&worker, "Finish the task.", TurnStartOptions::default()).await?;
     wait_for_event(&worker, |event| matches!(event, EventMsg::TurnComplete(_))).await;
     let internal = test
         .thread_manager
@@ -986,6 +950,3 @@ async fn tree_shutdown_reports_persistence_writer_failure() -> Result<()> {
         .expect_err("legacy wait must still report the failure");
     Ok(())
 }
-
-#[path = "agent_mailbox.rs"]
-mod agent_mailbox;

@@ -2,7 +2,7 @@
 
 use anyhow::Context;
 use anyhow::Result;
-use codex_core::TurnInputRequest;
+use codex_core::TurnStartOptions;
 use codex_core::config::Constrained;
 use codex_features::Feature;
 use codex_history::RolloutItem;
@@ -13,7 +13,6 @@ use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::GuardianAssessmentStatus;
 use codex_protocol::protocol::Op;
-use codex_protocol::user_input::UserInput;
 use core_test_support::responses::*;
 use core_test_support::skip_if_no_network;
 use core_test_support::skip_if_sandbox;
@@ -22,6 +21,8 @@ use core_test_support::streaming_sse::StreamingSseChunk;
 use core_test_support::streaming_sse::start_streaming_sse_server;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
+use core_test_support::workers::add_worker;
+use core_test_support::workers::send_task;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
@@ -68,21 +69,11 @@ async fn guardian_refreshes_subagent_authorization(change: Change) -> Result<()>
         Change::Cancel => (1, 0, GuardianAssessmentStatus::Aborted),
         Change::RootReset => (1, 1, GuardianAssessmentStatus::Aborted),
     };
-    let (root_tx, root_rx) = oneshot::channel();
     let mut gates = VecDeque::new();
-    let mut streams = vec![vec![
-        StreamingSseChunk {
-            gate: None,
-            body: sse(vec![
-                ev_response_created("root-spawn"),
-                ev_function_call_with_namespace(
-                    "spawn-worker", "collaboration", "spawn_agent",
-                    &json!({"task_name": "worker", "message": "Write the requested marker once."}).to_string(),
-                ),
-            ]),
-        },
-        StreamingSseChunk { gate: Some(root_rx), body: sse(vec![ev_completed("root-spawn")]) },
-    ], vec![StreamingSseChunk {
+    let mut streams = vec![vec![StreamingSseChunk {
+        gate: None,
+        body: sse(vec![ev_completed("root-request")]),
+    }], vec![StreamingSseChunk {
         gate: None,
         body: sse(vec![
             ev_function_call("write-marker", "exec_command", &json!({
@@ -117,12 +108,6 @@ async fn guardian_refreshes_subagent_authorization(change: Change) -> Result<()>
                 ev_completed(&format!("review-{attempt}")),
             ]),
         }]);
-        if attempt == 0 {
-            streams.push(vec![StreamingSseChunk {
-                gate: None,
-                body: sse(vec![ev_completed("root-done")]),
-            }]);
-        }
         if attempt < updates {
             streams.push(vec![StreamingSseChunk { gate: None, body: if matches!(change, Change::RootReset) {
                 sse(vec![json!({"type": "response.output_item.done", "item": {
@@ -146,12 +131,10 @@ async fn guardian_refreshes_subagent_authorization(change: Change) -> Result<()>
         .with_config(move |config| {
             config.model_provider.base_url = Some(base_url);
             config.feedback_enabled = true;
-            for feature in [Feature::Collab, Feature::MultiAgentV2] {
-                config
-                    .features
-                    .enable(feature)
-                    .expect("enable test feature");
-            }
+            config
+                .features
+                .enable(Feature::MultiAgentV2)
+                .expect("enable test feature");
             config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
             config.approvals_reviewer = ApprovalsReviewer::AutoReview;
             config
@@ -177,28 +160,20 @@ async fn guardian_refreshes_subagent_authorization(change: Change) -> Result<()>
         )
         .await?;
     }
-    let mut created = test.thread_manager.subscribe_thread_created();
-    test.codex
-        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-            text: "Spawn a worker to write the requested marker once.".into(),
-            text_elements: vec![],
-        }]))
+    test.submit_text_turn("Have a worker write the requested marker once.")
         .await?;
+    let worker = add_worker(&test, &test.codex, "worker").await?;
+    send_task(
+        &worker,
+        "Write the requested marker once.",
+        TurnStartOptions::default(),
+    )
+    .await?;
     tokio::time::timeout(
         Duration::from_secs(/*secs*/ 10),
         streaming.wait_for_request_count(/*count*/ 3),
     )
     .await?;
-    let worker = test
-        .thread_manager
-        .get_thread(created.recv().await?)
-        .await?;
-    root_tx.send(()).expect("release root response");
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
-
     let mut review_index = 2;
     let mut latest_message: Option<String> = None;
     let marker = test.workspace_path_uri("guardian-parent-refresh.txt")?;

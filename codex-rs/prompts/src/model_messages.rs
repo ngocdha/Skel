@@ -219,24 +219,6 @@ impl<'a> ResolvedModelMessages<'a> {
             .as_deref()
     }
 
-    /// Selects a V2 tool's static description by its name, independently of its runtime namespace.
-    /// Missing text retains the tool's bundled description; an empty string replaces it.
-    pub fn multi_agent_tool_description_override(&self, tool_name: &str) -> Option<&'a str> {
-        self.multi_agent_tool(tool_name)?.description.as_deref()
-    }
-
-    /// Selects a V2 tool's complete parameter schema; parsing belongs to the tool consumer.
-    pub fn multi_agent_tool_parameters_override(&self, tool_name: &str) -> Option<&'a str> {
-        self.multi_agent_tool(tool_name)?.parameters.as_deref()
-    }
-
-    fn multi_agent_tool(self, tool_name: &str) -> Option<&'a ToolMessage> {
-        self.catalog_messages
-            .and_then(|messages| messages.tools.as_ref())
-            .and_then(|tools| tools.multi_agent.as_ref())?
-            .by_name(tool_name)
-    }
-
     /// Selects resource helper messages; schema parsing belongs to the tool owner.
     pub fn mcp_resources(&self) -> Option<&'a McpResourceToolMessages> {
         self.catalog_messages?

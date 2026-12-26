@@ -155,15 +155,12 @@ openssl-sys = { workspace = true, features = ["vendored"] }
 [dev-dependencies]
 codex-thread-context-ids-test-support = { workspace = true }
 codex-backend-client = { workspace = true }
-codex-message-board = { workspace = true }
-codex-agent-message-board-host = { workspace = true }
 assert_cmd = { workspace = true }
 assert_matches = { workspace = true }
 codex-exec-server-test-support = { workspace = true }
 codex-image-generation-extension = { workspace = true }
 codex-home = { workspace = true }
 codex-mcp-extension = { workspace = true }
-codex-message-board-mcp = { workspace = true }
 codex-otel = { workspace = true }
 codex-protocol-test-support = { workspace = true }
 codex-test-binary-support = { workspace = true }
@@ -194,7 +191,6 @@ tracing-opentelemetry = { workspace = true }
 tracing-subscriber = { workspace = true }
 tracing-test = { workspace = true, features = ["no-env-filter"] }
 walkdir = { workspace = true }
-whoami = { workspace = true }
 wiremock = { workspace = true }
 zstd = { workspace = true }
 

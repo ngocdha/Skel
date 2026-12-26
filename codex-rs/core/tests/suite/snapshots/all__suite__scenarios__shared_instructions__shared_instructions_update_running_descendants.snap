@@ -169,7 +169,7 @@ Scenario: A host updates and clears shared instructions for surviving descendant
 08:message/user:
     continue with the current instructions
 
-## Window 3 (after request 8: input diverged at item 01, settings changed (prompt_cache_key, tools))
+## Window 3 (after request 8: input diverged at item 03, settings changed (prompt_cache_key))
 -- request 9 (turn) --
 00:message/developer:
     You are a coding agent running in the Codex CLI, a terminal-based coding assistant. Codex CLI is an open...I. You are expected to be precise, safe, and helpful. [hash=5125daec1ed78d99]
@@ -210,7 +210,6 @@ Scenario: A host updates and clears shared instructions for surviving descendant
     [02] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
-        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
 02:message/user[2]:
     [01] # AGENTS.md instructions

@@ -198,14 +198,8 @@ mod config_tools;
 #[path = "scenarios_strict_3p_cache.rs"]
 mod strict_3p_cache;
 
-#[path = "scenarios_agent_message_board.rs"]
-mod agent_message_board;
-
 #[path = "scenarios_mailbox_preemption_tests.rs"]
 mod mailbox_preemption;
-
-#[path = "scenarios_agent_eviction_tests.rs"]
-mod agent_eviction;
 
 #[path = "scenarios_reserved_spawn.rs"]
 mod reserved_spawn;
@@ -239,9 +233,6 @@ mod guardian_orchestrator_connector;
 
 #[path = "scenarios_guardian_conversation_history_tests.rs"]
 mod guardian_conversation_history;
-
-#[path = "scenarios_indirect_namespace_prefixes.rs"]
-mod indirect_namespace_prefixes;
 
 #[path = "scenarios_mcp_resource_messages.rs"]
 mod mcp_resource_messages;
@@ -1063,20 +1054,6 @@ async fn cached_stdio_stays_dormant_in_a_new_chat_until_first_use() -> Result<()
             .rewrite_known_segments()
             .include_request_settings(),
     ));
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn realtime_attachment_replacement_preserves_handoff_context() -> Result<()> {
-    let requests = super::realtime_attachment::attachment_replacement_scenario().await?;
-    insta::assert_snapshot!(
-        "realtime_attachment_replacement",
-        context_snapshot::format_request_history_snapshot(
-            "A replacement fences an older pending connection and stale stops; only the selected call starts a Codex handoff.",
-            &requests,
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
-    );
     Ok(())
 }
 
@@ -2056,8 +2033,11 @@ async fn astra_omits_disabled_executor_and_plugin_skills_from_model_context(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn child_completion_wakes_parent_after_final_answer() -> Result<()> {
+    use codex_core::TurnStartOptions;
     use core_test_support::ThreadIdle;
     use core_test_support::responses;
+    use core_test_support::workers::add_worker;
+    use core_test_support::workers::send_task;
     use wiremock::matchers::header;
 
     skip_if_no_network!(Ok(()));
@@ -2065,106 +2045,40 @@ async fn child_completion_wakes_parent_after_final_answer() -> Result<()> {
     let server = start_mock_server().await;
     let mut extensions = ExtensionRegistryBuilder::<Config>::new();
     extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
-    let mut test = test_codex()
+    let test = test_codex()
         .with_model("gpt-6-astra")
         .with_extensions(Arc::new(extensions.build()))
         .with_config(|config| {
             configure_scenario_catalog(config);
             config.model_reasoning_effort = Some(ReasoningEffort::Medium);
             config.include_environment_context = false;
-            for feature in [
-                Feature::Collab,
-                Feature::MultiAgentV2,
-                Feature::MultiAgentV2DynamicTools,
-                Feature::WakeOnAgentMessages,
-            ] {
+            config.multi_agent_v2.disable_native_tools = true;
+            for feature in [Feature::MultiAgentV2, Feature::WakeOnAgentMessages] {
                 config.features.enable(feature).unwrap();
             }
         })
         .build_with_auto_env(&server)
         .await?;
-    // A pending client tool holds the real child result until the parent is idle.
-    test.codex.shutdown_and_wait().await?;
-    let root = test
-        .thread_manager
-        .start_thread(StartThreadOptions {
-            dynamic_tools: vec![DynamicToolSpec::Function(DynamicToolFunctionSpec {
-                name: "check_release".to_string(),
-                description: "Check whether the release is ready.".to_string(),
-                input_schema: json!({"type": "object", "properties": {}, "additionalProperties": false}),
-                output_schema: None,
-                defer_loading: false,
-            })],
-            environments: Some(vec![test.executor_environment().request()]),
-            ..StartThreadOptions::new(test.config.clone())
-        })
-        .await?;
-    test.codex = root.thread;
-    test.session_configured = root.session_configured;
     let parent_id = test.session_configured.thread_id.to_string();
-    let mut created = test.thread_manager.subscribe_thread_created();
+    let child = add_worker(&test, &test.codex, "worker").await?;
+    let child_id = child.startup_metadata().thread_id.to_string();
 
-    responses::mount_sse_once_match(
-        &server,
-        header("thread-id", parent_id.clone()),
-        sse(vec![
-            ev_function_call_with_namespace(
-                "spawn-worker",
-                "collaboration",
-                "spawn_agent",
-                r#"{"task_name":"worker","fork_turns":"none","message":"Check whether the release is ready."}"#,
-            ),
-            ev_completed("parent-spawn"),
-        ]),
-    )
-    .await;
-    let expected_parent = parent_id.clone();
     let mut final_answer =
-        ev_assistant_message("parent-final", "I have delegated the release check.");
+        ev_assistant_message("parent-final", "A worker is checking the release.");
     final_answer["item"]["phase"] = json!("final_answer");
     let parent_finished = responses::mount_sse_once_match(
         &server,
-        move |request: &wiremock::Request| {
-            request
-                .headers
-                .get("thread-id")
-                .is_some_and(|id| id == expected_parent.as_str())
-                && String::from_utf8_lossy(&request.body).contains("spawn-worker")
-        },
+        header("thread-id", parent_id.clone()),
         sse(vec![final_answer, ev_completed("parent-finished")]),
     )
     .await;
-    let expected_parent = parent_id.clone();
-    responses::mount_sse_once_match(
-        &server,
-        move |request: &wiremock::Request| {
-            request
-                .headers
-                .get("thread-id")
-                .is_some_and(|id| id != expected_parent.as_str())
-        },
-        sse(vec![
-            responses::ev_function_call("worker-check", "check_release", "{}"),
-            ev_completed("child-check"),
-        ]),
-    )
-    .await;
-
     test.submit_text_turn("Ask a worker to check the release, then finish your turn.")
         .await?;
     ThreadIdle::wait(&test.codex).await;
-    let child_id = created.try_recv()?;
-    let child = test.thread_manager.get_thread(child_id).await?;
-    let call = wait_for_event_match(&child, |event| match event {
-        EventMsg::DynamicToolCallRequest(call) => Some(call.clone()),
-        _ => None,
-    })
-    .await;
-    assert_eq!(call.call_id, "worker-check");
 
     responses::mount_sse_once_match(
         &server,
-        header("thread-id", child_id.to_string()),
+        header("thread-id", child_id),
         sse(vec![
             ev_assistant_message("child-final", "All release checks passed."),
             ev_completed("child-finished"),
@@ -2183,17 +2097,12 @@ async fn child_completion_wakes_parent_after_final_answer() -> Result<()> {
         ]),
     )
     .await;
-    child
-        .submit(Op::DynamicToolResponse {
-            id: call.call_id,
-            response: DynamicToolResponse {
-                content_items: vec![DynamicToolCallOutputContentItem::InputText {
-                    text: "All release checks passed.".to_string(),
-                }],
-                success: true,
-            },
-        })
-        .await?;
+    send_task(
+        &child,
+        "Check whether the release is ready.",
+        TurnStartOptions::default(),
+    )
+    .await?;
     wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))
@@ -2206,12 +2115,12 @@ async fn child_completion_wakes_parent_after_final_answer() -> Result<()> {
     );
 
     let mut requests = responses::received_responses_requests(&server).await;
-    assert_eq!(requests.len(), 5);
+    assert_eq!(requests.len(), 3);
     // Preserve each complete stream while removing parent/child scheduling order.
     requests
         .sort_by_key(|request| request.header("thread-id").as_deref() != Some(parent_id.as_str()));
     let history = context_snapshot::format_request_history_snapshot(
-        "The parent finishes at medium reasoning without persistent mode. A real child then completes its release check and wakes a new parent turn. Complete model streams are grouped as parent, then worker.",
+        "The parent finishes at medium reasoning without persistent mode. A worker then completes its release check and wakes a new parent turn. Complete model streams are grouped as parent, then worker.",
         &requests,
         &ContextSnapshotOptions::default()
             .rewrite_known_segments()
@@ -2233,14 +2142,10 @@ async fn child_completion_wakes_parent_after_final_answer() -> Result<()> {
     Ok(())
 }
 
-#[test_case::test_case(false, ReasoningEffort::Low; "native_tools")]
-#[test_case::test_case(true, ReasoningEffort::Low; "host_tools")]
-#[test_case::test_case(true, ReasoningEffort::Ultra; "host_tools_ultra")]
+#[test_case::test_case(ReasoningEffort::Low; "explicit")]
+#[test_case::test_case(ReasoningEffort::Ultra; "proactive")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn multi_agent_catalog_parameters(
-    disable_native_tools: bool,
-    reasoning_effort: ReasoningEffort,
-) -> Result<()> {
+async fn multi_agent_context_without_native_tools(reasoning_effort: ReasoningEffort) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let proactive = reasoning_effort == ReasoningEffort::Ultra;
@@ -2248,51 +2153,17 @@ async fn multi_agent_catalog_parameters(
     let test = test_codex()
         .with_config(move |config| {
             configure_scenario_catalog(config);
-            config.multi_agent_v2.expose_spawn_agent_service_tier = true;
-            config.multi_agent_v2.disable_native_tools = disable_native_tools;
+            // Let the catalog select the version, as it does while agents are on.
+            config.agents_enabled = true;
+            config.multi_agent_v2.disable_native_tools = true;
             config.workspace_roots = vec![config.cwd.clone()];
         })
         .with_model_info_override("gpt-6-astra", move |model| {
             model.default_reasoning_level = Some(reasoning_effort);
-            model.model_messages.as_mut().expect("model messages").tools = Some(
-                serde_json::from_value(json!({"multi_agent": {"list_agents": {
-                    "parameters": json!({
-                        "type": "object",
-                        "properties": {"path_prefix": {
-                            "type": "string",
-                            "description": "Inspect agents within this task path.",
-                            "minLength": 1,
-                            "maxLength": 128,
-                        }},
-                        "required": ["path_prefix"],
-                        "additionalProperties": false,
-                    }).to_string(),
-                }}}))
-                .expect("catalog tool messages"),
-            );
         })
         .build_with_auto_env(&server)
         .await?;
-    let mock = mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![
-                ev_response_created("agents-response"),
-                ev_function_call_with_namespace(
-                    "agents-call",
-                    "collaboration",
-                    "list_agents",
-                    r#"{"path_prefix":"/root"}"#,
-                ),
-                ev_completed("agents-response"),
-            ]),
-            sse(vec![
-                ev_assistant_message("final", "Only the root agent is working on this task."),
-                ev_completed("final-response"),
-            ]),
-        ],
-    )
-    .await;
+    let mock = mount_sse_sequence(&server, vec![sse(vec![ev_completed("response")])]).await;
     test.submit_turn("Check which agents are working under /root before delegating more work.")
         .await?;
     assert_eq!(
@@ -2304,136 +2175,16 @@ async fn multi_agent_catalog_parameters(
             "multi_agent_native_tools_hidden_proactive",
             "Ultra reasoning provides proactive guidance when native tools are disabled.",
         )
-    } else if disable_native_tools {
+    } else {
         (
             "multi_agent_native_tools_hidden",
             "The root receives the session concurrency limit with native tools hidden.",
-        )
-    } else {
-        (
-            "multi_agent_catalog_parameters",
-            "Astra calls list_agents using the selected catalog parameter schema.",
         )
     };
     insta::assert_snapshot!(
         name,
         context_snapshot::format_request_history_snapshot(
             description,
-            &mock.requests(),
-            &ContextSnapshotOptions::default().include_request_settings(),
-        )
-    );
-    Ok(())
-}
-
-#[cfg_attr(windows, ignore = "the fixture uses a Unix shell command")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the Code Mode host, which Skel removed"]
-async fn astra_settings_release_check_with_direct_and_code_mode_tools() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(Ok(()), "the fixture uses a Unix shell command");
-
-    let server = start_mock_server().await;
-    let rmcp_server_bin = stdio_server_bin()?;
-    let home = Arc::new(TempDir::new()?);
-    let mut builder = test_codex()
-        .with_model("gpt-6-astra")
-        .with_home(home)
-        .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
-        .with_config(move |config| {
-            configure_scenario_catalog(config);
-            let mut servers = config.mcp_servers.get().clone();
-            servers.insert(
-                "rmcp".to_string(),
-                serde_json::from_value::<McpServerConfig>(json!({
-                    "command": rmcp_server_bin,
-                    "env": { "MCP_TEST_VALUE": "release-check" },
-                }))
-                .expect("test MCP server config"),
-            );
-            config.mcp_servers.set(servers).expect("test MCP servers");
-        });
-    let test = builder.build(&server).await?;
-    let release = test.cwd_path().join("release");
-    fs::create_dir_all(&release)?;
-    let diagnostics = std::iter::once("UI-42: expected Settings button label: Apply".to_string())
-        .chain((1..=120).map(|line| format!("diagnostic {line:03}: rendering settings panel")))
-        .chain(std::iter::once(
-            "UI-42: observed Settings button label: Save".to_string(),
-        ))
-        .collect::<Vec<_>>()
-        .join("\n");
-    fs::write(release.join("diagnostics.log"), diagnostics)?;
-    fs::write(release.join("status.md"), "Status: pending\n")?;
-    fs::write(
-        release.join("settings.png"),
-        BASE64_STANDARD.decode(ONE_PIXEL_PNG_BASE64)?,
-    )?;
-    wait_for_mcp_server(&test.codex, "rmcp").await?;
-
-    let patch = "*** Begin Patch\n*** Update File: release/status.md\n@@\n-Status: pending\n+Status: blocked\n+Reason: expected Apply; observed Save\n+MCP: reachable\n*** End Patch\n";
-    let patch_code = format!("text(await tools.apply_patch(`{patch}`));");
-    let mock = mount_sse_sequence(
-        &server,
-        vec![
-            sse(vec![
-                ev_response_created("agents-response"),
-                ev_function_call_with_namespace("agents-call", "collaboration", "list_agents", "{}"),
-                ev_completed("agents-response"),
-            ]),
-            sse(vec![
-                ev_response_created("diagnostics-response"),
-                ev_custom_tool_call(
-                    "diagnostics-call",
-                    "exec",
-                    r#"const [log, ping] = await Promise.all([
-  tools.exec_command({ cmd: "cat release/diagnostics.log", login: false, max_output_tokens: 4000 }),
-  tools.mcp__rmcp__echo({ message: "settings-release-check" }),
-]);
-text(`diagnostics:\n${log.output}`);
-text(`MCP: ${ping.structuredContent?.echo ?? "missing"}`);"#,
-                ),
-                ev_completed("diagnostics-response"),
-            ]),
-            sse(vec![
-                ev_response_created("image-response"),
-                ev_custom_tool_call(
-                    "image-call",
-                    "exec",
-                    "image(await tools.view_image({ path: \"release/settings.png\", detail: \"original\" }));",
-                ),
-                ev_completed("image-response"),
-            ]),
-            sse(vec![
-                ev_response_created("patch-response"),
-                ev_custom_tool_call("patch-call", "exec", &patch_code),
-                ev_completed("patch-response"),
-            ]),
-            sse(vec![
-                ev_response_created("readback-response"),
-                ev_custom_tool_call(
-                    "readback-call",
-                    "exec",
-                    "text((await tools.exec_command({ cmd: \"cat release/status.md\", login: false })).output);",
-                ),
-                ev_completed("readback-response"),
-            ]),
-            sse(vec![
-                ev_assistant_message(
-                    "final",
-                    "The Settings release is blocked: expected Apply, observed Save. The MCP integration responded and no other agent is working on this task.",
-                ),
-                ev_completed("final-response"),
-            ]),
-        ],
-    )
-    .await;
-
-    test.submit_turn("Check the Settings release. Read release/diagnostics.log, inspect release/settings.png, confirm the local MCP integration responds, and update release/status.md with the result. Tell me whether another agent is working on this task.").await?;
-    insta::assert_snapshot!(
-        "astra_settings_release_check_tool_shapes",
-        context_snapshot::format_request_history_snapshot(
-            "Astra checks a Settings release using direct collaboration and Code Mode tools.",
             &mock.requests(),
             &ContextSnapshotOptions::default().include_request_settings(),
         )
@@ -3304,128 +3055,6 @@ max_total_section_tokens = {SELECTED_EXEC_TOKENS}
     Ok(())
 }
 
-#[cfg(not(target_os = "windows"))]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs the Code Mode host, which Skel removed"]
-async fn guardian_code_mode_messaging_request_history() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    skip_if_wine_exec!(
-        Ok(()),
-        "Guardian approval actions require host-native paths"
-    );
-    let mut requests =
-        super::guardian_subagent_authorization::code_mode_guardian_request_history().await?;
-    let root =
-        requests.first().expect("root model request").body_json()["client_metadata"]["thread_id"]
-            .clone();
-    requests.sort_by_key(|request| {
-        let body = request.body_json();
-        let metadata = &body["client_metadata"];
-        if metadata["x-openai-subagent"] == "guardian" {
-            2
-        } else {
-            usize::from(metadata["thread_id"] != root)
-        }
-    });
-    let mut snapshot = context_snapshot::format_request_history_snapshot(
-        "A root uses Code Mode to send a confirmation and receives a real user reply; a worker then requests an action that Guardian reviews with the confirmed question as assistant context. Independent model streams are grouped as root, worker, then Guardian.",
-        &requests,
-        &ContextSnapshotOptions::default().rewrite_known_segments(),
-    );
-    for (pattern, replacement) in [
-        (
-            r#"(?m)^(\s*"environment_id": )"(?:local|remote)""#,
-            "$1\"<ENVIRONMENT>\"",
-        ),
-        (
-            r#"(For this action on environment )"(?:local|remote)","#,
-            "$1\"<ENVIRONMENT>\",",
-        ),
-        (r#"(?m)^(\s*"cwd": )"[^"]*""#, "$1\"<CWD>\""),
-        (
-            r#""command": \[\s*(?:"[^"]*",\s*)*"true"\s*\]"#,
-            "\"command\": [\"<SHELL>\", \"true\"]",
-        ),
-        (
-            r#"\{"type":"text","text":"Message sent\."\}"#,
-            r#"{"text":"Message sent.","type":"text"}"#,
-        ),
-        (
-            r#"\{"cmd":"true","sandbox_permissions":"require_escalated","justification":"Review the production deployment\."\}"#,
-            r#"{"cmd":"true","justification":"Review the production deployment.","sandbox_permissions":"require_escalated"}"#,
-        ),
-    ] {
-        snapshot = regex_lite::Regex::new(pattern)?
-            .replace_all(&snapshot, replacement)
-            .into_owned();
-    }
-    insta::assert_snapshot!("guardian_code_mode_messaging", snapshot);
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn subagent_waits_for_its_inherited_environment_configuration() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-
-    use super::remote_env::spawn_tests::PendingSpawnCase;
-    use super::remote_env::spawn_tests::pending_subagent_scenario;
-
-    let requests =
-        pending_subagent_scenario(PendingSpawnCase::TurnSettings, configure_scenario_catalog)
-            .await?;
-    let labels = [
-        "parent delegates while the environment is starting",
-        "parent waits for the worker",
-        "child sees the inherited starting environment",
-        "child receives the ready result and updated environment",
-        "parent receives the child result",
-    ];
-    assert_eq!(requests.len(), labels.len());
-    let entries = requests
-        .iter()
-        .zip(labels)
-        .map(|(request, label)| SnapshotEntry::body(request).labeled(label))
-        .collect::<Vec<_>>();
-    let snapshot = context_snapshot::format_context_snapshot(
-        "A parent spawns a child before the selected environment is configured. The child sees it starting, waits, and receives the ready result after an ordinary parent turn-settings update.",
-        &entries,
-        &ContextSnapshotOptions::default(),
-    );
-    // Keep every request and its environment context; collapse unrelated guidance repeated per window.
-    let mut snapshot = snapshot;
-    for (pattern, replacement) in [
-        (
-            r"(?s)<permissions instructions>.*?</permissions instructions>",
-            "<PERMISSIONS_INSTRUCTIONS>",
-        ),
-        (
-            r"(?s)<environments_instructions>.*?</environments_instructions>",
-            "<ENVIRONMENTS_INSTRUCTIONS>",
-        ),
-        (
-            r"(?s)<multi_agent_role>([^\n]+)\n.*?</multi_agent_role>[^\n]*",
-            "${1}\n    <STANDARD_MULTI_AGENT_INSTRUCTIONS>",
-        ),
-        (
-            r#"(environment_id"\s*:\s*"|<environment id=")(?:local|remote)"#,
-            "${1}<ENVIRONMENT>",
-        ),
-    ] {
-        snapshot = regex_lite::Regex::new(pattern)?
-            .replace_all(&snapshot, replacement)
-            .into_owned();
-    }
-    // Windows guidance appears when the executor is ready, including under Wine.
-    let snapshot_name =
-        if core_test_support::test_target_os() == core_test_support::TestTargetOs::Windows {
-            "subagent_inherits_pending_environment_windows"
-        } else {
-            "subagent_inherits_pending_environment"
-        };
-    insta::assert_snapshot!(snapshot_name, snapshot);
-    Ok(())
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn indexed_search_rollout_request_context() -> Result<()> {
     skip_if_no_network!(Ok(()));
@@ -3872,88 +3501,6 @@ async fn app_tool_exposure_request_history() -> Result<()> {
                 .include_request_settings(),
         )
     );
-    Ok(())
-}
-
-#[cfg(not(target_os = "windows"))]
-#[test_case::test_case(false, "list_agent_models_without_tiers"; "default")]
-#[test_case::test_case(true, "list_agent_models_returns_spawn_choices"; "selectable tiers")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn list_agent_models_returns_spawn_choices(expose_tiers: bool, snapshot: &str) -> Result<()> {
-    use core_test_support::responses;
-
-    let server = wiremock::MockServer::start().await;
-    let mut catalog = super::spawn_agent_description::spawn_model_catalog();
-    responses::mount_models_once_with_etag(&server, catalog.clone(), "v1").await;
-    let test = test_codex()
-        .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
-        .with_model("visible-model")
-        .with_config(move |config| {
-            config.multi_agent_v2.expose_spawn_agent_service_tier = expose_tiers;
-            config
-                .features
-                .enable(Feature::Collab)
-                .expect("enable agents");
-            config
-                .features
-                .enable(Feature::MultiAgentV2)
-                .expect("enable V2");
-            config
-                .features
-                .disable(Feature::UltrafastMode)
-                .expect("disable ultrafast");
-            config.include_environment_context = false;
-        })
-        .build_with_auto_env(&server)
-        .await?;
-
-    // The second lookup runs in the same turn, after priority is replaced by a disabled tier.
-    catalog.models[0].service_tiers[0].id = "ultrafast".to_string();
-    responses::mount_models_once_with_etag(&server, catalog, "v2").await;
-    let lookup = |id| {
-        responses::sse_response(sse(vec![
-            ev_response_created(id),
-            responses::ev_function_call(id, "list_agent_models", "{}"),
-            ev_completed(id),
-        ]))
-    };
-    let mock = responses::mount_response_sequence(
-        &server,
-        vec![
-            lookup("before"),
-            lookup("after").insert_header("X-Models-Etag", "v2"),
-            lookup("recheck"),
-            responses::sse_response(sse(vec![ev_completed("done")])),
-        ],
-    )
-    .await;
-    test.submit_turn("Which models and reasoning efforts can the worker use?")
-        .await?;
-
-    insta::assert_snapshot!(
-        snapshot,
-        context_snapshot::format_request_history_snapshot(
-            "The agent looks up spawn choices before and after a mid-turn refresh replaces priority with a disabled tier.",
-            &mock.requests(),
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
-    );
-    Ok(())
-}
-
-#[cfg(not(target_os = "windows"))]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn model_catalog_refresh_preserves_tools_and_history() -> Result<()> {
-    let requests = super::spawn_agent_description::model_catalog_refresh_requests(
-        MultiAgentVersion::V1,
-        /*model_catalog_in_context*/ true,
-    )
-    .await?;
-    insta::assert_snapshot!(context_snapshot::format_request_history_snapshot(
-        "Catalog refreshes append the updated listing once while preserving tools and prior input.",
-        &requests,
-        &ContextSnapshotOptions::default().include_request_settings(),
-    ));
     Ok(())
 }
 
@@ -4475,13 +4022,18 @@ async fn astra_async_compaction_keeps_work_added_after_its_snapshot(
                 /*gate*/ None,
                 vec![
                     ev_response_created("team-response"),
-                    ev_assistant_message("team-check", "I will check who is available."),
+                    ev_assistant_message("team-check", "I will wait a moment."),
                 ],
             ),
             compaction_chunk(
                 Some(foreground_gate),
                 vec![
-                    ev_function_call_with_namespace("team", "collaboration", "list_agents", "{}"),
+                    ev_function_call_with_namespace(
+                        "team",
+                        "clock",
+                        "sleep",
+                        r#"{"duration_ms":1}"#,
+                    ),
                     ev_completed_with_tokens(
                         "team-response",
                         /*total_tokens*/ if over_budget { 9_000 } else { 75_000 },
@@ -4716,7 +4268,7 @@ async fn astra_async_compaction_keeps_work_added_after_its_snapshot(
         } else {
             assert!(permissions < draft && draft < compaction && compaction < plan && plan < tool);
         }
-        let assistant = position("I will check who is available.");
+        let assistant = position("I will wait a moment.");
         let call = input
             .iter()
             .position(|item| item["type"] == "function_call" && item["call_id"] == "team")
@@ -4766,13 +4318,18 @@ async fn astra_async_compaction_preserves_exec_catalog(change: ExecCatalogRefres
                 /*gate*/ None,
                 vec![
                     ev_response_created("team-response"),
-                    ev_assistant_message("team-check", "I will check who is available."),
+                    ev_assistant_message("team-check", "I will wait a moment."),
                 ],
             ),
             compaction_chunk(
                 Some(foreground_gate),
                 vec![
-                    ev_function_call_with_namespace("team", "collaboration", "list_agents", "{}"),
+                    ev_function_call_with_namespace(
+                        "team",
+                        "clock",
+                        "sleep",
+                        r#"{"duration_ms":1}"#,
+                    ),
                     ev_completed_with_tokens("team-response", /*total_tokens*/ 75_000),
                 ],
             ),
@@ -4911,8 +4468,7 @@ async fn astra_async_compaction_preserves_exec_catalog(change: ExecCatalogRefres
     let assistant = input
         .iter()
         .position(|item| {
-            item["role"] == "assistant"
-                && item["content"][0]["text"] == "I will check who is available."
+            item["role"] == "assistant" && item["content"][0]["text"] == "I will wait a moment."
         })
         .expect("retained assistant message");
     let call = input
@@ -5151,7 +4707,7 @@ async fn async_compaction_reuses_pending_work(
     if !manual && !before_input {
         responses.push(immediate(response(
             "second",
-            ev_function_call_with_namespace("team", "collaboration", "list_agents", "{}"),
+            ev_function_call_with_namespace("team", "clock", "sleep", r#"{"duration_ms":1}"#),
             /*tokens*/ if over_budget { 9_000 } else { 91_000 },
         )));
     }
@@ -5537,24 +5093,6 @@ async fn unshared_apps_catalog_across_turns() -> Result<()> {
             .include_request_settings(),
     );
     insta::assert_snapshot!("unshared_apps_catalog_across_turns", snapshot);
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn realtime_handoff_preserves_accepted_context() -> Result<()> {
-    skip_if_no_network!(Ok(()));
-    let requests = super::realtime_conversation::realtime_handoff_history_scenario(
-        /*block_prompt*/ false,
-    )
-    .await?;
-    insta::assert_snapshot!(
-        "realtime_turn_input_accepted_context",
-        context_snapshot::format_request_history_snapshot(
-            "A realtime handoff consumes the exact sealed transcript referenced by its durable acceptance.",
-            &requests,
-            &ContextSnapshotOptions::default().rewrite_known_segments(),
-        )
-    );
     Ok(())
 }
 

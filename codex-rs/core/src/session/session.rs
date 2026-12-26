@@ -28,7 +28,6 @@ use crate::runtime_auth::RuntimeAuthSlot;
 use crate::shell_snapshot::ShellSnapshot;
 use crate::shell_snapshot::SnapshotCredentialBrokerState;
 use crate::state::ActiveTurn;
-use crate::thread_manager::RequiredResumeSessionId;
 use crate::turn_metadata::ExecutionMetadata;
 use codex_analytics::ThreadProductUpdate;
 use codex_attachment_store::AttachmentStore;
@@ -95,7 +94,7 @@ pub(crate) struct Session {
     pub(super) state: Mutex<SessionState>,
     /// Serializes initial prefix publication until its reference context is installed.
     pub(super) initial_context_publication: Semaphore,
-    /// Orders settings, retained context and realtime carryover with compaction checkpoints.
+    /// Orders settings and retained context with compaction checkpoints.
     /// Keep this separate from `state` so storage I/O does not block runtime state access.
     pub(super) thread_settings_persistence: Arc<Semaphore>,
     pub(super) code_mode_message_tasks: CodeModeMessageTasks,
@@ -122,8 +121,6 @@ pub(crate) struct Session {
     pub(super) mcp_prewarm_tx: async_channel::Sender<Option<W3cTraceContext>>,
     pub(super) mcp_prewarm_shutdown: CancellationToken,
     pub(super) mcp_prewarm_task: std::sync::Mutex<Option<JoinHandle<()>>>,
-    pub(crate) conversation: Arc<RealtimeConversationManager>,
-    pub(crate) realtime_history: Option<Mutex<crate::realtime_history::RealtimeHistoryState>>,
     pub(crate) active_turn: Mutex<Option<ActiveTurn>>,
     pub(crate) async_hook_results: async_channel::Receiver<HookCompletedEvent>,
     pub(crate) input_queue: InputQueue,
@@ -699,12 +696,10 @@ async fn warm_plugins_and_skills_for_session_init(
 
 impl Session {
     pub(crate) fn turn_starts_closed(&self) -> bool {
-        self.conversation.history_recovery_required()
-            || self
-                .services
-                .local_agent_runtime
-                .suspension_root()
-                .is_some()
+        self.services
+            .local_agent_runtime
+            .suspension_root()
+            .is_some()
             || self
                 .outcome_reporting
                 .as_ref()
@@ -1078,12 +1073,8 @@ impl Session {
             }
             InitialHistory::New | InitialHistory::Cleared | InitialHistory::Forked(_) => None,
         };
-        let required_resume_session_id = thread_extension_init
-            .remove::<RequiredResumeSessionId>()
-            .map(|required| required.0);
         // Recover a legacy V1 child's owner even if the current config disables agents.
-        let resumed_session_id = if required_resume_session_id.is_none()
-            && let Some(meta) = resumed_meta
+        let resumed_session_id = if let Some(meta) = resumed_meta
             && meta.session_id == SessionId::from(thread_id)
             && matches!(
                 session_configuration.session_source,
@@ -1104,8 +1095,7 @@ impl Session {
                 || *session_id != SessionId::from(thread_id)
         });
         // session_id is equal to the root thread's ID.
-        let session_id = required_resume_session_id
-            .or(resumed_session_id)
+        let session_id = resumed_session_id
             .or(inherited_session_id)
             .unwrap_or_else(|| {
                 if session_configuration.session_source.is_non_root_agent() {
@@ -1396,7 +1386,6 @@ impl Session {
         ));
 
         let mut mcp_auth_changes = auth_manager.auth_change_receiver();
-        let plugins_manager_for_prewarm = Arc::clone(&plugins_manager);
         let config_for_mcp = Arc::clone(&config);
         let mcp_manager_for_mcp = Arc::clone(&mcp_manager);
         let mcp_thread_init_for_startup = &mcp_thread_init;
@@ -1406,20 +1395,6 @@ impl Session {
         let mcp_disabled_plugin_ids = session_configuration.disabled_plugin_ids.clone();
         let auth_and_mcp_fut = async move {
             let auth = mcp_auth.await;
-            if config_for_mcp.features.plugin_recommendations_enabled() {
-                let plugins_config = config_for_mcp.plugins_config_input();
-                let auth_for_prewarm = auth.clone();
-                // Fetch the catalog while MCP and plugin/skill initialization continue.
-                // Context construction still handles filtering and prompt insertion.
-                tokio::spawn(async move {
-                    plugins_manager_for_prewarm
-                        .recommended_plugins_mode_for_config(
-                            &plugins_config,
-                            auth_for_prewarm.as_ref(),
-                        )
-                        .await;
-                });
-            }
             let mcp_projection = mcp_manager_for_mcp
                 .runtime_config_for_step(
                     &config_for_mcp,
@@ -1471,14 +1446,6 @@ impl Session {
             if let InitialHistory::Resumed(resumed) = &mut initial_history {
                 if let Some(history) = resume_context {
                     // The store can refresh the history while acquiring the rollout writer.
-                    if let Some(session_id) = required_resume_session_id
-                        && !Arc::ptr_eq(&history, &resumed.history)
-                    {
-                        local_agent_runtime
-                            .control(session_id)
-                            .ensure_resume_history_in_session(thread_id, &history, session_id)
-                            .await?;
-                    }
                     resumed.history = history;
                     resumed.history_revision = None;
                 }
@@ -1954,29 +1921,6 @@ impl Session {
                     None => ThreadProductUpdate::Clear,
                 },
             );
-            for item in initial_history.get_rollout_items() {
-                match item {
-                    RolloutItem::Compacted(compacted) => {
-                        if let Some(checkpoint) = &compacted.mcp_resource_origins {
-                            mcp_runtime.restore_resource_origin_checkpoint(checkpoint);
-                        }
-                    }
-                    RolloutItem::EventMsg { event, .. } => {
-                        mcp_runtime.observe_event(event);
-                    }
-                    RolloutItem::DynamicToolsUpdated { .. }
-                    | RolloutItem::SessionMeta(_)
-                    | RolloutItem::ResponseItem(_)
-                    | RolloutItem::InterAgentCommunication(_)
-                    | RolloutItem::InterAgentCommunicationMetadata { .. }
-                    | RolloutItem::TurnContext(_)
-                    | RolloutItem::WorldState(_)
-                    | RolloutItem::RealtimeItem(_)
-                    | RolloutItem::TokenUsageRecord(_)
-                    | RolloutItem::RetainedContext(_)
-                    | RolloutItem::SecurityRiskScore(_) => {}
-                }
-            }
             let session_extension_data =
                 codex_extension_api::ExtensionData::new(session_id.to_string());
             session_extension_data.insert(analytics_events_client.clone());
@@ -2076,7 +2020,7 @@ impl Session {
                     .features
                     .enabled(Feature::ConcurrentReasoningSummaries),
                 config.features.enabled(Feature::OutputTokenReplay),
-                attestation_provider.clone(),
+                attestation_provider,
                 thread_extension_data
                     .get::<crate::guardian::GuardianReviewerInference>()
                     .map_or_else(
@@ -2196,7 +2140,6 @@ impl Session {
                 live_thread: live_thread.clone(),
                 image_store,
                 thread_store: Arc::clone(&thread_store),
-                attestation_provider: attestation_provider.clone(),
                 time_provider,
                 model_client,
                 executed_tool_calls: executed_tool_calls.clone(),
@@ -2246,11 +2189,6 @@ impl Session {
                 mcp_prewarm_tx,
                 mcp_prewarm_shutdown: CancellationToken::new(),
                 mcp_prewarm_task: std::sync::Mutex::new(None),
-                conversation: Arc::new(RealtimeConversationManager::new()),
-                realtime_history: (session_configuration.history_mode
-                    == ThreadHistoryMode::Paginated
-                    && services.live_thread.is_some())
-                .then(|| Mutex::new(crate::realtime_history::RealtimeHistoryState::default())),
                 active_turn: Mutex::new(None),
                 async_hook_results,
                 input_queue: InputQueue::with_controller(

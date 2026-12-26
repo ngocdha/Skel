@@ -19,6 +19,7 @@ use codex_extension_api::Instructions;
 use codex_extension_api::ThreadInstructionsProvider;
 use codex_extension_api::ThreadLifecycleContributor;
 use codex_extension_api::ThreadReadyInput;
+use codex_guardian_context::MANUAL_APPROVAL_DEVELOPER_PREFIX;
 use codex_http_client::DestinationPolicy;
 use codex_http_client::NetworkPolicy;
 use codex_http_client::NetworkPolicyController;
@@ -27,6 +28,7 @@ use codex_protocol::dynamic_tools::DynamicToolCallRequest;
 use codex_protocol::models::BaseInstructions;
 use codex_protocol::models::BaseInstructionsProvenance;
 use codex_protocol::models::PermissionProfile;
+use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_thread_store::AddThreadAttachmentParams;
@@ -297,6 +299,8 @@ async fn same_manager_creation_preserves_live_bindings_and_attachments(
     const PR: &str = "openai/codex#123";
     const INITIAL_RULE: &str = "Initial rules.";
     const UPDATED_RULE: &str = "Updated shared worker instructions.";
+    const APPROVAL: &str = "Approved action: root action";
+    const FORK_NOTICE: &str = "You are now a newly spawned child agent.";
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
     let network_controller = NetworkPolicyController::default();
@@ -329,6 +333,11 @@ async fn same_manager_creation_preserves_live_bindings_and_attachments(
     let root_id = test.session_configured.thread_id;
     let captured = parent.config_snapshot().await;
     let parent_message = "Start the worker.";
+    let approval: ResponseItem = serde_json::from_value(json!({
+        "type": "message", "role": "developer",
+        "content": [{"type": "input_text", "text": format!("{MANUAL_APPROVAL_DEVELOPER_PREFIX}\n{APPROVAL}")}],
+    }))?;
+    parent.inject_response_items(vec![approval]).await?;
     let invocation = host_spawn_invocation(
         &server,
         &parent,
@@ -401,6 +410,28 @@ async fn same_manager_creation_preserves_live_bindings_and_attachments(
     );
     let worker = test.thread_manager.get_thread(child_id).await?;
     assert_eq!(worker.multi_agent_version(), Some(version));
+    // A fork copies the parent's conversation as inherited context, not as authorization.
+    let history = worker.conversation_history_snapshot().await;
+    assert_eq!(
+        history.retained_context().map(|context| (
+            context.ordered_entries().count(),
+            context.user_messages_complete()
+        )),
+        Some((0, true))
+    );
+    let copied = history
+        .items_with_metadata()
+        .filter(|(item, _)| {
+            serde_json::to_string(item)
+                .expect("history item")
+                .contains(parent_message)
+        })
+        .map(|(_, metadata)| metadata.is_some_and(|metadata| metadata.inherited_user_message))
+        .collect::<Vec<_>>();
+    assert_eq!(copied, vec![true; usize::from(fork_history)]);
+    let reviewed = serde_json::to_string(&history.review_items().collect::<Vec<_>>())?;
+    assert_eq!(reviewed.contains(parent_message), fork_history);
+    assert!(!reviewed.contains(APPROVAL));
     // A handle cannot be used through a different source runtime.
     assert!(matches!(
         worker.prepare_child(&context).await,
@@ -443,10 +474,15 @@ async fn same_manager_creation_preserves_live_bindings_and_attachments(
     assert_eq!(child_request.body_json()["service_tier"], "flex");
     assert!(child_request.body_contains_text(UPDATED_RULE));
     assert!(!child_request.body_contains_text("only as direct tool calls"));
+    let parent_request = &responses::received_responses_requests(&server).await[0];
     assert_eq!(
-        child_request.body_contains_text(parent_message),
+        child_request.input().starts_with(&parent_request.input()),
         fork_history
     );
+    // The model sees the copied approval, but a reviewer of the child did not above.
+    for text in [parent_message, APPROVAL, FORK_NOTICE] {
+        assert_eq!(child_request.body_contains_text(text), fork_history);
+    }
     let page = test
         .thread_store
         .list_thread_attachments(ListThreadAttachmentsParams {

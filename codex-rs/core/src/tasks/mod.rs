@@ -2,7 +2,6 @@ mod admission;
 mod compact;
 mod lifecycle;
 mod regular;
-mod review;
 mod user_shell;
 
 use std::future::Future;
@@ -81,7 +80,6 @@ use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result as CodexResult;
 pub(crate) use compact::CompactTask;
 pub(crate) use regular::RegularTask;
-pub(crate) use review::ReviewTask;
 pub(crate) use user_shell::UserShellCommandMode;
 pub(crate) use user_shell::UserShellCommandTask;
 pub(crate) use user_shell::execute_user_shell_command;
@@ -207,7 +205,7 @@ fn bool_tag(value: bool) -> &'static str {
 /// Async task that drives a [`Session`] turn.
 ///
 /// Implementations encapsulate a specific Codex workflow (regular chat,
-/// reviews, ghost snapshots, etc.). Each task instance is owned by a
+/// compaction, etc.). Each task instance is owned by a
 /// [`Session`] and executed on a background Tokio task. The trait is
 /// intentionally small: implementers identify themselves via
 /// [`SessionTask::kind`], perform their work in [`SessionTask::run`], and may
@@ -453,8 +451,6 @@ impl Session {
             (task_kind == TaskKind::Regular).then(|| turn_context.attribution()),
         )
         .await;
-        self.bind_realtime_handoffs_to_turn(&input, &turn_context.sub_id)
-            .await;
         if task_kind == TaskKind::Regular
             && let Some(watches) = turn_context.extension_data.get::<TurnMilestoneWatches>()
         {
@@ -955,10 +951,8 @@ impl Session {
             PersistContext::Standard,
         )
         .await;
-        self.reject_realtime_handoffs_for_turn(&turn_context.sub_id)
-            .await;
         if let Some(task) = unadmitted_task {
-            // The task never ran. Unwind setup such as entering review mode.
+            // The task never ran. Unwind its setup.
             task.abort(Arc::clone(self), Arc::clone(&turn_context))
                 .await;
         }
@@ -1405,9 +1399,6 @@ impl Session {
             )
             .await;
         }
-
-        self.reject_realtime_handoffs_for_turn(&task.turn_context.sub_id)
-            .await;
 
         session_task
             .abort(Arc::clone(self), Arc::clone(&task.turn_context))

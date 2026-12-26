@@ -6,7 +6,6 @@
 //! publish to subscribers and supply executable tools.
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -36,6 +35,7 @@ pub use self::catalog_persistence::AppsCatalogPersistence;
 pub use self::catalog_persistence::AppsDiscoveryRevision;
 pub use self::catalog_persistence::AppsMcpConfig;
 use self::disk_persistence::DiskPersistence;
+#[cfg(test)]
 use self::disk_persistence::tools_cache_path;
 use self::noop_persistence::NoopPersistence;
 
@@ -99,15 +99,6 @@ pub fn connector_runtime_context_key(auth: Option<&CodexAuth>) -> ConnectorRunti
     } else {
         ConnectorRuntimeContextKey::personal(account_id, chatgpt_user_id)
     }
-}
-
-/// Returns the persisted connector runtime tools cache path for the active auth identity.
-pub fn connector_runtime_cache_path(codex_home: &Path, auth: Option<&CodexAuth>) -> PathBuf {
-    let identity = ConnectorRuntimeIdentity {
-        codex_home: codex_home.to_path_buf(),
-        key: connector_runtime_context_key(auth),
-    };
-    tools_cache_path(&identity)
 }
 
 /// One atomically published connector runtime state.
@@ -205,11 +196,6 @@ impl<T: ConnectorRuntimePayload> ConnectorRuntimeManager<T> {
     /// backend. In that case Core binds a private entry to each connection's MCP config.
     pub fn shares_account_snapshot(&self) -> bool {
         self.entries.is_some()
-    }
-
-    /// Compatibility name for downstream callers during the Core roll.
-    pub fn shares_snapshot(&self) -> bool {
-        self.shares_account_snapshot()
     }
 
     pub fn is_enabled(&self) -> bool {

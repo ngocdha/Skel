@@ -5,7 +5,10 @@ use pretty_assertions::assert_eq;
 
 #[test]
 fn json_schema_serializes_encrypted_marker() {
-    let schema = JsonSchema::string(Some("Secret value".to_string())).with_encrypted();
+    let schema = JsonSchema {
+        encrypted: Some(true),
+        ..JsonSchema::string(Some("Secret value".to_string()))
+    };
 
     assert_eq!(
         serde_json::to_value(schema).expect("serialize schema"),
