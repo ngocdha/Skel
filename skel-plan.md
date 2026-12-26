@@ -75,6 +75,8 @@ skel resume --profile device THREAD_ID
 | --- | --- |
 | New `codex-rs/skel/` | Arguments, input, plain terminal rendering, JSONL, approval UI, interrupt, exit status and shutdown. No shared or always-on daemon; see the [background rule](#background-sessions). |
 | New `codex-rs/skel-tui/` | The terminal interface, forked from Localix CLI, and drawn by the rules of its [design note](docs/skel/terminal-interface-design.md). It knows the engine only through its own events and requests, and depends on no workspace crate. Its state and drawing stay with the session. The terminal's side only relays, so a session can outlive it. |
+| New `codex-rs/skel-events/` | What the engine tells an interface and is asked by it, and the [window's protocol](#desktop-window). Its only dependencies are `serde` and `serde_json`. |
+| New `desktop/` | The [desktop window](#desktop-window), in a workspace of its own. `skel-events` is all it takes from Skel. |
 | [Core API](codex-rs/core-api/src/lib.rs#L66) and [ThreadManager](codex-rs/core/src/thread_manager.rs#L1554) | Thread lifecycle, context, model turns, tool routing, verification events and rollouts. Use direct imports from core and protocol where the facade omits types. |
 | [Model client](codex-rs/core/src/client.rs#L3016) and [codex-api](codex-rs/codex-api/src/endpoint/session.rs#L19) | Choose one wire API per session. Keep both HTTP clients in process and reuse transport, authentication and cancellation. |
 | [Tool orchestrator](codex-rs/core/src/tools/orchestrator.rs#L44), executor and [helper dispatch](codex-rs/arg0/src/lib.rs#L110) | Authorize, sandbox, execute and capture results once for either protocol. Keep validated patches and resumable commands. |
@@ -85,9 +87,10 @@ Require the advertised tools to agree with
 the effective model, managed policy and registry. Preserve trusted instructions,
 permission guidance and user changes. Keep one foreground thread and serial
 mutations. Defer a plugin API, multi-agent scheduler, repository index, editable
-transcript, automatic model routing and full-screen UI. The terminal
+transcript, automatic model routing and full-screen terminal UI. The terminal
 interface added on 24 December 2026 is not full-screen: it prints finished
-work into the scrollback and redraws only the rows around the composer.
+work into the scrollback and redraws only the rows around the composer. A
+[desktop window](#desktop-window) was approved on 26 December 2026.
 
 ### Background sessions
 
@@ -124,6 +127,50 @@ interface does not show, and built the same day.
   measured: what a change does to DeepSeek's cache.
 - **`skel sessions` gets built.** It was left for later in
   [Phase 7.5](#stage-a-six-small-features).
+
+### Desktop window
+
+**Approved on 26 December 2026**, for Linux first. Two programs: `skel-desktop` draws
+the window and runs `skel --window`, the engine, as its child. They exchange lines of
+JSON over the engine's stdin and stdout.
+
+- **Why two programs.** Skel gains no graphics dependency, and `cargo tree -p skel` must
+  show no Rune or OpenCode crate. A fault in the drawing cannot corrupt a session.
+- **What is reused.** `session-view`, `opencode-code-view` and `opencode-ui` of
+  [OpenCode](https://github.com/anomalyco/opencode) at `749499592f`, with the Rune
+  revision that commit names. Its server, terminal, browser, office engine, plugins,
+  updater and telemetry are left out.
+- **One engine, one session.** An engine first answers questions about profiles, saved
+  sessions and accounts. `open` makes it the engine of one session, and it ends with that
+  session. The window asks such questions of a second, short-lived engine while a session runs.
+  This keeps the [background rule](#background-sessions): nothing outlives the window.
+
+**The protocol** is [`window.rs`](codex-rs/skel-events/src/window.rs), version 1.
+
+| Rule | Why |
+| --- | --- |
+| Both sides say their version first, and any difference ends the engine. | The two programs are installed together, so there is nothing to negotiate. |
+| Every engine names its run with a random ID, and each request to a session carries it. | An answer meant for an earlier engine cannot reach an approval with the same number. |
+| An approval is answered only while it waits, once, and only with what it offered. | A late or repeated click does nothing. |
+| A line that is cut off, too long or not understood ends the session. It is never guessed at. | A half-written answer must not count. |
+| A closed pipe is a closed terminal: the turn is cancelled, its commands stop and the session is saved. | The window can crash or be killed. |
+| The engine moves the pipe off its stdin and stdout before anything else runs. | No command can read an answer, write one or hold the pipe open. |
+
+**Accounts.** The window never reads, stores or asks for a credential. For Claude it uses
+the login of the installed Claude Code, and says how to sign in. Every
+[Team-seat and credit check](docs/skel/README.md) stays in the engine, and the person
+confirms for each session that usage credits are off, as `--verified-team-credits-disabled` does.
+
+**Limits.** Both programs compressed: 100 MiB. The window's memory: 150 MB idle and 250 MB
+in a busy session.
+
+| Phase | Deliverable |
+| --- | --- |
+| 1–2 | This decision, then `skel-events`, with the terminal interface unchanged |
+| 3 | A made-up session, read-only, measured against the limits before anything else is built |
+| 4–5 | `skel --window`, then chat, interrupt, approvals and resume |
+| 6 | Session list, diffs, themes, profiles and account status |
+| 7 | Desktop entry, install notes, CI for `desktop/` alone, review and a second measurement |
 
 ### Keep Core whole
 
