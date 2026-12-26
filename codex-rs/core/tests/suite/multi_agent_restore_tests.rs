@@ -211,6 +211,8 @@ fn configure_multi_agent_v2(config: &mut Config) {
     for feature in [Feature::MultiAgentV2, Feature::Sqlite] {
         config.features.enable(feature).expect("enable feature");
     }
+    // A V3 worker refuses to start without its native tools, unless a host replaces them.
+    config.multi_agent_v2.disable_native_tools = true;
     config.multi_agent_v2.max_concurrent_threads_per_session = 4;
 }
 
