@@ -295,11 +295,11 @@ pub enum Feature {
     Collab,
     /// Enable task-path-based multi-agent routing.
     MultiAgentV2,
-    /// Omit the spawn model listing when model_catalog_in_context is enabled.
+    /// Unused compatibility flag of the removed agent tools.
     HideModelCatalogInContext,
-    /// Keep spawn model choices in append-only context instead of tool descriptions.
+    /// Unused compatibility flag of the removed agent tools.
     ModelCatalogInContext,
-    /// Expose the current spawn model choices through list_agent_models.
+    /// Unused compatibility flag of the removed agent tools.
     ModelCatalogLookup,
     /// Inherit client-defined dynamic tools in fresh V2 subagents.
     MultiAgentV2DynamicTools,
@@ -316,9 +316,9 @@ pub enum Feature {
     InstantInterrupt,
     /// Interrupt upstream inference when a turn is cancelled.
     InterruptOnCancel,
-    /// Enable shared discussion tools for an agent tree.
+    /// Unused compatibility flag of the removed agent message board.
     AgentMessageBoard,
-    /// Expose a tree-scoped in-memory message board through HTTP MCP.
+    /// Unused compatibility flag of the removed agent message board.
     AgentMessageBoardMcp,
     /// Removed compatibility flag retained as a no-op.
     MultiAgentMode,
@@ -411,10 +411,9 @@ pub enum Feature {
     ///
     /// Requirements-only gate: this should be set from requirements, not user config.
     InAppDictation,
-    /// Allow in-app Voice in desktop apps.
+    /// Unused compatibility flag of the removed voice support.
     ///
     /// Requirements-only gate: this should be set from requirements, not user config.
-    /// Permission does not establish Voice availability or provider support.
     InAppVoice,
     /// Allow clients to offer pets. This does not select or show a pet.
     Pets,

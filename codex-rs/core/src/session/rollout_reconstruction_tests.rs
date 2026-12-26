@@ -2023,6 +2023,20 @@ async fn hangup_input_replays_once_and_does_not_create_a_rollback_boundary() {
         },
     };
     let tail = Session::realtime_carryover_input(&receipt).unwrap();
+    assert_eq!(
+        serde_json::to_value(&tail.item).unwrap(),
+        serde_json::json!({
+            "type": "message",
+            "id": "msg_tail",
+            "role": "user",
+            "content": [{"type": "input_text", "text": "use the smaller logo"}],
+            "internal_chat_message_metadata_passthrough": {
+                "content_item_kinds": ["user.text"],
+                "content_item_metadata": [{"provenance": {"type": "user"}}],
+                "create_time": 0.042,
+            },
+        })
+    );
     let turn_a = user_message("turn A");
     let turn_b = user_message("turn B");
     let rollback = RolloutItem::EventMsg(EventMsg::ThreadRolledBack(ThreadRolledBackEvent {
@@ -2071,4 +2085,34 @@ async fn hangup_input_replays_once_and_does_not_create_a_rollback_boundary() {
             .collect::<Vec<_>>(),
         vec![&turn_a, &tail.item]
     );
+
+    // After a checkpoint the transcript is added, unless the replacement already holds it.
+    let summary = user_message("summary");
+    for replacement in [
+        vec![summary.clone().into()],
+        vec![summary.clone().into(), tail.clone()],
+    ] {
+        let RolloutItem::Compacted(mut checkpoint) = compaction_with_empty_history() else {
+            unreachable!();
+        };
+        checkpoint.replacement_history = Some(replacement);
+        let restored = session
+            .reconstruct_history_from_rollout(
+                &turn,
+                &[
+                    RolloutItem::ResponseItem(turn_a.clone().into()),
+                    RolloutItem::Compacted(checkpoint),
+                    RolloutItem::RealtimeItem(receipt.clone()),
+                ],
+            )
+            .await;
+        assert_eq!(
+            restored
+                .history
+                .iter()
+                .map(|item| &item.item)
+                .collect::<Vec<_>>(),
+            vec![&summary, &tail.item]
+        );
+    }
 }

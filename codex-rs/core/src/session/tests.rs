@@ -6866,7 +6866,6 @@ pub(crate) async fn make_session_and_context_with_post_tool_use_hook(
     (session, turn)
 }
 
-// todo: use online model info
 /// Gives the session a full event queue. The next event waits until the returned
 /// receiver takes the one in it.
 pub(crate) fn fill_event_queue(session: &mut Session) -> async_channel::Receiver<Event> {
@@ -6881,6 +6880,7 @@ pub(crate) fn fill_event_queue(session: &mut Session) -> async_channel::Receiver
     rx_event
 }
 
+// todo: use online model info
 pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
     let (tx_event, _rx_event) = async_channel::unbounded();
     let codex_home = tempfile::tempdir().expect("create temp dir");

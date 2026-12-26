@@ -526,10 +526,6 @@ impl CodexThread {
         Some(task.turn_context.capture_current_model_info().slug.clone())
     }
 
-    pub fn tool_policy(&self) -> &codex_extension_api::ToolPolicy {
-        &self.session.tool_policy
-    }
-
     pub async fn shutdown_and_wait(&self) -> CodexResult<()> {
         self.io.shutdown_and_wait().await
     }

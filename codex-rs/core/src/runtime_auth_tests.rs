@@ -1,4 +1,4 @@
-//! Verifies the supported destinations and environment boundaries for Realtime auth.
+//! Verifies the supported destinations and environment boundaries for runtime auth.
 
 #![cfg(test)]
 
@@ -7,7 +7,7 @@ use codex_model_provider::validate_runtime_environment;
 use pretty_assertions::assert_eq;
 
 #[test]
-fn realtime_rejects_a_different_registration_environment() {
+fn rejects_a_different_registration_environment() {
     for (chatgpt_base_url, expected_staging) in [
         ("https://chatgpt.com/backend-api", false),
         ("https://chatgpt-staging.com/backend-api", true),
