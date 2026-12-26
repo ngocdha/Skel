@@ -2416,3 +2416,310 @@ fn what_is_folded_opens_under_a_card() {
     person.hit(KeyCode::Enter);
     assert_eq!(person.requests(), [answer(2, true, None)]);
 }
+
+/// What a model, a tool, a server or the name of a file can hold: it would drive the terminal,
+/// hide what follows it and end a row.
+const HOSTILE: &str = "a\u{1b}]52;c;eA==\u{7}\n\tb\u{9b}31m\r\u{8}\u{202e}c";
+
+/// An answer with [`HOSTILE`] in every form that Markdown has.
+fn hostile_answer() -> String {
+    // Most of the forms are one line long, and an address that holds a space is between `<>`.
+    let one = HOSTILE.replace(['\n', '\r'], " ");
+    let link = format!("<http://a.test/{one}>");
+    // A block nested too deep to be walked is drawn as its text.
+    let deep = "> ".repeat(26);
+    format!(
+        "# {one}\n\n[{one}]({link}) and [{one}][later], `{one}` **{one}**\n\n\
+         ```{one}\n{HOSTILE}\n```\n\n    {one}\n\n| {one} | b |\n|---|---|\n| {one} | d |\n\n\
+         > {one}\n\n- {one}\n\n<b>{one}</b>\n\n<div>\n{one}\n</div>\n\n{deep}{one}\n\n\
+         [later]: {link}\n[apart]: {link}\n\n{HOSTILE}\n"
+    )
+}
+
+/// Sessions in which everything that neither Skel nor the person's own settings say is
+/// [`HOSTILE`]: the names of files, the label of a login, and what was said and noted before. One
+/// can begin anew in its place, one cannot and is on another machine, and one cannot and is here.
+fn hostile_sessions() -> [Session; 3] {
+    let (text, path) = (|| HOSTILE.to_string(), || PathBuf::from(HOSTILE));
+    let renews = Session {
+        version: "0.1.0".into(),
+        profile: "studio".into(),
+        model: "model".into(),
+        efforts: vec![
+            ("low".into(), "quick".into()),
+            ("high".into(), "slow".into()),
+        ],
+        writable: Some(vec![path()]),
+        instructions: vec![path()],
+        unread: Some(text()),
+        account: Some(text()),
+        file: Some(path()),
+        cwd: path(),
+        elsewhere: true,
+        thread_id: "abc".into(),
+        limit: Some(1_000),
+        resumed: true,
+        left: Some(text()),
+        before: 1,
+        earlier: vec![Said::Person(text()), Said::Model(hostile_answer())],
+        notes: vec![text()],
+        detachable: true,
+        renews: true,
+        ..Session::default()
+    };
+    let there = Session {
+        via: Some("box".into()),
+        renews: false,
+        ..renews.clone()
+    };
+    let here = Session {
+        via: None,
+        ..there.clone()
+    };
+    [renews, there, here]
+}
+
+/// Every kind of call with every way it can end, then everything else a turn can bring, with
+/// [`HOSTILE`] wherever something from outside Skel stands.
+fn hostile_turn() -> Vec<Event> {
+    let (text, path) = (|| HOSTILE.to_string(), || PathBuf::from(HOSTILE));
+    let changes = || {
+        let line = HOSTILE.replace('\n', " ");
+        let diff = format!("@@ -1,3 +1,3 @@\n {line}\n-{line}\n+{line}\n");
+        let edits = [
+            Edit::Added(text()),
+            Edit::Removed(text()),
+            Edit::Changed(diff),
+        ];
+        let change = |edit| Change {
+            path: path(),
+            moved_to: Some(path()),
+            edit,
+        };
+        edits.into_iter().map(change).collect::<Vec<_>>()
+    };
+    let tools = [
+        Tool::Run { command: text() },
+        Tool::Read {
+            path: text(),
+            offset: Some(2),
+            limit: Some(3),
+        },
+        Tool::Patch { changes: changes() },
+        Tool::Other {
+            name: text(),
+            detail: text(),
+        },
+    ];
+    let finishes = [
+        Finish::Ran {
+            code: 0,
+            output: text(),
+            millis: 5,
+        },
+        Finish::Ran {
+            code: 1,
+            output: text(),
+            millis: 5,
+        },
+        Finish::Read(text()),
+        Finish::Patched,
+        Finish::Done(text()),
+        Finish::Failed(text()),
+        Finish::Declined(Some(text())),
+        Finish::Stopped(text()),
+        Finish::Ended,
+    ];
+    let mut events = vec![Event::TurnStarted];
+    for piece in [Piece::Thinking, Piece::Text, Piece::Call] {
+        events.extend([Piece::Sent, piece(text()), Piece::Over].map(Event::Preview));
+    }
+    events.extend([Event::Thinking(text()), Event::Text(text())]);
+    events.extend([Event::Answer(text()), Event::Thinking(hostile_answer())]);
+    events.extend([
+        Event::Text(hostile_answer()),
+        Event::Answer(hostile_answer()),
+    ]);
+    for (tool, finish) in tools
+        .iter()
+        .flat_map(|tool| finishes.iter().map(move |end| (tool, end)))
+    {
+        let id = format!("call {}", events.len());
+        events.push(Event::Started {
+            id: id.clone(),
+            tool: tool.clone(),
+        });
+        events.push(Event::Output {
+            id: id.clone(),
+            text: text(),
+        });
+        events.push(Event::Finished {
+            id,
+            finish: finish.clone(),
+        });
+    }
+    for tool in &tools {
+        let id = format!("left {}", events.len());
+        events.push(Event::LeftBehind {
+            id: id.clone(),
+            tool: tool.clone(),
+        });
+        events.push(Event::Output { id, text: text() });
+    }
+    // Each kind of card twice: the test allows one until the session ends, and refuses one.
+    let subjects = [
+        (Subject::Command(text()), "this same command".to_string()),
+        (Subject::Changes(changes()), "these files".to_string()),
+        (Subject::Facts, text()),
+    ];
+    for (id, (subject, lasting)) in (1..).zip(subjects.iter().chain(&subjects).cloned()) {
+        events.push(Event::Ask(Ask {
+            id,
+            title: "Run this command?".into(),
+            subject,
+            // Another folder than the session's, which is worth a row.
+            facts: vec![
+                ("why".into(), text()),
+                ("in".into(), format!("{HOSTILE}/x")),
+            ],
+            lasting: Some(lasting),
+        }));
+    }
+    let hows = [
+        Compacted::Checkpoint,
+        Compacted::Summary,
+        Compacted::Masked,
+        Compacted::Shortened,
+    ];
+    events.push(Event::Compacting);
+    events.extend(hows.map(|how| Event::Compacted {
+        how,
+        summary: Some(text()),
+    }));
+    events.extend([
+        Event::Heard(text()),
+        Event::Refused {
+            text: text(),
+            why: text(),
+        },
+        Event::Retrying(text()),
+        Event::Note(text()),
+        Event::Effort(text()),
+        Event::Warning(text()),
+    ]);
+    let causes = [
+        Cause::NoAnswer,
+        Cause::Key,
+        Cause::Model,
+        Cause::Spent,
+        Cause::Busy,
+        Cause::Broke,
+        Cause::Full,
+        Cause::Other,
+    ];
+    events.extend(causes.map(|cause| Event::Error {
+        text: text(),
+        cause,
+    }));
+    events.push(Event::TurnEnded {
+        end: End::Failed,
+        unread: vec![text()],
+    });
+    events
+}
+
+/// Fails if a row that is on the screen, or a block that was just printed, folded or whole, in a
+/// wide window or a narrow one, holds anything that a terminal takes for more than text.
+fn only_text_is_drawn(person: &mut Person, after: &str) {
+    person.app.frame(person.now);
+    let printed = person.app.take_finished();
+    let mut rows = vec![];
+    for (open, width) in [(false, 80), (true, 80), (false, 30), (true, 30)] {
+        person.app.open.store(open, Ordering::Relaxed);
+        person.app.resized((width, 40));
+        rows.extend(printed.iter().flat_map(|block| (block.draw)(width.into())));
+        rows.extend(live::render(&person.app, person.now).0);
+    }
+    person.app.open.store(false, Ordering::Relaxed);
+    person.app.resized((80, 40));
+    for span in rows.iter().flat_map(|row| &row.spans) {
+        let drives = span.content.contains(crate::printable::unprintable);
+        assert!(!drives, "after {after}: {:?}", span.content);
+    }
+    let front = person.app.front_card();
+    person.app.card_drawn(front, person.now);
+}
+
+#[test]
+fn nothing_from_outside_skel_is_drawn_as_more_than_text() {
+    for session in hostile_sessions() {
+        only_text_is_drawn_in(session);
+    }
+}
+
+fn only_text_is_drawn_in(session: Session) {
+    let now = Instant::now();
+    let mut person = Person {
+        app: App::new(session, (80, 40), false, now),
+        now,
+        printed: vec![],
+    };
+    person.app.files = Files::with(vec![HOSTILE.into()]);
+    person.app.git = Some(Git {
+        head: HOSTILE.into(),
+        ahead: 1,
+        changed: 1,
+        ..Git::default()
+    });
+    only_text_is_drawn(&mut person, "the start");
+    for event in hostile_turn() {
+        let said = format!("{event:?}");
+        let card = match &event {
+            Event::Ask(ask) => Some(ask.id),
+            _ => None,
+        };
+        person.tell(event);
+        only_text_is_drawn(&mut person, &said);
+        if let Some(id) = card {
+            // The first three until the session ends, the others not at all.
+            person.wait(2_000);
+            person.hit(KeyCode::Char(if id <= 3 { '4' } else { '2' }));
+            only_text_is_drawn(&mut person, "a card was answered");
+        }
+    }
+    // A command in the background, for `/ps`.
+    let run = Tool::Run {
+        command: HOSTILE.into(),
+    };
+    person.tell(Event::Started {
+        id: "behind".into(),
+        tool: run,
+    });
+    person.tell(Event::Output {
+        id: "behind".into(),
+        text: HOSTILE.into(),
+    });
+    person.tell(Event::Background {
+        id: "behind".into(),
+    });
+    for command in ["/status", "/help", "/ps", "/effort", "/open"] {
+        person.app.composer.clear();
+        person.requests();
+        person.enter(command);
+        // It was taken for a command, and not for words to send.
+        assert_eq!(person.requests(), [], "{command}");
+        only_text_is_drawn(&mut person, command);
+        // The row marked in its list, where it has one.
+        person.hit(KeyCode::Enter);
+        only_text_is_drawn(&mut person, command);
+        person.hit(KeyCode::Esc);
+    }
+    person.app.paste(HOSTILE, person.now);
+    only_text_is_drawn(&mut person, "a paste");
+    person.app.composer.clear();
+    for c in "@a".chars() {
+        person.hit(KeyCode::Char(c));
+    }
+    assert!(!person.app.offers().is_empty());
+    only_text_is_drawn(&mut person, "a file was named");
+}

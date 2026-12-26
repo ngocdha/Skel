@@ -194,6 +194,11 @@ mod tests {
             ..saved[0].clone()
         };
         assert!(away.command().contains("--cd '/a b' "));
+        let odd = Saved {
+            folder: Some("/a\u{1b}[2J".into()),
+            ..saved[0].clone()
+        };
+        assert!(!odd.command().contains('\u{1b}'));
         let shown = Saved {
             runs: Some(Runs::Shown),
             ..saved[0].clone()

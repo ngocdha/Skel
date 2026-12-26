@@ -41,3 +41,23 @@ fn a_cut_never_falls_inside_a_character() {
         assert!(text.is_char_boundary(end));
     }
 }
+
+#[test]
+fn a_frame_shows_no_more_than_its_share_in_any_script() {
+    // Two, three and four bytes a letter, and no space: a share counted in bytes ends inside one.
+    for letter in ["é", "日", "🙂"] {
+        let text = letter.repeat(400);
+        let mut pace = Pace::default();
+        while pace.shown < text.len() {
+            let before = pace.shown;
+            let share = (text.len() - before).div_ceil(CATCH_UP).max(LEAST);
+            let more = pace.step(&text) - before;
+            // At the end of what came, the rest of a word comes with it.
+            let most = share + WORD * letter.len();
+            assert!(
+                more <= most,
+                "{more} bytes of {letter} in a frame that has {share}"
+            );
+        }
+    }
+}
