@@ -777,8 +777,14 @@ pub async fn load(
         }
         model.apply_patch_tool_type =
             Some(codex_protocol::openai_models::ApplyPatchToolType::Freeform);
-        // Host budget for the bounded JSON projection, not a provider claim.
-        model.context_window = Some(65_536);
+        // ChatGPT: a host budget for the bounded JSON projection, not a provider claim.
+        // Claude Code had the same from when a process answered once. A session takes
+        // what Claude Code itself does before it calls a prompt too long.
+        model.context_window = Some(if claude {
+            codex_claude_code::protocol::WINDOW
+        } else {
+            65_536
+        });
         model.max_context_window = model.context_window;
         config.model_catalog = Some(codex_protocol::openai_models::ModelsResponse {
             models: vec![model],
@@ -1489,7 +1495,15 @@ stream_max_retries = 4
             ))
             .await;
             match result {
-                Ok(_) => assert!(allowed),
+                Ok(config) => {
+                    assert!(allowed);
+                    // What Claude Code takes before it calls a prompt too long, and
+                    // not the 65,536 tokens of the bounded projection.
+                    let models = config.model_catalog.expect("a catalog").models;
+                    let windows: Vec<_> = models.iter().map(|m| m.context_window).collect();
+                    assert_eq!(windows, [Some(976_000)]);
+                    assert_eq!(models[0].auto_compact_token_limit(), Some(878_400));
+                }
                 Err(error) => {
                     assert!(!allowed, "{error:#}");
                     assert!(error.to_string().contains("excluding its login"), "{error}");

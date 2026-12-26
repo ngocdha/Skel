@@ -15,6 +15,8 @@
 //! - A message queued before the last result joins the next model request.
 //! - A call with wrong arguments is asked for like any other, and an error for it
 //!   goes to the model as its result.
+//! - The usage page comes from Claude Code's own copy, which is missing for one
+//!   read at times.
 //!
 //! What it leaves out: text and thinking, the tool listing, damaged or unknown
 //! events, time limits, and a usage page that lags behind the account. The tests
@@ -38,6 +40,8 @@ struct Bound {
     rewrites: u8,
     /// Answers whose last call has wrong arguments.
     wrongs: u8,
+    /// Times that Claude Code has no copy of the usage page for one read.
+    aways: u8,
 }
 
 const BOUND: Bound = Bound {
@@ -47,6 +51,7 @@ const BOUND: Bound = Bound {
     stops: 2,
     rewrites: 1,
     wrongs: 1,
+    aways: 1,
 };
 
 /// How Claude Code might differ from the picture. Each must break a property,
@@ -103,6 +108,8 @@ struct Claude {
     reported: Option<bool>,
     /// The last answer was wrong, so each of its calls is owed an error.
     wrong: bool,
+    /// The next read of the usage page finds no copy.
+    away: bool,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -129,6 +136,7 @@ struct State {
     stops: u8,
     rewrites: u8,
     wrongs: u8,
+    aways: u8,
     /// Calls of wrong answers. None may run.
     refused: BTreeSet<String>,
     /// The step in progress had a wrong answer.
@@ -155,6 +163,8 @@ enum Action {
     Rewrite,
     /// The seat's plan runs out while its credits are on.
     CreditsPay,
+    /// Claude Code drops its copy of the usage page, as it does to fetch another.
+    PageAway,
     ToSkel,
     ToClaude,
     /// The model answers with this many calls. The first can be asked for early.
@@ -226,6 +236,8 @@ impl State {
 
     fn flush(&mut self) {
         if let Some(flow) = &mut self.flow {
+            // A pause before these lines changes no order.
+            flow.waits();
             self.to_claude.extend(flow.take());
         }
     }
@@ -338,6 +350,12 @@ impl State {
                 Some("initialize") => self.to_skel.push_back(reply(json!({
                     "claude_code_version": VERSION, "account": {"apiProvider": "firstParty"}
                 }))),
+                Some("get_usage") if std::mem::take(&mut self.claude.away) => {
+                    self.to_skel.push_back(reply(json!({
+                        "subscription_type": "team", "rate_limits_available": false,
+                        "rate_limits": null
+                    })));
+                }
                 Some("get_usage") => {
                     let on = self.credits && differs != Differs::WrongPage;
                     self.to_skel.push_back(reply(json!({
@@ -553,6 +571,7 @@ impl Model for Conversation {
             stops: 0,
             rewrites: 0,
             wrongs: 0,
+            aways: 0,
             refused: BTreeSet::new(),
             again: false,
             told: false,
@@ -580,6 +599,14 @@ impl Model for Conversation {
         }
         if !state.credits {
             actions.push(Action::CreditsPay);
+        }
+        // It only matters to a read that is on its way, so only then is it tried.
+        let reads = |line: &Value| line["request"]["subtype"] == "get_usage";
+        if !state.claude.away
+            && state.aways < self.bound.aways
+            && state.to_claude.iter().any(reads)
+        {
+            actions.push(Action::PageAway);
         }
         if !state.to_skel.is_empty() {
             actions.push(Action::ToSkel);
@@ -661,6 +688,10 @@ impl Model for Conversation {
                 state.history[0] = Message::User { content };
             }
             Action::CreditsPay => state.credits = true,
+            Action::PageAway => {
+                state.aways += 1;
+                state.claude.away = true;
+            }
             Action::ToSkel => {
                 let event = state.to_skel.pop_front()?;
                 state.receive(&event);

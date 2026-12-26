@@ -3,6 +3,7 @@
 use super::*;
 use codex_api::ResponseEvent;
 use codex_extension_api::ModelProposal;
+use codex_extension_api::ModelProposalError;
 use codex_extension_api::ModelProposalEvent;
 use codex_extension_api::ModelProposalStream;
 use codex_protocol::models::ReasoningItemReasoningSummary;
@@ -31,7 +32,9 @@ pub(super) fn encode(
         "tools": request.tools
     }))
     .map_err(|_| invalid("cannot encode the Claude Code request"))?;
-    if input.len() > budget.unwrap_or(usize::MAX).min(256 * 1024) {
+    // The model's own window is the only limit. A fixed 256 KiB stood here from when
+    // a process answered once and was given a window of 65,536 tokens.
+    if input.len() > budget.unwrap_or(usize::MAX) {
         if !request.tools.is_empty()
             && request
                 .messages
@@ -130,7 +133,11 @@ async fn run(
     let mut created = false;
     let step = loop {
         let event = steps.next().await.ok_or_else(rejected)?;
-        let event = event.map_err(|message| ApiError::InvalidRequest { message })?;
+        let event = event.map_err(|error| match error {
+            // As for a request that is too large to send: Core shortens and retries.
+            ModelProposalError::TooLong => ApiError::ContextWindowExceeded,
+            ModelProposalError::Failed(message) => ApiError::InvalidRequest { message },
+        })?;
         if !created {
             created = true;
             send(ResponseEvent::Created {

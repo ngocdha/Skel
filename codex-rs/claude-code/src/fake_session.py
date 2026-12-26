@@ -36,7 +36,6 @@ if "--input-format" in args:
     ]
     for key in (
         "CLAUDE_AGENT_SDK_MCP_NO_PREFIX",
-        "CLAUDE_CODE_DISABLE_1M_CONTEXT",
         "CLAUDE_CODE_DISABLE_ATTACHMENTS",
         "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS",
         "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
@@ -44,6 +43,8 @@ if "--input-format" in args:
         "DISABLE_COMPACT",
     ):
         assert os.environ[key] == "1", key
+    # Both models have their whole window: Skel sets nothing that would cut it.
+    assert "CLAUDE_CODE_DISABLE_1M_CONTEXT" not in os.environ
     logs = Path(logs)
     with (logs / "fixture-invocations").open("a") as log:
         print(os.environ.get("CLAUDE_CODE_ENTRYPOINT", "unset"), file=log)
@@ -67,10 +68,17 @@ if "--input-format" in args:
         if case == "credits_unknown":
             credits = None
         limits = {"five_hour": {"utilization": 7}, "extra_usage": credits}
+        # Claude Code answers from its own copy of the page, and at times has none
+        # for a moment: here for two reads out of three.
+        away = (
+            case == "usage_unavailable"
+            or (case == "usage_busy" and state["usage"] % 3 != 0)
+            or (case == "usage_slow" and state["usage"] % 12 != 0)
+        )
         return {
             "subscription_type": "pro" if case == "other_plan" else "team",
-            "rate_limits_available": case != "usage_unavailable",
-            "rate_limits": None if case == "usage_unavailable" else limits,
+            "rate_limits_available": not away,
+            "rate_limits": None if away else limits,
         }
 
     def take():

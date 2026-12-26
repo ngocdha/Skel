@@ -1569,6 +1569,30 @@ answer, with the wrong call last.
   not JSON. Claude Code answers those itself and asks the model again without waiting,
   so the adapter ends the turn. The fixtures cover both.
 
+**A usage page that is not there, 26 December 2026.** A live session on Sonnet 5.6 lost
+every other prompt to the check for usage credits, though credits were off. Claude Code
+answers `get_usage` from its own copy of the seat's page, in a millisecond, and the copy
+did not change in 200 seconds of watching. The refusals came 38 and 208 ms into a
+prompt, too soon for a page to be fetched, which fits an answer without a copy. The
+check took any such answer for credits that might be on. The adapter now asks again for five seconds, and says whether credits are
+on, the page could not be read, or the plan changed.
+
+- **In the model.** Claude Code may have no copy for one read, at any read. The step
+  must still go on, and the properties about what paid still hold: about 5,700,000
+  distinct states in 28 seconds. Of three bugs planted in the new check, the model found
+  two: never asking again, and taking a missing page for credits that are off. A count
+  of tries that is never reset needs more reads than the bound has, and a test finds it.
+- **Not shown.** Why Claude Code has no copy at those moments. No answer after a real
+  model request was looked at here, since that needs a live run. The message of a
+  refusal now says which case it was.
+- **The size of a conversation** was 65,536 tokens with a limit of 256 KiB, from when a
+  process answered once. With the real CLI and a model server on the same machine,
+  Claude Code took a prompt after 176,000 tokens and refused one after 177,000, for both
+  models, and 976,000 against 977,000 without `CLAUDE_CODE_DISABLE_1M_CONTEXT`. The
+  setting was removed the same day, and the route has 976,000. Whether a Team seat pays
+  for the part above 200,000 from usage credits is not known. The two checks on credits
+  are what stands against that.
+
 **Both models trimmed, 25 December 2026.** Edits planted in the real code, one at a
 time, showed what each model finds that nothing else does.
 

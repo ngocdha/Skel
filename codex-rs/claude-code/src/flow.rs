@@ -26,7 +26,15 @@ const SERVER: &str = "skel";
 const MAX_CALLS: usize = 64;
 const MAX_ANSWER: usize = 1024 * 1024;
 pub const BILLING: &str = "quota, overage or unknown billing";
-pub const CREDITS: &str = "usage credits are on or unknown";
+/// The seat's usage page says that credits are on, or that they can pay.
+pub const CREDITS: &str = "usage credits are on";
+/// The page could not be read, also after asking again. Claude Code answers from
+/// its own copy of the page, and has none for a moment at times.
+pub const UNREAD: &str = "the usage page could not be read";
+pub const PLAN: &str = "not a Team plan";
+/// How often a step asks again for a page that could not be read. `session.rs`
+/// waits `Flow::waits` before each.
+const MAX_RECHECKS: u8 = 20;
 /// Claude Code answers a call to a tool that does not exist, or with arguments
 /// that are not JSON, and asks the model again before Skel knows what paid.
 pub const ALONE: &str = "Claude Code answered a call by itself";
@@ -266,6 +274,10 @@ pub(crate) struct Flow {
     answer: Answer,
     /// Answers of this step that were sent back.
     corrections: u8,
+    /// How often this step asked again for the usage page.
+    rechecks: u8,
+    /// The next lines are to go out only after a pause.
+    waits: bool,
     sent: u64,
     initialized: bool,
     included: bool,
@@ -293,6 +305,8 @@ impl Flow {
             used: BTreeSet::new(),
             answer: Answer::default(),
             corrections: 0,
+            rechecks: 0,
+            waits: false,
             sent: 0,
             initialized: false,
             // Only a plan reports what paid for a request.
@@ -329,6 +343,18 @@ impl Flow {
         std::mem::take(&mut self.out)
     }
 
+    /// Whether to pause before writing what `take` gives: the usage page could
+    /// not be read just now, and is asked for again.
+    pub(crate) fn waits(&mut self) -> bool {
+        std::mem::take(&mut self.waits)
+    }
+
+    // Read from the seat's usage page as Claude Code has it. It starts no model.
+    fn check(&mut self) {
+        let id = self.control(json!({"subtype": "get_usage", "skip_behaviors": true}));
+        self.stage = Stage::Checking(id);
+    }
+
     /// Whether the request carries on from what this process already holds.
     pub(crate) fn continues(&self, request: &Request) -> bool {
         if !self.idle()
@@ -362,14 +388,13 @@ impl Flow {
         self.next.clone_from(&request.messages);
         self.answer = Answer::default();
         self.corrections = 0;
+        self.rechecks = 0;
         self.queued = None;
         if self.open.is_empty() {
             if self.login == Login::Loopback {
                 self.ask();
             } else {
-                // Read from the seat's usage page. It starts no model.
-                let id = self.control(json!({"subtype": "get_usage", "skip_behaviors": true}));
-                self.stage = Stage::Checking(id);
+                self.check();
             }
             return Ok(());
         }
@@ -643,14 +668,20 @@ impl Flow {
             }
             Stage::Checking(_) => {
                 let credits = &reply["rate_limits"]["extra_usage"];
-                ensure!(
-                    reply["subscription_type"] == "team"
-                        && reply["rate_limits_available"] == true
-                        && credits["is_enabled"] == false
-                        && (credits["credits_can_pay"].is_null()
-                            || credits["credits_can_pay"] == "no"),
-                    CREDITS
-                );
+                let can_pay = &credits["credits_can_pay"];
+                // Nothing is sent unless the page says that credits are off.
+                let read = reply["rate_limits_available"] == true
+                    && credits["is_enabled"].is_boolean()
+                    && (can_pay.is_null() || can_pay == "no" || can_pay == "yes");
+                if !read {
+                    ensure!(self.rechecks < MAX_RECHECKS, UNREAD);
+                    self.rechecks += 1;
+                    self.waits = true;
+                    self.check();
+                    return Ok(());
+                }
+                ensure!(reply["subscription_type"] == "team", PLAN);
+                ensure!(credits["is_enabled"] == false && can_pay != "yes", CREDITS);
                 self.ask();
             }
             _ => self.stage = Stage::Unpaid,

@@ -366,9 +366,10 @@ fn nothing_is_sent_when_the_plan_might_not_pay() {
     for (case, message) in [
         ("credits_on", CREDITS),
         ("credits_can_pay", CREDITS),
-        ("credits_unknown", CREDITS),
-        ("usage_unavailable", CREDITS),
-        ("other_plan", CREDITS),
+        // These two ask again for five seconds first.
+        ("credits_unknown", UNREAD),
+        ("usage_unavailable", UNREAD),
+        ("other_plan", PLAN),
         ("account_key", "unexpected key source"),
         ("provider", "unexpected key source"),
         ("version", "identity mismatch"),
@@ -396,6 +397,42 @@ fn nothing_is_sent_when_the_plan_might_not_pay() {
         assert_eq!(result.unwrap_err().to_string(), message, "{case}");
         assert_eq!(run.log("fixture-requests"), Vec::<Value>::new(), "{case}");
     }
+}
+
+/// Claude Code has no copy of the page for a moment. Skel asks again, and still
+/// sends a prompt only once a copy says that credits are off.
+#[test]
+fn a_page_that_cannot_be_read_yet_is_asked_for_again() {
+    let mut run = Harness::new("usage_busy");
+    let first = script(json!([read_step(), {"text": "Done."}]));
+    let began = Instant::now();
+    run.ask(&json!([first])).unwrap();
+    assert!(began.elapsed() >= 2 * RECHECK_EVERY, "{:?}", began.elapsed());
+    let done = run.ask(&json!([first, read_reply(), tool("a", "A")])).unwrap();
+    // A second prompt in the same process is checked the same way.
+    let second = json!([first, read_reply(), tool("a", "A"), assistant(Some("Done."), &[]),
+        script(json!([{"text": "Again."}]))]);
+    let again = run.ask(&second).unwrap();
+    assert_eq!((done.text.as_str(), again.text.as_str(), run.step), ("Done.", "Again.", 1));
+
+    // Each prompt has its own tries: eleven here, and twenty at most.
+    let mut run = Harness::new("usage_slow");
+    let first = script(json!([{"text": "One."}]));
+    run.ask(&json!([first])).unwrap();
+    let second = json!([first, assistant(Some("One."), &[]), script(json!([{"text": "Two."}]))]);
+    assert_eq!((run.ask(&second).unwrap().text.as_str(), run.step), ("Two.", 1));
+
+    // A stop does not wait for the tries that are left.
+    let mut run = Harness::new("usage_unavailable");
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stop);
+    std::thread::spawn(move || {
+        std::thread::sleep(3 * RECHECK_EVERY);
+        flag.store(true, Ordering::SeqCst);
+    });
+    let error = run.ask_until(&json!([script(json!([{"text": "Never."}]))]), &stop);
+    assert_eq!(error.unwrap_err().to_string(), "interrupted");
+    assert_eq!(run.log("fixture-requests"), Vec::<Value>::new());
 }
 
 #[test]

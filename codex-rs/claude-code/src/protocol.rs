@@ -20,6 +20,13 @@ pub const MODELS: [&str; 2] = [MODEL, "claude-sonnet-5-6"];
 /// more, which only some models do.
 pub const EFFORTS: [&str; 3] = ["low", "medium", "high"];
 pub const EFFORT: &str = "medium";
+/// The tokens of a conversation that Claude Code 2.1.355 takes before it refuses
+/// the next prompt as too long, for both models: their window of 1,000,000 less
+/// the 24,000 it keeps back for the answer. Measured with the real CLI against a
+/// model server on the same machine: it took a prompt after 976,000 and refused
+/// one after 977,000. With `CLAUDE_CODE_DISABLE_1M_CONTEXT`, which Skel set
+/// until 26 December 2026, the same held at 176,000.
+pub const WINDOW: i64 = 976_000;
 
 // serde_json::Value normally keeps the last copy of a repeated key. Reject
 // ambiguous identity, billing, capability and decision fields at every depth.

@@ -53,8 +53,18 @@ pub enum ModelProposalEvent {
     Done(ModelProposal),
 }
 
+/// Why a step gave nothing.
+#[derive(Debug, PartialEq)]
+pub enum ModelProposalError {
+    /// The conversation no longer fits the model. Core may shorten it and ask again.
+    TooLong,
+    /// Anything else, in words for the person.
+    Failed(String),
+}
+
 /// Dropping the stream must stop the step.
-pub type ModelProposalStream = BoxStream<'static, Result<ModelProposalEvent, String>>;
+pub type ModelProposalStream =
+    BoxStream<'static, Result<ModelProposalEvent, ModelProposalError>>;
 
 /// Checks model requests and creates request-scoped response interceptors.
 pub trait ModelRequestContributor: Send + Sync + std::fmt::Debug {
