@@ -67,6 +67,9 @@ pub(crate) struct ReadTool {
     /// The model and the wire accept image input; see [`accepts_images`].
     /// Used only with `skel_tools`.
     pub(crate) images: bool,
+    /// The session's sandbox has nowhere to write, so a read may run beside other calls. Elsewhere
+    /// it waits for the commands before it, whose changes it should see.
+    pub(crate) beside_others: bool,
 }
 
 /// Whether read may return images to this model. Chat requests cannot carry
@@ -221,6 +224,10 @@ impl ToolExecutor for ReadTool {
 
     fn uses_only_default_environment(&self) -> bool {
         true
+    }
+
+    fn supports_parallel_tool_calls(&self) -> bool {
+        self.beside_others
     }
 
     fn check_arguments(&self, payload: &ToolPayload) -> Result<(), FunctionCallError> {
@@ -811,7 +818,7 @@ mod tests {
         );
         let tool = ReadTool {
             skel_tools: true,
-            images: false,
+            ..ReadTool::default()
         };
         let ToolSpec::Function(on) = tool.spec() else {
             panic!("expected a function tool");

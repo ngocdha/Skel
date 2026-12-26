@@ -11,7 +11,7 @@ pub fn allow_unix_sockets() {
     ALLOWED.store(true, Ordering::Relaxed);
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn allowed() -> bool {
+/// Whether sandboxed commands may use Unix sockets, as [`allow_unix_sockets`] lets them.
+pub fn unix_sockets_allowed() -> bool {
     ALLOWED.load(Ordering::Relaxed)
 }

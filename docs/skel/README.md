@@ -682,7 +682,11 @@ group of direct tool calls to the rollout before dispatch. Each record
 identifies the turn, model step, call ID and position within the group.
 A SHA-256 digest covers the tool name and arguments. Skel runs the group
 in order and syncs each result before it starts the next tool or model
-request. A command that returns a running terminal can still continue in
+request. Only calls that cannot change anything run side by side, up to eight
+at a time: `read`, and commands whose sandbox has nowhere to write and no
+network, unless a rule, an approval or `allow_unix_sockets` could let them reach
+further. So this happens in read-only sessions alone. Their results are still synced one by
+one, in order. A command that returns a running terminal can still continue in
 the background. The journal metadata stays local.
 Earlier unmarked calls and `--ephemeral` sessions lack this protection.
 

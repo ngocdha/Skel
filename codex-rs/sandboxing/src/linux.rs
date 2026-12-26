@@ -232,7 +232,7 @@ impl SandboxBackend for Linux<'_> {
         if self.pid_namespace == LinuxSandboxPidNamespace::Inherit {
             args.insert(0, "--inherit-pid-namespace".to_owned());
         }
-        if crate::unix_sockets::allowed() {
+        if crate::unix_sockets::unix_sockets_allowed() {
             args.insert(0, "--allow-unix-sockets".to_owned());
         }
         if self

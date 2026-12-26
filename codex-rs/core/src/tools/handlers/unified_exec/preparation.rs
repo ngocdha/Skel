@@ -27,7 +27,10 @@ use crate::tools::sandboxing::ExecApprovalRequirement;
 use crate::tools::sandboxing::default_exec_approval_requirement;
 use crate::tools::sandboxing::ensure_executor_can_escalate_with_denied_reads;
 use crate::windows_sandbox::windows_sandbox_level_for_legacy_checks;
+use codex_apply_patch::MaybeApplyPatch;
+use codex_apply_patch::maybe_parse_apply_patch;
 use codex_features::Feature;
+use codex_protocol::protocol::AskForApproval;
 use codex_sandboxing::SandboxManager;
 use codex_sandboxing::SandboxType;
 use codex_sandboxing::SandboxablePreference;
@@ -128,6 +131,39 @@ impl PreparedExecCommand {
             );
         }
         requirement
+    }
+
+    /// Whether this command cannot change anything, so that it may run beside others like it. Its
+    /// sandbox has nowhere to write and no network, and nothing would let it out: no rule, no
+    /// approval, and no wish of its own.
+    pub(crate) async fn changes_nothing(&self, session: &Session, step: &StepContext) -> bool {
+        let profile = self.turn_environment.permission_profile();
+        let files = profile.file_system_sandbox_policy();
+        !files.has_full_disk_write_access()
+            && !files.entries.iter().any(|entry| entry.access.can_write())
+            && !profile.network_sandbox_policy().is_enabled()
+            // A program behind such a socket can act for the command.
+            && !codex_sandboxing::unix_sockets_allowed()
+            && step.turn.network_for(profile).is_none()
+            && self.permissions.sandbox_permissions == SandboxPermissions::UseDefault
+            && self.permissions.additional_permissions.is_none()
+            // Under the other policies a command that the sandbox stops can run again without it.
+            && matches!(
+                step.settings.approval_policy(),
+                AskForApproval::Never | AskForApproval::OnRequest
+            )
+            // Core applies such a patch itself, once it is approved.
+            && matches!(
+                maybe_parse_apply_patch(&self.resolved.command, &self.cwd),
+                MaybeApplyPatch::NotApplyPatch
+            )
+            && matches!(
+                self.approval_requirement(session, step).await,
+                ExecApprovalRequirement::Skip {
+                    bypass_sandbox: false,
+                    ..
+                }
+            )
     }
 
     pub(crate) fn approval_action(

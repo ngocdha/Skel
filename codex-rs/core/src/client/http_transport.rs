@@ -1,4 +1,5 @@
-//! Scope the routing token and HTTP pool to one owner and turn. Rebuild and sign every request.
+//! Scope the routing token to one owner and turn, and the HTTP pool to one owner. Rebuild and sign
+//! every request.
 
 use super::CurrentClientSetup;
 use codex_api::ReqwestTransport;
@@ -12,6 +13,7 @@ use codex_login::default_client::create_client_for_route_with_settings;
 use codex_login::default_client::default_headers;
 use codex_model_provider::ResponsesConnectionKey;
 use codex_protocol::error::Result;
+use http::HeaderMap;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use tokio::sync::oneshot;
@@ -45,9 +47,23 @@ pub(super) struct ResponsesTransportCache(Option<Box<CachedTransport>>);
 
 struct CachedTransport {
     key: TransportKey,
-    client: HttpClient,
-    settings: Arc<HttpClientReuseKey>,
+    client: CachedClient,
     completed: Option<oneshot::Receiver<()>>,
+}
+
+impl CachedTransport {
+    /// Whether the last request sent, if any, was answered in full.
+    fn is_settled(&mut self) -> bool {
+        self.completed
+            .as_mut()
+            .is_none_or(|rx| rx.try_recv().is_ok())
+    }
+}
+
+enum CachedClient {
+    /// Skel's own client for a model on this device, and the headers it adds.
+    Device(ReqwestTransport, HeaderMap),
+    Shared(HttpClient, Arc<HttpClientReuseKey>),
 }
 
 #[derive(PartialEq, Eq)]
@@ -59,6 +75,10 @@ struct TransportKey {
 }
 
 impl ResponsesTransportCache {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
     /// A failed open, early EOF or cancellation leaves the receiver unsignalled.
     pub(super) fn start_request(&mut self) -> Option<oneshot::Sender<()>> {
         let cached = self.0.as_mut()?;
@@ -71,14 +91,6 @@ impl ResponsesTransportCache {
         &mut self,
         setup: &CurrentClientSetup,
     ) -> Result<(ReqwestTransport, TransportPreparation)> {
-        if setup.device {
-            // Preserve Skel's device isolation: no proxy, no redirects, no shared pool.
-            self.0 = None;
-            return Ok((
-                setup.http_transport("/responses")?,
-                TransportPreparation::Immediate,
-            ));
-        }
         let key = TransportKey {
             connection: ResponsesConnectionKey::new(&setup.api_provider, setup.auth_revision),
             runtime_id: setup.runtime_id.clone(),
@@ -86,17 +98,38 @@ impl ResponsesTransportCache {
             factory: setup.http_client_factory.clone(),
         };
         let mut previous = self.0.take();
+        if setup.device {
+            // Preserve Skel's device isolation: no proxy, no redirects, no pool shared with
+            // another route. Reading the system's certificates for a new client took most of
+            // a step's own time, so the session keeps this one.
+            let headers = default_headers();
+            if let Some(cached) = &mut previous
+                && cached.is_settled()
+                && cached.key == key
+                && let CachedClient::Device(transport, sent) = &cached.client
+                && *sent == headers
+            {
+                let transport = transport.clone();
+                self.0 = previous;
+                return Ok((transport, TransportPreparation::Immediate));
+            }
+            let transport = setup.http_transport("/responses")?;
+            self.0 = Some(Box::new(CachedTransport {
+                key,
+                client: CachedClient::Device(transport.clone(), headers),
+                completed: None,
+            }));
+            return Ok((transport, TransportPreparation::Immediate));
+        }
         let settings = key.factory.reuse_key().await;
         if let Some(cached) = &mut previous
-            && settings.as_ref() == Some(cached.settings.as_ref())
+            && cached.is_settled()
             && cached.key == key
-            && cached
-                .completed
-                .as_mut()
-                .is_none_or(|rx| rx.try_recv().is_ok())
-            && cached.client.has_default_headers(&default_headers())
+            && let CachedClient::Shared(client, built_with) = &cached.client
+            && settings.as_ref() == Some(built_with.as_ref())
+            && client.has_default_headers(&default_headers())
         {
-            let client = cached.client.clone();
+            let client = client.clone();
             self.0 = previous;
             // On macOS even a cache hit waits for the proxy and trust checks.
             let preparation = if cfg!(target_os = "macos") {
@@ -128,8 +161,7 @@ impl ResponsesTransportCache {
         if let Some(settings) = settings {
             self.0 = Some(Box::new(CachedTransport {
                 key,
-                client: client.clone(),
-                settings,
+                client: CachedClient::Shared(client.clone(), settings),
                 completed: None,
             }));
         }

@@ -1,5 +1,7 @@
 use crate::function_tool::FunctionCallError;
 use crate::sandboxing::SandboxPermissions;
+use crate::session::session::Session;
+use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnEnvironment;
 use crate::shell::Shell;
 use crate::shell::ShellInvocation;
@@ -27,6 +29,28 @@ mod write_stdin;
 pub use exec_command::ExecCommandHandler;
 pub(crate) use exec_command::ExecCommandHandlerOptions;
 pub use write_stdin::WriteStdinHandler;
+
+use preparation::ExecCommandLifetime;
+use preparation::ParsedExecCommand;
+
+/// Whether `exec_command` with these arguments cannot change anything. See
+/// [`preparation::PreparedExecCommand::changes_nothing`].
+pub(crate) async fn changes_nothing(
+    arguments: &str,
+    session: &Session,
+    step: &StepContext,
+) -> bool {
+    // With several executors a call can choose one that is not looked at here.
+    let Ok(environment) = step.environments.resolve_env(/*target*/ None) else {
+        return false;
+    };
+    let prepared = ParsedExecCommand::parse(arguments, session, step, environment)
+        .and_then(|parsed| parsed.prepare(ExecCommandLifetime::Interactive));
+    match prepared {
+        Ok(prepared) => prepared.changes_nothing(session, step).await,
+        Err(_) => false,
+    }
+}
 
 #[derive(Deserialize)]
 struct TerminalSessionArgs {

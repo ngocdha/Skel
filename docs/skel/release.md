@@ -118,8 +118,9 @@ sessions in `~/.skel`, or in `SKEL_HOME`. Installing does not touch a stock
 `codex` or its sessions. To remove Skel, delete the binary, and `~/.skel` if
 you also want the sessions gone.
 
-The release link is heavy. With thin LTO it produced a 208 MB binary on
-macOS arm64 in [Phase 6](phase-6.md#macos-results). On a 16 GB machine, close
+The release link is heavy, because it optimizes the whole program at once for
+size. On Linux x86-64 it needs about 9 GB of memory and gives a binary of about
+103 MB, which keeps its function names. On a 16 GB machine, close
 other builds first, or set `CARGO_PROFILE_RELEASE_LTO=false` for a trial
 build that is not the qualified one.
 

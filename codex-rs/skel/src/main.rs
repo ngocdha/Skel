@@ -220,6 +220,12 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    // glibc gives threads up to eight heaps a core, and each keeps what it once used.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: it sets a number inside the allocator, before there is a second thread.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 4);
+    }
     // Let the runtime and the arg0 alias guard drop before returning the status.
     let setup = || {
         detach::prepare()?;
@@ -535,6 +541,11 @@ async fn run(paths: Arg0DispatchPaths) -> anyhow::Result<()> {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }
+    // The first request names the system. On Linux finding it out runs other programs, so that is
+    // done beside the rest of the start.
+    drop(tokio::task::spawn_blocking(
+        codex_login::default_client::get_codex_user_agent,
+    ));
     let earlier = chosen()?;
     let wanted = args.session_id.or(earlier);
     let (mut cd, mut worktree) = (args.cd, args.worktree);
@@ -1083,6 +1094,8 @@ async fn start(
     let db = init_state_db(&config).await;
     let store = ThreadStoreBuilder::from_config(&config, db.clone())
         .with_session_route(route, earlier, confirm_legacy_route)
+        // Skel reads a session from its file, never from that copy.
+        .without_history_copy()
         .build();
     let resume = match resume {
         Some(Resume::Latest) => {
@@ -1189,7 +1202,11 @@ async fn start(
     );
     let skel_tools = config.features.enabled(Feature::SkelTools);
     model.images = images && skel_tools;
-    extensions.tool_contributor(Arc::new(read::ReadTool { skel_tools, images }));
+    extensions.tool_contributor(Arc::new(read::ReadTool {
+        skel_tools,
+        images,
+        beside_others: config::is_read_only(&config),
+    }));
     let manager = ThreadManager::new(
         &config,
         startup,

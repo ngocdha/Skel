@@ -17,6 +17,7 @@ pub struct ThreadStoreBuilder<'config> {
     config: &'config Config,
     state_db: Option<StateDbHandle>,
     session_route: Option<(SessionRoute, Vec<SessionRoute>, bool)>,
+    copies_history: bool,
 }
 
 impl<'config> ThreadStoreBuilder<'config> {
@@ -25,7 +26,14 @@ impl<'config> ThreadStoreBuilder<'config> {
             config,
             state_db,
             session_route: None,
+            copies_history: true,
         }
+    }
+
+    /// See [`LocalThreadStore::without_history_copy`].
+    pub fn without_history_copy(mut self) -> Self {
+        self.copies_history = false;
+        self
     }
 
     /// Opt into persisted route checks for a local store. `earlier` holds the
@@ -45,6 +53,7 @@ impl<'config> ThreadStoreBuilder<'config> {
             config,
             state_db,
             session_route,
+            copies_history,
         } = self;
         match &config.experimental_thread_store {
             ThreadStoreConfig::Local => {
@@ -59,6 +68,9 @@ impl<'config> ThreadStoreBuilder<'config> {
                     LocalThreadStore::new(LocalThreadStoreConfig::from_config(config), state_db);
                 if let Some((route, earlier, allow_legacy)) = session_route {
                     store = store.with_session_route(route, earlier, allow_legacy);
+                }
+                if !copies_history {
+                    store = store.without_history_copy();
                 }
                 let store = Arc::new(store);
                 if has_state_db && background_migration_enabled {

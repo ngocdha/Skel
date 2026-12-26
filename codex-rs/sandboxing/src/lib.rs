@@ -56,6 +56,7 @@ pub use spawn::SpawnRequest;
 pub use spawn::WindowsSandboxSpawnRequest;
 pub use spawn::spawn_process;
 pub use unix_sockets::allow_unix_sockets;
+pub use unix_sockets::unix_sockets_allowed;
 pub use violation::FileSystemSandboxViolation;
 pub use violation::FileSystemSandboxViolationReason;
 pub use violation::NetworkSandboxViolation;

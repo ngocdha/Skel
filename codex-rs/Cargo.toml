@@ -567,15 +567,27 @@ debug = "none"
 strip = "symbols"
 
 [profile.release]
-lto = "thin"
-debug = "line-tables-only"
-split-debuginfo = "off"
-# Keep release binaries symbolicateable until packaging has archived the
-# sidecar symbols and stripped the binaries.
-strip = false
+# Skel mostly waits on a model and on commands, and most of the memory it holds
+# is pages of its own binary. So it is built for size.
+lto = "fat"
+codegen-units = 1
+opt-level = "s"
+debug = false
+# Function names stay, so that a crash report can be read. They cost disk, not
+# memory.
+strip = "debuginfo"
 
-# Balance parallel release code generation against binary size.
-codegen-units = 4
+# Decoding a picture is the one long computation, so it is built for speed.
+[profile.release.package.fdeflate]
+opt-level = 3
+[profile.release.package.image]
+opt-level = 3
+[profile.release.package.image-webp]
+opt-level = 3
+[profile.release.package.png]
+opt-level = 3
+[profile.release.package.zune-jpeg]
+opt-level = 3
 
 [profile.profiling]
 inherits = "release"

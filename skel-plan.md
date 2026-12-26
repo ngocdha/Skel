@@ -1292,7 +1292,7 @@ failure it finds is an action sequence that becomes a fixture. Allow about
   checkpoint keeps beside its own, `group_before_latest_skipping`. Core
   calls the same two functions. The rest of the turn loop is modeled by
   hand, so the recovery fixtures still prove the code matches it. Torn and retried
-  rollout lines, which [`check_tool_journal`](codex-rs/thread-store/src/local/live_writer.rs#L407)
+  rollout lines, which [`check_tool_journal`](codex-rs/thread-store/src/local/live_writer.rs#L408)
   handles before the scan, stay with the fault-injection fixtures.
 - **Properties.** Always: no side effect runs twice; a resumed thread has
   no step without its results; every installed view passes

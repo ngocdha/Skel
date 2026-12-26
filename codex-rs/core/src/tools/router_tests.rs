@@ -166,7 +166,7 @@ fn extension_tool_test_registry() -> Arc<ExtensionRegistry<Config>> {
     Arc::new(builder.build())
 }
 
-fn test_tool_router(
+pub(crate) fn test_tool_router(
     step_context: &StepContext,
     mcp_tools: Vec<RegisteredTool>,
     extension_tool_executors: impl IntoIterator<Item = Arc<dyn ToolExecutor>>,

@@ -153,6 +153,33 @@ fn test_model_provider() -> SharedModelProvider {
     test_model_client(SessionSource::Cli).state.provider.clone()
 }
 
+/// Reruns the named test in a process without custom certificates, where clients can be kept.
+/// Other tests here change the environment. True in that process.
+async fn runs_with_plain_routes(test: &str) -> bool {
+    const CHILD: &str = "CODEX_TEST_FACTORY_CACHE_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg(test)
+        .env(CHILD, "1")
+        .env("HTTP_PROXY", "http://127.0.0.1:1")
+        .env("HTTPS_PROXY", "http://127.0.0.1:1")
+        .env("NO_PROXY", "127.0.0.1,localhost")
+        .env_remove("CODEX_CA_CERTIFICATE")
+        .env_remove("SSL_CERT_FILE")
+        .env_remove("SSL_CERT_DIR")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{output:?}"
+    );
+    false
+}
+
 #[tokio::test]
 async fn responses_follow_proxy_and_network_policy_changes_within_a_turn() {
     use codex_client::HttpTransport;
@@ -163,25 +190,11 @@ async fn responses_follow_proxy_and_network_policy_changes_within_a_turn() {
 
     core_test_support::skip_if_no_network!();
     core_test_support::skip_if_sandbox!();
-    const CHILD: &str = "CODEX_TEST_FACTORY_CACHE_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
-            .arg("--exact")
-            .arg("client::tests::responses_follow_proxy_and_network_policy_changes_within_a_turn")
-            .env(CHILD, "1")
-            .env("HTTP_PROXY", "http://127.0.0.1:1")
-            .env("HTTPS_PROXY", "http://127.0.0.1:1")
-            .env("NO_PROXY", "127.0.0.1,localhost")
-            .env_remove("CODEX_CA_CERTIFICATE")
-            .env_remove("SSL_CERT_FILE")
-            .env_remove("SSL_CERT_DIR")
-            .output()
-            .await
-            .unwrap();
-        assert!(
-            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-            "{output:?}"
-        );
+    if !runs_with_plain_routes(
+        "client::tests::responses_follow_proxy_and_network_policy_changes_within_a_turn",
+    )
+    .await
+    {
         return;
     }
     let origin = MockServer::start().await;
@@ -241,6 +254,88 @@ async fn responses_follow_proxy_and_network_policy_changes_within_a_turn() {
         original.execute(request).await,
         Err(TransportError::Policy(NetworkPolicyDenied::Unavailable))
     ));
+}
+
+/// Answers every request on a connection, and counts the connections.
+async fn keep_alive_server() -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    use tokio::io::AsyncReadExt;
+    use tokio::io::AsyncWriteExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = Arc::clone(&connections);
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            count.fetch_add(1, Ordering::AcqRel);
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                while let Ok(byte) = stream.read_u8().await {
+                    head.push(byte);
+                    if head.ends_with(b"\r\n\r\n") {
+                        head.clear();
+                        let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok";
+                        stream.write_all(answer).await.unwrap();
+                    }
+                }
+            });
+        }
+    });
+    (url, connections)
+}
+
+#[tokio::test]
+async fn a_connection_outlives_its_turn_but_neither_its_account_nor_a_broken_answer() {
+    if runs_with_plain_routes(
+        "client::tests::a_connection_outlives_its_turn_but_neither_its_account_nor_a_broken_answer",
+    )
+    .await
+    {
+        check_kept_connection(/*device*/ true).await;
+        check_kept_connection(/*device*/ false).await;
+    }
+}
+
+async fn check_kept_connection(device: bool) {
+    use codex_client::HttpTransport;
+
+    let (url, connections) = keep_alive_server().await;
+    let client = test_model_client(SessionSource::Cli);
+    let mut setup = client
+        .current_client_setup(super::ClientRouting::Workspace)
+        .await
+        .unwrap();
+    setup.device = device;
+    setup.api_provider.base_url = url;
+    setup.http_client_factory = HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault);
+    let request = setup
+        .api_provider
+        .build_request(http::Method::GET, "/responses");
+    let send = async |session: &mut super::ModelClientSession, completes: bool| {
+        let http = &mut session.turn_state.http;
+        let (transport, _) = http.for_request(&setup).await.unwrap();
+        let completed = http.start_request().expect("the client is kept");
+        transport.execute(request.clone()).await.unwrap();
+        if completes {
+            completed.send(()).unwrap();
+        }
+        connections.load(Ordering::Acquire)
+    };
+
+    let mut first = client.new_session();
+    assert_eq!(send(&mut first, true).await, 1);
+    assert_eq!(send(&mut first, true).await, 1);
+    drop(first);
+    // One that sends nothing leaves the connection for the next turn.
+    drop(client.new_session());
+    let mut second = client.new_session();
+    assert_eq!(send(&mut second, false).await, 1);
+    assert_eq!(send(&mut second, true).await, 2);
+    // It was opened for another account than the next turn's.
+    let other = AuthManager::from_auth_for_testing(CodexAuth::from_api_key("other"));
+    second.turn_state.owner = Some(other.auth_owner());
+    drop(second);
+    assert_eq!(send(&mut client.new_session(), true).await, 3);
 }
 
 #[test_case::test_case(None; "credential_auth")]
