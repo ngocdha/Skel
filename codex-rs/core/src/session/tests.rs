@@ -6878,6 +6878,20 @@ pub(crate) async fn make_session_and_context_with_post_tool_use_hook(
 }
 
 // todo: use online model info
+/// Gives the session a full event queue. The next event waits until the returned
+/// receiver takes the one in it.
+pub(crate) fn fill_event_queue(session: &mut Session) -> async_channel::Receiver<Event> {
+    let (tx_event, rx_event) = async_channel::bounded(1);
+    tx_event
+        .try_send(Event {
+            id: "filler".to_string(),
+            msg: EventMsg::ShutdownComplete,
+        })
+        .expect("queue one event");
+    session.tx_event = tx_event;
+    rx_event
+}
+
 pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
     let (tx_event, _rx_event) = async_channel::unbounded();
     let codex_home = tempfile::tempdir().expect("create temp dir");

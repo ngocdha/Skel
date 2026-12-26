@@ -32,6 +32,7 @@ use codex_tools::ToolSpec;
 use core_test_support::responses;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
+use core_test_support::wait_for_submissions;
 use pretty_assertions::assert_eq;
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc;
@@ -517,12 +518,8 @@ async fn spawned_child_has_independent_timing_and_parent_wait_is_tools(
                 start_options: Default::default(),
             })
             .await?;
-        // The response fences the submission queue before the tool can finish.
-        child.submit(Op::RealtimeConversationListVoices).await?;
-        wait_for_event(&child, |event| {
-            matches!(event, EventMsg::RealtimeConversationListVoicesResponse(_))
-        })
-        .await;
+        // Fence the submission queue before the tool can finish.
+        wait_for_submissions(&child).await;
     }
     wait_for_event(&test.codex, |event| matches!(event,
         EventMsg::ItemStarted(event) if matches!(&event.item, codex_protocol::items::TurnItem::CollabAgentToolCall(item) if item.id == "wait-worker")
