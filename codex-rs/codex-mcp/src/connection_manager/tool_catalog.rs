@@ -267,17 +267,9 @@ impl McpConnectionSet {
     }
 
     /// Returns all tools with model-visible names normalized.
-    pub async fn list_all_tools(&self) -> Vec<ToolInfo> {
-        Box::pin(self.list_tools_with_errors(|_| true)).await.0
-    }
-
-    #[instrument(level = "trace", skip_all, fields(mcp_server_count = self.servers.len()))]
-    pub(crate) async fn list_tools_with_errors(
-        &self,
-        include_server: impl Fn(&McpServerKey) -> bool,
-    ) -> (Vec<ToolInfo>, HashMap<McpServerKey, String>) {
-        let (tools, errors, _) = self.list_catalogs_with_errors(include_server).await;
-        (tools, errors)
+    #[cfg(test)]
+    pub(crate) async fn list_all_tools(&self) -> Vec<ToolInfo> {
+        Box::pin(self.list_catalogs_with_errors(|_| true)).await.0
     }
 
     pub(crate) async fn list_catalogs_with_errors(

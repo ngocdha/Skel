@@ -861,14 +861,6 @@ impl McpRuntime {
         self.latest_connections().apps_tools_from_mcp_client().await
     }
 
-    /// Lists the latest known tools for non-model discovery surfaces.
-    ///
-    /// Unlike [`Self::current_binding`], this may return cached tools while their
-    /// client reconnects because callers only inspect tool metadata.
-    pub async fn latest_list_all_tools(&self) -> Vec<ToolInfo> {
-        self.latest_connections().list_all_tools().await
-    }
-
     pub async fn latest_read_resource(
         &self,
         server: &str,
