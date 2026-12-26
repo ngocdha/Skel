@@ -2142,6 +2142,17 @@ that the suite does not. To run it on any branch:
 gh workflow run core-integration.yml --repo ngocdha/Skel --ref my-branch
 ```
 
+A test that waits a fixed time for a shell passes on a quiet machine and fails now and
+then on a busy runner. To find such tests at once, run them where every shell starts a
+second late:
+
+```sh
+python3 scripts/with_slow_shell.py python3 scripts/test_skel.py --integration
+```
+
+What also fails with `--delay 0` has another cause. A failure is not always the test's
+fault, so read it before raising a wait. This is for now and then, not for CI.
+
 The [setup action](../../.github/actions/setup-skel-linux/action.yml) lifts
 Ubuntu's AppArmor limit on user namespaces, which bubblewrap needs, and opens
 `/dev/net/tun`. Claude runs against its fixture only. No job has a secret or

@@ -373,7 +373,7 @@ async fn granular_dangerous_command_approval_preserves_permissions(
     let call_id = "forced-rm-approval";
     let args = json!({
         "cmd": command,
-        "yield_time_ms": 1_000,
+        "yield_time_ms": 10_000,
     });
 
     mount_sse_once(

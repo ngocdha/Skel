@@ -63,7 +63,7 @@ async fn unreviewable_stdin_is_rejected_before_approval_or_execution(
         (
             "allowed",
             "write_stdin",
-            json!({"session_id":1000, "chars":"test -z \"${REJECTED-}\" && printf 'STDIN_%s_OK\\n' REVIEW; exit\n", "yield_time_ms":1000}),
+            json!({"session_id":1000, "chars":"test -z \"${REJECTED-}\" && printf 'STDIN_%s_OK\\n' REVIEW; exit\n", "yield_time_ms":10_000}),
         ),
     ] {
         sequence.push(sse(vec![

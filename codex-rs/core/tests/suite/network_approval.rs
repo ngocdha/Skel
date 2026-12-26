@@ -781,7 +781,11 @@ async fn timed_out_guardian_network_review_uses_timeout_outcome_without_user_fal
             ev_function_call(
                 call_id,
                 "exec_command",
-                &serde_json::to_string(&network_fetch_args(LOCAL_ENVIRONMENT_ID))?,
+                // The client must still wait when the review runs out of time.
+                &serde_json::to_string(&network_fetch_args_with_timeout(
+                    LOCAL_ENVIRONMENT_ID,
+                    Duration::from_secs(30),
+                ))?,
             ),
             ev_completed("resp-guardian-timeout-parent"),
         ]),

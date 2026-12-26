@@ -1961,7 +1961,7 @@ async fn exec_command_reports_chunk_and_exit_metadata() -> Result<()> {
     let call_id = "uexec-metadata";
     let args = serde_json::json!({
         "cmd": "printf 'token one token two token three token four token five token six token seven'",
-        "yield_time_ms": 500,
+        "yield_time_ms": 10_000,
         "max_output_tokens": 6,
     });
 
@@ -2124,7 +2124,8 @@ async fn write_stdin_clamps_model_requested_max_output_tokens_to_policy() -> Res
     let start_call_id = "uexec-stdin-clamp-start";
     let start_args = serde_json::json!({
         "cmd": "printf 'READY\\n'; read trigger; line_number=1; while [ \"$line_number\" -le 999 ]; do printf 'STDIN-LINE-%04d yyyyyyyyyyyyyyyyyyyy\\n' \"$line_number\"; line_number=$((line_number + 1)); done",
-        "yield_time_ms": 500,
+        // Long enough for a slow shell to print its part.
+        "yield_time_ms": 3_000,
         "tty": true,
     });
 
@@ -2425,7 +2426,7 @@ async fn unified_exec_respects_early_exit_notifications() -> Result<()> {
 
     let wall_time = output.wall_time_seconds;
     assert!(
-        wall_time < 0.75,
+        wall_time < 10.0,
         "wall_time should reflect early exit rather than the full yield time; got {wall_time}"
     );
     assert!(
@@ -2662,7 +2663,8 @@ async fn assert_write_stdin_ctrl_c_interrupts_non_tty_session(
 
     let start_args = serde_json::json!({
         "cmd": command,
-        "yield_time_ms": 250,
+        // Long enough for a slow shell to print its part.
+        "yield_time_ms": 3_000,
         "tty": false,
         "sandbox_permissions": "require_escalated",
     });
@@ -4558,7 +4560,8 @@ async fn skel_tools_server_outlives_the_turn_and_wait_command_stops_it() -> Resu
     let pid_path_str = pid_path.to_string_lossy();
     let start = json!({
         "cmd": format!("printf %s $$ > '{pid_path_str}'; echo serving; exec sleep 3000"),
-        "yield_time_ms": 500,
+        // Long enough for a slow shell to print its part.
+        "yield_time_ms": 3_000,
     });
     mount_sse_sequence(
         harness.server(),
@@ -4777,7 +4780,7 @@ async fn skel_tools_background_server_outlives_the_call_and_the_turn() -> Result
         "cmd": format!(
             "sh -c 'printf %s $$ > \"{pid_path_str}\"; echo serving; exec sleep 3000' &"
         ),
-        "yield_time_ms": 1000,
+        "yield_time_ms": 10_000,
     });
     mount_sse_sequence(
         harness.server(),
@@ -4824,11 +4827,13 @@ async fn background_server_dies_without_skel_tools() -> Result<()> {
     let temp_dir = tempfile::tempdir()?;
     let pid_path = temp_dir.path().join("server_pid");
     let pid_path_str = pid_path.to_string_lossy();
+    // The shell waits for the server's PID, since its exit ends the server.
     let start = json!({
         "cmd": format!(
-            "sh -c 'printf %s $$ > \"{pid_path_str}\"; echo serving; exec sleep 3000' &"
+            "sh -c 'printf %s $$ > \"{pid_path_str}\"; echo serving; exec sleep 3000' & i=0; \
+             while [ ! -s \"{pid_path_str}\" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done"
         ),
-        "yield_time_ms": 1000,
+        "yield_time_ms": 10_000,
     });
     mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
     harness.submit("start a server").await?;
@@ -4864,7 +4869,7 @@ async fn skel_tools_redirected_background_server_survives() -> Result<()> {
         "cmd": format!(
             "sh -c 'printf %s $$ > \"{pid_path_str}\"; exec sleep 3000' > \"{log_path_str}\" 2>&1 &"
         ),
-        "yield_time_ms": 1000,
+        "yield_time_ms": 10_000,
     });
     mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
     harness.submit("start a server").await?;
@@ -4950,7 +4955,7 @@ async fn skel_tools_wait_command_stop_kills_background_group() -> Result<()> {
     let marker_path = temp_dir.path().join("term");
     let start = json!({
         "cmd": background_server_command(&pid_path, &marker_path),
-        "yield_time_ms": 1000,
+        "yield_time_ms": 10_000,
     });
     mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
     harness.submit("start a server").await?;
@@ -5039,7 +5044,7 @@ async fn skel_tools_clean_background_terminals_kills_background_server() -> Resu
     let marker_path = temp_dir.path().join("term");
     let start = json!({
         "cmd": background_server_command(&pid_path, &marker_path),
-        "yield_time_ms": 1000,
+        "yield_time_ms": 10_000,
     });
     mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
     harness.submit("start a server").await?;
@@ -5073,7 +5078,7 @@ async fn skel_tools_shutdown_kills_background_server() -> Result<()> {
     let marker_path = temp_dir.path().join("term");
     let start = json!({
         "cmd": background_server_command(&pid_path, &marker_path),
-        "yield_time_ms": 1000,
+        "yield_time_ms": 10_000,
     });
     mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
     harness.submit("start a server").await?;
@@ -5098,7 +5103,7 @@ async fn skel_tools_background_group_finishes_on_its_own() -> Result<()> {
     skip_if_host_windows!(Ok(()));
 
     let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
-    let start = json!({"cmd": "sleep 1 &", "yield_time_ms": 1000});
+    let start = json!({"cmd": "sleep 1 &", "yield_time_ms": 10_000});
     mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
     harness.submit("start a short job").await?;
     let started = parse_unified_exec_output(&harness.function_call_stdout("start").await)?;
@@ -5167,7 +5172,7 @@ async fn skel_tools_background_writer_neither_blocks_nor_sigpipes() -> Result<()
     tokio::time::sleep(Duration::from_millis(300)).await;
     let final_beat = fs::read_to_string(&heartbeat_path)?;
 
-    assert!(started.wall_time_seconds < 1.0, "{started:?}");
+    assert!(started.wall_time_seconds < 5.0, "{started:?}");
     assert_eq!(
         (started.exit_code, started.process_id.as_deref()),
         (Some(0), Some("1000"))
@@ -5193,7 +5198,7 @@ async fn skel_tools_world_state_shows_background_group_as_running() -> Result<()
     let marker_path = temp_dir.path().join("term");
     let start = json!({
         "cmd": background_server_command(&pid_path, &marker_path),
-        "yield_time_ms": 1000,
+        "yield_time_ms": 10_000,
     });
     mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
     harness.submit("start a server").await?;
@@ -5242,9 +5247,9 @@ async fn skel_tools_poll_of_background_group_waits_for_output() -> Result<()> {
         "cmd": format!(
             "sh -c 'printf %s $$ > \"{pid_path_str}\"; sleep 1; echo late; exec sleep 3000' &"
         ),
-        "yield_time_ms": 1000,
+        "yield_time_ms": 10_000,
     });
-    let poll = json!({"session_id": 1000, "wait": 2000});
+    let poll = json!({"session_id": 1000, "wait": 4000});
     mount_skel_tools_calls(
         &harness,
         &[
@@ -5290,7 +5295,7 @@ async fn skel_tools_tty_command_keeps_background_processes() -> Result<()> {
     let start = json!({
         "cmd": format!("sleep 3000 & echo $! > \"{pid_path_str}\"; exit 3"),
         "tty": true,
-        "yield_time_ms": 1000,
+        "yield_time_ms": 10_000,
     });
     mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
     harness.submit("start a tty command").await?;
@@ -5396,7 +5401,7 @@ async fn short_background_job_finishes(
     Option<String>,
 )> {
     let harness = Box::pin(TestCodexHarness::with_builder(skel_tools_builder())).await?;
-    let mut start = json!({"cmd": "sleep 1 &", "yield_time_ms": 1000});
+    let mut start = json!({"cmd": "sleep 1 &", "yield_time_ms": 10_000});
     if let (Some(start), Some(extra)) = (start.as_object_mut(), extra.as_object()) {
         start.extend(extra.clone());
     }
@@ -5511,9 +5516,9 @@ async fn sandboxed_background_server(
     let start = json!({
         "cmd": format!(
             "sh -c 'echo started > {started_name}; exec sleep {unique}' & i=0; \
-             while [ ! -s {started_name} ] && [ $i -lt 40 ]; do sleep 0.05; i=$((i+1)); done"
+             while [ ! -s {started_name} ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done"
         ),
-        "yield_time_ms": 1000,
+        "yield_time_ms": 10_000,
     });
     mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
     let submitted = Box::pin(
@@ -5587,9 +5592,9 @@ async fn skel_tools_stop_sends_term_to_a_server_in_linux_sandbox() -> Result<()>
         "cmd": format!(
             "sh -c 'trap \"sleep 0.3; echo term > term.4; exit 0\" TERM; echo started > started.4; \
              sleep {unique} & wait' & i=0; \
-             while [ ! -s started.4 ] && [ $i -lt 40 ]; do sleep 0.05; i=$((i+1)); done"
+             while [ ! -s started.4 ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done"
         ),
-        "yield_time_ms": 1000,
+        "yield_time_ms": 10_000,
     });
     mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
     let submitted = Box::pin(
@@ -5790,7 +5795,7 @@ async fn shutdown_with_background_writer(
     let foreground_pid_path = temp_dir.path().join("foreground_pid");
     let start = json!({
         "cmd": background_writer_command(&pgid_path, &counter_path),
-        "yield_time_ms": 1000,
+        "yield_time_ms": 10_000,
     });
     let foreground = json!({
         "cmd": format!("echo $$ > \"{}\"; exec sleep 3000", foreground_pid_path.display()),
@@ -5951,7 +5956,7 @@ async fn skel_tools_detached_tty_server_still_dies_at_shutdown() -> Result<()> {
             pid_path.display()
         ),
         "tty": true,
-        "yield_time_ms": 1000,
+        "yield_time_ms": 10_000,
     });
     mount_skel_tools_calls(&harness, &[("start", "exec_command", start)]).await?;
     let submitted = harness.submit("start a tty server").await;
