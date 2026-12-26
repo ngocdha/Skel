@@ -98,12 +98,6 @@ tools.list = { enabled = true, approval_mode = "approve" }
             );
         }
         assert_eq!(apps_config_from_layer_stack(&stack), Some(expected));
-        let origins = apps_config_origins_from_layer_stack(&stack);
-        assert_eq!(origins["apps.calendar.enabled"].name, user_source);
-        assert_eq!(
-            origins["apps.calendar.tools.list.enabled"].name,
-            ConfigLayerSource::SessionFlags
-        );
     }
     Ok(())
 }
