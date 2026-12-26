@@ -306,3 +306,139 @@ fn unused_tail_budget_goes_to_the_head() {
     assert_eq!((last, total), (41, 41));
     assert!(first > 20, "{cut}");
 }
+
+/// Checks `out` against the rules of a cut of `text`: it fits `max`, unless it is the marker
+/// alone, and is a head and a tail of the text around one marker line whose numbers say what is
+/// gone. Without `max`, only the head, the tail and the marker are checked.
+fn check_cut(text: &str, max: Option<usize>, out: &str) -> Result<(), String> {
+    if max.is_some_and(|max| text.len() <= max) {
+        return match out == text {
+            true => Ok(()),
+            false => Err("text that fits was changed".to_string()),
+        };
+    }
+    let total = text.split_inclusive('\n').count();
+    let mut start = 0;
+    let mut marker = None;
+    for line in out.split_inclusive('\n') {
+        let body = line.trim_end_matches('\n');
+        if body.starts_with("[… ") && body.ends_with(" …]") {
+            marker = Some(body);
+            break;
+        }
+        start += line.len();
+    }
+    let marker = marker.ok_or("no marker")?;
+    let tail = out[start + marker.len()..]
+        .strip_prefix('\n')
+        .ok_or("the marker does not end its line")?;
+    let head = &out[..start];
+    if !text.ends_with(tail) {
+        return Err(format!("the tail {tail:?} is not the end of the text"));
+    }
+    if max.is_some_and(|max| out.len() > max) && !(head.is_empty() && tail.is_empty()) {
+        return Err(format!("{} bytes for a budget of {max:?}", out.len()));
+    }
+    let gone_to = text.len() - tail.len();
+    let number = |text: &str| {
+        text.parse::<usize>()
+            .map_err(|_| format!("{text:?} is no number"))
+    };
+    let lines_before = |offset: usize| {
+        text.as_bytes()[..offset]
+            .iter()
+            .filter(|byte| **byte == b'\n')
+            .count()
+    };
+    let (chars, range) = match marker.strip_prefix("[… lines ") {
+        Some(range) => (None, range),
+        None => {
+            let rest = marker.strip_prefix("[… ").ok_or("no marker")?;
+            let (chars, range) = rest.split_once(" chars in lines ").ok_or("no count")?;
+            (Some(number(chars)?), range)
+        }
+    };
+    let (range, rest) = range.split_once(" of ").ok_or("no range")?;
+    let (first, last) = range.split_once('-').ok_or("no range")?;
+    let (of, _) = rest.split_once(" omitted").ok_or("no total")?;
+    let said = (first, last, of);
+    let said = (number(said.0)?, number(said.1)?, number(said.2)?);
+    let Some(chars) = chars else {
+        if !text.starts_with(head) || !(head.is_empty() || head.ends_with('\n')) {
+            return Err(format!("the head {head:?} is not whole lines of the text"));
+        }
+        let whole = tail.is_empty() || gone_to == 0 || text[..gone_to].ends_with('\n');
+        if head.len() > gone_to || !whole {
+            return Err("the tail does not begin with a line".to_string());
+        }
+        let head_lines = head.split_inclusive('\n').count();
+        let tail_lines = tail.split_inclusive('\n').count();
+        let is = (head_lines + 1, total - tail_lines, total);
+        return match said == is && said.0 <= said.1 {
+            true => Ok(()),
+            false => Err(format!(
+                "the marker says {said:?}, and lines {is:?} are gone"
+            )),
+        };
+    };
+    // A head that ends with a line is counted as cut before that line's end, which the marker's
+    // own line then stands for: one character more is said to be gone, from one line earlier.
+    let shorter = head
+        .strip_suffix('\n')
+        .filter(|head| !head.is_empty() && !head.ends_with('\n'));
+    let heads = [Some(head), shorter].into_iter().flatten();
+    for head in heads.filter(|head| text.starts_with(head) && head.len() < gone_to) {
+        let gone = text[head.len()..gone_to].chars().count();
+        let lines = (
+            lines_before(head.len()) + 1,
+            lines_before(gone_to - 1) + 1,
+            total,
+        );
+        if (chars, said) == (gone, lines) {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "the marker says {chars} characters of {said:?}, which are not what is gone"
+    ))
+}
+
+#[test]
+fn every_budget_gives_a_head_and_a_tail_around_a_true_marker() {
+    let mut texts: Vec<String> = [1, 2, 3, 9, 10, 11, 12, 30, 99, 100, 101]
+        .map(numbered_lines)
+        .to_vec();
+    texts.extend([
+        numbered_lines(12).trim_end().to_string(),
+        format!("a\n{}\nb\nc\n", "x".repeat(60)),
+        "y".repeat(90),
+        "é\n日本語\n\n🙂🙂\nz\n".repeat(4),
+        "\n".repeat(12),
+        format!("{}\nlast", "w".repeat(40)),
+    ]);
+    for text in &texts {
+        for max in 0..=text.len() + 1 {
+            for path in [None, Some("/tmp/o.txt")] {
+                let once = truncate_lines_head_tail(text, max, path);
+                if let Err(why) = check_cut(text, Some(max), &once) {
+                    panic!("{why}\n{text:?} cut to {max}: {once:?}");
+                }
+                if text.len() <= max || !once.contains("[… lines ") {
+                    continue;
+                }
+                // A second cut is a cut of the same text, with the numbers of the first.
+                for again in [max / 2, max.saturating_sub(1), max.saturating_sub(7)] {
+                    let twice = recut_lines_head_tail(&once, again);
+                    if once.len() <= again || twice.contains(" chars in lines ") {
+                        continue;
+                    }
+                    let alone = twice.trim_end_matches('\n').lines().count() == 1;
+                    assert!(twice.len() <= again || alone, "{again}: {twice:?}");
+                    if let Err(why) = check_cut(text, None, &twice) {
+                        panic!("{why}\n{text:?} cut to {max}, then {again}: {twice:?}");
+                    }
+                }
+            }
+        }
+    }
+}
