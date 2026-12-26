@@ -44,6 +44,32 @@ fn add(a: u32, b: u32) -> u32 {
 That is all of it.
 ";
 
+const DRAWN: &str = "\
+The parser runs in three stages, and a source that is not valid never reaches the last one.
+
+```mermaid
+flowchart LR
+  A[Source] --> B[Lexer]
+  B --> C{Valid?}
+  C -->|yes| D[Parser]
+  C -.->|no| E[Report]
+```
+
+Sorting costs $O(n \\log n)$, so for $n \\le 10^6$ it is never the slow part. The variance is
+
+$$\\sigma^2 = \\frac{1}{n}\\sum_{i=1}^{n}(x_i - \\mu)^2$$
+
+A request goes like this:
+
+```mermaid
+sequenceDiagram
+  participant U as User
+  participant S as Server
+  U->>S: GET /items
+  S-->>U: 200 OK
+```
+";
+
 const SUMMARY: &str = "\
 **Task.** Fix the parser, which drops the last line of a file without a newline.
 
@@ -105,9 +131,10 @@ pub fn efforts() -> Vec<(String, String)> {
 pub type Scene<S> = fn(&mut Play<S>) -> Result<(), Over>;
 
 /// `error` is last, because it ends its turn.
-pub fn scenes<S: Stage>() -> [(&'static str, Scene<S>); 6] {
+pub fn scenes<S: Stage>() -> [(&'static str, Scene<S>); 7] {
     [
         ("answer", answer),
+        ("drawings", drawings),
         ("tools", tools),
         ("approval", approval),
         ("background", background),
@@ -302,6 +329,10 @@ fn answer<S: Stage>(play: &mut Play<S>) -> Result<(), Over> {
         "The person wants to see the interface. I will use every kind of Markdown it draws.",
     )?;
     play.say(ANSWER)
+}
+
+fn drawings<S: Stage>(play: &mut Play<S>) -> Result<(), Over> {
+    play.say(DRAWN)
 }
 
 fn tools<S: Stage>(play: &mut Play<S>) -> Result<(), Over> {

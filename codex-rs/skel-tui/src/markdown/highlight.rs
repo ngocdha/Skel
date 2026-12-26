@@ -1,5 +1,6 @@
 //! Code coloured by what most languages share: comments, strings, numbers and keywords, a line
-//! at a time. No grammar is loaded, so a language it does not know still reads.
+//! at a time. No grammar is loaded, so a language it does not know still reads. Only a comment that goes on
+//! over lines is remembered from one to the next.
 
 use std::path::Path;
 
@@ -177,6 +178,11 @@ pub(crate) fn of_file(path: &Path) -> &'static str {
 
 /// `line`, coloured as `language`.
 pub(crate) fn line(line: &str, language: &str) -> Line {
+    next_line(line, language, &mut false)
+}
+
+/// The same for a line under others: whether it begins inside a `/* … */`, and then whether it ends in one.
+pub(crate) fn next_line(line: &str, language: &str, commented: &mut bool) -> Line {
     let language = language.to_ascii_lowercase();
     let language = language.as_str();
     if language == "diff" || language == "patch" {
@@ -200,15 +206,28 @@ pub(crate) fn line(line: &str, language: &str) -> Line {
         _ => spans.push(Span::styled(text, look)),
     };
     let word = |c: char| c.is_alphanumeric() || c == '_';
+    let blocks = comment == "//" || language == "css";
+    let quiet = style::dim().patch(style::italic());
     let mut rest = line;
     let mut before = ' ';
     while let Some(c) = rest.chars().next() {
+        // Not in `/\/*$/`, where the slash is one of a pattern's own.
+        if blocks && (*commented || (rest.starts_with("/*") && before != '\\')) {
+            let from = if *commented { 0 } else { "/*".len() };
+            let end = rest[from..].find("*/").map(|at| from + at + "*/".len());
+            *commented = end.is_none();
+            let (own, after) = rest.split_at(end.unwrap_or(rest.len()));
+            push(own, quiet);
+            before = ' ';
+            rest = after;
+            continue;
+        }
         // `#` begins a comment only as a word's start: `$#` and `a#b` do not.
         if !comment.is_empty()
             && rest.starts_with(comment)
             && (comment != "#" || before.is_whitespace())
         {
-            push(rest, style::dim().patch(style::italic()));
+            push(rest, quiet);
             break;
         }
         let (taken, look) = if matches!(c, '"' | '`') || (c == '\'' && !word(before)) {
@@ -286,6 +305,30 @@ mod tests {
         );
         assert_eq!(coloured("echo $# it's 'é'", "sh").len(), 1);
         assert!(coloured("if 1", "text").is_empty());
+    }
+
+    #[test]
+    fn a_comment_goes_on_until_it_is_closed() {
+        let quiet = style::dim().patch(style::italic());
+        let mut commented = false;
+        let mut next = |text: &str| {
+            let line = next_line(text, "rust", &mut commented);
+            assert_eq!(line.plain(), text);
+            let spans = line.spans.into_iter().filter(|span| span.style == quiet);
+            let quiet: Vec<String> = spans.map(|span| span.content).collect();
+            (quiet.join("|"), commented)
+        };
+        assert_eq!(next("let a; /* if é"), ("/* if é".into(), true));
+        assert_eq!(next("while \"b\""), ("while \"b\"".into(), true));
+        assert_eq!(
+            next("c */ let d; /*e*/ // f"),
+            ("c */|/*e*/|// f".into(), false)
+        );
+        assert_eq!(next("let g = a / b * c;"), (String::new(), false));
+        assert_eq!(next(r"s.replace(/\/*$/, 0)"), (String::new(), false));
+        // `/*/` does not close what it opens, and a shell's path is no comment.
+        assert_eq!(next("/*/ h"), ("/*/ h".into(), true));
+        assert!(coloured("ls /tmp/*", "sh").is_empty());
     }
 
     #[test]

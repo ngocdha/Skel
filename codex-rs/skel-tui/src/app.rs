@@ -261,6 +261,11 @@ impl App {
         if session.resumed {
             self.greet();
         }
+        // Those of this session are shown, and come first.
+        let shown = |text: &String| session.earlier.contains(&Said::Person(text.clone()));
+        for text in session.recalled.iter().filter(|text| !shown(text)) {
+            self.composer.remember(text);
+        }
         for said in &session.earlier {
             match said {
                 Said::Person(text) => {
@@ -339,9 +344,23 @@ impl App {
     }
 
     fn push_markdown(&mut self, text: String) {
-        if !text.trim().is_empty() {
-            self.push_said(Block::new(move |width| markdown::render(&text, width)));
-            self.writing = true;
+        if text.trim().is_empty() {
+            return;
+        }
+        let note = markdown::may_fold(&text).then(|| thought::first(&text));
+        let text: Arc<str> = text.into();
+        let drawn = move |width, open| markdown::answer(&text, width, open);
+        let (own, open) = (drawn.clone(), Arc::clone(&self.open));
+        self.push_said(Block::new(move |width| {
+            own(width, open.load(Ordering::Relaxed))
+        }));
+        self.writing = true;
+        // The source of a diagram is what the person can copy and change.
+        if let Some(note) = note {
+            let own = drawn.clone();
+            let whole = Block::new(move |width| own(width, true));
+            let hides = move |width| drawn(width, false) != drawn(width, true);
+            self.remember_fold("Diagram".into(), whole.draw, note, hides);
         }
     }
 

@@ -18,6 +18,10 @@ pub(crate) fn take() -> io::Result<Taken> {
     let size = crossterm::terminal::size()?;
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        // It is caught, and the source is shown in place of the drawing.
+        if skel_draw::drawing() {
+            return;
+        }
         terminal::restore();
         previous(info);
     }));

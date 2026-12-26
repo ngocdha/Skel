@@ -1,12 +1,16 @@
-//! `@` in the composer: the workspace's files, found by the letters typed after it, so a file is
-//! named by its path and the agent reads it. The list is read when an `@` is first there, and
-//! again at a later one once something ran that may have changed it, on a thread of its own: the
-//! interface draws on meanwhile, and the files show when it arrives.
+//! `@` in the composer: the workspace's files and folders, found by the letters typed after it, so
+//! one is named by its path and the agent reads it. Lines of a file can follow its name, as in
+//! `@parse#2-4`. The list is read when an `@` is first there, and again at a later one once
+//! something ran that may have changed it, on a thread of its own: the interface draws on
+//! meanwhile, and the files show when it arrives.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 use std::thread;
 use std::time::Duration;
 
@@ -31,6 +35,8 @@ pub(crate) struct Files {
     reading: bool,
     /// Each path read, with its lower case: made once, not at every key.
     list: Vec<(String, String)>,
+    /// What was asked for last, and what was found.
+    last: Mutex<Option<(String, Vec<String>)>>,
 }
 
 #[cfg(feature = "headless")]
@@ -80,18 +86,51 @@ impl Files {
         self.fresh && !self.reading
     }
 
-    /// The list, read.
+    /// The list, read. A folder ends in a `/`.
     pub(crate) fn loaded(&mut self, list: Vec<String>) {
         self.reading = false;
-        let lowered = list.into_iter().map(|path| (path.to_lowercase(), path));
-        self.list = lowered.collect();
+        self.last = Mutex::default();
+        let mut folders = BTreeSet::new();
+        for path in &list {
+            let mut ends = path.rmatch_indices('/').map(|(at, _)| &path[..=at]);
+            // Where a folder is known, so are those it is in.
+            while ends.next().is_some_and(|folder| folders.insert(folder)) {}
+        }
+        let folders: Vec<String> = folders.into_iter().map(str::to_string).collect();
+        let all = list.into_iter().chain(folders);
+        self.list = all.map(|path| (path.to_lowercase(), path)).collect();
     }
 
-    /// The files whose paths hold `query`'s letters in order, the closest first.
+    /// The files and folders that `query` could name, the closest first, each with the lines it asks for.
     pub(crate) fn matching(&self, query: &str) -> Vec<String> {
+        // A frame asks for the same more than once.
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        if last.as_ref().is_none_or(|(asked, _)| asked != query) {
+            let found = self.closest(query, |_| true);
+            let found = match lines(query) {
+                // Unless it is part of a name.
+                Some((name, lines)) if found.is_empty() => {
+                    let files = self.closest(name, |path| !path.ends_with('/')).into_iter();
+                    files.map(|path| format!("{path}:{lines}")).collect()
+                }
+                _ => found,
+            };
+            *last = Some((query.to_string(), found));
+        }
+        last.as_ref()
+            .map(|(_, found)| found.clone())
+            .unwrap_or_default()
+    }
+
+    /// The `wanted` paths that hold `query`'s letters in order, the closest first, and of those a file before a
+    /// folder.
+    fn closest(&self, query: &str, wanted: impl Fn(&str) -> bool) -> Vec<String> {
         let query = query.to_lowercase();
-        let found = (self.list.iter())
-            .filter_map(|(lower, path)| score(lower, &query).map(|s| (s, path.len(), path)));
+        let list = self.list.iter().filter(|(_, path)| wanted(path));
+        let found = list.filter_map(|(lower, path)| {
+            let score = score(path, lower, &query)?;
+            Some((score, path.ends_with('/'), path.len(), path))
+        });
         // Only the closest are shown: each match goes in among them, in order, or not at all.
         let mut closest = Vec::with_capacity(SHOWN + 1);
         for one in found {
@@ -101,10 +140,7 @@ impl Files {
                 closest.truncate(SHOWN);
             }
         }
-        closest
-            .into_iter()
-            .map(|(_, _, path)| path.clone())
-            .collect()
+        closest.into_iter().map(|(.., path)| path.clone()).collect()
     }
 
     #[cfg(test)]
@@ -116,25 +152,78 @@ impl Files {
     }
 }
 
-/// How well a path (`lower`, in lower case) matches `query` (lower is better): the file's name
-/// holding it whole is best, then the path holding it whole, then its letters in order; `None`
-/// when they are not there.
-fn score(lower: &str, query: &str) -> Option<usize> {
-    let name = lower.rsplit('/').next().unwrap_or(lower);
+/// The lines asked for after a name, `#7` or `#2-4`, or with a `:` as compilers write them; and the name.
+fn lines(query: &str) -> Option<(&str, &str)> {
+    let (name, lines) = query.rsplit_once(['#', ':'])?;
+    let (first, last) = lines.split_once('-').unwrap_or((lines, "0"));
+    let number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    (!name.is_empty() && number(first) && number(last)).then_some((name, lines))
+}
+
+/// How well `path` (`lower` in lower case) matches `query` (lower is better): its name begins with it, or
+/// holds it; the path does; its letters begin words of the name, then of the path; or they are in the path
+/// in order. `None` when they are not.
+fn score(path: &str, lower: &str, query: &str) -> Option<usize> {
     if query.is_empty() {
-        return Some(3);
+        // Not a folder: with nothing typed, the shortest would be all there is.
+        return (!path.ends_with('/')).then_some(0);
     }
-    if name.starts_with(query) {
+    let own = name(lower);
+    if own.starts_with(query) {
         return Some(0);
     }
-    if name.contains(query) {
+    if own.contains(query) {
         return Some(1);
     }
     if lower.contains(query) {
         return Some(2);
     }
     let mut letters = lower.chars();
-    query.chars().all(|q| letters.any(|c| c == q)).then_some(4)
+    if !query.chars().all(|q| letters.any(|c| c == q)) {
+        return None;
+    }
+    if begins_words(name(path), query) {
+        return Some(3);
+    }
+    if begins_words(path, query) {
+        return Some(4);
+    }
+    Some(5)
+}
+
+/// The last part of `path`, a folder's too.
+fn name(path: &str) -> &str {
+    let whole = path.strip_suffix('/').unwrap_or(path);
+    &path[whole.rfind('/').map_or(0, |at| at + 1)..]
+}
+
+/// Whether `query` can be read off `text` in pieces that each begin a word: `apptest` in `app_tests.rs`,
+/// `fs` in `fileSearch.ts`.
+fn begins_words(text: &str, query: &str) -> bool {
+    let mut before = ' ';
+    // Each letter in lower case, and whether a word begins there.
+    let letters = text.chars().map(|c| {
+        let begins = !before.is_alphanumeric() || (c.is_uppercase() && !before.is_uppercase());
+        before = c;
+        (c.to_lowercase().next().unwrap_or(c), begins)
+    });
+    let letters: Vec<(char, bool)> = letters.collect();
+    let mut query = query.chars();
+    let first = query.next();
+    // For each letter, whether what was read of the query so far can end there.
+    let ends = letters
+        .iter()
+        .map(|(c, begins)| *begins && Some(*c) == first);
+    let mut ends: Vec<bool> = ends.collect();
+    for q in query {
+        let (mut just_before, mut earlier) = (false, false);
+        for (end, (c, begins)) in ends.iter_mut().zip(&letters) {
+            let here = *c == q && (just_before || (*begins && earlier));
+            just_before = std::mem::replace(end, here);
+            earlier |= just_before;
+        }
+    }
+    ends.contains(&true)
 }
 
 /// The workspace's files: what git tracks and would track, else a walk that skips hidden

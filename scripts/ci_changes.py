@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 # Core's integration tests do not cover Skel's own crates.
-NOT_CORE = ("codex-rs/skel/", "codex-rs/skel-tui/")
+NOT_CORE = ("codex-rs/skel/", "codex-rs/skel-draw/", "codex-rs/skel-tui/")
 CORE = (
     "codex-rs/",
     "scripts/ci_changes.py",

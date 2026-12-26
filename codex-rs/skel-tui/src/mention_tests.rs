@@ -26,10 +26,75 @@ fn a_file_is_found_by_its_name_then_its_path_then_its_letters() {
     );
     assert_eq!(
         files().matching("tui"),
-        ["src/tui/mod.rs", "src/tui/markdown.rs"]
+        ["src/tui/", "src/tui/mod.rs", "src/tui/markdown.rs"]
     );
     assert_eq!(files().matching("sih"), ["site/index.html"]);
     assert!(files().matching("zzz").is_empty());
+}
+
+/// The letters of `app_tests.rs` are in order in many a longer path, and nobody means those.
+#[test]
+fn letters_that_begin_words_come_before_letters_anywhere() {
+    let files = Files::with(
+        [
+            "maps/option/latest.rs",
+            "core/app/state_tests.rs",
+            "tui/app_tests.rs",
+            "web/fileSearch.ts",
+            "web/offs.ts",
+        ]
+        .map(str::to_string)
+        .to_vec(),
+    );
+    assert_eq!(
+        files.matching("apptest"),
+        [
+            "tui/app_tests.rs",
+            "core/app/state_tests.rs",
+            "maps/option/latest.rs"
+        ]
+    );
+    assert_eq!(files.matching("fsearch"), ["web/fileSearch.ts"]);
+    assert!(begins_words("skel-tui/src/app.rs", "stapp"));
+    assert!(!begins_words("skel-tui/src/app.rs", "kapp"));
+    // A word can be begun more than one way.
+    assert!(begins_words("ab_abc.rs", "abc"));
+    assert!(begins_words("a_aa_aab", "aaab"));
+}
+
+#[test]
+fn a_folder_is_offered_after_the_files_and_asked_for_by_its_slash() {
+    assert_eq!(
+        files().matching("tui/"),
+        ["src/tui/", "src/tui/mod.rs", "src/tui/markdown.rs"]
+    );
+    assert_eq!(
+        files().matching("src"),
+        [
+            "src/",
+            "src/main.rs",
+            "src/tui/mod.rs",
+            "src/tui/markdown.rs",
+            "src/tui/"
+        ]
+    );
+    assert!(files().matching("").iter().all(|path| !path.ends_with('/')));
+}
+
+#[test]
+fn lines_can_follow_a_name() {
+    assert_eq!(files().matching("main#2-4"), ["src/main.rs:2-4"]);
+    assert_eq!(files().matching("src/main.rs:7"), ["src/main.rs:7"]);
+    assert_eq!(files().matching("site#7"), ["site/index.html:7"]);
+    for query in ["main#", "main#x", "main#2-", "main#-4", "#4", "main#2-4-6"] {
+        assert_eq!(files().matching(query), [""; 0], "{query}");
+    }
+    // However many folders are closer.
+    let folders = (0..9).map(|n| format!("parse{n}/x"));
+    let many = Files::with(folders.chain(["src/my_parse.rs".into()]).collect());
+    assert_eq!(many.matching("parse#4")[0], "src/my_parse.rs:4");
+    let own = Files::with(vec!["notes#4".into(), "notes".into()]);
+    assert_eq!(own.matching("notes#4"), ["notes#4"]);
 }
 
 #[test]

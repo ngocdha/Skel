@@ -654,6 +654,53 @@ def broken_off(start):
     s.clean()
 
 
+def recalled(start):
+    """What was said here before is a key away in a new session, unless the user wants none kept."""
+    s = start(["Heard."])
+    s.until(READY)
+    s.say("say it again")
+    s.until("Heard.", OVER)
+    s.leave()
+    file = Path(s.env["SKEL_HOME"]) / "prompts.jsonl"
+    require(file.stat().st_mode & 0o777 == 0o600, "others can read the prompts")
+    s = start(["Heard twice."])
+    s.until(READY)
+    require("say it again" not in s.text, "it shows before a key asks for it")
+    s.key("\x1b[A")
+    s.until("say it again")
+    s.key("\r")
+    s.until("Heard twice.", OVER)
+    s.leave()
+    kept = file.read_text()
+    s = start(["Heard thrice."], config='[history]\npersistence = "none"\n')
+    s.until(READY)
+    s.key("\x1b[A")
+    s.say("a secret")
+    s.until("Heard thrice.", OVER)
+    require("say it again" not in s.text, "a prompt is brought back")
+    s.leave()
+    require(file.read_text() == kept, "a prompt was kept")
+
+
+def drawings(start):
+    """A formula and a diagram are drawn, and the diagram's source is a key away."""
+    answer = (
+        "It costs $5 and $O(n^2)$ steps.\n\n"
+        "```mermaid\nflowchart LR\n  A[Lexer] -->|&#27;]0;x| B[Parser]\n```\n\n"
+        "```mermaid\nflowchart LR\n  C[Lexer] --> D[Parser]\n```"
+    )
+    s = start([answer])
+    s.until(READY)
+    s.say("draw")
+    s.until("costs $5 and O(n²) steps", "│ Lexer ├───→│ Parser │", OVER)
+    require("A[Lexer]" in s.text, "a label that could drive the terminal is drawn")
+    s.forget()
+    s.key("\x0f")
+    s.until("C[Lexer] --> D[Parser]")
+    s.leave()
+    s.clean()
+
+
 def links(start):
     """A click opens an address where the terminal is known to do so, and nothing else."""
     answer = (
@@ -1621,6 +1668,8 @@ CASES = {
         alert_command,
         latest,
         earlier,
+        recalled,
+        drawings,
         worktree,
         shared,
         services,
