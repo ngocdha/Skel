@@ -396,15 +396,6 @@ impl CodexThread {
             .await
     }
 
-    /// Reads this thread's configured clock.
-    pub fn current_time(&self) -> CodexResult<DateTime<Utc>> {
-        self.session
-            .services
-            .time_provider
-            .current_time(self.session.thread_id)
-            .map_err(|error| CodexErr::Io(std::io::Error::other(error)))
-    }
-
     /// Returns the session telemetry handle for thread-scoped production instrumentation.
     pub fn session_telemetry(&self) -> SessionTelemetry {
         self.session.services.session_telemetry.clone()

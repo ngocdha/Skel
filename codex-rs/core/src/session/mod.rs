@@ -5053,15 +5053,6 @@ impl Session {
                 } else {
                     None
                 };
-            if let Some(messages) = settings
-                .model_info
-                .model_messages
-                .as_ref()
-                .and_then(|messages| messages.tools.as_ref())
-                .and_then(|tools| tools.multi_agent.as_ref())
-            {
-                extension_data.insert(messages.clone());
-            }
             let model_messages = ResolvedModelMessages::from_model(&settings.model_info);
             if let Some(messages) = model_messages.history() {
                 extension_data.insert(messages.clone());

@@ -176,13 +176,10 @@ pub struct LocalThreadStore {
     thread_history_writer: Arc<Semaphore>,
     pub(crate) turn_changes:
         Arc<std::sync::OnceLock<Box<thread_history::turn_sources::Subscriber>>>,
-    thread_data_cleanup: Option<Arc<ThreadDataCleanup>>,
     realtime_frames_local_enabled: Arc<AtomicBool>,
     #[cfg(test)]
     startup_migration_retry_gate: Option<Arc<StartupMigrationRetryGate>>,
 }
-
-type ThreadDataCleanup = dyn Fn(Vec<ThreadId>) -> ThreadStoreFuture<'static, ()> + Send + Sync;
 
 type WriterLockGuard = Arc<codex_rollout::WriterLockGuard>;
 
@@ -320,7 +317,6 @@ impl LocalThreadStore {
             thread_history_db: Arc::new(OnceCell::new()),
             thread_history_writer: Arc::new(Semaphore::new(/* permits */ 1)),
             turn_changes: Default::default(),
-            thread_data_cleanup: None,
             realtime_frames_local_enabled: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
             startup_migration_retry_gate: None,
@@ -358,17 +354,6 @@ impl LocalThreadStore {
                 ),
             }),
         }
-    }
-
-    /// Adds cleanup for host-owned durable data when threads are permanently deleted.
-    /// Runs after reference and writer checks, under the lifecycle locks, before deleting rollouts.
-    /// Cleanup must be idempotent: later deletion steps can fail and the caller may retry.
-    pub fn with_thread_data_cleanup(
-        mut self,
-        cleanup: impl Fn(Vec<ThreadId>) -> ThreadStoreFuture<'static, ()> + Send + Sync + 'static,
-    ) -> Self {
-        self.thread_data_cleanup = Some(Arc::new(cleanup));
-        self
     }
 
     /// Controls new realtime-frame enrollment without changing existing enrolled threads.
