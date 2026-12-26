@@ -77,8 +77,6 @@ use crate::tools::ToolRouter;
 use crate::tools::context::SharedTurnDiffTracker;
 use crate::tools::parallel::ToolCallRuntime;
 use crate::tools::registry::ToolArgumentDiffConsumer;
-use crate::tools::router::ToolSuggestCandidates;
-use crate::tools::router::ToolSuggestPresentation;
 use crate::tools::router::record_registration_metrics;
 use crate::tools::spec_plan::build_tool_router;
 use crate::turn_diff_tracker::TurnDiffTracker;
@@ -91,7 +89,6 @@ use codex_analytics::TurnResolvedConfigFact;
 use codex_analytics::build_track_events_context;
 use codex_async_utils::OrCancelExt;
 use codex_connectors::AppToolPolicyEvaluator;
-use codex_core_plugins::RecommendedPluginCandidatesInput;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::TurnInputContext;
 use codex_extension_api::TurnInputEnvironment;
@@ -101,7 +98,6 @@ use codex_file_system::FindUpErrorPolicy;
 use codex_file_system::find_nearest_ancestor_with_markers;
 use codex_history::ResponseItemEnvelope;
 use codex_hooks::SamplingKind;
-use codex_login::CodexAuth;
 use codex_model_provider::RemoteCompactionSupport;
 use codex_protocol::config_types::AutoCompactTokenLimitScope;
 use codex_protocol::config_types::ModeKind;
@@ -148,10 +144,8 @@ use codex_skills_extension::HostSkillsSnapshot;
 use codex_skills_extension::InjectedHostSkillPrompts;
 use codex_skills_extension::validate_required_skills;
 use codex_thread_store::PersistContext;
-use codex_tools::DiscoverableTool;
 use codex_tools::ToolName;
 use codex_tools::ToolSpec;
-use codex_tools::filter_request_plugin_install_discoverable_tools_for_client;
 use codex_user_input::ResolvedUserInput;
 use codex_utils_output_truncation::approx_tokens_from_byte_count;
 use codex_utils_path_uri::PathUri;
@@ -2657,32 +2651,6 @@ async fn run_sampling_request(
     }
 }
 
-pub(super) enum PreparedToolRecommendations {
-    Endpoint(Vec<DiscoverableTool>),
-    Legacy(Option<CodexAuth>),
-}
-
-impl PreparedToolRecommendations {
-    #[instrument(name = "plugins.recommendations.load", level = "info", skip_all)]
-    pub(super) async fn load(sess: &Session, turn_context: &TurnContext) -> Self {
-        let auth = sess.services.auth_manager.auth().await;
-        let endpoint_candidates = sess
-            .services
-            .plugins_manager
-            .recommended_plugin_candidates_for_config(RecommendedPluginCandidatesInput {
-                plugins_config: &turn_context.config.plugins_config_input(),
-                auth: auth.as_ref(),
-                disabled_tools: &turn_context.config.tool_suggest.disabled_tools,
-                app_server_client_name: turn_context.app_server_client_name.as_deref(),
-            })
-            .await;
-        match endpoint_candidates {
-            Some(tools) => Self::Endpoint(tools),
-            None => Self::Legacy(auth),
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 #[instrument(level = "trace",
     skip_all,
@@ -2692,60 +2660,16 @@ impl PreparedToolRecommendations {
         apps_enabled = turn_context.apps_enabled()
     )
 )]
-pub(super) async fn built_tools(
+pub(super) fn built_tools(
     sess: &Session,
     turn_context: &TurnContext,
     model_info: &codex_protocol::openai_models::ModelInfo,
     environments: &TurnEnvironmentSnapshot,
     mcp: &Arc<codex_mcp::McpBinding>,
     step_store: &ExtensionData,
-    prepared_recommendations: Option<PreparedToolRecommendations>,
     dynamic_tools: &[codex_protocol::dynamic_tools::DynamicToolSpec],
 ) -> CodexResult<Arc<ToolRouter>> {
     let apps_enabled = turn_context.apps_enabled();
-    let tool_suggest_candidates = match prepared_recommendations {
-        Some(PreparedToolRecommendations::Endpoint(tools)) => Some(ToolSuggestCandidates {
-            tools,
-            presentation: ToolSuggestPresentation::RecommendationContext,
-        }),
-        Some(PreparedToolRecommendations::Legacy(auth)) if apps_enabled => {
-            let accessible_connectors =
-                connectors::accessible_connectors_from_mcp_tools(mcp.tools());
-            let loaded_plugin_app_connector_ids = mcp
-                .config()
-                .connector_snapshot
-                .connector_ids()
-                .iter()
-                .map(|connector_id| connector_id.0.clone())
-                .collect::<Vec<_>>();
-            match connectors::list_tool_suggest_discoverable_tools_with_auth(
-                &turn_context.config,
-                sess.services.plugins_manager.as_ref(),
-                auth.as_ref(),
-                &accessible_connectors,
-                &loaded_plugin_app_connector_ids,
-            )
-            .instrument(trace_span!("built_tools.load_discoverable_tools"))
-            .await
-            {
-                Ok(tools) => {
-                    let tools = filter_request_plugin_install_discoverable_tools_for_client(
-                        tools,
-                        turn_context.app_server_client_name.as_deref(),
-                    );
-                    (!tools.is_empty()).then_some(ToolSuggestCandidates {
-                        tools,
-                        presentation: ToolSuggestPresentation::ListTool,
-                    })
-                }
-                Err(err) => {
-                    warn!("failed to load discoverable tool suggestions: {err:#}");
-                    None
-                }
-            }
-        }
-        Some(PreparedToolRecommendations::Legacy(_)) | None => None,
-    };
     let router = build_tool_router(
         sess,
         turn_context,
@@ -2754,14 +2678,8 @@ pub(super) async fn built_tools(
         mcp,
         apps_enabled,
         step_store,
-        tool_suggest_candidates.as_ref(),
         dynamic_tools,
     )?;
-    if let Some(candidates) = tool_suggest_candidates
-        && candidates.presentation == ToolSuggestPresentation::RecommendationContext
-    {
-        step_store.insert(candidates);
-    }
     Ok(Arc::new(router))
 }
 

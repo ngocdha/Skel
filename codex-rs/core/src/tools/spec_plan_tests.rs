@@ -27,8 +27,6 @@ use codex_protocol::openai_models::WebSearchToolType;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
-use codex_tools::DiscoverablePluginInfo;
-use codex_tools::DiscoverableTool;
 use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::ResponsesApiTool;
 use codex_tools::ToolCall as ExtensionToolCall;
@@ -60,8 +58,6 @@ use crate::tools::handlers::multi_agents_spec::MULTI_AGENT_V1_NAMESPACE;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::RegisteredTool;
 use crate::tools::router::ToolRouter;
-use crate::tools::router::ToolSuggestCandidates;
-use crate::tools::router::ToolSuggestPresentation;
 use crate::tools::spec_plan::append_source_tools;
 use crate::tools::spec_plan::build_core_tool_registry;
 
@@ -70,7 +66,6 @@ const MULTI_AGENT_V2_NAMESPACE: &str = "collaboration";
 #[derive(Default)]
 struct ToolPlanInputs {
     tool_runtimes: Vec<RegisteredTool>,
-    tool_suggest_candidates: Option<ToolSuggestCandidates>,
     extension_tool_executors: Vec<Arc<dyn ToolExecutor>>,
     wait_for_environment_tool_config: Option<Arc<WaitForEnvironmentToolConfig>>,
     dynamic_tools: Vec<DynamicToolSpec>,
@@ -233,7 +228,6 @@ fn plan_with_model(
         model_info,
         &turn.initial_environments,
         &mcp,
-        inputs.tool_suggest_candidates.as_ref(),
         inputs.wait_for_environment_tool_config.as_ref(),
     );
     let hosted_specs = append_source_tools(
@@ -460,21 +454,6 @@ fn dynamic_tool(namespace: Option<&str>, name: &str, defer_loading: bool) -> Dyn
     }
 }
 
-fn plugin_candidates(presentation: ToolSuggestPresentation) -> ToolSuggestCandidates {
-    ToolSuggestCandidates {
-        tools: vec![DiscoverableTool::Plugin(Box::new(DiscoverablePluginInfo {
-            id: "github@openai-curated-remote".to_string(),
-            remote_plugin_id: None,
-            name: "GitHub".to_string(),
-            description: Some("Work with GitHub repositories".to_string()),
-            has_skills: true,
-            mcp_server_names: Vec::new(),
-            app_connector_ids: Vec::new(),
-        }))],
-        presentation,
-    }
-}
-
 fn has_parameter(spec: &ToolSpec, parameter_name: &str) -> bool {
     serde_json::to_value(spec)
         .expect("tool spec should serialize")
@@ -614,7 +593,6 @@ async fn dynamic_only_policy_keeps_the_client_handler_when_names_collide() {
             &step.mcp,
             /*apps_enabled*/ false,
             &step.turn.extension_data,
-            /*tool_suggest_candidates*/ None,
             tools,
         )
     };
@@ -660,7 +638,6 @@ async fn reviewer_tool_policy_exclude_optional_core_tools() {
         &step_context.mcp,
         /*apps_enabled*/ false,
         &turn.extension_data,
-        /*tool_suggest_candidates*/ None,
         session.dynamic_tools().await.as_ref(),
     )
     .expect("build internal Guardian tool router");
@@ -714,7 +691,6 @@ async fn reviewer_tool_policy_respect_managed_shell_restrictions() {
             &step_context.mcp,
             /*apps_enabled*/ false,
             &turn.extension_data,
-            /*tool_suggest_candidates*/ None,
             session.dynamic_tools().await.as_ref(),
         )
         .expect("build internal Guardian tool router");
@@ -754,7 +730,6 @@ async fn reviewer_tool_policy_preserve_code_mode() {
         &step_context.mcp,
         /*apps_enabled*/ false,
         &turn.extension_data,
-        /*tool_suggest_candidates*/ None,
         session.dynamic_tools().await.as_ref(),
     )
     .expect("build internal Guardian tool router");
@@ -860,7 +835,6 @@ async fn reviewer_tool_policy_require_managed_secondary_environments() {
             &step_context.mcp,
             /*apps_enabled*/ false,
             &turn.extension_data,
-            /*tool_suggest_candidates*/ None,
             session.dynamic_tools().await.as_ref(),
         )
         .expect("build internal Guardian tool router");
@@ -1163,7 +1137,6 @@ async fn request_permissions_stays_visible_without_native_search(
         &step.mcp,
         /*apps_enabled*/ false,
         &step.turn.extension_data,
-        /*tool_suggest_candidates*/ None,
         &dynamic_tools,
     )
     .expect("build tool router");
@@ -1404,7 +1377,6 @@ async fn environment_tools_follow_the_step_context() {
             turn.model_info(),
             &environments,
             mcp.as_ref(),
-            /*tool_suggest_candidates*/ None,
             /*wait_for_environment_tool_config*/ None,
         ),
         super::hosted_model_tool_specs(
@@ -2020,7 +1992,6 @@ async fn strict_namespace_ownership_requires_tool_namespace_inventory_opt_in() {
             step_context.turn.model_info(),
             &step_context.environments,
             step_context.mcp.as_ref(),
-            /*tool_suggest_candidates*/ None,
             /*wait_for_environment_tool_config*/ None,
         );
         let runtimes = [
@@ -2283,7 +2254,6 @@ async fn strict_tool_collisions_reject_external_and_synthetic_duplicates() {
             step_context.turn.model_info(),
             &step_context.environments,
             step_context.mcp.as_ref(),
-            inputs.tool_suggest_candidates.as_ref(),
             inputs.wait_for_environment_tool_config.as_ref(),
         );
         let hosted_specs = append_source_tools(
@@ -2562,7 +2532,6 @@ async fn tool_search_cache_rebuilds_when_deferred_sources_change() {
         first_step_context.turn.model_info(),
         &first_step_context.environments,
         first_step_context.mcp.as_ref(),
-        /*tool_suggest_candidates*/ None,
         /*wait_for_environment_tool_config*/ None,
     );
     let first_tool = mcp_runtime("first", "mcp__first", "lookup", ToolExposure::Deferred);
@@ -2597,7 +2566,6 @@ async fn tool_search_cache_rebuilds_when_deferred_sources_change() {
         second_step_context.turn.model_info(),
         &second_step_context.environments,
         second_step_context.mcp.as_ref(),
-        /*tool_suggest_candidates*/ None,
         /*wait_for_environment_tool_config*/ None,
     );
     let second_tool = mcp_runtime("second", "mcp__second", "lookup", ToolExposure::Deferred);
@@ -2658,7 +2626,6 @@ async fn tool_search_cache_rebuilds_when_deferred_world_state_changes() {
             step_context.turn.model_info(),
             &step_context.environments,
             step_context.mcp.as_ref(),
-            /*tool_suggest_candidates*/ None,
             /*wait_for_environment_tool_config*/ None,
         );
         let tool = mcp_runtime(
@@ -2691,142 +2658,6 @@ async fn tool_search_cache_rebuilds_when_deferred_world_state_changes() {
             "tool search cache should follow the deferred world-state feature"
         );
     }
-}
-
-#[tokio::test]
-async fn request_plugin_install_requires_all_discovery_features() {
-    for disabled_feature in [Feature::ToolSuggest, Feature::Apps, Feature::Plugins] {
-        let plan = probe_with(
-            |turn| {
-                set_features(
-                    turn,
-                    &[Feature::ToolSuggest, Feature::Apps, Feature::Plugins],
-                );
-                set_feature(turn, disabled_feature, /*enabled*/ false);
-            },
-            ToolPlanInputs {
-                tool_suggest_candidates: Some(plugin_candidates(ToolSuggestPresentation::ListTool)),
-                ..ToolPlanInputs::default()
-            },
-        )
-        .await;
-        plan.assert_visible_lacks(&[
-            "list_available_plugins_to_install",
-            "request_plugin_install",
-        ]);
-    }
-
-    for tool_suggest_candidates in [
-        None,
-        Some(ToolSuggestCandidates {
-            tools: Vec::new(),
-            presentation: ToolSuggestPresentation::RecommendationContext,
-        }),
-    ] {
-        let plan = probe_with(
-            |turn| {
-                set_features(
-                    turn,
-                    &[Feature::ToolSuggest, Feature::Apps, Feature::Plugins],
-                );
-            },
-            ToolPlanInputs {
-                tool_suggest_candidates,
-                ..ToolPlanInputs::default()
-            },
-        )
-        .await;
-        plan.assert_visible_lacks(&[
-            "list_available_plugins_to_install",
-            "request_plugin_install",
-        ]);
-    }
-
-    let enabled = probe_with(
-        |turn| {
-            set_features(
-                turn,
-                &[Feature::ToolSuggest, Feature::Apps, Feature::Plugins],
-            );
-        },
-        ToolPlanInputs {
-            tool_suggest_candidates: Some(plugin_candidates(ToolSuggestPresentation::ListTool)),
-            ..ToolPlanInputs::default()
-        },
-    )
-    .await;
-    enabled.assert_visible_contains(&[
-        "list_available_plugins_to_install",
-        "request_plugin_install",
-    ]);
-}
-
-#[tokio::test]
-async fn request_plugin_install_stays_visible_without_tool_search() {
-    let plan = probe_with(
-        |turn| {
-            update_turn_settings_for_test(turn, |settings| {
-                Arc::make_mut(&mut settings.model_info).supports_search_tool = false;
-            });
-            set_features(
-                turn,
-                &[Feature::ToolSuggest, Feature::Apps, Feature::Plugins],
-            );
-        },
-        ToolPlanInputs {
-            tool_suggest_candidates: Some(plugin_candidates(ToolSuggestPresentation::ListTool)),
-            ..ToolPlanInputs::default()
-        },
-    )
-    .await;
-
-    plan.assert_visible_contains(&[
-        "list_available_plugins_to_install",
-        "request_plugin_install",
-    ]);
-    plan.assert_visible_lacks(&["tool_search"]);
-}
-
-#[tokio::test]
-async fn request_plugin_install_description_requires_exhausting_tool_search() {
-    let plan = probe_with(
-        |turn| {
-            set_features(
-                turn,
-                &[Feature::ToolSuggest, Feature::Apps, Feature::Plugins],
-            );
-        },
-        ToolPlanInputs {
-            tool_suggest_candidates: Some(plugin_candidates(
-                ToolSuggestPresentation::RecommendationContext,
-            )),
-            ..ToolPlanInputs::default()
-        },
-    )
-    .await;
-
-    let request_spec = plan.visible_spec("request_plugin_install");
-    let ToolSpec::Function(ResponsesApiTool {
-        description: request_description,
-        ..
-    }) = request_spec
-    else {
-        panic!("expected request_plugin_install function spec");
-    };
-    assert!(request_description.contains("listed in `<recommended_plugins>`"));
-    assert!(request_description.contains("explicitly asks to use a specific plugin"));
-    assert!(request_description.contains("Tool search has already been exhausted"));
-    assert!(!request_description.contains("`tool_search`"));
-    assert!(request_description.contains("DO NOT call this tool in parallel with other tools"));
-    assert!(!request_description.contains("list_available_plugins_to_install"));
-    assert!(!request_description.contains("github"));
-    assert!(has_parameter(request_spec, "plugin_id"));
-    assert!(has_parameter(request_spec, "suggest_reason"));
-    assert!(!has_parameter(request_spec, "tool_id"));
-    assert!(!has_parameter(request_spec, "tool_type"));
-    assert!(!has_parameter(request_spec, "action_type"));
-    plan.assert_visible_lacks(&["list_available_plugins_to_install"]);
-    plan.assert_registered_lacks(&["list_available_plugins_to_install"]);
 }
 
 #[tokio::test]

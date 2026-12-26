@@ -189,7 +189,6 @@ fn test_tool_router(
         step_context.turn.model_info(),
         &step_context.environments,
         step_context.mcp.as_ref(),
-        /*tool_suggest_candidates*/ None,
         /*wait_for_environment_tool_config*/ None,
     );
     let hosted_specs = append_source_tools(
