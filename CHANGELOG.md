@@ -144,6 +144,11 @@
   tests that count on a quick one. With a delay of one second 26 of Core's integration
   tests failed. They pass now, as do nine more of Skel's own that failed at 1.5 seconds.
   Only tests changed.
+- CI runs for a change to a prompt or a profile alone. It skipped every `.md` file, also
+  those that are compiled in, and all of `docs`, where the fixtures read four profiles.
+- Both workflows start for every pull request and end in a check that can be required,
+  `Suite result` and `Core integration result`. One that did not start, as for a change to
+  the docs alone, would have left a required check waiting for ever.
 - The Linux workflow runs the suite's three parts at the same time, in a job each. What it
   checks is unchanged. `test_skel.py` takes `--crates` and `--core` for one part.
 - The fixtures of the built-in OpenAI route refuse a WebSocket upgrade as HTTP/1.1. They did
