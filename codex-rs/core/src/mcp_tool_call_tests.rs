@@ -967,7 +967,7 @@ fn truncates_strings_on_char_boundaries() {
 }
 
 #[test]
-fn approval_elicitation_request_uses_message_override_and_preserves_tool_params_keys() {
+fn approval_elicitation_request_uses_question_and_preserves_tool_params_keys() {
     let mut metadata = approval_metadata(
         Some("calendar"),
         Some("Calendar"),
@@ -990,7 +990,6 @@ fn approval_elicitation_request_uses_message_override_and_preserves_tool_params_
         prompt_options(
             /*allow_session_remember*/ true, /*allow_persistent_approval*/ true,
         ),
-        Some("Allow Calendar to create an event?"),
     );
 
     let request = build_mcp_tool_approval_elicitation_request(McpToolApprovalElicitationRequest {
@@ -1014,7 +1013,6 @@ fn approval_elicitation_request_uses_message_override_and_preserves_tool_params_
             },
         ]),
         question,
-        message_override: Some("Allow Calendar to create an event?"),
         prompt_options: prompt_options(
             /*allow_session_remember*/ true, /*allow_persistent_approval*/ true,
         ),
@@ -1059,7 +1057,7 @@ fn approval_elicitation_request_uses_message_override_and_preserves_tool_params_
                     },
                 ],
             })),
-            message: "Allow Calendar to create an event?".to_string(),
+            message: "Allow Calendar to run tool \"calendar.create_event\"?".to_string(),
             requested_schema: serde_json::json!({
                 "type": "object",
                 "properties": {},
@@ -1078,7 +1076,6 @@ fn custom_mcp_tool_question_mentions_server_name() {
         prompt_options(
             /*allow_session_remember*/ false, /*allow_persistent_approval*/ false,
         ),
-        /*question_override*/ None,
     );
 
     assert_eq!(question.header, "Approve app tool call?");
@@ -1106,7 +1103,6 @@ fn codex_apps_tool_question_uses_fallback_app_label() {
         prompt_options(
             /*allow_session_remember*/ true, /*allow_persistent_approval*/ true,
         ),
-        /*question_override*/ None,
     );
 
     assert_eq!(
@@ -1125,7 +1121,6 @@ fn trusted_codex_apps_tool_question_offers_always_allow() {
         prompt_options(
             /*allow_session_remember*/ true, /*allow_persistent_approval*/ true,
         ),
-        /*question_override*/ None,
     );
     let options = question.options.expect("options");
 
@@ -1162,7 +1157,6 @@ fn codex_apps_tool_question_without_elicitation_omits_always_allow() {
             /*allow_session_remember*/ true, /*allow_persistent_approval*/ true,
             /*tool_call_mcp_elicitation_enabled*/ false,
         ),
-        /*question_override*/ None,
     );
 
     assert_eq!(
@@ -1190,7 +1184,6 @@ fn custom_mcp_tool_question_offers_session_remember_and_always_allow() {
         prompt_options(
             /*allow_session_remember*/ true, /*allow_persistent_approval*/ true,
         ),
-        /*question_override*/ None,
     );
 
     assert_eq!(

@@ -13,8 +13,6 @@ use crate::guardian::GuardianApprovalRequest;
 use crate::guardian::GuardianMcpAnnotations;
 use crate::guardian::GuardianReviewContext;
 use crate::mcp_openai_file::rewrite_mcp_tool_arguments_for_openai_files;
-use crate::mcp_tool_approval_templates::RenderedMcpToolApprovalParam;
-use crate::mcp_tool_approval_templates::render_mcp_tool_approval_template;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
@@ -1740,6 +1738,13 @@ struct McpToolApprovalPromptOptions {
     allow_conversation_grant: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct RenderedMcpToolApprovalParam {
+    name: String,
+    value: serde_json::Value,
+    display_name: String,
+}
+
 struct McpToolApprovalElicitationRequest<'a> {
     server: &'a str,
     tool_name: &'a str,
@@ -1747,7 +1752,6 @@ struct McpToolApprovalElicitationRequest<'a> {
     tool_params: Option<&'a serde_json::Value>,
     tool_params_display: Option<&'a [RenderedMcpToolApprovalParam]>,
     question: RequestUserInputQuestion,
-    message_override: Option<&'a str>,
     prompt_options: McpToolApprovalPromptOptions,
 }
 
@@ -2084,17 +2088,7 @@ pub(crate) async fn request_mcp_tool_user_approval(
     } else {
         format!("{MCP_TOOL_APPROVAL_QUESTION_ID_PREFIX}_{id}")
     };
-    let rendered_template = render_mcp_tool_approval_template(
-        server,
-        connector_id.as_deref(),
-        connector_name.as_deref(),
-        tool_title.as_deref(),
-        arguments.as_ref(),
-    );
-    let tool_params_display = rendered_template
-        .as_ref()
-        .map(|rendered_template| rendered_template.tool_params_display.clone())
-        .or_else(|| build_mcp_tool_approval_display_params(arguments.as_ref()));
+    let tool_params_display = build_mcp_tool_approval_display_params(arguments.as_ref());
     let approval_context = sess.mcp_tool_approval_metadata(server_key, id);
     let mut question = build_mcp_tool_approval_question(
         question_id.clone(),
@@ -2102,9 +2096,6 @@ pub(crate) async fn request_mcp_tool_user_approval(
         tool_name,
         connector_name.as_deref(),
         prompt_options,
-        rendered_template
-            .as_ref()
-            .map(|rendered_template| rendered_template.question.as_str()),
     );
     if turn_context
         .config
@@ -2139,15 +2130,9 @@ pub(crate) async fn request_mcp_tool_user_approval(
                 server,
                 tool_name,
                 metadata: Some(metadata),
-                tool_params: rendered_template
-                    .as_ref()
-                    .and_then(|rendered_template| rendered_template.tool_params.as_ref())
-                    .or(arguments.as_ref()),
+                tool_params: arguments.as_ref(),
                 tool_params_display: tool_params_display.as_deref(),
                 question,
-                message_override: rendered_template
-                    .as_ref()
-                    .map(|rendered_template| rendered_template.elicitation_message.as_str()),
                 prompt_options,
             });
         drop(approval_context);
@@ -2521,15 +2506,7 @@ fn build_mcp_tool_approval_question(
     tool_name: &str,
     connector_name: Option<&str>,
     prompt_options: McpToolApprovalPromptOptions,
-    question_override: Option<&str>,
 ) -> RequestUserInputQuestion {
-    let question = question_override
-        .map(ToString::to_string)
-        .unwrap_or_else(|| {
-            build_mcp_tool_approval_fallback_message(server, tool_name, connector_name)
-        });
-    let question = format!("{}?", question.trim_end_matches('?'));
-
     let mut options = vec![RequestUserInputQuestionOption {
         label: MCP_TOOL_APPROVAL_ACCEPT.to_string(),
         description: "Run the tool and continue.".to_string(),
@@ -2554,14 +2531,14 @@ fn build_mcp_tool_approval_question(
     RequestUserInputQuestion {
         id: question_id,
         header: "Approve app tool call?".to_string(),
-        question,
+        question: build_mcp_tool_approval_message(server, tool_name, connector_name),
         is_other: false,
         is_secret: false,
         options: Some(options),
     }
 }
 
-fn build_mcp_tool_approval_fallback_message(
+fn build_mcp_tool_approval_message(
     server: &str,
     tool_name: &str,
     connector_name: Option<&str>,
@@ -2583,11 +2560,6 @@ fn build_mcp_tool_approval_fallback_message(
 fn build_mcp_tool_approval_elicitation_request(
     request: McpToolApprovalElicitationRequest<'_>,
 ) -> ElicitationRequest {
-    let message = request
-        .message_override
-        .map(ToString::to_string)
-        .unwrap_or_else(|| request.question.question.clone());
-
     ElicitationRequest::Form {
         meta: build_mcp_tool_approval_elicitation_meta(
             request.server,
@@ -2597,7 +2569,7 @@ fn build_mcp_tool_approval_elicitation_request(
             request.tool_params_display,
             request.prompt_options,
         ),
-        message,
+        message: request.question.question,
         requested_schema: serde_json::json!({
             "type": "object",
             "properties": {},
@@ -2740,17 +2712,15 @@ fn build_mcp_tool_approval_elicitation_meta(
 
 fn build_mcp_tool_approval_display_params(
     tool_params: Option<&serde_json::Value>,
-) -> Option<Vec<crate::mcp_tool_approval_templates::RenderedMcpToolApprovalParam>> {
+) -> Option<Vec<RenderedMcpToolApprovalParam>> {
     let tool_params = tool_params?.as_object()?;
     let mut display_params = tool_params
         .iter()
-        .map(
-            |(name, value)| crate::mcp_tool_approval_templates::RenderedMcpToolApprovalParam {
-                name: name.clone(),
-                value: value.clone(),
-                display_name: name.clone(),
-            },
-        )
+        .map(|(name, value)| RenderedMcpToolApprovalParam {
+            name: name.clone(),
+            value: value.clone(),
+            display_name: name.clone(),
+        })
         .collect::<Vec<_>>();
     display_params.sort_by(|left, right| left.name.cmp(&right.name));
     Some(display_params)
