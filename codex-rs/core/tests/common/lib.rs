@@ -492,6 +492,30 @@ impl ThreadIdle {
     }
 }
 
+/// Returns once `codex` has handled every operation submitted before this call.
+/// Also consumes the events sent up to then, so later waits see only newer ones.
+pub async fn wait_for_submissions(codex: &CodexThread) {
+    use codex_protocol::protocol::Op;
+
+    // No turn has this ID, so the operation only answers.
+    let (reply, handled) = tokio::sync::oneshot::channel();
+    codex
+        .submit(Op::InterruptIfNoPendingInput {
+            turn_id: "no-such-turn".to_string(),
+            reply,
+        })
+        .await
+        .expect("submit queue barrier");
+    let interrupted = tokio::time::timeout(tokio::time::Duration::from_secs(10), handled)
+        .await
+        .expect("timeout waiting for the submission queue")
+        .expect("submission loop ended unexpectedly");
+    assert!(!interrupted, "the barrier must not interrupt a turn");
+    for _ in 0..codex.queued_event_count() {
+        codex.next_event().await.expect("stream ended unexpectedly");
+    }
+}
+
 pub async fn wait_for_event_match<T, F>(codex: &CodexThread, matcher: F) -> T
 where
     F: Fn(&codex_protocol::protocol::EventMsg) -> Option<T>,

@@ -17,12 +17,10 @@ pub use codex_plugin_materialization::manifest;
 pub mod marketplace;
 pub mod marketplace_add;
 mod marketplace_policy;
-pub mod marketplace_remove;
 mod marketplace_staging;
 pub mod marketplace_upgrade;
 mod npm_source;
 use codex_plugin_materialization::plugin_bundle_archive;
-mod plugin_measurement_references;
 mod plugin_metrics;
 mod plugin_metrics_sidecar;
 mod provider;
@@ -38,7 +36,6 @@ pub mod startup_sync;
 pub use codex_plugin_materialization::store;
 #[cfg(test)]
 mod test_support;
-pub mod toggles;
 mod tool_suggest_metadata;
 
 pub(crate) use git_policy::PluginGitMode;
@@ -112,8 +109,6 @@ pub use marketplace_policy::allowed_configured_marketplace_names;
 pub use marketplace_upgrade::ConfigLayerReload;
 pub use marketplace_upgrade::ConfiguredMarketplaceUpgradeError as PluginMarketplaceUpgradeError;
 pub use marketplace_upgrade::ConfiguredMarketplaceUpgradeOutcome as PluginMarketplaceUpgradeOutcome;
-pub use plugin_measurement_references::PluginMeasurementReference;
-pub use plugin_measurement_references::RemotePluginMeasurementCache;
 pub use plugin_metrics::PluginMeasurementDefinition;
 pub use plugin_metrics::PluginMetricsManifest;
 pub use plugin_metrics::PluginMetricsOperation;
@@ -133,7 +128,6 @@ pub use remote::RecommendedPlugin;
 pub use remote::RecommendedPluginsMode;
 pub use remote_metadata::remote_catalog_metadata_eq;
 pub use script_attribution::PluginCommandAttribution;
-pub use script_attribution::PluginMeasurementTarget;
 pub use script_attribution::TrustedPluginRoots;
 pub use script_attribution::command_script_arguments;
 

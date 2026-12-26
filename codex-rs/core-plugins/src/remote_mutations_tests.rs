@@ -7,7 +7,6 @@ use crate::test_support::test_auth_manager;
 use crate::test_support::test_plugins_manager_with_auth_manager;
 use crate::test_support::write_file;
 use codex_protocol::auth::AuthMode;
-use codex_utils_absolute_path::AbsolutePathBuf;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use std::sync::atomic::AtomicBool;
@@ -323,73 +322,6 @@ impl PluginTransferTest {
                     assert!(!request.headers.contains_key("x-openai-agent-assertion"));
                 }
             }
-        }
-    }
-}
-
-#[tokio::test]
-async fn plugin_share_keeps_account_binding_through_storage_upload() {
-    use codex_features::RuntimeAuthMode;
-    use codex_http_client::NetworkPolicyDenied;
-    use codex_http_client::RouteAwareRequestError;
-
-    for mode in [RuntimeAuthMode::DualHeader, RuntimeAuthMode::AssertionOnly] {
-        for account_changed in [false, true] {
-            let home = TempDir::new().unwrap();
-            let fixture = PluginTransferTest::new(home.path(), mode, account_changed).await;
-            let plugin_path = home.path().join("sample");
-            write_file(
-                &plugin_path.join(".codex-plugin/plugin.json"),
-                r#"{"name":"sample"}"#,
-            );
-            Mock::given(method("POST"))
-                .and(path("/backend-api/public/plugins/workspace/upload-url"))
-                .respond_with(ResponseTemplate::new(201).set_body_json(json!({
-                    "file_id": "file_123", "upload_url": "https://storage.example/upload",
-                    "etag": "\"metadata-etag\"",
-                })))
-                .expect(1)
-                .mount(&fixture.api)
-                .await;
-            Mock::given(method("PUT"))
-                .and(path("/upload"))
-                .respond_with(ResponseTemplate::new(201))
-                .mount(&fixture.storage)
-                .await;
-            Mock::given(method("POST"))
-                .and(path("/backend-api/public/plugins/workspace"))
-                .respond_with(ResponseTemplate::new(201).set_body_json(json!({
-                    "plugin_id": "plugins_123", "share_url": null,
-                })))
-                .expect(u64::from(!account_changed))
-                .mount(&fixture.api)
-                .await;
-            let result = remote::save_remote_plugin_share(
-                &fixture
-                    .manager
-                    .remote_plugin_service_config(&fixture.config),
-                Some(&fixture.auth),
-                home.path(),
-                &AbsolutePathBuf::try_from(plugin_path).unwrap(),
-                /*remote_plugin_id*/ None,
-                remote::RemotePluginShareAccessPolicy::default(),
-            )
-            .await;
-            if account_changed {
-                assert!(
-                    matches!(
-                        result,
-                        Err(RemotePluginCatalogError::Request {
-                            source: RouteAwareRequestError::Policy(NetworkPolicyDenied::Revoked),
-                            ..
-                        })
-                    ),
-                    "{result:?}"
-                );
-            } else {
-                assert_eq!(result.unwrap().remote_plugin_id, "plugins_123");
-            }
-            fixture.verify(account_changed, mode).await;
         }
     }
 }

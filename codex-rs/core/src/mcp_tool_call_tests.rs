@@ -967,7 +967,7 @@ fn truncates_strings_on_char_boundaries() {
 }
 
 #[test]
-fn approval_elicitation_request_uses_message_override_and_preserves_tool_params_keys() {
+fn approval_elicitation_request_uses_question_and_preserves_tool_params_keys() {
     let mut metadata = approval_metadata(
         Some("calendar"),
         Some("Calendar"),
@@ -990,7 +990,6 @@ fn approval_elicitation_request_uses_message_override_and_preserves_tool_params_
         prompt_options(
             /*allow_session_remember*/ true, /*allow_persistent_approval*/ true,
         ),
-        Some("Allow Calendar to create an event?"),
     );
 
     let request = build_mcp_tool_approval_elicitation_request(McpToolApprovalElicitationRequest {
@@ -1014,7 +1013,6 @@ fn approval_elicitation_request_uses_message_override_and_preserves_tool_params_
             },
         ]),
         question,
-        message_override: Some("Allow Calendar to create an event?"),
         prompt_options: prompt_options(
             /*allow_session_remember*/ true, /*allow_persistent_approval*/ true,
         ),
@@ -1059,7 +1057,7 @@ fn approval_elicitation_request_uses_message_override_and_preserves_tool_params_
                     },
                 ],
             })),
-            message: "Allow Calendar to create an event?".to_string(),
+            message: "Allow Calendar to run tool \"calendar.create_event\"?".to_string(),
             requested_schema: serde_json::json!({
                 "type": "object",
                 "properties": {},
@@ -1078,7 +1076,6 @@ fn custom_mcp_tool_question_mentions_server_name() {
         prompt_options(
             /*allow_session_remember*/ false, /*allow_persistent_approval*/ false,
         ),
-        /*question_override*/ None,
     );
 
     assert_eq!(question.header, "Approve app tool call?");
@@ -1106,7 +1103,6 @@ fn codex_apps_tool_question_uses_fallback_app_label() {
         prompt_options(
             /*allow_session_remember*/ true, /*allow_persistent_approval*/ true,
         ),
-        /*question_override*/ None,
     );
 
     assert_eq!(
@@ -1125,7 +1121,6 @@ fn trusted_codex_apps_tool_question_offers_always_allow() {
         prompt_options(
             /*allow_session_remember*/ true, /*allow_persistent_approval*/ true,
         ),
-        /*question_override*/ None,
     );
     let options = question.options.expect("options");
 
@@ -1162,7 +1157,6 @@ fn codex_apps_tool_question_without_elicitation_omits_always_allow() {
             /*allow_session_remember*/ true, /*allow_persistent_approval*/ true,
             /*tool_call_mcp_elicitation_enabled*/ false,
         ),
-        /*question_override*/ None,
     );
 
     assert_eq!(
@@ -1190,7 +1184,6 @@ fn custom_mcp_tool_question_offers_session_remember_and_always_allow() {
         prompt_options(
             /*allow_session_remember*/ true, /*allow_persistent_approval*/ true,
         ),
-        /*question_override*/ None,
     );
 
     assert_eq!(
@@ -3857,6 +3850,77 @@ async fn prompt_mode_waits_for_approval_when_annotations_do_not_require_approval
         "prompt mode should wait for approval instead of auto-allowing"
     );
     approval_task.abort();
+}
+
+#[tokio::test]
+async fn never_policy_denies_a_call_that_needs_approval_without_prompting() {
+    let (session, mut turn_context, rx_event) = make_session_and_context_with_rx().await;
+    *session.active_turn.lock().await = Some(ActiveTurn::default());
+    let mutable_turn_context = Arc::get_mut(&mut turn_context).expect("single turn context ref");
+    let permissions = &mut Arc::make_mut(&mut mutable_turn_context.config).permissions;
+    permissions
+        .approval_policy
+        .set(AskForApproval::Never)
+        .expect("test setup should allow updating approval policy");
+    permissions
+        .set_permission_profile(PermissionProfile::read_only())
+        .expect("test setup should allow updating permission profile");
+    let invocation = McpInvocation {
+        server: "custom_server".to_string(),
+        environment_id: None,
+        tool: "write_tool".to_string(),
+        arguments: None,
+    };
+    let metadata = McpToolApprovalMetadata {
+        annotations: Some(annotations(Some(false), Some(true), Some(true))),
+        connector_id: None,
+        link_id: None,
+        connector_name: None,
+        connector_description: None,
+        connected_account_email: None,
+        plugin_id: None,
+        tool_title: Some("Write Tool".to_string()),
+        tool_description: None,
+        mcp_app_resource_uri: None,
+        mcp_app_ui: None,
+        codex_apps_meta: None,
+        openai_file_input_optional_fields: None,
+    };
+
+    let decision = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        maybe_request_mcp_tool_approval(
+            &session,
+            &StepContext::for_test(Arc::clone(&turn_context)),
+            &CancellationToken::new(),
+            "call-never",
+            &invocation,
+            &ToolName::namespaced(&invocation.server, &invocation.tool),
+            &HookToolName::new("mcp__test__tool"),
+            &metadata,
+            &approval_config(&turn_context),
+            thread_permission_source(&turn_context),
+            test_environment_id(&turn_context),
+            &McpServerKey::unscoped(&invocation.server),
+            McpToolApprovalPolicy::for_server(AppToolApproval::Prompt),
+            turn_context.config.approvals_reviewer,
+        ),
+    )
+    .await
+    .expect("the call must be answered without a person");
+
+    assert_eq!(
+        decision,
+        Some(McpToolApproval {
+            grant: None,
+            decision: ReviewDecision::denied(
+                "MCP tool call requires approval, but approval policy is never",
+            ),
+            source: Some(ApprovalResolutionSource::User),
+            cancellation_reason: None,
+        })
+    );
+    assert!(rx_event.try_recv().is_err());
 }
 
 #[tokio::test]

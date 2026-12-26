@@ -94,7 +94,7 @@ pub(crate) struct Session {
     pub(super) state: Mutex<SessionState>,
     /// Serializes initial prefix publication until its reference context is installed.
     pub(super) initial_context_publication: Semaphore,
-    /// Orders settings, retained context and realtime carryover with compaction checkpoints.
+    /// Orders settings and retained context with compaction checkpoints.
     /// Keep this separate from `state` so storage I/O does not block runtime state access.
     pub(super) thread_settings_persistence: Arc<Semaphore>,
     pub(super) code_mode_message_tasks: CodeModeMessageTasks,
@@ -121,8 +121,6 @@ pub(crate) struct Session {
     pub(super) mcp_prewarm_tx: async_channel::Sender<Option<W3cTraceContext>>,
     pub(super) mcp_prewarm_shutdown: CancellationToken,
     pub(super) mcp_prewarm_task: std::sync::Mutex<Option<JoinHandle<()>>>,
-    pub(crate) conversation: Arc<RealtimeConversationManager>,
-    pub(crate) realtime_history: Option<Mutex<crate::realtime_history::RealtimeHistoryState>>,
     pub(crate) active_turn: Mutex<Option<ActiveTurn>>,
     pub(crate) async_hook_results: async_channel::Receiver<HookCompletedEvent>,
     pub(crate) input_queue: InputQueue,
@@ -698,12 +696,10 @@ async fn warm_plugins_and_skills_for_session_init(
 
 impl Session {
     pub(crate) fn turn_starts_closed(&self) -> bool {
-        self.conversation.history_recovery_required()
-            || self
-                .services
-                .local_agent_runtime
-                .suspension_root()
-                .is_some()
+        self.services
+            .local_agent_runtime
+            .suspension_root()
+            .is_some()
             || self
                 .outcome_reporting
                 .as_ref()
@@ -1240,11 +1236,13 @@ impl Session {
             } else {
                 let mut local_guard = LiveThreadInitGuard::default();
                 let mut resume_context = None;
-                let mut managed_guard = match &startup {
-                    Some(startup) => Some(startup.persistence.lock().await),
-                    None => None,
+                let mut managed = startup
+                    .as_deref()
+                    .map(startup::SessionStartup::begin_persistence);
+                let guard = match &mut managed {
+                    Some(persistence) => &mut persistence.guard,
+                    None => &mut local_guard,
                 };
-                let guard = managed_guard.as_deref_mut().unwrap_or(&mut local_guard);
                 let live_thread = match &initial_history {
                     InitialHistory::New | InitialHistory::Cleared | InitialHistory::Forked(_) => {
                         let ids = new_thread_ids.as_ref().ok_or_else(|| {
@@ -1938,29 +1936,6 @@ impl Session {
                     None => ThreadProductUpdate::Clear,
                 },
             );
-            for item in initial_history.get_rollout_items() {
-                match item {
-                    RolloutItem::Compacted(compacted) => {
-                        if let Some(checkpoint) = &compacted.mcp_resource_origins {
-                            mcp_runtime.restore_resource_origin_checkpoint(checkpoint);
-                        }
-                    }
-                    RolloutItem::EventMsg { event, .. } => {
-                        mcp_runtime.observe_event(event);
-                    }
-                    RolloutItem::DynamicToolsUpdated { .. }
-                    | RolloutItem::SessionMeta(_)
-                    | RolloutItem::ResponseItem(_)
-                    | RolloutItem::InterAgentCommunication(_)
-                    | RolloutItem::InterAgentCommunicationMetadata { .. }
-                    | RolloutItem::TurnContext(_)
-                    | RolloutItem::WorldState(_)
-                    | RolloutItem::RealtimeItem(_)
-                    | RolloutItem::TokenUsageRecord(_)
-                    | RolloutItem::RetainedContext(_)
-                    | RolloutItem::SecurityRiskScore(_) => {}
-                }
-            }
             let session_extension_data =
                 codex_extension_api::ExtensionData::new(session_id.to_string());
             session_extension_data.insert(analytics_events_client.clone());
@@ -2229,11 +2204,6 @@ impl Session {
                 mcp_prewarm_tx,
                 mcp_prewarm_shutdown: CancellationToken::new(),
                 mcp_prewarm_task: std::sync::Mutex::new(None),
-                conversation: Arc::new(RealtimeConversationManager::new()),
-                realtime_history: (session_configuration.history_mode
-                    == ThreadHistoryMode::Paginated
-                    && services.live_thread.is_some())
-                .then(|| Mutex::new(crate::realtime_history::RealtimeHistoryState::default())),
                 active_turn: Mutex::new(None),
                 async_hook_results,
                 input_queue: InputQueue::with_controller(

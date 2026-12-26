@@ -1092,37 +1092,6 @@ async fn exercise_mcp_uploads() -> Result<()> {
         Some(vec![test.executor_environment().selection().clone()]),
     )
     .await?;
-    // Custom MCP hosts use their own authentication, without ambient OpenAI credentials.
-    let external = MockServer::start().await;
-    let _apps = core_test_support::apps_test_server::AppsTestServer::mount(&external).await?;
-    let mut custom = test.config.clone();
-    custom.chatgpt_base_url = external.uri();
-    for mode in [RuntimeAuthMode::DualHeader, RuntimeAuthMode::AssertionOnly] {
-        custom.runtime_auth_mode = mode;
-        let apps =
-            codex_core::connectors::list_accessible_connectors_from_mcp_tools_with_mcp_manager(
-                &custom,
-                /*force_refetch*/ true,
-                test.thread_manager.environment_manager(),
-                test.codex.mcp_manager(),
-            )
-            .await?;
-        assert!(apps.codex_apps_ready);
-        assert!(!apps.connectors.is_empty());
-    }
-    let requests = external
-        .received_requests()
-        .await
-        .context("custom MCP destination should record requests")?;
-    assert!(requests.iter().any(|request| {
-        request
-            .body_json::<Value>()
-            .is_ok_and(|body| body["method"] == "tools/list")
-    }));
-    for request in requests {
-        assert!(!request.headers.contains_key("authorization"));
-        assert!(!request.headers.contains_key("x-openai-agent-assertion"));
-    }
     Ok(())
 }
 

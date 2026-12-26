@@ -1,5 +1,4 @@
 use codex_config::AppsRequirementsToml;
-use codex_config::ConfigLayerMetadata;
 use codex_config::ConfigLayerStack;
 use codex_config::TomlValue;
 use codex_config::merge_toml_values;
@@ -7,7 +6,6 @@ use codex_config::types::AppToolApproval;
 use codex_config::types::AppsConfigToml;
 use codex_config::types::PluginsConfigToml;
 use serde::Deserialize;
-use std::collections::HashMap;
 
 use crate::AppInfo;
 
@@ -125,7 +123,7 @@ pub fn apps_config_from_layer_stack(
         return None;
     }
     let mut apps = TomlValue::Table(Default::default());
-    for (_, overlay) in overlays {
+    for overlay in overlays {
         // Merge before decoding so omitted fields do not acquire serde defaults.
         merge_toml_values(&mut apps, &overlay);
     }
@@ -152,26 +150,7 @@ pub fn apps_config_from_layer_stack(
     Some(apps)
 }
 
-/// Projects field origins onto the effective `apps.*` paths using Apps precedence.
-pub fn apps_config_origins_from_layer_stack(
-    config_layer_stack: &ConfigLayerStack,
-) -> HashMap<String, ConfigLayerMetadata> {
-    let source_origins = config_layer_stack.origins();
-    let mut origins = HashMap::new();
-    for (prefix, _) in apps_config_overlays(&config_layer_stack.effective_config()) {
-        let prefix = format!("{prefix}.");
-        for (path, origin) in &source_origins {
-            if let Some(field) = path.strip_prefix(&prefix)
-                && (prefix == "apps." || !field.starts_with("_default."))
-            {
-                origins.insert(format!("apps.{field}"), origin.clone());
-            }
-        }
-    }
-    origins
-}
-
-fn apps_config_overlays(config: &TomlValue) -> Vec<(String, TomlValue)> {
+fn apps_config_overlays(config: &TomlValue) -> Vec<TomlValue> {
     let mut overlays = Vec::new();
     if let Some(plugins) = config.get("plugins")
         && let Ok(policy) = PluginsConfigToml::deserialize(plugins.clone())
@@ -191,17 +170,14 @@ fn apps_config_overlays(config: &TomlValue) -> Vec<(String, TomlValue)> {
                 // Nested tables address connector IDs, not global Apps defaults.
                 plugin_apps.remove("_default");
                 if !plugin_apps.is_empty() {
-                    overlays.push((
-                        format!("plugins.{name}.apps"),
-                        TomlValue::Table(plugin_apps),
-                    ));
+                    overlays.push(TomlValue::Table(plugin_apps));
                 }
             }
         }
     }
 
     if let Some(top_level_apps) = config.get("apps") {
-        overlays.push(("apps".to_string(), top_level_apps.clone()));
+        overlays.push(top_level_apps.clone());
     }
     overlays
 }

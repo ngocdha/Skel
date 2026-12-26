@@ -6,13 +6,9 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod apply_patch;
-mod apps;
 mod client;
 mod client_common;
 mod model_request;
-mod realtime_context;
-mod realtime_conversation;
-mod realtime_history;
 mod responses_headers;
 pub use responses_headers::CodexResponsesHeaders;
 pub use responses_headers::UsageAttributionPolicy;
@@ -129,7 +125,6 @@ mod hook_runtime;
 mod image_preparation;
 pub(crate) mod mcp;
 mod mcp_skill_dependencies;
-mod mcp_tool_approval_templates;
 mod mcp_tool_exposure;
 mod network_policy_decision;
 pub use mcp::McpManager;
@@ -259,7 +254,6 @@ pub use state_db_bridge::init_state_db;
 mod thread_rollout_truncation;
 pub use thread_rollout_truncation::truncate_rollout_after_turn_id;
 pub use thread_rollout_truncation::truncate_rollout_before_turn_id;
-mod observation_clock;
 mod tools;
 pub(crate) mod turn_diff_tracker;
 mod turn_metadata;

@@ -63,26 +63,6 @@ pub fn merge_connectors(
     merged
 }
 
-pub fn merge_plugin_connectors<I>(connectors: Vec<AppInfo>, plugin_app_ids: I) -> Vec<AppInfo>
-where
-    I: IntoIterator<Item = String>,
-{
-    let mut merged = connectors;
-    let mut connector_ids = merged
-        .iter()
-        .map(|connector| connector.id.clone())
-        .collect::<HashSet<_>>();
-
-    for connector_id in plugin_app_ids {
-        if connector_ids.insert(connector_id.clone()) {
-            merged.push(plugin_connector_to_app_info(connector_id));
-        }
-    }
-
-    sort_connectors_by_accessibility_and_name(&mut merged);
-    merged
-}
-
 pub fn merge_plugin_connectors_with_accessible<I>(
     plugin_app_ids: I,
     accessible_connectors: Vec<AppInfo>,

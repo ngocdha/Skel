@@ -14,16 +14,17 @@ use crate::client_common::ResponseEvent;
 use crate::client_common::SamplingStream;
 use crate::compact::run_inline_auto_compact_task;
 use crate::compact_remote_v2::BackgroundCompactionCandidate;
+use crate::compact_remote_v2::CompactionFallback;
 use crate::compact_remote_v2::run_inline_remote_auto_compact_task as run_inline_remote_auto_compact_task_v2;
 use crate::connectors;
 use crate::context::ContextualUserFragment;
-use crate::context::UserVerificationNotice;
 use crate::context::world_state::AdditionalContextState;
 use crate::context_manager::rejected_audio;
 use crate::cyber_access_program;
 use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::feedback_tags;
 use crate::function_tool::FunctionCallError;
+use crate::hook_environment_executor::with_environment_hooks;
 use crate::hook_runtime::drain_async_hook_results;
 use crate::hook_runtime::inspect_pending_input;
 use crate::hook_runtime::legacy_notify_input_messages;
@@ -126,6 +127,8 @@ use codex_protocol::protocol::AgentReasoningSectionBreakEvent;
 use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::HookEventName;
+use codex_protocol::protocol::HookExecutionMode;
 use codex_protocol::protocol::InternalSessionSource;
 use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::PlanDeltaEvent;
@@ -150,6 +153,7 @@ use codex_tools::ToolName;
 use codex_tools::ToolSpec;
 use codex_tools::filter_request_plugin_install_discoverable_tools_for_client;
 use codex_user_input::ResolvedUserInput;
+use codex_utils_output_truncation::approx_tokens_from_byte_count;
 use codex_utils_path_uri::PathUri;
 use codex_utils_stream_parser::AssistantTextChunk;
 use codex_utils_stream_parser::AssistantTextStreamParser;
@@ -279,10 +283,19 @@ pub(crate) async fn run_turn(
     let mut client_session =
         prewarmed_client_session.unwrap_or_else(|| sess.services.model_client.new_session());
     let reads_host_roster = sess.host_roster_reader(&turn_context).is_some();
-    // TODO(ccunningham): Pre-turn compaction runs before context updates and the
-    // new user message are recorded. Estimate pending incoming items (context
-    // diffs/full reinjection + user input) and trigger compaction preemptively
-    // when they would push the thread over the compaction threshold.
+    // Reserve room for user text without preparing attachments or adding the input
+    // to the history being summarized.
+    // TODO(ccunningham): Also account for pending world-state changes and reinjection.
+    let pending_tokens = if auto_summarization_enabled {
+        let text_bytes = user_input_items(&input)
+            .filter_map(ResolvedUserInput::as_text)
+            .map(str::len)
+            .sum();
+        i64::try_from(approx_tokens_from_byte_count(text_bytes)).unwrap_or(i64::MAX)
+    } else {
+        // Token-budget resets discard history, so keep using recorded usage alone.
+        0
+    };
     if auto_compaction_enabled
         && let Err(err) = preserve_initial_input_during(
             &sess,
@@ -294,6 +307,7 @@ pub(crate) async fn run_turn(
                 &turn_context,
                 &mut client_session,
                 &cancellation_token,
+                pending_tokens,
             ),
         )
         .await?
@@ -444,6 +458,7 @@ pub(crate) async fn run_turn(
             CompactionReason::ContextLimit,
             CompactionPhase::PreTurn,
             /*candidate*/ None,
+            CompactionFallback::Foreground,
         )
         .await?;
         world_state = sess
@@ -510,7 +525,7 @@ pub(crate) async fn run_turn(
         model: turn_context.model_info().slug.clone(),
         cyber_access_program: turn_context.cyber_access_program,
         comp_hash: turn_context.model_info().comp_hash.clone(),
-        realtime_active: Some(turn_context.realtime_active),
+        realtime_active: Some(false),
     }))
     .await;
     for response_item in injection_items {
@@ -702,7 +717,8 @@ pub(crate) async fn run_turn(
                 .await;
 
             // Construct the input that we will send to the model.
-            let sampling_request_input = SamplingInput::capture(&sess, &turn_context)
+            let sampling_request_input = sess
+                .clone_history()
                 .instrument(trace_span!("run_turn.prepare_sampling_request_input"))
                 .await;
 
@@ -910,6 +926,11 @@ pub(crate) async fn run_turn(
                         CompactionReason::ContextLimit,
                         CompactionPhase::MidTurn,
                         candidate,
+                        if token_limit_reached || reset_requested {
+                            CompactionFallback::Foreground
+                        } else {
+                            CompactionFallback::Skip
+                        },
                     )
                     .await;
                     match compacted {
@@ -1042,6 +1063,11 @@ pub(crate) async fn run_turn(
                                 CompactionReason::ContextLimit,
                                 CompactionPhase::PostTurn,
                                 candidate,
+                                if foreground_due {
+                                    CompactionFallback::Foreground
+                                } else {
+                                    CompactionFallback::Skip
+                                },
                             )
                             .await
                         {
@@ -1101,6 +1127,7 @@ pub(crate) async fn run_turn(
                     CompactionReason::ContextLimit,
                     CompactionPhase::MidTurn,
                     /*candidate*/ None,
+                    CompactionFallback::Foreground,
                 )
                 .await?;
                 can_drain_pending_input = false;
@@ -1145,12 +1172,6 @@ pub(crate) async fn run_turn(
                     ControlFlow::Continue(e) => e,
                 };
                 info!("Turn error: {e:#}");
-                if matches!(
-                    e.details(),
-                    CodexErrorDetails::MisalignmentPolicyViolation { .. }
-                ) {
-                    sess.conversation.retire_handoffs_for_misalignment().await;
-                }
                 let error = e.to_codex_protocol_error();
                 sess.emit_turn_error_lifecycle(turn_context.as_ref(), error.clone(), e.details())
                     .await;
@@ -1384,14 +1405,7 @@ pub(crate) async fn run_hooks_and_record_input_entries(
     ) {
         let (input_item, additional_context) = input_item?;
         let hook_outcome = inspect_pending_input(sess, turn_context, &input_item).await;
-        let realtime_handoff_id = match input_item.as_ref() {
-            TurnInput::UserInput { metadata, .. } => metadata.realtime_handoff_id,
-            _ => None,
-        };
         if hook_outcome.should_stop {
-            if let Some(id) = realtime_handoff_id {
-                sess.reject_realtime_handoff(id).await;
-            }
             blocked_input = true;
             record_additional_contexts(sess, turn_context, hook_outcome.additional_contexts).await;
         } else {
@@ -1446,7 +1460,6 @@ pub(crate) async fn run_hooks_and_record_input_entries(
         super::file_audio::resolve_pending(sess).await;
     }
     if let Some(error) = input_error {
-        sess.conversation.stop_for_history_recovery().await;
         return Err(CodexErr::Io(error));
     }
     Ok(blocked_input && !accepted_user_input)
@@ -1527,8 +1540,9 @@ fn unsupported_uploaded_audio_error() -> CodexErr {
     )
 }
 
-/// Extensions and telemetry consume the protocol view, including the original mention and path labels.
-fn input_for_extensions<'a>(input: impl IntoIterator<Item = &'a TurnInput>) -> Vec<UserInput> {
+fn user_input_items<'a>(
+    input: impl IntoIterator<Item = &'a TurnInput>,
+) -> impl Iterator<Item = &'a ResolvedUserInput> {
     input
         .into_iter()
         .filter_map(|item| match item {
@@ -1538,6 +1552,11 @@ fn input_for_extensions<'a>(input: impl IntoIterator<Item = &'a TurnInput>) -> V
             | TurnInput::InterAgentCommunication(_) => None,
         })
         .flatten()
+}
+
+/// Extensions and telemetry consume the protocol view, including the original mention and path labels.
+fn input_for_extensions<'a>(input: impl IntoIterator<Item = &'a TurnInput>) -> Vec<UserInput> {
+    user_input_items(input)
         .map(ResolvedUserInput::to_user_input)
         .collect()
 }
@@ -1887,15 +1906,7 @@ async fn track_turn_resolved_config_analytics(
                     .get::<codex_extension_api::SelectedPluginSnapshot>()
                     .as_deref(),
             ),
-            num_input_images: input
-                .iter()
-                .filter_map(|item| match item {
-                    TurnInput::UserInput { content, .. } => Some(content.as_slice()),
-                    TurnInput::ResponseItem(_)
-                    | TurnInput::FunctionCallOutput(_)
-                    | TurnInput::InterAgentCommunication(_) => None,
-                })
-                .flatten()
+            num_input_images: user_input_items(input)
                 .filter(|item| item.is_image())
                 .count(),
             submission_type: None,
@@ -1935,15 +1946,41 @@ async fn run_pre_sampling_compact(
     turn_context: &Arc<TurnContext>,
     client_session: &mut ModelClientSession,
     cancellation_token: &CancellationToken,
+    pending_tokens: i64,
 ) -> CodexResult<()> {
-    maybe_run_previous_model_inline_compact(sess, turn_context, client_session, cancellation_token)
-        .await?;
+    let compacted = maybe_run_previous_model_inline_compact(
+        sess,
+        turn_context,
+        client_session,
+        cancellation_token,
+    )
+    .await?;
     let token_status =
         super::context_window::context_window_token_status(sess.as_ref(), turn_context.as_ref())
             .await;
     let candidate = super::async_compaction::take_ready(sess, turn_context).await;
-    // Compact if the configured auto-compaction budget or usable context window is exhausted.
-    if token_status.token_limit_reached || candidate.is_some() {
+    // A synchronous submit hook can still reject the input. Keep the recorded
+    // usage decision in that case, including after a background summary.
+    // On Skel's stateless routes a summary is not worth its loss of detail when the
+    // prompt alone reaches the limit. If the request overflows, the turn compacts then.
+    let cannot_help = compacted || turn_context.provider.info().is_stateless();
+    let fallback = if pending_tokens > 0
+        && token_status.input_reaches_limit(pending_tokens, cannot_help)
+        && with_environment_hooks(
+            sess,
+            turn_context,
+            &turn_context.initial_environments.refresh_readiness(),
+        )
+        .execution_mode_for_event(HookEventName::UserPromptSubmit)
+            != Some(HookExecutionMode::Sync)
+    {
+        CompactionFallback::BeforeInput(pending_tokens)
+    } else if token_status.token_limit_reached {
+        CompactionFallback::Foreground
+    } else {
+        CompactionFallback::Skip
+    };
+    if fallback != CompactionFallback::Skip || candidate.is_some() {
         // Pre-turn compaction runs before run_turn creates the normal sampling step.
         let step_context = sess
             .capture_step_context(Arc::clone(turn_context), cancellation_token)
@@ -1956,6 +1993,7 @@ async fn run_pre_sampling_compact(
             CompactionReason::ContextLimit,
             CompactionPhase::PreTurn,
             candidate,
+            fallback,
         )
         .await?;
     }
@@ -1973,15 +2011,15 @@ fn comp_hash_changed(previous: Option<&str>, current: Option<&str>) -> bool {
 /// Runs pre-sampling compaction against the previous model when its compaction compatibility
 /// hash changed or when switching to a smaller context-window model.
 ///
-/// Returns `Err(_)` only when compaction was attempted and failed.
+/// Returns whether compaction replaced the history.
 async fn maybe_run_previous_model_inline_compact(
     sess: &Arc<Session>,
     turn_context: &Arc<TurnContext>,
     client_session: &mut ModelClientSession,
     cancellation_token: &CancellationToken,
-) -> CodexResult<()> {
+) -> CodexResult<bool> {
     let Some(previous_turn_settings) = sess.previous_turn_settings().await else {
-        return Ok(());
+        return Ok(false);
     };
     let should_compact_for_comp_hash_change = comp_hash_changed(
         previous_turn_settings.comp_hash.as_deref(),
@@ -1989,7 +2027,7 @@ async fn maybe_run_previous_model_inline_compact(
     );
     let previous_model = previous_turn_settings.model;
     if !should_compact_for_comp_hash_change && previous_model == turn_context.model_info().slug {
-        return Ok(());
+        return Ok(false);
     }
     let mut previous_model_turn_context = turn_context
         .with_model(previous_model.clone(), &sess.services.models_manager)
@@ -2008,10 +2046,10 @@ async fn maybe_run_previous_model_inline_compact(
         CompactionReason::CompHashChanged
     } else {
         let Some(old_context_window) = previous_model_turn_context.model_context_window() else {
-            return Ok(());
+            return Ok(false);
         };
         let Some(new_context_window) = turn_context.model_context_window() else {
-            return Ok(());
+            return Ok(false);
         };
         let active_context_tokens = sess.get_total_token_usage().await;
         let previous_model_limit_reached =
@@ -2032,7 +2070,7 @@ async fn maybe_run_previous_model_inline_compact(
             || previous_model_turn_context.model_info().slug == turn_context.model_info().slug
             || old_context_window <= new_context_window
         {
-            return Ok(());
+            return Ok(false);
         }
         CompactionReason::ModelDownshift
     };
@@ -2053,9 +2091,9 @@ async fn maybe_run_previous_model_inline_compact(
         reason,
         CompactionPhase::PreTurn,
         /*candidate*/ None,
+        CompactionFallback::Foreground,
     )
-    .await?;
-    Ok(())
+    .await
 }
 
 /// The replacement context may use a different model than the compactor.
@@ -2073,6 +2111,7 @@ async fn run_auto_compact(
     reason: CompactionReason,
     phase: CompactionPhase,
     candidate: Option<Box<BackgroundCompactionCandidate>>,
+    fallback: CompactionFallback,
 ) -> CodexResult<bool> {
     let turn_context = &step_context.turn;
     if !sess.inline_compaction_allowed(turn_context)? {
@@ -2121,23 +2160,6 @@ async fn run_auto_compact(
                     /*manual*/ false,
                 );
             }
-            let fallback = if has_candidate && matches!(reason, CompactionReason::ContextLimit) {
-                let status =
-                    super::context_window::context_window_token_status(sess, turn_context).await;
-                let required = match phase {
-                    CompactionPhase::PostTurn => status.turn_end_compaction_threshold_reached,
-                    CompactionPhase::PreTurn
-                    | CompactionPhase::MidTurn
-                    | CompactionPhase::StandaloneTurn => status.token_limit_reached,
-                };
-                if required {
-                    crate::compact_remote_v2::CompactionFallback::Foreground
-                } else {
-                    crate::compact_remote_v2::CompactionFallback::Skip
-                }
-            } else {
-                crate::compact_remote_v2::CompactionFallback::Foreground
-            };
             let installed = run_inline_remote_auto_compact_task_v2(
                 Arc::clone(sess),
                 step_context,
@@ -2309,28 +2331,13 @@ async fn compact_stateless_overflow(
         CompactionReason::ContextLimit,
         CompactionPhase::MidTurn,
         /*candidate*/ None,
+        CompactionFallback::Foreground,
     )
     .await;
     step.turn
         .extension_data
         .remove::<crate::compact_shrink::OverflowRecovery>();
     result
-}
-
-/// Keep each attempt's tool attribution tied to the history that produced it.
-struct SamplingInput {
-    history: crate::context_manager::ContextManager,
-    native_realtime_origin: codex_extension_api::NativeRealtimeOrigin,
-}
-
-impl SamplingInput {
-    async fn capture(session: &Session, turn: &TurnContext) -> Self {
-        let state = session.state.lock().await;
-        Self {
-            history: state.clone_history(),
-            native_realtime_origin: super::InputOrigin::for_tools(turn),
-        }
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2349,7 +2356,7 @@ async fn run_sampling_request(
     turn_store: Arc<codex_extension_api::ExtensionData>,
     turn_diff_tracker: SharedTurnDiffTracker,
     client_session: &mut ModelClientSession,
-    input: SamplingInput,
+    history: crate::context_manager::ContextManager,
     unfinished_plan_id: &mut Option<String>,
     cancellation_token: CancellationToken,
 ) -> CodexResult<Option<(SamplingRequestResult, Vec<String>)>> {
@@ -2389,7 +2396,7 @@ async fn run_sampling_request(
         .extension_data
         .remove::<crate::compact_shrink::FallbackPassInstalled>()
         .is_some();
-    let mut initial_input = Some(input);
+    let mut initial_history = Some(history);
     let mut audio_recovery = crate::compact_audio::Recovery::default();
     let mut notify_messages = Vec::new();
     let mut executed_tool_calls_by_output = HashMap::new();
@@ -2397,17 +2404,16 @@ async fn run_sampling_request(
     loop {
         // Running code-mode cells can request review while this response is in flight.
         // Keep the latest received ID until response.created replaces it.
-        let first_attempt = initial_input.is_some();
-        let mut input = if let Some(input) = initial_input.take() {
-            input
+        let first_attempt = initial_history.is_some();
+        let mut history = if let Some(history) = initial_history.take() {
+            history
         } else {
-            SamplingInput::capture(&sess, &turn_context).await
+            sess.clone_history().await
         };
         let modalities = &step_context.settings.model_info.input_modalities;
         let mut ran_pre_compact = false;
         let (projected, has_audio) = loop {
-            let prompt = input
-                .history
+            let prompt = history
                 .clone()
                 .for_prompt_annotated(modalities, sess.services.image_store.as_ref())
                 .await;
@@ -2417,7 +2423,7 @@ async fn run_sampling_request(
                 break (prompt, false);
             }
             let Some(plan) = crate::compact_audio::AudioTrim::plan(
-                &input.history,
+                &history,
                 &prompt,
                 turn_context.history_sequence_at_start,
             ) else {
@@ -2425,7 +2431,7 @@ async fn run_sampling_request(
             };
             drop(prompt);
             if plan
-                .install(&sess, &step_context, &input.history, &mut ran_pre_compact)
+                .install(&sess, &step_context, &history, &mut ran_pre_compact)
                 .await?
             {
                 if run_pending_session_start_hooks(&sess, &turn_context, &cancellation_token).await
@@ -2435,28 +2441,23 @@ async fn run_sampling_request(
                 ran_pre_compact = false;
             }
             // Both a racing append and a successful checkpoint require a fresh
-            // history/origin pair, including any context injected by hooks.
-            input = SamplingInput::capture(&sess, &turn_context).await;
+            // history, including any context injected by hooks.
+            history = sess.clone_history().await;
         };
         let guardian = crate::guardian::is_basic_session_source(&turn_context.session_source);
         // Guardian may add evidence after the request projection.
         if has_audio && !guardian {
-            audio_recovery.prepare(&input.history, &projected);
+            audio_recovery.prepare(&history, &projected);
         }
         let mut prompt_input = projected
             .into_iter()
             .map(ResponseItemEnvelope::into_item)
             .collect::<Vec<_>>();
-        let SamplingInput {
-            history,
-            native_realtime_origin,
-        } = input;
         let input_item_count = history.raw_items().len();
         // A yielded cell retains its issuing attempt, even when the stream retries
         // with the same step extension data.
         let sampling_step_context = Arc::new(StepContext {
             sampled_through_sequence: Some(history.input_sequence()),
-            native_realtime_origin,
             worker_self_stop: (turn_context.multi_agent_version == MultiAgentVersion::V3)
                 .then(Arc::default),
             ..step_context.as_ref().clone()
@@ -2979,153 +2980,13 @@ async fn maybe_emit_pending_agent_message_start(
 }
 
 /// Agent messages are text-only today; concatenate all text entries.
-pub(super) fn agent_message_text(item: &codex_protocol::items::AgentMessageItem) -> String {
+fn agent_message_text(item: &codex_protocol::items::AgentMessageItem) -> String {
     item.content
         .iter()
         .map(|entry| match entry {
             codex_protocol::items::AgentMessageContent::Text { text } => text.as_str(),
         })
         .collect()
-}
-
-#[derive(Debug, PartialEq)]
-pub(super) enum RealtimeEventText {
-    Handoff(String, Option<MessagePhase>),
-    QuietReasoning(String),
-}
-
-pub(super) fn realtime_text_for_event(msg: &EventMsg) -> Option<RealtimeEventText> {
-    match msg {
-        EventMsg::ElicitationRequest(request)
-            if matches!(
-                &request.request,
-                codex_protocol::approvals::ElicitationRequest::UserVerification { .. }
-            ) =>
-        {
-            Some(RealtimeEventText::Handoff(
-                UserVerificationNotice
-                    .render()
-                    .into_text()
-                    .unwrap_or_default(),
-                None,
-            ))
-        }
-        EventMsg::AgentMessage(event) => Some(RealtimeEventText::Handoff(
-            event.message.clone(),
-            event.phase.clone(),
-        )),
-        EventMsg::ItemCompleted(event) => match &event.item {
-            TurnItem::AgentMessage(item) => Some(RealtimeEventText::Handoff(
-                agent_message_text(item),
-                item.phase.clone(),
-            )),
-            TurnItem::Reasoning(item) => item
-                .summary_text
-                .iter()
-                .rev()
-                .map(|summary| summary.trim())
-                .find(|summary| !summary.is_empty())
-                .map(|summary| RealtimeEventText::QuietReasoning(summary.to_owned())),
-            _ => None,
-        },
-        EventMsg::ExecApprovalRequest(_)
-        | EventMsg::RequestPermissions(_)
-        | EventMsg::ApplyPatchApprovalRequest(_)
-        | EventMsg::RequestUserInput(_)
-        | EventMsg::ElicitationRequest(_) => {
-            let message = if matches!(
-                msg,
-                EventMsg::RequestUserInput(_) | EventMsg::ElicitationRequest(_)
-            ) {
-                "I need your input. Please respond in the app."
-            } else {
-                "I need your approval to continue. Please review the request in the app."
-            };
-            serde_json::to_string(msg)
-                .ok()
-                .map(|request| RealtimeEventText::Handoff(format!("{message}\n\n{request}"), None))
-        }
-        EventMsg::Error(_)
-        | EventMsg::Warning(_)
-        | EventMsg::AuthRecoveryStarted(_)
-        | EventMsg::AuthRecoveryCompleted(_)
-        | EventMsg::GuardianWarning(_)
-        | EventMsg::RealtimeConversationStarted(_)
-        | EventMsg::RealtimeConversationSdp(_)
-        | EventMsg::RealtimeConversationRealtime(_)
-        | EventMsg::RealtimeConversationClosed(_)
-        | EventMsg::ModelReroute(_)
-        | EventMsg::ModelVerification(_)
-        | EventMsg::TurnModerationMetadata(_)
-        | EventMsg::SafetyBuffering(_)
-        | EventMsg::ContextCompacted(_)
-        | EventMsg::ThreadRolledBack(_)
-        | EventMsg::TurnStarted(_)
-        | EventMsg::ThreadSettingsApplied(_)
-        | EventMsg::TurnComplete(_)
-        | EventMsg::TokenCount(_)
-        | EventMsg::UserMessage(_)
-        | EventMsg::AgentReasoning(_)
-        | EventMsg::AgentReasoningRawContent(_)
-        | EventMsg::AgentReasoningSectionBreak(_)
-        | EventMsg::SessionConfigured(_)
-        | EventMsg::EnvironmentConnected(_)
-        | EventMsg::EnvironmentDisconnected(_)
-        | EventMsg::ThreadGoalUpdated(_)
-        | EventMsg::ThreadQueueChanged(_)
-        | EventMsg::McpStartupUpdate(_)
-        | EventMsg::McpStartupComplete(_)
-        | EventMsg::McpToolCallBegin(_)
-        | EventMsg::McpToolCallEnd(_)
-        | EventMsg::ElicitationAbandoned(_)
-        | EventMsg::NetworkApprovalResolved { .. }
-        | EventMsg::PermissionReplyError { .. }
-        | EventMsg::WebSearchBegin(_)
-        | EventMsg::WebSearchEnd(_)
-        | EventMsg::ExecCommandBegin(_)
-        | EventMsg::ExecCommandOutputDelta(_)
-        | EventMsg::TerminalInteraction(_)
-        | EventMsg::ExecCommandEnd(_)
-        | EventMsg::PatchApplyBegin(_)
-        | EventMsg::PatchApplyUpdated(_)
-        | EventMsg::PatchApplyEnd(_)
-        | EventMsg::ImageGenerationBegin(_)
-        | EventMsg::ImageGenerationEnd(_)
-        | EventMsg::ViewImageToolCall(_)
-        | EventMsg::DynamicToolCallRequest(_)
-        | EventMsg::DynamicToolCallResponse(_)
-        | EventMsg::GuardianAssessment(_)
-        | EventMsg::DeprecationNotice(_)
-        | EventMsg::StreamError(_)
-        | EventMsg::TurnDiff(_)
-        | EventMsg::RealtimeConversationListVoicesResponse(_)
-        | EventMsg::PlanUpdate(_)
-        | EventMsg::TurnAborted(_)
-        | EventMsg::ShutdownComplete
-        | EventMsg::EnteredReviewMode(_)
-        | EventMsg::ExitedReviewMode(_)
-        | EventMsg::RawResponseItem(_)
-        | EventMsg::PrivateSessionEvent(_)
-        | EventMsg::RawResponseCompleted(_)
-        | EventMsg::ItemStarted(_)
-        | EventMsg::HookStarted(_)
-        | EventMsg::HookCompleted(_)
-        | EventMsg::AgentMessageContentDelta(_)
-        | EventMsg::PlanDelta(_)
-        | EventMsg::ReasoningContentDelta(_)
-        | EventMsg::ReasoningRawContentDelta(_)
-        | EventMsg::CollabAgentSpawnBegin(_)
-        | EventMsg::CollabAgentSpawnEnd(_)
-        | EventMsg::CollabAgentInteractionBegin(_)
-        | EventMsg::CollabAgentInteractionEnd(_)
-        | EventMsg::CollabWaitingBegin(_)
-        | EventMsg::CollabWaitingEnd(_)
-        | EventMsg::CollabCloseBegin(_)
-        | EventMsg::CollabCloseEnd(_)
-        | EventMsg::CollabResumeBegin(_)
-        | EventMsg::CollabResumeEnd(_)
-        | EventMsg::SubAgentActivity(_) => None,
-    }
 }
 
 /// Split the stream into normal assistant text vs. proposed plan content.

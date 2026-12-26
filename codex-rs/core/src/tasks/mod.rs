@@ -451,8 +451,6 @@ impl Session {
             (task_kind == TaskKind::Regular).then(|| turn_context.attribution()),
         )
         .await;
-        self.bind_realtime_handoffs_to_turn(&input, &turn_context.sub_id)
-            .await;
         if task_kind == TaskKind::Regular
             && let Some(watches) = turn_context.extension_data.get::<TurnMilestoneWatches>()
         {
@@ -953,8 +951,6 @@ impl Session {
             PersistContext::Standard,
         )
         .await;
-        self.reject_realtime_handoffs_for_turn(&turn_context.sub_id)
-            .await;
         if let Some(task) = unadmitted_task {
             // The task never ran. Unwind its setup.
             task.abort(Arc::clone(self), Arc::clone(&turn_context))
@@ -1403,9 +1399,6 @@ impl Session {
             )
             .await;
         }
-
-        self.reject_realtime_handoffs_for_turn(&task.turn_context.sub_id)
-            .await;
 
         session_task
             .abort(Arc::clone(self), Arc::clone(&task.turn_context))

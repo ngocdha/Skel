@@ -32,6 +32,7 @@ use codex_tools::ToolSpec;
 use core_test_support::responses;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
+use core_test_support::wait_for_submissions;
 use core_test_support::workers::add_worker;
 use core_test_support::workers::send_task;
 use pretty_assertions::assert_eq;
@@ -476,12 +477,8 @@ async fn worker_turn_has_its_own_timing(
                 start_options: Default::default(),
             })
             .await?;
-        // The response fences the submission queue before the tool can finish.
-        child.submit(Op::RealtimeConversationListVoices).await?;
-        wait_for_event(&child, |event| {
-            matches!(event, EventMsg::RealtimeConversationListVoicesResponse(_))
-        })
-        .await;
+        // Fence the submission queue before the tool can finish.
+        wait_for_submissions(&child).await;
     }
     gate.release.add_permits(/* n */ 1);
     wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;

@@ -40,13 +40,10 @@ use codex_exec_server::HttpClient;
 use codex_exec_server::RouteAwareHttpClient;
 use codex_login::AuthManager;
 use codex_login::CodexAuth;
-use codex_protocol::ThreadId;
 use codex_protocol::capabilities::SelectedCapabilityRoot;
 use codex_protocol::mcp::CallToolResult;
 use codex_protocol::mcp::ClientMcpExtensions;
-use codex_protocol::mcp::McpResourceOriginCheckpoint;
 use codex_protocol::protocol::Event;
-use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_rmcp_client::ElicitationResponse;
 use codex_rmcp_client::with_http_headers_helper;
@@ -72,7 +69,6 @@ use crate::elicitation::ElicitationReviewerHandle;
 use crate::event_stream::McpEventStreamOpener;
 use crate::mcp::CODEX_APPS_MCP_SERVER_NAME;
 use crate::resource_client::McpResourceServerCacheKey;
-use crate::resource_origin::ResourceOrigins;
 use crate::server::EffectiveMcpServer;
 use crate::tool_catalog_cache::McpToolCatalogCache;
 use crate::tools::ToolInfo;
@@ -145,7 +141,6 @@ pub struct McpRuntime {
     reconnect_pending: AtomicBool,
     resource_cache_generation: AtomicU64,
     elicitation_router: ElicitationRequestRouter,
-    resource_origins: Mutex<ResourceOrigins>,
     ema_auth: OnceLock<crate::ema_auth::EmaAuthContext>,
 }
 
@@ -333,62 +328,8 @@ impl McpRuntime {
             reconnect_pending: AtomicBool::new(false),
             resource_cache_generation: AtomicU64::new(0),
             elicitation_router: ElicitationRequestRouter::default(),
-            resource_origins: Mutex::default(),
             ema_auth: OnceLock::new(),
         }
-    }
-
-    /// Updates this thread's bounded resource provenance from a live or restored event.
-    pub fn observe_event(&self, event: &EventMsg) {
-        if !matches!(
-            event,
-            EventMsg::TurnStarted(_)
-                | EventMsg::ItemCompleted(_)
-                | EventMsg::McpToolCallEnd(_)
-                | EventMsg::ThreadRolledBack(_)
-        ) {
-            return;
-        }
-        self.resource_origins
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .observe(event);
-    }
-
-    /// Captures bounded widget provenance for the next compaction checkpoint.
-    pub fn resource_origin_checkpoint(&self) -> Option<McpResourceOriginCheckpoint> {
-        self.resource_origins
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .checkpoint()
-    }
-
-    /// Restores widget provenance retained by a compaction checkpoint.
-    pub fn restore_resource_origin_checkpoint(&self, checkpoint: &McpResourceOriginCheckpoint) {
-        self.resource_origins
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .restore_checkpoint(checkpoint);
-    }
-
-    /// Reads a widget through the current binding of the app tool that produced it.
-    pub async fn read_resource_for_call(
-        &self,
-        thread_id: ThreadId,
-        call_id: &str,
-        params: ReadResourceRequestParams,
-    ) -> anyhow::Result<ReadResourceResult> {
-        let origin = self
-            .resource_origins
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .find(call_id)?;
-        let binding = self
-            .current_binding_for_call(&McpServerKey::unscoped(CODEX_APPS_MCP_SERVER_NAME))
-            .await
-            .ok_or_else(|| anyhow::anyhow!("codex_apps MCP server is unavailable"))?;
-
-        origin.read(&binding, thread_id, params).await
     }
 
     pub async fn new(input: McpRuntimeInput) -> Self {
@@ -918,14 +859,6 @@ impl McpRuntime {
     /// a shared catalog. Does not start or wait for discovery.
     pub async fn apps_tools_from_mcp_client(&self) -> Vec<ToolInfo> {
         self.latest_connections().apps_tools_from_mcp_client().await
-    }
-
-    /// Lists the latest known tools for non-model discovery surfaces.
-    ///
-    /// Unlike [`Self::current_binding`], this may return cached tools while their
-    /// client reconnects because callers only inspect tool metadata.
-    pub async fn latest_list_all_tools(&self) -> Vec<ToolInfo> {
-        self.latest_connections().list_all_tools().await
     }
 
     pub async fn latest_read_resource(

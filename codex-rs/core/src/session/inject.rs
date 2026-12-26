@@ -1,8 +1,6 @@
 //! Records client injections and preserves their existing active-turn delivery.
 
 use super::HistorySource;
-use super::InputOrigin;
-use super::RealtimeRecord;
 use super::TurnInput as PendingTurnInput;
 use super::session::Session;
 use super::step_context::StepContext;
@@ -113,7 +111,6 @@ impl Session {
     pub(crate) async fn history_injection_context(
         self: &Arc<Self>,
     ) -> CodexResult<Arc<TurnContext>> {
-        self.conversation.check_history_recovery()?;
         if self.reference_context_item().await.is_some() {
             let turn = self.new_inject_items_context().await;
             // Compaction can clear the baseline while we build this context.
@@ -364,7 +361,7 @@ impl Session {
         {
             return Err(CodexErr::Fatal("missing tool journal metadata".into()));
         }
-        self.record_prepared_items(&step.turn, model, items, images, None, None)
+        self.record_prepared_items(&step.turn, model, items, images)
             .await
             .map_err(|err| CodexErr::Fatal(format!("tool journal write failed: {err}")))?;
         Ok(())
@@ -408,30 +405,13 @@ impl Session {
         turn: &TurnContext,
         model_info: &ModelInfo,
         item: ResponseItemEnvelope,
-        origin: InputOrigin,
     ) -> std::io::Result<()> {
-        let sealed_chunk = matches!(origin, InputOrigin::Transcript(_))
-            && item
-                .metadata
-                .as_ref()
-                .is_some_and(|m| m.realtime_session_input.is_some());
-        if sealed_chunk {
-            self.try_ensure_rollout_materialized(PersistContext::Standard)
-                .await?;
-        }
         let (items, images) = self
             .prepare_input_items(turn, model_info, vec![item])
             .await?;
-        self.record_prepared_items(
-            turn,
-            model_info,
-            items,
-            images,
-            sealed_chunk.then_some(RealtimeRecord::Chunk),
-            Some(origin),
-        )
-        .await
-        .map(|_| ())
+        self.record_prepared_items(turn, model_info, items, images)
+            .await
+            .map(|_| ())
     }
 
     /// Injects items into active work, or records them without starting a turn.

@@ -90,21 +90,6 @@ pub struct CodexUserSettingsResponse {
     pub commit_attribution_enabled: bool,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct VoiceSettings {
-    pub selected: String,
-    pub voices: Vec<VoiceOption>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct VoiceOption {
-    pub voice: String,
-    pub name: Option<String>,
-    pub description: Option<String>,
-    pub accent: Option<String>,
-    pub preview_url: Option<String>,
-}
-
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct CodexWorkspaceMessage {
     pub message_id: String,

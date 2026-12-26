@@ -61,6 +61,7 @@ use core_test_support::test_codex::TestCodex;
 use core_test_support::test_codex::test_codex;
 use core_test_support::test_codex::turn_permission_fields;
 use core_test_support::wait_for_event;
+use core_test_support::wait_for_submissions;
 use core_test_support::wait_for_successful_turn;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
@@ -410,14 +411,7 @@ async fn enqueue_queue_only_agent_mail(codex: &CodexThread, text: &str) {
 
 async fn submit_queue_only_agent_mail(codex: &CodexThread, text: &str) {
     enqueue_queue_only_agent_mail(codex, text).await;
-    codex
-        .submit(Op::RealtimeConversationListVoices)
-        .await
-        .expect("submit list-voices barrier");
-    wait_for_event(codex, |event| {
-        matches!(event, EventMsg::RealtimeConversationListVoicesResponse(_))
-    })
-    .await;
+    wait_for_submissions(codex).await;
 }
 
 async fn wait_for_reasoning_item_started(codex: &CodexThread) {
@@ -2779,11 +2773,7 @@ async fn terminal_compaction_error_does_not_retry_pending_input(
                     start_options: Default::default(),
                 })
                 .await?;
-            codex.submit(Op::RealtimeConversationListVoices).await?;
-            wait_for_event(codex, |event| {
-                matches!(event, EventMsg::RealtimeConversationListVoicesResponse(_))
-            })
-            .await;
+            wait_for_submissions(codex).await;
         }
     }
     release_failure.send(()).expect("release compact failure");
