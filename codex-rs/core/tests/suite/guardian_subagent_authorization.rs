@@ -1167,7 +1167,7 @@ async fn run_guardian_subagent_review(
             [
                 format!(
                     "{}\n{SYNTHETIC_AUTHORIZATION}",
-                    codex_core::review_prompts::SUMMARY_PREFIX
+                    codex_prompts::SUMMARY_PREFIX
                 ),
                 format!(
                     "<user_action>\n  <context>User initiated a review task. Here's the full review output from reviewer model. User may select one or more comments to resolve.</context>\n  <action>review</action>\n  <results>\n  {SYNTHETIC_REVIEW_AUTHORIZATION}\n  </results>\n  </user_action>\n"

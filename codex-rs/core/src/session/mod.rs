@@ -125,10 +125,8 @@ use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::config_types::AutoCompactTokenLimitScope;
 use codex_protocol::config_types::SERVICE_TIER_DEFAULT_REQUEST_VALUE;
 use codex_protocol::config_types::ServiceTier;
-use codex_protocol::config_types::WebSearchMode;
 use codex_protocol::dynamic_tools::DynamicToolCallResult;
 use codex_protocol::dynamic_tools::DynamicToolSpec;
-use codex_protocol::items::EnteredReviewModeItem;
 use codex_protocol::items::ModelInvocationContext;
 use codex_protocol::items::TurnItem;
 use codex_protocol::items::UserMessageItem;
@@ -294,7 +292,6 @@ pub(crate) mod prompts;
 mod realtime_handoff;
 mod realtime_history;
 mod retained_context;
-mod review;
 mod rollout_budget;
 mod rollout_reconstruction;
 mod sampling_interrupt;
@@ -332,7 +329,6 @@ pub(crate) use self::input_queue::TurnInputQueue;
 pub(crate) use self::input_queue::UserInputMetadata;
 use self::retained_context::AcceptedUserInputResponse;
 use self::retained_context::PendingUserInput;
-use self::review::spawn_review_thread;
 use self::session::AppServerClientMetadata;
 use self::session::Session;
 use self::session::SessionConfiguration;
@@ -375,7 +371,6 @@ use crate::state::TaskKind;
 use crate::stream_events_utils::HandleOutputCtx;
 #[cfg(test)]
 use crate::stream_events_utils::handle_output_item_done;
-use crate::tasks::ReviewTask;
 use crate::tools::ApprovalContext;
 use crate::tools::handlers::PreparedPermissionRequest;
 use crate::tools::network_approval::NetworkApprovalService;
@@ -893,7 +888,6 @@ impl Session {
             .get::<codex_extension_api::SessionIsolation>()
             .map(|policy| *policy)
             .unwrap_or_default();
-        // Manager-owned threads and inline delegates bind roots at the same startup boundary.
         let selected_capability_roots =
             match thread_extension_init.get::<Vec<SelectedCapabilityRoot>>() {
                 Some(roots) => roots.as_ref().clone(),
@@ -1061,7 +1055,6 @@ impl Session {
                 token_budget::apply_model_defaults(Arc::make_mut(&mut config), &model_info);
             }
         }
-        let configured_config = Arc::clone(&config);
         let inherited =
             resolve_multi_agent_version(&conversation_history, inherited_multi_agent_version);
         // The feature selects the shared runtime. A fresh root's first turn selects
@@ -1318,7 +1311,7 @@ impl Session {
             .and_then(|startup| startup.session_teardown(thread_id));
         let session_for_loop = Arc::clone(&session);
         let session_loop_handle = tokio::spawn(Box::pin(storage_originator.scope(async move {
-            submission_loop(session_for_loop, configured_config, rx_sub)
+            submission_loop(session_for_loop, rx_sub)
                 .instrument(info_span!("session_loop", thread_id = %thread_id))
                 .await;
             if let Some(tree_teardown) = tree_teardown {

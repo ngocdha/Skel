@@ -41,7 +41,6 @@ use crate::config::ConfigOverrides;
 use crate::config::RuntimeConfigRefresh;
 use crate::context::ContextualUserFragment;
 use crate::context::DeveloperInstructions;
-use crate::context::TurnAborted;
 use crate::environment_selection::EnvironmentConfigOrigin;
 use crate::environment_selection::ThreadEnvironments;
 use crate::environment_selection::TurnEnvironmentState;
@@ -6182,7 +6181,7 @@ async fn settings_checkpoint_waits_for_accepted_settings_persistence() {
 async fn standalone_settings_invalidate_continuation_before_delivering_acceptance(
     active_turn: Option<ActiveTurn>,
 ) {
-    let (mut session, turn_context) = make_session_and_context().await;
+    let (mut session, _turn_context) = make_session_and_context().await;
     let (tx, rx) = async_channel::bounded(1);
     session.tx_event = tx;
     session.state.lock().await.last_started_turn_id = Some("superseded-turn".into());
@@ -6220,7 +6219,6 @@ async fn standalone_settings_invalidate_continuation_before_delivering_acceptanc
         .expect("submit settings");
     let mut submissions = Box::pin(tokio::task::unconstrained(submission_loop(
         Arc::clone(&session),
-        turn_context.config,
         rx_sub,
     )));
     assert!(futures::poll!(submissions.as_mut()).is_pending());
@@ -7091,7 +7089,6 @@ pub(crate) async fn make_session_and_context() -> (Session, TurnContext) {
             codex_thread_store::LocalThreadStoreConfig::from_config(config.as_ref()),
             /*state_db*/ None,
         )),
-        attestation_provider: None,
         time_provider: Arc::new(crate::current_time::SystemTimeProvider),
         model_client: ModelClient::new(
             codex_model_provider::create_model_provider(
@@ -8979,7 +8976,7 @@ async fn submission_loop_channel_close_runs_full_thread_teardown() -> anyhow::Re
     let (tx_sub, rx_sub) = async_channel::bounded(1);
     drop(tx_sub);
     let session = Arc::new(session);
-    submission_loop(session, Arc::clone(&turn_context.config), rx_sub).await;
+    submission_loop(session, rx_sub).await;
 
     // Channel closure aborts the rollout, but releasing the session still
     // closes its recording normally, so the resulting bundle is complete.
@@ -9075,7 +9072,7 @@ async fn submission_loop_channel_close_aborts_active_turn_before_thread_stop_lif
 
     let (tx_sub, rx_sub) = async_channel::bounded(1);
     drop(tx_sub);
-    submission_loop(Arc::clone(&session), session.get_config().await, rx_sub).await;
+    submission_loop(Arc::clone(&session), rx_sub).await;
 
     assert_eq!(
         vec!["turn_abort", "thread_stop"],
@@ -9401,7 +9398,6 @@ where
             codex_thread_store::LocalThreadStoreConfig::from_config(config.as_ref()),
             state_db,
         )),
-        attestation_provider: None,
         time_provider: Arc::new(crate::current_time::SystemTimeProvider),
         model_client: ModelClient::new(
             codex_model_provider::create_model_provider(
@@ -13333,81 +13329,6 @@ async fn tool_calls_reopen_mailbox_delivery_for_current_turn() {
     assert_eq!(
         (sess.input_queue.get_pending_input(&sess.active_turn).await).0,
         vec![TurnInput::InterAgentCommunication(communication.into()).into()],
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn abort_review_task_emits_exited_then_aborted_and_records_history() {
-    let (sess, tc, rx) = make_session_and_context_with_rx().await;
-    let input = vec![TurnInput::UserInput {
-        metadata: Default::default(),
-        content: vec![ResolvedUserInput::text("start review".to_string())],
-        client_id: None,
-    }];
-    sess.spawn_task(Arc::clone(&tc), input, ReviewTask::new())
-        .await;
-
-    sess.abort_all_tasks(TurnAbortReason::Interrupted).await;
-
-    // Aborting a review task should exit review mode before surfacing the abort to the client.
-    // We scan for these events (rather than relying on fixed ordering) since unrelated events
-    // may interleave.
-    let mut exited_review_mode_idx = None;
-    let mut turn_aborted_idx = None;
-    let mut idx = 0usize;
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
-    while tokio::time::Instant::now() < deadline {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let evt = tokio::time::timeout(remaining, rx.recv())
-            .await
-            .expect("timeout waiting for event")
-            .expect("event");
-        let event_idx = idx;
-        idx = idx.saturating_add(1);
-        match evt.msg {
-            EventMsg::ExitedReviewMode(ev) => {
-                assert!(ev.review_output.is_none());
-                exited_review_mode_idx = Some(event_idx);
-            }
-            EventMsg::TurnAborted(ev) => {
-                assert_eq!(TurnAbortReason::Interrupted, ev.reason);
-                turn_aborted_idx = Some(event_idx);
-                break;
-            }
-            _ => {}
-        }
-    }
-    assert!(
-        exited_review_mode_idx.is_some(),
-        "expected ExitedReviewMode after abort"
-    );
-    assert!(
-        turn_aborted_idx.is_some(),
-        "expected TurnAborted after abort"
-    );
-    assert!(
-        exited_review_mode_idx.unwrap() < turn_aborted_idx.unwrap(),
-        "expected ExitedReviewMode before TurnAborted"
-    );
-
-    let history = sess.clone_history().await;
-    // Verify the `<turn_aborted>` marker is still recorded in history for the model.
-    assert!(
-        history.raw_items().any(|item| {
-            let ResponseItem::Message { role, content, .. } = item else {
-                return false;
-            };
-            if role != "user" {
-                return false;
-            }
-            content.iter().any(|content_item| {
-                let ContentItem::InputText { text } = content_item else {
-                    return false;
-                };
-                TurnAborted::matches_text(text)
-            })
-        }),
-        "expected a model-visible turn aborted marker in history after interrupt"
     );
 }
 

@@ -239,7 +239,7 @@ pub(crate) struct LocalAgentRuntime {
     pub(super) residency: Arc<V2Residency>,
     pub(super) unconfirmed_results: Arc<AtomicUsize>,
     pub(super) mailboxes: Arc<super::mailbox::Mailboxes>,
-    /// Shared by every session in this tree, including private delegates.
+    /// Shared by every session in this tree.
     pub(crate) shutdown: CancellationToken,
     shutdown_state: Arc<AgentTreeShutdownState>,
 }

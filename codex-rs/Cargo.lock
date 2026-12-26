@@ -3579,11 +3579,9 @@ dependencies = [
 name = "codex-prompts"
 version = "0.0.0"
 dependencies = [
- "anyhow",
  "codex-collaboration-mode-templates",
  "codex-context-fragments",
  "codex-execpolicy-rules",
- "codex-git-utils",
  "codex-guardian-context",
  "codex-protocol",
  "codex-protocol-test-support",

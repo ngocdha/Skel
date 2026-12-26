@@ -1888,7 +1888,7 @@ async fn turn_metadata_state_preserves_subagent_parent_after_git_enrichment() {
         }),
         /*thread_source*/ None,
         "turn-a".to_string(),
-        repo_path,
+        repo_path.clone(),
         &permission_profile,
         WindowsSandboxLevel::Disabled,
         /*enforce_managed_network*/ false,
@@ -1896,7 +1896,7 @@ async fn turn_metadata_state_preserves_subagent_parent_after_git_enrichment() {
         &model_info_from_slug("gpt-5.4"),
     ));
 
-    state.spawn_git_enrichment_task(Arc::default());
+    state.set_git_enrichment(TurnGitEnrichment::start(repo_path, Arc::default()));
     let json = wait_for_git_enrichment(&state).await;
 
     assert!(json.get("forked_from_thread_id").is_none());
@@ -1905,75 +1905,6 @@ async fn turn_metadata_state_preserves_subagent_parent_after_git_enrichment() {
         Some("66666666-6666-4666-8666-666666666666")
     );
     assert_eq!(json["subagent_kind"].as_str(), Some("thread_spawn"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn turn_metadata_state_coalesces_concurrent_git_enrichment() {
-    let (_temp_dir, repo_path) = create_clean_git_repo("repo").await;
-    let head = Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(&repo_path)
-        .output()
-        .await
-        .expect("git rev-parse HEAD");
-    let head = String::from_utf8(head.stdout)
-        .expect("commit hash")
-        .trim()
-        .to_string();
-    let permission_profile = PermissionProfile::read_only();
-    let state = Arc::new(TurnMetadataState::new(
-        "session-a".to_string(),
-        "thread-a".to_string(),
-        /*forked_from_thread_id*/ None,
-        /*parent_thread_id*/ None,
-        &SessionSource::Exec,
-        /*thread_source*/ None,
-        "turn-a".to_string(),
-        repo_path.clone(),
-        &permission_profile,
-        WindowsSandboxLevel::Disabled,
-        /*enforce_managed_network*/ false,
-        /*auto_review_enabled*/ false,
-        &model_info_from_slug("gpt-5.4"),
-    ));
-    let git_root_discovery = Arc::default();
-    let barrier = Arc::new(tokio::sync::Barrier::new(8));
-    let tasks = (0..8)
-        .map(|_| {
-            let state = Arc::clone(&state);
-            let barrier = Arc::clone(&barrier);
-            let git_root_discovery = Arc::clone(&git_root_discovery);
-            tokio::spawn(async move {
-                barrier.wait().await;
-                state.spawn_git_enrichment_task(git_root_discovery);
-                state
-                    .git_enrichment
-                    .lock()
-                    .expect("enrichment task lock")
-                    .task
-                    .as_ref()
-                    .expect("enrichment task")
-                    .abort_handle()
-                    .id()
-            })
-        })
-        .collect::<Vec<_>>();
-    let mut task_ids = Vec::new();
-    for task in tasks {
-        task_ids.push(task.await.expect("spawn task"));
-    }
-    assert!(task_ids.iter().all(|task_id| *task_id == task_ids[0]));
-
-    let json = wait_for_git_enrichment(state.as_ref()).await;
-    assert_eq!(
-        json["workspaces"],
-        serde_json::json!({
-            repo_path.to_string_lossy().as_ref(): {
-                "latest_git_commit_hash": head,
-                "has_changes": false,
-            }
-        })
-    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1995,7 +1926,10 @@ async fn dropping_turn_metadata_aborts_unused_git_enrichment() {
         &model_info_from_slug("gpt-5.4"),
     ));
     let weak_state = Arc::downgrade(&state);
-    state.spawn_git_enrichment_task(Arc::default());
+    state.set_git_enrichment(TurnGitEnrichment::start(
+        temp_dir.path().abs(),
+        Arc::default(),
+    ));
     let task = state
         .git_enrichment
         .lock()
@@ -2041,7 +1975,7 @@ async fn git_enrichment_discovers_the_repository_when_it_starts() {
     ));
     std::fs::rename(saved_git, repo_path.join(".git")).expect("restore Git metadata");
 
-    state.spawn_git_enrichment_task(Arc::default());
+    state.set_git_enrichment(TurnGitEnrichment::start(repo_path.clone(), Arc::default()));
     let metadata = wait_for_git_enrichment(&state).await;
     assert_eq!(
         metadata["workspaces"]
@@ -2065,7 +1999,7 @@ async fn turn_metadata_state_git_enrichment_cancellation_is_retryable_and_errors
         &SessionSource::Exec,
         /*thread_source*/ None,
         "turn-a".to_string(),
-        repo_path,
+        repo_path.clone(),
         &permission_profile,
         WindowsSandboxLevel::Disabled,
         /*enforce_managed_network*/ false,
@@ -2073,7 +2007,10 @@ async fn turn_metadata_state_git_enrichment_cancellation_is_retryable_and_errors
         &model_info_from_slug("gpt-5.4"),
     ));
     let git_root_discovery = Arc::default();
-    state.spawn_git_enrichment_task(Arc::clone(&git_root_discovery));
+    state.set_git_enrichment(TurnGitEnrichment::start(
+        repo_path.clone(),
+        Arc::clone(&git_root_discovery),
+    ));
     state.cancel_git_enrichment_task();
     assert!(
         state
@@ -2088,7 +2025,7 @@ async fn turn_metadata_state_git_enrichment_cancellation_is_retryable_and_errors
         .expect("cancelled git enrichment should unblock waiters");
     assert!(state.responses_metadata_template().workspaces.is_empty());
 
-    state.spawn_git_enrichment_task(git_root_discovery);
+    state.set_git_enrichment(TurnGitEnrichment::start(repo_path, git_root_discovery));
     let json = wait_for_git_enrichment(&state).await;
     assert_eq!(
         json["workspaces"].as_object().map(serde_json::Map::len),
@@ -2117,7 +2054,10 @@ async fn turn_metadata_state_git_enrichment_cancellation_is_retryable_and_errors
         /*auto_review_enabled*/ false,
         &model_info_from_slug("gpt-5.4"),
     ));
-    invalid_state.spawn_git_enrichment_task(Arc::default());
+    invalid_state.set_git_enrichment(TurnGitEnrichment::start(
+        invalid_repo.path().abs(),
+        Arc::default(),
+    ));
     invalid_state.admit_git_enrichment();
     tokio::time::timeout(
         Duration::from_secs(2),

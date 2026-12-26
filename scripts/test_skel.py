@@ -36,6 +36,7 @@ CRATES = [
     "codex-model-provider-info",
     "codex-models-manager",
     "codex-network-proxy",
+    "codex-prompts",
     "codex-protocol",
     "codex-rollout",
     "codex-rollout-trace",

@@ -14,11 +14,7 @@ async fn patch_approval_cancel_only_interrupts_its_requesting_turn() -> anyhow::
         SessionSource::Exec,
     )
     .await;
-    let dispatcher = tokio::spawn(submission_loop(
-        Arc::clone(&session),
-        Arc::clone(&first.config),
-        submissions,
-    ));
+    let dispatcher = tokio::spawn(submission_loop(Arc::clone(&session), submissions));
     let request_patch = |turn: Arc<TurnContext>| {
         let session = Arc::clone(&session);
         tokio::spawn(async move {

@@ -2074,7 +2074,7 @@ impl Session {
                     .features
                     .enabled(Feature::ConcurrentReasoningSummaries),
                 config.features.enabled(Feature::OutputTokenReplay),
-                attestation_provider.clone(),
+                attestation_provider,
                 thread_extension_data
                     .get::<crate::guardian::GuardianReviewerInference>()
                     .map_or_else(
@@ -2194,7 +2194,6 @@ impl Session {
                 live_thread: live_thread.clone(),
                 image_store,
                 thread_store: Arc::clone(&thread_store),
-                attestation_provider: attestation_provider.clone(),
                 time_provider,
                 model_client,
                 executed_tool_calls: executed_tool_calls.clone(),

@@ -139,6 +139,7 @@ impl CodeModeService {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn session_provider(&self) -> Arc<dyn CodeModeSessionProvider> {
         Arc::clone(&self.session_provider)
     }
