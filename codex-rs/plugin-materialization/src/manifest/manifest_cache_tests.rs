@@ -7,7 +7,24 @@ use codex_utils_path_uri::PathUri;
 use pretty_assertions::assert_eq;
 use std::cell::Cell;
 use std::sync::Mutex;
+use tracing::Dispatch;
+use tracing::subscriber::DefaultGuard;
+use tracing::subscriber::NoSubscriber;
 use tracing_test::internal::MockWriter;
+
+/// What this thread logs from here on, for as long as the guards live.
+fn captured_logs() -> (&'static Mutex<Vec<u8>>, (Dispatch, DefaultGuard)) {
+    // Keep a parallel test without a subscriber from caching these warnings as disabled.
+    let interest_cache_guard = Dispatch::new(NoSubscriber::default());
+    let buffer: &'static Mutex<Vec<u8>> = Box::leak(Box::new(Mutex::new(Vec::new())));
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(/*ansi*/ false)
+        .with_writer(MockWriter::new(buffer))
+        .finish();
+    let subscriber = tracing::subscriber::set_default(subscriber);
+    (buffer, (interest_cache_guard, subscriber))
+}
 
 #[test]
 fn repeated_revision_runs_parser_once_and_changes_run_it_again() {
@@ -45,13 +62,7 @@ fn repeated_revision_runs_parser_once_and_changes_run_it_again() {
 fn invalid_fields_warn_once_until_the_manifest_changes() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join(".codex-plugin/plugin.json");
-    let buffer: &'static Mutex<Vec<u8>> = Box::leak(Box::new(Mutex::new(Vec::new())));
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_ansi(/*ansi*/ false)
-        .with_writer(MockWriter::new(buffer))
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let (buffer, _guards) = captured_logs();
     let original =
         r#"{"name":"demo","interface":{"defaultPrompt":" ","composerIcon":"../outside.svg"}}"#;
     let changed = r#"{"name":"demo","description":"changed","interface":{"defaultPrompt":" ","composerIcon":"../outside.svg"}}"#;
@@ -248,13 +259,7 @@ fn store_clones_reuse_validation_but_independent_stores_warn_again() {
         r#"{"name":"demo","interface":{"defaultPrompt":" "}}"#,
     )
     .unwrap();
-    let buffer: &'static Mutex<Vec<u8>> = Box::leak(Box::new(Mutex::new(Vec::new())));
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_ansi(/*ansi*/ false)
-        .with_writer(MockWriter::new(buffer))
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let (buffer, _guards) = captured_logs();
     let store = PluginStore::new(directory.path().to_path_buf());
     let cloned_store = store.clone();
     let first = store.manifest_cache.load(&root).unwrap().manifest;
