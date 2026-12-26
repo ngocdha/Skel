@@ -1711,7 +1711,6 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "assert_matches",
- "async-channel",
  "base64 0.22.1",
  "bytes",
  "chrono",
@@ -1719,7 +1718,6 @@ dependencies = [
  "codex-http-client",
  "codex-protocol",
  "codex-utils-rustls-provider",
- "codex-utils-string",
  "codex-websocket-client",
  "eventsource-stream",
  "futures",
@@ -1732,14 +1730,12 @@ dependencies = [
  "schemars 0.8.22",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tokio-test",
  "tokio-tungstenite",
  "tokio-util",
  "tracing",
- "tracing-subscriber",
  "tungstenite",
  "url",
  "uuid",
@@ -3589,7 +3585,6 @@ dependencies = [
  "codex-utils-template",
  "pretty_assertions",
  "tracing",
- "whoami 1.6.1",
 ]
 
 [[package]]
@@ -12191,7 +12186,7 @@ dependencies = [
  "time",
  "tracing",
  "uuid",
- "whoami 2.1.2",
+ "whoami",
 ]
 
 [[package]]
@@ -13830,12 +13825,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wasite"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8dad83b4f25e74f184f64c43b150b91efe7647395b42289f38e50566d82855b"
-
-[[package]]
 name = "wasm-bindgen"
 version = "0.2.108"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -14023,17 +14012,6 @@ dependencies = [
  "env_home",
  "rustix",
  "winsafe",
-]
-
-[[package]]
-name = "whoami"
-version = "1.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d4a4db5077702ca3015d3d02d74974948aba2ad9e12ab7df718ee64ccd7e97d"
-dependencies = [
- "libredox",
- "wasite",
- "web-sys",
 ]
 
 [[package]]
