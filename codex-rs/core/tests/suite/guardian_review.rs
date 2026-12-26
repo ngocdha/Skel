@@ -3875,15 +3875,13 @@ text(await tools.exec_command({
 
 const SEND_MESSAGE_ARGS: &str = r#"{"target":"/root/missing","message":"Confirm receipt."}"#;
 
-#[test_case(MultiAgentVersion::V2, "send_message", SEND_MESSAGE_ARGS, true; "v2 send enabled")]
-#[test_case(MultiAgentVersion::V2, "send_message", SEND_MESSAGE_ARGS, false; "v2 send disabled")]
-#[test_case(MultiAgentVersion::V3, "stop_agent", r#"{"target":"/root/missing"}"#, true; "v3 stop enabled")]
+#[test_case(MultiAgentVersion::V2, "send_message", SEND_MESSAGE_ARGS; "v2 send")]
+#[test_case(MultiAgentVersion::V3, "stop_agent", r#"{"target":"/root/missing"}"#; "v3 stop")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn recorded_native_agent_review_requires_live_registration(
+async fn recorded_agent_call_review_requires_live_registration(
     version: MultiAgentVersion,
     name: &str,
     arguments: &str,
-    enabled: bool,
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
     let server = start_mock_server().await;
@@ -3896,16 +3894,13 @@ async fn recorded_native_agent_review_requires_live_registration(
             model.multi_agent_version = Some(version);
         })
         .with_config(move |config| {
-            for feature in [Feature::Collab, Feature::MultiAgentV2] {
-                config
-                    .features
-                    .enable(feature)
-                    .expect("enable multi-agent tools");
+            for feature in [
+                Feature::MultiAgentV2,
+                Feature::GuardianNativeMultiAgentHistory,
+            ] {
+                config.features.enable(feature).expect("enable feature");
             }
-            config
-                .features
-                .set_enabled(Feature::GuardianNativeMultiAgentHistory, enabled)
-                .expect("set the native agent review flag");
+            config.multi_agent_v2.disable_native_tools = true;
             config.multi_agent_v2.tool_namespace = Some("collaboration".to_owned());
             config.approvals_reviewer = ApprovalsReviewer::AutoReview;
             config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
@@ -3939,28 +3934,13 @@ async fn recorded_native_agent_review_requires_live_registration(
             &tokio_util::sync::CancellationToken::new(),
         )
         .await;
-    if enabled {
-        let result = result?;
-        assert_eq!(result.call_id, "recorded-call");
-        assert_eq!(result.assessment.rationale, "Requested action.");
-        let calls = mock.single_request().inputs_of_type("function_call");
-        let [reviewed] = calls.as_slice() else {
-            panic!("expected one reviewed function call, got {calls:?}");
-        };
-        for (field, expected) in call
-            .as_object()
-            .expect("recorded call must be a JSON object")
-        {
-            assert_eq!(&reviewed[field.as_str()], expected, "{field}");
-        }
-    } else {
-        let error = result.expect_err("disabled native review must reject the call");
-        assert!(matches!(
-            error.details(),
-            CodexErrorDetails::InvalidRequest(message) if message == "unsupported tool for direct review"
-        ));
-        assert!(mock.requests().is_empty());
-    }
+    let error = result.expect_err("a call without a registered tool must not be reviewed");
+    assert!(matches!(
+        error.details(),
+        CodexErrorDetails::InvalidRequest(message)
+            if message == "the requested tool is unavailable on this thread"
+    ));
+    assert!(mock.requests().is_empty());
     assert!(
         recorder
             .call_ids

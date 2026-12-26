@@ -130,6 +130,9 @@ async fn host_budget_context_refreshes_after_remote_compaction() -> Result<()> {
             configure_scenario_catalog(config);
             config.workspace_roots = vec![config.cwd.clone()];
             config.rollout_budget = Some(rollout_budget());
+            config.multi_agent_v2.disable_native_tools = true;
+            config.multi_agent_v2.root_agent_usage_hint_text =
+                Some("You are `/root`, the primary agent.".into());
             config
                 .features
                 .enable(Feature::MultiAgentV2)

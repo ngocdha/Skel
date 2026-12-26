@@ -1,14 +1,9 @@
 //! Exercises read overlap, ordered identities, and revision-aware history on cold agent resumes.
 
-use super::ROLE_MODEL;
-use super::ROLE_NAME;
-use super::body_contains;
-use super::configure_multi_agent_v2_with_role;
-use super::mount_root_collaboration_call;
-use super::request_has_input_type;
-use super::request_has_model;
 use anyhow::Context;
 use anyhow::Result;
+use codex_core::TurnStartOptions;
+use codex_core::config::Config;
 use codex_features::Feature;
 use codex_history::RolloutItem;
 use codex_protocol::ThreadId;
@@ -37,11 +32,13 @@ use codex_thread_store::ThreadStoreFuture;
 use codex_thread_store::ThreadStoreResult;
 use codex_thread_store::UpdateThreadMetadataParams;
 use core_test_support::responses::ev_completed;
-use core_test_support::responses::mount_sse_once_match;
+use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::sse;
 use core_test_support::responses::start_mock_server;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
+use core_test_support::workers::add_worker;
+use core_test_support::workers::send_task;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use std::any::Any;
@@ -210,57 +207,33 @@ impl ThreadStore for GatedChildMetadataStore {
     }
 }
 
-#[test_case::test_case(MultiAgentVersion::V2, "followup_task"; "v2")]
-#[test_case::test_case(MultiAgentVersion::V3, "send_message"; "v3")]
+fn configure_multi_agent_v2(config: &mut Config) {
+    for feature in [Feature::MultiAgentV2, Feature::Sqlite] {
+        config.features.enable(feature).expect("enable feature");
+    }
+    config.multi_agent_v2.max_concurrent_threads_per_session = 4;
+}
+
+#[test_case::test_case(MultiAgentVersion::V2; "v2")]
+#[test_case::test_case(MultiAgentVersion::V3; "v3")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cold_root_resume_overlaps_child_reads_and_applies_identities_in_graph_order(
     version: MultiAgentVersion,
-    followup_tool: &'static str,
 ) -> Result<()> {
     let server = start_mock_server().await;
-    let initial_url = format!("{}/v1", server.uri());
     let initial = test_codex()
         .with_model_info_override("gpt-5.5", move |model| {
             model.multi_agent_version = Some(version)
         })
-        .with_config(move |config| {
-            configure_multi_agent_v2_with_role(config, &initial_url);
-            config.multi_agent_v2.expose_spawn_agent_environment_ids = true;
-            config
-                .features
-                .enable(Feature::Sqlite)
-                .expect("enable SQLite");
-            config.multi_agent_v2.max_concurrent_threads_per_session = 4;
-        })
+        .with_config(configure_multi_agent_v2)
         .build_with_auto_env(&server)
         .await?;
     let root = initial.session_configured.thread_id;
 
-    for (name, prompt, call_id, task) in [
-        ("alpha", "start alpha", "spawn-alpha", "alpha child task"),
-        ("beta", "start beta", "spawn-beta", "beta child task"),
-        ("gamma", "start gamma", "spawn-gamma", "gamma child task"),
-    ] {
-        mount_root_collaboration_call(
-            &server,
-            prompt,
-            call_id,
-            "spawn_agent",
-            &json!({ "message": task, "task_name": name, "agent_type": ROLE_NAME, "fork_turns": "none", "environment_ids": [] })
-                .to_string(),
-        )
-        .await;
-        mount_sse_once_match(
-            &server,
-            move |request: &wiremock::Request| {
-                request_has_model(request, ROLE_MODEL)
-                    && request_has_input_type(request, "agent_message")
-                    && body_contains(request, task)
-            },
-            sse(vec![ev_completed(&format!("{call_id}-child"))]),
-        )
-        .await;
-        initial.submit_turn(prompt).await?;
+    mount_sse_once(&server, sse(vec![ev_completed("root")])).await;
+    initial.submit_turn("start the work").await?;
+    for name in ["alpha", "beta", "gamma"] {
+        add_worker(&initial, &initial.codex, name).await?;
     }
 
     let subtree = initial
@@ -277,10 +250,6 @@ async fn cold_root_resume_overlaps_child_reads_and_applies_identities_in_graph_o
     assert_eq!(ordered_children, vec![first, failed, last]);
     for child_id in [first, failed, last] {
         let child = initial.thread_manager.get_thread(child_id).await?;
-        wait_for_event(child.as_ref(), |event| {
-            matches!(event, EventMsg::TurnComplete(_))
-        })
-        .await;
         child.flush_rollout().await?;
         child.shutdown_and_wait().await?;
     }
@@ -309,17 +278,9 @@ async fn cold_root_resume_overlaps_child_reads_and_applies_identities_in_graph_o
     };
     let meta = store.read_session_meta(params).await?;
     assert_eq!((meta.id, meta.session_id), (failed, root.into()));
-    let resume_url = format!("{}/v1", server.uri());
     let mut resume_builder = test_codex()
         .with_thread_store(store)
-        .with_config(move |config| {
-            configure_multi_agent_v2_with_role(config, &resume_url);
-            config
-                .features
-                .enable(Feature::Sqlite)
-                .expect("enable SQLite");
-            config.multi_agent_v2.max_concurrent_threads_per_session = 4;
-        });
+        .with_config(configure_multi_agent_v2);
 
     let (resumed, ()) = tokio::try_join!(resume_builder.restart(&server, &initial), async {
         timeout(Duration::from_secs(10), async {
@@ -357,34 +318,18 @@ async fn cold_root_resume_overlaps_child_reads_and_applies_identities_in_graph_o
         .await?;
     let first_child = resumed.thread_manager.get_thread(first).await?;
     assert_eq!(first_child.multi_agent_version(), Some(version));
-    assert!(first_child.environment_selections().await.is_empty());
-    assert_eq!(
-        first_child
-            .thread_settings_snapshot()
-            .await
-            .spawn_environment_ids,
-        Some(Vec::new())
-    );
     assert!(resumed.thread_manager.get_thread(last).await.is_err());
     assert!(resumed.thread_manager.get_thread(failed).await.is_err());
 
-    mount_root_collaboration_call(
-        &server,
-        "continue restored child",
-        "resume-child",
-        followup_tool,
-        &json!({ "target": first.to_string(), "message": "continue after resume" }).to_string(),
+    let followup =
+        mount_sse_once(&server, sse(vec![ev_completed("restored-child-followup")])).await;
+    send_task(
+        &first_child,
+        "continue after resume",
+        TurnStartOptions::default(),
     )
-    .await;
-    let followup = mount_sse_once_match(
-        &server,
-        |request: &wiremock::Request| request_has_model(request, ROLE_MODEL),
-        sse(vec![ev_completed("restored-child-followup")]),
-    )
-    .await;
-    resumed.submit_turn("continue restored child").await?;
-    let child = first_child;
-    wait_for_event(child.as_ref(), |event| {
+    .await?;
+    wait_for_event(first_child.as_ref(), |event| {
         matches!(event, EventMsg::TurnComplete(_))
     })
     .await;

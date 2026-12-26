@@ -15,17 +15,11 @@ Settings:
   stream: true
   text: {"verbosity":"low"}
   tool_choice: "auto"
-  tools (6; hash=a54b89ebebe7e655):
+  tools (6; hash=3dfef145727d7ec4):
     - function/exec_command: Runs a command in a PTY, returning output or a session ID for ongoing interaction.; args=[cmd, justification, login, max_output_tokens, prefix_rule, sandbox_permissions, shell, tty, workdir, yield_time_ms]; hash=24f4b6739dd5d940
     - function/write_stdin: Writes characters to an existing unified exec session and returns recent output.; args=[chars, max_output_tokens, session_id, yield_time_ms]; hash=7fb62d8a3e2df4e2
     - function/view_image: View a local image file from the filesystem when visual inspection is needed. Use this for images...; args=[path]; hash=1908de9c0be7118a
-    - namespace/collaboration: Tools for spawning and managing sub-agents.; hash=1658c50e022e1807
-      - function/followup_task
-      - function/interrupt_agent
-      - function/list_agents
-      - function/send_message
-      - function/spawn_agent
-      - function/wait_agent
+    - function/list_agent_models: List currently available spawn_agent models, descriptions, supported reasoning efforts, defaults,...; args=[]; hash=dbf997f288246fa8
     - tool_search: # Tool discovery  Searches over deferred tool metadata with BM25 and exposes matching tools for t...; args=[limit, query]; hash=b573ed69c0b0e6c7
     - web_search; hash=f103e327c6870a46
 -- request 1 (turn) --
@@ -36,14 +30,11 @@ Settings:
     [02] <tools>
         Deferred tool namespaces:
         - message_user: Ask the user questions.
+        - multi_agent_v1: Tools for spawning and managing sub-agents.
         </tools>
-02:message/developer:
-    <MULTI_AGENT_ROLE>
-03:message/developer:
-    <MULTI_AGENT_MODE>
-04:message/user:
+02:message/user:
     <ENVIRONMENT_CONTEXT>
-05:message/user:
+03:message/user:
     Check the configuration.
 -- request 2 (compaction) --
-06:compaction_trigger
+04:compaction_trigger

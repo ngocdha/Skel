@@ -618,6 +618,8 @@ async fn queue_only_agent_mail_wakes_root_with_previous_turn_context(
     };
     wait_for_turn_complete(&test.codex).await;
     if reload {
+        // Agents must be on for the recorded version to survive the restart.
+        builder = builder.with_config(|config| config.agents_enabled = true);
         if let Some(url) = test.executor_environment().exec_server_url() {
             builder = builder.with_exec_server_url(url);
         }
@@ -762,102 +764,6 @@ async fn queue_only_agent_mail_wakes_root_with_previous_turn_context(
         (Some("composer"), Some("new-parent"), Some("new-root")),
     );
     Ok(())
-}
-
-#[derive(Clone, Copy)]
-enum WaitInput {
-    UserSteer,
-    PendingInjection,
-    LiveInjection,
-}
-
-#[test_case(WaitInput::UserSteer; "user_steer")]
-#[test_case(WaitInput::PendingInjection; "already_pending_injection")]
-#[test_case(WaitInput::LiveInjection; "injection_while_waiting")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn input_interrupts_wait_agent_and_is_sent_in_follow_up_request(input: WaitInput) {
-    const WAIT_CALL_ID: &str = "wait-call";
-    const INITIAL_PROMPT: &str = "wait for an agent";
-    const STEER_PROMPT: &str = "stop waiting and continue";
-    const MULTI_AGENT_V2_NAMESPACE: &str = "collaboration";
-
-    let (release_wait, wait_gate) = oneshot::channel();
-    let first_chunks = vec![
-        chunk(ev_response_created("resp-1")),
-        gated_chunk(
-            wait_gate,
-            vec![
-                ev_function_call_with_namespace(
-                    WAIT_CALL_ID,
-                    MULTI_AGENT_V2_NAMESPACE,
-                    "wait_agent",
-                    r#"{"timeout_ms":10000}"#,
-                ),
-                ev_completed("resp-1"),
-            ],
-        ),
-    ];
-    let (server, _completions) =
-        start_streaming_sse_server(vec![first_chunks, response_completed_chunks("resp-2")]).await;
-    let codex = test_codex()
-        .with_model("gpt-5.4")
-        .with_config(|config| {
-            config
-                .features
-                .enable(Feature::MultiAgentV2)
-                .expect("test config should allow feature update");
-        })
-        .build_with_streaming_server(&server)
-        .await
-        .expect("build Codex test session")
-        .codex;
-
-    submit_user_input(&codex, INITIAL_PROMPT).await;
-    server.wait_for_request_count(/*count*/ 1).await;
-    if matches!(input, WaitInput::PendingInjection) {
-        // Hold the tool call until the injection and its activity signal are queued.
-        codex
-            .inject_if_running(vec![responses::user_message_item(STEER_PROMPT)])
-            .await
-            .expect("inject into active turn");
-    }
-    release_wait.send(()).expect("release wait tool call");
-    wait_for_event(&codex, |event| {
-        matches!(event, EventMsg::CollabWaitingBegin(_))
-    })
-    .await;
-
-    match input {
-        WaitInput::UserSteer => steer_user_input(&codex, STEER_PROMPT).await,
-        WaitInput::LiveInjection => codex
-            .inject_if_running(vec![responses::user_message_item(STEER_PROMPT)])
-            .await
-            .expect("inject into active turn"),
-        WaitInput::PendingInjection => {}
-    }
-    wait_for_turn_complete(&codex).await;
-
-    let requests = server.requests().await;
-    assert_eq!(requests.len(), 2);
-    let second: Value = from_slice(&requests[1]).expect("parse second request");
-    let relevant_user_input = message_input_texts(&second, "user")
-        .into_iter()
-        .filter(|text| text == INITIAL_PROMPT || text == STEER_PROMPT)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        relevant_user_input,
-        vec![INITIAL_PROMPT.to_string(), STEER_PROMPT.to_string()]
-    );
-    let wait_output = function_call_output_text(&second, WAIT_CALL_ID).expect("wait_agent output");
-    assert_eq!(
-        serde_json::from_str::<Value>(wait_output).expect("parse wait_agent output"),
-        json!({
-            "message": "Wait interrupted by new input.",
-            "timed_out": false,
-        })
-    );
-
-    server.shutdown().await;
 }
 
 #[test_case(true, InputWaitOutcome::Steered; "already_pending")]
@@ -1134,6 +1040,13 @@ async fn host_input_wait_observes_activity_after_original_turn_ends(
     let _ = release_second.send(());
     server.shutdown().await;
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum WaitInput {
+    UserSteer,
+    PendingInjection,
+    LiveInjection,
 }
 
 #[test_case(WaitInput::UserSteer; "user_steer")]

@@ -44,11 +44,11 @@ use tokio::time::sleep;
 const CHILD_MODEL: &str = "test-multi-agent-child";
 const ROOT_MODEL: &str = "test-multi-agent-root";
 const ROOT_PROMPT: &str = "spawn a child";
-const MULTI_AGENT_V2_NAMESPACE: &str = "collaboration";
 const UNSUPPORTED_CODE_MODE_WARNING: &str = "does not advertise Code Mode support";
 
 struct RemoteModelResponse {
     body: Value,
+    multi_agent_version: Option<MultiAgentVersion>,
     warnings: Vec<String>,
 }
 
@@ -155,6 +155,7 @@ async fn response_for_remote_model(
 
     Ok(RemoteModelResponse {
         body: response_mock.single_request().body_json(),
+        multi_agent_version: test.codex.multi_agent_version(),
         warnings,
     })
 }
@@ -362,7 +363,7 @@ async fn multi_agent_config_precedence_overrides_remote_model_selector() -> Resu
 
     let mut v2_model = remote_model("test-multi-agent-v2");
     v2_model.multi_agent_version = Some(MultiAgentVersion::V2);
-    let disabled_body = response_body_for_remote_model(v2_model, |config| {
+    let disabled = response_for_remote_model(v2_model, |config| {
         config.agents_enabled = false;
         config
             .features
@@ -374,19 +375,15 @@ async fn multi_agent_config_precedence_overrides_remote_model_selector() -> Resu
             .expect("test config should allow feature update");
     })
     .await?;
-    assert!(tool_names(&disabled_body).iter().all(|name| !matches!(
-        name.as_str(),
-        "multi_agent_v1"
-            | MULTI_AGENT_V2_NAMESPACE
-            | "spawn_agent"
-            | "send_message"
-            | "wait_agent"
-            | "list_agents"
-    )));
+    assert_eq!(
+        disabled.multi_agent_version,
+        Some(MultiAgentVersion::Disabled)
+    );
 
     let mut v1_model = remote_model("test-multi-agent-v1");
     v1_model.multi_agent_version = Some(MultiAgentVersion::V1);
-    let v1_body = response_body_for_remote_model(v1_model, |config| {
+    let v1 = response_for_remote_model(v1_model, |config| {
+        config.agents_enabled = true;
         config
             .features
             .enable(Feature::Collab)
@@ -397,11 +394,11 @@ async fn multi_agent_config_precedence_overrides_remote_model_selector() -> Resu
             .expect("test config should allow feature update");
     })
     .await?;
-    assert!(tool_names(&v1_body).contains(&"multi_agent_v1".to_string()));
+    assert_eq!(v1.multi_agent_version, Some(MultiAgentVersion::V1));
 
     let mut disabled_model = remote_model("test-multi-agent-disabled");
     disabled_model.multi_agent_version = Some(MultiAgentVersion::Disabled);
-    let v2_body = response_body_for_remote_model(disabled_model, |config| {
+    let v2 = response_for_remote_model(disabled_model, |config| {
         config.agents_enabled = false;
         config
             .features
@@ -409,13 +406,13 @@ async fn multi_agent_config_precedence_overrides_remote_model_selector() -> Resu
             .expect("test config should allow feature update");
     })
     .await?;
-    assert!(tool_names(&v2_body).contains(&MULTI_AGENT_V2_NAMESPACE.to_string()));
+    assert_eq!(v2.multi_agent_version, Some(MultiAgentVersion::V2));
 
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn migrating_only_the_project_agent_setting_preserves_v1_tools() -> Result<()> {
+async fn migrating_only_the_project_agent_setting_preserves_v1() -> Result<()> {
     skip_if_no_network!(Ok(()));
     let home = TempDir::new()?;
     let project = TempDir::new()?;
@@ -438,62 +435,62 @@ async fn migrating_only_the_project_agent_setting_preserves_v1_tools() -> Result
             })
     };
     let migrated = "[agents]\nenabled = true";
-    for (project_settings, builder, model_version, expected_namespace) in [
-        ("", config(), None, None),
+    for (project_settings, builder, model_version, expected) in [
+        ("", config(), None, MultiAgentVersion::Disabled),
         (
             "[features]\nmulti_agent = true",
             config(),
             None,
-            Some("multi_agent_v1"),
+            MultiAgentVersion::V1,
         ),
-        (migrated, config(), None, Some("multi_agent_v1")),
+        (migrated, config(), None, MultiAgentVersion::V1),
         (
             "[features]\nmulti_agent = true",
             config().cli_overrides(vec![("features.collab".to_string(), true.into())]),
             None,
-            Some("multi_agent_v1"),
+            MultiAgentVersion::V1,
         ),
         (
             migrated,
             config().cli_overrides(vec![("features.collab".to_string(), true.into())]),
             None,
-            Some("multi_agent_v1"),
+            MultiAgentVersion::V1,
         ),
         (
             "[agents]\nenabled = true\n[features]\ncollab = true",
             config(),
             None,
-            Some("multi_agent_v1"),
+            MultiAgentVersion::V1,
         ),
         (
             "[agents]\nenabled = true\n[features]\ncollab = false",
             config(),
             None,
-            None,
+            MultiAgentVersion::Disabled,
         ),
         (
             migrated,
             config().cli_overrides(vec![("features.collab".to_string(), false.into())]),
             None,
-            None,
+            MultiAgentVersion::Disabled,
         ),
         (
             migrated,
             config(),
             Some(MultiAgentVersion::V2),
-            Some(MULTI_AGENT_V2_NAMESPACE),
+            MultiAgentVersion::V2,
         ),
         (
             "[agents]\nenabled = true\n[features]\nmulti_agent = false",
             config(),
             None,
-            None,
+            MultiAgentVersion::Disabled,
         ),
         (
             migrated,
             config().cli_overrides(vec![("features.multi_agent".to_string(), false.into())]),
             None,
-            None,
+            MultiAgentVersion::Disabled,
         ),
         (
             migrated,
@@ -503,14 +500,14 @@ async fn migrating_only_the_project_agent_setting_preserves_v1_tools() -> Result
                 ),
             ),
             None,
-            None,
+            MultiAgentVersion::Disabled,
         ),
     ] {
         std::fs::write(project_dir.join(CONFIG_TOML_FILE), project_settings)?;
         let mut loaded = builder.build().await?;
         let mut model = remote_model("project-agent-selector");
         model.multi_agent_version = model_version;
-        let body = response_body_for_remote_model(model, move |fixture| {
+        let response = response_for_remote_model(model, move |fixture| {
             // Use the real layered config with the fixture's model and mock transport.
             loaded.model = fixture.model.clone();
             loaded.model_provider = fixture.model_provider.clone();
@@ -518,18 +515,9 @@ async fn migrating_only_the_project_agent_setting_preserves_v1_tools() -> Result
             *fixture = loaded;
         })
         .await?;
-        let agent_tools: Vec<_> = tool_names(&body)
-            .into_iter()
-            .filter(|name| {
-                matches!(
-                    name.as_str(),
-                    "multi_agent_v1" | MULTI_AGENT_V2_NAMESPACE | "spawn_agent"
-                )
-            })
-            .collect();
         assert_eq!(
-            agent_tools,
-            expected_namespace.into_iter().collect::<Vec<_>>(),
+            response.multi_agent_version,
+            Some(expected),
             "project config: {project_settings:?}, model: {model_version:?}"
         );
     }
@@ -560,7 +548,7 @@ async fn remote_multi_agent_selector_uses_model_selected_before_first_turn(
         },
     )
     .await;
-    let response_mock = mount_sse_once(
+    mount_sse_once(
         &server,
         sse(vec![
             ev_response_created("resp-1"),
@@ -573,6 +561,7 @@ async fn remote_multi_agent_selector_uses_model_selected_before_first_turn(
     let mut builder = test_codex()
         .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
         .with_config(move |config| {
+            config.agents_enabled = true;
             config.model = Some(ROOT_MODEL.to_string());
             if enable_v2 {
                 config
@@ -616,15 +605,8 @@ async fn remote_multi_agent_selector_uses_model_selected_before_first_turn(
         (
             models_mock.requests().len(),
             test.codex.multi_agent_version(),
-            tool_names(
-                &response_mock
-                    .last_request()
-                    .expect("expected response request")
-                    .body_json(),
-            )
-            .contains(&MULTI_AGENT_V2_NAMESPACE.to_string()),
         ),
-        (1, Some(version), true)
+        (1, Some(version))
     );
 
     Ok(())

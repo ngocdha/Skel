@@ -3,27 +3,26 @@ use std::time::Duration;
 use anyhow::Result;
 use codex_core::PromptCacheKey;
 use codex_core::StartThreadOptions;
+use codex_core::TurnStartOptions;
 use codex_features::Feature;
 use codex_login::CodexAuth;
 use codex_protocol::protocol::TurnEnvironmentSelection;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
-use core_test_support::responses::ev_function_call_with_namespace;
-use core_test_support::responses::ev_response_created;
 use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::mount_sse_once_match;
 use core_test_support::responses::sse;
 use core_test_support::responses::start_mock_server;
 use core_test_support::test_codex::TestCodex;
 use core_test_support::test_codex::test_codex;
+use core_test_support::workers::add_worker;
+use core_test_support::workers::send_task;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
 
 const ROOT_PROMPT: &str = "delegate the cache audit";
 const CHILD_TASK: &str = "inspect the repository";
-const SPAWN_CALL_ID: &str = "spawn-worker";
-const COLLABORATION_NAMESPACE: &str = "collaboration";
 
 async fn start_with_prompt_cache_key(test: &mut TestCodex, policy: PromptCacheKey) -> Result<()> {
     let thread = test
@@ -86,40 +85,13 @@ async fn prompt_cache_key_policy_applies_across_turns(policy: PromptCacheKey) ->
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn api_key_subagent_inherits_prompt_cache_key_policy(policy: PromptCacheKey) -> Result<()> {
     let server = start_mock_server().await;
-    let spawn_args = serde_json::to_string(&json!({
-        "message": CHILD_TASK,
-        "task_name": "worker",
-    }))?;
-    let root_request = mount_sse_once(
-        &server,
-        sse(vec![
-            ev_response_created("root-response-1"),
-            ev_function_call_with_namespace(
-                SPAWN_CALL_ID,
-                COLLABORATION_NAMESPACE,
-                "spawn_agent",
-                &spawn_args,
-            ),
-            ev_completed("root-response-1"),
-        ]),
-    )
-    .await;
+    let root_request = mount_sse_once(&server, sse(vec![ev_completed("root")])).await;
     let child_request = mount_sse_once_match(
         &server,
         wiremock::matchers::header("x-openai-subagent", "collab_spawn"),
         sse(vec![
-            ev_response_created("child-response"),
             ev_assistant_message("child-message", "inspection complete"),
             ev_completed("child-response"),
-        ]),
-    )
-    .await;
-    mount_sse_once(
-        &server,
-        sse(vec![
-            ev_response_created("root-response-2"),
-            ev_assistant_message("root-message", "worker finished"),
-            ev_completed("root-response-2"),
         ]),
     )
     .await;
@@ -127,10 +99,6 @@ async fn api_key_subagent_inherits_prompt_cache_key_policy(policy: PromptCacheKe
     let mut builder = test_codex()
         .with_auth(CodexAuth::from_api_key("dummy"))
         .with_config(|config| {
-            config
-                .features
-                .enable(Feature::Collab)
-                .expect("test config should allow feature update");
             config
                 .features
                 .enable(Feature::MultiAgentV2)
@@ -141,6 +109,8 @@ async fn api_key_subagent_inherits_prompt_cache_key_policy(policy: PromptCacheKe
     let expected_session_id = test.session_configured.session_id.to_string();
     let expected_cache_key = expected_prompt_cache_key(&policy, &expected_session_id);
     test.submit_turn(ROOT_PROMPT).await?;
+    let worker = add_worker(&test, &test.codex, "worker").await?;
+    send_task(&worker, CHILD_TASK, TurnStartOptions::default()).await?;
 
     let root_request = root_request.single_request();
     let root_thread_id = root_request.header("thread-id").expect("root thread ID");

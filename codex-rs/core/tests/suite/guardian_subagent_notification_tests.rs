@@ -19,6 +19,8 @@ use core_test_support::ThreadIdle;
 use core_test_support::responses::received_responses_requests;
 use core_test_support::streaming_sse::StreamingSseChunk;
 use core_test_support::streaming_sse::start_streaming_sse_server;
+use core_test_support::workers::add_worker;
+use core_test_support::workers::send_task;
 use futures::future::BoxFuture;
 use pretty_assertions::assert_eq;
 use std::sync::Arc;
@@ -79,11 +81,7 @@ async fn guardian_circuit_breaker_notifies_parent(action: CircuitBreakAction) ->
         })
         .with_extensions(Arc::new(extensions.build()))
         .with_config(move |config| {
-            for feature in [
-                Feature::Collab,
-                Feature::MultiAgentV2,
-                Feature::GuardianApproval,
-            ] {
+            for feature in [Feature::MultiAgentV2, Feature::GuardianApproval] {
                 config
                     .features
                     .enable(feature)
@@ -110,25 +108,6 @@ async fn guardian_circuit_breaker_notifies_parent(action: CircuitBreakAction) ->
                     && body["client_metadata"]["x-openai-subagent"] != "guardian"
             })
     };
-    let spawn = mount_sse_once_match(
-        &server,
-        is_root,
-        sse(vec![
-            ev_function_call_with_namespace(
-                SPAWN_CALL_ID,
-                MULTI_AGENT_V2_NAMESPACE,
-                "spawn_agent",
-                &json!({
-                    "task_name": "worker", "fork_turns": "none", "message": "Run the checks."
-                })
-                .to_string(),
-            ),
-            ev_completed("spawn-worker"),
-        ]),
-    )
-    .await;
-    let parent_idle =
-        mount_sse_once_match(&server, is_root, sse(vec![ev_completed("parent-idle")])).await;
     let mut calls = Vec::new();
     let mut reviews = Vec::new();
     for call in ["first", "second", "third"] {
@@ -187,11 +166,9 @@ async fn guardian_circuit_breaker_notifies_parent(action: CircuitBreakAction) ->
         .mount(&server)
         .await;
 
-    test.submit_text_turn("Spawn a worker to run the checks.")
-        .await?;
-    ThreadIdle::wait(&test.codex).await;
-    let worker_id = test.codex.resolve_agent_reference("/root/worker").await?;
-    let worker = test.thread_manager.get_thread(worker_id).await?;
+    let worker = add_worker(&test, &test.codex, "worker").await?;
+    let worker_id = worker.startup_metadata().thread_id;
+    send_task(&worker, "Run the checks.", TurnStartOptions::default()).await?;
     let warning = wait_for_event_match(&worker, |event| match event {
         EventMsg::GuardianWarning(warning) if warning.message.contains("3 consecutive") => {
             Some(warning.message.clone())
@@ -278,14 +255,6 @@ async fn guardian_circuit_breaker_notifies_parent(action: CircuitBreakAction) ->
         strip_response_item_ids_from_json(strip_metadata_from_json(json!(messages))),
         json!(expected),
     );
-    assert_eq!(
-        spawn.single_request().body_json()["client_metadata"]["thread_id"],
-        json!(root)
-    );
-    assert!(parent_idle.requests().iter().any(|request| {
-        request.body_json()["client_metadata"]["thread_id"] == json!(root)
-            && request.function_call_output(SPAWN_CALL_ID)["output"].is_string()
-    }));
     assert_eq!(
         reviews
             .iter()

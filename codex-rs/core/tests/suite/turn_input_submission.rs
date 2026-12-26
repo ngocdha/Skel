@@ -646,6 +646,7 @@ async fn host_drain_rejects_turn_start_paths_without_recording_input(
         })
         .with_extensions(Arc::new(extensions.build()))
         .with_config(|config| {
+            config.agents_enabled = true;
             config
                 .features
                 .disable(Feature::MultiAgentV2)

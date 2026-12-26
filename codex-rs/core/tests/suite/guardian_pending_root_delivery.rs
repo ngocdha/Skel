@@ -40,7 +40,6 @@ async fn confirmed_root_delivery_refreshes_pending_worker_allow(
     })
     .await?;
     let root = test.session_configured.thread_id;
-    let mut created_threads = test.thread_manager.subscribe_thread_created();
     let output_file = test.workspace_path_uri("refreshed-worker-allow.txt")?;
 
     mount_sse_once_match(
@@ -48,25 +47,7 @@ async fn confirmed_root_delivery_refreshes_pending_worker_allow(
         move |request: &wiremock::Request| {
             is_root_request(request, root) && contains_text(request, INITIAL_PROMPT)
         },
-        sse(vec![
-            ev_function_call_with_namespace(
-                SPAWN_CALL_ID,
-                "collaboration",
-                "spawn_agent",
-                &json!({"message": INITIAL_TASK, "task_name": "worker"}).to_string(),
-            ),
-            ev_completed("root-spawn"),
-        ]),
-    )
-    .await;
-    mount_sse_once_match(
-        &server,
-        move |request: &wiremock::Request| {
-            is_root_request(request, root)
-                && has_call_output(request, SPAWN_CALL_ID)
-                && !has_call_output(request, MESSAGE_CALL_ID)
-        },
-        sse(vec![ev_completed("root-spawned")]),
+        sse(vec![ev_completed("root-delegated")]),
     )
     .await;
     mount_sse_once_match(
@@ -168,10 +149,8 @@ async fn confirmed_root_delivery_refreshes_pending_worker_allow(
     .await;
 
     test.submit_text_turn(INITIAL_PROMPT).await?;
-    let worker = test
-        .thread_manager
-        .get_thread(created_threads.recv().await?)
-        .await?;
+    let worker = add_worker(&test, &test.codex, "worker").await?;
+    send_task(&worker, INITIAL_TASK, TurnStartOptions::default()).await?;
     release_worker.send(()).expect("release worker review");
     tokio::time::timeout(
         Duration::from_secs(/*secs*/ 10),

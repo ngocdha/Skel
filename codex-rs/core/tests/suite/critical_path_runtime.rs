@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use codex_core::StartThreadOptions;
 use codex_core::TurnInputRequest;
+use codex_core::TurnStartOptions;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::IsolatedSessionExtensions;
@@ -17,7 +18,6 @@ use codex_protocol::AgentPath;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InterAgentCommunication;
 use codex_protocol::protocol::InternalSessionSource;
-use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::SubAgentSource;
@@ -32,6 +32,8 @@ use codex_tools::ToolSpec;
 use core_test_support::responses;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
+use core_test_support::workers::add_worker;
+use core_test_support::workers::send_task;
 use pretty_assertions::assert_eq;
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc;
@@ -51,11 +53,24 @@ enum CaptureSource {
     MemoryConsolidation,
 }
 
+/// The `timing_gate` tool reports each call, then holds it until a permit is released.
 #[derive(Clone)]
-struct GatedTool {
+pub(super) struct GatedTool {
     admission: Admission,
     entered: mpsc::UnboundedSender<(String, Instant)>,
-    release: Arc<Semaphore>,
+    pub(super) release: Arc<Semaphore>,
+}
+
+impl GatedTool {
+    pub(super) fn serial() -> (Self, mpsc::UnboundedReceiver<(String, Instant)>) {
+        let (entered, entries) = mpsc::unbounded_channel();
+        let gate = Self {
+            admission: Admission::Serial,
+            entered,
+            release: Arc::new(Semaphore::new(/* permits */ 0)),
+        };
+        (gate, entries)
+    }
 }
 
 impl ToolContributor for GatedTool {
@@ -349,32 +364,25 @@ enum AgentMessageTiming {
     DuringTurn,
 }
 
-#[test_case::test_case(true, AgentMessageTiming::InitialOnly; "initial_spawn_input")]
+#[test_case::test_case(true, AgentMessageTiming::InitialOnly; "initial_input")]
 #[test_case::test_case(true, AgentMessageTiming::DuringTurn; "midturn_message")]
 #[test_case::test_case(false, AgentMessageTiming::InitialOnly; "gate_disabled")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn spawned_child_has_independent_timing_and_parent_wait_is_tools(
+async fn worker_turn_has_its_own_timing(
     critical_path_timing: bool,
     message_timing: AgentMessageTiming,
 ) -> anyhow::Result<()> {
     let server = responses::start_mock_server().await;
-    let (entered, mut entries) = mpsc::unbounded_channel();
-    let gate = GatedTool {
-        admission: Admission::Serial,
-        entered,
-        release: Arc::new(Semaphore::new(/* permits */ 0)),
-    };
+    let (gate, mut entries) = GatedTool::serial();
     let mut extensions = ExtensionRegistryBuilder::new();
     extensions.tool_contributor(Arc::new(gate.clone()));
     let test = test_codex()
         .with_extensions(Arc::new(extensions.build()))
-        .with_model_info_override("test-gpt-5.1-codex", |model| {
-            model.multi_agent_version = Some(MultiAgentVersion::V2);
-        })
         .with_config(move |config| {
-            for feature in [Feature::Collab, Feature::MultiAgentV2] {
-                config.features.enable(feature).expect("enable multi-agent");
-            }
+            config
+                .features
+                .enable(Feature::MultiAgentV2)
+                .expect("enable multi-agent");
             if critical_path_timing {
                 config
                     .features
@@ -394,53 +402,11 @@ async fn spawned_child_has_independent_timing_and_parent_wait_is_tools(
         .build_with_auto_env(&server)
         .await?;
     let root_id = test.session_configured.thread_id;
-    let is_root = move |request: &wiremock::Request| {
-        request
-            .body_json::<serde_json::Value>()
-            .is_ok_and(|body| body["client_metadata"]["thread_id"] == serde_json::json!(root_id))
-    };
     let is_child = move |request: &wiremock::Request| {
         request.body_json::<serde_json::Value>().is_ok_and(|body| {
             body["client_metadata"]["x-codex-parent-thread-id"] == serde_json::json!(root_id)
         })
     };
-    responses::mount_sse_once_match(
-        &server,
-        is_root,
-        responses::sse(vec![
-            responses::ev_function_call_with_namespace(
-                "spawn-worker",
-                "collaboration",
-                "spawn_agent",
-                r#"{"task_name":"worker","fork_turns":"none","message":"Run the timing gate."}"#,
-            ),
-            responses::ev_completed("root-spawn"),
-        ]),
-    )
-    .await;
-    responses::mount_sse_once_match(
-        &server,
-        is_root,
-        responses::sse(vec![
-            responses::ev_function_call_with_namespace(
-                "wait-worker",
-                "collaboration",
-                "wait_agent",
-                "{}",
-            ),
-            responses::ev_completed("root-wait"),
-        ]),
-    )
-    .await;
-    responses::mount_sse_once_match(
-        &server,
-        is_root,
-        responses::sse(vec![
-            responses::ev_assistant_message("root-answer", "Worker started."),
-            responses::ev_completed("root-done"),
-        ]),
-    )
-    .await;
     let child_input = responses::mount_sse_once_match(
         &server,
         is_child,
@@ -459,7 +425,7 @@ async fn spawned_child_has_independent_timing_and_parent_wait_is_tools(
         .and(wiremock::matchers::path_regex(".*/responses$"))
         .and(is_child)
         .respond_with(move |request: &wiremock::Request| {
-            // The child is sampling and the parent is waiting until this response is sent.
+            // The child is sampling until this response is sent.
             let start = Instant::now();
             let response = wiremock::ResponseTemplate::new(/* status_code */ 200)
                 .insert_header("content-type", "text/event-stream")
@@ -479,16 +445,9 @@ async fn spawned_child_has_independent_timing_and_parent_wait_is_tools(
         .up_to_n_times(/* n */ 1)
         .mount(&server)
         .await;
-    let mut created = test.thread_manager.subscribe_thread_created();
+    let child = add_worker(&test, &test.codex, "worker").await?;
     let start = Instant::now();
-    test.codex
-        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-            text: "Spawn a worker.".into(),
-            text_elements: Vec::new(),
-        }]))
-        .await?;
-    let child_id = tokio::time::timeout(Duration::from_secs(20), created.recv()).await??;
-    let child = test.thread_manager.get_thread(child_id).await?;
+    send_task(&child, "Run the timing gate.", TurnStartOptions::default()).await?;
     let (call_id, _) = tokio::time::timeout(Duration::from_secs(20), entries.recv())
         .await?
         .expect("child tool should enter");
@@ -524,12 +483,6 @@ async fn spawned_child_has_independent_timing_and_parent_wait_is_tools(
         })
         .await;
     }
-    wait_for_event(&test.codex, |event| matches!(event,
-        EventMsg::ItemStarted(event) if matches!(&event.item, codex_protocol::items::TurnItem::CollabAgentToolCall(item) if item.id == "wait-worker")
-    )).await;
-    let observe_parent = codex_core::test_support::observe_turn_timing(&test.codex)
-        .await
-        .expect("waiting parent");
     gate.release.add_permits(/* n */ 1);
     wait_for_event(&child, |event| matches!(event, EventMsg::TurnComplete(_))).await;
     let end = Instant::now();
@@ -560,22 +513,6 @@ async fn spawned_child_has_independent_timing_and_parent_wait_is_tools(
             inference + review + tools + overhead + unknown,
             end.duration_since(start)
         );
-    } else {
-        assert_eq!(observe(start, end), None);
-    }
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
-    let parent_end = Instant::now();
-    let parent_path = observe_parent(start, parent_end);
-    assert_eq!(parent_path.is_some(), critical_path_timing);
-    if let Some([inference, review, tools, overhead, unknown]) = parent_path {
-        assert_eq!(unknown, Duration::ZERO);
-        assert_eq!(
-            inference + review + tools + overhead + unknown,
-            parent_end.duration_since(start)
-        );
         let sampling = sampling_end.duration_since(sampling_start);
         assert!(sampling > Duration::ZERO);
         assert_eq!(
@@ -588,16 +525,8 @@ async fn spawned_child_has_independent_timing_and_parent_wait_is_tools(
                 Duration::ZERO
             ])
         );
-        assert_eq!(
-            observe_parent(sampling_start, sampling_end),
-            Some([
-                Duration::ZERO,
-                Duration::ZERO,
-                sampling,
-                Duration::ZERO,
-                Duration::ZERO
-            ])
-        );
+    } else {
+        assert_eq!(observe(start, end), None);
     }
     child.shutdown_and_wait().await?;
     test.codex.shutdown_and_wait().await?;

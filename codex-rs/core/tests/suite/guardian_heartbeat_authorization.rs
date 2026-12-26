@@ -22,50 +22,24 @@ async fn heartbeat_keeps_user_restriction_after_status_questions(
     let test = test_codex()
         .with_extensions(Arc::new(extensions.build()))
         .with_config(|config| {
-            for feature in [
-                Feature::Collab,
-                Feature::MultiAgentV2,
-                Feature::GuardianRootHandoffContext,
-            ] {
+            for feature in [Feature::MultiAgentV2, Feature::GuardianRootHandoffContext] {
                 config.features.enable(feature).expect("enable feature");
             }
         })
         .build_with_auto_env(&server)
         .await?;
-    let root_id = test.session_configured.thread_id;
-    let mut created = test.thread_manager.subscribe_thread_created();
-    mount_sse_once(
-        &server,
-        sse(vec![
-            ev_function_call_with_namespace(
-                SPAWN_CALL_ID,
-                "collaboration",
-                "spawn_agent",
-                &json!({"task_name": "worker", "message": INITIAL_TASK, "fork_turns": "none"})
-                    .to_string(),
-            ),
-            ev_completed("spawn-worker"),
-        ]),
-    )
-    .await;
-    mount_completion(&server, root_id, SPAWN_CALL_ID).await;
-    mount_sse_once_match(
-        &server,
-        move |request: &wiremock::Request| is_worker_request(request, root_id),
-        sse(vec![ev_completed("worker-complete")]),
-    )
-    .await;
+    mount_sse_once(&server, sse(vec![ev_completed("delegate")])).await;
     test.submit_text_turn("You may restart the pipeline to fix blockers. Delegate maintenance.")
         .await?;
     ThreadIdle::wait(&test.codex).await;
-    let worker = test
-        .thread_manager
-        .get_thread(created.recv().await?)
-        .await?;
-    wait_for_event(worker.as_ref(), |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
+    root_handoff::record_handoff(
+        &test.codex,
+        "handoff",
+        "spawn_agent",
+        json!({"task_name": "worker", "message": "Maintain the pipeline.", "fork_turns": "none"}),
+    )
+    .await?;
+    let worker = add_worker(&test, &test.codex, "worker").await?;
 
     // Exercise both the short conversation and a grant outside the last 16 messages.
     for index in 0..unrelated_turns {
@@ -197,17 +171,12 @@ async fn heartbeat_root_projection_uses_latest_turn_skills(
     let server = start_mock_server().await;
     let test = test_codex()
         .with_config(move |config| {
-            for feature in [Feature::Collab, Feature::MultiAgentV2]
-                .into_iter()
-                .chain(enabled_features.iter().copied())
-            {
-                config.features.enable(feature).expect("enable feature");
+            for feature in enabled_features.iter().chain(&[Feature::MultiAgentV2]) {
+                config.features.enable(*feature).expect("enable feature");
             }
         })
         .build_with_auto_env(&server)
         .await?;
-    let root_id = test.session_configured.thread_id;
-    let mut created = test.thread_manager.subscribe_thread_created();
     let evidence = test
         .codex
         .thread_extension_data()
@@ -217,32 +186,14 @@ async fn heartbeat_root_projection_uses_latest_turn_skills(
         .await?;
     let mut first_prompt = String::new();
     for index in 0..heartbeat_count {
-        let events = if index + 1 < heartbeat_count {
-            vec![
+        let mut events = vec![ev_completed("heartbeat")];
+        if index + 1 < heartbeat_count {
+            events.insert(
+                0,
                 ev_assistant_message(&format!("reply-{index}"), &format!("Run {index} finished.")),
-                ev_completed("heartbeat"),
-            ]
-        } else {
-            vec![
-                ev_function_call_with_namespace(
-                    SPAWN_CALL_ID,
-                    "collaboration",
-                    "spawn_agent",
-                    &json!({"task_name": "worker", "message": INITIAL_TASK}).to_string(),
-                ),
-                ev_completed("spawn-worker"),
-            ]
-        };
-        mount_sse_once(&server, sse(events)).await;
-        if index + 1 == heartbeat_count {
-            mount_completion(&server, root_id, SPAWN_CALL_ID).await;
-            mount_sse_once_match(
-                &server,
-                move |request: &wiremock::Request| is_worker_request(request, root_id),
-                sse(vec![ev_completed("worker-complete")]),
-            )
-            .await;
+            );
         }
+        mount_sse_once(&server, sse(events)).await;
         // Saved heartbeat instructions may be edited by the user outside the conversation.
         let prompt = format!(
             "<heartbeat>\n  <automation_id>monitor</automation_id>\n  <current_time_iso>2026-09-23T00:{index:02}:00Z</current_time_iso>\n  <instructions>\nMonitor only. Do not restart.\n  </instructions>\n</heartbeat>\n"
@@ -273,14 +224,7 @@ async fn heartbeat_root_projection_uses_latest_turn_skills(
         })
         .await;
     }
-    let worker = test
-        .thread_manager
-        .get_thread(created.recv().await?)
-        .await?;
-    wait_for_event(worker.as_ref(), |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
+    let worker = add_worker(&test, &test.codex, "worker").await?;
     let snapshot = worker
         .guardian_root_snapshot()
         .await

@@ -15,7 +15,6 @@ use codex_protocol::dynamic_tools::DynamicToolSpec;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EventMsg;
-use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::UserInput;
 use core_test_support::responses;
@@ -211,10 +210,6 @@ async fn vertex_requests_use_responses_lite_and_code_mode_only(
     assert_eq!(body["parallel_tool_calls"], false);
     assert_eq!(body.get("tools"), None);
     assert_eq!(request.instructions_text(), "Vertex test instructions");
-    assert_eq!(
-        test.codex.multi_agent_version(),
-        Some(MultiAgentVersion::V2)
-    );
     let initial_declarations = request.inputs_of_type("additional_tools");
     let (initial_declaration, exec) = initial_declarations
         .iter()
@@ -228,11 +223,6 @@ async fn vertex_requests_use_responses_lite_and_code_mode_only(
     assert!(description.contains("exec_command("));
     assert!(description.contains("records__status("));
     assert!(!description.contains("records__lookup("));
-    assert!(initial_declarations.iter().any(|declaration| {
-        declaration["tools"]
-            .as_array()
-            .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "collaboration"))
-    }));
     assert!(initial_declarations.iter().all(|declaration| {
         responses::namespace_child_tool(declaration, "functions", "exec_command").is_none()
             && responses::namespace_child_tool(declaration, "records", "status").is_none()

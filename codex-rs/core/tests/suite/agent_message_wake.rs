@@ -375,6 +375,7 @@ async fn interrupt_during_completion_preserves_running_status(
         })
         .with_extensions(Arc::new(extensions.build()))
         .with_config(move |config| {
+            config.agents_enabled = true;
             config
                 .features
                 .disable(Feature::MultiAgentV2)

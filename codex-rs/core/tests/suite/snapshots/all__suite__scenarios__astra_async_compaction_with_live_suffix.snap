@@ -134,9 +134,10 @@ Scenario: Astra compacts a completed launch-notes turn in the background. The us
 09:message/user:
     Check who can finish the notes.
 10:message/assistant:
-    I will check who is available.
-11:function_call/collaboration.list_agents:{}
-12:function_call_output:{"agents":[{"agent_name":"/root","agent_status":"running"}]}
+    I will wait a moment.
+11:function_call/clock.sleep:{"duration_ms":1}
+12:function_call_output:Wall time: <DURATION> seconds
+    Sleep completed.
 13:message/developer[2]:
     [01] cutoff_budget: 325 tokens remain.
     [02] install_budget: 325 tokens remain.

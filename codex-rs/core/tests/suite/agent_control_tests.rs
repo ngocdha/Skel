@@ -391,7 +391,7 @@ async fn test_with_host_control(
     let extra_features = extra_features.to_vec();
     let test = test_codex()
         .with_config(move |config| {
-            for feature in [Feature::Collab, Feature::MultiAgentV2]
+            for feature in [Feature::MultiAgentV2]
                 .into_iter()
                 .chain(extra_features.iter().copied())
             {
@@ -1137,130 +1137,8 @@ async fn shutdown_waits_for_host_outcome_handoff() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn collaboration_tools_dispatch_to_the_host_controller() -> anyhow::Result<()> {
-    skip_if_no_network!(Ok(()));
-    let server = responses::start_mock_server().await;
-    let (test, _controller) = test_with_host_control(&server, &[]).await?;
-    let mut events = vec![responses::ev_response_created("tools")];
-    for (call, name, arguments) in [
-        (
-            "spawn",
-            "spawn_agent",
-            serde_json::json!({"task_name": "worker", "message": "hello", "fork_turns": "none"}),
-        ),
-        (
-            "send",
-            "send_message",
-            serde_json::json!({"target": ThreadId::new().to_string(), "message": "hello"}),
-        ),
-        ("list", "list_agents", serde_json::json!({})),
-    ] {
-        events.push(responses::ev_function_call_with_namespace(
-            call,
-            "collaboration",
-            name,
-            &arguments.to_string(),
-        ));
-    }
-    events.push(responses::ev_completed("tools"));
-    let calls = responses::mount_sse_sequence(
-        &server,
-        vec![
-            responses::sse(events),
-            responses::sse(vec![responses::ev_completed("done")]),
-        ],
-    )
-    .await;
-    test.submit_text_turn("use collaboration").await?;
-    let requests = calls.requests();
-    assert_eq!(requests.len(), 2);
-    for call in ["spawn", "send", "list"] {
-        assert!(
-            requests[1]
-                .function_call_output(call)
-                .to_string()
-                .contains(&format!("host {call} rejection"))
-        );
-    }
-    test.codex.shutdown_and_wait().await?;
-    Ok(())
-}
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InternalSessionSource;
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn host_mailbox_notifies_waiting_agent_and_delivers_once() -> anyhow::Result<()> {
-    let server = responses::start_mock_server().await;
-    let (test, controller) = test_with_host_control(&server, &[]).await?;
-    responses::mount_sse_once(
-        &server,
-        responses::sse(vec![
-            responses::ev_response_created("waiting"),
-            responses::ev_function_call_with_namespace(
-                "wait-mail",
-                "collaboration",
-                "wait_agent",
-                r#"{"timeout_ms":10000}"#,
-            ),
-            responses::ev_completed("waiting"),
-        ]),
-    )
-    .await;
-    test.codex
-        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-            text: "Wait for a colleague.".into(),
-            text_elements: Vec::new(),
-        }]))
-        .await?;
-    wait_for_event(&test.codex, |event| matches!(event,
-        EventMsg::ItemStarted(event) if matches!(&event.item,
-            codex_protocol::items::TurnItem::CollabAgentToolCall(call) if call.id == "wait-mail")
-    )).await;
-    let next = responses::mount_sse_once(
-        &server,
-        responses::sse(vec![
-            responses::ev_response_created("done"),
-            responses::ev_assistant_message("done", "Received the note."),
-            responses::ev_completed("done"),
-        ]),
-    )
-    .await;
-    controller.mail.lock().expect("mail lock").push(
-        codex_protocol::protocol::InterAgentCommunication::new(
-            AgentPath::root().join("worker").expect("valid worker path"),
-            AgentPath::root(),
-            Vec::new(),
-            "Note from the host mailbox".into(),
-            /*trigger_turn*/ false,
-        )
-        .into(),
-    );
-    controller.mailbox_state.send_replace(true);
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
-    let request = next.single_request();
-    let wait_output = request
-        .function_call_output_text("wait-mail")
-        .expect("wait_agent output");
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&wait_output)?,
-        serde_json::json!({"message": "Wait completed.", "timed_out": false})
-    );
-    assert_eq!(
-        request
-            .inputs_of_type("agent_message")
-            .iter()
-            .filter(|item| item.to_string().contains("Note from the host mailbox"))
-            .count(),
-        1
-    );
-    assert!(controller.mail.lock().expect("mail lock").is_empty());
-    test.codex.shutdown_and_wait().await?;
-    Ok(())
-}
 
 /// Both delivery paths wake an opted-in completed root exactly once.
 #[test_case(false; "direct_op")]

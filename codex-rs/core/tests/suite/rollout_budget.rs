@@ -6,6 +6,7 @@ use codex_core::AgentUsageAccounting;
 use codex_core::AgentUsageReport;
 use codex_core::TurnInputRequest;
 use codex_core::TurnInputSubmission;
+use codex_core::TurnStartOptions;
 use codex_core::UsageAccountingDecision;
 use codex_core::config::Config;
 use codex_core::config::RolloutBudgetConfig;
@@ -28,7 +29,6 @@ use core_test_support::responses::ResponsesRequest;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_completed_with_tokens;
-use core_test_support::responses::ev_function_call_with_namespace;
 use core_test_support::responses::ev_response_created;
 use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::mount_sse_once_match;
@@ -41,6 +41,8 @@ use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
 use core_test_support::wait_for_event_match;
 use core_test_support::wait_for_successful_turn;
+use core_test_support::workers::add_worker;
+use core_test_support::workers::send_task;
 use futures::future::BoxFuture;
 use pretty_assertions::assert_eq;
 use serde_json::json;
@@ -51,8 +53,6 @@ use test_case::test_case;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
-
-const MULTI_AGENT_V2_NAMESPACE: &str = "collaboration";
 
 #[derive(Clone, Copy, Default)]
 enum HostAccountingBehavior {
@@ -379,29 +379,17 @@ async fn host_turn_exhaustion_posts_response_state_and_allows_a_later_turn() -> 
 async fn subagent_usage_draws_from_the_shared_budget(host_accounting: bool) -> Result<()> {
     skip_if_no_network!(Ok(()));
 
-    const ROOT_PROMPT: &str = "spawn a budget worker";
+    const ROOT_PROMPT: &str = "consume root budget";
     const CHILD_PROMPT: &str = "consume child budget";
     const FOLLOW_UP_PROMPT: &str = "report the shared budget";
-    const SPAWN_CALL_ID: &str = "spawn-budget-worker";
 
     let server = start_mock_server().await;
-    let spawn_args = json!({
-        "message": CHILD_PROMPT,
-        "task_name": "budget_worker",
-    })
-    .to_string();
     mount_sse_once_match(
         &server,
         |request: &wiremock::Request| wire_request_contains(request, ROOT_PROMPT),
         sse(vec![
             ev_response_created("root-1"),
-            ev_function_call_with_namespace(
-                SPAWN_CALL_ID,
-                MULTI_AGENT_V2_NAMESPACE,
-                "spawn_agent",
-                &spawn_args,
-            ),
-            ev_completed_with_tokens("root-1", /*total_tokens*/ 10),
+            ev_completed_with_tokens("root-1", /*total_tokens*/ 20),
         ]),
     )
     .await;
@@ -411,18 +399,6 @@ async fn subagent_usage_draws_from_the_shared_budget(host_accounting: bool) -> R
         sse(vec![
             ev_response_created("child-1"),
             ev_completed_with_tokens("child-1", /*total_tokens*/ 30),
-        ]),
-    )
-    .await;
-    mount_sse_once_match(
-        &server,
-        |request: &wiremock::Request| {
-            wire_request_contains(request, SPAWN_CALL_ID)
-                && !wire_request_contains(request, "\"type\":\"agent_message\"")
-        },
-        sse(vec![
-            ev_response_created("root-2"),
-            ev_completed_with_tokens("root-2", /*total_tokens*/ 10),
         ]),
     )
     .await;
@@ -444,10 +420,6 @@ async fn subagent_usage_draws_from_the_shared_budget(host_accounting: bool) -> R
         .with_config(move |config| {
             config
                 .features
-                .enable(Feature::Collab)
-                .expect("test config should allow multi-agent tools");
-            config
-                .features
                 .enable(Feature::MultiAgentV2)
                 .expect("test config should allow multi-agent v2");
             config.rollout_budget = Some(RolloutBudgetConfig {
@@ -459,10 +431,10 @@ async fn subagent_usage_draws_from_the_shared_budget(host_accounting: bool) -> R
         .build(&server)
         .await?;
 
-    let mut created_threads = test.thread_manager.subscribe_thread_created();
     test.submit_turn(ROOT_PROMPT).await?;
-    let child_thread_id = timeout(Duration::from_secs(10), created_threads.recv()).await??;
-    let child_thread = test.thread_manager.get_thread(child_thread_id).await?;
+    let child_thread = add_worker(&test, &test.codex, "budget_worker").await?;
+    let child_thread_id = child_thread.startup_metadata().thread_id;
+    send_task(&child_thread, CHILD_PROMPT, TurnStartOptions::default()).await?;
     let child_turn_id = wait_for_event_match(child_thread.as_ref(), |event| match event {
         EventMsg::TurnComplete(completed) => Some(completed.turn_id.clone()),
         _ => None,
@@ -480,15 +452,10 @@ async fn subagent_usage_draws_from_the_shared_budget(host_accounting: bool) -> R
                     report.usage.as_ref().expect("provider usage").total_tokens
                 ))
                 .collect::<Vec<_>>(),
-            [
-                (root_thread_id, 10),
-                (root_thread_id, 10),
-                (child_thread_id, 30)
-            ]
+            [(root_thread_id, 20), (child_thread_id, 30)]
         );
         assert!(!reports[0].turn_id.is_empty());
-        assert_eq!(reports[0].turn_id, reports[1].turn_id);
-        assert_eq!(reports[2].turn_id, child_turn_id);
+        assert_eq!(reports[1].turn_id, child_turn_id);
     }
     test.submit_turn(FOLLOW_UP_PROMPT).await?;
 

@@ -27,6 +27,8 @@ use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
+use codex_protocol::protocol::SessionSource;
+use codex_protocol::protocol::SubAgentSource;
 use codex_protocol::protocol::ThreadHistoryMode;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::protocol::TurnEnvironmentRequest;
@@ -86,9 +88,7 @@ const PROJECT_INSTRUCTIONS: &str = "project instructions";
 const PROJECT_SEPARATOR: &str = "--- project-doc ---";
 const TASK_USER_INSTRUCTIONS: &str = "task user instructions";
 const UPDATED_TASK_USER_INSTRUCTIONS: &str = "updated task user instructions";
-const SPAWN_CALL_ID: &str = "spawn-global-instructions-child";
 const SPAWN_CHILD_PROMPT: &str = "inspect inherited global instructions";
-const SPAWN_FRESH_PARENT_PROMPT: &str = "spawn a child with fresh context";
 const SPAWN_PARENT_PROMPT: &str = "spawn a child with the parent context";
 const SPAWN_SEED_PROMPT: &str = "seed parent history";
 const PROVIDER_WARNING: &str = "global instruction source unavailable; using fallback";
@@ -2424,11 +2424,6 @@ async fn fresh_subagent_uses_parent_applied_instructions_without_parent_history(
 async fn run_subagent_global_instruction_case(fork_context: bool) -> Result<()> {
     // Set up matched responses for the parent seed, spawn call, child turn, and parent follow-up.
     let server = responses::start_mock_server().await;
-    let parent_prompt = if fork_context {
-        SPAWN_PARENT_PROMPT
-    } else {
-        SPAWN_FRESH_PARENT_PROMPT
-    };
     let seed_mock = responses::mount_sse_once_match(
         &server,
         |request: &wiremock::Request| request_body_contains(request, SPAWN_SEED_PROMPT),
@@ -2439,46 +2434,16 @@ async fn run_subagent_global_instruction_case(fork_context: bool) -> Result<()> 
         ]),
     )
     .await;
-    let spawn_args = serde_json::to_string(&json!({
-        "message": SPAWN_CHILD_PROMPT,
-        "fork_context": fork_context,
-    }))?;
-    let spawn_mock = responses::mount_sse_once_match(
+    let parent_mock = responses::mount_sse_once_match(
         &server,
-        move |request: &wiremock::Request| request_body_contains(request, parent_prompt),
-        responses::sse(vec![
-            responses::ev_response_created("spawn-response"),
-            responses::ev_function_call_with_namespace(
-                SPAWN_CALL_ID,
-                "multi_agent_v1",
-                "spawn_agent",
-                &spawn_args,
-            ),
-            responses::ev_completed("spawn-response"),
-        ]),
+        |request: &wiremock::Request| request_body_contains(request, SPAWN_PARENT_PROMPT),
+        responses::sse_completed("parent-response"),
     )
     .await;
     let child_mock = responses::mount_sse_once_match(
         &server,
-        |request: &wiremock::Request| {
-            request_body_contains(request, SPAWN_CHILD_PROMPT)
-                && !request_body_contains(request, SPAWN_CALL_ID)
-        },
-        responses::sse(vec![
-            responses::ev_response_created("child-response"),
-            responses::ev_assistant_message("child-message", "done"),
-            responses::ev_completed("child-response"),
-        ]),
-    )
-    .await;
-    responses::mount_sse_once_match(
-        &server,
-        |request: &wiremock::Request| request_body_contains(request, SPAWN_CALL_ID),
-        responses::sse(vec![
-            responses::ev_response_created("spawn-follow-up-response"),
-            responses::ev_assistant_message("spawn-follow-up-message", "child started"),
-            responses::ev_completed("spawn-follow-up-response"),
-        ]),
+        |request: &wiremock::Request| request_body_contains(request, SPAWN_CHILD_PROMPT),
+        responses::sse_completed("child-response"),
     )
     .await;
 
@@ -2492,7 +2457,6 @@ async fn run_subagent_global_instruction_case(fork_context: bool) -> Result<()> 
     let mut builder = test_codex()
         .with_home(Arc::clone(&home))
         .with_config(|config| {
-            let _ = config.features.enable(Feature::Collab);
             let _ = config.features.disable(Feature::EnableRequestCompression);
         });
     let test = builder.build(&server).await?;
@@ -2506,35 +2470,34 @@ async fn run_subagent_global_instruction_case(fork_context: bool) -> Result<()> 
     test.submit_turn(SPAWN_SEED_PROMPT).await?;
     let seed_request = seed_mock.single_request();
 
-    // Add a preferred override, then spawn a full-history child while observing its thread ID.
+    // Add a preferred override, let the parent apply it, then start a child.
     let new_source = write_global_file(
         home.as_ref(),
         GLOBAL_AGENTS_OVERRIDE_FILENAME,
         NEW_GLOBAL_INSTRUCTIONS,
     )?;
     assert_ne!(source, new_source);
-    let mut created_threads = test.thread_manager.subscribe_thread_created();
-    test.submit_turn(parent_prompt).await?;
-    let child_thread_id = tokio::time::timeout(Duration::from_secs(10), created_threads.recv())
-        .await
-        .map_err(|_| anyhow!("timed out waiting for the subagent thread"))??;
-    let child_thread = test.thread_manager.get_thread(child_thread_id).await?;
-    let spawn_request = spawn_mock.single_request();
-    let child_request = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if let Some(request) = child_mock.requests().into_iter().find(|request| {
-                request
-                    .message_input_texts("user")
-                    .iter()
-                    .any(|text| text == SPAWN_CHILD_PROMPT)
-            }) {
-                break request;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .map_err(|_| anyhow!("timed out waiting for the subagent request"))?;
+    test.submit_turn(SPAWN_PARENT_PROMPT).await?;
+    let parent_id = test.session_configured.thread_id;
+    let mut child_options = test.start_thread_options().await;
+    child_options.session_source = Some(SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+        parent_thread_id: parent_id,
+        depth: 1,
+        agent_path: None,
+        agent_nickname: None,
+        agent_role: None,
+    }));
+    let child_thread = if fork_context {
+        test.thread_manager
+            .spawn_legacy_subagent(parent_id, child_options)
+            .await?
+    } else {
+        test.thread_manager.start_thread(child_options).await?
+    }
+    .thread;
+    submit_thread_turn(&child_thread, SPAWN_CHILD_PROMPT).await?;
+    let spawn_request = parent_mock.single_request();
+    let child_request = child_mock.single_request();
 
     // The parent refreshes global instructions before spawning. The child inherits
     // that applied snapshot without independently loading the global provider.
@@ -2593,10 +2556,6 @@ async fn run_subagent_global_instruction_case(fork_context: bool) -> Result<()> 
         );
     }
 
-    wait_for_event(&child_thread, |event| {
-        matches!(event, EventMsg::TurnComplete(_))
-    })
-    .await;
     write_global_file(
         &home,
         GLOBAL_AGENTS_OVERRIDE_FILENAME,

@@ -62,8 +62,6 @@ mod audio_truncation;
 mod auth_recovery_policy;
 mod auto_review;
 mod base_instructions;
-#[path = "bedrock_multi_agent_tests.rs"]
-mod bedrock_multi_agent;
 #[path = "bedrock_service_tier_tests.rs"]
 mod bedrock_service_tier;
 mod catalog_permission_messages;
@@ -167,8 +165,8 @@ mod models_cache_auth;
 mod models_cache_ttl;
 mod models_etag_responses;
 mod multi_agent_mode;
-mod multi_agent_resume;
-mod multi_agent_tool_descriptions;
+#[path = "multi_agent_restore_tests.rs"]
+mod multi_agent_restore;
 #[path = "multi_agent_v1_ownership_tests.rs"]
 mod multi_agent_v1_ownership;
 mod network_approval;
@@ -226,14 +224,12 @@ mod settings_constraints;
 mod shell_snapshot;
 mod skills;
 mod skills_extension;
-mod spawn_agent_description;
 mod sqlite_state;
 mod startup_cancellation;
 mod step_settings;
 mod step_settings_snapshots;
 mod stream_error_allows_next_turn;
 mod stream_no_completed;
-mod subagent_dynamic_tools;
 mod subagent_notifications;
 mod subagent_service_tier;
 mod token_budget;

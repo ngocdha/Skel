@@ -49,6 +49,7 @@ pub mod streaming_sse;
 pub mod test_codex;
 mod test_environment;
 pub mod tracing;
+pub mod workers;
 
 pub(crate) use test_environment::TestEnvironment;
 pub use test_environment::TestTargetOs;

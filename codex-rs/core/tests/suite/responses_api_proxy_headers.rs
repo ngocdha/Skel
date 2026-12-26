@@ -4,6 +4,7 @@
 use anyhow::Result;
 use anyhow::anyhow;
 use codex_core::TurnInputRequest;
+use codex_core::TurnStartOptions;
 use codex_features::Feature;
 use codex_protocol::config_types::CollaborationMode;
 use codex_protocol::config_types::ModeKind;
@@ -13,12 +14,8 @@ use codex_protocol::protocol::AskForApproval;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::UserInput;
-use core_test_support::responses::ResponseMock;
-use core_test_support::responses::ResponsesRequest;
-use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
-use core_test_support::responses::ev_function_call_with_namespace;
-use core_test_support::responses::ev_response_created;
+use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::mount_sse_once_match;
 use core_test_support::responses::sse;
 use core_test_support::responses::start_mock_server;
@@ -27,14 +24,14 @@ use core_test_support::test_codex::TestCodex;
 use core_test_support::test_codex::local_requests;
 use core_test_support::test_codex::test_codex;
 use core_test_support::test_codex::turn_permission_fields;
+use core_test_support::workers::add_worker;
+use core_test_support::workers::send_task;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use std::time::Duration;
 
-const PARENT_PROMPT: &str = "spawn a subagent and report when it is started";
+const PARENT_PROMPT: &str = "start the work";
 const CHILD_PROMPT: &str = "child: say done";
-const SPAWN_CALL_ID: &str = "spawn-call-1";
-const REQUEST_POLL_INTERVAL: Duration = Duration::from_millis(/*millis*/ 20);
 const TURN_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 60);
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn responses_api_parent_and_subagent_requests_include_identity_headers_and_product_metadata()
@@ -43,50 +40,11 @@ async fn responses_api_parent_and_subagent_requests_include_identity_headers_and
 
     let server = start_mock_server().await;
 
-    let spawn_args = serde_json::to_string(&json!({ "message": CHILD_PROMPT }))?;
-    let parent_mock = mount_sse_once_match(
-        &server,
-        |req: &wiremock::Request| {
-            request_body_contains(req, PARENT_PROMPT)
-                && request_header(req, "x-openai-subagent").is_none()
-        },
-        sse(vec![
-            ev_response_created("resp-parent-1"),
-            ev_function_call_with_namespace(
-                SPAWN_CALL_ID,
-                "multi_agent_v1",
-                "spawn_agent",
-                &spawn_args,
-            ),
-            ev_completed("resp-parent-1"),
-        ]),
-    )
-    .await;
+    let parent_mock = mount_sse_once(&server, sse(vec![ev_completed("parent")])).await;
     let child_mock = mount_sse_once_match(
         &server,
-        |req: &wiremock::Request| {
-            request_body_contains(req, CHILD_PROMPT)
-                && !request_body_contains(req, SPAWN_CALL_ID)
-                && request_header(req, "x-openai-subagent") == Some("collab_spawn")
-        },
-        sse(vec![
-            ev_response_created("resp-child-1"),
-            ev_assistant_message("msg-child-1", "child done"),
-            ev_completed("resp-child-1"),
-        ]),
-    )
-    .await;
-    mount_sse_once_match(
-        &server,
-        |req: &wiremock::Request| {
-            request_body_contains(req, SPAWN_CALL_ID)
-                && request_header(req, "x-openai-subagent").is_none()
-        },
-        sse(vec![
-            ev_response_created("resp-parent-2"),
-            ev_assistant_message("msg-parent-2", "parent done"),
-            ev_completed("resp-parent-2"),
-        ]),
+        |req: &wiremock::Request| request_header(req, "x-openai-subagent") == Some("collab_spawn"),
+        sse(vec![ev_completed("child")]),
     )
     .await;
 
@@ -96,22 +54,22 @@ async fn responses_api_parent_and_subagent_requests_include_identity_headers_and
             .disable(Feature::EnableRequestCompression)
             .expect("test config should allow feature update");
         config
+            .features
+            .enable(Feature::MultiAgentV2)
+            .expect("test config should allow feature update");
+        config
             .responses_api_metadata
             .insert("codex_security_surface".to_string(), "sdk".to_string());
     });
     let test = builder.build(&server).await?;
     submit_turn_with_timeout(&test, PARENT_PROMPT).await?;
 
-    let parent = wait_for_matching_request(&parent_mock, "parent request", |request| {
-        request.body_contains_text(PARENT_PROMPT) && request.header("x-openai-subagent").is_none()
-    })
-    .await?;
-    let child = wait_for_matching_request(&child_mock, "child request", |request| {
-        request.body_contains_text(CHILD_PROMPT)
-            && !request.body_contains_text(SPAWN_CALL_ID)
-            && request.header("x-openai-subagent").as_deref() == Some("collab_spawn")
-    })
-    .await?;
+    let worker = add_worker(&test, &test.codex, "worker").await?;
+    send_task(&worker, CHILD_PROMPT, TurnStartOptions::default()).await?;
+    let parent = parent_mock.single_request();
+    let child =
+        tokio::time::timeout(TURN_TIMEOUT, child_mock.wait_for_request(/*index*/ 0)).await?;
+    assert!(child.body_contains_text(CHILD_PROMPT));
 
     let parent_window_id = parent
         .header("x-codex-window-id")
@@ -200,30 +158,6 @@ async fn submit_turn_with_timeout(test: &TestCodex, prompt: &str) -> Result<()> 
     Ok(())
 }
 
-async fn wait_for_matching_request<F>(
-    mock: &ResponseMock,
-    label: &str,
-    mut predicate: F,
-) -> Result<ResponsesRequest>
-where
-    F: FnMut(&ResponsesRequest) -> bool,
-{
-    tokio::time::timeout(TURN_TIMEOUT, async {
-        loop {
-            if let Some(request) = mock
-                .requests()
-                .into_iter()
-                .find(|request| predicate(request))
-            {
-                return request;
-            }
-            tokio::time::sleep(REQUEST_POLL_INTERVAL).await;
-        }
-    })
-    .await
-    .map_err(|_| anyhow!("timed out waiting for {label}"))
-}
-
 async fn wait_for_event_result<F>(
     test: &TestCodex,
     stage: &str,
@@ -255,10 +189,6 @@ fn event_summary(event: &EventMsg) -> String {
     let mut summary = format!("{event:?}");
     summary.truncate(240);
     summary
-}
-
-fn request_body_contains(req: &wiremock::Request, text: &str) -> bool {
-    std::str::from_utf8(&req.body).is_ok_and(|body| body.contains(text))
 }
 
 fn request_header<'a>(req: &'a wiremock::Request, name: &str) -> Option<&'a str> {

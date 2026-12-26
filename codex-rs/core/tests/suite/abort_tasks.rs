@@ -3,6 +3,7 @@ use codex_core::CodexThread;
 use codex_core::RecoverTurnRequest;
 use codex_core::SuspendTurnOutcome;
 use codex_core::TurnInputRequest;
+use codex_core::TurnStartOptions;
 use codex_extension_api::ExtensionFuture;
 use codex_extension_api::TurnLifecycleContributor;
 use codex_extension_api::TurnStartInput;
@@ -24,7 +25,6 @@ use core_test_support::ThreadIdle;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
 use core_test_support::responses::ev_function_call;
-use core_test_support::responses::ev_function_call_with_namespace;
 use core_test_support::responses::ev_response_created;
 use core_test_support::responses::mount_response_handler;
 use core_test_support::responses::mount_sse_once;
@@ -38,6 +38,8 @@ use core_test_support::test_codex::TestCodex;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
 use core_test_support::wait_for_event_match;
+use core_test_support::workers::add_worker;
+use core_test_support::workers::send_task;
 use pretty_assertions::assert_eq;
 use regex_lite::Regex;
 use serde_json::json;
@@ -231,19 +233,6 @@ async fn start_active_tree(
     finishing: Option<&Arc<ChildCompletionGate>>,
     history_mode: ThreadHistoryMode,
 ) -> anyhow::Result<(TestCodex, String, Arc<CodexThread>, String)> {
-    let spawn = |name, message| {
-        sse(vec![
-            ev_response_created(name),
-            ev_function_call_with_namespace(
-                name,
-                "collaboration",
-                "spawn_agent",
-                &json!({"message": message, "task_name": name, "fork_turns": "none"}).to_string(),
-            ),
-            ev_completed(name),
-        ])
-    };
-    mount_sse_once(server, spawn("worker", "keep working until shutdown")).await;
     let wake_root = finishing.is_some_and(|gate| gate.scenario.wakes_root());
     let mut builder = test_codex()
         .with_history_mode(history_mode)
@@ -254,10 +243,6 @@ async fn start_active_tree(
                 .features
                 .set_enabled(Feature::WakeOnAgentMessages, wake_root)
                 .expect("configure root wake");
-            config
-                .features
-                .enable(Feature::Collab)
-                .expect("enable collaboration for the suspension test");
             config
                 .features
                 .enable(Feature::MultiAgentV2)
@@ -282,9 +267,6 @@ async fn start_active_tree(
             return done;
         };
         if gate.scenario.has_grandchild() && parent == root_id {
-            if request.inputs_of_type("function_call_output").is_empty() {
-                return sse_response(spawn("leaf", "investigate the leaf"));
-            }
             return if gate.scenario == ChildHandoff::GrandchildFinishes {
                 done.set_delay(Duration::from_secs(60))
             } else {
@@ -302,8 +284,14 @@ async fn start_active_tree(
         ]))
     })
     .await;
+    let worker = add_worker(&test, &test.codex, "worker").await?;
+    let leaf = match finishing {
+        Some(gate) if gate.scenario.has_grandchild() => {
+            Some(add_worker(&test, &worker, "leaf").await?)
+        }
+        _ => None,
+    };
     let codex = Arc::clone(&test.codex);
-    let mut created_threads = test.thread_manager.subscribe_thread_created();
     let submitted = codex
         .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
             text: "preserve this exact unfinished turn".into(),
@@ -313,18 +301,26 @@ async fn start_active_tree(
     let codex_core::TurnInputSubmission::Started { turn_id, .. } = submitted else {
         panic!("expected a started root turn");
     };
-    let child_id = tokio::time::timeout(Duration::from_secs(10), created_threads.recv()).await??;
-    let descendant = test.thread_manager.get_thread(child_id).await?;
-    let child_turn = wait_for_event_match(&descendant, |event| match event {
+    if finishing.is_some() {
+        ThreadIdle::wait(&test.codex).await;
+    }
+    let work_for = |parent_turn: &str| TurnStartOptions {
+        parent_turn_id: Some(parent_turn.to_owned()),
+        ..Default::default()
+    };
+    send_task(&worker, "keep working until shutdown", work_for(&turn_id)).await?;
+    let worker_turn = wait_for_event_match(&worker, |event| match event {
         EventMsg::TurnStarted(turn) => Some(turn.turn_id.clone()),
         _ => None,
     })
     .await;
+    if let Some(leaf) = leaf {
+        send_task(&leaf, "investigate the leaf", work_for(&worker_turn)).await?;
+    }
     if let Some(gate) = finishing {
-        ThreadIdle::wait(&test.codex).await;
         tokio::time::timeout(Duration::from_secs(10), gate.entered.notified()).await?;
     }
-    Ok((test, turn_id, descendant, child_turn))
+    Ok((test, turn_id, worker, worker_turn))
 }
 
 /// Suspending a root preserves its unfinished turn and initiates child shutdown. The host

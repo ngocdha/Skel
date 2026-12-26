@@ -39,7 +39,6 @@ use codex_protocol::protocol::TurnSettingsUpdateOutcome;
 use codex_protocol::user_input::UserInput;
 use codex_rollout::RolloutItem;
 use codex_rollout::RolloutRecorder;
-use codex_state::DirectionalThreadSpawnEdgeStatus;
 use codex_thread_store::AppendThreadItemsParams;
 use codex_thread_store::ArchiveThreadParams;
 use codex_thread_store::CreateThreadParams;
@@ -101,7 +100,6 @@ enum FirstInputKind {
 
 #[derive(Debug)]
 struct PendingCheckpoint {
-    thread_id: ThreadId,
     context: PersistContext,
     complete: oneshot::Sender<()>,
 }
@@ -111,7 +109,6 @@ struct GatedCheckpointStore {
     inner: InMemoryThreadStore,
     policy: CheckpointPolicy,
     armed: AtomicBool,
-    arm_on: Option<PersistContext>,
     checkpoint_context: Option<PersistContext>,
     checkpoints: mpsc::UnboundedSender<PendingCheckpoint>,
     next_flush: Mutex<Option<Arc<Barrier>>>,
@@ -186,9 +183,6 @@ impl ThreadStore for GatedCheckpointStore {
         context: PersistContext,
     ) -> ThreadStoreFuture<'_, ()> {
         Box::pin(async move {
-            if self.arm_on == Some(context) {
-                self.armed.store(true, Ordering::SeqCst);
-            }
             if self.policy == CheckpointPolicy::Preparation
                 && context == PersistContext::ThreadPreparation
             {
@@ -200,11 +194,7 @@ impl ThreadStore for GatedCheckpointStore {
             if should_checkpoint && self.armed.swap(false, Ordering::SeqCst) {
                 let (complete, completed) = oneshot::channel();
                 self.checkpoints
-                    .send(PendingCheckpoint {
-                        thread_id,
-                        context,
-                        complete,
-                    })
+                    .send(PendingCheckpoint { context, complete })
                     .expect("checkpoint receiver should stay alive");
                 if self.policy == CheckpointPolicy::Synchronous
                     || !context.allows_background_persistence()
@@ -262,7 +252,6 @@ async fn steered_input_checkpoint_controls_next_request(
         inner: InMemoryThreadStore::default(),
         policy,
         armed: AtomicBool::new(false),
-        arm_on: None,
         checkpoint_context: None,
         checkpoints,
         next_flush: Mutex::default(),
@@ -406,7 +395,6 @@ async fn hosted_suspension_preserves_pending_agent_mail_once() -> anyhow::Result
         inner: InMemoryThreadStore::default(),
         policy: CheckpointPolicy::Synchronous,
         armed: AtomicBool::new(true),
-        arm_on: None,
         checkpoint_context: Some(PersistContext::SteeredUserInput),
         checkpoints,
         next_flush: Mutex::default(),
@@ -556,7 +544,6 @@ async fn hosted_corrections_stay_in_order_between_turns(
         inner: InMemoryThreadStore::default(),
         policy: CheckpointPolicy::Synchronous,
         armed: AtomicBool::new(false),
-        arm_on: None,
         checkpoint_context: Some(PersistContext::SteeredUserInput),
         checkpoints,
         next_flush: Mutex::default(),
@@ -728,7 +715,6 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
         inner: InMemoryThreadStore::default(),
         policy: CheckpointPolicy::Synchronous,
         armed: AtomicBool::new(false),
-        arm_on: None,
         checkpoint_context: None,
         checkpoints,
         next_flush: Mutex::default(),
@@ -883,7 +869,6 @@ async fn preparation_and_first_sampling_do_not_wait_for_durable_metadata(
         inner: InMemoryThreadStore::default(),
         policy: CheckpointPolicy::Preparation,
         armed: AtomicBool::new(false),
-        arm_on: None,
         checkpoint_context: None,
         checkpoints,
         next_flush: Mutex::default(),
@@ -1109,125 +1094,5 @@ async fn local_preparation_is_durable_before_first_input_and_survives_restart(
         vec![("developer", PREPARED_CONTEXT), ("user", FIRST_PROMPT)]
     );
     resumed.thread.shutdown_and_wait().await?;
-    Ok(())
-}
-
-#[derive(Clone, Copy)]
-enum SpawnCaller {
-    NativeV1,
-    NativeV2,
-}
-
-#[test_case(SpawnCaller::NativeV1; "native_v1")]
-#[test_case(SpawnCaller::NativeV2; "native_v2")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cancelled_spawn_discards_provisional_child(caller: SpawnCaller) -> anyhow::Result<()> {
-    let server = responses::start_mock_server().await;
-    let (checkpoints, mut checkpoint_requests) = mpsc::unbounded_channel();
-    let store = Arc::new(GatedCheckpointStore {
-        inner: InMemoryThreadStore::default(),
-        policy: CheckpointPolicy::Synchronous,
-        armed: AtomicBool::new(false),
-        arm_on: Some(PersistContext::SubagentSpawn),
-        checkpoint_context: Some(PersistContext::Standard),
-        checkpoints,
-        next_flush: Mutex::default(),
-    });
-    let test = test_codex()
-        .with_thread_store(store)
-        .with_history_mode(ThreadHistoryMode::Legacy)
-        .with_config(move |config| {
-            config.agent_max_depth = 1;
-            if matches!(caller, SpawnCaller::NativeV2) {
-                config
-                    .features
-                    .enable(Feature::MultiAgentV2)
-                    .expect("enable V2");
-            }
-            config
-                .features
-                .enable(Feature::Collab)
-                .expect("enable collaboration");
-        })
-        .build_with_auto_env(&server)
-        .await?;
-    let (namespace, arguments) = match caller {
-        SpawnCaller::NativeV1 => (
-            "multi_agent_v1",
-            json!({"message":"child startup task", "task_name":"worker", "fork_context":true}),
-        ),
-        SpawnCaller::NativeV2 => (
-            "collaboration",
-            json!({"message":"child startup task", "task_name":"worker", "fork_turns":"all"}),
-        ),
-    };
-    responses::mount_sse_once(
-        &server,
-        responses::sse(vec![
-            responses::ev_function_call_with_namespace(
-                "spawn-checkpoint",
-                namespace,
-                "spawn_agent",
-                &arguments.to_string(),
-            ),
-            responses::ev_completed("parent-spawn"),
-        ]),
-    )
-    .await;
-
-    test.codex
-        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
-            text: "parent context to inherit".to_string(),
-            text_elements: Vec::new(),
-        }]))
-        .await?;
-    let checkpoint = timeout(Duration::from_secs(10), checkpoint_requests.recv())
-        .await?
-        .expect("child history should reach its durability barrier");
-    let child = test.thread_manager.get_thread(checkpoint.thread_id).await?;
-    let state_db = codex_core::init_state_db(&test.config)
-        .await
-        .expect("state db should be enabled");
-
-    test.codex.submit(Op::Interrupt).await?;
-    wait_for_event(&test.codex, |event| {
-        matches!(event, EventMsg::TurnAborted(_))
-    })
-    .await;
-    timeout(Duration::from_secs(10), child.wait_until_terminated()).await?;
-    timeout(Duration::from_secs(10), async {
-        while test
-            .thread_manager
-            .get_thread(checkpoint.thread_id)
-            .await
-            .is_ok()
-        {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await?;
-    timeout(Duration::from_secs(10), async {
-        loop {
-            let open_children = state_db
-                .list_thread_spawn_children_with_status(
-                    test.session_configured.thread_id,
-                    DirectionalThreadSpawnEdgeStatus::Open,
-                )
-                .await?;
-            let closed_children = state_db
-                .list_thread_spawn_children_with_status(
-                    test.session_configured.thread_id,
-                    DirectionalThreadSpawnEdgeStatus::Closed,
-                )
-                .await?;
-            if open_children.is_empty() && closed_children == vec![checkpoint.thread_id] {
-                return Ok::<(), anyhow::Error>(());
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await??;
-
-    test.codex.shutdown_and_wait().await?;
     Ok(())
 }
