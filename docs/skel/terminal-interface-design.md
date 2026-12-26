@@ -99,6 +99,12 @@ change breaks a rule here, change the rule first, or not at all.
     is half full, and then has its meter. A read of a range that came whole has no
     count of lines. Once a message was sent, the row under the composer names one key, `?`, which
     shows the others.
+12. **A drawing is the model's prose, not Skel's furniture.** A formula and a diagram begin at the first column
+    and stand bare, with no rule around them. The boxes in a diagram are the model's. Names have slate, words
+    the terminal's own colour, and lines say less. A head has the colour of words, since faint ones would hide
+    where an arrow leads. Nothing is told by colour alone: a reply is dashed. Heads
+    are thin, because the solid `▲` waits for the person. What cannot be drawn whole is its source, never a
+    part.
 
 ## The words
 

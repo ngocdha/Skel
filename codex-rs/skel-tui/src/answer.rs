@@ -74,13 +74,17 @@ mod tests {
 
     const TEXT: &str = "First **words** here.\n\n- one\n- two\n\n```rust\nfn main() {}\n\nlet x;\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n    if x:\n        y\n\nThe end.";
 
+    /// What Markdown would part in the middle, or take for something else.
+    const DRAWN: &str = "The $x_i$ are\n$$\na\n- b\n= c^2\n$$\nas said.\n\n\\[\n\\frac{1}{2}\n\\]\n\n$$ is a PID.\n\n1. One:\n   $$y_1$$\n2. Two\n\n```mermaid\nflowchart LR\n  A --> B\n\n  B --> C\n```\n\nThe $end$.";
+
     fn plain(rows: Vec<Line>) -> Vec<String> {
         rows.iter().map(Line::plain).collect()
     }
 
     #[test]
     fn the_pieces_printed_are_the_answer_whole() {
-        for size in [1, 3, 7, 40] {
+        let sizes = [1, 3, 7, 40].into_iter();
+        for (size, text) in sizes.flat_map(|size| [(size, TEXT), (size, DRAWN)]) {
             let mut answer = Answer::default();
             let mut printed: Vec<String> = vec![];
             let mut print = |text: &str| {
@@ -90,7 +94,7 @@ mod tests {
                 }
                 printed.extend(rows);
             };
-            let chars: Vec<char> = TEXT.chars().collect();
+            let chars: Vec<char> = text.chars().collect();
             for piece in chars.chunks(size) {
                 answer.more(&piece.iter().collect::<String>());
                 if let Some(piece) = answer.frame() {
@@ -98,8 +102,8 @@ mod tests {
                 }
                 let _ = answer.live(40);
             }
-            print(&answer.end(TEXT));
-            assert_eq!(printed, plain(markdown::render(TEXT, 40)), "by {size}");
+            print(&answer.end(text));
+            assert_eq!(printed, plain(markdown::render(text, 40)), "by {size}");
         }
     }
 

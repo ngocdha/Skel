@@ -1,0 +1,22 @@
+[package]
+name = "skel-draw"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+publish = false
+description = "Draws TeX formulas and Mermaid diagrams as rows of text."
+
+[lib]
+doctest = false
+
+[dependencies]
+indexmap = { workspace = true }
+regex = { workspace = true }
+unicode-segmentation = { workspace = true }
+unicode-width = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

@@ -527,6 +527,56 @@ fn opening_what_is_folded_draws_the_last_turn_again() {
 }
 
 #[test]
+fn the_source_of_a_diagram_opens_and_folds() {
+    let mut person = Person::new();
+    let answer = "So:\n\n```mermaid\nflowchart LR\n  A[Lexer] --> B[Parser]\n```\n\nDone.";
+    person.enter("one");
+    person.tell(Event::Answer(answer.into()));
+    person.tell(ended(End::Done));
+    let folded = person.transcript();
+    assert!(folded.contains("│ Lexer ├───→│ Parser │"), "{folded}");
+    assert!(folded.contains("source · ctrl+o") && !folded.contains("A[Lexer]"));
+    assert_eq!(person.ctrl('o'), Some(Action::TurnPage));
+    person.printed.clear();
+    person.app.print_page();
+    let open = person.transcript();
+    assert!(open.contains("│ Lexer ├───→│ Parser │") && open.contains("  A[Lexer] --> B[Parser]"));
+    // Later it is among what `/open` lists.
+    person.enter("two");
+    person.tell(ended(End::Done));
+    person.enter("/open");
+    assert!(
+        person.draw().contains("› Diagram  So:"),
+        "{}",
+        person.draw()
+    );
+    // What `/copy` takes is what the model wrote.
+    person.hit(KeyCode::Esc);
+    assert_eq!(person.enter("/copy"), Some(Action::Copy(answer.into())));
+}
+
+/// An open thought shows all of it, and an answer cut off may have only half of a diagram.
+#[test]
+fn the_source_of_a_diagram_is_never_lost() {
+    let source = "```mermaid\nflowchart LR\n  A[Lexer] --> B[Parser]\n";
+    let plain = |rows: Vec<crate::text::Line>| {
+        rows.iter()
+            .map(crate::text::Line::plain)
+            .collect::<String>()
+    };
+    let thought = plain(crate::thought::kept(source, None, 60, true));
+    assert!(
+        thought.contains("│ Lexer ├") && thought.contains("A[Lexer]"),
+        "{thought}"
+    );
+    let cut = plain(crate::preview::cut_off(source, 60));
+    assert!(
+        !cut.contains("│ Lexer ├") && cut.contains("A[Lexer]"),
+        "{cut}"
+    );
+}
+
+#[test]
 fn every_size_is_drawn_whole() {
     for (width, height) in [(5, 3), (9, 2), (17, 8), (33, 20), (76, 24), (200, 60)] {
         let mut person = Person::sized(width, height);
@@ -713,6 +763,22 @@ fn an_at_says_why_it_offers_nothing() {
 }
 
 #[test]
+fn lines_after_an_at_go_with_the_file() {
+    let mut person = Person::new();
+    person.app.files = Files::with(vec!["src/parse.rs".into()]);
+    for c in "see @prs".chars() {
+        person.hit(KeyCode::Char(c));
+    }
+    assert!(person.draw().contains("#2-4 after a name for its lines"));
+    for c in "#2-4".chars() {
+        person.hit(KeyCode::Char(c));
+    }
+    assert!(person.draw().contains("› src/parse.rs:2-4"));
+    person.hit(KeyCode::Enter);
+    assert_eq!(person.app.composer.text(), "see src/parse.rs:2-4 ");
+}
+
+#[test]
 fn a_question_mark_shows_the_keys_and_escape_puts_them_away() {
     let mut person = Person::new();
     assert!(person.draw().contains("? keys"));
@@ -775,6 +841,34 @@ fn earlier_prompts_of_a_resumed_session_are_a_key_away() {
     person.ctrl('r');
     assert_eq!(person.app.composer.text(), "nowhere");
     assert!(person.draw().contains("no earlier message has these words"));
+}
+
+#[test]
+fn prompts_of_other_sessions_come_after_those_of_this_one() {
+    let mut person = Person::new();
+    assert!(!person.draw().contains("↑ earlier"));
+    let new = Session {
+        recalled: vec!["older".into()],
+        ..(*person.app.session).clone()
+    };
+    person.app = App::new(new, (80, 40), false, person.now);
+    assert!(person.draw().contains("↑ earlier messages · ? keys"));
+    let session = Session {
+        resumed: true,
+        earlier: vec![Said::Person("shown".into())],
+        recalled: ["older", "shown", "newer"].map(String::from).to_vec(),
+        ..(*person.app.session).clone()
+    };
+    person.app = App::new(session, (80, 40), false, person.now);
+    for expected in ["shown", "newer", "older", "older"] {
+        person.hit(KeyCode::Up);
+        assert_eq!(person.app.composer.text(), expected);
+    }
+    person.app.composer.restore("old");
+    person.ctrl('r');
+    assert_eq!(person.app.composer.text(), "older");
+    // They are nothing that was said in this session.
+    assert!(!person.transcript().contains("older"));
 }
 
 #[test]

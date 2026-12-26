@@ -63,6 +63,7 @@ members = [
     "file-watcher",
     "linux-sandbox",
     "skel",
+    "skel-draw",
     "skel-tui",
     "login",
     "codex-mcp",
@@ -160,6 +161,7 @@ codex-build-info = { path = "build-info" }
 codex-client = { path = "codex-client" }
 codex-collaboration-mode-templates = { path = "collaboration-mode-templates" }
 codex-claude-code = { path = "claude-code" }
+skel-draw = { path = "skel-draw" }
 skel-tui = { path = "skel-tui" }
 codex-cloud-config = { path = "cloud-config" }
 codex-code-mode = { path = "code-mode" }

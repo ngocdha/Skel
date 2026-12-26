@@ -11757,6 +11757,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "skel-draw"
+version = "0.0.0"
+dependencies = [
+ "indexmap 2.14.0",
+ "regex",
+ "serde_json",
+ "unicode-segmentation",
+ "unicode-width 0.2.3",
+]
+
+[[package]]
 name = "skel-tui"
 version = "0.0.0"
 dependencies = [
@@ -11766,6 +11777,7 @@ dependencies = [
  "pulldown-cmark",
  "serde",
  "serde_json",
+ "skel-draw",
  "tempfile",
  "unicode-width 0.2.3",
  "vt100",

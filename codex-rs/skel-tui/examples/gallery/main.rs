@@ -94,7 +94,7 @@ const fn shot(name: &'static str, about: &'static str, play: fn(&mut Stills)) ->
     }
 }
 
-pub const SHOTS: [Shot; 17] = [
+pub const SHOTS: [Shot; 18] = [
     Shot {
         name: "start",
         about: "A new session, before the first prompt.",
@@ -121,6 +121,15 @@ pub const SHOTS: [Shot; 17] = [
     shot("answer", "A thought, then every kind of Markdown.", |s| {
         scene(s, "answer");
     }),
+    shot(
+        "drawings",
+        "Formulas and diagrams, then the sources of the diagrams.",
+        |s| {
+            scene(s, "drawings");
+            s.ctrl('o');
+            s.take("ctrl+o was pressed");
+        },
+    ),
     shot(
         "coming",
         "A response before it is whole, and one that never is.",
