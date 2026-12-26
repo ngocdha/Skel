@@ -25,6 +25,9 @@ use skel_events::printable;
 /// The most of a running command's output that is drawn: its end, which is what one looks at.
 const LIVE: usize = 64 << 10;
 
+/// The longest aside that fits a row of a narrow window.
+const SHORT: usize = 48;
+
 /// One session's transcript.
 pub struct Feed {
     transcript: Transcript,
@@ -60,6 +63,8 @@ struct Open {
 }
 
 struct Call {
+    /// Where it stands among the others.
+    at: u64,
     step: String,
     tool: Tool,
     output: String,
@@ -191,8 +196,8 @@ impl Feed {
                 );
             }
             Event::Note(text) => self.note(text),
-            Event::Warning(text) => self.note(&format!("▲ {text}")),
-            Event::Refused { why, .. } => self.note(&format!("▲ {why}")),
+            Event::Warning(text) => self.note(text),
+            Event::Refused { why, .. } => self.note(why),
             Event::TurnEnded { end, .. } => self.ended(*end),
             // The window shows these around the transcript. A failure comes by `Self::failed`.
             Event::TurnStarted
@@ -230,13 +235,20 @@ impl Feed {
     /// The commands that go on in the background, in the order they began.
     pub fn background(&self) -> Vec<Running> {
         let runs = |call: &Call| call.background || call.left.is_some();
-        let running = self.calls.iter().filter(|(_, call)| runs(call));
+        let mut running: Vec<_> = self.calls.iter().filter(|(_, call)| runs(call)).collect();
+        running.sort_by_key(|(_, call)| call.at);
+        let running = running.into_iter();
         running
             .map(|(id, call)| Running {
                 id: id.clone(),
                 what: told(&call.tool),
             })
             .collect()
+    }
+
+    /// What a call does that has not ended.
+    pub fn tool(&self, id: &str) -> Option<&Tool> {
+        self.calls.get(id).map(|call| &call.tool)
     }
 
     /// A failure in the person's words.
@@ -283,7 +295,20 @@ impl Feed {
         );
     }
 
+    /// An aside of Skel's own. The view cuts a long one off, so such a one is told as a quote,
+    /// which wraps.
     fn note(&mut self, text: &str) {
+        let text = text.trim();
+        if text.chars().count() > SHORT || text.contains('\n') {
+            self.close();
+            self.end_step(None);
+            let quote = text.lines().map(|line| format!("> {}\n", as_written(line)));
+            let quote: String = quote.collect();
+            self.words(false, &quote, true);
+            self.close();
+            self.end_step(None);
+            return;
+        }
         let id = self.id("note");
         self.put(
             "session.synthetic",
@@ -438,7 +463,7 @@ impl Feed {
         let open = open.map(|open| (open.thought, open.ordinal));
         if kept && read {
             self.close();
-            self.note("□ cut off · Skel will not remember this answer");
+            self.note("Cut off · Skel will not remember this answer");
             return;
         }
         let Some(step) = &mut self.step else { return };
@@ -502,7 +527,9 @@ impl Feed {
                 json!({"assistantMessageID": step, "id": id, "metadata": metadata}),
             );
         }
+        self.ids += 1;
         let call = Call {
+            at: self.ids,
             step,
             tool: tool.clone(),
             output: String::new(),
@@ -533,7 +560,9 @@ impl Feed {
             call.left = Some(tool.clone());
             return;
         }
-        self.calls.insert(id.into(), Call::behind(tool.clone()));
+        self.ids += 1;
+        let behind = Call::behind(self.ids, tool.clone());
+        self.calls.insert(id.into(), behind);
     }
 
     fn finished(&mut self, id: &str, finish: &Finish) {
@@ -542,7 +571,7 @@ impl Feed {
         };
         let step = call.step.clone();
         if let Some(tool) = call.left.take() {
-            self.calls.insert(id.into(), Call::behind(tool));
+            self.calls.insert(id.into(), Call::behind(call.at, tool));
         } else if step.is_empty() {
             // The command's own end was drawn long ago.
             return;
@@ -666,8 +695,9 @@ impl Feed {
 
 impl Call {
     /// What a command that ended left running, which has no place of its own in the transcript.
-    fn behind(tool: Tool) -> Self {
+    fn behind(at: u64, tool: Tool) -> Self {
         Self {
+            at,
             step: String::new(),
             tool,
             output: String::new(),
@@ -727,6 +757,18 @@ fn named(tool: &Tool) -> (String, Value) {
             json!({"description": printable(detail)}),
         ),
     }
+}
+
+/// Text that is not Markdown, for a place that takes it for that.
+fn as_written(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for own in text.chars() {
+        if own.is_ascii_punctuation() {
+            out.push('\\');
+        }
+        out.push(own);
+    }
+    out
 }
 
 /// Text from the model or the person, which the view draws as Markdown. Its own bidi marks and

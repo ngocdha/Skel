@@ -1,0 +1,337 @@
+//! One session as the window follows it: what the engine says of it, and what the person says to
+//! it. It draws nothing and sends nothing. It says what is to be done, so that every order of
+//! events can be tried without a window.
+
+use std::collections::VecDeque;
+
+use skel_events::Change;
+use skel_events::End;
+use skel_events::Event;
+use skel_events::Finish;
+use skel_events::Piece;
+use skel_events::Request;
+use skel_events::Session;
+use skel_events::Tool;
+use skel_events::Usage;
+use skel_events::window::Run;
+
+use crate::card::Card;
+use crate::feed::Feed;
+use crate::words;
+
+/// What the window has to do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Act {
+    Send(Request),
+    /// Words that nobody read go back to the message box.
+    GiveBack(String),
+    /// Another question is in front now, or none.
+    Asked,
+}
+
+/// What a person who looks elsewhere should know.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Attention {
+    #[default]
+    Idle,
+    Working,
+    Asked,
+    Done,
+    Failed,
+}
+
+pub struct Talk {
+    pub run: Run,
+    pub session: Session,
+    pub feed: Feed,
+    pub usage: Usage,
+    pub effort: Option<String>,
+    /// The questions that wait, the first of them on the screen.
+    pub cards: VecDeque<Card>,
+    /// What was said to the engine and it has not told as read, oldest first.
+    pub told: Vec<String>,
+    /// What was said while an answer is being written, which it would cut off.
+    pub held: Vec<String>,
+    /// The changes that were made since the session was opened here.
+    pub changes: Vec<Change>,
+    /// A turn runs, since then in milliseconds.
+    turn: Option<Turn>,
+    /// How the last turn ended, until the person looks.
+    unseen: Option<Attention>,
+    /// Background commands that were asked to stop.
+    pub stopping: Vec<String>,
+    /// Warnings of the start that are not in the transcript yet.
+    pub notes: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Turn {
+    compacts: bool,
+    /// An answer is being written, which is not whole yet.
+    writes: bool,
+    doing: Option<&'static str>,
+    /// It took what the person said, so the engine has it.
+    heard: bool,
+}
+
+impl Talk {
+    pub fn new(run: Run, session: Session, now: i64) -> Self {
+        // The view keeps what it drew by this name, and a session can be opened twice.
+        let mut feed = Feed::new(&format!("{}-{}", session.thread_id, run.0));
+        feed.earlier(session.before, &session.earlier, now);
+        let mut talk = Self {
+            run,
+            usage: session.usage,
+            effort: session.effort.clone(),
+            session,
+            feed,
+            cards: VecDeque::new(),
+            told: vec![],
+            held: vec![],
+            changes: vec![],
+            turn: None,
+            unseen: None,
+            stopping: vec![],
+            notes: vec![],
+        };
+        talk.notes.clone_from(&talk.session.notes);
+        // The page of a new session has room for them. In a resumed one they follow what was said.
+        if !talk.feed.is_empty() {
+            talk.tell_notes(now);
+        }
+        talk
+    }
+
+    fn tell_notes(&mut self, now: i64) {
+        for note in std::mem::take(&mut self.notes) {
+            self.feed.take(&Event::Warning(note), now);
+        }
+    }
+
+    pub fn running(&self) -> bool {
+        self.turn.is_some()
+    }
+
+    /// What the turn does now, in a word or two.
+    pub fn doing(&self) -> Option<&'static str> {
+        let turn = self.turn?;
+        Some(match turn.doing {
+            _ if turn.compacts => "Making room",
+            Some(doing) => doing,
+            None => "Working",
+        })
+    }
+
+    pub fn attention(&self) -> Attention {
+        match self.unseen {
+            _ if !self.cards.is_empty() => Attention::Asked,
+            _ if self.turn.is_some() => Attention::Working,
+            Some(unseen) => unseen,
+            None => Attention::Idle,
+        }
+    }
+
+    /// The person looks at the window. Whether that changes anything.
+    pub fn looked(&mut self) -> bool {
+        self.unseen.take().is_some()
+    }
+
+    /// The person says something.
+    pub fn say(&mut self, text: String) -> Vec<Act> {
+        if self.turn.is_some_and(|turn| turn.writes) {
+            self.held.push(text);
+            return vec![];
+        }
+        self.tell(text)
+    }
+
+    fn tell(&mut self, text: String) -> Vec<Act> {
+        self.told.push(text.clone());
+        vec![Act::Send(Request::Say(text))]
+    }
+
+    /// Takes back the last thing that was said and not sent.
+    pub fn take_back(&mut self) -> Option<String> {
+        self.held.pop()
+    }
+
+    /// No answer is left that a message would cut off.
+    fn release(&mut self) -> Vec<Act> {
+        if let Some(turn) = &mut self.turn {
+            turn.writes = false;
+        }
+        let held = std::mem::take(&mut self.held);
+        held.into_iter().flat_map(|text| self.tell(text)).collect()
+    }
+
+    /// Takes one event of the engine's.
+    pub fn happened(&mut self, event: Event, now: i64) -> Vec<Act> {
+        let mut acts = vec![];
+        self.tell_notes(now);
+        self.does(&event);
+        match &event {
+            Event::TurnStarted | Event::CompactStarted => {
+                let turn = self.turn.get_or_insert_default();
+                turn.compacts = event == Event::CompactStarted;
+                self.unseen = None;
+            }
+            Event::Preview(Piece::Text(text)) => {
+                if let Some(turn) = &mut self.turn {
+                    turn.writes |= !text.trim().is_empty();
+                }
+            }
+            Event::Answer(_) | Event::Started { .. } | Event::Retrying(_) => {
+                acts = self.release();
+            }
+            Event::Finished { id, finish } => {
+                if *finish == Finish::Patched
+                    && let Some(Tool::Patch { changes }) = self.feed.tool(id)
+                {
+                    self.changes.extend(changes.iter().cloned());
+                }
+                self.stopping.retain(|own| own != id);
+            }
+            Event::Heard(text) => {
+                self.unwait(text);
+                if let Some(turn) = &mut self.turn {
+                    turn.heard = true;
+                }
+            }
+            Event::Refused { text, .. } => {
+                self.unwait(text);
+                acts.push(Act::GiveBack(text.clone()));
+            }
+            Event::Usage(usage) => self.usage = *usage,
+            Event::Effort(effort) => {
+                self.effort = Some(effort.clone()).filter(|effort| !effort.is_empty());
+            }
+            Event::Ask(ask) => {
+                self.cards
+                    .push_back(Card::new(ask.clone(), &self.session.cwd));
+                if self.cards.len() == 1 {
+                    acts.push(Act::Asked);
+                }
+            }
+            Event::Withdrawn { id } => {
+                let front = self.front();
+                self.cards.retain(|card| card.ask.id != *id);
+                if self.front() != front {
+                    acts.push(Act::Asked);
+                }
+            }
+            Event::Error { text, cause } => {
+                let kept = self.turn.is_some_and(|turn| turn.heard && !turn.compacts);
+                let text = words::failure(text, *cause, &self.session, kept);
+                self.feed.failed(&text, now);
+            }
+            Event::TurnEnded { end, unread } => acts = self.ended(*end, unread),
+            Event::Preview(_)
+            | Event::Thinking(_)
+            | Event::Text(_)
+            | Event::Output { .. }
+            | Event::Background { .. }
+            | Event::LeftBehind { .. }
+            | Event::Compacting
+            | Event::Compacted { .. }
+            | Event::Note(_)
+            | Event::Warning(_)
+            | Event::Quit => {}
+        }
+        self.feed.take(&event, now);
+        acts
+    }
+
+    fn does(&mut self, event: &Event) {
+        let Some(turn) = &mut self.turn else { return };
+        turn.doing = match event {
+            Event::Preview(Piece::Thinking(_)) => Some("Thinking"),
+            Event::Preview(Piece::Text(_)) => Some("Writing"),
+            Event::Preview(Piece::Call(tool)) => match tool.as_str() {
+                "apply_patch" => Some("Writing a change"),
+                "exec_command" => Some("Writing a command"),
+                _ => None,
+            },
+            Event::Retrying(_) => Some("Trying again"),
+            Event::Compacting => Some("Making room"),
+            // These say nothing of what the model does.
+            Event::Usage(_) | Event::Note(_) | Event::Output { .. } | Event::Effort(_) => {
+                turn.doing
+            }
+            _ => None,
+        };
+    }
+
+    fn unwait(&mut self, text: &str) {
+        let same = |told: &String| told.trim() == text.trim();
+        if let Some(at) = self.told.iter().position(same) {
+            self.told.remove(at);
+        }
+    }
+
+    fn ended(&mut self, end: End, unread: &[String]) -> Vec<Act> {
+        let mut acts = vec![];
+        if !self.cards.is_empty() {
+            // No answer to them counts any more.
+            self.cards.clear();
+            acts.push(Act::Asked);
+        }
+        self.turn = None;
+        for text in unread {
+            self.unwait(text);
+        }
+        let held = std::mem::take(&mut self.held);
+        self.unseen = match end {
+            End::Done => Some(Attention::Done),
+            End::Failed => Some(Attention::Failed),
+            // The person did that.
+            End::Stopped => None,
+        };
+        // What was said to a turn that went well goes on with the next one. After a stop or a
+        // failure it may be true no more.
+        let mut back = unread.to_vec();
+        if end == End::Done {
+            acts.extend(held.into_iter().flat_map(|text| self.tell(text)));
+        } else {
+            back.extend(held);
+        }
+        acts.extend(back.into_iter().map(Act::GiveBack));
+        acts
+    }
+
+    /// The engine is gone. What it had not read is the person's again.
+    pub fn lost(&mut self, now: i64) -> Vec<Act> {
+        let mut acts = vec![];
+        if !self.cards.is_empty() {
+            self.cards.clear();
+            acts.push(Act::Asked);
+        }
+        self.turn = None;
+        self.stopping.clear();
+        self.feed.lost(now);
+        let said = std::mem::take(&mut self.told).into_iter();
+        let said = said.chain(std::mem::take(&mut self.held));
+        acts.extend(said.map(Act::GiveBack));
+        acts
+    }
+
+    /// The number of the question that is on the screen.
+    pub fn front(&self) -> Option<u64> {
+        self.cards.front().map(|card| card.ask.id)
+    }
+
+    /// The question in front was answered, and is gone before the engine says so: nothing can
+    /// answer it twice.
+    pub fn answered(&mut self) {
+        self.cards.pop_front();
+    }
+
+    /// The share of the context that is used, in percent.
+    pub fn context(&self) -> Option<u64> {
+        let limit = self.session.limit.filter(|limit| *limit > 0)?;
+        Some((self.usage.context as f64 / limit as f64 * 100.0).round() as u64)
+    }
+}
+
+#[cfg(test)]
+#[path = "talk_tests.rs"]
+mod tests;

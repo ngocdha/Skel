@@ -172,7 +172,7 @@ fn an_answer_that_was_cut_off_stays_and_says_so() {
         let feed = fed([Event::Preview(Piece::Sent), coming("Half an"), ends(end)]);
         let told = told_by(&feed);
         assert_eq!(told[0], "text: Half an");
-        assert!(told.iter().any(|line| line.contains("cut off")), "{told:?}");
+        assert!(told.iter().any(|line| line.contains("Cut off")), "{told:?}");
         assert!(
             last.is_empty() || told.contains(&last.to_string()),
             "{told:?}"
@@ -439,6 +439,25 @@ fn every_change_moves_the_revision() {
         feed.take(&event, 1);
         assert!(feed.rev() > rev, "{event:?}");
     }
+}
+
+#[test]
+fn a_long_aside_is_told_whole_and_as_it_was_written() {
+    let long = "set `model_context_window` in the profile to what the *server* has, not a guess";
+    let feed = fed([
+        thinks("t"),
+        Event::Warning(long.into()),
+        Event::Note("short".into()),
+        answer("a"),
+    ]);
+    let told = told_by(&feed);
+    assert_eq!(told.len(), 4, "{told:?}");
+    assert!(
+        told[1].starts_with("text: > set \\`model\\_context\\_window\\`"),
+        "{told:?}"
+    );
+    assert!(told[1].contains("\\*server\\*"), "{told:?}");
+    assert_eq!(told[2..], ["note: short", "text: a"]);
 }
 
 #[test]

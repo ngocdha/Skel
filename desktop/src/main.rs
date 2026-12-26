@@ -1,64 +1,225 @@
-//! Skel's desktop window.
+//! Skel's desktop window. It draws a session and leaves everything else to the engine,
+//! `skel --window`, which it starts and talks to.
 
 mod app;
+mod card;
+mod changes;
 mod demo;
+mod engine;
 mod feed;
+mod keys;
+mod prefs;
+mod talk;
 mod theme;
+mod view;
+mod words;
 
-use opencode_ui::palette::pal;
+use std::path::PathBuf;
+
 use rune::AppSpec;
-use rune::Cx;
-use rune::El;
-use rune::col;
+use rune::ColorScheme;
 
 use crate::app::App;
+use crate::prefs::Look;
 
-fn view(app: &App, cx: &mut Cx<App>) -> El {
-    cx.zoom(1.0);
-    opencode_ui::scroller::set_device_scale(cx.env().scale);
-    opencode_ui::keycap::set_scale(cx.env().scale);
-    opencode_ui::themes::set_active(theme::SKEL);
-    let p = &pal(cx.system_dark());
-    let id = app.feed.name().to_owned();
-    col()
-        .key("zoom")
-        .w_full()
-        .h_full()
-        .fill(p.bg_base)
-        .child(session_view::read_only(
-            app,
-            p,
-            &id,
-            Some(app.feed.transcript()),
-        ))
-        .children(session_view::overlays(app, p, cx))
+/// The name of the desktop entry, which the desktop finds the window's icon by.
+const ID: &str = "skel-desktop";
+
+const USAGE: &str = "Usage: skel-desktop [--engine FILE] [FOLDER]
+
+Opens Skel in a window. FOLDER is where a new session begins.
+
+  --engine FILE   the skel command to run, instead of the one installed beside this
+  --demo TURNS    show a made-up session, without an engine
+  --version       print the version
+  --help          print this";
+
+#[derive(Debug, Default, PartialEq)]
+struct Args {
+    engine: Option<PathBuf>,
+    folder: Option<PathBuf>,
+    /// The turns of a made-up session, and those that come in while it is looked at.
+    demo: Option<(usize, usize)>,
 }
 
-fn main() {
-    theme::register();
-    let args = rune::extra_args();
-    let number = |name: &str| {
-        let at = args.iter().position(|arg| arg == name)?;
-        args.get(at + 1)?.parse::<usize>().ok()
+#[derive(Debug, PartialEq)]
+enum Asked {
+    Window(Args),
+    Say(String),
+    Wrong(String),
+}
+
+fn asked(words: Vec<String>) -> Asked {
+    let mut args = Args::default();
+    let mut words = words.into_iter();
+    while let Some(word) = words.next() {
+        let mut value = || words.next().ok_or_else(|| format!("{word} needs a value"));
+        let done = match word.as_str() {
+            "--help" | "-h" => return Asked::Say(USAGE.into()),
+            "--version" | "-V" => {
+                return Asked::Say(format!("skel-desktop {}", env!("CARGO_PKG_VERSION")));
+            }
+            "--engine" => value().map(|own| args.engine = Some(own.into())),
+            "--demo" | "--stream" => value().and_then(|own| {
+                let count = own.parse().map_err(|_| format!("{word} takes a number"))?;
+                let (shown, coming) = args.demo.get_or_insert((0, 0));
+                *(if word == "--demo" { shown } else { coming }) = count;
+                Ok(())
+            }),
+            own if own.starts_with('-') => Err(format!("unknown option {own}")),
+            own if args.folder.is_none() => {
+                args.folder = Some(own.into());
+                Ok(())
+            }
+            own => Err(format!("one folder is enough, and {own} is another")),
+        };
+        if let Err(why) = done {
+            return Asked::Wrong(format!("{why}\n\n{USAGE}"));
+        }
+    }
+    Asked::Window(args)
+}
+
+fn main() -> std::process::ExitCode {
+    // glibc gives threads up to eight heaps a core, and each keeps what it once used.
+    // SAFETY: it sets a number inside the allocator, before there is a second thread.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 4);
+    }
+    // Rune takes its own words first, in a build that has any.
+    let args = match asked(rune::extra_args().to_vec()) {
+        Asked::Window(args) => args,
+        Asked::Say(words) => {
+            println!("{words}");
+            return std::process::ExitCode::SUCCESS;
+        }
+        Asked::Wrong(why) => {
+            eprintln!("skel-desktop: {why}");
+            return std::process::ExitCode::from(2);
+        }
     };
-    let (turns, stream) = (
-        number("--demo").unwrap_or(1),
-        number("--stream").unwrap_or(0),
-    );
+    theme::register();
+    opencode_i18n_en();
+    let folder = args
+        .folder
+        .map(|own| std::path::absolute(&own).unwrap_or(own));
+    let mut state = App::new(engine::program(args.engine), folder);
+    let demo = args.demo;
+    if let Some((shown, coming)) = demo {
+        state.show_demo(shown, coming);
+    }
+    window(state, demo.is_none()).run();
+    std::process::ExitCode::SUCCESS
+}
+
+/// The words that OpenCode's widgets bring are English, as Skel's own are.
+fn opencode_i18n_en() {
+    opencode_i18n::set_locale("en");
+}
+
+/// The window around `state`. It looks for sessions and profiles once it is there, if it `looks`.
+fn window(state: App, looks: bool) -> rune::App<App> {
+    let look = state.prefs.look;
     let spec = AppSpec {
         min_size: Some((420.0, 400.0)),
         fonts: rune_theme_opencode::FONTS,
         families: rune_theme_opencode::FAMILIES,
         setup: Some(app::setup),
         poll: Some(app::poll),
-        ..AppSpec::new("Skel", (1100.0, 760.0), App::new, view)
+        on_key: Some(app::on_key),
+        ..AppSpec::new(
+            "Skel",
+            (1100.0, 760.0),
+            || unreachable!("the state is given"),
+            view::root,
+        )
     };
-    rune::App::new(spec)
-        .init(move || {
-            let mut app = App::new();
-            app.show_demo(turns);
-            app.coming = (turns..turns + stream).flat_map(demo::turn).collect();
-            app
+    rune::set_app_id(ID);
+    let mut window = rune::App::new(spec).init(move || state);
+    match look {
+        // It follows the system by itself.
+        Look::System => {}
+        Look::Light => window = window.color_scheme(ColorScheme::Light),
+        Look::Dark => window = window.color_scheme(ColorScheme::Dark),
+    }
+    let handle = window.handle();
+    signals(window.handle());
+    window
+        .tab_visits_controls(true)
+        .on_focus(app::on_focus)
+        .on_visibility(app::on_visibility)
+        .on_close_request(app::on_close)
+        .on_quit_cleanup(engine::ENDS, app::on_quit)
+        // It only draws what others do, so nobody misses the frames.
+        .ambient_fps(60.0)
+        .unfocused_fps(30.0)
+        .on_ready(move |_| {
+            if looks {
+                handle.update(|app, _| app.look());
+            }
         })
-        .run();
+}
+
+/// A signal ends the window as its close button does, but without a question. Another one ends it
+/// at once, and the engine with it, which reads the end of its pipe.
+fn signals(window: rune::AppHandle<App>) {
+    // SAFETY: the set is filled before it is used, and this runs before there is a second thread
+    // of this program's own, so that every one after it has the signals blocked.
+    let set = unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        for own in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::sigaddset(&mut set, own);
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        set
+    };
+    let wait = move || {
+        let mut signal = 0;
+        // SAFETY: both are valid for as long as it waits.
+        unsafe { libc::sigwait(&set, &mut signal) };
+        signal
+    };
+    let named = std::thread::Builder::new().name("skel-signals".into());
+    let _ = named.spawn(move || {
+        wait();
+        window.quit();
+        let signal = wait();
+        // SAFETY: it ends this process, whatever the others do.
+        unsafe { libc::_exit(128 + signal) };
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn of(words: &[&str]) -> Asked {
+        asked(words.iter().map(ToString::to_string).collect())
+    }
+
+    #[test]
+    fn the_command_line_is_understood_or_refused() {
+        assert_eq!(of(&[]), Asked::Window(Args::default()));
+        let own = Args {
+            engine: Some("/b/skel".into()),
+            folder: Some("w".into()),
+            demo: None,
+        };
+        assert_eq!(of(&["--engine", "/b/skel", "w"]), Asked::Window(own));
+        let own = Args {
+            demo: Some((3, 2)),
+            ..Args::default()
+        };
+        assert_eq!(of(&["--stream", "2", "--demo", "3"]), Asked::Window(own));
+        assert!(matches!(of(&["--help", "--nonsense"]), Asked::Say(_)));
+        for wrong in [
+            &["--engine"][..],
+            &["--demo", "x"],
+            &["--nonsense"],
+            &["a", "b"],
+        ] {
+            assert!(matches!(of(wrong), Asked::Wrong(_)), "{wrong:?}");
+        }
+    }
 }

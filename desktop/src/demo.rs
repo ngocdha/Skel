@@ -9,6 +9,9 @@ use skel_events::Said;
 use skel_events::Session;
 use skel_events::Tool;
 use skel_events::Usage;
+use skel_events::window::Home;
+use skel_events::window::Listed;
+use skel_events::window::Profile;
 
 pub fn session() -> Session {
     Session {
@@ -36,6 +39,47 @@ pub fn session() -> Session {
             Said::Model("It skips it. The check is in `src/parse.rs`, in `next_line`.".into()),
         ],
         ..Session::default()
+    }
+}
+
+/// The saved sessions beside it.
+pub fn home(now_ms: i64) -> Home {
+    let now = u64::try_from(now_ms / 1000).unwrap_or_default();
+    let saved = [
+        ("Fix the failing test in the parser", "hosted", "parser", 60),
+        (
+            "Why does the build take four minutes?",
+            "hosted",
+            "website",
+            7_200,
+        ),
+        ("Rename the config module", "device", "parser", 90_000),
+    ];
+    let sessions = saved.into_iter().enumerate();
+    let sessions = sessions.map(|(at, (asked, profile, folder, ago))| Listed {
+        id: match at {
+            0 => session().thread_id,
+            at => format!("demo-{at}"),
+        },
+        asked: asked.into(),
+        profile: Some(profile.into()),
+        folder: format!("/home/you/{folder}").into(),
+        used: now.saturating_sub(ago),
+        busy: at == 0,
+    });
+    let profile = |name: &str, model: &str| Profile {
+        name: name.into(),
+        model: Some(model.into()),
+        provider: Some(name.into()),
+        ..Profile::default()
+    };
+    Home {
+        profiles: vec![
+            profile("device", "qwen"),
+            profile("hosted", "deepseek-flash"),
+        ],
+        sessions: sessions.collect(),
+        more: false,
     }
 }
 

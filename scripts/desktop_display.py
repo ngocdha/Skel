@@ -99,14 +99,16 @@ class Window:
 
     def keys(self, *events):
         """Key names, or `text:` before what is typed."""
-        out = []
-        for at, event in enumerate(events):
+        out, at = [], 0
+        for event in events:
             if event.startswith("text:"):
                 own = {"type": "type", "text": event[5:]}
             else:
                 *mods, name = event.split("+")
                 own = {"type": "key", "name": name} | {mod: True for mod in mods}
-            out.append({"t": at * 0.05, **own})
+            out.append({"t": round(at, 3), **own})
+            # What is typed comes a letter at a time, and must be there before the next key.
+            at += 0.1 + 0.04 * len(own.get("text", ""))
         return self("input", paced=True, events=out)
 
     def tap(self, key):
