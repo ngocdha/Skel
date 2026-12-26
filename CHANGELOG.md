@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- Backported three upstream Codex fixes on 26 December 2026. Reviewed
+  `968b740042..f8cc658d46` (through #70646), and by subject the commits since the fork
+  that earlier reviews had left outside the sandbox crates. Future backports should
+  start from `f8cc658d46`.
+  - **Session logs are private.** `f8cc658d46`
+    ([#70646](https://github.com/openai/codex/pull/70646)) creates session logs and the
+    session index for their owner alone, whatever the umask. Before, another user of the
+    machine could read them if the Skel home let them in. Files and folders that exist
+    keep their permissions.
+  - **A long prompt counts before it is sent.** `78fb2490c0`
+    ([#68618](https://github.com/openai/codex/pull/68618)) adds the text of a new prompt
+    to the count that decides whether to compact before the turn. Attachments are not
+    counted. Unlike upstream, a prompt that reaches the limit by itself does not cause
+    it on Skel's stateless routes, where the history would lose detail and the request
+    would still be over. If that request overflows, Skel compacts and tries again as before.
+  - **A cancelled start cleans up.** `7a0bcab556`
+    ([#70552](https://github.com/openai/codex/pull/70552)) finishes and discards a
+    session's pending log writer when the start is cancelled.
+  - **Skipped:** `d2b390ba43` (#69968), which rebuilds a damaged history index. Only
+    realtime voice reads that index, and a session with a damaged one resumes without
+    fault. `7ada251c7e` (#69901), since Skel already limits the wait for a response
+    on its own routes. `e8885eca33` (#70554), a dependency downgrade in the Linux sandbox
+    with no reason given. No other commit in the range touches the sandbox or network
+    crates.
+
 - Four faults in the terminal interface are fixed. They were found while
   [Proptest, Shuttle, Kani and Miri were tried](docs/skel/verification-tools.md) on the
   interface, on one crate's pipe code and on one rule of patches. None of the four tools is part
