@@ -42,7 +42,7 @@ Finished: [0](#phase-0-freeze-the-control) · [1](#phase-1-replace-the-front-end
    optional extension registrations. Preserve required managed policy.
 2. Replace the [hard-coded provider and read-only configuration](https://github.com/ngocdha/Skel/blob/b5821fcbb3b86b250e1ee0419966e48f5b439ef9/codex-rs/thread-manager-sample/src/main.rs#L235)
    with [profile selection](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/exec/src/lib.rs#L431), `LoaderOverrides`,
-   [ConfigBuilder](codex-rs/core/src/config/mod.rs#L1619) and `ConfigOverrides`.
+   [ConfigBuilder](codex-rs/core/src/config/mod.rs#L1584) and `ConfigOverrides`.
    Test the [auth bootstrap difference](https://github.com/ngocdha/Skel/blob/b5821fcbb3b86b250e1ee0419966e48f5b439ef9/codex-rs/thread-manager-sample/src/main.rs#L194)
    between development and installed builds. Respect the credential store and
    trust decision. Validate the final destination before starting integrations.
@@ -54,7 +54,7 @@ Finished: [0](#phase-0-freeze-the-control) · [1](#phase-1-replace-the-front-end
    requests explicitly. Reserve batch stdout for versioned JSONL. Send human
    diagnostics to stderr. Distinguish success, failure, denial and cancellation.
 4. Submit `Op::Interrupt` on Ctrl-C, stop outstanding tools, drain terminal events
-   and bound shutdown. Exercise [resume from history](codex-rs/core/src/thread_manager.rs#L1806)
+   and bound shutdown. Exercise [resume from history](codex-rs/core/src/thread_manager.rs#L1768)
    in a fresh process. Include a startup or config error before the first model
    request. Verify the final diff and actual test result on a Responses model.
    Run the same job through stock exec with matching permissions and model.
@@ -101,7 +101,7 @@ Passing this check does not authorize removal of stock Codex.
    and check them before [tool planning](codex-rs/core/src/tools/spec_plan.rs#L159)
    and [prewarming](codex-rs/core/src/session/startup_prewarm.rs#L311). Explicit
    incompatible settings should explain the conflict before any network access.
-4. Keep [Responses request construction](codex-rs/core/src/client.rs#L1318) and
+4. Keep [Responses request construction](codex-rs/core/src/client.rs#L1084) and
    its current transport branch. Test HTTP and the existing WebSocket-to-HTTP
    fallback on an eligible hosted route. For stateless device Responses use full
    history, direct tools and local compaction. Add a separate dispatch arm for
@@ -188,7 +188,7 @@ independent. Defer Phase 3.5 if any check fails or remains unverified.
    and bounded parsing of server-sent events (SSE). Test serialized requests
    against fixtures before enabling dispatch. Add the Chat arm at
    [open_model_response](codex-rs/core/src/client.rs#L3016).
-   Return an [OpenedModelResponse](codex-rs/core/src/client.rs#L3248) with the
+   Return an [OpenedModelResponse](codex-rs/core/src/client.rs#L3014) with the
    normal delivery, tracing, interruption and settlement path and no Responses
    continuation. Leave the tool executor out of both parsers. In the API crate
    assemble complete wire calls. In core validate the entire batch against
@@ -471,7 +471,7 @@ have tests that stop passing.
    `justfile` recipes and launch scripts. Preserve
    `app-server-protocol`, [`app-server/tests/common`](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/app-server/tests/common/Cargo.toml)
    and other referenced test descendants. Core tests still reach
-   [`codex-app-server-remote-client`](codex-rs/message-board-mcp/Cargo.toml#L25)
+   [`codex-app-server-remote-client`](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/message-board-mcp/Cargo.toml#L25)
    through `codex-message-board-mcp`. Remove an unneeded parent manifest
    independently of a retained child directory.
 7. **Delete the optional runtimes.** Skel refuses the Code Mode features and
