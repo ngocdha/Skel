@@ -24,12 +24,6 @@ tokio = { workspace = true, features = ["rt", "sync"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
-anyhow = { workspace = true }
-codex-core-plugins = { workspace = true }
-codex-exec-server = { workspace = true }
-codex-login = { workspace = true }
-codex-utils-path-uri = { workspace = true }
 pretty_assertions = { workspace = true }
-tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "process", "rt-multi-thread", "time"] }
 wiremock = { workspace = true }

@@ -833,37 +833,25 @@ fn executor_cache_identity_obeys_windows_and_posix_case_conventions() {
             "{prefix}/PLUGINS/CACHE/OPENAI-CURATED-REMOTE/SITES/2.0.0-rc1/{REFERENCE_HELPER}"
         ))
         .expect("Windows script");
-        let target = PluginMeasurementTarget::from_script_path(&script)
-            .expect("Windows cache preselection follows the resolver's path identity");
-        assert_eq!(
-            target,
-            PluginMeasurementTarget {
-                plugin_id: plugin_id.clone(),
-                version: "2.0.0-rc1".to_string(),
-                path_convention: PathConvention::Windows,
-            }
-        );
         let equivalent = PathUri::parse(&format!(
             "{prefix}/plugins/cache/openai-curated-remote/sites/2.0.0-RC1/{REFERENCE_HELPER}"
         ))
         .expect("equivalent Windows script");
-        assert_eq!(
-            PluginMeasurementTarget::from_script_path(&equivalent),
-            Some(target)
-        );
-        let script = ResolvedPluginScript::from_canonical_path(script).unwrap();
-        let candidates =
-            roots.local_candidates_for_executor_script(&script, PluginVersionMatch::Exact);
-        let candidate = candidates
-            .first()
-            .expect("Windows identity casing must not prevent canonicalization");
-        assert_eq!(
-            candidate.matched.metrics_operation(),
-            Some(ResolvedPluginMetricsOperation {
-                plugin_id: plugin_id.clone(),
-                operation: reference_metrics_operation("selected"),
-            })
-        );
+        for script in [script, equivalent] {
+            let script = ResolvedPluginScript::from_canonical_path(script).unwrap();
+            let candidates =
+                roots.local_candidates_for_executor_script(&script, PluginVersionMatch::Exact);
+            let candidate = candidates
+                .first()
+                .expect("Windows identity casing must not prevent canonicalization");
+            assert_eq!(
+                candidate.matched.metrics_operation(),
+                Some(ResolvedPluginMetricsOperation {
+                    plugin_id: plugin_id.clone(),
+                    operation: reference_metrics_operation("selected"),
+                })
+            );
+        }
     }
     for script in [
         format!(
@@ -880,21 +868,6 @@ fn executor_cache_identity_obeys_windows_and_posix_case_conventions() {
         ),
     ] {
         let script = PathUri::parse(&script).expect("script");
-        let path_convention = script.infer_path_convention().expect("path convention");
-        let expected = PluginMeasurementTarget {
-            plugin_id: plugin_id.clone(),
-            version: match path_convention {
-                PathConvention::Windows => "2.0.0-rc1",
-                PathConvention::Posix => "2.0.0-RC1",
-            }
-            .to_string(),
-            path_convention,
-        };
-        assert_ne!(
-            PluginMeasurementTarget::from_script_path(&script),
-            Some(expected),
-            "preselection must not match a differently cased POSIX identity or another version"
-        );
         assert!(
             ResolvedPluginScript::from_canonical_path(script).is_none_or(|script| roots
                 .local_candidates_for_executor_script(&script, PluginVersionMatch::Exact)
@@ -907,15 +880,13 @@ fn executor_cache_identity_obeys_windows_and_posix_case_conventions() {
             "file:///home/user/.codex/plugins/cache/openai-curated-remote/sites/{version}/{REFERENCE_HELPER}"
         ))
         .expect("POSIX script");
-        let target =
-            PluginMeasurementTarget::from_script_path(&script).expect("POSIX cache preselection");
+        let script = ResolvedPluginScript::from_canonical_path(script).unwrap();
         assert_eq!(
-            target,
-            PluginMeasurementTarget {
-                plugin_id: plugin_id.clone(),
-                version: version.to_string(),
-                path_convention: PathConvention::Posix,
-            }
+            roots
+                .local_candidates_for_executor_script(&script, PluginVersionMatch::Exact)
+                .len(),
+            usize::from(version == "2.0.0-RC1"),
+            "POSIX versions that differ only in case are different versions"
         );
     }
 }
@@ -1014,15 +985,6 @@ async fn identical_script_bytes_do_not_authorize_another_executor_version() {
     for version in ["1.2.3", "2.0.0"] {
         let root = executor_plugin(executor.path(), "sites", version, contents);
         let cwd = PathUri::from_host_native_path(root.as_path()).expect("executor URI");
-        let candidate = command(&["bash", "-lc", &format!("sh {REFERENCE_HELPER}")]);
-        assert_eq!(
-            PluginMeasurementTarget::from_command(&candidate, &cwd, LOCAL_FS.as_ref()).await,
-            Some(PluginMeasurementTarget {
-                plugin_id: plugin_id.clone(),
-                version: version.to_string(),
-                path_convention: PathConvention::native(),
-            })
-        );
         assert_executor_resolution(
             &roots,
             &command(&["sh", REFERENCE_HELPER]),
@@ -1099,8 +1061,7 @@ async fn executor_aliases_use_canonical_plugin_paths() {
     fs::create_dir_all(version_alias.parent().expect("alias parent")).expect("V1 alias directory");
     std::os::unix::fs::symlink(target.join(REFERENCE_HELPER), &version_alias).expect("V1 alias");
     let cwd = PathUri::from_host_native_path(executor.path()).expect("executor URI");
-    // An already loaded reference still supports directory aliases. Preparation
-    // only probes cache paths, so ordinary workspace scripts need no executor I/O.
+    // An already loaded reference still supports directory aliases.
     assert_executor_resolution(
         &roots,
         &command(&["sh", &alias.join(REFERENCE_HELPER).to_string_lossy()]),
@@ -1110,14 +1071,6 @@ async fn executor_aliases_use_canonical_plugin_paths() {
     )
     .await;
     let command = command(&["sh", &version_alias.to_string_lossy()]);
-    assert_eq!(
-        PluginMeasurementTarget::from_command(&command, &cwd, LOCAL_FS.as_ref()).await,
-        Some(PluginMeasurementTarget {
-            plugin_id: plugin_id.clone(),
-            version: "2.0.0".to_string(),
-            path_convention: PathConvention::Posix,
-        })
-    );
     assert_executor_resolution(&roots, &command, &cwd, &plugin_id, Some("selected")).await;
     assert_eq!(
         older_roots
@@ -1126,28 +1079,6 @@ async fn executor_aliases_use_canonical_plugin_paths() {
         None,
         "a V1-shaped alias and identical bytes cannot authorize V2 metrics"
     );
-}
-
-#[tokio::test]
-async fn measurement_target_rejects_inline_commands_and_local_versions() -> anyhow::Result<()> {
-    let executor = TempDir::new()?;
-    let root = reference_identity_fixture(
-        &executor
-            .path()
-            .join("plugins/cache/openai-curated-remote/sites/local"),
-        "ignored",
-        "printf fixture\n",
-    );
-    let cwd = PathUri::from_host_native_path(root.as_path())?;
-    for args in [&["node", "-e", "42"][..], &["sh", REFERENCE_HELPER][..]] {
-        let command = command(args);
-        let fs = codex_exec_server::LOCAL_FS.as_ref();
-        assert_eq!(
-            PluginMeasurementTarget::from_command(&command, &cwd, fs).await,
-            None
-        );
-    }
-    Ok(())
 }
 
 struct PendingConnectProvider;
@@ -1175,7 +1106,7 @@ async fn executor_lookup_only_runs_for_plausible_plugin_paths() -> anyhow::Resul
     let unrelated = command(&["node", "../build.js"]);
     // An executor lookup waits for provisioning; unrelated scripts must finish immediately.
     assert_eq!(
-        futures::future::join3(
+        futures::future::join(
             roots.resolve_executor_attribution(
                 &unrelated,
                 &cwd,
@@ -1183,10 +1114,9 @@ async fn executor_lookup_only_runs_for_plausible_plugin_paths() -> anyhow::Resul
                 /*sandbox*/ None
             ),
             roots.resolve_metrics_operation_in_filesystem(&unrelated, &cwd, fs.as_ref()),
-            PluginMeasurementTarget::from_command(&unrelated, &cwd, fs.as_ref()),
         )
         .now_or_never(),
-        Some((None, None, None)),
+        Some((None, None)),
     );
     let registry = crate::PluginMetricsRegistry::from_manifests(&[crate::PluginMetricsManifest {
         plugin_id: "sites@openai-curated-remote",
