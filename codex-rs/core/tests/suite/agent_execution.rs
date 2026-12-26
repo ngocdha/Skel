@@ -9,13 +9,18 @@ use codex_core::windows_sandbox::WindowsSandboxLevelExt;
 use codex_exec_server::CreateDirectoryOptions;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_features::Feature;
+use codex_protocol::AgentPath;
 use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::models::PermissionProfileSnapshot;
+use codex_protocol::protocol::AgentStatus;
 use codex_protocol::protocol::EnvironmentConfig;
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::EventMsg;
+use codex_protocol::protocol::InterAgentCommunication;
+use codex_protocol::protocol::Op;
 use codex_protocol::protocol::ThreadSettingsOverrides;
+use codex_protocol::protocol::TurnAbortReason;
 use codex_protocol::protocol::TurnEnvironmentRequests;
 use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_protocol::user_input::UserInput;
@@ -24,10 +29,14 @@ use core_test_support::apps_test_server::AppsTestServer;
 use core_test_support::responses::ResponseMock;
 use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
+use core_test_support::responses::ev_function_call;
+use core_test_support::responses::ev_response_created;
 use core_test_support::responses::mount_sse_once;
 use core_test_support::responses::sse;
 use core_test_support::responses::start_mock_server;
 use core_test_support::skip_if_no_network;
+use core_test_support::streaming_sse::StreamingSseChunk;
+use core_test_support::streaming_sse::start_streaming_sse_server;
 use core_test_support::submit_thread_settings;
 use core_test_support::test_codex::test_codex;
 use core_test_support::wait_for_event;
@@ -41,6 +50,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use test_case::test_case;
 use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 
 #[tokio::test]
 #[tracing_test::traced_test]
@@ -475,6 +485,186 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
         executor.await?;
     }
 
+    Ok(())
+}
+
+/// Mail that an idle worker has not read outlives its runtime and comes before its next task.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unread_mail_survives_eviction_and_precedes_the_next_task() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    let server = start_mock_server().await;
+    let mut extensions = ExtensionRegistryBuilder::new();
+    extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
+    let test = test_codex()
+        .with_extensions(Arc::new(extensions.build()))
+        .with_config(|config| {
+            config.features.enable(Feature::MultiAgentV2).unwrap();
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    let worker = add_worker(&test, &test.codex, "worker").await?;
+    let worker_id = worker.startup_metadata().thread_id;
+    let first = mount_sse_once(&server, sse(vec![ev_completed("first")])).await;
+    send_task(&worker, "Start the work.", TurnStartOptions::default()).await?;
+    wait_for_event(&worker, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+    ThreadIdle::wait(&worker).await;
+    for note in ["First note.", "Second note."] {
+        worker
+            .submit(Op::InterAgentCommunication {
+                communication: InterAgentCommunication::new(
+                    AgentPath::root(),
+                    AgentPath::root().join("worker").expect("worker path"),
+                    Vec::new(),
+                    note.to_owned(),
+                    /*trigger_turn*/ false,
+                ),
+                start_options: TurnStartOptions::default(),
+            })
+            .await?;
+    }
+    // The reply shows that the worker has taken both notes in.
+    worker
+        .update_thread_settings(ThreadSettingsOverrides::default())
+        .await?;
+    assert_eq!(
+        test.thread_manager.try_evict_v2_thread(worker).await?,
+        ThreadEvictionOutcome::Evicted
+    );
+    assert!(test.thread_manager.get_thread(worker_id).await.is_err());
+
+    test.thread_manager
+        .ensure_multi_agent_v2_child_loaded(worker_id)
+        .await?;
+    let worker = test.thread_manager.get_thread(worker_id).await?;
+    let next = mount_sse_once(&server, sse(vec![ev_completed("next")])).await;
+    send_task(&worker, "Finish the work.", TurnStartOptions::default()).await?;
+    wait_for_event(&worker, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+    let next = next.single_request();
+    assert!(next.input().starts_with(&first.single_request().input()));
+    let messages = next
+        .inputs_of_type("agent_message")
+        .iter()
+        .filter_map(|message| message["content"][0]["text"].as_str().map(str::to_owned))
+        .collect::<Vec<_>>();
+    let expected = [
+        "Start the work.",
+        "First note.",
+        "Second note.",
+        "Finish the work.",
+    ];
+    assert_eq!(messages.len(), expected.len(), "{messages:?}");
+    for (message, text) in messages.iter().zip(expected) {
+        assert!(message.ends_with(text), "{messages:?}");
+    }
+    Ok(())
+}
+
+/// An interrupted worker keeps the item that it was sampling and nothing after it.
+#[test_case(ev_assistant_message("sampled", "Keep this answer."); "message")]
+#[test_case(ev_function_call("sampled", "exec_command", r#"{"cmd":"exit 0"}"#); "tool")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn interrupt_retains_one_sampled_item(mut done: serde_json::Value) -> Result<()> {
+    skip_if_no_network!(Ok(()));
+    done["item"]["id"] = json!("sampled");
+    if done["item"]["type"] == "message" {
+        done["item"]["phase"] = json!("final_answer");
+    }
+    let chunk = |gate, events| StreamingSseChunk {
+        gate,
+        body: sse(events),
+    };
+    let (release_item, item_gate) = oneshot::channel();
+    let (_finish_response, response_gate) = oneshot::channel();
+    let (server, _) = start_streaming_sse_server(vec![
+        vec![
+            chunk(None, vec![ev_response_created("worker")]),
+            chunk(
+                Some(item_gate),
+                vec![done.clone(), ev_assistant_message("later", "Discard this.")],
+            ),
+            chunk(Some(response_gate), vec![ev_completed("worker")]),
+        ],
+        vec![chunk(None, vec![ev_completed("resume")])],
+    ])
+    .await;
+    let test = test_codex()
+        .with_config(|config| {
+            config.features.enable(Feature::MultiAgentV2).unwrap();
+            config
+                .features
+                .disable(Feature::EnableRequestCompression)
+                .expect("capture uncompressed request bodies");
+            config.multi_agent_v2.interrupt_at_item_boundary = true;
+        })
+        .build_with_streaming_server(&server)
+        .await?;
+    let worker = add_worker(&test, &test.codex, "worker").await?;
+    send_task(&worker, "Start the work.", TurnStartOptions::default()).await?;
+    server.wait_for_request_count(/*count*/ 1).await;
+    worker.submit(Op::InterruptAgent).await?;
+    // The settings reply confirms the worker accepted the interrupt while its item is held.
+    worker
+        .update_thread_settings(ThreadSettingsOverrides::default())
+        .await?;
+    wait_for_event(&worker, |event| matches!(event, EventMsg::TurnStarted(_))).await;
+    let resumed = worker.start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+        text: "Resume.".into(),
+        text_elements: vec![],
+    }]));
+    tokio::pin!(resumed);
+    assert!(futures::poll!(resumed.as_mut()).is_pending());
+    assert_eq!(worker.agent_status().await, AgentStatus::Running);
+    release_item.send(()).expect("release the sampled item");
+    let next = |event: &EventMsg| match event {
+        EventMsg::RawResponseItem(raw) => raw.item.id().is_some_and(|id| id.as_str() == "sampled"),
+        EventMsg::TurnStarted(_) | EventMsg::TurnAborted(_) | EventMsg::TurnComplete(_) => true,
+        _ => false,
+    };
+    assert!(matches!(
+        wait_for_event(&worker, next).await,
+        EventMsg::RawResponseItem(_)
+    ));
+    assert!(matches!(
+        wait_for_event(&worker, next).await,
+        EventMsg::TurnAborted(event) if event.reason == TurnAbortReason::Interrupted
+    ));
+    assert!(matches!(
+        resumed.await?,
+        codex_core::TurnInputSubmission::Started { .. }
+    ));
+    wait_for_event(&worker, |event| matches!(event, EventMsg::TurnComplete(_))).await;
+    let requests = server.requests().await;
+    assert_eq!(requests.len(), 2);
+    let first: serde_json::Value = serde_json::from_slice(&requests[0])?;
+    let resumed: serde_json::Value = serde_json::from_slice(&requests[1])?;
+    let prefix = first["input"].as_array().context("worker input")?;
+    let items = resumed["input"].as_array().context("resumed input")?;
+    assert_eq!(items.get(..prefix.len()), Some(prefix.as_slice()));
+    assert_eq!(
+        items
+            .iter()
+            .filter(|item| item["role"] == "user"
+                && item["content"] == json!([{"type": "input_text", "text": "Resume."}]))
+            .count(),
+        1
+    );
+    let retained = &items[prefix.len()];
+    if done["item"]["type"] == "message" {
+        assert_eq!(retained["content"], done["item"]["content"]);
+        assert_eq!(retained["phase"], done["item"]["phase"]);
+    } else {
+        assert_eq!(retained["arguments"], done["item"]["arguments"]);
+        assert_eq!(retained["call_id"], "sampled");
+        let output = &items[prefix.len() + 1];
+        assert_eq!(output["call_id"], "sampled");
+        assert_eq!(output["output"], "aborted before dispatch");
+    }
+    assert!(
+        !items
+            .iter()
+            .any(|item| item.to_string().contains("Discard this."))
+    );
+    server.shutdown().await;
     Ok(())
 }
 
