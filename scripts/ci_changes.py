@@ -1,16 +1,15 @@
-"""Decide in CI whether a pull request needs a workflow's tests.
+"""Decide in CI which tests a pull request needs.
 
-    python3 scripts/ci_changes.py suite|core
+    python3 scripts/ci_changes.py
 
-Prints the files that changed and writes `run=true` or `run=false` for the workflow's
-other jobs. It says false only when it has read the change and nothing in it matters to
-the tests. It needs a checkout with two commits.
+Writes `suite=` and `core=`, each `true` or `false`, for the workflow's other jobs, and
+prints the files behind a yes. It says false only when it has read the change and nothing
+in it matters to those tests. It needs a checkout with two commits.
 
-The workflows start for every pull request, and this picks. For a push to main they have
-the same rules as `paths`. Change both together.
+For a push to main the workflow's paths-ignore has the rule of `needs_suite`. Change both
+together.
 """
 
-import argparse
 import os
 import subprocess
 from pathlib import Path
@@ -23,7 +22,7 @@ CORE = (
     "scripts/ci_changes.py",
     "scripts/test_skel.py",
     ".github/actions/setup-skel-linux/",
-    ".github/workflows/core-integration.yml",
+    ".github/workflows/skel-linux.yml",
 )
 
 
@@ -58,27 +57,22 @@ def changed_files():
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("tests", choices=("suite", "core"))
-    needs = {"suite": needs_suite, "core": needs_core}[parser.parse_args().tests]
     try:
         files = changed_files()
     except subprocess.CalledProcessError as err:
         print(f"Cannot tell what changed: {err}")
         files = None
-    if files:
-        matter = [path for path in files if needs(path)]
-        run = bool(matter)
-        print(f"{len(matter)} of {len(files)} changed files matter to these tests:")
-        print("\n".join(matter))
-    else:
-        run = True
-        print("No list of changed files, so the tests run.")
-    output = f"run={str(run).lower()}"
-    print(output)
+    if not files:
+        print("No list of changed files, so all tests run.")
+    lines = []
+    for name, needs in (("suite", needs_suite), ("core", needs_core)):
+        matter = [path for path in files or () if needs(path)]
+        run = not files or bool(matter)
+        lines.append(f"{name}={str(run).lower()}\n")
+        print(lines[-1] + "".join(f"  {path}\n" for path in matter), end="")
     if path := os.environ.get("GITHUB_OUTPUT"):
         with open(path, "a", encoding="utf-8") as handle:
-            handle.write(output + "\n")
+            handle.writelines(lines)
 
 
 if __name__ == "__main__":

@@ -1613,7 +1613,7 @@ time, showed what each model finds that nothing else does.
 - *The model of lost connections* is gone, see [Stage C](#stage-c-ssh-machines).
 - *What was assumed of Core* was mostly right. Of 39 changes to it the suite noticed 28
   and Core's integration tests seven more, so those now run
-  [with every change to Core](.github/workflows/core-integration.yml).
+  [with every change to Core](.github/workflows/skel-linux.yml).
 - *A trim needs its own check.* "Nothing is lost" held for the faults chosen before
   each trim and failed for others that were written to break it.
 

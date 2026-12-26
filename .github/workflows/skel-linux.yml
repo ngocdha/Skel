@@ -1,8 +1,8 @@
 name: Skel Linux x86-64
 
 # It starts for every pull request, so that its result can be a required check: a workflow that
-# does not start leaves one waiting for ever. scripts/ci_changes.py says whether the tests have to
-# run. The paths below are the same rule for main, where nothing waits.
+# does not start leaves one waiting for ever. scripts/ci_changes.py says which tests have to run.
+# On main, where nothing waits, the paths below keep prose out and everything else runs all tests.
 on:
   push:
     branches: [main]
@@ -27,14 +27,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
-      run: ${{ steps.changes.outputs.run }}
+      suite: ${{ steps.changes.outputs.suite }}
+      core: ${{ steps.changes.outputs.core }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2
       - id: changes
-        run: python3 scripts/ci_changes.py suite
+        run: python3 scripts/ci_changes.py
 
   # The suite in three parts, each on a machine of its own. A part must not count on
   # what another one built.
@@ -42,7 +43,7 @@ jobs:
     name: Fixtures
     needs: changes
     # Skip only on a clear no. GitHub takes a skipped job for one that passed.
-    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.suite != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -67,7 +68,7 @@ jobs:
     name: Changed crates
     needs: changes
     # Skip only on a clear no. GitHub takes a skipped job for one that passed.
-    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.suite != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -88,7 +89,7 @@ jobs:
     name: Core library
     needs: changes
     # Skip only on a clear no. GitHub takes a skipped job for one that passed.
-    if: ${{ !cancelled() && needs.changes.outputs.run != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.suite != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -103,11 +104,28 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: python3 scripts/write_skel_schemas.py --check --offline
 
+  # They notice changes to how Core runs turns, stops and approvals that the suite does not, so
+  # they run with every change to Core or to a crate it may use.
+  integration:
+    name: Core integration tests
+    needs: changes
+    # Skip only on a clear no. GitHub takes a skipped job for one that passed.
+    if: ${{ !cancelled() && needs.changes.outputs.core != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-skel-linux
+      - name: Run Core's integration tests
+        run: python3 scripts/test_skel.py --integration --offline
+
   # The check to require. The others are skipped when nothing here has to run, which GitHub
   # takes for a pass, also when they were skipped because something broke.
   result:
-    name: Suite result
-    needs: [changes, fixtures, crates, core]
+    name: CI result
+    needs: [changes, fixtures, crates, core, integration]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -117,61 +135,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
-          jq -e '(if .changes.outputs.run == "false" then "skipped" else "success" end) as $want
-            | .changes.result == "success" and all(del(.changes)[]; .result == $want)' <<<"$NEEDS"
-
-  # The optimized build that Phase 4 qualifies. Start it by hand from the
-  # Actions tab, since it roughly doubles the minutes a run uses.
-  release:
-    name: Release build
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 240
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-skel-linux
-      # The target folder is empty here, so this is the cold build time.
-      - name: Build the release binary
-        run: python3 scripts/report_skel_build.py --build --offline --out "$RUNNER_TEMP/build-report.json"
-      - name: Record the binary
-        run: |
-          {
-            echo '### Release binary'
-            echo '```'
-            sha256sum codex-rs/target/release/skel
-            file codex-rs/target/release/skel
-            echo '```'
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-      # Cargo may replace the binary while it builds the tests.
-      - name: Keep the recorded binary
-        run: cp codex-rs/target/release/skel "$RUNNER_TEMP/skel"
-      - name: Pack it with its licenses
-        shell: bash # so that a failure before the pipe fails the step
-        run: python3 scripts/package_skel.py --offline --binary "$RUNNER_TEMP/skel" --out "$RUNNER_TEMP/dist" | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: skel-linux-x86_64
-          path: ${{ runner.temp }}/dist/
-          if-no-files-found: error
-      - name: Run the fixtures against it
-        run: python3 scripts/test_skel.py --binary "$RUNNER_TEMP/skel"
-      - name: Run Skel's release tests
-        if: ${{ !cancelled() }}
-        working-directory: codex-rs
-        run: cargo test --release --locked --offline -p skel
-      # Last, because the rebuild replaces the binary in the target folder.
-      - name: Report the build
-        if: ${{ !cancelled() }}
-        shell: bash # so that a failure before the pipe fails the step
-        run: |
-          python3 scripts/report_skel_build.py --rebuild --offline \
-            --binary "$RUNNER_TEMP/skel" --archive "$RUNNER_TEMP"/dist/*.tar.gz \
-            --out "$RUNNER_TEMP/build-report.json" | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with:
-          name: skel-linux-x86_64-build-report
-          path: ${{ runner.temp }}/build-report.json
-          if-no-files-found: error
+          jq -e 'def want($run): if $run == "false" then "skipped" else "success" end;
+            want(.changes.outputs.suite) as $suite | want(.changes.outputs.core) as $core
+            | .changes.result == "success" and .integration.result == $core
+              and all(del(.changes, .integration)[]; .result == $suite)' <<<"$NEEDS"
