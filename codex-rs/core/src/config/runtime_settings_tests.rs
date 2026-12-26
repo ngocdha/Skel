@@ -11,11 +11,6 @@ use codex_config::LoaderOverrides;
 use codex_config::RequirementSource;
 use codex_config::config_toml::ConfigToml;
 use codex_config::config_toml::ExperimentalRequestUserInput;
-use codex_config::config_toml::RealtimeConfig;
-use codex_config::config_toml::RealtimeToml;
-use codex_config::config_toml::RealtimeTransport;
-use codex_config::config_toml::RealtimeWsMode;
-use codex_config::config_toml::RealtimeWsVersion;
 use codex_config::config_toml::ToolsToml;
 use codex_config::types::FeedbackConfigToml;
 use codex_config::types::HistoryPersistence;
@@ -1690,126 +1685,55 @@ disabled_tools = [
     Ok(())
 }
 
+/// Skel has no voice session, but a config written for stock Codex must still load.
 #[tokio::test]
-async fn experimental_realtime_settings_load_from_config_toml() -> std::io::Result<()> {
-    let config = load_base_toml(
-        tempdir()?.abs(),
-        r#"
+async fn strict_config_accepts_the_unused_voice_settings() -> std::io::Result<()> {
+    let settings = r#"
 experimental_realtime_start_instructions = "start instructions"
 experimental_realtime_ws_base_url = "http://127.0.0.1:8011"
 experimental_realtime_webrtc_call_base_url = "http://127.0.0.1:8082/v1"
 experimental_realtime_ws_backend_prompt = "backend prompt"
 experimental_realtime_ws_startup_context = "startup context"
 experimental_realtime_ws_model = "realtime-test-model"
-"#,
-    )
-    .await?;
 
-    assert_eq!(
-        config.experimental_realtime_start_instructions.as_deref(),
-        Some("start instructions")
-    );
-    assert_eq!(
-        config.experimental_realtime_ws_base_url.as_deref(),
-        Some("http://127.0.0.1:8011")
-    );
-    assert_eq!(
-        config.experimental_realtime_webrtc_call_base_url.as_deref(),
-        Some("http://127.0.0.1:8082/v1")
-    );
-    assert_eq!(
-        config.experimental_realtime_ws_backend_prompt.as_deref(),
-        Some("backend prompt")
-    );
-    assert_eq!(
-        config.experimental_realtime_ws_startup_context.as_deref(),
-        Some("startup context")
-    );
-    assert_eq!(
-        config.experimental_realtime_ws_model.as_deref(),
-        Some("realtime-test-model")
-    );
-    Ok(())
-}
+[audio]
+microphone = "USB Mic"
+microphone_channel = [1, 2]
+speaker = "Desk Speakers"
 
-#[tokio::test]
-async fn realtime_config_with_legacy_voice_uses_realtime_defaults() -> std::io::Result<()> {
-    let codex_home = TempDir::new()?;
-    std::fs::write(
-        codex_home.path().join(CONFIG_TOML_FILE),
-        "[realtime]\nvoice = \"marin\"",
-    )?;
-    let config = ConfigBuilder::default()
-        .codex_home(codex_home.path().to_path_buf())
-        .fallback_cwd(Some(codex_home.path().to_path_buf()))
-        .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
-        .strict_config(/*strict_config*/ true)
-        .build()
-        .await?;
-
-    assert_eq!(config.realtime, RealtimeConfig::default());
-    Ok(())
-}
-
-#[tokio::test]
-async fn realtime_loads_from_config_toml() -> std::io::Result<()> {
-    let cfg: ConfigToml = toml::from_str(
-        r#"
 [realtime]
 version = "v2"
 type = "transcription"
 transport = "webrtc"
-"#,
-    )
-    .expect("TOML deserialization should succeed");
+voice = "marin"
 
-    assert_eq!(
-        cfg.realtime,
-        Some(RealtimeToml {
-            version: Some(RealtimeWsVersion::V2),
-            session_type: Some(RealtimeWsMode::Transcription),
-            transport: Some(RealtimeTransport::WebRtc),
-            ..RealtimeToml::default()
-        })
-    );
-
-    let codex_home = TempDir::new()?;
-    let config = load_base_config(codex_home.abs(), cfg).await?;
-
-    assert_eq!(
-        config.realtime,
-        RealtimeConfig {
-            version: RealtimeWsVersion::V2,
-            session_type: RealtimeWsMode::Transcription,
-            transport: RealtimeTransport::WebRtc,
-        }
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn realtime_audio_loads_from_config_toml() -> std::io::Result<()> {
-    for selection in ["1", "[1, 2]"] {
-        let cfg: ConfigToml = toml::from_str(&format!(
-            "[audio]\nmicrophone = \"USB Mic\"\nmicrophone_channel = {selection}\nspeaker = \"Desk Speakers\"\n"
-        )).expect("TOML deserialization should succeed");
-        let expected_audio = cfg.audio.as_ref().unwrap().clone();
+[features]
+in_app_voice = true
+realtime_conversation = true
+realtime_frames_local = false
+"#;
+    let load = async |settings: &str| {
         let codex_home = TempDir::new()?;
-        let config = load_base_config(codex_home.abs(), cfg).await?;
-        assert_eq!(
-            config.realtime_audio,
-            codex_config::config_toml::RealtimeAudioConfig {
-                microphone: Some("USB Mic".into()),
-                speaker: Some("Desk Speakers".into()),
-                microphone_channel: expected_audio.microphone_channel,
-            }
-        );
-    }
-    for invalid in ["0", "[1, 0]"] {
-        assert!(
-            toml::from_str::<ConfigToml>(&format!("[audio]\nmicrophone_channel = {invalid}"))
-                .is_err()
-        );
+        std::fs::write(codex_home.path().join(CONFIG_TOML_FILE), settings)?;
+        ConfigBuilder::default()
+            .codex_home(codex_home.path().to_path_buf())
+            .fallback_cwd(Some(codex_home.path().to_path_buf()))
+            .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
+            .strict_config(/*strict_config*/ true)
+            .build()
+            .await
+    };
+    load(settings).await?;
+    // The same load refuses a key that it does not know, and a wrong value.
+    for (known, wrong) in [
+        ("[audio]", "[audio]\nmicrophones = 1"),
+        ("[1, 2]", "[1, 0]"),
+        ("\"webrtc\"", "\"radio\""),
+    ] {
+        assert_eq!(settings.matches(known).count(), 1, "{known}");
+        load(&settings.replace(known, wrong))
+            .await
+            .expect_err(wrong);
     }
     Ok(())
 }
