@@ -80,13 +80,19 @@ pub(crate) enum Picked {
     Stop,
 }
 
-/// The fact that says a command leaves the sandbox, or runs in a wider one.
-const GUARD: &str = "runs";
+/// The facts that say which guard a yes takes away: that a command leaves the sandbox or runs in a
+/// wider one, and what is allowed beyond it, for a command or for the turn.
+const GUARDS: [&str; 3] = ["runs", "also allows", "allows"];
 
 /// Whether a yes to `ask` takes a guard away. Such a card marks no yes as it opens, and what it
 /// says of the guard stands out.
 fn risky(ask: &Ask) -> bool {
-    ask.facts.iter().any(|(name, _)| name == GUARD)
+    // A request that is all facts asks for permissions, whatever they are called.
+    ask.subject == Subject::Facts
+        || ask
+            .facts
+            .iter()
+            .any(|(name, _)| GUARDS.contains(&name.as_str()))
 }
 
 /// What is asked, over a request that is printed whole.
@@ -151,7 +157,7 @@ fn parts(ask: &Ask, cwd: &Path, width: usize) -> (Vec<Line>, Vec<Line>) {
                 _ => " ".repeat(column),
             };
             let mut spans = vec![Span::styled(lead, style::dim())];
-            if name == GUARD {
+            if GUARDS.contains(&name.as_str()) {
                 let loud = style::failed().patch(style::bold());
                 spans.extend(
                     row.spans

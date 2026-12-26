@@ -136,6 +136,9 @@ impl App {
                 KeyCode::Char('l') if key.modifiers == KeyModifiers::CONTROL => {
                     return Some(Action::TurnPage);
                 }
+                KeyCode::Char('o') if key.modifiers == KeyModifiers::CONTROL => {
+                    return self.toggle_open(now);
+                }
                 _ => {}
             }
             // What is written goes on in the draft, which the card stands over.
@@ -236,11 +239,14 @@ impl App {
                 }
             }
             KeyCode::Tab | KeyCode::BackTab => {}
-            // What was kept for after the turn, the last first, before the earlier prompts.
+            // What was kept for after the turn, or waits for the answer and so was not told yet: the
+            // last first, before the earlier prompts.
             KeyCode::Up
-                if self.composer.is_empty() && !self.composer.walks() && !self.later.is_empty() =>
+                if self.composer.is_empty()
+                    && !self.composer.walks()
+                    && !(self.later.is_empty() && self.answered.is_empty()) =>
             {
-                if let Some(text) = self.later.pop_back() {
+                if let Some(text) = self.later.pop_back().or_else(|| self.answered.pop_back()) {
                     self.composer.restore(&text);
                 }
             }

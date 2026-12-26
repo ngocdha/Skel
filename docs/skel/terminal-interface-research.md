@@ -32,7 +32,7 @@ second.
 | --- | --- | --- |
 | Shades by background | [WCAG](https://w3c.github.io/wcag/guidelines/22/) | A dark and a light shade, which a test holds to 4.5 to 1. Where the background is not known, a middle one that has less. |
 | Tinted diffs, plain colours as the fallback | [Codex CLI](https://raw.githubusercontent.com/openai/codex/main/codex-rs/tui/src/diff_render.rs) | Tints in 24-bit colour only. The darkest green of the 256 colours is too light for coloured text on it. |
-| Meaning never by colour alone | [WCAG](https://w3c.github.io/wcag/guidelines/22/) | `✗` for a failed call and `■` for a stopped or refused one. |
+| Meaning never by colour alone | [WCAG](https://w3c.github.io/wcag/guidelines/22/) | `✗` for a failed call and `□` for a stopped or refused one. |
 | Known terminals without `COLORTERM` | [termstandard](https://raw.githubusercontent.com/termstandard/colors/master/README.md) | kitty, Ghostty, Alacritty, foot and WezTerm by `TERM`, as over SSH. |
 | `?` for the keys | [Gemini CLI](https://geminicli.com/docs/reference/keyboard-shortcuts/) | A list under the composer that leaves no trace in the scrollback. |
 | Esc leaves the innermost thing first | [lazygit](https://raw.githubusercontent.com/jesseduffield/lazygit/master/VISION.md) | It closes the file list before it stops a turn. |

@@ -217,12 +217,12 @@ around the composer is redrawn. The rules it is drawn by are in the
 
 | Key | What it does |
 | --- | --- |
-| Enter | Send. While Skel works, tell it now: it stops thinking to read the message, or reads it after the command it waits for. An answer that is being written is finished first, so nothing you read is lost. |
+| Enter | Send. While Skel works, tell it now: it stops thinking to read the message, or reads it after the command it waits for. An answer that is being written is finished first, so nothing you read is lost. Until then Up, with nothing typed, takes the message back. |
 | Tab | While Skel works, keep the message until it is done. With nothing typed, Up takes the last one back. |
 | Shift+Enter, Ctrl+J | Start a new line. |
 | Up, Down | Move between the rows of the message, then through earlier ones. After a resume those shown again are among them. Ctrl+R finds the last one with the words typed, and Esc then brings the draft back. |
 | Esc | Close a list, drop a command or a search, else stop Skel and the command it waits for. Servers that earlier commands left running stay. |
-| Ctrl+O | Open or fold thoughts, long output and long changes of the last turn. When it has none, list the older ones, as `/open` does. |
+| Ctrl+O | Open or fold thoughts, long output and long changes of the last turn. When it has none, list the older ones, as `/open` does. While a card is open it opens and folds, and lists nothing. |
 | Ctrl+L | Draw the last turn again on an empty screen. |
 | Ctrl+G | Write the message in `$VISUAL` or `$EDITOR`. |
 | Ctrl+Q | Leave a [session that can detach](#leave-a-session-running), which goes on. |
@@ -270,16 +270,17 @@ editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
   shows under the choices, and answer nothing. With a draft waiting, press an arrow key
   first, then answer. A card for a command that leaves the sandbox, or runs in a wider
   one, says so in red and marks "No", so Enter out of habit refuses: press 1, or an
-  arrow and Enter, to allow it. The
+  arrow and Enter, to allow it. So does a card that asks for more permissions, for a
+  command or for the turn. Ctrl+O, Ctrl+L and Ctrl+Z work while a card is open. The
   card says when a command would run outside the sandbox, or in a wider one where
   your profile denies reads, and which command wants
   the network or gets input. A request too long for the card is printed whole above
   it, and the card says where it was cut. The reason, which the model writes, gives way before what else it allows. After a denial Skel goes on, and the
   session does not exit with code 3.
 - **A yes that lasts.** The fourth choice holds until the session ends: for the
-  same command in the same folder, for any change to the same files, or for one
-  address and port. A yes to a file that moves holds for both places. It is there
-  only where Core keeps the answer, so not for
+  same command in the same folder, which the card names when it is not the session's,
+  for any change to the same files, or for one address and port. A yes to a file that
+  moves holds for both places. It is there only where Core keeps the answer, so not for
   input to a running command, permissions for a turn, or a change that comes
   with a reason. A resumed session asks again. An allowed command that runs a
   script also runs what the script says later. `/status` lists what was allowed.

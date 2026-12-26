@@ -241,9 +241,10 @@ impl Stills {
         self.window.press(KeyCode::Char(c), KeyModifiers::CONTROL);
     }
 
-    /// Marks the first choice of a card. With a draft waiting an arrow comes before an answer.
+    /// Marks the first choice of a card, also of one that opens with its second marked. With a draft
+    /// waiting an arrow comes before an answer.
     fn mark_first(&mut self) {
-        self.key(KeyCode::Down);
+        self.key(KeyCode::Up);
         self.key(KeyCode::Up);
     }
 
@@ -424,7 +425,7 @@ fn asks(s: &mut Stills) {
             ("in", "/srv/site"),
             ("why", "the service has to start again"),
         ],
-        Some("this same command in this folder, outside the sandbox,"),
+        Some("this same command in /srv/site, outside the sandbox,"),
     ));
     s.pass(1_000);
     s.take("a command that leaves the sandbox, in another folder");

@@ -78,10 +78,13 @@ change breaks a rule here, change the rule first, or not at all.
    stops or gets lost. A digit answers only on a card, and means the same on every
    card, so the yes that lasts is the fourth. Only a bare key answers, and none
    while a draft waits, until an arrow was pressed. That draft shows on the card.
-   A card that takes a guard away, such as the sandbox, opens with "No" marked and
-   says which guard in brick, so Enter alone never gives one up. Enter also never
+   A card that takes a guard away opens with "No" marked and says which guard in
+   brick, so Enter alone never gives one up: one for a command that leaves the
+   sandbox or runs in a wider one, and one that asks for permissions beyond it. A
+   request for one network address opens with "Yes". Enter also never
    costs what was read: a message sent while an answer is written waits until the
-   answer is whole.
+   answer is whole. Messages are told in the order they were sent, and Up takes
+   back the last one that was not told yet.
 8. **Every hint is true at that moment**, and names the next step. A word about
    something that is over goes with it.
 9. **What may never count looks alive, not done.** A response that is still coming is

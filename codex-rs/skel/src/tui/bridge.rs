@@ -170,6 +170,8 @@ pub(super) struct Bridge {
     /// Some files may not be read. Core then keeps a sandbox around every command, a wider one around
     /// those that ask to leave it.
     pub(super) denies_reads: bool,
+    /// The session's folder. A yes that lasts for a command in another one names that.
+    pub(super) cwd: String,
     next_approval: u64,
     /// The error the turn already showed.
     failure: Option<String>,
@@ -720,7 +722,7 @@ impl Bridge {
             }
             command => Subject::Command(command_text(command)),
         };
-        self.ask(waiting, title, subject, facts, lasting(e, place));
+        self.ask(waiting, title, subject, facts, lasting(e, place, &self.cwd));
         Ok(())
     }
 
@@ -979,8 +981,8 @@ fn cause(info: Option<&CodexErrorInfo>) -> Cause {
 /// nothing narrowed the choices and no more permissions are asked for.
 ///
 /// Core keeps it for the same command in the same folder, and apart for inside and outside the
-/// sandbox. `place` is where it runs, when not inside.
-fn lasting(e: &ExecApprovalRequestEvent, place: Option<&str>) -> Option<String> {
+/// sandbox. `place` is where it runs, when not inside, and `own` the session's folder.
+fn lasting(e: &ExecApprovalRequestEvent, place: Option<&str>, own: &str) -> Option<String> {
     if e.network_approval_context.is_some() {
         // Core also lists this choice when it runs a command again that the network was kept from,
         // and then keeps nothing.
@@ -1000,10 +1002,14 @@ fn lasting(e: &ExecApprovalRequestEvent, place: Option<&str>) -> Option<String> 
     let command = e.kind == ExecApprovalKind::Command
         && e.additional_permissions.is_none()
         && e.effective_available_decisions() == whole;
-    let what = "this same command in this folder";
+    let folder = match e.cwd.as_str() {
+        cwd if cwd == own => "this folder",
+        cwd => cwd,
+    };
+    let what = format!("this same command in {folder}");
     command.then(|| match place {
         Some(place) => format!("{what}, {place},"),
-        None => what.to_string(),
+        None => what,
     })
 }
 
@@ -1494,11 +1500,17 @@ mod tests {
             for (key, value) in more.as_object().expect("fields") {
                 request[key] = value.clone();
             }
-            lasting(&serde_json::from_value(request).expect("a request"), None)
+            let request = serde_json::from_value(request).expect("a request");
+            lasting(&request, None, "/w")
         };
         assert_eq!(
             ask(json!({})).as_deref(),
             Some("this same command in this folder")
+        );
+        // On a card for a command elsewhere, "this folder" would read as the session's.
+        assert_eq!(
+            ask(json!({"cwd": "/srv/site"})).as_deref(),
+            Some("this same command in /srv/site")
         );
         // Core refuses one for a request that wants a person each time, and has no key for input.
         let narrowed = json!({"available_decisions": [
@@ -1530,7 +1542,10 @@ mod tests {
     }
 
     fn began() -> Bridge {
-        let mut bridge = Bridge::default();
+        let mut bridge = Bridge {
+            cwd: "/w".into(),
+            ..Bridge::default()
+        };
         let started = json!({"type": "task_started", "turn_id": "1", "model_context_window": null});
         bridge.event(event("1", started)).unwrap();
         bridge

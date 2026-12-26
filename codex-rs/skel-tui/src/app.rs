@@ -182,7 +182,7 @@ pub(crate) struct App {
     pub(crate) quitting: Option<(Instant, &'static str)>,
     /// Another session is to begin once this one is over.
     pub(crate) anew: bool,
-    /// A word for the person in the lower rule, and since when.
+    /// A word for the person in the row under the composer, and since when.
     pub(crate) notice: Option<(Tone, String, Instant)>,
     pub(crate) outbox: Vec<Request>,
 }
@@ -399,10 +399,20 @@ impl App {
     }
 
     /// Opens what is folded in the last turn, or folds it again. Where it has nothing folded, what is
-    /// folded before it is listed.
+    /// folded before it is listed. A card has the place of that list and its keys, and the row in which
+    /// the rest would be said, so over one this only opens and folds.
     pub(crate) fn toggle_open(&mut self, now: Instant) -> Option<Action> {
         self.refold();
-        if !self.hiding().any(|fold| fold.here) {
+        let here = self.hiding().any(|fold| fold.here);
+        if !self.approvals.is_empty() {
+            if !here {
+                self.refuse("nothing is folded in this turn".into(), now);
+                return None;
+            }
+            self.open.fetch_xor(true, Ordering::Relaxed);
+            return Some(Action::TurnPage);
+        }
+        if !here {
             self.open_panel(List::Folds, now);
             return None;
         }
@@ -426,7 +436,8 @@ impl App {
             return;
         }
         if self.turn.is_some() {
-            if self.writing_answer() {
+            // Nor before one that waits already.
+            if self.writing_answer() || !self.answered.is_empty() {
                 self.answered.push_back(text);
                 return;
             }
@@ -634,6 +645,7 @@ impl App {
                 if let Some(at) = self.told.iter().position(same) {
                     self.told.remove(at);
                     self.cut_off();
+                    self.tell_answered();
                     self.words_over();
                     self.push_person(text);
                 }
@@ -666,6 +678,7 @@ impl App {
             Event::Retrying(why) => {
                 // It is written again from its start.
                 self.preview = None;
+                self.tell_answered();
                 self.retrying = Some(why);
                 if let Some(turn) = &mut self.turn {
                     turn.retries += 1;
@@ -853,14 +866,18 @@ impl App {
             return 0;
         };
         self.thought_took = preview.took();
-        // Nothing is left to cut off, so what waited for that is told.
+        self.tell_answered();
+        preview.seen()
+    }
+
+    /// No answer is left to cut off, whole or not, so what waited for it is told to the turn.
+    fn tell_answered(&mut self) {
         if self.turn.is_some() {
             for text in std::mem::take(&mut self.answered) {
                 self.told.push_back(text.clone());
                 self.outbox.push(Request::Say(text));
             }
         }
-        preview.seen()
     }
 
     /// The response will never be whole, and the engine has nothing of it. What the person could
