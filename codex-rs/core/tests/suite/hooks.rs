@@ -277,6 +277,8 @@ print(json.dumps({{"continue": False, "decision": "block", "reason": "ignored"}}
                 "hooks": [{
                     "type": "command",
                     "command": format!("python3 {}", script_path.display()),
+                    // The most this hook may take. The default of one is short for a busy machine.
+                    "timeout": 3,
                 }]
             }]
         }

@@ -832,10 +832,7 @@ class RecoveryFixture(ChatFixture):
 
 class HostedRecoveryFixture(RecoveryFixture):
     host = HostedResponses.host
-
-    def do_GET(self):
-        # Exercise HTTP fallback after a refused WebSocket upgrade.
-        self.send_error(426)
+    do_GET = HostedResponses.do_GET
 
 
 class DeepSeekRecoveryFixture(RecoveryFixture):
@@ -2845,6 +2842,8 @@ def check_traffic(server, root):
             )
             posts += method == "POST"
     require(posts == len(server.requests), "unaccounted POST", server.case)
+    upgrades = sum(method == "GET" for method, *_ in server.attempts)
+    require(upgrades <= posts, "tried a refused upgrade again", server.case)
 
 
 SYSTEM_PATH = "/usr/bin:/bin"

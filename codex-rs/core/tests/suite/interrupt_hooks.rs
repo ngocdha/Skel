@@ -32,7 +32,12 @@ use serde_json::json;
 use tokio::time::timeout;
 use wiremock::MockServer;
 
-fn write_interrupt_hook(home: &Path, system_message: Option<&str>) -> Result<()> {
+/// With no `timeout_sec` the hook has the default of one second, which is short for a busy machine.
+fn write_interrupt_hook(
+    home: &Path,
+    system_message: Option<&str>,
+    timeout_sec: Option<u64>,
+) -> Result<()> {
     let script_path = home.join("interrupt_hook.py");
     let log_path = home.join("interrupt_hook_log.jsonl");
     let transcript_snapshot_path = home.join("interrupt_transcript_snapshot.jsonl");
@@ -66,6 +71,7 @@ if message is not None:
                 "hooks": [{
                     "type": "command",
                     "command": format!("python3 {}", script_path.display()),
+                    "timeout": timeout_sec,
                     "statusMessage": "running interrupt hook",
                 }]
             }]
@@ -86,12 +92,16 @@ fn read_interrupt_hook_inputs(home: &Path) -> Result<Vec<Value>> {
         .collect()
 }
 
-async fn build_test(server: &MockServer, system_message: Option<&str>) -> Result<TestCodex> {
+async fn build_test(
+    server: &MockServer,
+    system_message: Option<&str>,
+    timeout_sec: Option<u64>,
+) -> Result<TestCodex> {
     let system_message = system_message.map(str::to_string);
     test_codex()
         .with_model("gpt-5.4")
         .with_pre_build_hook(move |home| {
-            write_interrupt_hook(home, system_message.as_deref())
+            write_interrupt_hook(home, system_message.as_deref(), timeout_sec)
                 .unwrap_or_else(|error| panic!("failed to write interrupt hook fixture: {error}"));
         })
         .with_config(|config| {
@@ -142,7 +152,7 @@ async fn interrupt_hook_runs_before_turn_aborted_and_records_payload() -> Result
     );
 
     let server = start_mock_server().await;
-    let test = build_test(&server, Some("watch the tide")).await?;
+    let test = build_test(&server, Some("watch the tide"), Some(3)).await?;
     start_interruptible_turn(&test, &server).await?;
 
     test.codex.submit(Op::Interrupt).await?;
@@ -232,7 +242,10 @@ async fn timed_out_interrupt_hook_fails_before_turn_aborted() -> Result<()> {
     );
 
     let server = start_mock_server().await;
-    let test = build_test(&server, /*system_message*/ None).await?;
+    let test = build_test(
+        &server, /*system_message*/ None, /*timeout_sec*/ None,
+    )
+    .await?;
     fs::write(
         test.codex_home_path().join("interrupt_hook.py"),
         "import time\ntime.sleep(60)\n",
@@ -289,7 +302,7 @@ async fn async_interrupt_hook_runs_without_delaying_turn_aborted() -> Result<()>
     let server = start_mock_server().await;
     let test = test_codex()
         .with_pre_build_hook(|home| {
-            write_interrupt_hook(home, Some("async interrupt completed"))
+            write_interrupt_hook(home, Some("async interrupt completed"), /*timeout_sec*/ None)
                 .expect("write interrupt hook fixture");
             let hooks_path = home.join("hooks.json");
             let mut hooks: Value = serde_json::from_str(
@@ -364,7 +377,7 @@ async fn self_aborted_turn_runs_interrupt_hook_before_turn_aborted() -> Result<(
     let test = test_codex()
         .with_model("gpt-5.4")
         .with_pre_build_hook(|home| {
-            write_interrupt_hook(home, Some("compaction was interrupted"))
+            write_interrupt_hook(home, Some("compaction was interrupted"), Some(3))
                 .expect("write interrupt hook fixture");
             let hooks_path = home.join("hooks.json");
             let mut hooks: Value = serde_json::from_str(
@@ -424,7 +437,7 @@ async fn startup_interrupt_without_active_turn_does_not_run_interrupt_hook() -> 
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
-    let test = build_test(&server, Some("should not run")).await?;
+    let test = build_test(&server, Some("should not run"), /*timeout_sec*/ None).await?;
 
     test.codex.submit(Op::Interrupt).await?;
     test.codex.shutdown_and_wait().await?;

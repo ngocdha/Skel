@@ -33,7 +33,10 @@ class HostedResponses(ChatFixture):
     host = "api.openai.com"
 
     def do_GET(self):
-        # Reject upgrades explicitly to exercise built-in HTTP fallback.
+        # Refuse upgrades to exercise the built-in HTTP fallback. Python answers as
+        # HTTP/1.0 by default. A WebSocket client takes that for a broken handshake,
+        # never sees the 426 and tries again for three seconds.
+        self.protocol_version = "HTTP/1.1"
         self.send_error(426)
 
     def do_POST(self):
@@ -234,6 +237,8 @@ def check(binary, server, root, case):
         case,
         "requests or credentials",
     )
+    upgrades = sum(method == "GET" for method, *_ in server.attempts)
+    require(upgrades <= posts, case, "tried a refused upgrade again")
     check_temperature(server.requests, temperature, case)
     print(f"hosted Responses {case} passed ({posts} POSTs)", flush=True)
 

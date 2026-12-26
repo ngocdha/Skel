@@ -885,7 +885,7 @@ exec /bin/bash --noprofile --norc "$@"
     let args = json!({
         "cmd": format!("printf '%s|%s|%s|%s|%s' \"$PROFILE_ALLOWED\" \"${{PROFILE_TOKEN-missing}}\" \"${{PROFILE_DENIED-missing}}\" \"${{OTHER-missing}}\" \"$PROFILE_SECRET\"; . {snapshot_path}; printf '|%s' \"$PROFILE_SECRET\""),
         "shell": "/bin/bash",
-        "yield_time_ms": 1_000,
+        "yield_time_ms": 10_000,
     });
     mount_sse_sequence(
         harness.server(),

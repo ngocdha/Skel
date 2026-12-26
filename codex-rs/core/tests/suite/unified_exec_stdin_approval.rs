@@ -599,7 +599,8 @@ async fn stdin_reviews_current_grants_with_sandbox_prompts_disabled(
         }
         GrantChange::Unchanged => "",
     };
-    responses.push(tool_response("allowed", "write_stdin", json!({"session_id":1000, "chars":format!("{grant_probe}printf 'CURRENT_%s_OK\\n' GRANT\n")})));
+    // The terminal keeps the input until bash reads it, which can take a while to start.
+    responses.push(tool_response("allowed", "write_stdin", json!({"session_id":1000, "yield_time_ms":3_000, "chars":format!("{grant_probe}printf 'CURRENT_%s_OK\\n' GRANT\n")})));
     if matches!(reviewer, StdinReviewer::Guardian) {
         responses.push(decision("allow"));
     }

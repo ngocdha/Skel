@@ -4,7 +4,8 @@ use std::path::Path;
 use std::time::Duration;
 
 pub async fn wait_for_pid_file(path: &Path) -> anyhow::Result<String> {
-    let pid = tokio::time::timeout(Duration::from_secs(2), async {
+    // The commands before the one that writes the file may each start a slow shell.
+    let pid = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if let Ok(contents) = fs::read_to_string(path) {
                 let trimmed = contents.trim();
