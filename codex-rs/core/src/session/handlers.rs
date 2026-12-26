@@ -21,11 +21,8 @@ use crate::session::thread_settings;
 use crate::session::turn_input;
 
 use crate::config::BackgroundLifetime;
-use crate::config::Config;
 use crate::context::ContextualUserFragment;
 use crate::context::GuardianApprovedAction;
-use crate::review_prompts::resolve_review_request;
-use crate::session::spawn_review_thread;
 use crate::state::PendingApproval;
 use crate::tasks::CompactTask;
 use crate::tasks::UserShellCommandMode;
@@ -45,7 +42,6 @@ use codex_protocol::protocol::Op;
 use codex_protocol::protocol::RealtimeConversationListVoicesResponseEvent;
 use codex_protocol::protocol::RealtimeVoicesList;
 use codex_protocol::protocol::ReviewDecision;
-use codex_protocol::protocol::ReviewRequest;
 use codex_protocol::protocol::ThreadMemoryMode;
 use codex_protocol::protocol::TurnAbortReason;
 use codex_protocol::protocol::WarningEvent;
@@ -673,46 +669,8 @@ pub async fn shutdown(sess: &Arc<Session>, sub_id: String) -> bool {
     true
 }
 
-pub async fn review(
-    sess: &Arc<Session>,
-    config: &Arc<Config>,
-    sub_id: String,
-    review_request: ReviewRequest,
-) {
-    let turn_context = sess
-        .new_turn_with_default_settings(sub_id.clone(), Default::default())
-        .await;
-    sess.maybe_emit_model_warnings_for_turn(turn_context.as_ref())
-        .await;
-    #[allow(deprecated)]
-    match resolve_review_request(review_request, &turn_context.cwd) {
-        Ok(resolved) => {
-            spawn_review_thread(
-                Arc::clone(sess),
-                Arc::clone(config),
-                turn_context.clone(),
-                sub_id,
-                resolved,
-            )
-            .await;
-        }
-        Err(err) => {
-            let event = Event {
-                id: sub_id,
-                msg: EventMsg::Error(ErrorEvent {
-                    misalignment: None,
-                    message: err.to_string(),
-                    codex_error_info: Some(CodexErrorInfo::Other),
-                }),
-            };
-            sess.send_event(&turn_context, event.msg).await;
-        }
-    }
-}
-
 pub(super) async fn submission_loop(
     sess: Arc<Session>,
-    config: Arc<Config>,
     rx_sub: Receiver<Box<Submission>>,
 ) {
     let submissions = rx_sub.clone().peekable();
@@ -1126,10 +1084,6 @@ pub(super) async fn submission_loop(
                     false
                 }
                 Op::Shutdown => shutdown(&sess, sub.id.clone()).await,
-                Op::Review { review_request } => {
-                    review(&sess, &config, sub.id.clone(), review_request).await;
-                    false
-                }
                 Op::ApproveGuardianDeniedAction { event } => {
                     approve_guardian_denied_action(&sess, event).await;
                     false

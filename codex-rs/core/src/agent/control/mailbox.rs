@@ -92,7 +92,7 @@ impl Mailboxes {
         let mut mailboxes = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         match mailboxes.as_mut() {
             Some(mailboxes) => {
-                // Private delegates and cancelled startups can stop without explicit removal.
+                // Cancelled startups can stop without explicit removal.
                 // Retain unread mail and live subscriptions, but reclaim abandoned empty entries.
                 mailboxes.retain(|_, mailbox| {
                     !mailbox.pending.is_empty() || mailbox.state.receiver_count() != 0

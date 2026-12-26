@@ -171,7 +171,6 @@ impl TurnGitEnrichment {
 
 #[derive(Debug)]
 pub(crate) struct TurnMetadataState {
-    cwd: AbsolutePathBuf,
     session_id: String,
     thread_id: String,
     agent_name: String,
@@ -260,7 +259,6 @@ impl TurnMetadataState {
             .unwrap_or_else(AgentPath::root)
             .to_string();
         Self {
-            cwd,
             session_id,
             thread_id,
             agent_name,
@@ -624,16 +622,6 @@ impl TurnMetadataState {
             .git_enrichment
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = enrichment;
-    }
-
-    pub(crate) fn spawn_git_enrichment_task(&self, git_root_discovery: Arc<GitRootDiscovery>) {
-        let mut enrichment = self
-            .git_enrichment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if enrichment.task.is_none() {
-            *enrichment = TurnGitEnrichment::start(self.cwd.clone(), git_root_discovery);
-        }
     }
 
     pub(crate) async fn wait_for_git_enrichment(&self) {

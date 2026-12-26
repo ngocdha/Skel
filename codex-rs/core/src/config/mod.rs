@@ -723,7 +723,7 @@ pub struct Config {
     /// `default` means the user explicitly selected standard routing.
     pub service_tier: Option<String>,
 
-    /// Model used specifically for review sessions.
+    /// Accepted from `config.toml`, but only a feedback tag reads it.
     pub review_model: Option<String>,
 
     /// Size of the context window for the model, in tokens.
