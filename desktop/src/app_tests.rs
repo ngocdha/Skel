@@ -1660,3 +1660,33 @@ fn a_filter_that_goes_away_gives_the_keys_back() {
         }
     }
 }
+
+#[test]
+fn a_long_question_shows_its_answers_and_its_hint_in_a_low_window() {
+    let long = "echo a rather long line of words that wraps in a narrow window\n";
+    // The smallest window, and what the largest size leaves of others.
+    for (size, zoom) in [
+        ((420.0, 400.0), 100),
+        ((640.0, 760.0), 200),
+        ((1100.0, 760.0), 200),
+        ((1100.0, 760.0), 100),
+    ] {
+        let mut w = Window::sized(size);
+        w.rt.update(move |app, _| app.prefs.zoom = zoom);
+        w.happens(Event::Ask(Ask {
+            id: 1,
+            title: "Run this command?".into(),
+            subject: Subject::Command(long.repeat(30)),
+            facts: vec![("runs".into(), "outside the sandbox".into())],
+            lasting: Some("echo and what begins with it, in this session".into()),
+        }));
+        w.is_shown(1);
+        w.waits(1.0);
+        let down = w.rt.viewport().1;
+        let (_, hint) = w.rt.find("ask-hint").expect("the hint");
+        assert!(w.has("answer-4"));
+        // It is said where its middle is. It has two lines, which take 32 points.
+        assert!(hint + 16.0 <= down, "{hint} of {down} at {size:?}");
+        assert!(!w.rt.state.talk.as_ref().unwrap().cards[0].is_seen());
+    }
+}
