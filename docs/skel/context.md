@@ -10,6 +10,11 @@ summary started by the compaction trigger declares the same tools as a model
 step, so its prefix matches the provider's cache, but a tool call in the
 reply is refused. A summary that recovers from an overflow leaves the tools
 out, since the request that overflowed carried them.
+The prompt has sections for the task, user rules, decisions, files, state and
+next step. It says to carry over what still holds from an earlier summary, to
+mark what nothing later confirms as unconfirmed and to call no tool. After an
+overflow a shorter prompt leaves more room. `compact_prompt` in a profile
+replaces both.
 In live DeepSeek compaction trials on 21 December 2026, 21–80% of the
 summary request's input was cached without the tools and 96–98% with
 them. The last rows of the [live results](deepseek-live.jsonl) hold the
@@ -18,6 +23,7 @@ Built-in OpenAI Responses uses native remote compaction.
 In a persistent thread with journaled calls, both paths keep the original
 task and the last complete group of calls and results alongside recent user
 messages. Chat also keeps the assistant text associated with that group.
+A view that Skel builds itself [can hold more](#what-a-view-keeps-when-there-is-room).
 Earlier groups can be summarized. Tool output limits still apply, so recheck
 older evidence before relying on it.
 If the latest journal group is incomplete or invalid, compaction stops
@@ -86,9 +92,11 @@ the fallback does not fire again a few steps later.
    masks older tool results instead, oldest first, until the request is
    under the mark. A masked result keeps its call and becomes a one-line
    note, which says that the call already ran. The rollout still holds the
-   original. When the server counted more tokens than the estimate of four
-   bytes each, the mark and the limits below shrink by the same ratio. If
-   there is nothing left to mask or cut, the turn ends.
+   original. A note from an earlier pass is not rewritten, and the result of
+   an accepted `checkpoint` call is not masked. When the server counted more
+   tokens than the estimate of four bytes each, the mark and the limits below
+   shrink by the same ratio. If there is nothing left to mask or cut, the
+   turn ends.
 3. If the view is still over the mark, the results of the newest group are
    cut, head and tail, as shell output is. The largest results shrink
    first, so a short failing test beside a long log stays whole. The group
@@ -111,7 +119,43 @@ The trigger is 90% of the model's window. To compact earlier, set
 number above 90% of the window is lowered to that without a message.
 `model_context_window` moves the trigger too, but it also tells Skel that the
 model is smaller than it is, so use it only when the server's window differs.
-Nothing measured offline supports another default, so it stays at 90%.
+It stays at 90% because recall did not fall with length: DeepSeek V4.1 Flash
+gave back 84 of 84 planted facts at each of 60,000, 250,000 and 900,000 tokens.
+
+### What a view keeps when there is room
+
+On an automatic pass Skel adds three extras to the fallback's summary view, its
+masked view or a checkpoint's view. They are added all together, and only if
+the view with them is at or under half of the trigger. A checkpoint also counts
+what the server reported beyond Skel's estimate. So an extra never ends a pass,
+rejects a checkpoint, cuts a result or brings the next compaction closer.
+
+- **Earlier summaries.** Fallback summaries and accepted `checkpoint` calls
+  stay in place, newest first, within 16,000 tokens or a sixteenth of the
+  trigger, whichever is less. Skel adds the first line below to a summary, and
+  the second replaces the result of a `checkpoint` call.
+- **Short older user messages.** Of the messages that the 20,000-token budget
+  drops, those of at most 1,000 tokens stay whole, newest first, within 5,000
+  tokens or a sixteenth of the trigger, whichever is less. Skel stops at the
+  first one that does not stay, so none is older than a dropped one.
+- **The work before a step that ran nothing.** When the latest step ran
+  nothing, as with a rejected `checkpoint` call or a refused group, the
+  fallback also keeps the newest step in which something ran.
+
+```text
+[Older record, kept as written. Later records and later user messages override it; its open items, running commands and next step may be out of date.]
+checkpoint accepted: an older record, kept as written. Later records and later user messages override it; its open items, running commands and next step may be out of date.
+```
+
+There are no extras on a manual `/compact`, on a pass that recovers from an
+overflow, under `skel_from_step`, or when a saved session without a stored
+view is rebuilt.
+
+In live runs of four to five compactions, a changed file was still in the
+request at the end in 5 of 5 checkpoint runs, against 3 of 5 before. A decision
+with its reason was there in 2 of 5 checkpoint runs and 4 of 5 fallback runs,
+against none before. The [plan](../../skel-plan.md#stage-b-model-managed-context)
+has the other figures.
 
 ## Model-chosen checkpoints
 
@@ -135,20 +179,24 @@ trigger above, which does not move. The line states tokens in use and never
 tokens left. From 85% on it also asks for the tool, as
 `context: 208,100 of 244,800 tokens (85%). Past 85%: call checkpoint.` The
 cue is left off the result of a `checkpoint` call and on a thread that
-cannot take one. A result that is not plain text gets the line as a trailing text
+cannot take one. The fallback removes the outdated line from the results it
+keeps, except before the first masked result, where the request is unchanged
+for the provider's cache. A result that is not plain text gets the line as a trailing text
 part. A result that history cuts when it is recorded can read high for one
 step. A thread whose compaction limit counts only the tokens after the prefix
 has no meter and no checkpoint.
 
 **A `checkpoint(summary)` tool.** The model calls it, alone in its step, to
 replace the conversation before the call with its own summary. The new view
-keeps the user's messages within the usual 20,000-token budget, the project
+keeps the user's messages within the usual 20,000-token budget, the
+[extras](#what-a-view-keeps-when-there-is-room) when there is room, the project
 instructions rendered again, the last step before the call in which
 something ran, and the call with its result, each with the reasoning the
 model sent with it. A rejected `checkpoint` call is not such a step, so a second
 attempt keeps the same work as the first. Nor is a call or a group that was
 refused, or calls that a message kept from starting. The summary stays in the call's arguments and is never
-a user message. The tool's description tells the model to consider it only
+a user message. The tool's description also asks for decisions with their
+reasons and for what was tried and failed. It tells the model to consider it only
 once the reading passes about 80%, and the meter's cue starts at 85%. In live
 runs the cue is what the model acted on.
 

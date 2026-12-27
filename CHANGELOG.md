@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **Compaction keeps more of what the model needs.** Every earlier summary used to be dropped, and
+  one long paste could push out a short correction while the first message still gave the old value.
+  A long session now loses fewer decisions and changed files.
+  - **Extras where there is room.** An automatic pass also keeps earlier summaries, marked as older
+    records, short older user messages and, after a step that ran nothing, the last step that did.
+    They are added only if the view with them is at or under half of the trigger. A manual
+    `/compact`, a pass after a context overflow and `skel_from_step` get none.
+  - **A summary with sections.** The request asks for the task, your rules, decisions, files, state
+    and next step, and for what still holds from an earlier summary. After an overflow it is the
+    earlier short prompt. `compact_prompt` still replaces both. The `checkpoint` tool also asks for
+    decisions with their reasons and for what was tried and failed.
+  - **No stale cue.** The fallback's view no longer repeats an old meter reading that asks for a
+    `checkpoint` call. Masking leaves its earlier notes and accepted `checkpoint` calls alone.
+  - The trigger, the 20,000 tokens for user messages, `skel_from_step` (off) and the token estimates
+    are unchanged. `eval_skel_compaction.py`, `eval_skel_compaction_relay.py` and
+    `eval_skel_context_length.py` in `scripts` measure what is kept. See
+    [the guide](docs/skel/context.md#what-a-view-keeps-when-there-is-room).
+  - Core edits: `compact.rs`, `compact_shrink.rs`, `checkpoint.rs`, `tools/handlers/checkpoint.rs`
+    and the new `compact_extras.rs`. Outside Core, `codex-rs/history/src/tool_journal.rs` and
+    `codex-rs/prompts/templates/compact/`.
 - **A crash in the middle of a patch no longer damages the file, on Linux.** `apply_patch` writes
   the new text to a temporary file beside the file, syncs it and gives it the file's name, so the
   file is the old one or the new one. A recorded result now means that the change is on disk. Some
