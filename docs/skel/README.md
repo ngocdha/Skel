@@ -36,12 +36,14 @@ the home, for example when Skel runs from `~` or the home sits under `/tmp`,
 Skel keeps the home read-only to commands, as Codex does for `.codex`. A
 profile that lists the home or a folder in it as writable is refused, and so
 is a sandboxed run that starts in one. Threads saved
-before this change in such a setup no longer match their recorded route. To use a running local Responses server
-with direct tool calls, put its provider in `$SKEL_HOME/config.toml`.
+before this change in such a setup no longer match their recorded route.
 
 The home has one database, `state_5.sqlite`, the index of the sessions saved under `sessions`.
 Databases that an older Skel left there, named `logs_2`, `goals_1`, `memories_1` and `queue_1`, are
 not opened or changed.
+
+To use a running local Responses server
+with direct tool calls, put its provider in `$SKEL_HOME/config.toml`.
 
 ```toml
 [model_providers.device_responses]
