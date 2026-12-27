@@ -3319,6 +3319,7 @@ async fn run_journaled_group(
         .extension_data
         .get_or_init(std::sync::Mutex::<RepeatGuard>::default);
     let guard = || guard.lock().unwrap_or_else(PoisonError::into_inner);
+    let guarded = step.turn.config.features.enabled(Feature::SkelRepeatGuard);
     let (mut watched, mut repeated) = (0, 0);
     let mut calls_left = items.iter().filter(|item| is_deferred_call(item)).count();
     let mut items = items.into_iter().peekable();
@@ -3348,7 +3349,10 @@ async fn run_journaled_group(
                 && call.tool_name.name == crate::checkpoint::CHECKPOINT_TOOL_NAME;
             let refusal = refusals.as_mut().and_then(Iterator::next);
             // What was held back for another reason than the call itself is no sign of a loop.
-            let watch = !nothing_ran && !is_checkpoint && !repeat_guard::waits_for_something(&call);
+            let watch = guarded
+                && !nothing_ran
+                && !is_checkpoint
+                && !repeat_guard::waits_for_something(&call);
             let repeats = match watch {
                 true => guard().refuse(entry.digest()),
                 false => None,

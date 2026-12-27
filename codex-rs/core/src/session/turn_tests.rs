@@ -253,15 +253,30 @@ impl codex_tools::ToolExecutor for Same {
     }
 }
 
-/// Makes a call of `tool` in a step of its own, `times` times. What each came back with, and
-/// whether the turn ended.
-async fn repeated(tool: &'static str, times: usize) -> (Vec<String>, Option<String>, usize) {
-    let (mut session, turn) = make_session_and_context().await;
-    crate::session::tests::attach_thread_persistence(&mut session).await;
-    let session = Arc::new(session);
+/// Makes a call of `tool` in a step of its own, `times` times, with `skel_repeat_guard` as
+/// `guarded` says. What each came back with, and whether the turn ended.
+async fn repeated(
+    tool: &'static str,
+    times: usize,
+    guarded: bool,
+) -> (Vec<String>, Option<String>, usize) {
+    // The inherited tests run without the guard, as they run without Skel's tools.
+    let (mut session, turn, _events) =
+        crate::session::tests::make_session_and_context_with_auth_and_config_and_rx(
+            codex_login::CodexAuth::from_api_key("Test API Key"),
+            Vec::new(),
+            move |config| {
+                let features = &mut config.features;
+                features
+                    .set_enabled(Feature::SkelRepeatGuard, guarded)
+                    .unwrap();
+            },
+        )
+        .await;
+    crate::session::tests::attach_thread_persistence(Arc::get_mut(&mut session).unwrap()).await;
     let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let own = Arc::new(Same(Arc::clone(&ran), tool)) as Arc<dyn codex_tools::ToolExecutor>;
-    let step = StepContext::for_test(Arc::new(turn));
+    let step = StepContext::for_test(turn);
     let router = crate::tools::router::tests::test_tool_router(&step, Vec::new(), [own], &[]);
     let step = step.with_tool_router_for_test(Arc::new(router));
     let pending = PendingToolGroup::default();
@@ -302,9 +317,8 @@ async fn repeated(tool: &'static str, times: usize) -> (Vec<String>, Option<Stri
     (answers.collect(), ended, ran.load(Ordering::Acquire))
 }
 
-#[tokio::test]
-async fn a_model_that_repeats_itself_is_warned_then_refused_then_stopped() {
-    let (answers, ended, ran) = repeated("edit", 20).await;
+/// What the guard did with each call: nothing, `w`arned or `r`efused.
+fn told(answers: &[String]) -> String {
     let told = answers.iter().map(|answer| {
         match (
             answer.contains("Do not repeat it"),
@@ -315,13 +329,26 @@ async fn a_model_that_repeats_itself_is_warned_then_refused_then_stopped() {
             (_, true) => 'r',
         }
     });
-    assert_eq!(told.collect::<String>(), "..wwwrrr");
+    told.collect()
+}
+
+#[tokio::test]
+async fn a_model_that_repeats_itself_is_warned_then_refused_then_stopped() {
+    let (answers, ended, ran) = repeated("edit", 20, true).await;
+    assert_eq!(told(&answers), "..wwwrrr");
     assert_eq!(ran, 5);
     assert_eq!(ended.as_deref(), Some(repeat_guard::STOPPED));
 
     // Waiting for a command takes as long as it takes.
-    let (answers, ended, ran) = repeated("wait_command", 20).await;
+    let (answers, ended, ran) = repeated("wait_command", 20, true).await;
     assert_eq!((answers.len(), ended, ran), (20, None, 20));
+}
+
+#[tokio::test]
+async fn skel_repeat_guard_turns_the_guard_off() {
+    let (answers, ended, ran) = repeated("edit", 20, false).await;
+    assert_eq!(told(&answers), ".".repeat(20));
+    assert_eq!((ended, ran), (None, 20));
 }
 
 /// Only until the disk has room again: the calls that could not be saved never ran.

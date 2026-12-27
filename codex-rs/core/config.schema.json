@@ -1468,6 +1468,9 @@
             "skel_prompt": {
               "type": "boolean"
             },
+            "skel_repeat_guard": {
+              "type": "boolean"
+            },
             "skel_tools": {
               "type": "boolean"
             },
@@ -9238,6 +9241,9 @@
           "type": "boolean"
         },
         "skel_prompt": {
+          "type": "boolean"
+        },
+        "skel_repeat_guard": {
           "type": "boolean"
         },
         "skel_tools": {

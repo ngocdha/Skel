@@ -1684,9 +1684,15 @@ stream_max_retries = 4
             let mut config = load_with(providers, id, "").await?;
             // `from_step` is the only one to ask for.
             assert_eq!(on(&config), [true, true, true, false], "{id}");
+            assert!(config.features.enabled(Feature::SkelRepeatGuard), "{id}");
             super::use_codex_defaults(&mut config)?;
             assert_eq!(on(&config), [false; 4], "{id}");
+            // The guard against repeated calls is none of Codex's parts, so it stays.
+            assert!(config.features.enabled(Feature::SkelRepeatGuard), "{id}");
         }
+        let unguarded = load_with(&device, "device", "skel_repeat_guard = false").await?;
+        assert!(!unguarded.features.enabled(Feature::SkelRepeatGuard));
+        assert_eq!(on(&unguarded), [true, true, true, false]);
         for (features, expected) in [
             ("skel_tools = false", [false, true, true, false]),
             ("skel_prompt = false", [true, false, true, false]),

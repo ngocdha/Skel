@@ -721,9 +721,19 @@ make its result another one.
 
 A patch that was applied starts the count again. `wait_command` and commands
 with `sleep` do not count, so waiting for a server or for CI is no loop.
-`--ephemeral` sessions have no such guard. There is no setting for it. The
+`--ephemeral` sessions have no such guard. The
 limits are [Plank's](https://github.com/aovestdipaperino/plank/blob/main/docs/LOOP-FINDINGS.md),
-found with recorded loops of other models.
+found with recorded loops of other models. They have no setting.
+
+The guard is on by default, and `--codex-defaults` leaves it on. To turn it off, use
+
+```toml
+[features]
+skel_repeat_guard = false
+```
+
+It changes no request and no tool, so a session resumes with it or without it,
+whichever it began with.
 
 ### When the context fills
 
@@ -946,6 +956,9 @@ Skel has a prompt and tools of its own, and they are the default. The settings
 parts, for a profile that wants one of them off. They passed the live checks on
 DeepSeek, and Sonnet 5.6 passed a small repair with them. No other model has run
 live with them yet.
+
+[`skel_repeat_guard`](#when-a-model-repeats-itself) is the guard against a model that
+repeats itself. It is on by default too, and it is no part of the prompt or the tools.
 
 `skel_tools` cuts shell output on line boundaries, keeping a third from the
 head and two thirds from the tail, and drops progress-bar redraws. It renames
