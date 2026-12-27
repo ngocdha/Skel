@@ -168,7 +168,12 @@ fn shown(value: &str) -> String {
 /// What a person is told of a setting that is not what the session began with. `why` says what is
 /// wrong with a change that could have been right.
 fn changed(name: &str, before: &str, now: &str, why: &str) -> String {
-    format!("{name} (was {}, now {}{why})", shown(before), shown(now))
+    let (mut was, mut is) = (shown(before), shown(now));
+    // Two granular policies have the same first name.
+    if was == is {
+        (was, is) = (before.into(), now.into());
+    }
+    format!("{name} (was {was}, now {is}{why})")
 }
 
 /// The features that are on `now` and were not `before`, and the other way round.
@@ -596,6 +601,14 @@ mod tests {
             }
         }
         assert_eq!(resumes(&granular, &granular, &[]), Ok(()));
+        let mut other = granular.clone();
+        let parts = &mut other.policy.as_mut().expect("a policy").parts;
+        let policy = parts.get_mut(super::APPROVALS).expect("approvals");
+        *policy = policy.replace("\"rules\":true", "\"rules\":false");
+        let refused = resumes(&granular, &other, &[]).unwrap_err();
+        for part in ["\"rules\":true", "\"rules\":false"] {
+            assert!(refused.contains(part), "{refused}");
+        }
         // Asking more lets nothing else through.
         let mut moved = request.clone();
         moved.base_url = "https://other.invalid".into();
