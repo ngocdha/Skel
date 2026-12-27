@@ -119,6 +119,70 @@ impl LocalFileSystem {
     }
 }
 
+/// What this caller may not read, though its policy may read the whole disk. Such a read opens
+/// the file here and not in a sandbox, so the rules that a sandboxed launch gets for private
+/// files do not reach it. A caller without a policy, or with the whole disk to write, reads all.
+fn kept_private(sandbox: Option<&FileSystemSandboxContext>) -> Vec<PathBuf> {
+    match sandbox {
+        Some(sandbox) if sandbox.should_write_into_sandbox() => codex_sandboxing::private_paths(),
+        _ => Vec::new(),
+    }
+}
+
+fn private_file_error() -> io::Error {
+    io::Error::from(io::ErrorKind::PermissionDenied)
+}
+
+/// Refuse a private file by the name asked for, and by where that name leads now.
+fn refuse_private_path(path: &Path, private: &[PathBuf]) -> io::Result<()> {
+    if private.is_empty() {
+        return Ok(());
+    }
+    let leads_to = |path: &Path| codex_sandboxing::is_private(path, private);
+    if leads_to(path)
+        || path
+            .canonicalize()
+            .is_ok_and(|resolved| leads_to(&resolved))
+    {
+        return Err(private_file_error());
+    }
+    Ok(())
+}
+
+/// Refuse a private file by what was opened. A link can change between the check of the name
+/// and the open, and Linux tells where an open file is.
+#[cfg(target_os = "linux")]
+pub(crate) fn refuse_private_file(
+    file: &impl std::os::fd::AsRawFd,
+    private: &[PathBuf],
+) -> io::Result<()> {
+    if private.is_empty() {
+        return Ok(());
+    }
+    let opened = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()));
+    if opened.is_ok_and(|opened| codex_sandboxing::is_private(&opened, private)) {
+        return Err(private_file_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn refuse_private_file<F>(_file: &F, _private: &[PathBuf]) -> io::Result<()> {
+    Ok(())
+}
+
+/// Open a file in this process for a caller that may not read `private`.
+async fn open_unless_private(
+    path: &Path,
+    mode: FsOpenMode,
+    private: &[PathBuf],
+) -> io::Result<tokio::fs::File> {
+    refuse_private_path(path, private)?;
+    let file = regular_file::open(path, mode).await?;
+    refuse_private_file(&file, private)?;
+    Ok(file)
+}
+
 impl LocalFileSystem {
     pub(crate) async fn open_file(
         &self,
@@ -136,7 +200,7 @@ impl LocalFileSystem {
                 return self.sandboxed()?.open_file(path, mode, Some(sandbox)).await;
             }
         }
-        regular_file::open(path.to_abs_path()?.as_path(), mode).await
+        open_unless_private(path.to_abs_path()?.as_path(), mode, &kept_private(sandbox)).await
     }
 
     async fn canonicalize(
@@ -159,7 +223,13 @@ impl LocalFileSystem {
         options: ReadFileOptions,
         sandbox: Option<&FileSystemSandboxContext>,
     ) -> FileSystemResult<Vec<u8>> {
+        let private = kept_private(sandbox);
         let (file_system, sandbox) = self.file_system_for_reads(sandbox)?;
+        if sandbox.is_none() && !private.is_empty() {
+            let path = path.to_abs_path()?;
+            refuse_private_path(path.as_path(), &private)?;
+            return crate::local_file_system_read::read_file(path, options, private).await;
+        }
         file_system.read_file(path, options, sandbox).await
     }
 
@@ -168,8 +238,16 @@ impl LocalFileSystem {
         path: &PathUri,
         sandbox: Option<&FileSystemSandboxContext>,
     ) -> FileSystemResult<FileSystemReadStream> {
-        let (file_system, sandbox) = self.file_system_for_reads(sandbox)?;
-        file_system.read_file_stream(path, sandbox).await
+        if sandbox.is_some_and(FileSystemSandboxContext::should_read_from_sandbox) {
+            let (file_system, sandbox) = self.file_system_for_reads(sandbox)?;
+            return file_system.read_file_stream(path, sandbox).await;
+        }
+        // Read here, through the open that refuses private files.
+        let file = self.open_file(path, FsOpenMode::Read, sandbox).await?;
+        Ok(FileSystemReadStream::new(ReaderStream::with_capacity(
+            file,
+            FILE_READ_CHUNK_SIZE,
+        )))
     }
 
     async fn write_file(
@@ -434,7 +512,7 @@ impl DirectFileSystem {
     ) -> FileSystemResult<Vec<u8>> {
         reject_sandbox_context(sandbox)?;
         let path = path.to_abs_path()?;
-        crate::local_file_system_read::read_file(path, options).await
+        crate::local_file_system_read::read_file(path, options, Vec::new()).await
     }
 
     async fn read_file_stream(
@@ -1202,6 +1280,72 @@ mod tests {
         std::fs::remove_dir(&source_dir)?;
 
         assert_eq!(symlink_points_to_directory(&link_path)?, true);
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod private_tests {
+    use super::*;
+    use crate::ReadFileOptions;
+    use crate::local_file_system_read::read_file;
+    use codex_protocol::models::PermissionProfile;
+    use pretty_assertions::assert_eq;
+    use std::os::unix::fs::symlink;
+
+    async fn opens(path: &Path, private: &[PathBuf]) -> Option<io::ErrorKind> {
+        open_unless_private(path, FsOpenMode::Read, private)
+            .await
+            .err()
+            .map(|error| error.kind())
+    }
+
+    #[tokio::test]
+    async fn a_read_here_refuses_a_private_file_by_any_name() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let (home, work) = (root.join("home"), root.join("work"));
+        std::fs::create_dir_all(home.join("login"))?;
+        std::fs::create_dir_all(&work)?;
+        for file in ["home/key", "home/login/token", "home/output", "work/notes"] {
+            std::fs::write(root.join(file), "x")?;
+        }
+        symlink(home.join("key"), work.join("to-key"))?;
+        symlink(&home, work.join("to-home"))?;
+        let private = [home.join("key"), home.join("login")];
+        let denied = Some(io::ErrorKind::PermissionDenied);
+        for path in [
+            home.join("key"),
+            home.join("login/token"),
+            work.join("to-key"),
+            work.join("to-home/key"),
+            work.join("to-home/login/token"),
+        ] {
+            assert_eq!(opens(&path, &private).await, denied, "{}", path.display());
+            // What was opened counts, also when the name was not looked at first.
+            let path = AbsolutePathBuf::from_absolute_path(&path)?;
+            let read = read_file(path, ReadFileOptions::default(), private.to_vec()).await;
+            #[cfg(target_os = "linux")]
+            assert_eq!(read.err().map(|error| error.kind()), denied);
+            #[cfg(not(target_os = "linux"))]
+            drop(read);
+        }
+        for path in [home.join("output"), work.join("notes")] {
+            assert_eq!(opens(&path, &private).await, None, "{}", path.display());
+        }
+        // Skel itself, and a caller with the whole disk, name nothing private.
+        assert_eq!(opens(&home.join("key"), &[]).await, None);
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_caller_bound_by_a_policy_is_refused() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cwd = PathUri::from_host_native_path(temp.path().canonicalize()?)?;
+        assert_eq!(kept_private(None), Vec::<PathBuf>::new());
+        let whole_disk =
+            FileSystemSandboxContext::from_permission_profile(PermissionProfile::Disabled, cwd);
+        assert_eq!(kept_private(Some(&whole_disk)), Vec::<PathBuf>::new());
         Ok(())
     }
 }

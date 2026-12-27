@@ -53,7 +53,7 @@ logins are kept.
 - **Closing the window** stops the turn and its commands, and saves the session. It asks first if
   something runs, and waits for your answer even if that ends meanwhile.
 - **Keys of servers.** A program that is started from the desktop does not see what your shell
-  sets. Put the key into `.env` in Skel's home.
+  sets. Put the key into `.env` in Skel's home. Sandboxed commands cannot read that file.
 - **Claude and ChatGPT.** The window says whether you are signed in and how to do that in a
   terminal. It never sees a credential. For each session you confirm that paid usage is off, and
   every [check of the engine](README.md#never-spend-claude-credits) stays.

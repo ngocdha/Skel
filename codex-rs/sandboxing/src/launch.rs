@@ -322,6 +322,7 @@ impl PreparedLaunchPolicy {
         request: &crate::SandboxTransformRequest<'_>,
         operation: &SandboxOperation,
         runtime_readable_paths: &[AbsolutePathBuf],
+        private: &[std::path::PathBuf],
     ) -> io::Result<Self> {
         let is_file_system_helper = matches!(operation, SandboxOperation::FileSystemHelper(_));
         let policy_cwd = request.sandbox_policy_cwd;
@@ -354,6 +355,18 @@ impl PreparedLaunchPolicy {
                     io::ErrorKind::InvalidInput,
                     "runtime read access requires explicit workspace roots",
                 ));
+            }
+            if let Ok(cwd) = policy_cwd.to_abs_path() {
+                let (mut file_system, network) = permissions.to_runtime_permissions();
+                let rules = file_system.entries.len();
+                crate::private::deny_private(&mut file_system, &cwd, private);
+                if file_system.entries.len() != rules {
+                    permissions = PermissionProfile::from_runtime_permissions_with_enforcement(
+                        permissions.enforcement(),
+                        &file_system,
+                        network,
+                    );
+                }
             }
             let linux_binding = match &mut permissions {
                 PermissionProfile::Managed {
@@ -399,6 +412,7 @@ impl PreparedLaunchPolicy {
         } else {
             expand(file_system)?
         };
+        crate::private::deny_private(&mut file_system, &cwd, private);
         // Freeze the materialized rules before testing whether trusted helper paths need a read grant.
         let linux_binding = bind(&mut file_system.entries)?;
         let permissions = if is_file_system_helper {

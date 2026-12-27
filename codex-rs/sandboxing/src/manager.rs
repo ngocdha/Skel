@@ -542,6 +542,7 @@ impl SandboxManager {
             &request,
             &self.operation,
             &runtime_readable_paths,
+            &crate::private::private_paths(),
         )
         .map_err(SandboxTransformError::InvalidPolicy)?;
         let linux_binding = policy.linux_binding;
