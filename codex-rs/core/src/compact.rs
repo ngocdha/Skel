@@ -1333,7 +1333,8 @@ fn build_compacted_history_with_limit(
         }
         retain_earlier_summaries(items, extras.summaries, audio_durations, &mut selected);
     }
-    let mut history = select_user_messages_and_active(active, items, selected, max_tokens, extras);
+    let selected = select_user_messages_and_active(active, items, selected, max_tokens, extras);
+    let mut history: Vec<_> = selected.into_values().collect();
 
     let summary_text = if summary_text.is_empty() {
         "(no summary available)".to_string()
@@ -1373,12 +1374,14 @@ fn build_compacted_history_with_limit(
 /// is recorded, and a step without its result is refused as unfinished.
 ///
 /// `extras` are kept besides all this. They have no meaning with a later start.
+///
+/// The view is given by the position of each record in `items`.
 pub(crate) fn build_checkpoint_history(
     history: &ContextManager,
     items: &[ResponseItemEnvelope],
     start: usize,
     extras: Option<Extras>,
-) -> CodexResult<Vec<ResponseItemEnvelope>> {
+) -> CodexResult<BTreeMap<usize, ResponseItemEnvelope>> {
     build_checkpoint_history_with_limit(
         &ActiveInputContext::from_history(history),
         items,
@@ -1396,7 +1399,7 @@ fn build_checkpoint_history_with_limit(
     max_tokens: usize,
     extras: Option<Extras>,
     audio_durations: &FileAudioDurations,
-) -> CodexResult<Vec<ResponseItemEnvelope>> {
+) -> CodexResult<BTreeMap<usize, ResponseItemEnvelope>> {
     if start > items.len() {
         return Err(CodexErr::Fatal(format!(
             "checkpoint start {start} is past the end of a {}-item history",
@@ -1457,8 +1460,8 @@ fn is_recorded_context(item: &ResponseItem) -> bool {
 }
 
 /// Add the newest user messages within `max_tokens`, newest first, and the
-/// active input context to `selected`, then return the selection in source
-/// order. Messages already selected are kept as they are and cost nothing.
+/// active input context to `selected`, then return the selection by position.
+/// Messages already selected are kept as they are and cost nothing.
 ///
 /// Of the messages this drops, `extras` keeps the newest short ones as they are:
 /// one long paste would otherwise take every earlier rule and correction with
@@ -1469,7 +1472,7 @@ fn select_user_messages_and_active(
     mut selected: BTreeMap<usize, ResponseItemEnvelope>,
     max_tokens: usize,
     extras: Option<Extras>,
-) -> Vec<ResponseItemEnvelope> {
+) -> BTreeMap<usize, ResponseItemEnvelope> {
     if max_tokens > 0 {
         let mut remaining = max_tokens;
         for (position, message) in annotated_user_messages(items).rev() {
@@ -1577,7 +1580,7 @@ fn select_user_messages_and_active(
         selected.insert(position, items[position].clone());
     }
     active.retain(items, &mut selected);
-    selected.into_values().collect()
+    selected
 }
 
 struct CompactionResponse {

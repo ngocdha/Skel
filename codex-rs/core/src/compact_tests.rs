@@ -1066,6 +1066,8 @@ fn checkpoint_items(items: &[ResponseItemEnvelope], start: usize) -> Vec<Respons
         &FileAudioDurations::default(),
     )
     .unwrap()
+    .into_values()
+    .collect()
 }
 
 #[test]

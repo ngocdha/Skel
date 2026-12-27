@@ -256,6 +256,8 @@ fn checkpoint_view(
         &FileAudioDurations::default(),
     )
     .unwrap()
+    .into_values()
+    .collect()
 }
 
 /// One compaction of `items`. For a checkpoint this first adds the call and

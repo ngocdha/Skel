@@ -264,6 +264,15 @@ impl Thread {
         self.sess.clone_history().await.annotated_items().to_vec()
     }
 
+    /// Whether an item in history holds `text`.
+    async fn holds(&self, text: &str) -> bool {
+        let history = self.history().await;
+        history.iter().any(|envelope| {
+            let item = serde_json::to_string(&envelope.item).expect("an item");
+            item.contains(text)
+        })
+    }
+
     /// The call IDs of every call and result in history, in order.
     async fn call_ids(&self) -> Vec<String> {
         self.history()
@@ -523,7 +532,8 @@ fn earlier_summary(text: &str) -> ResponseItemEnvelope {
 #[tokio::test]
 async fn an_extra_is_held_to_the_count_of_the_server() {
     for (gap, kept) in [(0, true), (10_000, true), (19_900, false), (30_000, false)] {
-        let thread = Thread::new("an early result the summary replaces").await;
+        let early = "an early result the summary replaces\n".repeat(3_000);
+        let thread = Thread::new(&early).await;
         {
             let mut state = thread.sess.state.lock().await;
             let mut items = state.history.annotated_items().to_vec();
@@ -542,9 +552,69 @@ async fn an_extra_is_held_to_the_count_of_the_server() {
         assert!(text.starts_with("checkpoint accepted"), "{gap}: {text}");
         thread.record_result(&text).await;
         assert!(thread.install().await);
-        let texts = format!("{:?}", thread.history().await);
-        assert_eq!(texts.contains("what the first steps did"), kept, "{gap}");
-        assert!(!texts.contains("an early result the summary replaces"));
+        assert_eq!(
+            thread.holds("what the first steps did").await,
+            kept,
+            "{gap}"
+        );
+        assert!(!thread.holds("an early result the summary replaces").await);
+    }
+}
+
+/// Several calls in a row. The first drops the work it describes. From then on
+/// all that is older are the summaries a view keeps, so a call has nothing to
+/// replace and the summaries stay, also when text or reasoning came with it.
+#[tokio::test]
+async fn repeated_calls_do_not_drop_the_summaries_kept_as_extras() {
+    let nothing_older = format!("checkpoint rejected: {}", checkpoint::NOTHING_OLDER);
+    for preamble in [
+        None,
+        Some(json!({"type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": "I will checkpoint now."}]})),
+        Some(json!({"type": "reasoning", "summary": [], "encrypted_content": "opaque"})),
+    ] {
+        let early = "an early result the summary replaces\n".repeat(3_000);
+        let mut thread = Thread::new(&early).await;
+        {
+            let mut state = thread.sess.state.lock().await;
+            let mut items = state.history.annotated_items().to_vec();
+            items.insert(1, earlier_summary("what the first steps did"));
+            state.history.replace_annotated(items);
+        }
+        let mut accepted = 0;
+        for attempt in 0..6 {
+            if attempt > 0 {
+                if let Some(preamble) = &preamble {
+                    let preamble = ResponseItemEnvelope::new(item(preamble.clone()));
+                    thread.record(vec![preamble]).await;
+                }
+                thread = thread.call_again(&format!("again-{attempt}")).await;
+            }
+            let text = thread.prepare("the summary").await;
+            thread.record_result(&text).await;
+            let installed = thread.install().await;
+            assert_eq!(installed, text.starts_with("checkpoint accepted"), "{text}");
+            accepted += usize::from(installed);
+            // The second call drops the step that the first one kept.
+            assert_eq!(installed, attempt < 2, "{attempt}: {text}");
+            assert!(installed || text == nothing_older, "{text}");
+            assert!(thread.holds("what the first steps did").await, "{attempt}");
+        }
+        assert_eq!(accepted, 2);
+        assert_eq!(thread.installs().len(), 2);
+
+        // Work in between is something to replace again.
+        for step in ["more", "even-more"] {
+            thread
+                .record(finished_step(step, step, "more work").to_vec())
+                .await;
+        }
+        let thread = thread.call_again("last").await;
+        let text = thread.prepare("the summary").await;
+        assert!(text.starts_with("checkpoint accepted"), "{text}");
+        thread.record_result(&text).await;
+        assert!(thread.install().await);
+        assert!(thread.holds("what the first steps did").await);
     }
 }
 
