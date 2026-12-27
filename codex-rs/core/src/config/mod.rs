@@ -366,6 +366,7 @@ pub(crate) fn with_codex_tools(mut config: Config) -> Config {
         Feature::SkelTools,
         Feature::SkelPrompt,
         Feature::SkelCheckpoint,
+        Feature::SkelRepeatGuard,
     ] {
         config
             .features

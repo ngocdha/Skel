@@ -169,10 +169,17 @@
     again what it already has. Earlier sessions still resume.
 - **A patch that does not match says more to the model**: the closest lines of the file, whether
   the text is in another place, and whether the patch has the line numbers that `read` shows.
+- **The guard against a model that repeats itself** also covers `--ephemeral` runs. It now stops a
+  wait that fails each time, such as `wait_command` on a process that does not exist, and the same
+  patch applied over and over with the same results. It no longer stops a model that polls with
+  `sleep` or `wait_command` as a call of its own. The model is told that a refused call runs again
+  after other work. `skel_repeat_guard = false` under `[features]` turns the guard off, and a
+    session
+  resumes with it or without it.
 - **A model that repeats itself is stopped.** The third time that it makes the same calls and gets
   the same results it is warned, from the sixth on they are not run, and after three such steps the
   turn ends. The session goes on. Rounds of up to eight calls and calls that were refused
-  count too. Waiting, another result and a call after a patch do not. The guard and its limits come
+  count too. Waiting, another result and a call after a different patch do not. The guard and its limits come
   from [Plank](https://github.com/aovestdipaperino/plank).
 - **A folder that vanishes no longer stops a sandboxed command on Linux.** With a deny-read glob in
   the permission profile, such as `"**/*.env" = "none"`, each command first scans for the files to

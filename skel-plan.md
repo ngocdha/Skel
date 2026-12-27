@@ -693,8 +693,11 @@ the command does not inherit.
        [Plank](https://github.com/aovestdipaperino/plank/blob/main/docs/LOOP-FINDINGS.md),
        which come from recorded runs of other models: a warning on the third
        time, a refusal from the sixth and the end of the turn after three
-       refused steps. It also counts short rounds and refused calls. Still
-       open: runs of Skel's own models, and a case on the Chat wire.
+       refused steps. It also counts short rounds, refused calls, waits that
+       failed before they waited and an identical patch that keeps applying. A
+       wait that did wait starts the count again. It covers `--ephemeral`
+       sessions, and `skel_repeat_guard = false` turns it off. Still open: runs
+       of Skel's own models, and a case on the Chat wire.
    - **`apply_patch`.** This is Skel's one editor. Leave the patch grammar,
      the parser and the way a patch is applied unchanged. How a file reaches
      the disk is Skel's own: on Linux each file is

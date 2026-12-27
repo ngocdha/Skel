@@ -265,6 +265,7 @@ pub async fn load_default_config_for_test_with_cloud_config_bundle(
         Feature::SkelTools,
         Feature::SkelPrompt,
         Feature::SkelCheckpoint,
+        Feature::SkelRepeatGuard,
     ] {
         config
             .features

@@ -1,5 +1,6 @@
 use super::RepeatGuard;
 use super::fingerprint;
+use super::sleeps;
 use super::waits;
 use codex_protocol::models::ResponseItem;
 use pretty_assertions::assert_eq;
@@ -64,11 +65,68 @@ fn another_result_or_a_change_between_is_no_loop() {
         .collect();
     assert_eq!(made(&mut RepeatGuard::default(), &calls), ".".repeat(16));
 
+    // And after each patch that applied. Every patch is another one.
+    let patches: Vec<String> = (0..8).map(|n| format!("patch {n}")).collect();
+    let calls: Vec<_> = patches
+        .iter()
+        .flat_map(|patch| [("test", "failed"), ("test", "failed"), (patch, "applied")])
+        .collect();
+    assert_eq!(made(&mut RepeatGuard::default(), &calls), ".".repeat(24));
+}
+
+#[test]
+fn the_same_patch_that_keeps_applying_is_a_loop() {
+    let round = [("patch", "applied"), ("test", "failed")];
     let mut guard = RepeatGuard::default();
-    for _ in 0..8 {
-        assert_eq!(made(&mut guard, &[("test", "failed"); 2]), "..");
-        guard.changed();
+    assert_eq!(made(&mut guard, &round.repeat(6)), ".....wwwwwrr");
+    // With another result around it, it is none.
+    let results: Vec<String> = (0..6).map(|n| format!("{n} failed")).collect();
+    let calls: Vec<_> = results
+        .iter()
+        .flat_map(|result| [("patch", "applied"), ("test", result)])
+        .collect();
+    assert_eq!(made(&mut RepeatGuard::default(), &calls), ".".repeat(12));
+}
+
+#[test]
+fn a_wait_between_two_calls_starts_the_count_again() {
+    let mut guard = RepeatGuard::default();
+    for _ in 0..12 {
+        assert_eq!(made(&mut guard, &[("poll", "in progress"); 2]), "..");
+        guard.waited();
     }
+    // Once nothing waits any more, it is a loop like any other.
+    assert_eq!(made(&mut guard, &[("poll", "in progress"); 7]), "..wwwrr");
+}
+
+#[test]
+fn the_model_is_told_what_is_true_and_what_it_can_do() {
+    let mut guard = RepeatGuard::default();
+    let note = |guard: &mut RepeatGuard| guard.note("bench".into(), &output("took 12 ms"));
+    let warnings = [(); 5].map(|()| note(&mut guard));
+    assert_eq!(warnings[1], None);
+    assert_eq!(
+        warnings[2].as_deref(),
+        Some(
+            "[This call was made 3 times in a row with the same result, apart from how long \
+             things took. Do not repeat it. Use what the results say, try something else, or tell \
+             the user what is in the way. To wait for something, run `sleep` with a number of \
+             seconds first. To run something several times on purpose, put a loop in one command.]"
+        )
+    );
+    let refusal = |refused: &str| {
+        format!(
+            "not run: it was made 5 times with the same result, and calls like it have been \
+             refused {refused}. Do something else: use what the results say, or tell the user \
+             what is in the way. After other work it runs again. 3 steps in a row with nothing \
+             but such calls end the turn."
+        )
+    };
+    assert_eq!(guard.refuse("bench"), Some(refusal("once")));
+    assert_eq!(guard.refuse("bench"), Some(refusal("2 times")));
+    // As it says, other work lets it run again.
+    guard.note("read".into(), &output("text"));
+    assert_eq!(guard.refuse("bench"), None);
 }
 
 #[test]
@@ -93,6 +151,35 @@ fn waiting_is_no_loop() {
         "exec_command",
         r#"{"cmd":"while true; do sleep 1; done"}"#
     ));
+    for command in [
+        "sleep 0.5",
+        "sleep .5; make",
+        "curl -f localhost\nsleep 2",
+        "make & sleep 1m",
+        "(sleep 5; cat log)",
+        "until curl -f localhost; do sleep 1; done",
+        "while sleep 5; do cat log; done",
+        "timeout 60 bash -c 'sleep 5; cat log'",
+        "bash -lc \"sleep 5\"",
+        "bash -euo pipefail -c 'sleep 5; make'",
+        "sh -ec 'sleep 5'",
+    ] {
+        assert!(sleeps(command), "{command}");
+    }
+    // The word is there, but nothing sleeps.
+    for command in [
+        "grep -rn sleep src",
+        "grep -rn 'sleep 5' src",
+        "grep -c 'sleep 5' run.sh",
+        "cat docs/sleep.md",
+        "man sleep",
+        "echo sleep 5",
+        "sleep --help",
+        "nosleep 5",
+        "python3 sleep 5",
+    ] {
+        assert!(!sleeps(command), "{command}");
+    }
     assert!(!waits("exec_command", r#"{"cmd":"cat docs/sleep.md"}"#));
     assert!(!waits("exec_command", r#"{"cmd":"tr"#));
     assert!(!waits("read", r#"{"path":"sleep"}"#));

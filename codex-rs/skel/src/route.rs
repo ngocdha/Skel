@@ -483,6 +483,7 @@ mod tests {
     use codex_core::config::ConfigBuilder;
     use codex_core::config::ConfigOverrides;
     use codex_core_api::AuthManager;
+    use codex_core_api::Feature;
     use codex_core_api::ModelCatalogSettings;
     use codex_core_api::build_startup_models;
     use codex_login::CodexAuth;
@@ -823,6 +824,17 @@ mod tests {
         let renamed = identity(&other, &"renamed".parse()?, &info, &key, None)?;
         assert_ne!(api, renamed);
         assert_eq!(resumes(&api, &renamed, &[]), Ok(()));
+        // The guard against repeated calls changes no prompt and no tool, so a session goes
+        // on with it or without it, whichever it began with.
+        assert!(config.features.enabled(Feature::SkelRepeatGuard));
+        let mut unguarded = config.clone();
+        unguarded
+            .features
+            .set_enabled(Feature::SkelRepeatGuard, false)?;
+        let unguarded = identity(&unguarded, &profile, &info, &key, None)?;
+        assert_eq!(api, unguarded);
+        assert_eq!(resumes(&api, &unguarded, &[]), Ok(()));
+        assert_eq!(resumes(&unguarded, &api, &[]), Ok(()));
         let away = identity(&config, &profile, &info, &key, Some("devbox"))?;
         assert!(resumes(&second, &away, &accepted).is_err());
         let here = identity(&config, &profile, &info, &key, Some("local"))?;

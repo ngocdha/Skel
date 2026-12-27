@@ -225,7 +225,9 @@ async fn invalid_call_arguments_are_refused_instead_of_ending_the_turn() {
     assert!(pending.0.load(Ordering::Acquire));
 }
 
-/// Answers the same each time, however often it runs.
+/// A tool for the guard against loops. `count` answers with a number that goes up, and every
+/// other one the same each time. `look` takes a while, so that a later call ends before it.
+/// Arguments with `bad` are rejected.
 struct Same(Arc<std::sync::atomic::AtomicUsize>, &'static str);
 
 impl codex_tools::ToolExecutor for Same {
@@ -244,57 +246,126 @@ impl codex_tools::ToolExecutor for Same {
         })
     }
 
-    fn handle<'a>(&'a self, _: codex_tools::ToolCall<'a>) -> codex_tools::ToolExecutorFuture<'a> {
+    fn handle<'a>(
+        &'a self,
+        call: codex_tools::ToolCall<'a>,
+    ) -> codex_tools::ToolExecutorFuture<'a> {
         Box::pin(async move {
-            self.0.fetch_add(1, Ordering::AcqRel);
-            Ok(Box::new(codex_tools::JsonToolOutput::new("same".into()))
+            if call.function_arguments()?.contains("bad") {
+                return Err(FunctionCallError::RespondToModel("rejected".into()));
+            }
+            let ran = self.0.fetch_add(1, Ordering::AcqRel);
+            if self.1 == "look" {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+            let answer = match self.1 {
+                "count" => format!("count {ran}"),
+                tool => format!("{tool} same"),
+            };
+            Ok(Box::new(codex_tools::JsonToolOutput::new(answer.into()))
                 as Box<dyn codex_tools::ToolOutput>)
         })
     }
 }
 
-/// Makes a call of `tool` in a step of its own, `times` times. What each came back with, and
-/// whether the turn ended.
-async fn repeated(tool: &'static str, times: usize) -> (Vec<String>, Option<String>, usize) {
-    let (mut session, turn) = make_session_and_context().await;
-    crate::session::tests::attach_thread_persistence(&mut session).await;
-    let session = Arc::new(session);
+/// Runs `steps`, each the calls of one answer of the model by tool and arguments, with
+/// `skel_repeat_guard` as `guarded` says. `journal` is whether the session is saved, so that
+/// the calls of a step run as a group. Without one each call starts as it arrives. What each
+/// call came back with, whether the turn ended, and how many calls ran.
+async fn stepped(
+    journal: bool,
+    guarded: bool,
+    steps: &[&[(&'static str, &str)]],
+) -> (Vec<String>, Option<String>, usize) {
+    // The inherited tests run without the guard, as they run without Skel's tools.
+    let (mut session, turn, _events) =
+        crate::session::tests::make_session_and_context_with_auth_and_config_and_rx(
+            codex_login::CodexAuth::from_api_key("Test API Key"),
+            Vec::new(),
+            move |config| {
+                let features = &mut config.features;
+                features
+                    .set_enabled(Feature::SkelRepeatGuard, guarded)
+                    .unwrap();
+            },
+        )
+        .await;
+    if journal {
+        let session = Arc::get_mut(&mut session).unwrap();
+        crate::session::tests::attach_thread_persistence(session).await;
+    }
     let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let own = Arc::new(Same(Arc::clone(&ran), tool)) as Arc<dyn codex_tools::ToolExecutor>;
-    let step = StepContext::for_test(Arc::new(turn));
-    let router = crate::tools::router::tests::test_tool_router(&step, Vec::new(), [own], &[]);
+    let tools = ["edit", "look", "count", "wait_command"]
+        .map(|tool| Arc::new(Same(Arc::clone(&ran), tool)) as Arc<dyn codex_tools::ToolExecutor>);
+    let step = StepContext::for_test(turn);
+    let router = crate::tools::router::tests::test_tool_router(&step, Vec::new(), tools, &[]);
     let step = step.with_tool_router_for_test(Arc::new(router));
     let pending = PendingToolGroup::default();
     let cancel = CancellationToken::new();
     let mut ended = None;
-    for index in 0..times {
-        let item: ResponseItem = serde_json::from_value(serde_json::json!({
-            "type":"function_call", "name":tool, "call_id":format!("call-{index}"), "arguments":"{}"
-        }))
-        .unwrap();
-        let call = step.tool_router.build_tool_call(&item).unwrap().unwrap();
-        let ctx = HandleOutputCtx {
-            sess: Arc::clone(&session),
-            step_context: Arc::clone(&step),
-            turn_store: Arc::new(ExtensionData::new(step.turn.sub_id.clone())),
-            tool_runtime: ToolCallRuntime::new(
+    for (index, calls) in steps.iter().enumerate() {
+        let calls = calls.iter().enumerate().map(|(nth, (tool, arguments))| {
+            let item: ResponseItem = serde_json::from_value(serde_json::json!({
+                "type":"function_call", "name":tool, "call_id":format!("call-{index}-{nth}"),
+                "arguments":arguments
+            }))
+            .unwrap();
+            let ctx = HandleOutputCtx {
+                sess: Arc::clone(&session),
+                step_context: Arc::clone(&step),
+                turn_store: Arc::new(ExtensionData::new(step.turn.sub_id.clone())),
+                tool_runtime: ToolCallRuntime::new(
+                    Arc::clone(&session),
+                    Arc::clone(&step),
+                    Default::default(),
+                ),
+                cancellation_token: cancel.child_token(),
+            };
+            (ctx, item)
+        });
+        let stopped = if journal {
+            let items = calls
+                .map(|(ctx, item)| {
+                    let call = step.tool_router.build_tool_call(&item).unwrap().unwrap();
+                    (ctx, DeferredItem::Call(item, call))
+                })
+                .collect();
+            run_journaled_group(&session, &step, &pending, items, false, &cancel)
+                .await
+                .err()
+                .map(|err| err.to_string())
+        } else {
+            // As the turn does it: each call starts when its item is complete, and the
+            // answers are recorded once the model's answer has ended.
+            let mut in_flight = FuturesOrdered::new();
+            for (mut ctx, item) in calls {
+                let output = handle_output_item_done(&mut ctx, item, None, None)
+                    .await
+                    .unwrap();
+                let (watched, tool) = (output.watched, output.tool_future.unwrap());
+                in_flight.push_back(async move { (watched, tool.await) });
+            }
+            let results = in_flight.len();
+            drain_in_flight(
+                &mut in_flight,
+                results,
                 Arc::clone(&session),
-                Arc::clone(&step),
-                Default::default(),
-            ),
-            cancellation_token: cancel.child_token(),
+                &step,
+                &cancel,
+            )
+            .await
+            .then(|| repeat_guard::STOPPED.to_owned())
         };
-        let items = vec![(ctx, DeferredItem::Call(item, call))];
-        if let Err(err) =
-            run_journaled_group(&session, &step, &pending, items, false, &cancel).await
-        {
-            ended = Some(err.to_string());
+        if stopped.is_some() {
+            ended = stopped;
             break;
         }
     }
     assert!(!pending.0.load(Ordering::Acquire));
     let history = session.clone_history().await;
-    codex_history::ToolJournalEntry::latest_group(history.annotated_items()).unwrap();
+    if journal {
+        codex_history::ToolJournalEntry::latest_group(history.annotated_items()).unwrap();
+    }
     let answers = history.raw_items().filter_map(|item| match item {
         ResponseItem::FunctionCallOutput { output, .. } => Some(output.to_string()),
         _ => None,
@@ -302,9 +373,18 @@ async fn repeated(tool: &'static str, times: usize) -> (Vec<String>, Option<Stri
     (answers.collect(), ended, ran.load(Ordering::Acquire))
 }
 
-#[tokio::test]
-async fn a_model_that_repeats_itself_is_warned_then_refused_then_stopped() {
-    let (answers, ended, ran) = repeated("edit", 20).await;
+/// Makes a call of `tool` in a step of its own, `times` times.
+async fn repeated(
+    tool: &'static str,
+    times: usize,
+    journal: bool,
+    guarded: bool,
+) -> (Vec<String>, Option<String>, usize) {
+    stepped(journal, guarded, &vec![&[(tool, "{}")][..]; times]).await
+}
+
+/// What the guard did with each call: nothing, `w`arned or `r`efused.
+fn told(answers: &[String]) -> String {
     let told = answers.iter().map(|answer| {
         match (
             answer.contains("Do not repeat it"),
@@ -315,13 +395,106 @@ async fn a_model_that_repeats_itself_is_warned_then_refused_then_stopped() {
             (_, true) => 'r',
         }
     });
-    assert_eq!(told.collect::<String>(), "..wwwrrr");
-    assert_eq!(ran, 5);
+    told.collect()
+}
+
+/// With a journal, as a saved session has it, and without one, as `--ephemeral` runs.
+#[tokio::test]
+async fn a_model_that_repeats_itself_is_warned_then_refused_then_stopped() {
+    for journal in [true, false] {
+        let (answers, ended, ran) = repeated("edit", 20, journal, true).await;
+        assert_eq!(told(&answers), "..wwwrrr", "{journal}");
+        assert_eq!(ran, 5, "{journal}");
+        assert_eq!(ended.as_deref(), Some(repeat_guard::STOPPED), "{journal}");
+
+        // Waiting for a command takes as long as it takes.
+        let (answers, ended, ran) = repeated("wait_command", 20, journal, true).await;
+        assert_eq!((answers.len(), ended, ran), (20, None, 20), "{journal}");
+
+        // Another result each time is no loop.
+        let (answers, ended, ran) = repeated("count", 20, journal, true).await;
+        assert_eq!((told(&answers), ended, ran), (".".repeat(20), None, 20));
+    }
+}
+
+/// A call that failed before it waited is no wait, whatever its name or its command.
+#[tokio::test]
+async fn a_wait_that_fails_again_and_again_is_a_loop() {
+    // The real tool, which does not take these arguments.
+    let rejected = r#"{"cmd":"sleep 0","yield_time_ms":"bad"}"#;
+    for journal in [true, false] {
+        for call in [("wait_command", r#"{"bad":1}"#), ("exec_command", rejected)] {
+            let (answers, ended, ran) = stepped(journal, true, &[&[call][..]; 20]).await;
+            assert_eq!(told(&answers), "..wwwrrr", "{journal} {call:?}");
+            assert_eq!((ran, ended.as_deref()), (0, Some(repeat_guard::STOPPED)));
+        }
+    }
+}
+
+/// A poll with its wait in a call of its own, in the same step or in another one.
+#[tokio::test]
+async fn polling_with_a_separate_wait_is_no_loop() {
+    let poll = ("edit", "{}");
+    let wait = ("wait_command", "{}");
+    let failed = ("wait_command", r#"{"bad":1}"#);
+    for journal in [true, false] {
+        let apart: [&[(&str, &str)]; 2] = [&[poll], &[wait]];
+        let together: [&[(&str, &str)]; 2] = [&[poll, wait], &[poll, wait]];
+        for steps in [apart, together] {
+            let steps = steps.repeat(10);
+            let calls: usize = steps.iter().map(|step| step.len()).sum();
+            let (answers, ended, ran) = stepped(journal, true, &steps).await;
+            assert_eq!((told(&answers), ended), (".".repeat(calls), None));
+            assert_eq!(ran, calls, "{journal}");
+        }
+        // A wait that failed did not wait, so it is part of the loop.
+        let steps: [&[(&str, &str)]; 2] = [&[poll], &[failed]];
+        let (answers, ended, ran) = stepped(journal, true, &steps.repeat(10)).await;
+        assert_eq!(told(&answers), ".....wwwwwrrr", "{journal}");
+        assert_eq!((ran, ended.as_deref()), (5, Some(repeat_guard::STOPPED)));
+    }
+}
+
+#[tokio::test]
+async fn skel_repeat_guard_turns_the_guard_off() {
+    for journal in [true, false] {
+        let (answers, ended, ran) = repeated("edit", 20, journal, false).await;
+        assert_eq!(told(&answers), ".".repeat(20), "{journal}");
+        assert_eq!((ended, ran), (None, 20), "{journal}");
+    }
+}
+
+/// Without a journal the calls of one answer run at the same time. Each answer still goes with
+/// its own call, in the order of the calls.
+#[tokio::test]
+async fn calls_that_run_at_the_same_time_keep_their_answers_and_their_order() {
+    // `look` ends after the `edit` that was called after it.
+    let round: &[(&str, &str)] = &[("look", "{}"), ("edit", "{}")];
+    let (answers, ended, ran) = stepped(false, true, &[round; 9]).await;
+    // The third round is the first to repeat: the warning is on the answer that completes it.
+    assert_eq!(told(&answers), ".....wwwwwrrrrrr");
+    for (index, answer) in answers[..10].iter().enumerate() {
+        let tool = ["look same", "edit same"][index % 2];
+        assert!(answer.contains(tool), "{index}: {answer}");
+    }
+    assert_eq!(ran, 10);
     assert_eq!(ended.as_deref(), Some(repeat_guard::STOPPED));
 
-    // Waiting for a command takes as long as it takes.
-    let (answers, ended, ran) = repeated("wait_command", 20).await;
-    assert_eq!((answers.len(), ended, ran), (20, None, 20));
+    // A call that says something else each time breaks the round, wherever it stands.
+    let round: &[(&str, &str)] = &[("count", "{}"), ("edit", "{}")];
+    let (answers, ended, ran) = stepped(false, true, &[round; 9]).await;
+    assert_eq!((told(&answers), ended, ran), (".".repeat(18), None, 18));
+
+    // The same call several times in one answer: those that have started run, since none
+    // of them has its answer yet. The next answer of the model is refused as a whole.
+    let thrice: &[(&str, &str)] = &[("edit", "{}"); 3];
+    let (answers, ended, ran) = stepped(false, true, &[thrice; 9]).await;
+    assert_eq!(told(&answers), "..wwwwrrrrrrrrr");
+    assert_eq!((ran, ended.as_deref()), (6, Some(repeat_guard::STOPPED)));
+    // With a journal the calls run one after the other, so the sixth is the first refused.
+    let (answers, ended, ran) = stepped(true, true, &[thrice; 9]).await;
+    assert_eq!(told(&answers), "..wwwrrrrrrrrrr");
+    assert_eq!((ran, ended.as_deref()), (5, Some(repeat_guard::STOPPED)));
 }
 
 /// Only until the disk has room again: the calls that could not be saved never ran.

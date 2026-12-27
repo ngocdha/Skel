@@ -248,6 +248,12 @@ impl ToolJournalEntry {
     }
 }
 
+/// What a call asks for: the same for the same tool with the same arguments, whatever its ID.
+/// It is the digest that the journal records, for a thread that keeps no journal.
+pub fn tool_call_digest(item: &ResponseItem) -> Result<String, &'static str> {
+    identity(item).map(|(_, digest)| digest)
+}
+
 fn identity(item: &ResponseItem) -> Result<(&str, String), &'static str> {
     let (id, bytes) = match item {
         ResponseItem::FunctionCall {
@@ -677,6 +683,16 @@ mod tests {
             bad_id
         );
         let entry = group(&first).unwrap().remove(0);
+        // A thread without a journal names a call by the same digest, whatever its ID.
+        assert_eq!(tool_call_digest(&first).as_deref(), Ok(entry.digest()));
+        assert_eq!(
+            tool_call_digest(&call("b", r#"{"login":false,"cmd":"true"}"#)).as_deref(),
+            Ok(entry.digest())
+        );
+        assert_ne!(
+            tool_call_digest(&call("a", r#"{"cmd":"false"}"#)).as_deref(),
+            Ok(entry.digest())
+        );
         let changed = record(call("a", r#"{"cmd":"false"}"#), entry);
         assert!(ToolJournalScan::default().observe(&changed).is_err());
     }
