@@ -1,4 +1,8 @@
 use crate::FileMetadata;
+#[cfg(target_os = "linux")]
+use crate::atomic_replace;
+#[cfg(target_os = "linux")]
+use crate::atomic_replace::Attempt;
 use codex_utils_path::replace_contents;
 use rustix::fs::AtFlags;
 use rustix::fs::Mode;
@@ -242,6 +246,12 @@ pub(super) fn open_file_sync(path: &Path) -> io::Result<std::fs::File> {
 pub(super) async fn write_file(path: PathBuf, contents: Vec<u8>) -> io::Result<()> {
     tokio::task::spawn_blocking(move || {
         let (directory, leaf) = parent(&path)?;
+        // Linux replaces the file as a whole where it can, so that a crash cannot leave a mix.
+        #[cfg(target_os = "linux")]
+        let is_new = match atomic_replace::replace(&directory, &leaf, &contents)? {
+            Attempt::Replaced => return Ok(()),
+            Attempt::InPlace { is_new } => is_new,
+        };
         let mut file = match open_output_file(&directory, &leaf, OFlags::RDWR) {
             // It may be writable and not readable.
             Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
@@ -255,7 +265,16 @@ pub(super) async fn write_file(path: PathBuf, contents: Vec<u8>) -> io::Result<(
                 "path is not a regular file",
             ));
         }
-        replace_contents(&mut file, &contents)
+        replace_contents(&mut file, &contents)?;
+        // A result that is recorded must be on disk.
+        #[cfg(target_os = "linux")]
+        {
+            atomic_replace::sync_file(&file)?;
+            if is_new {
+                atomic_replace::sync_directory(&directory)?;
+            }
+        }
+        Ok(())
     })
     .await
     .map_err(|error| io::Error::other(format!("filesystem task failed: {error}")))?
@@ -438,7 +457,13 @@ pub(super) async fn remove(path: PathBuf, recursive: bool, force: bool) -> io::R
         } else {
             AtFlags::empty()
         };
-        unlinkat(&parent, leaf, flags).map_err(io::Error::from)
+        unlinkat(&parent, leaf, flags).map_err(io::Error::from)?;
+        // A deleted file must stay deleted after a power loss.
+        #[cfg(target_os = "linux")]
+        if kind != libc::S_IFDIR {
+            atomic_replace::sync_directory(&parent)?;
+        }
+        Ok(())
     })
     .await
     .map_err(|error| io::Error::other(format!("filesystem task failed: {error}")))?

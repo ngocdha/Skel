@@ -679,7 +679,9 @@ the command does not inherit.
        refused steps. It also counts short rounds and refused calls. Still
        open: runs of Skel's own models, and a case on the Chat wire.
    - **`apply_patch`.** This is Skel's one editor. Leave the patch grammar,
-     the parser and the way a patch is applied unchanged.
+     the parser and the way a patch is applied unchanged. How a file reaches
+     the disk is Skel's own: on Linux each file is
+     [replaced as a whole and synced](docs/skel/README.md#after-an-interrupted-command).
      - Declare it as a tool on the release routes, as decided on
        18 December 2026. DeepSeek has no patch declaration today and runs
        `apply_patch` as a shell command, which adds heredoc quoting to what

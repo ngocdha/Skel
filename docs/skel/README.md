@@ -701,6 +701,31 @@ in-place reconciliation command yet. A shell command can have effects
 outside the checkout, and a recorded result cannot prevent a later model
 step from independently requesting the same action.
 
+On Linux a crash cannot leave a file half patched. `apply_patch` writes the new
+text to a temporary file beside the file, syncs it, gives it the file's name and
+syncs the directory. After a crash or a power loss the file is the old one or
+the new one, and a recorded result means that the change is on disk. A deleted
+file is synced the same way. A leftover `.skel-*.tmp` beside a file is a write
+that did not finish. Delete it.
+
+Some files are still written in place, as before, and then synced. A crash in
+the middle of such a write can leave a mix of old and new text:
+
+- a file with more than one name (hard links), so that every name sees the change;
+- a file in a directory that Skel may not write, or one that is mounted alone,
+  as a single file is in a container;
+- a file whose owner, mode, flags or extended attributes a new file cannot be
+  given: one that another user owns, one with the setuid or setgid bit, and,
+  in the sandbox, one whose group is not your main group;
+- every file on macOS and Windows, where nothing has changed;
+- a file on another machine that runs an older `skel exec-server`.
+
+A patch of several files is still not all or nothing: a crash can leave some
+files changed and the rest not. A new file takes the name, so a program that
+holds the old one open, or a container that mounts that one file, sees the
+change only when it opens the name again. Syncing costs about 6 ms a file on
+an NVMe disk with btrfs.
+
 If the calls themselves cannot be saved, as on a full disk, none of them runs.
 Each is recorded as not run, and Skel warns once that the session is not being
 saved and once when it is again. What is missing is kept in memory until then,

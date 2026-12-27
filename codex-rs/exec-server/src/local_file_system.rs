@@ -6,6 +6,7 @@ use codex_file_system::MAX_WALK_ENTRIES;
 use codex_file_system::MAX_WALK_RESPONSE_BYTES;
 use codex_file_system::WALK_RESPONSE_ITEM_OVERHEAD_BYTES;
 use codex_utils_absolute_path::AbsolutePathBuf;
+#[cfg(not(target_os = "linux"))]
 use codex_utils_path::replace_regular_file;
 use codex_utils_path_uri::PathUri;
 use futures::StreamExt;
@@ -461,7 +462,12 @@ impl DirectFileSystem {
         if !options.follow_symlinks {
             return no_follow::write_file(path.as_path(), contents).await;
         }
-        tokio::task::spawn_blocking(move || replace_regular_file(path.as_path(), &contents))
+        // Linux replaces the file as a whole where it can, so that a crash cannot leave a mix.
+        #[cfg(target_os = "linux")]
+        let write = crate::atomic_replace::write_followed;
+        #[cfg(not(target_os = "linux"))]
+        let write = replace_regular_file;
+        tokio::task::spawn_blocking(move || write(path.as_path(), &contents))
             .await
             .map_err(|error| io::Error::other(format!("filesystem task failed: {error}")))?
     }
@@ -759,6 +765,17 @@ impl DirectFileSystem {
                     }
                 } else {
                     tokio::fs::remove_file(path.as_path()).await?;
+                    // A deleted file must stay deleted after a power loss.
+                    #[cfg(target_os = "linux")]
+                    if let Some(parent) = path.as_path().parent().map(Path::to_path_buf) {
+                        tokio::task::spawn_blocking(move || {
+                            crate::atomic_replace::sync_directory_at(&parent)
+                        })
+                        .await
+                        .map_err(|error| {
+                            io::Error::other(format!("filesystem task failed: {error}"))
+                        })??;
+                    }
                 }
                 Ok(())
             }

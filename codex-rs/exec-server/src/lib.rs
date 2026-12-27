@@ -1,4 +1,6 @@
 mod arg0_exec_helper;
+#[cfg(target_os = "linux")]
+mod atomic_replace;
 mod capability_discovery;
 mod capability_discovery_cache;
 mod capability_discovery_v2_cache;
