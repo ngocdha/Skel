@@ -1131,6 +1131,15 @@ fn every_error_after_output_is_final_and_says_what_the_server_said() {
         let data = json!({"error":{"code":429},"choices":[{"index":0,"delta":delta}]});
         assert!(reason(data).ends_with("stream error: 429"));
     }
+    // So does output of a kind that Skel does not take.
+    for choice in [
+        json!({"index":0,"message":{"content":"par"}}),
+        json!({"index":0,"delta":{"refusal":"No."}}),
+        json!({"index":0,"delta":{"function_call":{"name":"read"}}}),
+    ] {
+        let data = json!({"error":{"code":429},"choices":[choice]});
+        assert!(reason(data).ends_with("stream error: 429"));
+    }
 }
 
 #[test]
@@ -1144,6 +1153,11 @@ fn another_error_is_final_and_what_the_server_said_stays_short() {
         (
             json!({"message":"Boom","type":"server_error","code":500}),
             "Boom (500)",
+        ),
+        // The quota is used up, so waiting does not help.
+        (
+            json!({"message":"Quota","type":"insufficient_quota","code":429}),
+            "Quota (429)",
         ),
         (json!("Boom"), "Boom"),
         (json!({"message":{"text":"x"}}), "no reason given"),

@@ -100,6 +100,10 @@ fn passing_error(error: &Value) -> Option<ApiError> {
     let mut limited = false;
     let mut overloaded = false;
     for name in names {
+        if name == "insufficientquota" {
+            // Waiting does not help, whatever code stands beside it.
+            return None;
+        }
         limited |= ["ratelimit", "toomanyrequests"]
             .iter()
             .any(|own| name.contains(own))
@@ -200,6 +204,8 @@ impl Delta {
         self.content.as_deref().is_none_or(str::is_empty)
             && self.tool_calls.as_deref().is_none_or(<[_]>::is_empty)
             && self.thought().is_none()
+            && self.refusal.is_none()
+            && self.function_call.is_none()
     }
 }
 
@@ -338,7 +344,9 @@ impl Answer {
                 && !self.thought
                 && self.text.is_empty()
                 && self.calls.is_empty()
-                && choices.clone().all(|choice| choice.delta.is_empty());
+                && choices
+                    .clone()
+                    .all(|choice| choice.message.is_none() && choice.delta.is_empty());
             if before_output
                 && let Some(kind) = parse_terminal_provider_error(Some(error), None)
                     .or_else(|| passing_error(error))
