@@ -1,10 +1,13 @@
 //! Which profile a run has when `--profile` names none. A profile says where code is sent, so one
 //! is taken only where there is nothing to choose: the session that goes on has it on record, the
-//! person named a default in their own file, or there is no other. What an account needs said of
-//! it on each run is never taken from any of these: see [`crate::config::Confirmed`].
+//! person named a default in their own file, or there is no other and its server is on this device or
+//! the person's own network. A hosted service can cost money, so being the only one left is not enough
+//! for it. What an account needs said of it on each run is never taken from any of these: see
+//! [`crate::config::Confirmed`].
 
 use std::path::Path;
 
+use anyhow::ensure;
 use codex_config::ProfileV2Name;
 use codex_core_api::ThreadId;
 
@@ -17,7 +20,7 @@ pub enum Why {
     Session(ThreadId),
     /// `default_profile` under `[skel]` in the home's own `config.toml`.
     Default,
-    /// The home has no other.
+    /// The home has no other, and its server is on this device or the person's own network.
     Only,
 }
 
@@ -52,17 +55,22 @@ pub struct Known {
     pub default: Option<String>,
     /// The profiles that have a file in the home.
     pub there: Vec<ProfileV2Name>,
+    /// Whether there is only one and its server is on this device or the person's own network. False
+    /// also where it was not looked at, because the session or the default names a profile.
+    pub on_device: bool,
 }
 
 /// The profile of a run. `--profile` comes first, then the profile of the session that goes on,
-/// then the default, then the only one. A session whose profile has no file any more is one whose
-/// profile was renamed: the others are tried, and the resume still compares where it sends.
+/// then the default, then the only one if its server is on this device or the person's own network. A
+/// session whose profile has no file any more is one whose profile was renamed: the others are tried,
+/// and the resume still compares where it sends.
 pub fn choose(known: Known, home: &Path) -> anyhow::Result<Taken> {
     let Known {
         named,
         recorded,
         default,
         there,
+        on_device,
     } = known;
     if let Some(profile) = named {
         let why = Why::Named;
@@ -90,6 +98,12 @@ pub fn choose(known: Known, home: &Path) -> anyhow::Result<Taken> {
         return Ok(Taken { profile, why });
     }
     if let [profile] = there.as_slice() {
+        ensure!(
+            on_device,
+            "--profile {profile} is required{gone}. The only profile in {} is for a hosted service, which has to be named. To go without the option, set default_profile = \"{profile}\" under [skel] in {}",
+            home.display(),
+            config.display()
+        );
         let (profile, why) = (profile.clone(), Why::Only);
         return Ok(Taken { profile, why });
     }
@@ -123,7 +137,15 @@ mod tests {
             recorded: recorded.map(|name| (thread_id, name.to_string())),
             default: default.map(str::to_string),
             there: names(there),
+            on_device: there.len() == 1,
         };
+        (known, thread_id)
+    }
+
+    /// As [`known`], where the one profile there is belongs to a hosted service.
+    fn hosted(recorded: Option<&str>, default: Option<&str>, only: &str) -> (Known, ThreadId) {
+        let (mut known, thread_id) = known(recorded, default, &[only]);
+        known.on_device = false;
         (known, thread_id)
     }
 
@@ -226,6 +248,39 @@ mod tests {
     }
 
     #[test]
+    fn a_hosted_service_is_never_taken_for_being_the_only_one() {
+        let ways = |name: &str| {
+            format!(
+                "The only profile in {HOME} is for a hosted service, which has to be named. To go without the option, set default_profile = \"{name}\" under [skel] in {HOME}/config.toml"
+            )
+        };
+        // The plans are hosted services too, whatever the command line says of their account.
+        for name in ["deepseek", "claude", "chatgpt"] {
+            let (only, _) = hosted(None, None, name);
+            assert_eq!(
+                refused(only),
+                format!("--profile {name} is required. {}", ways(name))
+            );
+            let (default, _) = hosted(None, Some(name), name);
+            assert_eq!(taken(default), (name.into(), Why::Default));
+            let (session, thread_id) = hosted(Some(name), None, name);
+            assert_eq!(taken(session), (name.into(), Why::Session(thread_id)));
+            let (mut named, _) = hosted(None, None, name);
+            named.named = Some(name.parse().unwrap());
+            assert_eq!(taken(named), (name.into(), Why::Named));
+        }
+        // A session of a profile that is gone does not make the one that is left its own.
+        let (renamed, thread_id) = hosted(Some("local"), None, "deepseek");
+        assert_eq!(
+            refused(renamed),
+            format!(
+                "--profile deepseek is required: session {thread_id} began with local, which has no file any more. {}",
+                ways("deepseek")
+            )
+        );
+    }
+
+    #[test]
     fn a_plan_is_confirmed_on_the_command_line_however_its_profile_was_come_by() {
         use crate::config::CHATGPT;
         use crate::config::CLAUDE;
@@ -245,12 +300,11 @@ mod tests {
             };
             let (session, _) = known(Some(name), None, &[name, "plain"]);
             let (default, _) = known(None, Some(name), &[name, "plain"]);
-            let (only, _) = known(None, None, &[name]);
             let named = Known {
                 named: Some(name.parse().unwrap()),
                 ..Known::default()
             };
-            for known in [session, default, only, named] {
+            for known in [session, default, named] {
                 let taken = choose(known, Path::new(HOME)).unwrap();
                 assert_eq!(taken.profile.as_str(), name);
                 let (credits, account) = (provider == CLAUDE, provider == CHATGPT);

@@ -88,7 +88,8 @@ use uuid::Uuid;
 struct Args {
     /// Load NAME.config.toml from SKEL_HOME (default ~/.skel). Without it a session that is
     /// resumed keeps its profile. Otherwise `default_profile` under `[skel]` in config.toml
-    /// there names it, or it is the only profile.
+    /// there names it, or it is the only profile and its server is on this device or your own
+    /// network.
     #[arg(long, global = true, value_name = "NAME")]
     profile: Option<ProfileV2Name>,
     /// Use DIR for project configuration and tools. Resume requires the original directory.
@@ -488,11 +489,26 @@ async fn session(
             );
             let record = on_record(&home, &args).await?;
             latest = record.as_ref().map(|(thread_id, _)| *thread_id);
+            let recorded = record.and_then(|(thread_id, profile)| Some((thread_id, profile?)));
+            let default = config::default_profile(&home).await?;
+            let there = config::profile_names(&home);
+            // A session that runs can be come back to even when its profile's file has a mistake
+            // by now, so the file is read only where nothing else names a profile.
+            let recalled = recorded
+                .as_ref()
+                .is_some_and(|(_, name)| there.iter().any(|own| own.as_str() == name));
+            let on_device = match there.as_slice() {
+                [only] if default.is_none() && !recalled => config::on_device(&home, only)
+                    .await
+                    .with_context(|| format!("profile {only}"))?,
+                _ => false,
+            };
             profile::Known {
                 named: None,
-                recorded: record.and_then(|(thread_id, profile)| Some((thread_id, profile?))),
-                default: config::default_profile(&home).await?,
-                there: config::profile_names(&home),
+                recorded,
+                default,
+                there,
+                on_device,
             }
         }
     };

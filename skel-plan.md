@@ -2301,8 +2301,10 @@ protocol change or deletion.
 
 **Location and protocol are independent.** Require a named profile wherever
 there is a choice. A run that names none takes the profile of the session it
-resumes, then the user's `default_profile`, then the only profile, and says
-which; the subscription profiles still need their confirmation on every run.
+resumes, then the user's `default_profile`, then the only profile if its server
+is on this device or the user's own network, and says which. A hosted service is never taken for being the
+only profile. The subscription profiles still need their confirmation on every
+run.
 Bind the destination and credentials to the selected provider explicitly.
 Since 27 December 2026 a hosted provider is known by its address, HTTPS on a
 public host name, under any name, and reads its key from a variable of its own.

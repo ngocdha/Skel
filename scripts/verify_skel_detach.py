@@ -951,8 +951,17 @@ def unnamed(begin, start):
     s.key(DETACH)
     s.exit()
     home = Path(s.env["SKEL_HOME"])
-    (home / "other.config.toml").write_text((home / "freehand.config.toml").read_text())
     began = f"Profile freehand: session {thread} began with it"
+    # It runs, so a mistake that its profile's file has by now does not keep anyone out.
+    file = home / "freehand.config.toml"
+    own = file.read_text()
+    file.write_text(own + "\nnot TOML")
+    b = back(start, s, thread, profile=None)
+    b.until(began, "a draft")
+    b.key(DETACH)
+    b.exit()
+    file.write_text(own)
+    (home / "other.config.toml").write_text(own)
     for arguments in ((), (thread,)):
         b = back(start, s, *arguments, profile=None)
         b.until(began, "a draft")

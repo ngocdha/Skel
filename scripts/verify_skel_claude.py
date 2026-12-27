@@ -461,8 +461,9 @@ def names(binary, root):
         begins(f"{way}, no name", *arguments, **unnamed)
     shared.write_text(before)
     own.rename(home / "sonnet.aside")
-    refused("only, no name", **unnamed)
-    begins("only, no name", **unnamed)
+    # The only profile left is a hosted service's, which has to be named, with the word or not.
+    for word in ((), (FLAG,)):
+        refused("only, no name", *word, why="--profile claude is required", **unnamed)
     (home / "sonnet.aside").rename(own)
     # `skel sessions` tells it of the profile, by the session's provider.
     listed = unattended("sessions", profile="sonnet").stdout

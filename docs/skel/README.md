@@ -75,10 +75,12 @@ printf '%s\n' "Explain the failing test" | "$agent" exec --profile device-respon
 "$agent" resume --profile device-responses THREAD_ID
 ```
 
-`--profile` is needed only where there is a choice. Without it Skel takes,
-in this order, the profile of the session that `resume` goes on with, then
-`default_profile`, then the only profile in the home. It prints which one it
-took and why. With several profiles and no default it stops and lists them.
+Without `--profile` Skel takes, in this order, the profile of the session that
+`resume` goes on with, then `default_profile`, then the only profile in the home
+if its server is on this device or your own network. It prints which one it took
+and why. With several profiles and no default it stops and lists them. A hosted
+service can cost money, so it is never taken just because it is the only
+profile: name it with `--profile` or as the default.
 
 ```toml
 [skel]

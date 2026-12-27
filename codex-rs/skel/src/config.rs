@@ -1609,6 +1609,16 @@ pub async fn default_profile(home: &AbsolutePathBuf) -> anyhow::Result<Option<St
     Ok(skel_table(user.as_ref())?.default_profile)
 }
 
+/// Whether the server of `profile` is on this device or the user's own network. Any other is a hosted
+/// service, which can cost money.
+pub async fn on_device(home: &AbsolutePathBuf, profile: &ProfileV2Name) -> anyhow::Result<bool> {
+    let own = peek(home, profile).await?;
+    let id = own.model_provider.as_deref();
+    let id = id.context("select model_provider explicitly")?;
+    let route = Route::select(id, &own)?;
+    Ok(matches!(route, Route::Device(_) | Route::Network(_)))
+}
+
 /// The provider of `profile`, before anything is started for it.
 pub async fn provider(home: &AbsolutePathBuf, profile: &ProfileV2Name) -> anyhow::Result<String> {
     has_profile(home, profile)?;
@@ -3102,6 +3112,38 @@ base_url = "http://127.0.0.1:9999/v1"
         assert_eq!(super::default_profile(&home).await?, None);
         std::fs::write(home.join("config.toml"), "[skel]\ndefault_profile = 3\n")?;
         assert!(super::default_profile(&home).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_a_server_of_the_users_own_is_on_this_device() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let near = provider("gpu", NEAR, "GPU_KEY");
+        let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let profile = "test".parse()?;
+        for (own, expected) in [
+            (include_str!("../../../docs/skel/studio.config.toml"), true),
+            // Another machine of the user's own network is theirs too.
+            (near.as_str(), true),
+            (
+                include_str!("../../../docs/skel/deepseek.config.toml"),
+                false,
+            ),
+            (include_str!("../../../docs/skel/claude.config.toml"), false),
+            (
+                include_str!("../../../docs/skel/chatgpt.config.toml"),
+                false,
+            ),
+            ("model = 'fixture'\nmodel_provider = 'openai'\n", false),
+        ] {
+            std::fs::write(home.join("test.config.toml"), own)?;
+            let here = super::on_device(&home, &profile).await?;
+            assert_eq!(here, expected, "{own}");
+        }
+        // A provider that is not defined is not known to be the user's own.
+        let unknown = "model = 'fixture'\nmodel_provider = 'gone'\n";
+        std::fs::write(home.join("test.config.toml"), unknown)?;
+        assert!(super::on_device(&home, &profile).await.is_err());
         Ok(())
     }
 
