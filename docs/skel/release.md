@@ -195,3 +195,8 @@ Nothing below needs this repository's CI or its maintainer.
   `(cherry picked from commit ...)`, so `git log --grep 'cherry picked'`
   lists those. A fix ported in part or by hand names its upstream commit in
   the message instead.
+
+  Skel has removed some upstream files, such as the stores for goals, logs, memories and
+  the message queue in `codex-rs/state`. A cherry-pick that changes one stops with
+  "deleted by us": keep it deleted with `git rm FILE` and port the rest. If the fix is
+  also needed in code that stayed, port that part by hand.
