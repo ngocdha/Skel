@@ -45,6 +45,9 @@ const MAX_RESPONSE: usize = 16 * 1024;
 // Everything in a page except its content, with the longest possible offset.
 const ENVELOPE: usize = r#"{"content":"","next_offset":18446744073709551615}"#.len();
 const MAX_SCAN: usize = 8 * 1024 * 1024;
+// The bytes a shell result stops at by default (unified_exec
+// DEFAULT_MAX_OUTPUT_TOKENS, which Core keeps crate-private).
+const SHELL_OUTPUT: usize = 40_000;
 // The longest continuation note a text page can end with.
 const NOTE: usize = "[More lines: continue with offset=18446744073709551615]".len();
 // Enough leading bytes to recognize PNG, JPEG, GIF and WebP files.
@@ -512,11 +515,12 @@ impl Rows<'_> {
         let problem = format!("read: line {number} does not fit in a {budget}-byte page");
         match self {
             Rows::Legacy => RespondToModel(problem),
-            // Leave room for the shell's own result header.
+            // The shell prints it, so half of what a shell result holds,
+            // which leaves room for the header.
             Rows::Tab { name } => RespondToModel(format!(
                 "{problem}. Print its start with: sed -n '{number}p' {} | head -c {}",
                 shell_quote(name),
-                room / 2,
+                room.min(SHELL_OUTPUT) / 2,
             )),
         }
     }
@@ -1035,6 +1039,17 @@ mod tests {
                  sed -n '1p' 'my notes.txt' | head -c {}",
                 room / 2
             )
+        );
+        // A page may hold more than a shell result does. The command still prints less.
+        let long = format!("{}\n", "a".repeat(100_000));
+        let Err(RespondToModel(message)) =
+            read_text_page(long.as_bytes(), 1, usize::MAX, 100_000, "f").await
+        else {
+            panic!("a line longer than the page must fail");
+        };
+        assert!(
+            message.ends_with("sed -n '1p' f | head -c 20000"),
+            "{message}"
         );
     }
 
