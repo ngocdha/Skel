@@ -117,9 +117,10 @@ pub(super) async fn delete_thread(
     store: &LocalThreadStore,
     params: DeleteThreadParams,
 ) -> ThreadStoreResult<()> {
-    ensure_diagnostic_logs_available(store).await?;
     let thread_id = params.thread_id;
     let _lifecycle_guard = store.live_writer_locks.lock_lifecycle(thread_id).await;
+    // This can open the logs. Queue for the lock first, ahead of later changes to the thread.
+    ensure_diagnostic_logs_available(store).await?;
     let _live_writer_guard = store.live_writer_locks.lock(thread_id).await;
     let mut writer_guards = store.acquire_writer_locks(&[thread_id]).await?;
     let reference_index = scan_reference_index(store).await?;
@@ -150,7 +151,6 @@ pub(super) async fn delete_threads(
         return Ok(());
     }
 
-    ensure_diagnostic_logs_available(store).await?;
     let mut lock_thread_ids = thread_ids.clone();
     lock_thread_ids.sort_unstable_by_key(ToString::to_string);
     lock_thread_ids.dedup();
@@ -158,6 +158,7 @@ pub(super) async fn delete_threads(
     for thread_id in &lock_thread_ids {
         _lifecycle_guards.push(store.live_writer_locks.lock_lifecycle(*thread_id).await);
     }
+    ensure_diagnostic_logs_available(store).await?;
     let mut _live_writer_guards = Vec::with_capacity(lock_thread_ids.len());
     for &thread_id in &lock_thread_ids {
         _live_writer_guards.push(store.live_writer_locks.lock(thread_id).await);
@@ -418,6 +419,46 @@ mod tests {
             assert!(!path.exists());
         }
         assert!(!compressed_path.exists());
+    }
+
+    /// Logs that cannot be opened may hold the thread's text, so nothing of it is deleted.
+    #[tokio::test]
+    async fn delete_thread_keeps_the_rollout_while_existing_logs_cannot_open() {
+        let home = TempDir::new().expect("temp dir");
+        let config = test_config(home.path());
+        let logs_path = config.sqlite.logs_db_path();
+        let state_db = codex_state::StateRuntime::init(
+            config.sqlite.clone(),
+            config.default_model_provider_id.clone(),
+        )
+        .await
+        .expect("state db should initialize");
+        let store = LocalThreadStore::new(config, Some(state_db));
+        let uuid = Uuid::from_u128(311);
+        let path =
+            write_session_file(home.path(), "2025-01-03T12-00-00", uuid).expect("session file");
+        let thread_id = ThreadId::from_string(&uuid.to_string()).expect("valid thread id");
+
+        std::fs::create_dir(&logs_path).expect("unopenable logs");
+        let error = store
+            .delete_thread(DeleteThreadParams { thread_id })
+            .await
+            .expect_err("unavailable logs should prevent deletion");
+        assert!(
+            error
+                .to_string()
+                .contains("diagnostic logs are unavailable"),
+            "{error}"
+        );
+        assert!(path.exists());
+
+        std::fs::remove_dir(&logs_path).expect("remove the fault");
+        store
+            .delete_thread(DeleteThreadParams { thread_id })
+            .await
+            .expect("delete thread");
+        assert!(!path.exists());
+        assert!(!logs_path.exists());
     }
 
     #[tokio::test]
