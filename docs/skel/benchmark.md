@@ -22,7 +22,7 @@ python3 scripts/bench_skel.py --validate
 python3 scripts/bench_skel.py --self-check --binary "$agent"
 ```
 
-`--validate` takes a few seconds. The self-check takes about a minute,
+`--validate` takes a few seconds. The self-check takes one to two minutes,
 prints one line per case and exits 1 if any case fails. Without `--binary`
 it runs only the cases that need no agent.
 

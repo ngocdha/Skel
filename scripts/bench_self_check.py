@@ -15,6 +15,7 @@ import signal
 import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -27,6 +28,7 @@ import bench_meter
 import bench_stats
 from bench_meter import Prices, Tunnel, Upstream
 from bench_skel import (
+    ENVIRONMENT_STREAK,
     GRACE,
     HOST,
     MANIFEST,
@@ -55,6 +57,9 @@ from probe_agent_profile import Fixture, encode, fixture_config, fixture_env
 from verify_skel_chat import fixture_tls
 
 KEY = "synthetic-bench-key"
+# Seconds until a slow provider is a timeout. A busy machine must still get the
+# agent to its second request in that time.
+SLOW = 8
 # Text that only the planted model writes. None of it may reach a ledger.
 MODEL_MARK = "PLANTED-MODEL-TEXT"
 
@@ -83,6 +88,7 @@ class Planted(BaseHTTPRequestHandler):
         steps = server.steps
         kind, value = steps[index - 1] if index <= len(steps) else ("say", "done")
         if kind == "sleep":
+            server.asleep.set()
             server.release.wait(60)
             return
         if kind == "status":
@@ -118,11 +124,9 @@ def planted(tls=None):
     with ThreadingHTTPServer(("127.0.0.1", 0), Planted) as server:
         if tls:
             server.socket = tls.wrap_socket(server.socket, server_side=True)
-        server.lock, server.release, server.total = (
-            threading.Lock(),
-            threading.Event(),
-            0,
-        )
+        server.lock, server.total = threading.Lock(), 0
+        # `asleep` is set when a request is held back, `release` lets it go.
+        server.asleep, server.release = threading.Event(), threading.Event()
         plant(server, [])
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
@@ -552,7 +556,21 @@ def check_labels_without_a_binary(case):
         expect(any(plan[0][0] == "b" for plan in others), "arm a always went first")
         return "the same seed gives the same order"
 
+    def deaf():
+        # An agent that ignores SIGINT is killed once its grace has passed.
+        code = (
+            "import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN); "
+            "time.sleep(60)"
+        )
+        got = run_agent([sys.executable, "-c", code], "/", None, 1, grace=1)
+        expect(got.timed_out and got.killed and got.returncode == -9, got)
+        expect(got.elapsed < 30, f"stopped after {got.elapsed}")
+        wanted = Fault("fail-time-limit", "time-limit-killed")
+        expect(agent_fault(got, []) == wanted, agent_fault(got, []))
+        return "killed after the grace, fail-time-limit (time-limit-killed)"
+
     case("labels: each stop reason maps to its label and cause", table)
+    case("label: an agent that ignores SIGINT is killed", deaf)
     case("order: the seed decides which arm goes first", seeds)
 
 
@@ -631,7 +649,7 @@ def check_with_binary(case, binary, manifest, base):
 
     def timed_out():
         with planted() as model:
-            slow = {**repair, "time_limit_s": 3}
+            slow = {**repair, "time_limit_s": SLOW}
             result = go(model, [slow], [("run", "printf one"), ("sleep", None)])
             got = labelled(result, "fail-time-limit", "time-limit")
             row = result["rows"][0]
@@ -643,7 +661,7 @@ def check_with_binary(case, binary, manifest, base):
             expect(
                 row["spend_usd"] > 0 and row["spend_exact"] is False, row["spend_usd"]
             )
-            expect(row["agent_s"] < 3 + GRACE, "the agent was not stopped in time")
+            expect(row["agent_s"] < SLOW + GRACE, "the agent was not stopped in time")
         return f"{got}, exit 130, ${row['spend_usd']:.4f} with the request in flight"
 
     def unreachable():
@@ -739,6 +757,15 @@ def check_with_binary(case, binary, manifest, base):
         expect(json.loads(result["ledger"].splitlines()[0])["seed"] == 7, "no seed")
         return "both arms ran the cell again; the statistics score round 1"
 
+    def streak():
+        with planted() as model:
+            result = go(model, [localise], [("status", 429)], repetitions=5)
+        rows = [(r["label"], r["reason"]) for r in result["rows"]]
+        expect(rows == [("fail-environment", "http-429")] * ENVIRONMENT_STREAK, rows)
+        expect(result["halted"] == "repeated-environment-failures", result["halted"])
+        expect(result["skipped"] == 5 - ENVIRONMENT_STREAK, result["skipped"])
+        return f"halted after {len(rows)}, {result['skipped']} skipped"
+
     def ceiling():
         # Each request costs 1,000 input and 100,000 output tokens: $0.06015.
         # The ceiling pays for two and for half the reserve of a third.
@@ -784,24 +811,29 @@ def check_with_binary(case, binary, manifest, base):
         return "2 attempts skipped, 0 requests"
 
     def interrupted():
-        # Ctrl-C reaches the runner while the provider is still answering.
+        # Ctrl-C reaches the runner while the provider is still answering:
+        # the signal is sent once the planted model holds a request back.
         main = threading.main_thread().ident
-        timer = threading.Timer(2, signal.pthread_kill, (main, signal.SIGINT))
+
+        def press(model):
+            if model.asleep.wait(60):
+                signal.pthread_kill(main, signal.SIGINT)
+
         with planted() as model:
-            timer.start()
+            threading.Thread(target=press, args=(model,), daemon=True).start()
             try:
                 result = go(
                     model, [repair, localise], [("run", "printf one"), ("sleep", None)]
                 )
-            finally:
-                timer.cancel()
+            except KeyboardInterrupt:
+                raise RuntimeError("the interrupt ended the runner") from None
             end = json.loads(result["ledger"].splitlines()[-1])
             expect(end["record"] == "end" and end["halted"] == "interrupted", end)
             expect(
                 result["attempts"] == 0 and result["skipped"] == 2, "an attempt ran on"
             )
             expect(end["spend_usd"] > 0, "the spend of the stopped attempt is lost")
-            expect(end["elapsed_s"] < 2 + GRACE, "the agent was not stopped")
+            expect(end["elapsed_s"] < GRACE, "the agent was not stopped at once")
         return f"the run ended as interrupted with ${end['spend_usd']:.4f} on record"
 
     class Refusing(Tunnel):
@@ -894,7 +926,7 @@ def check_with_binary(case, binary, manifest, base):
                     arm.settings(cwd, "low")
                 )
                 (root / "home" / "config.toml").write_text("")
-                script.STAGE_TIMEOUT = 3
+                script.STAGE_TIMEOUT = SLOW
                 printed = io.StringIO()
                 try:
                     with redirect_stdout(printed):
@@ -964,6 +996,7 @@ def check_with_binary(case, binary, manifest, base):
     case("label 11: a failed setup is the environment, nothing sent", setup_fails)
     case("label: a verifier that crashes is the environment", verifier_crashes)
     case("rerun: an environment failure reruns the cell for both arms", rerun)
+    case("rerun: repeated environment failures halt the run", streak)
     case("ceiling a: the third request is refused before it leaves", ceiling)
     case("ceiling: the time ceiling skips what cannot finish", time_ceiling)
     case("ceiling: an interrupted runner still records what was spent", interrupted)
