@@ -879,6 +879,95 @@ fn a_429_that_names_a_spent_balance_is_marked_and_otherwise_unchanged() {
     assert!(matches!(spent.details(), CodexErrorDetails::QuotaExceeded));
 }
 
+const OPENAI_SPENT: &str =
+    "You exceeded your current quota, please check your plan and billing details.";
+
+fn map_body(status: u16, body: &serde_json::Value) -> codex_protocol::error::CodexErr {
+    map_api_error(ApiError::Transport(TransportError::Http {
+        status: http::StatusCode::from_u16(status).expect("status"),
+        url: None,
+        headers: None,
+        body: Some(body.to_string()),
+        retry_after: None,
+    }))
+}
+
+/// At the top of the body, in the message and under a 5xx a spent balance is marked too. The mark
+/// is all that changes.
+#[test]
+fn a_spent_balance_is_marked_wherever_the_body_says_it() {
+    let errors = [
+        serde_json::json!({"code": "insufficient_balance", "message": "m"}),
+        serde_json::json!({"code": "insufficient_quota"}),
+        serde_json::json!({"type": "exceeded_current_quota_error", "message": "m"}),
+        serde_json::json!({"type": "billing_not_active"}),
+        serde_json::json!({"code": "credits_exhausted", "type": "error"}),
+        serde_json::json!({"code": "quota_exceeded", "message": OPENAI_SPENT}),
+        serde_json::json!({"code": 1113, "message": "Insufficient balance, please recharge"}),
+    ];
+    for status in [429, 500, 502, 503] {
+        let plain = map_body(status, &serde_json::json!({"error": {"message": "busy"}}));
+        assert_eq!(plain.subreason(), None);
+        for error in &errors {
+            for body in [error.clone(), serde_json::json!({ "error": error })] {
+                let marked = map_body(status, &body);
+                // Under `error` in a 429, OpenAI's own name has its own error.
+                if matches!(marked.details(), CodexErrorDetails::QuotaExceeded) {
+                    assert_eq!(
+                        (status, &error["code"]),
+                        (429, &"insufficient_quota".into())
+                    );
+                    continue;
+                }
+                assert_eq!(
+                    marked.subreason(),
+                    Some(CodexErrorSubreason::BalanceExhausted),
+                    "{status} {body}"
+                );
+                assert_eq!(
+                    marked.to_codex_protocol_error(),
+                    plain.to_codex_protocol_error(),
+                    "{status} {body}"
+                );
+            }
+        }
+    }
+    // Other statuses are final or not for reasons of their own.
+    assert_eq!(map_body(408, &errors[0]).subreason(), None);
+}
+
+/// A limit that passes, or an outage, taken for a spent balance would end a run for nothing.
+#[test]
+fn a_rate_limit_or_an_outage_is_not_taken_for_a_spent_balance() {
+    let gemini = format!(
+        "{OPENAI_SPENT} For more information on this error, head to: \
+         https://ai.google.dev/gemini-api/docs/rate-limits. Please retry in 32.5s."
+    );
+    for error in [
+        serde_json::json!({"code": "quota_exceeded", "message": "Quota exceeded for requests per minute"}),
+        serde_json::json!({"type": "rate_limit_error", "message":
+            "Rate limit reached. To raise it, add a payment method at https://example.com/account/billing"}),
+        serde_json::json!({"code": 429, "status": "RESOURCE_EXHAUSTED", "message": gemini}),
+        serde_json::json!({"code": 1113, "message": "m"}),
+        serde_json::json!({"message": format!("bad input: insufficient balance {}", "x".repeat(500))}),
+        serde_json::json!({"code": "Throttling.AllocationQuota", "message": "quota"}),
+    ] {
+        for status in [429, 503] {
+            for body in [error.clone(), serde_json::json!({ "error": error })] {
+                assert_eq!(map_body(status, &body).subreason(), None, "{status} {body}");
+            }
+        }
+    }
+    for code in [
+        "billing_service_unavailable",
+        "load_balancer_error",
+        "payment_timeout",
+    ] {
+        let body = serde_json::json!({"error": {"code": code, "message": "try later"}});
+        assert_eq!(map_body(503, &body).subreason(), None, "{code}");
+    }
+}
+
 #[test]
 fn map_api_error_distinguishes_http_quota_errors_from_rate_limits() {
     use CodexErrorInfo::ApiKeySpendLimitExceeded;

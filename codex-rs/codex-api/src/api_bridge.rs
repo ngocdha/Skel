@@ -146,6 +146,13 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
                 if let Some(error) = parse_terminal_provider_error(provider_error, Some(status)) {
                     return map_api_error_details(error);
                 }
+                let spent_balance = (status == http::StatusCode::TOO_MANY_REQUESTS
+                    || status.is_server_error())
+                    && [parsed_body.as_ref(), provider_error]
+                        .into_iter()
+                        .flatten()
+                        .any(says_spent_balance);
+                let spent_balance = spent_balance.then_some(CodexErrorSubreason::BalanceExhausted);
 
                 if status == http::StatusCode::SERVICE_UNAVAILABLE
                     && let Some(error) = provider_error
@@ -231,7 +238,7 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
                         CodexErr::InvalidRequest(body_text).with_subreason(subreason)
                     }
                 } else if status == http::StatusCode::INTERNAL_SERVER_ERROR {
-                    CodexErr::InternalServerError
+                    CodexErr::InternalServerError.with_subreason(spent_balance)
                 } else if status == http::StatusCode::TOO_MANY_REQUESTS {
                     let code = provider_error.and_then(|error| error.get("code")?.as_str());
                     if let Some(error) = provider_error {
@@ -303,6 +310,7 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
                         provider_error
                             .is_some_and(names_spent_balance)
                             .then_some(CodexErrorSubreason::BalanceExhausted)
+                            .or(spent_balance)
                     };
                     CodexErr::RetryLimit(RetryLimitReachedError {
                         status,
@@ -354,7 +362,7 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
                                 CodexErrorSubreason::RequestAuthorizationDenied,
                             ))
                         }
-                        _ => CodexErr::UnexpectedStatus(response),
+                        _ => CodexErr::UnexpectedStatus(response).with_subreason(spent_balance),
                     }
                 }
             }
@@ -393,6 +401,57 @@ fn names_spent_balance(error: &Value) -> bool {
         .filter_map(|key| error.get(key)?.as_str())
         .map(str::to_ascii_lowercase)
         .any(|name| WORDS.iter().any(|word| name.contains(word)))
+}
+
+/// What a server says when a balance or plan is used up, in lowercase. Outside the `type` and
+/// `code` of a 429, only these count: at the top level of a body, under a 5xx, in a stream and in
+/// a message. The list is short on purpose. A rate limit or an outage taken for a spent balance
+/// ends a run that would have gone on, and a missed one costs only a few requests. So no "quota"
+/// or `quota_exceeded`, which some providers use for a limit per minute, no single word such as
+/// "billing", which can name a service that is down, and no provider's own numbers.
+const SPENT_BALANCE: [&str; 12] = [
+    "insufficient_balance",
+    "insufficient balance",
+    "insufficient_credit",
+    "insufficient credit",
+    "insufficient_quota",
+    "exceeded_current_quota",
+    "credits_exhausted",
+    "credit_balance_exhausted",
+    "credit balance is too low",
+    "billing_not_active",
+    "billing_hard_limit_reached",
+    "you exceeded your current quota, please check your plan and billing details",
+];
+
+/// An error that says one of these is about a limit that passes, whatever else it says. Gemini
+/// puts OpenAI's sentence about the plan in front of its limits per minute.
+const PASSING_LIMIT: [&str; 7] = [
+    "rate limit",
+    "rate-limit",
+    "rate_limit",
+    "per minute",
+    "per second",
+    "retry in",
+    "try again in",
+];
+
+/// A longer message is not read. Some servers repeat the request in it, and the conversation can
+/// hold any of these words.
+const MAX_SPENT_MESSAGE_BYTES: usize = 500;
+
+/// Whether an error, or a body with the error's fields at its top level, says in its `type`,
+/// `code` or `message` that a balance is used up, in words that cannot mean a rate limit.
+pub(crate) fn says_spent_balance(error: &Value) -> bool {
+    let field = |key| Some(error.get(key)?.as_str()?.to_ascii_lowercase());
+    let message = field("message").unwrap_or_default();
+    let said = |text: &str| SPENT_BALANCE.iter().any(|words| text.contains(words));
+    !PASSING_LIMIT.iter().any(|words| message.contains(words))
+        && (message.len() <= MAX_SPENT_MESSAGE_BYTES && said(&message)
+            || [field("type"), field("code")]
+                .iter()
+                .flatten()
+                .any(|name| said(name)))
 }
 
 const INVALID_PROMPT_ERROR_CODE: &str = "invalid_prompt";

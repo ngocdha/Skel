@@ -445,6 +445,59 @@ async fn terminal_codes_exit_keep_open_sse_in_both_event_forms() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_spent_balance_in_a_stream_is_a_quota_error() {
+    use crate::ApiError;
+    let sentence = "You exceeded your current quota, please check your plan and billing details.";
+    for detail in [
+        json!({"code": "insufficient_balance", "message": "m"}),
+        json!({"type": "exceeded_current_quota_error", "message": "m"}),
+        json!({"code": "server_error", "message": "Insufficient balance, please recharge"}),
+        json!({"code": "quota_exceeded", "message": sentence}),
+    ] {
+        for event in error_forms(detail) {
+            let error = keep_open_error(event.clone()).await;
+            assert!(
+                matches!(error, ApiError::QuotaExceeded),
+                "{event}: {error:?}"
+            );
+        }
+    }
+    // These pass.
+    for (code, message) in [
+        ("quota_exceeded", "Quota exceeded for requests per minute"),
+        (
+            "rate_limit_exceeded",
+            "Rate limit reached. Add credit at /account/billing",
+        ),
+        (
+            "slow_down",
+            "You exceeded your current quota. Please try again in 2s.",
+        ),
+    ] {
+        let [_, event] = error_forms(json!({"code": code, "message": message}));
+        let error = keep_open_error(event).await;
+        assert!(
+            matches!(
+                error,
+                ApiError::Retryable { .. } | ApiError::RateLimitExceeded { .. }
+            ),
+            "{code}: {error:?}"
+        );
+    }
+    // A code with an error of its own keeps it.
+    let [_, event] =
+        error_forms(json!({"code": "project_spend_limit_exceeded", "message": sentence}));
+    let error = keep_open_error(event).await;
+    assert!(
+        matches!(
+            error,
+            ApiError::SpendLimitExceeded(SpendLimitScope::Project)
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn overload_advice_survives_keep_open_sse_in_both_event_forms() {
     for (code, expected) in [
         ("server_is_overloaded", CodexErrorInfo::ServerOverloaded),

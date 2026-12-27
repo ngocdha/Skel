@@ -57,6 +57,7 @@ HTTP_ERRORS = {
     "unavailable": 503,
     "rate-limited": 429,
     "spent": 429,
+    "spent-unavailable": 503,
     "long-wait": 429,
 }
 CASES = (
@@ -80,6 +81,7 @@ CAUSES = {
     "rate-limited": "busy",
     "long-wait": "busy",
     "spent": "spent",
+    "spent-unavailable": "spent",
     "failed-once": "spent",
 }
 HOST = "chat.fixture.invalid"
@@ -305,13 +307,18 @@ class ChatFixture(BaseHTTPRequestHandler):
                 self.send_header("Retry-After", "3600")
             self.send_header("Content-Type", "application/json")
             error = {"message": server.case}
+            body = {"error": error}
             if server.case in ("spent", "failed-once"):
                 # Moonshot's name for an empty balance. Waiting does not refill it.
-                # The length lets the body be read whole through the TLS tunnel too.
                 error["type"] = "exceeded_current_quota_error"
-                self.send_header("Content-Length", str(len(encode({"error": error}))))
+            if server.case == "spent-unavailable":
+                # Named at the top of the body, under a status that is otherwise tried again.
+                body = {"code": "insufficient_balance", **error}
+            if CAUSES.get(server.case) == "spent":
+                # The length lets the body be read whole through the TLS tunnel too.
+                self.send_header("Content-Length", str(len(encode(body))))
             self.end_headers()
-            self.wfile.write(encode({"error": error}))
+            self.wfile.write(encode(body))
             return
         if server.case == "compact":
             # Count two bytes per token and, like llama.cpp, report it only on request.

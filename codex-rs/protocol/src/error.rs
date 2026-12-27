@@ -104,7 +104,7 @@ pub enum CodexErrorSubreason {
     UnsupportedValue,
     RouteRateLimitExceeded,
     RequestAuthorizationDenied,
-    /// A 429 whose body names a used-up balance or plan. Only Skel's routes act on it.
+    /// A 429 or 5xx whose body names a used-up balance or plan. Only Skel's routes act on it.
     BalanceExhausted,
 }
 

@@ -341,6 +341,27 @@ fn enforce_argument_and_call_limits_before_completion() {
 }
 
 #[test]
+fn a_spent_balance_before_any_output_is_a_quota_error() {
+    let quota = |error: &Value| {
+        let told = Answer::default().push(&json!({ "error": error }).to_string());
+        matches!(told, Err(ApiError::QuotaExceeded))
+    };
+    for error in [
+        json!({"message":"Insufficient balance, please recharge","code":429}),
+        json!({"message":"m","type":"exceeded_current_quota_error","code":429}),
+        json!({"message":"You exceeded your current quota, please check your plan and billing details","code":"quota_exceeded"}),
+    ] {
+        assert!(quota(&error), "{error}");
+    }
+    for error in [
+        json!({"message":"Quota exceeded for requests per minute","code":"quota_exceeded"}),
+        json!({"message":"Rate limit reached. Add credit at /account/billing","code":429}),
+    ] {
+        assert!(!quota(&error), "{error}");
+    }
+}
+
+#[test]
 fn malformed_counts_and_conflicting_response_ids_are_terminal() {
     let finish = json!({"id":"answer","choices":[{"index":0,"delta":{"content":"text"},"finish_reason":"stop"}]});
     for usage in [
