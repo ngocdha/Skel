@@ -50,6 +50,14 @@ pub async fn running(_home: &Path) -> anyhow::Result<(Vec<Runs>, Vec<ThreadId>)>
     Ok((vec![], vec![]))
 }
 
+pub fn stale(_home: &Path) -> anyhow::Result<Vec<(ThreadId, PathBuf)>> {
+    Ok(vec![])
+}
+
+pub fn remove_stale(_home: &Path, _thread: &ThreadId) -> anyhow::Result<()> {
+    Ok(())
+}
+
 pub async fn left(
     _home: &Path,
     _cwd: &Path,
