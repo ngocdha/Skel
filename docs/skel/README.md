@@ -321,7 +321,8 @@ Skel then leaves out all of the project's `.codex` settings but these:
 `compact_prompt`, `project_doc_max_bytes`, `project_doc_fallback_filenames`,
 `tool_output_token_limit`, `[tui]` and those four features. A stricter setting
 beside the others is left out too. The project stays trusted and its `AGENTS.md`
-still counts.
+still counts. Its `tool_output_token_limit` is cut to
+[what you allow](tools.md#how-much-output-a-call-gives).
 
 A project also names no file for Skel itself to open: its `model_instructions_file`,
 `experimental_compact_prompt_file` and `log_dir` never apply, and a warning names them. Skel runs

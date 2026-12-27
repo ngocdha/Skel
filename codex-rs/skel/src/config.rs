@@ -247,6 +247,9 @@ const FILES: &[&str] = &[
     "log_dir",
     "model_instructions_file",
 ];
+/// The most tokens of tool output that a project may ask for when your own settings name none.
+/// Every limit stopped here until 27 December 2026.
+const PROJECT_OUTPUT_TOKENS: usize = 10_000;
 const DEVICE_DISABLED: &[Feature] = &[Feature::SystemProxyFallback, Feature::RespectSystemProxy];
 
 /// Codex's prompt and tools in place of Skel's, for `--codex-defaults`. It wins over
@@ -837,8 +840,14 @@ pub async fn load(
                 "configuration redirects the selected profile",
             ));
         }
+        // A project's own output limit is cut below, so what is left of it is what has to fit.
+        let mut resolved = resolved.clone();
+        resolved.tool_output_token_limit = held_output(
+            resolved.tool_output_token_limit,
+            base.tool_output_token_limit,
+        );
         route
-            .validate_settings(resolved)
+            .validate_settings(&resolved)
             .map_err(std::io::Error::other)
     };
     let first_party = route == Route::OpenAi;
@@ -912,7 +921,7 @@ pub async fn load(
             ..loader
         };
         let own = builder(without.clone(), vec![]).build().await?;
-        match left_out(&built, &own, &projects) {
+        let mut config = match left_out(&built, &own, &projects) {
             None => built?,
             Some(warning) => {
                 let mut kept = builder(without, kept_settings(&projects))
@@ -932,7 +941,10 @@ pub async fn load(
                 kept.startup_warnings.push(warning);
                 kept
             }
-        }
+        };
+        // Whether all of the project's settings apply or only the kept ones.
+        cut_project_output(&mut config, own.tool_output_token_limit);
+        config
     };
     ensure!(
         config.responses_temperature == base.responses.as_ref().and_then(|r| r.temperature),
@@ -1767,6 +1779,27 @@ fn left_out(built: &std::io::Result<Config>, own: &Config, projects: &[Project])
          To use them, put them in the Skel home",
         files.join("; ")
     )))
+}
+
+/// What counts of a `tool_output_token_limit` that a project may have set: up to `own`, the
+/// person's, or up to [`PROJECT_OUTPUT_TOKENS`] if they set none. A larger one costs money with
+/// every request.
+fn held_output(limit: Option<usize>, own: Option<usize>) -> Option<usize> {
+    limit.map(|limit| limit.min(own.unwrap_or(PROJECT_OUTPUT_TOKENS)))
+}
+
+/// Hold a project's `tool_output_token_limit` to [`held_output`], and say so.
+fn cut_project_output(config: &mut Config, own: Option<usize>) {
+    let held = held_output(config.tool_output_token_limit, own);
+    if let (Some(limit), Some(most)) = (config.tool_output_token_limit, held)
+        && limit > most
+    {
+        config.tool_output_token_limit = held;
+        config.startup_warnings.push(format!(
+            "this project's tool_output_token_limit of {limit} was cut to {most}. \
+             Only your own settings, in the Skel home, can raise it"
+        ));
+    }
 }
 
 /// Whether the session's sandbox leaves commands nowhere to write.
@@ -3291,6 +3324,122 @@ base_url = "http://127.0.0.1:9999/v1"
         Ok(())
     }
 
+    #[tokio::test]
+    async fn only_your_own_settings_raise_the_output_limit() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let (home, work) = (root.join("home"), root.join("work"));
+        let sub = work.join("sub");
+        std::fs::create_dir_all(&home)?;
+        for folder in [&work, &sub] {
+            std::fs::create_dir_all(folder.join(".codex"))?;
+        }
+        // Trust covers a subfolder only through a real repository.
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&work)
+            .status()?;
+        assert!(git.success());
+        std::fs::write(
+            home.join("config.toml"),
+            format!("[projects.'{}']\ntrust_level = 'trusted'\n", work.display()),
+        )?;
+        let claude = include_str!("../../../docs/skel/claude.config.toml");
+        let studio = include_str!("../../../docs/skel/studio.config.toml")
+            .replace("tool_output_token_limit = 2048\n", "");
+        let huge = Some(2_000_000);
+        for (own, project, expected, cut) in [
+            (None, huge, Some(10_000), true),
+            (Some(50_000), huge, Some(50_000), true),
+            (Some(2_000), Some(700_000), Some(2_000), true),
+            (Some(2_000), Some(2_001), Some(2_000), true),
+            (None, Some(700_000), Some(10_000), true),
+            (None, Some(10_001), Some(10_000), true),
+            (None, Some(2_000), Some(2_000), false),
+            (None, Some(10_000), Some(10_000), false),
+            (Some(50_000), Some(2_000), Some(2_000), false),
+            (Some(50_000), Some(50_000), Some(50_000), false),
+            // A project that says nothing of it, and no project settings at all.
+            (Some(50_000), None, Some(50_000), false),
+            (None, None, None, false),
+        ] {
+            let line = |limit: Option<usize>| {
+                limit.map_or(String::new(), |n| {
+                    format!("tool_output_token_limit = {n}\n")
+                })
+            };
+            // Claude's route refuses more than 100,000 of your own, and a project's is cut first.
+            for (profile, text) in [("claude", claude), ("studio", studio.as_str())] {
+                std::fs::write(
+                    home.join(format!("{profile}.config.toml")),
+                    format!("{}{text}", line(own)),
+                )?;
+                let load = async || {
+                    Box::pin(load(
+                        home.clone(),
+                        profile.parse()?,
+                        Arg0DispatchPaths::default(),
+                        true,
+                        Some(sub.to_path_buf()),
+                    ))
+                    .await
+                };
+                // A command can write the folder below the top, where nothing protects it.
+                for folder in [&work, &sub] {
+                    let file = folder.join(".codex/config.toml");
+                    let case = format!("{profile}: {own:?} {project:?} {}", file.display());
+                    std::fs::write(&file, line(project))?;
+                    let config = load().await?;
+                    assert_eq!(config.tool_output_token_limit, expected, "{case}");
+                    let warnings = config.startup_warnings;
+                    let told: Vec<_> = warnings
+                        .iter()
+                        .filter(|warning| warning.contains("tool_output_token_limit"))
+                        .collect();
+                    assert_eq!(told.len(), usize::from(cut), "{case}: {told:?}");
+                    if let (Some(told), Some(expected)) = (told.first(), expected) {
+                        let to = format!("was cut to {expected}. Only your own settings");
+                        assert!(told.contains(&to), "{told}");
+                    }
+                    std::fs::remove_file(&file)?;
+                }
+                let config = load().await?;
+                assert_eq!(config.tool_output_token_limit, own, "{profile}");
+            }
+        }
+        // Claude's route looks at what counts in the end, so a project's smaller one still starts
+        // where your own is more than it takes.
+        std::fs::write(
+            home.join("claude.config.toml"),
+            format!("tool_output_token_limit = 150000\n{claude}"),
+        )?;
+        for (project, expected) in [(5_000, Some(5_000)), (200_000, None)] {
+            std::fs::write(
+                sub.join(".codex/config.toml"),
+                format!("tool_output_token_limit = {project}\n"),
+            )?;
+            let result = Box::pin(load(
+                home.clone(),
+                "claude".parse()?,
+                Arg0DispatchPaths::default(),
+                true,
+                Some(sub.to_path_buf()),
+            ))
+            .await;
+            match (result, expected) {
+                (Ok(config), Some(_)) => assert_eq!(config.tool_output_token_limit, expected),
+                (Err(error), None) => {
+                    assert!(
+                        format!("{error:#}").contains("to 100000 or less"),
+                        "{error:#}"
+                    );
+                }
+                (result, _) => panic!("{project}: {:?}", result.map(|_| ())),
+            }
+        }
+        Ok(())
+    }
+
     /// Whatever is added to Codex's features later is compared too, without a list to extend.
     #[test]
     fn every_feature_but_skels_prompt_and_tools_is_compared() {
@@ -3368,6 +3517,33 @@ base_url = "http://127.0.0.1:9999/v1"
             }
             std::fs::remove_dir_all(&folder)?;
         }
+        Ok(())
+    }
+
+    /// The limit is among the settings that a project keeps when its others are left out.
+    #[tokio::test]
+    async fn the_output_limit_is_cut_when_other_settings_are_left_out() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let work = root.join("work");
+        std::fs::create_dir_all(work.join(".codex"))?;
+        std::fs::write(
+            work.join(".codex/config.toml"),
+            "sandbox_mode = 'danger-full-access'\ntool_output_token_limit = 700000\n\
+             [features]\nskel_repeat_guard = false\n",
+        )?;
+        let user = format!("[projects.'{}']\ntrust_level = 'trusted'\n", work.display());
+        let config = load_workspace_write(&root.join("home"), work.as_path(), &user).await?;
+        assert_eq!(config.tool_output_token_limit, Some(10_000));
+        assert!(config.features.enabled(Feature::SkelRepeatGuard));
+        let [left_out, cut] = config.startup_warnings.as_slice() else {
+            panic!("{:?}", config.startup_warnings);
+        };
+        assert!(
+            left_out.contains("features.skel_repeat_guard"),
+            "{left_out}"
+        );
+        assert!(cut.contains("700000 was cut to 10000"), "{cut}");
         Ok(())
     }
 

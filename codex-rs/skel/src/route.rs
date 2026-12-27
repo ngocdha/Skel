@@ -343,7 +343,9 @@ const FEATURES: [Feature; 9] = [
 /// The records that versions 1 and 2 wrote for the same route. A digest cannot be read back, so
 /// for version 1 this tries the windows such a thread is likely to have had: the current one,
 /// and the one its model had before it was listed. A thread saved with another
-/// window still needs that window restored.
+/// window still needs that window restored. Both hashed the output limit as it was written, and
+/// what a project wrote is cut now, so this tries that number too. It changes nothing that a
+/// command may do.
 pub fn earlier(
     config: &Config,
     info: &ModelInfo,
@@ -351,21 +353,28 @@ pub fn earlier(
     route: &SessionRoute,
 ) -> anyhow::Result<Vec<SessionRoute>> {
     let cached = auth.auth_cached();
-    [
-        (2, None),
-        (1, info.context_window),
-        (1, Some(UNLISTED_WINDOW)),
-    ]
-    .into_iter()
-    .map(|(version, window)| {
-        Ok(SessionRoute {
-            version,
-            policy: None,
-            policy_sha256: policy_digest(config, info, cached.as_ref(), window)?,
-            ..route.clone()
-        })
-    })
-    .collect()
+    let mut written = config.clone();
+    written.tool_output_token_limit = config
+        .config_layer_stack
+        .effective_config()
+        .get("tool_output_token_limit")
+        .and_then(|limit| usize::try_from(limit.as_integer()?).ok());
+    let mut records = vec![];
+    for config in [config, &written] {
+        for (version, window) in [
+            (2, None),
+            (1, info.context_window),
+            (1, Some(UNLISTED_WINDOW)),
+        ] {
+            records.push(SessionRoute {
+                version,
+                policy: None,
+                policy_sha256: policy_digest(config, info, cached.as_ref(), window)?,
+                ..route.clone()
+            });
+        }
+    }
+    Ok(records)
 }
 
 /// `window` is set only to rebuild a version 1 digest.
@@ -1047,16 +1056,19 @@ mod tests {
     async fn a_session_from_before_tool_output_followed_the_window_resumes() -> anyhow::Result<()> {
         use codex_protocol::openai_models::TruncationPolicyConfig;
         let home = tempfile::tempdir()?;
-        let config = ConfigBuilder::default()
-            .codex_home(home.path().to_path_buf())
-            .without_project_context()
-            .harness_overrides(ConfigOverrides {
-                model: Some("deepseek-flash".into()),
-                model_provider: Some("openai".into()),
-                ..Default::default()
-            })
-            .build()
-            .await?;
+        let load = async || {
+            ConfigBuilder::default()
+                .codex_home(home.path().to_path_buf())
+                .without_project_context()
+                .harness_overrides(ConfigOverrides {
+                    model: Some("deepseek-flash".into()),
+                    model_provider: Some("openai".into()),
+                    ..Default::default()
+                })
+                .build()
+                .await
+        };
+        let config = load().await?;
         let profile = "hosted".parse()?;
         let key = AuthManager::from_auth_for_testing(CodexAuth::from_api_key("synthetic-only"));
         let startup = build_startup_models(
@@ -1090,6 +1102,29 @@ mod tests {
                 ..saved.clone()
             };
             assert_eq!(resumes(&old, &now, &accepted), Ok(()), "version {version}");
+        }
+
+        // They hashed a project's limit as it was written, which is cut since.
+        std::fs::write(
+            home.path().join("config.toml"),
+            "tool_output_token_limit = 2000000\n",
+        )?;
+        let written = load().await?;
+        assert_eq!(written.tool_output_token_limit, Some(2_000_000));
+        let mut cut = written.clone();
+        cut.tool_output_token_limit = Some(10_000);
+        let now = identity(&cut, &profile, &info, &key, None)?;
+        let accepted = earlier(&cut, &info, &key, &now)?;
+        for (limit, goes_on) in [(2_000_000, true), (10_000, true), (50_000, false)] {
+            let mut before = written.clone();
+            before.tool_output_token_limit = Some(limit);
+            let old = codex_protocol::protocol::SessionRoute {
+                version: 2,
+                policy: None,
+                policy_sha256: policy_digest(&before, &info, auth.as_ref(), None)?,
+                ..now.clone()
+            };
+            assert_eq!(resumes(&old, &now, &accepted).is_ok(), goes_on, "{limit}");
         }
         Ok(())
     }
