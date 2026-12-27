@@ -2351,20 +2351,32 @@ tested twice.
 
 | Keep | Pause |
 | --- | --- |
-| Both Chat routes, marked experimental | Accepting and returning `reasoning_content` |
+| Both Chat routes, marked experimental | Returning thinking to the server in tool loops |
 | Local Chat fixtures on every change | A setting to turn thinking off on Chat |
 | Fixes for security, data loss and broken fixtures | A temperature setting on Chat |
 | The llama.cpp trials on device Chat | Live hosted Chat checks, which cost money |
+| Reading thinking fields, never returning them | |
+| Ignoring response fields Skel does not act on | |
+
+**Narrowed 27 December 2026.** Reading a stream is no longer paused. A turn
+failed on what llama.cpp, Ollama, LM Studio, vLLM, OpenRouter, DeepSeek and Azure
+send by default: thinking in `reasoning_content` or `reasoning`, usage on every
+chunk or after the finish, totals that count thinking apart, and fields Skel
+does not know. None of these can start an action. The
+[decoder](codex-rs/codex-api/src/sse/chat.rs) now reads thinking and drops it,
+ignores the rest, and keeps every check on what may run. The cost was one
+decoder, since the shared Chat history already leaves thoughts out of requests.
 
 Do not remove the Chat code. The Claude Code profile uses its
 [history and tool schema conversion](codex-rs/skel/src/config.rs).
 
-While paused, Chat cannot use a server that always sends thinking, such as
-Kapitsa with its default settings. Use its Responses API instead.
+Thinking is never sent back. A server that wants it returned during tool calls,
+such as DeepSeek in thinking mode, refuses the next request. Use its Responses
+API instead.
 
-Resume this work when a chosen model or server offers only Chat. Start with
-thinking. Accept each server's field name, store the text with the thread and
-return it in the same field during tool calls where the server expects it.
+Resume the paused work when a chosen model or server offers only Chat. Start
+with returning thinking: store the text with the thread and return it in the
+server's own field during tool calls where the server expects it.
 
 **Responses for other providers.** Added 15 December 2026 as
 [`hosted_responses`](docs/skel/README.md#use-deepseek), starting with DeepSeek.
@@ -2416,7 +2428,7 @@ Support only validated direct JSON functions and that one patch binding on
 Chat in v1. Reject an unsupported required [tool kind](codex-rs/tools/src/tool_spec.rs#L21),
 schema, multimodal item or reasoning replay requirement before sending a lossy
 request. Code Mode entries use direct tools instead. Keep provider-specific
-reasoning formats out of the initial contract. Pin model, provider, endpoint, wire and tool policy on
+reasoning formats out of requests. Pin model, provider, endpoint, wire and tool policy on
 resume. Revalidate current trust and policy. Switching routes starts a fresh
 thread and sends no old transcript.
 
@@ -2431,7 +2443,9 @@ following are the fork's conservative v1 rules for streaming Chat servers.
    total argument bytes, pending calls and idle time. Ignore keepalives. Reject
    malformed JSON, unexpected choices, conflicting IDs and excess data. Require
    the expected choice index. Collect each call by tool index and retain the ID
-   and name across chunks. Concatenate only its own argument fragments.
+   and name across chunks. Concatenate only its own argument fragments. Ignore
+   fields Skel does not act on. Read thinking and never return it. A known
+   field of the wrong type, or given twice, still fails the chunk.
 2. Emit provisional text promptly through [ResponseEvent](codex-rs/codex-api/src/common.rs#L200).
    Hold executable calls until the complete batch passes validation. For `stop`
    require a complete text answer with no pending tools. For `tool_calls` require
@@ -2439,12 +2453,17 @@ following are the fork's conservative v1 rules for streaming Chat servers.
    Reject a bare `[DONE]`, mismatched finish, missing ID, refusal, filter stop,
    malformed tool or unexpected EOF. Classify `length` as incomplete generation.
    Only a diagnosed context overflow can trigger a bounded compaction retry.
-3. After a valid finish, collect optional usage and require `[DONE]` before
-   releasing calls. Emit ordered item events and exactly one `Completed` event
-   per successful response. Use a local attempt ID for telemetry if the provider
-   omits a response ID. Never fabricate a missing tool ID. Track input, output
-   and total counts separately. Cache and reasoning counts are subsets. Missing
-   usage stays unknown. Never expose incomplete deltas as a successful answer.
+3. After a valid finish, require `[DONE]` before releasing calls. Only an empty
+   chunk may follow the finish: a usage chunk, with no choice or with one empty
+   choice that repeats the finish reason. Take optional usage from any chunk,
+   the latest readable report. Usage never ends an answer. Emit ordered item
+   events and exactly one `Completed` event per successful response. Use a local
+   attempt ID for telemetry if the provider omits a response ID. Never fabricate
+   a missing tool ID. Track input, output and total counts separately. Servers
+   count cached and thinking tokens in different places. When the counts
+   disagree keep the larger total, so compaction starts earlier, never later. A
+   report without input and output counts stays unknown, as missing usage does.
+   Never expose incomplete deltas as a successful answer.
 4. Preserve native Responses event handling. Audit [delivery buffering](codex-rs/core/src/client/response_delivery.rs#L67)
    and [tool dispatch](codex-rs/core/src/session/turn.rs#L3772). For unproven
    endpoints use `responses.process_mode = "after_complete_response"` until tests
