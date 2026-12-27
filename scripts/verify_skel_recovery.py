@@ -117,8 +117,9 @@ OLDER = [
     (key, f"seq 1 1400 | sed 's/^/{key} older output line /'")
     for key in ("old1", "old2")
 ]
-# One result of about 80,000 tokens, more than the whole window. Only a call of
-# Codex's shell tool can ask for that much. Skel's stops at 10,000.
+# One result of about 80,000 tokens, more than the whole window. A call of
+# Codex's shell tool asks for that much itself. Skel's gives what the profile
+# sets, and 10,000 tokens when it sets nothing.
 HUGE = {
     "cmd": "seq 1 20000 | sed 's/^/huge line /'",
     "yield_time_ms": 30000,
@@ -895,7 +896,8 @@ def configure(server, root):
     if server.case not in CHECKPOINT_CASES or server.case == "checkpoint-off":
         features.append("skel_checkpoint = false")
     if server.case in ("cut-newest", "checkpoint-rejected"):
-        # One result that is larger than Skel's shell tool gives.
+        # The call asks for the size of its one large result, as only Codex's
+        # shell tool lets it.
         features.append("skel_tools = false")
     if server.case == "checkpoint-from-step":
         features.append("skel_from_step = true")

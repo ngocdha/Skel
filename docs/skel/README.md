@@ -1022,10 +1022,13 @@ catalog you select. On the ChatGPT and Claude routes Skel writes the entry itsel
 and it follows the window.
 
 Set `tool_output_token_limit` in the profile to choose the size, in tokens of four
-bytes. The device profiles here set 1,024 and 2,048, which their windows now give
-anyway.
+bytes. It then holds for `read`, `exec_command` and `wait_command` alike, also above
+40,000 bytes. The Claude route takes 100,000 at most, because Claude Code moves a
+result of more than 500,000 characters to a file of its own. The device profiles
+here set 1,024 and 2,048, which their windows now give anyway.
 
-Until 27 December 2026 all of these models got 20,000 bytes whatever their window.
+Until 27 December 2026 all of these models got 20,000 bytes whatever their window,
+and a limit above 10,000 tokens changed nothing.
 
 `skel_prompt` replaces each model's prompt with
 [Skel's own](../../codex-rs/skel/src/prompt.md), about 430 tokens. It names

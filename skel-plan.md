@@ -641,7 +641,8 @@ the command does not inherit.
      keeps it. The ceiling is a judgment, not a measurement of models:
      about what Claude Code gives one read. Of the 4,110 Rust, Python and
      Markdown files here, 2% still need a second read at 100,000 bytes, 6%
-     at 51,200 and 21% at 20,000.
+     at 51,200 and 21% at 20,000. A limit that a profile sets now also
+     holds above 10,000 tokens, where it was silently capped before.
      - Keep one third from the head and two thirds from the tail. On the
        leaderboard the last error sat in the tail of 66% of long
        outputs and the first error in the head of 33%.

@@ -59,6 +59,30 @@ async fn exec_command(
     .await
 }
 
+#[tokio::test]
+async fn a_profile_limit_stands_in_for_the_size_a_model_cannot_ask_for() {
+    let (_session, turn) = make_session_and_context().await;
+    let mut config = crate::config::Config::clone(&turn.config);
+    let skel_tools = codex_features::Feature::SkelTools;
+    for (on, set, requested, expected) in [
+        // Skel's tools: the profile's limit, or none, which is the default of 10,000 tokens.
+        (true, Some(50_000), None, Some(50_000)),
+        (true, Some(1_024), None, Some(1_024)),
+        (true, None, None, None),
+        // Upstream's tools let the model ask, and the policy bounds what it gets.
+        (false, Some(50_000), None, None),
+        (false, Some(50_000), Some(300), Some(300)),
+    ] {
+        config
+            .features
+            .set_enabled(skel_tools, on)
+            .expect("feature");
+        config.tool_output_token_limit = set;
+        assert_eq!(output_token_limit(&config, requested), expected);
+    }
+    assert_eq!(resolve_max_tokens(None), DEFAULT_MAX_OUTPUT_TOKENS);
+}
+
 fn shell_env() -> HashMap<String, String> {
     std::env::vars().collect()
 }

@@ -456,6 +456,16 @@ impl Route {
                 "stateless routes require web_search = \"disabled\""
             );
         }
+        if self == Self::ClaudeCode {
+            // A result is at most the limit and history's fifth more, at four bytes a token.
+            let most = codex_claude_code::protocol::MAX_RESULT_CHARS / 5;
+            ensure!(
+                cfg.tool_output_token_limit
+                    .is_none_or(|limit| limit <= most),
+                "claude takes tool results of up to {} characters: set tool_output_token_limit to {most} or less",
+                codex_claude_code::protocol::MAX_RESULT_CHARS
+            );
+        }
         if self == Self::ChatGpt {
             ensure!(
                 cfg.model_catalog_json.is_none()
@@ -1661,6 +1671,30 @@ stream_max_retries = 4
             if profile == "device" {
                 let shell = &config.permissions.shell_environment_policy;
                 assert!(shell.exclude.iter().any(|own| own.pattern() == "LLAMA_KEY"));
+            }
+        }
+        // Claude Code moves a longer result to a file that Skel's tools do not serve.
+        for (limit, taken) in [(100_000, true), (100_001, false)] {
+            let text = format!("tool_output_token_limit = {limit}\n{claude}");
+            std::fs::write(home.join("claude.config.toml"), text)?;
+            let result = Box::pin(load(
+                home.clone(),
+                "claude".parse()?,
+                Arg0DispatchPaths::default(),
+                true,
+                Some(cwd.path().to_path_buf()),
+            ))
+            .await;
+            match result {
+                Ok(config) => {
+                    assert!(taken);
+                    assert_eq!(config.tool_output_token_limit, Some(limit));
+                }
+                Err(error) => {
+                    assert!(!taken, "{error:#}");
+                    let error = format!("{error:#}");
+                    assert!(error.contains("to 100000 or less"), "{error}");
+                }
             }
         }
         Ok(())
