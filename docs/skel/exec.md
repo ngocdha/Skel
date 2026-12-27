@@ -74,7 +74,8 @@ model only to look: a small one sometimes edits files all the same.
 
 It holds for this run alone. The session's record keeps what the profile allows, so
 `skel resume` works with or without the option. In the terminal interface, Shift+Tab or
-`/read-only` turns it on and off between turns. A read-only run needs the sandbox to work: where
+`/read-only` turns it on and off between turns. It then counts for commands that start from the
+next turn on: one that already runs in the background keeps what it began with, and `/ps` stops it. A read-only run needs the sandbox to work: where
 `thread.started` says `sandbox: unavailable`, every command fails.
 
 ## Ceilings

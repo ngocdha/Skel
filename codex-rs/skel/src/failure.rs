@@ -127,6 +127,8 @@ mod tests {
             (http(Some(503)), Cause::Busy),
             (CodexErrorInfo::ServerOverloaded, Cause::Busy),
             (CodexErrorInfo::ContextWindowExceeded, Cause::Full),
+            // The person's own ceiling, which is no balance at the server.
+            (CodexErrorInfo::SessionBudgetExceeded, Cause::Ceiling),
             // It can mean a region, a policy or the key.
             (http(Some(403)), Cause::Other),
             (CodexErrorInfo::Other, Cause::Other),
