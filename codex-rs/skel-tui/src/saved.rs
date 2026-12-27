@@ -164,7 +164,7 @@ impl Mention {
         }
         let shown = cut(&text, room);
         // Without the sign that says it was cut.
-        let whole = match shown.len() == text.len() {
+        let whole = match columns(&text) <= room {
             true => shown.len(),
             false => shown.len() - '…'.len_utf8(),
         };
@@ -355,5 +355,22 @@ mod tests {
         }
         let (row, _) = found_row("ledger", around, 200);
         assert!(row.contains("\\u{1b}]52;c;eA==\\u{7}one two"), "{row:?}");
+    }
+
+    /// A letter that is cut off can take as many bytes as the sign that says so.
+    #[test]
+    fn words_that_do_not_fit_their_row_are_cut_between_letters() {
+        for (words, around, shown) in [
+            ("abcdefgh résumé", "abcdefgh résumés", "abcdefgh résu…"),
+            ("帳簿帳簿帳簿é", "帳簿帳簿帳簿éa", "帳簿帳簿帳簿…"),
+        ] {
+            let mut cut_there = false;
+            for width in 10..40 {
+                let (row, _) = found_row(words, around, width);
+                assert!(columns(&row) <= width, "{width}: {row}");
+                cut_there |= row.trim_start() == shown;
+            }
+            assert!(cut_there, "{around}");
+        }
     }
 }
