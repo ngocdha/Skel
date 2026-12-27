@@ -28,13 +28,11 @@ const MAX_ANSWER: usize = 1024 * 1024;
 pub const BILLING: &str = "quota, overage or unknown billing";
 /// The seat's usage page says that credits are on, or that they can pay.
 pub const CREDITS: &str = "usage credits are on";
-/// The page could not be read, also after asking again. Claude Code answers from
-/// its own copy of the page, and has none for a moment at times.
+/// The page does not say that credits are off, where it has to: after a sign of
+/// credits, or when it says something unknown. A page that is only missing is
+/// no such sign, and Claude Code often has none.
 pub const UNREAD: &str = "the usage page could not be read";
 pub const PLAN: &str = "not a Team plan";
-/// How often a step asks again for a page that could not be read. `session.rs`
-/// waits `Flow::waits` before each.
-const MAX_RECHECKS: u8 = 20;
 /// Claude Code answers a call to a tool that does not exist, or with arguments
 /// that are not JSON, and asks the model again before Skel knows what paid.
 pub const ALONE: &str = "Claude Code answered a call by itself";
@@ -274,10 +272,8 @@ pub(crate) struct Flow {
     answer: Answer,
     /// Answers of this step that were sent back.
     corrections: u8,
-    /// How often this step asked again for the usage page.
-    rechecks: u8,
-    /// The next lines are to go out only after a pause.
-    waits: bool,
+    /// Credits paid or were on before, so a missing usage page is not enough.
+    wary: bool,
     sent: u64,
     initialized: bool,
     included: bool,
@@ -285,7 +281,7 @@ pub(crate) struct Flow {
 }
 
 impl Flow {
-    pub(crate) fn new(request: &Request, policy: Policy, login: Login) -> Self {
+    pub(crate) fn new(request: &Request, policy: Policy, login: Login, wary: bool) -> Self {
         let mut flow = Self {
             login,
             policy,
@@ -305,8 +301,7 @@ impl Flow {
             used: BTreeSet::new(),
             answer: Answer::default(),
             corrections: 0,
-            rechecks: 0,
-            waits: false,
+            wary,
             sent: 0,
             initialized: false,
             // Only a plan reports what paid for a request.
@@ -341,12 +336,6 @@ impl Flow {
     /// What to write to the process, in this order.
     pub(crate) fn take(&mut self) -> Vec<Value> {
         std::mem::take(&mut self.out)
-    }
-
-    /// Whether to pause before writing what `take` gives: the usage page could
-    /// not be read just now, and is asked for again.
-    pub(crate) fn waits(&mut self) -> bool {
-        std::mem::take(&mut self.waits)
     }
 
     // Read from the seat's usage page as Claude Code has it. It starts no model.
@@ -388,7 +377,6 @@ impl Flow {
         self.next.clone_from(&request.messages);
         self.answer = Answer::default();
         self.corrections = 0;
-        self.rechecks = 0;
         self.queued = None;
         if self.open.is_empty() {
             if self.login == Login::Loopback {
@@ -668,20 +656,15 @@ impl Flow {
             }
             Stage::Checking(_) => {
                 let credits = &reply["rate_limits"]["extra_usage"];
-                let can_pay = &credits["credits_can_pay"];
-                // Nothing is sent unless the page says that credits are off.
-                let read = reply["rate_limits_available"] == true
-                    && credits["is_enabled"].is_boolean()
-                    && (can_pay.is_null() || can_pay == "no" || can_pay == "yes");
-                if !read {
-                    ensure!(self.rechecks < MAX_RECHECKS, UNREAD);
-                    self.rechecks += 1;
-                    self.waits = true;
-                    self.check();
-                    return Ok(());
-                }
+                let (on, can_pay) = (&credits["is_enabled"], &credits["credits_can_pay"]);
                 ensure!(reply["subscription_type"] == "team", PLAN);
-                ensure!(credits["is_enabled"] == false && can_pay != "yes", CREDITS);
+                ensure!(on != true && can_pay != "yes", CREDITS);
+                // Claude Code has no page for minutes at a time. Then the account's own
+                // setting and the report on each answer have to do, until one of
+                // them shows credits.
+                let missing = on.is_null() && can_pay.is_null() && !self.wary;
+                let off = on == false && (can_pay.is_null() || can_pay == "no");
+                ensure!(missing || off, UNREAD);
                 self.ask();
             }
             _ => self.stage = Stage::Unpaid,

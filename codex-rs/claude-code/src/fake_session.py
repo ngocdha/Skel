@@ -67,14 +67,11 @@ if "--input-format" in args:
             credits["credits_can_pay"] = "yes"
         if case == "credits_unknown":
             credits = None
+        if case == "credits_odd":
+            credits["is_enabled"] = "maybe"
         limits = {"five_hour": {"utilization": 7}, "extra_usage": credits}
-        # Claude Code answers from its own copy of the page, and at times has none
-        # for a moment: here for two reads out of three.
-        away = (
-            case == "usage_unavailable"
-            or (case == "usage_busy" and state["usage"] % 3 != 0)
-            or (case == "usage_slow" and state["usage"] % 12 != 0)
-        )
+        # Claude Code answers from its own copy of the page, and often has none.
+        away = case == "usage_unavailable"
         return {
             "subscription_type": "pro" if case == "other_plan" else "team",
             "rate_limits_available": not away,

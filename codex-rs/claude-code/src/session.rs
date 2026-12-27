@@ -45,11 +45,6 @@ const MAX_LINE: u64 = 8 * 1024 * 1024;
 const REPLY_LIMIT: Duration = Duration::from_secs(30);
 const IDLE_LIMIT: Duration = Duration::from_secs(120);
 const EXIT_LIMIT: Duration = Duration::from_secs(1);
-/// Between two tries at a usage page that could not be read: five seconds in all.
-#[cfg(not(test))]
-const RECHECK_EVERY: Duration = Duration::from_millis(250);
-#[cfg(test)]
-const RECHECK_EVERY: Duration = Duration::from_millis(20);
 
 pub struct Session {
     // Dropped in this order: closing stdin asks the process to exit, then
@@ -104,11 +99,14 @@ fn arguments(cmd: &mut Command, model: &str, effort: &str) {
 }
 
 impl Session {
+    /// `wary` once credits paid or were on: a prompt then goes out only when the
+    /// usage page says that they are off.
     pub fn open(
         mut cmd: Command,
         request: &Request,
         policy: Policy,
         login: Login,
+        wary: bool,
         stop: &AtomicBool,
     ) -> Result<Self> {
         arguments(&mut cmd, &request.model, &request.effort);
@@ -147,7 +145,7 @@ impl Session {
             input: Some(input),
             lines,
             _group: group,
-            flow: Flow::new(request, policy, login),
+            flow: Flow::new(request, policy, login, wary),
         };
         session.write()?;
         while !session.flow.idle() {
@@ -215,13 +213,6 @@ impl Session {
         };
         let event = unique_json(&line).map_err(|_| anyhow::anyhow!("bad event"))?;
         let step = self.flow.receive(&event, check, on_piece)?;
-        if self.flow.waits() {
-            let end = Instant::now() + RECHECK_EVERY;
-            while Instant::now() < end {
-                ensure!(!stop.load(Ordering::SeqCst), "interrupted");
-                std::thread::sleep(Duration::from_millis(25));
-            }
-        }
         self.write()?;
         Ok(step)
     }

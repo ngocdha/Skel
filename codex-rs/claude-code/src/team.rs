@@ -98,6 +98,18 @@ fn conflict(name: &str) -> bool {
         || name.ends_with("_API_KEY")
 }
 
+/// How the refusal of an environment begins. The names of its variables follow, never a value.
+pub const ENVIRONMENT: &str = "conflicting provider or proxy environment";
+
+fn conflicts(names: impl Iterator<Item = String>) -> Option<String> {
+    let mut found: Vec<_> = names
+        .filter(|name| conflict(name))
+        .map(|name| name.escape_default().to_string())
+        .collect();
+    found.sort();
+    (!found.is_empty()).then(|| found.join(", "))
+}
+
 const POLICY: &str = "cc-plugin-sec-default@builtin";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -209,11 +221,11 @@ pub struct Team {
 impl Team {
     // Only called by the explicit, per-run overage attestation in main.
     pub fn check_environment() -> Result<()> {
-        ensure!(
-            !env::vars_os().any(|(key, _)| conflict(&key.to_string_lossy())),
-            "conflicting provider or proxy environment"
-        );
-        Ok(())
+        let names = env::vars_os().map(|(key, _)| key.to_string_lossy().into_owned());
+        match conflicts(names) {
+            Some(found) => anyhow::bail!("{ENVIRONMENT}: {found}"),
+            None => Ok(()),
+        }
     }
 
     pub fn new() -> Result<Self> {
@@ -568,5 +580,15 @@ mod tests {
         ] {
             assert!(conflict(key));
         }
+    }
+
+    #[test]
+    fn a_refused_environment_is_named_in_order() {
+        let of = |names: &[&str]| conflicts(names.iter().map(ToString::to_string));
+        assert_eq!(of(&["PATH", "HOME"]), None);
+        assert_eq!(
+            of(&["https_proxy", "PATH", "CLAUDE_A"]).as_deref(),
+            Some("CLAUDE_A, https_proxy")
+        );
     }
 }

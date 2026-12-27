@@ -17,6 +17,7 @@ struct Harness {
     live: Option<Session>,
     text: String,
     thought: String,
+    wary: bool,
 }
 
 impl Harness {
@@ -28,6 +29,7 @@ impl Harness {
             live: None,
             text: String::new(),
             thought: String::new(),
+            wary: false,
         }
     }
 
@@ -38,7 +40,7 @@ impl Harness {
                 .session_command(self.dir.path(), Some("skel"), self.step, stop)?;
         // Keep parallel tests apart. This argument is the fixture's log folder.
         cmd = relocate(&cmd, self.dir.path());
-        self.live = Some(Session::open(cmd, request, policy, login, stop)?);
+        self.live = Some(Session::open(cmd, request, policy, login, self.wary, stop)?);
         Ok(())
     }
 
@@ -366,9 +368,7 @@ fn nothing_is_sent_when_the_plan_might_not_pay() {
     for (case, message) in [
         ("credits_on", CREDITS),
         ("credits_can_pay", CREDITS),
-        // These two ask again for five seconds first.
-        ("credits_unknown", UNREAD),
-        ("usage_unavailable", UNREAD),
+        ("credits_odd", UNREAD),
         ("other_plan", PLAN),
         ("account_key", "unexpected key source"),
         ("provider", "unexpected key source"),
@@ -399,40 +399,38 @@ fn nothing_is_sent_when_the_plan_might_not_pay() {
     }
 }
 
-/// Claude Code has no copy of the page for a moment. Skel asks again, and still
-/// sends a prompt only once a copy says that credits are off.
+/// Claude Code often has no copy of the page. That says nothing about credits, and
+/// every answer still tells what paid for it.
 #[test]
-fn a_page_that_cannot_be_read_yet_is_asked_for_again() {
-    let mut run = Harness::new("usage_busy");
-    let first = script(json!([read_step(), {"text": "Done."}]));
-    let began = Instant::now();
-    run.ask(&json!([first])).unwrap();
-    assert!(began.elapsed() >= 2 * RECHECK_EVERY, "{:?}", began.elapsed());
-    let done = run.ask(&json!([first, read_reply(), tool("a", "A")])).unwrap();
-    // A second prompt in the same process is checked the same way.
-    let second = json!([first, read_reply(), tool("a", "A"), assistant(Some("Done."), &[]),
-        script(json!([{"text": "Again."}]))]);
-    let again = run.ask(&second).unwrap();
-    assert_eq!((done.text.as_str(), again.text.as_str(), run.step), ("Done.", "Again.", 1));
-
-    // Each prompt has its own tries: eleven here, and twenty at most.
-    let mut run = Harness::new("usage_slow");
-    let first = script(json!([{"text": "One."}]));
-    run.ask(&json!([first])).unwrap();
-    let second = json!([first, assistant(Some("One."), &[]), script(json!([{"text": "Two."}]))]);
-    assert_eq!((run.ask(&second).unwrap().text.as_str(), run.step), ("Two.", 1));
-
-    // A stop does not wait for the tries that are left.
+fn a_missing_page_does_not_hold_a_prompt_back() {
+    for case in ["usage_unavailable", "credits_unknown"] {
+        let mut run = Harness::new(case);
+        let first = script(json!([{"text": "One."}]));
+        assert_eq!(run.ask(&json!([first])).unwrap().text, "One.", "{case}");
+        let second = json!([first, assistant(Some("One."), &[]), script(json!([{"text": "Two."}]))]);
+        let step = run.ask(&second).unwrap();
+        assert_eq!((step.text.as_str(), run.step), ("Two.", 1), "{case}");
+    }
     let mut run = Harness::new("usage_unavailable");
-    let stop = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&stop);
-    std::thread::spawn(move || {
-        std::thread::sleep(3 * RECHECK_EVERY);
-        flag.store(true, Ordering::SeqCst);
-    });
-    let error = run.ask_until(&json!([script(json!([{"text": "Never."}]))]), &stop);
-    assert_eq!(error.unwrap_err().to_string(), "interrupted");
-    assert_eq!(run.log("fixture-requests"), Vec::<Value>::new());
+    let mut step = read_step();
+    step["fault"] = "overage_in_use".into();
+    let error = run.ask(&json!([script(json!([step]))])).unwrap_err();
+    assert_eq!(error.to_string(), BILLING);
+}
+
+/// After credits paid once, only a page that says they are off lets a prompt out.
+#[test]
+fn a_missing_page_holds_a_prompt_back_after_credits() {
+    let ask = json!([script(json!([{"text": "Paid."}]))]);
+    for case in ["usage_unavailable", "credits_unknown"] {
+        let mut run = Harness::new(case);
+        run.wary = true;
+        assert_eq!(run.ask(&ask).unwrap_err().to_string(), UNREAD, "{case}");
+        assert_eq!(run.log("fixture-requests"), Vec::<Value>::new(), "{case}");
+    }
+    let mut run = Harness::new("ok");
+    run.wary = true;
+    assert_eq!(run.ask(&ask).unwrap().text, "Paid.");
 }
 
 #[test]
@@ -773,7 +771,7 @@ fn the_real_seat_passes_every_check_before_a_prompt() {
     let (cmd, policy, login) = team
         .session_command(dir.path(), Some("skel"), 1, &RUN)
         .unwrap();
-    let mut session = Session::open(cmd, &request, policy, login, &RUN).unwrap();
+    let mut session = Session::open(cmd, &request, policy, login, false, &RUN).unwrap();
     session.flow.begin(&request).unwrap();
     session.write().unwrap();
     // Stop short of writing the prompt that a passed check makes ready.

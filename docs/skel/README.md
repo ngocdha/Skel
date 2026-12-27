@@ -1867,7 +1867,8 @@ by itself. Without the flag, use the offline fixtures below.
 Skel requires the original account, organization, policy, CLI version and
 model for resume. It stores a fingerprint instead of the email and organization
 ID. Legacy confirmation cannot override this check. Provider keys, proxy
-variables or a changed managed plugin inventory block the run. Resolve the
+variables or a changed managed plugin inventory block the run, and the message names the
+variables. Resolve the
 cause before explicitly resuming. No automatic model or credential fallback
 is available.
 
@@ -1935,8 +1936,8 @@ in which Claude Code could charge for more, and what Skel does about each.
 
 | What could cost money | What Skel does |
 | --- | --- |
-| [Usage credits](https://code.claude.com/docs/en/costs#add-usage-credits-to-your-subscription) carry on when the plan's limit is reached. | Before every prompt it asks Claude Code for the seat's usage page, which starts no model. Unless the page says that credits are off, it sends nothing. Claude Code answers from its own copy of the page, which stayed the same for the 200 seconds it was watched, so a change at the account can take that long or longer to show. When it has no copy, Skel asks again for five seconds. |
-| Credits are turned on in the middle of a turn. | It reads what paid for each answer before a call can run. Any sign of credits ends the turn. One answer may have been charged by then. |
+| [Usage credits](https://code.claude.com/docs/en/costs#add-usage-credits-to-your-subscription) carry on when the plan's limit is reached. | Before every prompt it asks Claude Code for the seat's usage page, which starts no model. If the page says that credits are on or can pay, or something that Skel does not know, it sends nothing. Claude Code answers from its own copy of the page, so a change at the account can take minutes to show, and it often has no copy. A missing page does not hold a prompt back, unless a prompt of the session already failed over credits or billing. |
+| Credits are turned on in the middle of a turn. | It reads what paid for each answer before a call can run. Any sign of credits ends the turn. One answer may have been charged by then, and so may one that is stopped before the report. |
 | An API key takes [precedence over the login](https://code.claude.com/docs/en/authentication#authentication-precedence). | It refuses to start with a provider key or proxy in the environment, ignores keys and helpers in settings files, and checks which login the process uses. |
 | A [model](https://code.claude.com/docs/en/model-config#fable-and-usage-credits) or [fast mode](https://code.claude.com/docs/en/fast-mode) that is billed to credits. In print mode Claude Code does not ask first. | It accepts Haiku 5.5 and Sonnet 5.6 only, and turns off fast mode and model fallbacks. |
 | A long conversation. Both models run with their whole window of 1,000,000 tokens since 26 December 2026, and it is not known whether a Team seat is charged for the part above 200,000. | Nothing of its own. The two rows on usage credits apply: with credits off nothing is sent, and credits that Claude Code reports as in use end the turn. |
