@@ -1,0 +1,344 @@
+//! `skel doctor`: whether what a session needs is in order, looked at without starting one. Nothing
+//! is sent to a model, no key is sent anywhere, and a hosted service is not contacted at all.
+
+use std::io::Write;
+use std::path::Path;
+
+use codex_config::ProfileV2Name;
+use codex_config::TomlValue;
+use codex_core_api::AbsolutePathBuf;
+use codex_http_client::HttpClient;
+use futures::future::join_all;
+
+use crate::config;
+use crate::config::Checked;
+use crate::hygiene;
+use crate::hygiene::Secrets;
+use crate::servers;
+use crate::servers::Model;
+use crate::servers::Said;
+
+/// How a check came out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    Ok,
+    /// Worth a look, and a session starts all the same.
+    Warning,
+    /// Something will not work.
+    Failed,
+}
+
+/// A check: how it came out, and what to do about it if it did not go well.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Line(Mark, String);
+
+fn ok(text: impl Into<String>) -> Line {
+    Line(Mark::Ok, text.into())
+}
+
+fn warning(text: impl Into<String>) -> Line {
+    Line(Mark::Warning, text.into())
+}
+
+fn failed(text: impl Into<String>) -> Line {
+    Line(Mark::Failed, text.into())
+}
+
+/// Prints every check, and says whether none failed. With `only`, the server of that profile alone
+/// is asked.
+pub async fn run(home: &AbsolutePathBuf, only: Option<ProfileV2Name>) -> anyhow::Result<bool> {
+    if let Some(profile) = &only {
+        config::has_profile(home, profile)?;
+    }
+    let mut lines = vec![at_home(home)];
+    let (settings, profiles) = settings(home).await;
+    lines.extend(settings);
+    lines.push(sandbox().await?);
+    let wanted = profiles.into_iter().filter(|(name, _)| {
+        let only = only.as_ref();
+        only.is_none_or(|only| only == name)
+    });
+    let client = servers::client()?;
+    let asked = wanted.map(|(name, own)| {
+        let client = &client;
+        async move { server(client, &name, &own).await }
+    });
+    lines.extend(join_all(asked).await.into_iter().flatten());
+    let keys = hygiene::warnings(home);
+    if keys.is_empty() {
+        lines.push(ok("keys: none in a settings file"));
+    }
+    lines.extend(keys.into_iter().map(warning));
+
+    match std::io::stdout().write_all(shown(&lines, &Secrets::of(home)).as_bytes()) {
+        // `skel doctor | head`
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {}
+        done => done?,
+    }
+    Ok(!lines.iter().any(|Line(mark, _)| *mark == Mark::Failed))
+}
+
+/// The checks as they are printed. What comes from a file or a server can hold a key or steer the
+/// terminal.
+fn shown(lines: &[Line], secrets: &Secrets) -> String {
+    let row = |Line(mark, text): &Line| {
+        let mark = match mark {
+            Mark::Ok => "ok",
+            Mark::Warning => "warning",
+            Mark::Failed => "failed",
+        };
+        format!("{mark:<9}{}\n", skel_events::one_row(&secrets.hide(text)))
+    };
+    let mut text: String = lines.iter().map(row).collect();
+    let count = |wanted: Mark| lines.iter().filter(|Line(mark, _)| *mark == wanted).count();
+    text.push_str(&match (count(Mark::Failed), count(Mark::Warning)) {
+        (0, 0) => "\nNothing is wrong.\n".to_string(),
+        (0, warnings) => format!("\nNothing failed. Warnings: {warnings}.\n"),
+        (failed, warnings) => format!("\nFailed: {failed}. Warnings: {warnings}.\n"),
+    });
+    text
+}
+
+/// The home itself. Whoever can write there chooses where the next session sends code.
+fn at_home(home: &Path) -> Line {
+    let shown = home.display();
+    if !home.is_dir() {
+        return failed(format!(
+            "home: {shown} is not a folder. skel init makes one"
+        ));
+    }
+    let writes = hygiene::mode(home).map_or(0, |mode| mode & 0o022);
+    if writes != 0 {
+        return failed(format!(
+            "home: others on this machine can write to {shown}, and so change where Skel sends \
+             your code. Run: chmod go-w {}",
+            skel_tui::quoted(&shown.to_string())
+        ));
+    }
+    ok(format!("home: {shown}"))
+}
+
+/// Every settings file, and the profiles that a session could start with.
+async fn settings(home: &AbsolutePathBuf) -> (Vec<Line>, Vec<(ProfileV2Name, Checked)>) {
+    let mut lines = vec![];
+    let mut broken = vec![];
+    for file in hygiene::settings_files(home) {
+        if let Err(why) = parses(&home.join(&file)) {
+            lines.push(failed(format!(
+                "{file}: {why}. Correct it, or move it away"
+            )));
+            broken.push(file);
+        }
+    }
+    let names = config::profile_names(home);
+    // Every profile takes what it leaves out from there.
+    const SHARED: &str = "config.toml";
+    if !broken.iter().any(|file| file == SHARED) && home.join(SHARED).exists() {
+        match config::default_profile(home).await {
+            Err(err) => {
+                lines.push(failed(format!("{SHARED}: {err:#}")));
+                broken.push(SHARED.into());
+            }
+            Ok(Some(name)) if !names.iter().any(|own| own.as_str() == name) => {
+                lines.push(failed(format!(
+                    "{SHARED}: default_profile names {name}, which has no file{}",
+                    config::listed(&names, home)
+                )));
+            }
+            Ok(_) => lines.push(ok(SHARED)),
+        }
+    }
+    if names.is_empty() {
+        lines.push(failed(format!(
+            "profiles: none yet{}",
+            config::listed(&names, home)
+        )));
+    }
+    let shared = broken.iter().any(|file| file == SHARED);
+    let mut profiles = vec![];
+    for name in names {
+        let file = format!("{name}.{SHARED}");
+        if broken.contains(&file) {
+            continue;
+        }
+        if shared {
+            lines.push(warning(format!(
+                "{file}: not checked, since a profile also reads {SHARED}"
+            )));
+            continue;
+        }
+        match config::check(home, &name).await {
+            Ok(own) => {
+                lines.push(match &own.shared_key {
+                    Some(shared) => warning(format!("{file}: {shared}")),
+                    None => ok(file),
+                });
+                profiles.push((name, own));
+            }
+            Err(err) => {
+                // The loader names the file with its whole path, before the line.
+                let folder = format!("{}/", home.display());
+                let why = format!("{err:#}").replace(&folder, "");
+                lines.push(failed(match why.starts_with(&file) {
+                    true => why,
+                    false => format!("{file}: {why}"),
+                }));
+            }
+        }
+    }
+    (lines, profiles)
+}
+
+/// Whether the file is TOML, and if not where it stops being that. The parser's own report also
+/// shows the line, which can hold a key.
+fn parses(path: &Path) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|err| format!("cannot be read: {err}"))?;
+    let Err(err) = text.parse().map(TomlValue::Table) else {
+        return Ok(());
+    };
+    let why = err.message().trim().replace('\n', ", ");
+    let before = err.span().and_then(|span| text.get(..span.start));
+    Err(match before {
+        Some(before) => format!("line {}: {why}", before.matches('\n').count() + 1),
+        None => why,
+    })
+}
+
+/// Whether commands can have their sandbox here, as far as that can be told without one.
+#[cfg(target_os = "linux")]
+async fn sandbox() -> anyhow::Result<Line> {
+    use codex_protocol::models::PermissionProfile;
+    let here = std::env::current_dir()?;
+    // Any profile that needs a sandbox does for this: one that needs none is not looked at.
+    let looked = tokio::task::spawn_blocking(move || {
+        codex_sandboxing::system_bwrap_warning(&PermissionProfile::read_only(), &here)
+    });
+    Ok(match looked.await? {
+        Some(why) => failed(format!("sandbox: {why}")),
+        None => ok("sandbox: bubblewrap is there, and no known problem was found with it"),
+    })
+}
+
+#[cfg(target_os = "macos")]
+async fn sandbox() -> anyhow::Result<Line> {
+    // The only one Skel takes, wherever PATH leads.
+    const SEATBELT: &str = "/usr/bin/sandbox-exec";
+    Ok(match Path::new(SEATBELT).is_file() {
+        true => ok(format!("sandbox: {SEATBELT} is there")),
+        false => failed(format!(
+            "sandbox: {SEATBELT} is missing, so commands cannot run in their sandbox. It is part \
+             of macOS"
+        )),
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+async fn sandbox() -> anyhow::Result<Line> {
+    Ok(warning("sandbox: not checked on this system"))
+}
+
+/// The server of the profile `name`. A hosted service is not contacted.
+async fn server(client: &HttpClient, name: &str, own: &Checked) -> Vec<Line> {
+    let mut lines = vec![];
+    let settings = &own.settings;
+    let id = settings.model_provider.as_deref().unwrap_or_default();
+    let provider = settings.model_providers.get(id);
+    let key = provider.and_then(|provider| provider.env_key.as_deref());
+    let missing = config::missing_key(settings);
+    if let Some(key) = &missing {
+        lines.push(failed(format!(
+            "{name}: {key} is not set, and a session does not start without it. Set it to \
+             that server's key in this terminal"
+        )));
+    }
+    let base = provider.and_then(|provider| provider.base_url.as_deref());
+    let base = base.filter(|base| own.self_hosted && config::self_hosted(base));
+    let Some(base) = base else {
+        if missing.is_none() {
+            let key = key.map(|key| format!("{key} is set, and "));
+            lines.push(ok(format!(
+                "{name}: {}{id} is a hosted service, which doctor does not contact",
+                key.unwrap_or_default()
+            )));
+        }
+        return lines;
+    };
+    let model = settings.model.as_deref().unwrap_or_default();
+    let line = match servers::ask(client, base).await {
+        Said::Silent(why) => failed(format!(
+            "{name}: {base} does not answer ({why}). Start the server, or correct base_url"
+        )),
+        Said::Strange(why) => warning(format!(
+            "{name}: {base} answers, but {base}/models does not say which models it has ({why}). \
+             Is base_url right?"
+        )),
+        Said::WantsKey if key.is_none() => warning(format!(
+            "{name}: {base} answers but wants a key. Name a variable for it as env_key"
+        )),
+        Said::WantsKey => ok(format!(
+            "{name}: {base} answers but wants a key, which doctor does not send. So the model and \
+             its context were not checked"
+        )),
+        Said::Models(models) => {
+            has_model(name, base, model, settings.model_context_window, &models)
+        }
+    };
+    lines.push(line);
+    lines
+}
+
+/// Compares what a profile says of its model with what the server at `base` does.
+fn has_model(name: &str, base: &str, model: &str, window: Option<i64>, has: &[Model]) -> Line {
+    let Some(own) = has.iter().find(|own| own.is(model)) else {
+        return warning(match has {
+            [] => format!("{name}: {base} answers, but has no model. Load {model} there"),
+            _ => format!(
+                "{name}: {base} answers, but does not list {model}. It has {}",
+                some(has)
+            ),
+        });
+    };
+    let there = format!("{name}: {base} answers and has {model}");
+    match (own.context, window) {
+        (Some(context), Some(window)) if context == window => {
+            ok(format!("{there} with a context of {context} tokens"))
+        }
+        (Some(context), Some(window)) => {
+            let so = match window > context {
+                true => "A long session will fail there",
+                false => "Skel leaves the rest unused",
+            };
+            warning(format!(
+                "{there}, with a context of {context} tokens and not {window}. {so}. Set \
+                 model_context_window = {context}"
+            ))
+        }
+        (Some(context), None) => warning(format!(
+            "{there}, with a context of {context} tokens, which the profile does not say. Set \
+             model_context_window = {context}"
+        )),
+        (None, _) if own.loaded == Some(false) => ok(format!(
+            "{there}, which is not loaded now. So its context was not checked"
+        )),
+        (None, _) => ok(format!("{there}. It does not say with how large a context")),
+    }
+}
+
+/// The first few of `models`, by name.
+fn some(models: &[Model]) -> String {
+    const MOST: usize = 5;
+    let names: Vec<&str> = models
+        .iter()
+        .take(MOST)
+        .map(|own| own.id.as_str())
+        .collect();
+    let more = match models.len().saturating_sub(MOST) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    format!("{}{more}", names.join(", "))
+}
+
+#[cfg(test)]
+#[path = "doctor_tests.rs"]
+mod tests;
