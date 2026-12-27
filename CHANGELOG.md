@@ -78,6 +78,15 @@
   call on Chat: use its Responses API. When token counts disagree the larger total counts, so
   compaction starts earlier. Every check on what may run is as strict as before, and an error now
   says which field or finish reason was wrong. Core edit: a comment in `client/chat.rs`.
+- **A wrong call on Chat no longer ends the turn.** When a call names an unknown tool, has a wrong
+  argument or holds a patch that cannot be read, no call of its group runs. The model is told why
+  and can send it again, as on Responses. `--ephemeral` sessions still end the turn.
+  - **Token usage.** Hosted Chat asks the server for it, so the meter and compaction go by the
+    server's count. For a server that refuses the option, set `stream_usage = false` under the
+    provider's `capabilities`. The error says so.
+  - **Errors inside a stream** show the server's own message. A rate limit or an overload that comes
+    before any output is asked again after a wait.
+  - **The guard against loops** counts refused calls of every tool, on every route.
 - **Claude: a missing usage page no longer stops a message.** Claude Code often has none, and
   Skel took that for credits that might be on. It still sends nothing when the page shows credits,
   and ends the turn when an answer was paid with them. After that, or another billing failure, it
