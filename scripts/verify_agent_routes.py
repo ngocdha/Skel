@@ -1099,7 +1099,7 @@ def check_network(cli):
             data, errors, headers = complete(config, server, device)
             require(
                 data["server"] == words
-                and words in errors
+                and errors.count(words) == 1
                 and ("and the key" in errors) == bool(key)
                 and "device" not in data["server"],
                 "network",

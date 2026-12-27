@@ -697,6 +697,8 @@ async fn session(
             eprintln!("warning: {warning}");
         }
     }
+    // They are said, or about to be. Core would say each again.
+    config.startup_warnings.clear();
     // It starts a process, so it goes beside the start.
     let sandbox = tokio::task::spawn_blocking({
         let permissions = config.permissions.effective_permission_profile();

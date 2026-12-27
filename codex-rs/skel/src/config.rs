@@ -300,7 +300,7 @@ fn own_name(key: &str) -> bool {
             .any(|other| key.eq_ignore_ascii_case(other))
 }
 
-const KINDS: &str = "A provider's base_url is one of three kinds. A hosted service: HTTPS on a public host name, with an env_key. A server on this device: http://localhost or a loopback address, with a port. A server on your own network: http:// or https:// on a private IP address written out, with a port";
+const KINDS: &str = "A provider's base_url is one of three kinds. A hosted service: HTTPS on a public host name, with an env_key. A server on this device: http://localhost or a loopback address, with a port. A server on your own network: http:// or https:// on a private IP address written out, with a port. The port cannot be 80 for http or 443 for https. Leave out /responses and /chat/completions";
 
 /// Whether the model's server is on another machine of the user's own network, and if so
 /// whether it is reached by plain HTTP, which nothing encrypts.
@@ -421,10 +421,12 @@ impl Route {
             // variable of its own, so that no other service is sent it.
             let field = format!("{id}.base_url");
             let endpoint = codex_http_client::validate_https_endpoint_url(url, &field);
+            let on_a_name = |url: &url::Url| url.domain().is_some_and(|name| name.contains('.'));
             let endpoint = match (endpoint, named) {
-                (Ok(endpoint), _) => endpoint,
                 (Err(error), Some(_)) => bail!(error),
-                (Err(_), None) => bail!("{KINDS}. {field} is none of them"),
+                (Ok(endpoint), Some(_)) => endpoint,
+                (Ok(endpoint), None) if on_a_name(&endpoint) => endpoint,
+                (_, None) => bail!("{KINDS}. {field} is none of them"),
             };
             let (wire, shared) = match named {
                 Some((wire, shared)) => (wire, Some(shared)),
@@ -459,12 +461,17 @@ impl Route {
                 && !model.starts_with("cloud/"),
             "cloud model aliases are forbidden on device and network routes"
         );
-        // Another service's key has no business with a server of the user's own.
+        // Another service's key has no business with a server of the user's own. What goes over
+        // the network is refused in every spelling, as for a hosted service.
         ensure!(
-            p.env_key
-                .as_deref()
-                .is_none_or(|key| key == STUDIO_TOKEN || !CREDENTIALS.contains(&key)),
-            "env_key names the key of a hosted service. Use a variable of its own for this server"
+            p.env_key.as_deref().is_none_or(|key| {
+                key == STUDIO_TOKEN
+                    || match route {
+                        Self::Network(_) => own_name(key),
+                        _ => !CREDENTIALS.contains(&key),
+                    }
+            }),
+            "env_key is empty or names the key of a hosted service. Use a variable of its own for this server"
         );
         Ok(route)
     }
@@ -2585,7 +2592,13 @@ base_url = "http://127.0.0.1:9999/v1"
             assert_eq!(here, Route::Device(wire));
         }
         // Another service's key has no business there, and neither has a cloud model's name.
-        for key in ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "HOSTED_CHAT_API_KEY"] {
+        for key in [
+            "OPENAI_API_KEY",
+            "openai_api_key",
+            "ANTHROPIC_API_KEY",
+            "HOSTED_CHAT_API_KEY",
+            "",
+        ] {
             let refused = select_one("gpu", lan, Some(key), WireApi::Chat, "m");
             let error = refused.expect_err(key).to_string();
             assert!(error.contains("key of a hosted service"), "{error}");
@@ -2626,6 +2639,17 @@ base_url = "http://127.0.0.1:9999/v1"
             .unwrap_err()
             .to_string();
         assert!(error.contains("private IP address written out"), "{error}");
+        // An address over HTTPS is no hosted service's, and is not said to be one.
+        for url in [
+            "https://192.168.1.20/v1",
+            "https://192.168.1.20:443/v1",
+            "https://192.0.2.10/v1",
+            "https://gpubox:8443/v1",
+        ] {
+            let refused = select_one("gpu", url, Some("GPU_KEY"), WireApi::Chat, "m");
+            let error = refused.expect_err(url).to_string();
+            assert!(error.ends_with("gpu.base_url is none of them"), "{error}");
+        }
         Ok(())
     }
 
