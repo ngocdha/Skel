@@ -93,6 +93,8 @@ pub struct Model {
     pub images: bool,
     /// How the session comes back other than the profile says.
     pub left: Option<String>,
+    /// The other version of Claude Code that the session began under.
+    pub began: Option<String>,
     /// The machine that commands and files are on, if it is not this one.
     pub away: Option<String>,
 }
@@ -121,6 +123,7 @@ impl Model {
             efforts,
             images: false,
             left: None,
+            began: None,
             away: None,
         }
     }

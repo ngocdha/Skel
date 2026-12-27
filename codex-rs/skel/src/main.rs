@@ -778,6 +778,9 @@ async fn session(
                         .into(),
                 );
             }
+            described
+                .notes
+                .extend(model.began.as_deref().map(other_version));
             if let Some(place) = &model.away {
                 described.notes.push(format!(
                     "commands and files are on {place}, not on this machine"
@@ -1090,6 +1093,12 @@ async fn saved_folder(home: &Path, thread_id: ThreadId) -> anyhow::Result<Option
     Ok(None)
 }
 
+/// Said once as a session is resumed that `began` under another version of Claude Code.
+fn other_version(began: &str) -> String {
+    let now = codex_claude_code::protocol::VERSION;
+    format!("this session began under Claude Code {began} and goes on under {now}")
+}
+
 /// A thread that runs, how its tool output is cut and what there is to say of its model.
 type Running = (ThreadManager, NewThread, TruncationPolicy, tui::Model);
 
@@ -1288,6 +1297,17 @@ async fn start(
             })
             .await
             .map_err(|err| which(err.into()))?;
+        // The route fits by now. What it says of the version is only for the person.
+        if let Some(path) = &saved.rollout_path {
+            let meta = codex_rollout::read_session_meta_line(path).await?;
+            let began = meta.meta.route.as_deref().and_then(route::claude_code);
+            model.began = began
+                .filter(|version| *version != codex_claude_code::protocol::VERSION)
+                .map(Into::into);
+            if !interface && let Some(began) = &model.began {
+                eprintln!("{}", other_version(began));
+            }
+        }
         Some(InitialHistory::Resumed(ResumedHistory {
             conversation_id: thread_id,
             history: Arc::new(history.items),

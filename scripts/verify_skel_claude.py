@@ -253,9 +253,85 @@ def terminal(binary, root):
     require(not (root / "tmp/orphan").exists(), "terminal", "a child outlived its stop")
 
 
+def versions(binary, root):
+    """A session goes on after Skel moved to another version of Claude Code, and nowhere else."""
+    cwd, env = configure(root, False)
+    env["SKEL_FIXTURE_CASE"] = "ok"
+    home, started = root / "home", root / "tmp/fixture-invocations"
+    args = [binary, "--profile", "claude", FLAG]
+
+    def run(*more):
+        return subprocess.run(
+            [*args, *more],
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    def step(text):
+        return "SCRIPT:" + json.dumps([{"text": text}])
+
+    first = run("--json", "exec", step("FIRST-35"))
+    require(first.returncode == 0, "version", first.stderr)
+    thread = json.loads(first.stdout.splitlines()[0])["data"]["thread_id"]
+    (path,) = (home / "sessions").rglob("*.jsonl")
+    head, rest = path.read_text().split("\n", 1)
+    route = json.loads(head)["payload"]["route"]
+    require(route["base_url"] == "claude-code://team", "version", route["base_url"])
+    now = route["policy"]["parts"]["Claude Code version"]
+
+    def saved(address, version):
+        """The session as another version saved it."""
+        meta = json.loads(head)
+        own = meta["payload"]["route"]
+        own["base_url"] = address
+        del own["policy"]["parts"]["Claude Code version"]
+        if version:
+            own["policy"]["parts"]["Claude Code version"] = version
+        path.write_text(json.dumps(meta) + "\n" + rest)
+
+    # Until 27 December 2026 the address had the version.
+    for address, version in (
+        ("claude-code://team/2.1.346", None),
+        ("claude-code://team", "2.1.354"),
+    ):
+        saved(address, version)
+        done = run("--json", "resume", thread, step("AGAIN-35"))
+        require(done.returncode == 0 and "AGAIN-35" in done.stdout, address, done.stderr)
+        said = f"began under Claude Code {version or '2.1.346'} and goes on under {now}"
+        require(done.stderr.count(said) == 1, address, done.stderr)
+    (root / "env.json").write_text(json.dumps(env))
+    cli = SimpleNamespace(binary=binary)
+    s = Session(cli, root, None, [FLAG, "resume", thread], profile="claude", cwd=cwd)
+    try:
+        s.until(READY, "began under Claude Code 2.1.354")
+        s.leave()
+    finally:
+        s.close()
+    saved("claude-code://team", now)
+    done = run("--json", "resume", thread, step("AGAIN-35"))
+    require(done.returncode == 0 and "began under" not in done.stderr, now, done.stderr)
+    saved("claude-code://other/2.1.346", None)
+    before = started.read_text(), path.read_text()
+    done = run("--json", "resume", thread, step("AGAIN-35"))
+    require(
+        done.returncode == 1
+        and "Changed: server address." in done.stderr
+        and before == (started.read_text(), path.read_text()),
+        "another address",
+        done.stderr,
+    )
+
+
 def run(binary, root, case, live, model=MODEL):
     if case == "terminal":
         return terminal(binary, root)
+    if case == "versions":
+        return versions(binary, root)
     model = SONNET if case == "sonnet" else model
     cwd, env = configure(root, live, model)
     before = snapshot(cwd.parent)
@@ -447,7 +523,7 @@ def run(binary, root, case, live, model=MODEL):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--case", choices=["ok", "approve"])
+    parser.add_argument("--case", choices=["ok", "approve", "versions"])
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--model", choices=[MODEL, SONNET], default=MODEL)
     parser.add_argument(FLAG, action="store_true")
@@ -463,6 +539,7 @@ def main():
             # Another provider's key is set. Claude Code does not get it.
             "conflict",
             "terminal",
+            "versions",
             "deny",
             "cancel-approval",
             *NOT_STARTED,

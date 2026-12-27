@@ -33,6 +33,12 @@ const VERSION: u32 = 3;
 const PLACE: &str = "execution environment";
 /// A session without one has no tools.
 const NOWHERE: &str = "none";
+/// The version of Claude Code that a session began under, for the person to know. It holds up no
+/// resume: a process of the pinned version takes over the history, which is Skel's own, and what
+/// answers is checked at its start and with every answer.
+pub const CLAUDE_CODE: &str = "Claude Code version";
+/// How the address of every Claude Code session begins. No other route has this scheme.
+const CLAUDE_CODE_SCHEME: &str = "claude-code://";
 /// The window that every unlisted model had while version 1 was written.
 const UNLISTED_WINDOW: i64 = 272_000;
 
@@ -131,6 +137,31 @@ fn parts(
     .into())
 }
 
+/// The address of a route, and the version of Claude Code where it ends with one. Until 27 December
+/// 2026 it did, so that each new version orphaned every session of the one before.
+fn address(route: &SessionRoute) -> (&str, Option<&str>) {
+    let url = route.base_url.as_str();
+    match url.rsplit_once('/') {
+        Some((own, version)) if url.starts_with(CLAUDE_CODE_SCHEME) && is_version(version) => {
+            (own, Some(version))
+        }
+        _ => (url, None),
+    }
+}
+
+fn is_version(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_digit())
+        && text.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+}
+
+/// The version of Claude Code that the session of `saved` began under.
+pub fn claude_code(saved: &SessionRoute) -> Option<&str> {
+    let parts = saved.policy.as_ref().map(|policy| &policy.parts);
+    let own = parts.and_then(|parts| parts.get(CLAUDE_CODE));
+    let own = own.map(String::as_str).or(address(saved).1);
+    own.filter(|version| is_version(version))
+}
+
 /// Whether a session recorded with `saved` may go on with `now`, and if not, what differs. The
 /// destination has to be the same, since the whole transcript goes there. The sandbox may be the
 /// same or certainly stricter. The profile's name is only a name. `older` are the records that
@@ -144,7 +175,7 @@ pub fn resumes(
         ("provider", saved.provider == now.provider),
         ("model", saved.model == now.model),
         ("wire API", saved.wire_api == now.wire_api),
-        ("server address", saved.base_url == now.base_url),
+        ("server address", address(saved).0 == address(now).0),
         (
             "credential source",
             saved.credential_source == now.credential_source,
@@ -164,6 +195,7 @@ pub fn resumes(
             differ.extend(
                 names
                     .into_iter()
+                    .filter(|name| *name != CLAUDE_CODE)
                     .filter(|name| before.parts.get(*name) != now.parts.get(*name))
                     .map(String::as_str),
             );
@@ -341,6 +373,8 @@ fn patterns(values: &[EnvironmentVariablePattern]) -> Vec<(String, bool)> {
 
 #[cfg(test)]
 mod tests {
+    use super::CLAUDE_CODE;
+    use super::claude_code;
     use super::earlier;
     use super::identity;
     use super::policy_digest;
@@ -353,7 +387,89 @@ mod tests {
     use codex_login::CodexAuth;
     use codex_model_provider::CHATGPT_CODEX_BASE_URL;
     use codex_protocol::models::PermissionProfile;
+    use codex_protocol::protocol::SessionPolicy;
+    use codex_protocol::protocol::SessionRoute;
     use std::sync::Arc;
+
+    fn claude(base_url: &str, version: Option<&str>) -> SessionRoute {
+        let part = |version: &str| (CLAUDE_CODE.to_string(), version.to_string());
+        SessionRoute {
+            version: super::VERSION,
+            profile: "claude".into(),
+            provider: "claude_code".into(),
+            model: "claude-haiku-5-5".into(),
+            wire_api: "claude_code_session".into(),
+            base_url: base_url.into(),
+            credential_source: "claude.ai:team:included:1".into(),
+            policy_sha256: "p".into(),
+            policy: Some(SessionPolicy {
+                sandbox: PermissionProfile::read_only(),
+                parts: version.map(part).into_iter().collect(),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_claude_session_goes_on_under_another_version_and_nowhere_else() {
+        let now = claude("claude-code://team", Some("2.2.0"));
+        // As it was saved when the address had the version, and as it is now.
+        for (saved, began) in [
+            (claude("claude-code://team/2.1.346", None), "2.1.346"),
+            (claude("claude-code://team", Some("2.1.355")), "2.1.355"),
+        ] {
+            assert_eq!(resumes(&saved, &now, &[]), Ok(()), "{began}");
+            assert_eq!(claude_code(&saved), Some(began));
+        }
+        let saved = claude("claude-code://team/2.1.346", None);
+        for url in [
+            "claude-code://other",
+            "claude-code://team/other",
+            "claude-code://team/2.1.346/other",
+            "https://team/2.1.346",
+        ] {
+            let moved = claude(url, Some("2.2.0"));
+            for (saved, now) in [(&saved, &moved), (&moved, &now)] {
+                let refused = resumes(saved, now, &[]).unwrap_err();
+                assert!(
+                    refused.contains("Changed: server address."),
+                    "{url}: {refused}"
+                );
+            }
+        }
+        type Change = fn(&mut SessionRoute);
+        let changes: [(&str, Change); 4] = [
+            ("provider", |own| own.provider = "openai".into()),
+            ("model", |own| own.model = "claude-opus-5-6".into()),
+            ("wire API", |own| own.wire_api = "chat".into()),
+            // The account is in it.
+            ("credential source", |own| {
+                own.credential_source = "claude.ai:team:included:2".into();
+            }),
+        ];
+        for (name, change) in changes {
+            let mut other = now.clone();
+            change(&mut other);
+            let refused = resumes(&saved, &other, &[]).unwrap_err();
+            assert!(refused.contains(&format!("Changed: {name}.")), "{refused}");
+        }
+        // The version is no part of any other address.
+        let server = |url: &str| SessionRoute {
+            provider: "llama".into(),
+            ..claude(url, None)
+        };
+        let refused = resumes(
+            &server("http://localhost:8080/2.1"),
+            &server("http://localhost:8080"),
+            &[],
+        );
+        assert!(refused.unwrap_err().contains("Changed: server address."));
+        assert_eq!(claude_code(&server("http://localhost:8080/2.1")), None);
+        // What is not a version is not said to anyone.
+        assert_eq!(
+            claude_code(&claude("claude-code://team", Some("\u{1b}[2J"))),
+            None
+        );
+    }
 
     #[tokio::test]
     async fn builtin_responses_distinguishes_auth_routes_without_sending_a_request()

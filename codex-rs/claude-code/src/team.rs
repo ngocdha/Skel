@@ -182,6 +182,32 @@ fn check_inventory(details: &str) -> Result<()> {
     Ok(())
 }
 
+/// The pinned version is not where its installer puts it.
+#[derive(Debug)]
+pub struct Missing(pub PathBuf);
+
+impl std::fmt::Display for Missing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Claude Code {VERSION} is not installed: there is no program {}. Install that version. \
+             A later one may stay beside it",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for Missing {}
+
+/// The pinned version under `home`. `~/.local/bin/claude` may already name a later one, which is
+/// never run.
+fn installed(home: &Path) -> Result<PathBuf> {
+    let binary = home.join(".local/share/claude/versions").join(VERSION);
+    let there = home.is_absolute() && binary.canonicalize().is_ok_and(|found| found.is_file());
+    ensure!(there, Missing(binary));
+    Ok(binary)
+}
+
 enum Source {
     Fixture(String),
     Installed(PathBuf),
@@ -204,14 +230,8 @@ impl Team {
         );
         let home =
             PathBuf::from(env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("missing home"))?);
-        let binary = home.join(".local/share/claude/versions").join(VERSION);
-        // `~/.local/bin/claude` may already name a later one. Only this one is run.
-        ensure!(
-            home.is_absolute() && binary.canonicalize().is_ok_and(|found| found.is_file()),
-            "Claude version is not installed"
-        );
         Ok(Self {
-            source: Source::Installed(binary),
+            source: Source::Installed(installed(&home)?),
             seat: None,
             policy: None,
         })
@@ -433,6 +453,22 @@ pub fn configure(cmd: &mut Command, prompt: &str, effort: &str) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_the_pinned_version_is_run_and_a_missing_one_is_named() {
+        let home = tempfile::tempdir().unwrap();
+        let versions = home.path().join(".local/share/claude/versions");
+        std::fs::create_dir_all(&versions).unwrap();
+        // Another version in its place is not taken for it.
+        std::fs::write(versions.join("9.9.9"), "").unwrap();
+        let own = versions.join(VERSION);
+        let said = installed(home.path()).unwrap_err().to_string();
+        assert!(said.contains(&own.display().to_string()), "{said}");
+        assert!(said.contains(VERSION), "{said}");
+        std::fs::write(&own, "").unwrap();
+        assert_eq!(installed(home.path()).unwrap(), own);
+        assert!(installed(Path::new("relative")).is_err());
+    }
 
     #[test]
     fn rejects_unqualified_seats_and_identity_changes() {

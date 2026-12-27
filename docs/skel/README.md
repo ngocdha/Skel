@@ -655,6 +655,8 @@ environment, the features a profile turns on, model tool support, the account an
 the [machine that commands run on](#run-commands-on-another-machine). The sandbox
 may be the same or stricter. A message names whatever else changed.
 The profile's name and `tool_output_token_limit` may change freely.
+So may the version of Claude Code that Skel is pinned to: the history is Skel's own, and
+Skel says once, as it resumes, that the session began under another one.
 The route record contains no tokens or API keys.
 
 The context window is not compared. A catalog update or a profile change can
@@ -1918,8 +1920,8 @@ by itself. Without the flag, use the offline fixtures below.
 "$agent" resume --profile claude --verified-credits-disabled THREAD_ID
 ```
 
-Skel requires the original account, organization, policy, CLI version and
-model for resume. It stores a fingerprint instead of the email and organization
+Skel requires the original account, organization, policy and
+model for resume. A session goes on after Skel moves to another Claude Code version. It stores a fingerprint instead of the email and organization
 ID. Legacy confirmation cannot override this check. Provider keys, proxy
 variables or a changed managed plugin inventory block the run, and the message names the
 variables. Resolve the
