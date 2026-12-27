@@ -11,17 +11,18 @@ use tracing_subscriber::util::SubscriberInitExt;
 #[test]
 fn refreshing_logs_preserves_captured_metadata() {
     let feedback = CodexFeedback::new();
+    let mut log = feedback.make_writer().make_writer();
     let _guard = tracing_subscriber::registry()
         .with(feedback.metadata_layer())
         .set_default();
     let thread_id = ThreadId::new();
     tracing::info!(target: FEEDBACK_TAGS_TARGET, approval_policy = "on-request");
-    feedback.report_failure("initial log\n");
+    log.write_all(b"initial log\n").unwrap();
     let mut snapshot = feedback.snapshot(Some(thread_id));
 
     // Another conversation changes the process-wide tags while log collection runs.
     tracing::info!(target: FEEDBACK_TAGS_TARGET, approval_policy = "never");
-    feedback.report_failure("flush failed\n");
+    log.write_all(b"flush failed\n").unwrap();
     snapshot.refresh_logs(&feedback);
 
     assert_eq!(

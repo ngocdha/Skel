@@ -910,16 +910,8 @@ async fn sqlite_home_defaults_to_codex_home_for_workspace_write() -> std::io::Re
     .await?;
 
     assert_eq!(
-        (
-            config.sqlite.home(),
-            config.sqlite.logs_db_path(),
-            &config.log_dir
-        ),
-        (
-            codex_home.path(),
-            codex_home.path().join("logs_2.sqlite"),
-            &codex_home.path().join("log"),
-        ),
+        (config.sqlite.home(), &config.log_dir),
+        (codex_home.path(), &codex_home.path().join("log")),
     );
     assert_eq!(config.configured_log_dir(), None);
 
@@ -927,7 +919,7 @@ async fn sqlite_home_defaults_to_codex_home_for_workspace_write() -> std::io::Re
 }
 
 #[tokio::test]
-async fn log_dir_routes_logs_without_moving_state() -> std::io::Result<()> {
+async fn log_dir_moves_logs_without_moving_state() -> std::io::Result<()> {
     let home = TempDir::new()?;
     let diagnostics = home.path().join("diagnostics").abs();
     std::fs::write(
@@ -942,13 +934,11 @@ async fn log_dir_routes_logs_without_moving_state() -> std::io::Result<()> {
     assert_eq!(
         (
             config.sqlite.home(),
-            config.sqlite.logs_db_path().parent(),
             config.log_dir.as_path(),
             config.configured_log_dir()
         ),
         (
             home.path(),
-            Some(diagnostics.as_path()),
             diagnostics.as_path(),
             Some(diagnostics.as_path())
         ),

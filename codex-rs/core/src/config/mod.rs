@@ -1102,8 +1102,6 @@ pub struct Config {
     pub sqlite: codex_state::SqliteConfig,
 
     /// Directory for log files (defaults to `$CODEX_HOME/log`).
-    /// SQLite logs use this directory only when `log_dir` is explicitly configured
-    /// and no managed `sqlite_home` requirement applies.
     pub log_dir: PathBuf,
 
     /// Settings that govern if and what will be written to `~/.codex/history.jsonl`.
@@ -4718,14 +4716,10 @@ impl Config {
             .unwrap_or_else(|| codex_home.clone());
         let enforce_delete_on_nfs =
             unsafe_enforce_sqlite_journal_mode.is_some_and(|required| required.value);
-        let mut sqlite = codex_state::SqliteConfig::from_sqlite_home_with_nfs_enforcement(
+        let sqlite = codex_state::SqliteConfig::from_sqlite_home_with_nfs_enforcement(
             sqlite_home,
             enforce_delete_on_nfs,
         );
-        let requirements = config_layer_stack.requirements_toml();
-        if cfg.log_dir.is_some() && requirements.sqlite_home.is_none() {
-            sqlite = sqlite.with_local_logs_home(log_dir.clone());
-        }
         let original_permission_profile = permission_profile.clone();
         apply_requirement_constrained_value(
             "approval_policy",

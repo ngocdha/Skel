@@ -1,7 +1,6 @@
 mod environment_accessor;
 mod exec_permission_profile_serde;
 mod find_up;
-mod local_logs;
 mod metadata_batch;
 mod nfs;
 
@@ -29,7 +28,6 @@ pub use find_up::find_nearest_ancestor_with_markers;
 pub use find_up::find_nearest_native_ancestor_with_markers;
 use futures::Stream;
 use futures::stream::BoxStream;
-pub use local_logs::LocalLogsDir;
 pub use metadata_batch::MAX_METADATA_BATCH_BYTES;
 pub use metadata_batch::MAX_METADATA_BATCH_PROBES;
 pub use metadata_batch::metadata_batch_fits;
