@@ -58,6 +58,9 @@ impl fmt::Display for RequestFailed {
 
 impl std::error::Error for RequestFailed {}
 
+/// How long a turn whose request failed gets to end by itself, before it is interrupted.
+const SETTLES: Duration = Duration::from_secs(3);
+
 /// The data of `request.retrying`, and the line at the plain prompt.
 fn retrying(e: StreamErrorEvent) -> (Value, String) {
     let mut message = e.message.clone();
@@ -508,7 +511,14 @@ impl Terminal {
                     }
                     self.emit("request.retrying", data)?;
                 }
-                EventMsg::Error(e) => return Err(RequestFailed(e.message).into()),
+                EventMsg::Error(e) => {
+                    // The turn is about to end by itself. Interrupted before that, it would tell
+                    // the model that the person stopped it on purpose.
+                    if settled(thread, counters).await {
+                        *running = false;
+                    }
+                    return Err(RequestFailed(e.message).into());
+                }
                 EventMsg::TurnComplete(e) => {
                     if let Some(error) = e.error {
                         return Err(RequestFailed(error.message).into());
@@ -545,6 +555,23 @@ impl Terminal {
 /// panic in the middle of an orderly shutdown.
 pub fn complain(text: &str) {
     let _ = writeln!(std::io::stderr(), "{}", printable(text));
+}
+
+/// Read on until a turn whose request failed has ended, and say whether it has.
+async fn settled(thread: &CodexThread, counters: &mut Counters) -> bool {
+    let end = async {
+        while let Ok(event) = thread.next_event().await {
+            counters.observe(&event.msg);
+            if matches!(
+                event.msg,
+                EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_)
+            ) {
+                return true;
+            }
+        }
+        false
+    };
+    timeout(SETTLES, end).await.unwrap_or(false)
 }
 
 /// Stop the turn if it is `running`. Unless `keep_background` is set, also

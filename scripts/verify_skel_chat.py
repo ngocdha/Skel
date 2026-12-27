@@ -69,6 +69,7 @@ CASES = (
     *HTTP_ERRORS,
     "no-headers",
     "busy-once",
+    "failed-once",
 )
 WIDE_LETTERS = "ABCDEFGH"
 RETRIED = ("unavailable", "rate-limited", "no-headers")
@@ -283,8 +284,8 @@ class ChatFixture(BaseHTTPRequestHandler):
             self.connection.settimeout(26)
             self.connection.recv(1)
             return
-        # One 429 that says nothing of when to come back, then an answer.
-        once = server.case == "busy-once" and len(server.requests) == 1
+        # One 429, then an answer: a rate limit without advice, or an empty balance.
+        once = server.case in ("busy-once", "failed-once") and len(server.requests) == 1
         if server.case in HTTP_ERRORS or once:
             self.send_response(429 if once else HTTP_ERRORS[server.case])
             if server.case == "redirect":
@@ -295,7 +296,7 @@ class ChatFixture(BaseHTTPRequestHandler):
                 self.send_header("Retry-After", "3600")
             self.send_header("Content-Type", "application/json")
             error = {"message": server.case}
-            if server.case == "spent":
+            if server.case in ("spent", "failed-once"):
                 # Moonshot's name for an empty balance. Waiting does not refill it.
                 # The length lets the body be read whole through the TLS tunnel too.
                 error["type"] = "exceeded_current_quota_error"
@@ -491,7 +492,7 @@ def check(cli, server, case, root):
         config = config.replace("max_retries = 0", "max_retries = 2")
     if case == "no-headers":
         config += "stream_idle_timeout_ms = 1000\n"
-    if case in HTTP_ERRORS or case in ("no-headers", "busy-once"):
+    if case in HTTP_ERRORS or case in ("no-headers", "busy-once", "failed-once"):
         config = config.replace("request_max_retries = 0", "request_max_retries = 1")
         config = config.replace("stream_max_retries = 0", "stream_max_retries = 3")
     if case in ("patch", "invalid-patch", "read"):
@@ -583,7 +584,9 @@ def check(cli, server, case, root):
             )
             return None
         if not resume and (
-            case in FAILURES or case in HTTP_ERRORS or case == "no-headers"
+            case in FAILURES
+            or case in HTTP_ERRORS
+            or case in ("no-headers", "failed-once")
         ):
             require(
                 proc.returncode != 0
@@ -637,7 +640,7 @@ def check(cli, server, case, root):
                     "wait for a busy server",
                     f"{server.arrivals[1] - server.arrivals[0]:.2f} s: {detail}",
                 )
-            return None
+            return events[0]["data"]["thread_id"] if case == "failed-once" else None
         require(
             proc.returncode == 0
             and kinds[-1] == "turn.completed"
@@ -700,6 +703,21 @@ def check(cli, server, case, root):
         )
         (path,) = (home / "sessions").rglob("*.jsonl")
         check_no_calls(path)
+        verify(cwd, before, fixed)
+        return
+    if case == "failed-once":
+        # The server refused. The model must not hear that the person stopped the turn.
+        require(
+            run(thread) == thread and len(server.requests) == 2, "resume", case
+        )
+        (path,) = (home / "sessions").rglob("*.jsonl")
+        said = [m for m in server.requests[-1]["messages"] if m["role"] == "user"]
+        require(
+            "turn_aborted" not in path.read_text() + str(server.requests)
+            and any(PROMPT in str(m["content"]) for m in said),
+            "a failed request was told as an interruption",
+            str(said)[:900],
+        )
         verify(cwd, before, fixed)
         return
     if thread is None:

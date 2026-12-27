@@ -1195,6 +1195,7 @@ While Skel waits, the terminal interface and the window count down, as in
 `api.example.com is busy · trying again in 28s (1/4)`. Esc ends the wait at
 once. So do Ctrl-C, SIGTERM and SIGHUP in `skel exec`. The session is saved
 either way.
+A turn that failed is not told to the model as one that you interrupted.
 
 The stock application keeps its own policy.
 
