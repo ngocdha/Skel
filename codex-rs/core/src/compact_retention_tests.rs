@@ -720,8 +720,9 @@ fn short_messages_outlive_long_pastes_and_take_nothing_from_them() {
     let long = lines("old paste", /*tokens*/ 1_100);
     let items = between_steps(vec![
         user_message(&format!("Use port {OLD_VALUE}.")),
-        user_message(&format!("Correction: port {NEW_VALUE}.")),
+        user_message("before the old paste"),
         user_message(&long),
+        user_message(&format!("Correction: port {NEW_VALUE}.")),
         user_message(CONSTRAINT),
         paste("paste one"),
         paste("paste two"),
@@ -746,12 +747,48 @@ fn short_messages_outlive_long_pastes_and_take_nothing_from_them() {
             ]
         );
         assert_eq!(texts, user_texts(&plain));
+        // Neither the long message nor what it may have corrected.
         assert!(!holds(&view, "old paste"));
         // A second pass keeps the same ones. It cuts the cut paste again by a
         // few tokens, as the ordinary budget always has.
         let again = build(&view, Some(extras));
         assert_eq!(user_texts(&again)[..3], user_texts(&view)[..3]);
         assert_eq!(user_texts(&again)[4..], user_texts(&view)[4..]);
+    }
+}
+
+/// A dropped message ends the slice, whatever it is dropped for. It may have
+/// corrected an older one, which must not come back without it.
+#[test]
+fn a_short_message_does_not_outlive_a_dropped_one_that_corrects_it() {
+    let extras = Extras::new(/*trigger*/ 60_000);
+    let notes = lines("review note", /*tokens*/ 750);
+    let long = format!("{notes}Do not use ALPHA-1 any more, deploy to BRAVO-2.\n{notes}");
+    let image: ResponseItem = serde_json::from_value(json!({
+        "type": "message",
+        "role": "user",
+        "content": [
+            {"type": "input_text", "text": "Deploy to BRAVO-2, as shown."},
+            {"type": "input_image", "image_url": "data:image/png;base64,AAAA"},
+        ],
+    }))
+    .unwrap();
+    for correction in [user_message(&long), image] {
+        let items = between_steps(vec![
+            user_message("the task"),
+            user_message("Deploy to ALPHA-1."),
+            correction,
+            user_message(CONSTRAINT),
+            user_message(&lines("paste", /*tokens*/ 25_000)),
+        ]);
+        for view in [
+            summary_view(&items, NO_FACTS, Some(extras)),
+            checkpoint_view(&items, Some(extras)),
+        ] {
+            assert!(!holds(&view, "ALPHA-1"));
+            assert!(!holds(&view, "BRAVO-2"));
+            assert!(holds(&view, CONSTRAINT));
+        }
     }
 }
 

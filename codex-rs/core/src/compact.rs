@@ -1470,9 +1470,10 @@ fn is_recorded_context(item: &ResponseItem) -> bool {
 /// active input context to `selected`, then return the selection by position.
 /// Messages already selected are kept as they are and cost nothing.
 ///
-/// Of the messages this drops, `extras` keeps the newest short ones as they are:
-/// one long paste would otherwise take every earlier rule and correction with
-/// it. They never take room from the messages chosen before them.
+/// Of the messages this drops, `extras` keeps the newest as they are, up to the
+/// first that is long, holds more than text or does not fit: one long paste
+/// would otherwise take every earlier rule and correction with it. They never
+/// take room from the messages chosen before them.
 fn select_user_messages_and_active(
     active: &ActiveInputContext<'_>,
     items: &[ResponseItemEnvelope],
@@ -1576,11 +1577,11 @@ fn select_user_messages_and_active(
         let tokens = approx_token_count(&message.message);
         let text_only = matches!(message.original, ResponseItem::Message { content, .. }
             if content.iter().all(|part| matches!(part, ContentItem::InputText { .. })));
-        if selected.contains_key(&position) || tokens > SHORT_MESSAGE_MAX_TOKENS || !text_only {
+        if selected.contains_key(&position) {
             continue;
         }
-        if tokens > remaining {
-            // An older message must not outlive the newer one that corrects it.
+        // An older message must not outlive a newer one, which may correct it.
+        if tokens > SHORT_MESSAGE_MAX_TOKENS || !text_only || tokens > remaining {
             break;
         }
         remaining -= tokens;

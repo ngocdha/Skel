@@ -32,8 +32,9 @@ const TRIGGER_SHARE: i64 = 16;
 const MESSAGES_MAX_TOKENS: usize = 5_000;
 const SUMMARIES_MAX_TOKENS: usize = 16_000;
 
-/// A longer message that the ordinary budget drops stays dropped. It is more
-/// often a paste than a rule or a correction.
+/// A longer message that the ordinary budget drops stays dropped, and so does
+/// every message before it. It is more often a paste than a rule, but it may
+/// correct what came before.
 pub(crate) const SHORT_MESSAGE_MAX_TOKENS: usize = 1_000;
 
 impl Extras {
