@@ -676,7 +676,10 @@ record. Skel compares the provider, model, wire API, base URL and credential
 source before replay. It also compares project trust, approvals, the command
 environment, the features a profile turns on, model tool support, the account and
 the [machine that commands run on](#run-commands-on-another-machine). The sandbox
-may be the same or stricter. A message names whatever else changed.
+may be the same or stricter. The approval policy may be the same or one that
+asks more: `never`, then `on-request`, then `untrusted`. A granular policy has
+no place in that order and has to stay as it was. A message names whatever else
+changed.
 The profile's name and `tool_output_token_limit` may change freely.
 The route record contains no tokens or API keys.
 

@@ -517,7 +517,6 @@ def check_resume(cli, server, other):
             base.replace(f":{server.server_port}/", f":{other.server_port}/"),
             base.replace('"responses"', '"chat"'),
             base.replace('"read-only"', '"workspace-write"'),
-            base.replace('"never"', '"on-request"'),
             "allow_login_shell = false\n" + base,
         ):
             run(changed, thread, confirm=True, error=mismatch)
@@ -525,10 +524,12 @@ def check_resume(cli, server, other):
         require(
             path.read_text() == original, "resume", "rejected resume changed history"
         )
-        # Neither the profile's name nor the size of a tool's output is part of the route.
+        # Neither the profile's name nor the size of a tool's output is part of the
+        # route, and approvals may come to ask more.
         for changed, name in (
             (base, "alias"),
             ("tool_output_token_limit = 4000\n" + base, "freehand"),
+            (base.replace('"never"', '"on-request"'), "freehand"),
         ):
             require(run(changed, thread, profile=name) == thread, "harmless change", name)
             path.write_text(original)
@@ -540,6 +541,14 @@ def check_resume(cli, server, other):
             "failed to restore history",
         )
         path.write_text(original)
+        # A session that asked more does not go on with a profile that asks less.
+        parts = route["policy"]["parts"]
+        require(parts["approval policy"] == '"never"', "route metadata", parts)
+        parts["approval policy"] = '"on-request"'
+        path.write_text(json.dumps(header) + "\n" + suffix)
+        less = "Changed: approval policy, which does not certainly ask more"
+        run(base, thread, confirm=True, error=less)
+        parts["approval policy"] = '"never"'
         route["version"] += 1
         path.write_text(json.dumps(header) + "\n" + suffix)
         run(base, thread, confirm=True, error="another version of Skel")

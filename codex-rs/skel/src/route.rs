@@ -33,6 +33,12 @@ const VERSION: u32 = 3;
 const PLACE: &str = "execution environment";
 /// A session without one has no tools.
 const NOWHERE: &str = "none";
+/// When a command waits for the person's yes, as a person is told of it.
+const APPROVALS: &str = "approval policy";
+/// The approval policies by how much they ask, the least first. `on-failure` is in records of
+/// versions that had it. A granular policy asks for some things and refuses others unasked, so it
+/// has no place among them.
+const ASKS: [&str; 4] = ["never", "on-failure", "on-request", "untrusted"];
 /// The window that every unlisted model had while version 1 was written.
 const UNLISTED_WINDOW: i64 = 272_000;
 
@@ -119,7 +125,7 @@ fn parts(
     let sockets = crate::config::allows_unix_sockets(config)?;
     Ok([
         ("project trust", trust),
-        ("approval policy", approvals),
+        (APPROVALS, approvals),
         ("command environment", shell),
         ("features", features.join(" ")),
         ("model tools", tools),
@@ -131,10 +137,21 @@ fn parts(
     .into())
 }
 
+/// Whether the approval policy `now` certainly asks the person more than `before` did, both as a
+/// session records them.
+fn asks_more(before: &str, now: &str) -> bool {
+    let place = |policy: &str| {
+        let name: String = serde_json::from_str(policy).ok()?;
+        ASKS.iter().position(|own| *own == name)
+    };
+    matches!((place(before), place(now)), (Some(before), Some(now)) if now > before)
+}
+
 /// Whether a session recorded with `saved` may go on with `now`, and if not, what differs. The
 /// destination has to be the same, since the whole transcript goes there. The sandbox may be the
-/// same or certainly stricter. The profile's name is only a name. `older` are the records that
-/// earlier versions wrote for `now`.
+/// same or certainly stricter, and the approval policy the same or one that certainly asks more.
+/// The profile's name is only a name. `older` are the records that earlier versions wrote for
+/// `now`.
 pub fn resumes(
     saved: &SessionRoute,
     now: &SessionRoute,
@@ -161,12 +178,16 @@ pub fn resumes(
                 differ.push("sandbox, which is not certainly stricter");
             }
             let names: BTreeSet<&String> = before.parts.keys().chain(now.parts.keys()).collect();
-            differ.extend(
-                names
-                    .into_iter()
-                    .filter(|name| before.parts.get(*name) != now.parts.get(*name))
-                    .map(String::as_str),
-            );
+            for name in names {
+                match (before.parts.get(name), now.parts.get(name)) {
+                    (before, now) if before == now => {}
+                    (Some(before), Some(now)) if name == APPROVALS && asks_more(before, now) => {}
+                    (Some(_), Some(_)) if name == APPROVALS => {
+                        differ.push("approval policy, which does not certainly ask more");
+                    }
+                    _ => differ.push(name),
+                }
+            }
         }
         (1 | 2, _, now) => {
             // Those versions ran everything on this machine.
@@ -353,6 +374,8 @@ mod tests {
     use codex_login::CodexAuth;
     use codex_model_provider::CHATGPT_CODEX_BASE_URL;
     use codex_protocol::models::PermissionProfile;
+    use codex_protocol::protocol::AskForApproval;
+    use codex_protocol::protocol::GranularApprovalConfig;
     use std::sync::Arc;
 
     #[tokio::test]
@@ -438,6 +461,77 @@ mod tests {
         assert_eq!(resumes(&writes, &reads, &[]), Ok(()));
         let refused = resumes(&reads, &writes, &[]).unwrap_err();
         assert!(refused.contains("Changed: sandbox"), "{refused}");
+        // A policy that asks more may follow one that asks less, and not the other way round.
+        let asks = |policy| -> anyhow::Result<_> {
+            let mut config = config.clone();
+            config.permissions.approval_policy.set(policy)?;
+            identity(&config, &profile, &info, &key, None)
+        };
+        let granular = AskForApproval::Granular(GranularApprovalConfig {
+            sandbox_approval: true,
+            rules: true,
+            skill_approval: true,
+            request_permissions: true,
+            mcp_elicitations: true,
+        });
+        let never = asks(AskForApproval::Never)?;
+        let request = asks(AskForApproval::OnRequest)?;
+        let untrusted = asks(AskForApproval::UnlessTrusted)?;
+        let granular = asks(granular)?;
+        let order = [&never, &request, &untrusted];
+        for (less, before) in order.iter().enumerate() {
+            for (more, now) in order.iter().enumerate() {
+                let resumed = resumes(before, now, &[]);
+                match less <= more {
+                    true => assert_eq!(resumed, Ok(()), "{less} to {more}"),
+                    false => {
+                        let refused = resumed.unwrap_err();
+                        let told = "Changed: approval policy, which does not certainly ask more.";
+                        assert!(refused.contains(told), "{less} to {more}: {refused}");
+                    }
+                }
+            }
+            // One with parts of its own has no place in the order, in either direction.
+            for (before, now) in [(*before, &granular), (&granular, *before)] {
+                let refused = resumes(before, now, &[]).unwrap_err();
+                assert!(refused.contains("Changed: approval policy"), "{refused}");
+            }
+        }
+        assert_eq!(resumes(&granular, &granular, &[]), Ok(()));
+        // Asking more lets nothing else through.
+        let mut moved = request.clone();
+        moved.base_url = "https://other.invalid".into();
+        let refused = resumes(&never, &moved, &[]).unwrap_err();
+        assert!(refused.contains("Changed: server address."), "{refused}");
+        let mut looser = config.clone();
+        looser
+            .permissions
+            .approval_policy
+            .set(AskForApproval::OnRequest)?;
+        looser
+            .permissions
+            .set_permission_profile(PermissionProfile::workspace_write())?;
+        let looser = identity(&looser, &profile, &info, &key, None)?;
+        let mut strict = config.clone();
+        strict
+            .permissions
+            .approval_policy
+            .set(AskForApproval::Never)?;
+        strict
+            .permissions
+            .set_permission_profile(PermissionProfile::read_only())?;
+        let strict = identity(&strict, &profile, &info, &key, None)?;
+        let refused = resumes(&strict, &looser, &[]).unwrap_err();
+        assert!(refused.contains("Changed: sandbox"), "{refused}");
+        assert!(!refused.contains("approval policy"), "{refused}");
+        // A record that an older Skel wrote names a policy that is one no more.
+        assert!(super::asks_more("\"never\"", "\"on-failure\""));
+        assert!(super::asks_more("\"on-failure\"", "\"on-request\""));
+        assert!(!super::asks_more("\"on-request\"", "\"on-failure\""));
+        assert!(!super::asks_more("\"never\"", "\"never\""));
+        assert!(!super::asks_more("\"never\"", "\"always\""));
+        assert!(!super::asks_more("never", "untrusted"));
+        assert!(!super::asks_more("\"never\"", "{\"granular\":{}}"));
         // Another machine and another server are told by name.
         let refused = resumes(&api, &away, &[]).unwrap_err();
         assert!(
