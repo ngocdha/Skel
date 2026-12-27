@@ -1929,6 +1929,54 @@ def project(start):
     s.leave()
 
 
+def read_only(start):
+    """Shift+Tab stops every change from the next turn on, and takes that back."""
+
+    def offered(request):
+        return {tool.get("name") for tool in request["tools"]}
+
+    writes = {"apply_patch", "request_permissions"}
+    s = start(
+        [
+            run("echo one > one.txt"),
+            "Wrote.",
+            run("echo two > two.txt", "call_2"),
+            "Could not.",
+            run("echo three > three.txt", "call_3"),
+            "Wrote again.",
+        ]
+    )
+    s.until(READY, "edits this folder")
+    s.say("write")
+    s.until("Wrote.", OVER)
+    require((s.cwd / "one.txt").exists(), "the profile lets it write")
+    require("apply_patch" in offered(s.server.requests[-1]), "no patch tool")
+    s.key("\x1b[Z")
+    s.until("Read-only from here on", "read-only · changes nothing")
+    s.forget()
+    s.say("write more")
+    s.until("Could not.", OVER)
+    require(not (s.cwd / "two.txt").exists(), "a read-only turn wrote a file")
+    last = s.server.requests[-1]
+    require(not writes & offered(last), f"read-only offers {offered(last)}")
+    require("Read-only file system" in json.dumps(last["input"]), "the command was not stopped")
+    s.say("/status")
+    s.until("shift+tab turns it off", "commands change no file")
+    # Typed, it does the same as the key.
+    s.say("/read-only")
+    s.until("Read-only is off", "edits this folder")
+    s.forget()
+    s.say("once more")
+    s.until("Wrote again.", OVER)
+    require((s.cwd / "three.txt").exists(), "writing did not come back")
+    require("apply_patch" in offered(s.server.requests[-1]), "the patch tool did not come back")
+    s.leave()
+    # A session that begins so says it, in as many words as the row has room for.
+    s = start(["Unused."], arguments=("--read-only",))
+    s.until(READY, "read-only · ", "shift+tab turns it off")
+    s.leave()
+
+
 CASES = {
     case.__name__: case
     for case in (
@@ -1977,6 +2025,7 @@ CASES = {
         drafted,
         edits,
         effort,
+        read_only,
         processes,
         left_behind,
         anew,

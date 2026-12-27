@@ -934,9 +934,8 @@ async fn session(
         &profile,
         resume,
         interface.then_some(watcher),
-        confirm_legacy_route,
         subscription,
-        (wanted, args.visitor, take_over),
+        (wanted, args.visitor, take_over, confirm_legacy_route),
         Guards {
             mode: mode.clone(),
             read_only: args.read_only,
@@ -1421,9 +1420,13 @@ async fn start(
     profile: &ProfileV2Name,
     resume: Option<Resume>,
     watcher: Option<preview::Watcher>,
-    confirm_legacy_route: bool,
     subscription: Option<String>,
-    (wanted, visitor, take_over): (Option<ThreadId>, Option<Uuid>, bool),
+    (wanted, visitor, take_over, confirm_legacy_route): (
+        Option<ThreadId>,
+        Option<Uuid>,
+        bool,
+        bool,
+    ),
     guards: Guards,
 ) -> anyhow::Result<Started> {
     let interface = watcher.is_some();

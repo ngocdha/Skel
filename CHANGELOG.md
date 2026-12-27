@@ -2,6 +2,55 @@
 
 ## Unreleased
 
+- **`--read-only` makes a run change nothing, and Shift+Tab does it in the terminal interface.**
+  Asked only to look, a small model sometimes edited files, and the advice was to switch profiles.
+  Now [one option](docs/skel/exec.md#read-only) holds whatever the profile allows: commands have
+  nowhere to write and no network, nothing is asked, no rule and no earlier yes lets a command out of
+  its sandbox, and the model is offered neither `apply_patch` nor `request_permissions`. It is for
+  the run alone, so the session resumes with or without it. In the interface Shift+Tab or
+  `/read-only` turns it on and off between turns, and in the desktop window Ctrl+Shift+R. The
+  window protocol is now 3, so `skel` and `skel-desktop` have to be of the same build. Two edits to
+  Core: `sandbox_override_for_first_attempt` takes whether the session is confined, and the
+  orchestrator does not run a confined command again outside the sandbox.
+- **A session can have ceilings: `--max-requests`, `--max-tokens` and `--max-spend`.** A run that
+  nobody watches could send requests for as long as its server took them. Skel now checks
+  [before each request](docs/skel/exec.md#ceilings) and sends no more at a ceiling. An unattended
+  run then ends with `turn.limited` and exit code 4. Tokens and money count for the whole session,
+  and the same settings can stand under `[skel]` in a profile. **Skel knows no prices**: the model
+  catalog holds none, so a ceiling on spending counts with `[skel.price]` in the profile and is
+  refused without it.
+- **`skel exec` prints the answer, and only `--json` writes JSON lines.** Until now `exec` and a
+  prompt that was piped in wrote JSON lines without the option. **A script that reads them has to
+  add `--json`.** Without it stdout has the answer alone, and stderr what happened on the way.
+- **The exit code says how far a run came.** 2 now also means that Skel refused to begin: the
+  arguments, the settings, a policy, or a session that cannot be resumed. Nothing was sent to a
+  model then. Such a start exited with 1 before, which stays for what fails after the run began.
+  3 is for an approval or an answer that nobody gave, and 4 for a ceiling. The
+  [table](docs/skel/exec.md#exit-codes) has them all.
+- `skel init` writes a profile for a model server that runs on this device, with the model it has
+  loaded and its context size. It replaces copying and editing `local.config.toml`.
+- `skel doctor` checks the settings files, the sandbox, your model servers and where keys are kept,
+  and exits with 1 if a check failed. Neither command uses a token, sends a key or contacts a hosted
+  service. Both warn of a key written into a settings file, and of a key file or login that others
+  on the machine can read. A Skel home that is newly made is readable by you alone.
+- **Old sessions and worktrees can be cleaned up.** `skel sessions prune` lists sessions last used
+  more than 30 days ago, what ended ones left behind, and the worktrees Skel made that no session
+  needs. `--apply` removes them, and `--branches` also deletes merged branches. A session that runs
+  and a worktree with uncommitted work or a commit on no branch stay. Until now Skel never deleted a
+  worktree, and without `--apply` it still does not.
+- **A session can be exported.** `skel sessions export ID --patch` writes what it changed for
+  `git apply`, and `--trace` its record for a bug report, without recognized keys, your folders,
+  your user name and the machine's. The conversation stays in it, so read it before you send it.
+- CI fails if the desktop window, WezTerm or anything else from outside `codex-rs` becomes part of
+  what `skel` is built from, if one of the three Stateright models is gone, and if a fixture script
+  checked nothing.
+- A [release workflow](docs/skel/release.md#publish-a-release) builds, tests and publishes binaries
+  with checksums for Linux x86-64 and macOS arm64 when a version tag is pushed. It has not run yet.
+- Skel formally stopped following upstream Codex. It takes only
+  [selected security fixes](docs/skel/upstream.md).
+- The plan, the history, the two assessments and the upstream README moved from the root into
+  `docs/`.
+
 - **A crash in the middle of a patch no longer damages the file, on Linux.** `apply_patch` writes
   the new text to a temporary file beside the file, syncs it and gives it the file's name, so the
   file is the old one or the new one. A recorded result now means that the change is on disk. Some
