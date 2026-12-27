@@ -104,7 +104,7 @@ const OWN: [Feature; 4] = [
     Feature::SkelCheckpoint,
     Feature::SkelFromStep,
 ];
-/// The most tokens of tool output that a project may ask for when your own settings name no more.
+/// The most tokens of tool output that a project may ask for when your own settings name none.
 /// Every limit stopped here until 27 December 2026.
 const PROJECT_OUTPUT_TOKENS: usize = 10_000;
 const DEVICE_DISABLED: &[Feature] = &[Feature::SystemProxyFallback, Feature::RespectSystemProxy];
@@ -1253,9 +1253,9 @@ fn refuse_project_permissions(
 }
 
 /// Hold a project's `tool_output_token_limit` to `own`, the person's, or to
-/// [`PROJECT_OUTPUT_TOKENS`] if that is more. A larger one costs money with every request.
+/// [`PROJECT_OUTPUT_TOKENS`] if they set none. A larger one costs money with every request.
 fn cut_project_output(config: &mut Config, own: Option<usize>) {
-    let most = own.unwrap_or_default().max(PROJECT_OUTPUT_TOKENS);
+    let most = own.unwrap_or(PROJECT_OUTPUT_TOKENS);
     if let Some(limit) = config.tool_output_token_limit
         && limit > most
     {
@@ -2141,8 +2141,17 @@ base_url = "http://127.0.0.1:9999/v1"
         let temp = tempfile::tempdir()?;
         let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
         let (home, work) = (root.join("home"), root.join("work"));
+        let sub = work.join("sub");
         std::fs::create_dir_all(&home)?;
-        std::fs::create_dir_all(work.join(".codex"))?;
+        for folder in [&work, &sub] {
+            std::fs::create_dir_all(folder.join(".codex"))?;
+        }
+        // Trust covers a subfolder only through a real repository.
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&work)
+            .status()?;
+        assert!(git.success());
         std::fs::write(
             home.join("config.toml"),
             format!("[projects.'{}']\ntrust_level = 'trusted'\n", work.display()),
@@ -2154,8 +2163,11 @@ base_url = "http://127.0.0.1:9999/v1"
         for (own, project, expected, cut) in [
             (None, huge, Some(10_000), true),
             (Some(50_000), huge, Some(50_000), true),
-            (Some(2_000), huge, Some(10_000), true),
+            (Some(2_000), Some(700_000), Some(2_000), true),
+            (Some(2_000), Some(2_001), Some(2_000), true),
+            (None, Some(700_000), Some(10_000), true),
             (None, Some(10_001), Some(10_000), true),
+            (None, Some(2_000), Some(2_000), false),
             (None, Some(10_000), Some(10_000), false),
             (Some(50_000), Some(2_000), Some(2_000), false),
             (Some(50_000), Some(50_000), Some(50_000), false),
@@ -2168,40 +2180,43 @@ base_url = "http://127.0.0.1:9999/v1"
                     format!("tool_output_token_limit = {n}\n")
                 })
             };
-            let file = work.join(".codex/config.toml");
             // Claude's route refuses more than 100,000 of your own, and a project's is cut first.
             for (profile, text) in [("claude", claude), ("studio", studio.as_str())] {
-                let case = format!("{profile}: {own:?} {project:?}");
                 std::fs::write(
                     home.join(format!("{profile}.config.toml")),
                     format!("{}{text}", line(own)),
                 )?;
-                std::fs::write(&file, line(project))?;
                 let load = async || {
                     Box::pin(load(
                         home.clone(),
                         profile.parse()?,
                         Arg0DispatchPaths::default(),
                         true,
-                        Some(work.to_path_buf()),
+                        Some(sub.to_path_buf()),
                     ))
                     .await
                 };
-                let config = load().await?;
-                assert_eq!(config.tool_output_token_limit, expected, "{case}");
-                let warnings = config.startup_warnings;
-                let told: Vec<_> = warnings
-                    .iter()
-                    .filter(|warning| warning.contains("tool_output_token_limit"))
-                    .collect();
-                assert_eq!(told.len(), usize::from(cut), "{case}: {told:?}");
-                if let (Some(told), Some(expected)) = (told.first(), expected) {
-                    let to = format!("was cut to {expected}. Only your own settings");
-                    assert!(told.contains(&to), "{told}");
+                // A command can write the folder below the top, where nothing protects it.
+                for folder in [&work, &sub] {
+                    let file = folder.join(".codex/config.toml");
+                    let case = format!("{profile}: {own:?} {project:?} {}", file.display());
+                    std::fs::write(&file, line(project))?;
+                    let config = load().await?;
+                    assert_eq!(config.tool_output_token_limit, expected, "{case}");
+                    let warnings = config.startup_warnings;
+                    let told: Vec<_> = warnings
+                        .iter()
+                        .filter(|warning| warning.contains("tool_output_token_limit"))
+                        .collect();
+                    assert_eq!(told.len(), usize::from(cut), "{case}: {told:?}");
+                    if let (Some(told), Some(expected)) = (told.first(), expected) {
+                        let to = format!("was cut to {expected}. Only your own settings");
+                        assert!(told.contains(&to), "{told}");
+                    }
+                    std::fs::remove_file(&file)?;
                 }
-                std::fs::remove_file(&file)?;
                 let config = load().await?;
-                assert_eq!(config.tool_output_token_limit, own, "{case}");
+                assert_eq!(config.tool_output_token_limit, own, "{profile}");
             }
         }
         Ok(())
