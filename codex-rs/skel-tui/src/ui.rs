@@ -684,6 +684,17 @@ fn run(
                     break;
                 }
                 Some(Action::Copy(text)) => own.send(Down::Copy(text)),
+                // One from before files would end at a message that it does not know.
+                Some(Action::Write { .. }) if !own.look.files => app.refuse(
+                    "the Skel in this terminal is from before /copy FILE · come back with a \
+                     newer one"
+                        .into(),
+                    now,
+                ),
+                Some(Action::Write { text, to }) => {
+                    let host = app.session.via.clone();
+                    own.send(Down::Write { text, to, host });
+                }
                 Some(Action::Editor) => {
                     let text = app.lend();
                     own.hand_over(&mut app, Down::Editor(text));
@@ -741,7 +752,7 @@ fn told(app: &mut App, port: &mut Port, up: Up, now: Instant) -> Option<Action> 
             }
         }
         Up::Copied(notice) => match notice.split(' ').next() {
-            Some("copied") => app.done(notice, now),
+            Some("copied" | "wrote") => app.done(notice, now),
             Some("sent") => app.notice(notice, now),
             _ => app.refuse(notice, now),
         },

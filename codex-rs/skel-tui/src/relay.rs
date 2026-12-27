@@ -3,9 +3,11 @@
 
 use std::io;
 use std::io::Write as _;
+use std::path::PathBuf;
 
 use crate::attention;
 use crate::clipboard;
+use crate::file;
 use crate::style::Paint;
 use crate::terminal;
 use crate::wire::Down;
@@ -41,6 +43,7 @@ pub(crate) fn take() -> io::Result<Taken> {
             ascii: attention::garbles(env),
             tmux: env("TMUX").is_some_and(|set| !set.is_empty()),
             links: attention::links(env),
+            files: true,
         },
         late: !ground.answered,
     })
@@ -74,6 +77,17 @@ pub(crate) fn show(downs: impl Iterator<Item = Down>, up: &dyn Fn(Up) -> bool) -
             Down::Copy(text) => {
                 let env = |name: &str| std::env::var(name).ok();
                 let told = clipboard::copy(&text, &env, &clipboard::runs, &terminal::say);
+                up(Up::Copied(told));
+            }
+            Down::Write { text, to, host } => {
+                let home = std::env::var_os("HOME").map(PathBuf::from);
+                let told = file::write(
+                    &text,
+                    &to,
+                    host.as_deref(),
+                    std::env::current_dir().ok().as_deref(),
+                    home.as_deref(),
+                );
                 up(Up::Copied(told));
             }
             Down::Editor(text) => {

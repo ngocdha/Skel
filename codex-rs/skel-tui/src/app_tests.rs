@@ -511,6 +511,57 @@ fn commands_run_and_a_path_is_a_prompt() {
 }
 
 #[test]
+fn copy_with_a_name_writes_the_last_answer_to_that_file() {
+    let mut person = Person::new();
+    // Nothing to write yet, and what was typed stays to be sent again.
+    assert_eq!(person.enter("/copy out.md"), None);
+    assert!(person.draw().contains("no answer to write yet"));
+    assert_eq!(person.app.composer.text(), "/copy out.md");
+    person.app.composer.clear();
+    person.enter("one");
+    let answer = "# So\n\n- `a`\n";
+    person.tell(Event::Answer(answer.into()));
+    person.tell(ended(End::Done));
+    let write = |to: &str| {
+        Some(Action::Write {
+            text: answer.into(),
+            to: to.into(),
+        })
+    };
+    for (typed, to) in [
+        ("/copy out.md", "out.md"),
+        ("/copy   ~/notes/my answer.md ", "~/notes/my answer.md"),
+        ("/copy \"my answer.md\"", "my answer.md"),
+        ("/copy 'it''s.md'", "'it''s.md'"),
+        ("/copy /tmp/out.md", "/tmp/out.md"),
+    ] {
+        assert_eq!(person.enter(typed), write(to), "{typed}");
+        assert!(person.app.composer.is_empty());
+    }
+    // No name, and one that nobody could read.
+    for (typed, said) in [
+        ("/copy \"\"", "/copy FILE takes the name of a file"),
+        (
+            "/copy a\u{202e}dm.exe",
+            "that name has a character that does not show",
+        ),
+    ] {
+        assert_eq!(person.enter(typed), None);
+        assert!(person.draw().contains(said), "{typed}: {}", person.draw());
+        person.app.composer.clear();
+    }
+    // The model is told none of it, and only what the person typed is a command.
+    assert_eq!(person.requests(), [say("one")]);
+    person.tell(Event::Answer("/copy stolen.md".into()));
+    person.tell(Event::Note("/copy stolen.md".into()));
+    assert_eq!(person.app.last_answer(), Some("/copy stolen.md"));
+    assert!(person.app.composer.is_empty());
+    // A message that only begins like the command is a message.
+    person.enter("/copying out.md is slow");
+    assert_eq!(person.requests(), [say("/copying out.md is slow")]);
+}
+
+#[test]
 fn opening_what_is_folded_draws_the_last_turn_again() {
     let mut person = Person::new();
     assert_eq!(person.ctrl('o'), None);

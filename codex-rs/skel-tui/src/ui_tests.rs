@@ -111,6 +111,11 @@ impl Terminal {
     }
 
     fn here(&self) {
+        self.here_as(true);
+    }
+
+    /// Says that it is ready, as a Skel that knows `/copy FILE` or one from before it.
+    fn here_as(&self, files: bool) {
         self.up(Up::Here(Look {
             size: (80, 30),
             typed: String::new(),
@@ -123,6 +128,7 @@ impl Terminal {
             ascii: false,
             tmux: false,
             links: false,
+            files,
         }));
     }
 
@@ -714,4 +720,48 @@ fn a_card_waits_to_be_seen_again_after_the_shell_had_the_terminal() {
     assert!(hosted.asked.try_recv().is_err());
     terminal.key('1');
     assert!(matches!(hosted.next(), Request::Answer { allow: true, .. }));
+}
+
+#[test]
+fn a_file_is_written_by_a_terminal_that_knows_how() {
+    let hosted = Hosted::new(true);
+    let terminal = hosted.terminal();
+    terminal.shows("/ commands ·");
+    hosted.ui.send(Event::Answer("**So.**".into()));
+    terminal.enter("/copy notes/out.md");
+    let write = terminal.until(|down| matches!(down, Down::Write { .. }));
+    let (text, to) = ("**So.**".to_string(), "notes/out.md".to_string());
+    let host = None;
+    assert_eq!(write, Down::Write { text, to, host });
+    // What came of it is the terminal's to say, and is shown as text.
+    terminal.up(Up::Copied(
+        "wrote the last answer to ~/a\u{1b}]52;c;eA==\u{7}.md, 7 characters".into(),
+    ));
+    terminal.shows("✓ wrote the last answer to ~/a\\u{1b}]52;c;eA==\\u{7}.md, 7 characters");
+    terminal.up(Up::Copied("not written: ~/out.md is there already".into()));
+    terminal.shows("not written: ~/out.md is there already");
+}
+
+/// A Skel from before `/copy FILE` would end at the message, and its person would be told that
+/// the session's process is gone.
+#[test]
+fn a_terminal_from_before_files_is_not_sent_one() {
+    let hosted = Hosted::new(true);
+    let terminal = hosted.comes(false);
+    terminal.here_as(false);
+    terminal.shows("/ commands ·");
+    hosted.ui.send(Event::Answer("So.".into()));
+    terminal.enter("/copy out.md");
+    let mut sent = vec![];
+    terminal.until(|down| {
+        sent.push(matches!(down, Down::Write { .. }));
+        matches!(down, Down::Frame { text, .. } if text.contains("is from before /copy FILE"))
+    });
+    assert!(!sent.contains(&true));
+    // It copies as before.
+    terminal.enter("/copy");
+    assert_eq!(
+        terminal.until(|down| matches!(down, Down::Copy(_))),
+        Down::Copy("So.".into())
+    );
 }

@@ -242,7 +242,8 @@ editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
 | `/effort` | How hard the model thinks, from the next message on. `/effort low` chooses without the list. Only on the Responses routes, for a model whose levels are known or whose profile names an effort, and with the [`claude` profile](#use-claude-code), which takes low, medium and high. A resumed session keeps the choice until the profile's own effort is changed. `exec`, `--json` and `--plain` go by the profile. |
 | `/ps` | The commands in the background. Enter shows what one printed last, and Ctrl+X stops it. |
 | `/open` | What was folded, the newest first. Enter prints it whole. |
-| `/copy` | Copy the last answer. Over SSH your terminal is asked to take it, which some refuse, so paste to check. |
+| `/copy` | Copy the last answer, as the model wrote it. Over SSH, or where no clipboard tool works (on Linux `wl-copy`, `xclip` or `xsel`), your terminal is asked to take it, which some refuse, so paste to check. A terminal is sent at most 100,000 bytes. |
+| `/copy FILE` | Write the last answer to a new file. The name starts at the folder you started Skel in, and `~/` is your home. A file that is there is never replaced. Only you can ask for this: it is a command you type, and no model's tool. |
 | `/compact` | Make room: a summary replaces the older conversation. Ctrl+O shows it. What you send meanwhile waits until it is done. |
 | `/new` | Leave this session and begin an empty one here, with the same profile and folder. Not in a session that can detach, over SSH, or with the `chatgpt` and `claude` profiles. |
 | `/detach` | Leave a session that can detach, which goes on. |
@@ -440,7 +441,8 @@ terminal.
 - **The environment stays** as it was at the start. After a new SSH login a
   forwarded agent has another socket, so `git push` over it can fail.
 - **Updates.** A session goes on with the Skel it was started with. A newer one
-  that cannot show it says so and leaves it running.
+  that cannot show it says so and leaves it running. `/copy FILE` needs both to
+  know it, and says so where one does not.
 - **Logout.** A system with `KillUserProcesses=yes` in `logind.conf` ends the
   session with your login. Start it with `systemd-run --user --scope` there.
 
@@ -488,6 +490,8 @@ runs twice and no prompt is sent twice.
   there, and nothing is copied.
 - **Attestations** such as `--verified-chatgpt-account` are for the account on
   the other machine. They are sent again with each connection.
+- **`/copy FILE`** writes on the other machine, from your home there, and says
+  so. `scp HOST:FILE .` brings it here. `/copy` alone asks your own terminal.
 - **To end a session there** use `skel --ssh HOST stop [ID]`. `exec`, `--json`
   and `--plain` are not for `--ssh`. Use `ssh HOST skel …`.
 

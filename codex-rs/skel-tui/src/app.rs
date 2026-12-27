@@ -61,6 +61,11 @@ const TALL: usize = 18;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Copy(String),
+    /// The text goes into the file of this name, on the terminal's side.
+    Write {
+        text: String,
+        to: String,
+    },
     Editor,
     Suspend,
     /// The turn's blocks are drawn again on an empty screen.

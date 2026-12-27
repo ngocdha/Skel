@@ -6,6 +6,7 @@ is contacted.
 """
 
 import argparse
+import base64
 import contextlib
 import fcntl
 import json
@@ -740,6 +741,75 @@ def hostile(start):
     s.until(FAILED)
     s.say("once more")
     s.until("Still here.")
+    s.leave()
+    s.clean()
+
+
+def copied(start):
+    """Without a clipboard tool the terminal is asked, and `/copy FILE` writes a new file."""
+    answer = f"# Notes\n\n- `a.txt` has **one** line\n\n{HOSTILE}"
+    long = "word " * 20_001
+    s = start([answer, long])
+    s.close()
+    # Tools that are there and fail, so that the machine's own are never run.
+    tools = s.cwd.parent / "tools"
+    tools.mkdir()
+    for name in ("wl-copy", "xclip", "xsel", "pbcopy"):
+        (tools / name).write_text("#!/bin/sh\nexit 1\n")
+        (tools / name).chmod(0o755)
+    # A folder whose name is someone else's text is where the terminal is.
+    odd = s.cwd / "odd \x1b]52;c;eA==\x07\x1b[2J"
+    odd.mkdir()
+    path = f"{tools}{os.pathsep}{s.env['PATH']}"
+    s = start([answer, long], env={"PATH": path}, cwd=odd)
+    s.until(READY)
+    s.say("/copy out.md")
+    s.until("no answer to write yet")
+    s.key("\x15")
+    s.pump(0.3)
+    s.say("go")
+    s.until("a.txt has one line", OVER)
+    s.forget()
+    s.say("/copy")
+    s.until("sent to your terminal · paste to check · none of these works (")
+    # The answer is base64 in the one sequence that is not the interface's own.
+    asked = b"\x1b]52;c;" + base64.b64encode(answer.encode()) + b"\x07"
+    require(s.raw.count(asked) == 1, f"the terminal was not asked: {s.raw[-300:]!r}")
+    s.raw = s.raw.replace(asked, b"")
+    require(b"\x1b]52" not in s.raw, "another clipboard sequence")
+    s.say("/copy out.md")
+    count = len(answer)
+    # The folder's name is shown as text, never sent as it is.
+    shown = "~/work/odd \\u{1b}]52;c;eA==\\u{7}\\u{1b}[2J/out.md"
+    s.until(f"wrote the last answer to {shown}, {count} characters")
+    require((odd / "out.md").read_text() == answer + "\n", "not the answer's source")
+    s.forget()
+    s.say("/copy out.md")
+    s.until("out.md is there already")
+    require((odd / "out.md").read_text() == answer + "\n", "the file was replaced")
+    home = Path(s.env["HOME"])
+    (home / "mine.md").write_text("mine")
+    s.say("/copy ~/mine.md")
+    s.until("not written: ~/mine.md is there already")
+    require((home / "mine.md").read_text() == "mine", "a file was replaced")
+    s.say("/copy ~/kept.md")
+    s.until(f"wrote the last answer to ~/kept.md, {count} characters")
+    require((home / "kept.md").read_text() == answer + "\n", "not in the home")
+    s.say("/copy none/out.md")
+    s.until("not written: there is no folder ")
+    # What is too long for a terminal has the file as its way out.
+    s.say("more")
+    s.until("word word", OVER)
+    s.forget()
+    s.say("/copy")
+    s.until("could not copy: none of these works (", "· /copy FILE writes it to a file")
+    require(b"\x1b]52" not in s.raw, "a long answer was sent to the terminal")
+    s.say("/copy long.md")
+    s.until(f"long.md, {len(long)} characters")
+    require((odd / "long.md").read_text() == long + "\n", "not the long answer")
+    # The model was told none of it.
+    said = [i["content"][0]["text"] for i in s.sent("message") if i["role"] == "user"]
+    require("more" in said and not any("/copy" in text for text in said), f"{said}")
     s.leave()
     s.clean()
 
@@ -1714,6 +1784,7 @@ CASES = {
         broken_off,
         links,
         hostile,
+        copied,
         names,
         low,
         editor,

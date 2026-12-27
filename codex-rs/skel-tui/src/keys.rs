@@ -39,7 +39,10 @@ pub(crate) const COMMANDS: [(&str, &str); 10] = [
         "commands in the background: see their output, or stop one",
     ),
     ("open", "show long output, thoughts and changes whole"),
-    ("copy", "copy the last answer"),
+    (
+        "copy",
+        "copy the last answer; /copy FILE writes it to a file",
+    ),
     (
         "compact",
         "make room: a summary replaces the older conversation",
@@ -330,6 +333,7 @@ impl App {
                     }
                     return None;
                 }
+                (true, file) if name == "copy" => return self.write(file, &text, now),
                 // Meant for Skel, so the model must not get it as a message.
                 (true, _) => {
                     self.composer.set(&text);
@@ -353,6 +357,34 @@ impl App {
             }
         }
         self.say(text, now);
+        None
+    }
+
+    /// `/copy FILE`: the last answer is for the file that the person `named`. What they `typed`
+    /// stays where nothing comes of it.
+    fn write(&mut self, named: &str, typed: &str, now: Instant) -> Option<Action> {
+        // As a shell is told a name with a space in it, which here needs none.
+        let quoted = ['"', '\''].into_iter().find_map(|quote| {
+            let inner = named.strip_prefix(quote)?.strip_suffix(quote)?;
+            (!inner.contains(quote)).then_some(inner)
+        });
+        let to = quoted.unwrap_or(named);
+        let why = match self.last_answer() {
+            _ if to.is_empty() => "/copy FILE takes the name of a file",
+            // Nobody could tell it from another name.
+            _ if to.chars().any(crate::printable::unprintable) => {
+                "that name has a character that does not show"
+            }
+            None => "no answer to write yet",
+            Some(answer) => {
+                return Some(Action::Write {
+                    text: answer.to_string(),
+                    to: to.to_string(),
+                });
+            }
+        };
+        self.composer.set(typed);
+        self.refuse(why.into(), now);
         None
     }
 
