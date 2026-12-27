@@ -6,11 +6,12 @@ use crate::arguments::Check;
 use crate::arguments::mismatch;
 use crate::protocol::EFFORT;
 use crate::protocol::EFFORTS;
-use crate::protocol::MODELS;
 use crate::protocol::VERSION;
 use crate::protocol::included;
+use crate::protocol::is_model;
 use crate::protocol::unique_json;
 use crate::team::Policy;
+use crate::team::has_plan;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
@@ -32,7 +33,7 @@ pub const CREDITS: &str = "usage credits are on";
 /// credits, or when it says something unknown. A page that is only missing is
 /// no such sign, and Claude Code often has none.
 pub const UNREAD: &str = "the usage page could not be read";
-pub const PLAN: &str = "not a Team plan";
+pub const PLAN: &str = "not a Claude plan";
 /// Claude Code answers a call to a tool that does not exist, or with arguments
 /// that are not JSON, and asks the model again before Skel knows what paid.
 pub const ALONE: &str = "Claude Code answered a call by itself";
@@ -156,7 +157,7 @@ impl Request {
             parameters: Value,
         }
         let wire: Wire = serde_json::from_slice(input).context("invalid model request")?;
-        ensure!(MODELS.contains(&wire.model.as_str()), "unexpected model");
+        ensure!(is_model(&wire.model), "unexpected model");
         let effort = wire.effort.unwrap_or_else(|| EFFORT.into());
         ensure!(EFFORTS.contains(&effort.as_str()), "unexpected effort");
         let mut messages = wire.messages;
@@ -657,7 +658,7 @@ impl Flow {
             Stage::Checking(_) => {
                 let credits = &reply["rate_limits"]["extra_usage"];
                 let (on, can_pay) = (&credits["is_enabled"], &credits["credits_can_pay"]);
-                ensure!(reply["subscription_type"] == "team", PLAN);
+                ensure!(has_plan(&reply["subscription_type"]), PLAN);
                 ensure!(on != true && can_pay != "yes", CREDITS);
                 // Claude Code has no page for minutes at a time. Then the account's own
                 // setting and the report on each answer have to do, until one of

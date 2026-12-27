@@ -198,8 +198,9 @@ pub(crate) fn fallback_model_info(slug: &str) -> ModelInfo {
         // hosted and device routes run unknown models, so they get 20,000.
         truncation_policy: TruncationPolicyConfig::bytes(/*limit*/ 20_000),
         supports_image_detail_original: false,
+        // A guess, and no limit: a profile may set what its server has.
         context_window: Some(272_000),
-        max_context_window: Some(272_000),
+        max_context_window: None,
         auto_compact_token_limit: None,
         comp_hash: None,
         effective_context_window_percent: 95,

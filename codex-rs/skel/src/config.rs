@@ -1,4 +1,3 @@
-use std::net::SocketAddr;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
@@ -43,16 +42,18 @@ use codex_model_provider_info::RemoteCompactionSupport;
 use codex_model_provider_info::ValidatedRoute;
 use codex_model_provider_info::WireApi;
 use codex_model_provider_info::uses_builtin_auth;
+use codex_models_manager::manager::ModelsManager;
+use codex_models_manager::manager::StaticModelsManager;
 use codex_protocol::config_types::EnvironmentVariablePattern;
 use codex_protocol::models::PermissionProfile;
+use codex_protocol::openai_models::ModelOrigin;
 use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemSandboxEntry;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
 
 use crate::alert::AlertCommand;
 
-// Match the provider and credential name emitted by Unsloth Studio for Codex.
-const STUDIO_PROVIDER: &str = "unsloth_api";
+// The credential name emitted by Unsloth Studio for Codex.
 const STUDIO_TOKEN: &str = "UNSLOTH_STUDIO_AUTH_TOKEN";
 const HOSTED_CHAT_TOKEN: &str = "HOSTED_CHAT_API_KEY";
 const HOSTED_RESPONSES_TOKEN: &str = "HOSTED_RESPONSES_API_KEY";
@@ -218,13 +219,46 @@ pub fn isolate_home() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether `url` is the address of a request and not the base that Skel adds one to.
+fn names_a_request(url: &url::Url) -> bool {
+    let path = url.path().trim_end_matches('/');
+    path.ends_with("/chat/completions") || path.ends_with("/responses")
+}
+
+/// Whether `url` names a server on this device, whatever its base path is. Spellings that would be
+/// rewritten are refused, since the network policy pins the exact URL.
 fn loopback(url: &str) -> bool {
-    url.strip_suffix('/')
-        .unwrap_or(url)
-        .strip_prefix("http://")
-        .and_then(|s| s.strip_suffix("/v1"))
-        .and_then(|s| s.parse::<SocketAddr>().ok())
-        .is_some_and(|addr| addr.ip().is_loopback() && addr.port() != 0)
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    let here = match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(name)) => name == "localhost",
+        None => false,
+    };
+    here && parsed.scheme() == "http"
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.port().is_some_and(|port| port != 0)
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
+        && !names_a_request(&parsed)
+        && parsed.as_str().trim_end_matches('/') == url.trim_end_matches('/')
+}
+
+/// Whether a hosted base is spelled as it is sent, on a public name. Providers differ on the base
+/// path. The network policy pins the exact URL, so only spellings that would be rewritten are
+/// refused.
+fn public_base(endpoint: &url::Url, url: &str) -> bool {
+    endpoint.domain().is_some_and(|host| {
+        host.contains('.')
+            && !host.ends_with(".localhost")
+            && host.split('.').all(|label| !label.is_empty())
+    }) && endpoint.port() != Some(0)
+        && endpoint.query().is_none()
+        && !names_a_request(endpoint)
+        && endpoint.as_str().trim_end_matches('/') == url.trim_end_matches('/')
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -277,10 +311,11 @@ impl Route {
             };
             ensure!(
                 p == &pinned
-                    && base.model.as_deref().is_some_and(|model| {
-                        codex_claude_code::protocol::MODELS.contains(&model)
-                    }),
-                "claude requires the pinned Claude Code Team provider, and its Haiku or Sonnet model"
+                    && base
+                        .model
+                        .as_deref()
+                        .is_some_and(|model| { codex_claude_code::protocol::is_model(model) }),
+                "claude requires the pinned Claude Code provider, and a Claude model by its full name, such as claude-sonnet-5-6"
             );
             return Ok(Self::ClaudeCode);
         }
@@ -321,15 +356,9 @@ impl Route {
                     .map_err(anyhow::Error::msg)?;
             ensure!(
                 p.wire_api == WireApi::Chat
-                    && endpoint.domain().is_some_and(|host| host.contains('.')
-                        && !host.ends_with(".localhost")
-                        && host.split('.').all(|label| !label.is_empty()))
-                    && matches!(endpoint.path(), "/v1" | "/v1/")
-                    && endpoint.port() != Some(0)
-                    && endpoint.query().is_none()
-                    && endpoint.as_str() == url
+                    && public_base(&endpoint, url)
                     && p.env_key.as_deref() == Some(HOSTED_CHAT_TOKEN),
-                "hosted_chat requires wire_api = \"chat\", a pinned HTTPS /v1 base and env_key = \"{HOSTED_CHAT_TOKEN}\""
+                "hosted_chat requires wire_api = \"chat\", a pinned HTTPS base and env_key = \"{HOSTED_CHAT_TOKEN}\""
             );
             return Ok(Self::HostedChat);
         }
@@ -337,16 +366,9 @@ impl Route {
             let endpoint =
                 codex_http_client::validate_https_endpoint_url(url, "hosted_responses.base_url")
                     .map_err(anyhow::Error::msg)?;
-            // Providers differ on the base path. The network policy pins the
-            // exact URL, so only reject spellings that would be rewritten.
             ensure!(
                 p.wire_api == WireApi::Responses
-                    && endpoint.domain().is_some_and(|host| host.contains('.')
-                        && !host.ends_with(".localhost")
-                        && host.split('.').all(|label| !label.is_empty()))
-                    && endpoint.port() != Some(0)
-                    && endpoint.query().is_none()
-                    && endpoint.as_str().trim_end_matches('/') == url.trim_end_matches('/')
+                    && public_base(&endpoint, url)
                     && p.env_key.as_deref() == Some(HOSTED_RESPONSES_TOKEN),
                 "hosted_responses requires wire_api = \"responses\", a pinned HTTPS base and env_key = \"{HOSTED_RESPONSES_TOKEN}\""
             );
@@ -354,7 +376,7 @@ impl Route {
         }
         ensure!(
             loopback(url),
-            "device providers require a numeric loopback HTTP /v1 URL with an explicit port. Name a hosted provider hosted_responses or hosted_chat"
+            "device providers require an HTTP URL on localhost or a loopback address, with an explicit port. Name a hosted provider hosted_responses or hosted_chat"
         );
         let model = base
             .model
@@ -368,17 +390,13 @@ impl Route {
                 && !model.starts_with("cloud/"),
             "cloud model aliases are forbidden on device routes"
         );
-        if id == STUDIO_PROVIDER {
-            ensure!(
-                p.wire_api == WireApi::Responses && p.env_key.as_deref() == Some(STUDIO_TOKEN),
-                "Studio requires Responses and env_key = \"{STUDIO_TOKEN}\""
-            );
-        } else {
-            ensure!(
-                p.env_key.is_none(),
-                "only unsloth_api supports device authentication"
-            );
-        }
+        // Another service's key has no business with a server on this device.
+        ensure!(
+            p.env_key
+                .as_deref()
+                .is_none_or(|key| key == STUDIO_TOKEN || !CREDENTIALS.contains(&key)),
+            "env_key names the key of a hosted service. Use a variable of its own for this server"
+        );
         Ok(Self::Device(p.wire_api))
     }
 
@@ -767,9 +785,11 @@ pub async fn load(
             config.model_catalog.is_none(),
             "Subscription profiles use their built-in tool catalog"
         );
-        let mut model = codex_models_manager::model_info::model_info_from_slug(
-            config.model.as_deref().context("model required")?,
-        );
+        let slug = config.model.as_deref().context("model required")?;
+        let mut model = codex_models_manager::model_info::model_info_from_slug(slug);
+        let listed = StaticModelsManager::bundled()
+            .get_model_info(slug, &Default::default())
+            .await;
         if chatgpt {
             // The bundled Codex catalog uses internal Responses Lite. Public
             // subscription requests use ordinary Responses with direct tools.
@@ -777,15 +797,17 @@ pub async fn load(
         }
         model.apply_patch_tool_type =
             Some(codex_protocol::openai_models::ApplyPatchToolType::Freeform);
-        // ChatGPT: a host budget for the bounded JSON projection, not a provider claim.
-        // Claude Code had the same from when a process answered once. A session takes
-        // what Claude Code itself does before it calls a prompt too long.
-        model.context_window = Some(if claude {
-            codex_claude_code::protocol::WINDOW
+        // The model's own limits. Claude Code keeps a part of the window for the answer.
+        let known = listed.origin != ModelOrigin::Synthetic;
+        if claude {
+            let published = listed.context_window.filter(|_| known);
+            let window = codex_claude_code::protocol::window(slug, published);
+            model.context_window = Some(window);
+            model.max_context_window = known.then_some(window);
         } else {
-            65_536
-        });
-        model.max_context_window = model.context_window;
+            model.context_window = listed.context_window;
+            model.max_context_window = listed.max_context_window;
+        }
         config.model_catalog = Some(codex_protocol::openai_models::ModelsResponse {
             models: vec![model],
         });
@@ -823,8 +845,13 @@ pub async fn load(
     // No Skel endpoint has qualified for overlapping dispatch with streaming.
     config.response_process_mode = ResponseProcessMode::AfterCompleteResponse;
     // Inference credentials must stay out of shell tools on every route.
+    let own_key = config.model_provider.env_key.clone();
+    let own_key = own_key.filter(|key| !CREDENTIALS.contains(&key.as_str()));
+    if let Some(key) = &own_key {
+        let _ = crate::alert::OWN_KEY.set(key.clone());
+    }
     let shell = &mut config.permissions.shell_environment_policy;
-    for token in CREDENTIALS {
+    for token in CREDENTIALS.into_iter().chain(own_key.as_deref()) {
         shell
             .exclude
             .push(EnvironmentVariablePattern::new_case_insensitive(token));
@@ -1090,7 +1117,7 @@ fn project_folders(config: &Config) -> Vec<AbsolutePathBuf> {
 /// all write access, turn the network off, or restrict a user without a
 /// sandbox. Dropping only some writable folders does not count: each one
 /// protects its own `.codex`, which a wider folder around it would not.
-fn is_stricter(project: &PermissionProfile, user: &PermissionProfile) -> bool {
+pub(crate) fn is_stricter(project: &PermissionProfile, user: &PermissionProfile) -> bool {
     let (
         PermissionProfile::Managed { .. },
         PermissionProfile::Managed { .. } | PermissionProfile::Disabled,
@@ -1357,6 +1384,20 @@ mod tests {
             },
         );
         assert_eq!(Route::select("hosted_chat", &base)?, Route::HostedChat);
+        // Not every provider serves Chat at /v1.
+        for (url, taken) in [
+            ("https://openrouter.ai/api/v1", true),
+            ("https://api.z.ai/api/paas/v4/", true),
+            ("https://api.deepseek.com", true),
+            ("http://api.deepseek.com", false),
+            ("https://localhost/v1", false),
+            ("https://api.deepseek.com/chat/completions", false),
+            ("https://api.deepseek.com/v1?key=1", false),
+        ] {
+            let hosted = base.model_providers.get_mut("hosted_chat").unwrap();
+            hosted.base_url = Some(url.into());
+            assert_eq!(Route::select("hosted_chat", &base).is_ok(), taken, "{url}");
+        }
         Ok(())
     }
 
@@ -1541,8 +1582,7 @@ stream_max_retries = 4
             match result {
                 Ok(config) => {
                     assert!(allowed);
-                    // What Claude Code takes before it calls a prompt too long, and
-                    // not the 65,536 tokens of the bounded projection.
+                    // What Claude Code takes before it calls a prompt too long.
                     let models = config.model_catalog.expect("a catalog").models;
                     let windows: Vec<_> = models.iter().map(|m| m.context_window).collect();
                     assert_eq!(windows, [Some(976_000)]);
@@ -1552,6 +1592,45 @@ stream_max_retries = 4
                     assert!(!allowed, "{error:#}");
                     assert!(error.to_string().contains("excluding its login"), "{error}");
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// The windows are the models' own, whatever the route, and commands see no key of any name.
+    #[tokio::test]
+    async fn subscription_windows_and_device_keys_follow_the_profile() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let cwd = tempfile::tempdir()?;
+        let claude = include_str!("../../../docs/skel/claude.config.toml");
+        let chatgpt = include_str!("../../../docs/skel/chatgpt.config.toml");
+        let device = "model = 'm'\nmodel_provider = 'llama'\nmodel_context_window = 1000000\n\
+                      [model_providers.llama]\nname = 'llama.cpp'\nenv_key = 'LLAMA_KEY'\n\
+                      base_url = 'http://localhost:8080/v1'\n";
+        let named = |model: &str| claude.replace("claude-haiku-5-5", model);
+        for (profile, text, window) in [
+            ("chatgpt", chatgpt.to_string(), Some(272_000)),
+            ("claude", named("claude-opus-5-6"), Some(976_000)),
+            ("claude", named("claude-haiku-4-5"), Some(176_000)),
+            ("claude", named("claude-sonnet-4-6"), Some(176_000)),
+            ("claude", named("claude-unheard-of"), Some(176_000)),
+            ("device", device.to_string(), None),
+        ] {
+            std::fs::write(home.join(format!("{profile}.config.toml")), text)?;
+            let config = Box::pin(load(
+                home.clone(),
+                profile.parse()?,
+                Arg0DispatchPaths::default(),
+                true,
+                Some(cwd.path().to_path_buf()),
+            ))
+            .await?;
+            let own = config.model_catalog.as_ref();
+            assert_eq!(own.and_then(|all| all.models[0].context_window), window);
+            if profile == "device" {
+                let shell = &config.permissions.shell_environment_policy;
+                assert!(shell.exclude.iter().any(|own| own.pattern() == "LLAMA_KEY"));
             }
         }
         Ok(())
@@ -2030,13 +2109,25 @@ base_url = "http://127.0.0.1:9999/v1"
         assert!(loopback("http://127.0.0.1:11434/v1"));
         assert!(loopback("http://[::1]:8080/v1/"));
         for url in [
+            "http://localhost:8080/v1",
+            "http://127.0.0.1:8080",
+            "http://127.0.0.1:8080/api/v1",
+        ] {
+            assert!(loopback(url), "{url}");
+        }
+        for url in [
             "http://127.0.0.1:80@host/v1",
+            "http://user@127.0.0.1:80/v1",
+            "http://localhost.example.com:8000/v1",
+            "http://localhost/v1",
+            "https://127.0.0.1:8000/v1",
+            "http://127.0.0.1:8080/a/../v1",
+            "http://192.168.1.20:8080/v1",
             "http://host:8000/v1",
             "http://127.0.0.1:0/v1",
-            "http://127.0.0.1:8080/other",
             "http://127.0.0.1:8080/v1?q=1",
         ] {
-            assert!(!loopback(url));
+            assert!(!loopback(url), "{url}");
         }
     }
 }

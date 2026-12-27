@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- **Early limits are gone** that had lost their reason or never had one.
+  - **Context windows.** ChatGPT sessions use the model's own window, not 65,536 tokens. Listed
+    models, DeepSeek among them, use the window that is published for them, not at most 272,000. For
+    a model Skel does not know, `model_context_window` may be any size.
+  - **Claude Code.** Any Claude plan and any Claude model by its full name, not a Team seat with
+    Haiku or Sonnet. You check that usage credits are off, and `--verified-credits-disabled` says so.
+    The old name of the option still works. Skel still sends nothing while Claude Code reports that
+    credits are on. Keys and proxies in the environment no longer stop a start, as they never reach
+    Claude Code, and a later version may be installed beside the pinned one.
+  - **Servers.** Hosted Chat takes any base path, as OpenRouter's `/api/v1`. A device server may be
+    at `localhost`, have any base path and want a key of any name, which commands do not see.
+  - **Resume** goes on after a change of the profile's name or the output limit, or to a stricter
+    sandbox, and names what else changed. Earlier sessions still resume. An older Skel cannot open a
+    session that this one began.
+  - **Commands can run on another machine**, named in `environments.toml` or
+    `CODEX_EXEC_SERVER_URL`, with the new `skel exec-server` on the other end. Skel refused both.
+    Skel's prompt no longer says that the work is coding, in a terminal or in a repository.
+  - Core edits: `thread_store_builder.rs` passes a comparison of routes in place of a list. Outside
+    Core, `SessionRoute` has the settings by name, and `exec-server` can leave out all environments
+    but the default.
+
 - **A desktop window for Linux.** [`skel-desktop`](docs/skel/desktop.md) shows a session in a window:
   chat, commands and diffs, approvals, saved sessions, profiles and how an account stands, in the
   colours and words of the terminal interface. It draws with OpenCode's `session-view` on Rune, in a
@@ -21,7 +42,7 @@
 - **Claude: a missing usage page no longer stops a message.** Claude Code often has none, and
   Skel took that for credits that might be on. It still sends nothing when the page shows credits,
   and ends the turn when an answer was paid with them. After that, or another billing failure, it
-  needs the page again. A refused environment now names its variables.
+  needs the page again.
 
 - Skel holds less memory and waits less between a model's steps. The changes come from a
   comparison with [localix-cli](https://github.com/localixai/localix-cli). The first is a

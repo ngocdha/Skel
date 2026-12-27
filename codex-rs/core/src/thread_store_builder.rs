@@ -8,6 +8,7 @@ use codex_rollout::state_db::StateDbHandle;
 use codex_thread_store::InMemoryThreadStore;
 use codex_thread_store::LocalThreadStore;
 use codex_thread_store::LocalThreadStoreConfig;
+use codex_thread_store::SessionRouteCheck;
 use codex_thread_store::ThreadStore;
 use std::sync::Arc;
 use tracing::warn;
@@ -16,7 +17,7 @@ use tracing::warn;
 pub struct ThreadStoreBuilder<'config> {
     config: &'config Config,
     state_db: Option<StateDbHandle>,
-    session_route: Option<(SessionRoute, Vec<SessionRoute>, bool)>,
+    session_route: Option<(SessionRoute, SessionRouteCheck, bool)>,
     copies_history: bool,
 }
 
@@ -36,15 +37,15 @@ impl<'config> ThreadStoreBuilder<'config> {
         self
     }
 
-    /// Opt into persisted route checks for a local store. `earlier` holds the
-    /// records that older versions of the host wrote for the same route.
+    /// Opt into persisted route checks for a local store. `check` decides on a
+    /// thread whose record is not the same as `route`.
     pub fn with_session_route(
         mut self,
         route: SessionRoute,
-        earlier: Vec<SessionRoute>,
+        check: SessionRouteCheck,
         allow_legacy: bool,
     ) -> Self {
-        self.session_route = Some((route, earlier, allow_legacy));
+        self.session_route = Some((route, check, allow_legacy));
         self
     }
 
@@ -66,8 +67,8 @@ impl<'config> ThreadStoreBuilder<'config> {
                 let has_state_db = state_db.is_some();
                 let mut store =
                     LocalThreadStore::new(LocalThreadStoreConfig::from_config(config), state_db);
-                if let Some((route, earlier, allow_legacy)) = session_route {
-                    store = store.with_session_route(route, earlier, allow_legacy);
+                if let Some((route, check, allow_legacy)) = session_route {
+                    store = store.with_session_route(route, check, allow_legacy);
                 }
                 if !copies_history {
                     store = store.without_history_copy();

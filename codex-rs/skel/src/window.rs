@@ -381,7 +381,7 @@ impl Args {
         Ok(Self {
             profile: Some(profile.context("a profile cannot have this name")?),
             cd: Some(open.folder.clone()),
-            verified_team_credits_disabled: open.team_credits_disabled,
+            verified_credits_disabled: open.team_credits_disabled,
             verified_chatgpt_account: open.chatgpt_account.clone(),
             command: resume.transpose()?,
             ..<Self as clap::Parser>::try_parse_from(["skel"])?

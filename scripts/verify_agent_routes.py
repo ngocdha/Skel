@@ -417,7 +417,7 @@ def check_resume(cli, server, other):
         header = json.loads(first)
         route = header["payload"]["route"]
         require(
-            route["version"] == 2
+            route["version"] == 3
             and route["provider"] == "fixture"
             and route["profile"] == "freehand"
             and route["model"] == "fixture-model"
@@ -512,7 +512,7 @@ def check_resume(cli, server, other):
         path.write_text("".join(json.dumps(r) + "\n" for r in records))
         run(base, thread, confirm=True, error="argument digest changed")
         path.write_text(original)
-        mismatch = "original profile, route and tool policy"
+        mismatch = "resume needs the settings that the session began with"
         for changed in (
             base.replace(f":{server.server_port}/", f":{other.server_port}/"),
             base.replace('"responses"', '"chat"'),
@@ -521,11 +521,17 @@ def check_resume(cli, server, other):
             "allow_login_shell = false\n" + base,
         ):
             run(changed, thread, confirm=True, error=mismatch)
-        run(base, thread, profile="alias", error=mismatch)
         run(base.replace("fixture-model", "different"), thread, error="original")
         require(
             path.read_text() == original, "resume", "rejected resume changed history"
         )
+        # Neither the profile's name nor the size of a tool's output is part of the route.
+        for changed, name in (
+            (base, "alias"),
+            ("tool_output_token_limit = 4000\n" + base, "freehand"),
+        ):
+            require(run(changed, thread, profile=name) == thread, "harmless change", name)
+            path.write_text(original)
         # The window is not part of the route. A catalog update can change it.
         require(
             run("model_context_window = 200000\n" + base, thread) == thread
@@ -536,7 +542,7 @@ def check_resume(cli, server, other):
         path.write_text(original)
         route["version"] += 1
         path.write_text(json.dumps(header) + "\n" + suffix)
-        run(base, thread, confirm=True, error=mismatch)
+        run(base, thread, confirm=True, error="another version of Skel")
         del header["payload"]["route"]
         path.write_text(json.dumps(header) + "\n" + suffix)
         run(base, thread, error="no recorded route")

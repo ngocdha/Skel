@@ -193,7 +193,7 @@ pub async fn list(
     // Nobody looked at the account for this list, so it says no such thing in their name.
     for (profile, option) in [
         ("chatgpt", "--verified-chatgpt-account LABEL"),
-        ("claude", "--verified-team-credits-disabled"),
+        ("claude", "--verified-credits-disabled"),
     ] {
         if rows
             .iter()

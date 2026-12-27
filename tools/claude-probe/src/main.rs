@@ -153,6 +153,27 @@ fn experiment(
     bail!("incomplete repair")
 }
 
+/// Whether a variable could change who pays. The CLI starts without any of them, so this is only
+/// a second look before a live run.
+fn conflict(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    [
+        "ANTHROPIC_",
+        "CLAUDE_",
+        "AWS_",
+        "BEDROCK_",
+        "GOOGLE_",
+        "VERTEX_",
+        "AZURE_",
+        "FOUNDRY_",
+        "OPENAI_",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
+        || name.ends_with("_PROXY")
+        || name.ends_with("_API_KEY")
+}
+
 fn main() -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
     for sig in [SIGINT, SIGTERM] {
@@ -167,6 +188,10 @@ fn main() -> Result<()> {
         [live, confirmation]
             if live == "--live" && confirmation == "--verified-team-credits-disabled" =>
         {
+            ensure!(
+                !std::env::vars_os().any(|(key, _)| conflict(&key.to_string_lossy())),
+                "conflicting provider or proxy environment"
+            );
             Team::new()?
         }
         _ => bail!(
@@ -198,6 +223,21 @@ mod tests {
         assert_eq!(result.is_ok(), success, "{case} {result:?}");
         assert_eq!(counts.reads, 1, "{case}");
         counts
+    }
+
+    #[test]
+    fn rejects_provider_overrides() {
+        for key in [
+            "ANTHROPIC_API_KEY",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "ANTHROPIC_BASE_URL",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "CLAUDE_CONFIG_DIR",
+            "https_proxy",
+            "OPENAI_API_KEY",
+        ] {
+            assert!(conflict(key));
+        }
     }
 
     #[test]

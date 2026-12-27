@@ -82,6 +82,8 @@ VERIFIERS = [
     # The engine of the desktop window, spoken to as the window does.
     ("verify_skel_window.py",),
     ("verify_skel_ssh.py",),
+    # Commands and files on another machine, for which a namespace of this one stands in.
+    ("verify_skel_remote.py",),
     ("verify_agent_routes.py",),
     ("verify_skel_chat.py",),
     ("verify_skel_hosted_responses.py",),

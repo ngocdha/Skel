@@ -138,6 +138,9 @@ pub use rollout_migration::RolloutMigrationProgress;
 pub use rollout_migration::RolloutMigrationReport;
 pub use rollout_migration::RolloutMigrationStatus;
 
+/// Compares the route a thread was recorded with to the host's own. An error is for the person.
+pub type SessionRouteCheck = Arc<dyn Fn(&SessionRoute) -> Result<(), String> + Send + Sync>;
+
 /// Local filesystem/SQLite-backed implementation of [`ThreadStore`].
 ///
 /// Local storage has two compatibility surfaces. Rollout JSONL files are the
@@ -154,7 +157,7 @@ pub use rollout_migration::RolloutMigrationStatus;
 #[derive(Clone)]
 pub struct LocalThreadStore {
     pub(super) route: Option<Box<SessionRoute>>,
-    earlier_routes: Vec<SessionRoute>,
+    route_check: Option<SessionRouteCheck>,
     allow_legacy_route: bool,
     copies_history: bool,
     pub(super) config: LocalThreadStoreConfig,
@@ -291,7 +294,7 @@ impl LocalThreadStore {
         Self {
             config,
             route: None,
-            earlier_routes: Vec::new(),
+            route_check: None,
             allow_legacy_route: false,
             copies_history: true,
             live_recorders: Arc::new(Mutex::new(HashMap::new())),
@@ -316,15 +319,15 @@ impl LocalThreadStore {
     }
 
     /// Bind new rollouts and check the binding before loading model context.
-    /// A thread may also match one of the `earlier` records of the same route.
+    /// `check` says whether a thread with another record may go on with this one.
     pub fn with_session_route(
         mut self,
         route: SessionRoute,
-        earlier: Vec<SessionRoute>,
+        check: SessionRouteCheck,
         allow_legacy: bool,
     ) -> Self {
         self.route = Some(Box::new(route));
-        self.earlier_routes = earlier;
+        self.route_check = Some(check);
         self.allow_legacy_route = allow_legacy;
         self
     }
@@ -334,10 +337,15 @@ impl LocalThreadStore {
             return Ok(());
         };
         match &meta.route {
-            Some(saved) if saved == expected || self.earlier_routes.contains(saved) => Ok(()),
-            Some(_) => Err(ThreadStoreError::InvalidRequest {
-                message: "resume requires the original profile, route and tool policy. Restore them or start a new thread. One from before 25 December 2026 can need --codex-defaults".into(),
-            }),
+            Some(saved) if saved == expected => Ok(()),
+            Some(saved) => match &self.route_check {
+                Some(check) => {
+                    check(saved).map_err(|message| ThreadStoreError::InvalidRequest { message })
+                }
+                None => Err(ThreadStoreError::InvalidRequest {
+                    message: "resume requires the original route".into(),
+                }),
+            },
             None if self.allow_legacy_route => Ok(()),
             None => Err(ThreadStoreError::InvalidRequest {
                 message: format!(

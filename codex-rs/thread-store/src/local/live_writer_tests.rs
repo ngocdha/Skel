@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::SessionRoute;
 use codex_protocol::protocol::ThreadHistoryMode;
@@ -203,6 +205,7 @@ async fn resuming_a_journaled_thread_syncs_what_it_accepted() {
         base_url: "http://127.0.0.1:9000/v1".into(),
         credential_source: "none".into(),
         policy_sha256: "a".repeat(64),
+        policy: None,
     };
     let text = std::fs::read_to_string(&path).unwrap();
     let mut header = codex_rollout::parse_rollout_line(text.lines().next().unwrap()).unwrap();
@@ -218,7 +221,7 @@ async fn resuming_a_journaled_thread_syncs_what_it_accepted() {
     let store = LocalThreadStore::new(test_config(home.path()), /*state_db*/ None)
         .with_session_route(
             route,
-            /*earlier*/ Vec::new(),
+            Arc::new(|_: &SessionRoute| Err("another route".into())),
             /*allow_legacy*/ false,
         );
     store

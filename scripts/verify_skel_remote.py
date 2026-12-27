@@ -1,0 +1,145 @@
+"""Check that commands, reads and edits run on the machine that environments.toml names.
+
+The other machine is `skel exec-server` in a mount namespace of its own, where the project folder
+is another one at the same path. The model is a stand-in on loopback. Nothing leaves this machine.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+PATCH = "*** Begin Patch\n*** Update File: where.txt\n@@\n-there\n+edited\n*** End Patch"
+CALLS = [
+    ("exec_command", {"cmd": "cat where.txt; echo ran-$SKEL_MACHINE"}),
+    ("read", {"path": "where.txt"}),
+    ("apply_patch", {"patch": PATCH}),
+    ("exec_command", {"cmd": "cat where.txt"}),
+]
+
+
+class Model(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        self.server.requests.append(body)
+        last = max(i for i, m in enumerate(body["messages"]) if m["role"] == "user")
+        step = sum(m["role"] == "tool" for m in body["messages"][last:])
+        delta, finish = {"role": "assistant", "content": "Done."}, "stop"
+        if step < len(CALLS):
+            name, arguments = CALLS[step]
+            call = {"name": name, "arguments": json.dumps(arguments)}
+            delta = {
+                "role": "assistant",
+                "tool_calls": [
+                    {"index": 0, "id": f"c{len(self.server.requests)}", "type": "function", "function": call}
+                ],
+            }
+            finish = "tool_calls"
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.end_headers()
+        for d, f in ((delta, None), ({}, finish)):
+            chunk = {"id": "a", "choices": [{"index": 0, "delta": d, "finish_reason": f}]}
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
+def require(ok, what, detail=""):
+    if not ok:
+        sys.exit(f"{what}: {detail}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--binary", type=Path, required=True)
+    args = parser.parse_args()
+    if sys.platform != "linux" or subprocess.run(
+        ["unshare", "-rm", "true"], capture_output=True, check=False
+    ).returncode:
+        print(json.dumps({"skipped": "no mount namespace to stand in for another machine"}))
+        return
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+    server.requests = []
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        home, here, there, far = (root / n for n in ("home", "project", "there", "far-home"))
+        for folder in (home, here, there, far):
+            folder.mkdir()
+        (here / "where.txt").write_text("here\n")
+        (there / "where.txt").write_text("there\n")
+        binary = shutil.copy2(args.binary, root / "skel")
+        (home / "p.config.toml").write_text(
+            'model = "fixture"\nmodel_provider = "own"\napproval_policy = "never"\n'
+            'sandbox_mode = "workspace-write"\n[model_providers.own]\nname = "own"\n'
+            f'base_url = "http://localhost:{server.server_port}/v1"\nwire_api = "chat"\n'
+            "request_max_retries = 0\nstream_max_retries = 0\n"
+        )
+        mount = 'mount --bind "$1" "$2" && cd / && exec "$3" exec-server'
+        program = ["-rm", "sh", "-c", mount, "sh", str(there), str(here), str(binary)]
+        remote = (
+            '[[environments]]\nid = "devbox"\nprogram = "unshare"\n'
+            f"args = {json.dumps(program)}\n"
+            f'env = {{ SKEL_MACHINE = "devbox", SKEL_HOME = {json.dumps(str(far))} }}\n'
+        )
+        table = home / "environments.toml"
+        env = {k: os.environ[k] for k in ("PATH", "USER", "LANG") if k in os.environ}
+        env |= {"HOME": str(root), "SKEL_HOME": str(home), "SKEL_MACHINE": "this-one"}
+
+        def run(*command):
+            return subprocess.run(
+                [binary, "--profile", "p", "--json", *command],
+                cwd=here, env=env, stdin=subprocess.DEVNULL,
+                capture_output=True, text=True, timeout=60, check=False,
+            )
+
+        table.write_text('default = "devbox"\ninclude_local = false\n' + remote)
+        proc = run("exec", "Go.")
+        require(proc.returncode == 0, "remote run", proc.stdout[-1500:] + proc.stderr[-1500:])
+        results = [m["content"] for m in server.requests[-1]["messages"] if m["role"] == "tool"]
+        said = json.dumps(results)
+        require("there" in results[0] and "ran-devbox" in results[0], "command", said)
+        require("there" in results[1], "read", said)
+        require("edited" in results[3], "patch", said)
+        require((there / "where.txt").read_text() == "edited\n", "remote file", said)
+        require((here / "where.txt").read_text() == "here\n", "local file changed", said)
+        print(json.dumps({"case": "remote", "passed": True}), flush=True)
+
+        thread = json.loads(proc.stdout.splitlines()[0])["data"]["thread_id"]
+        count = len(server.requests)
+        table.rename(home / "away.toml")
+        proc = run("resume", thread, "Go on.")
+        require(
+            proc.returncode == 1 and "Changed: execution environment" in proc.stderr
+            and len(server.requests) == count,
+            "resume on another machine", proc.stderr,
+        )
+        (home / "away.toml").rename(table)
+        (there / "where.txt").write_text("there\n")
+        proc = run("resume", thread, "Go on.")
+        require(proc.returncode == 0, "resume", proc.stderr)
+        require((there / "where.txt").read_text() == "edited\n", "resumed patch")
+        print(json.dumps({"case": "resume", "passed": True}), flush=True)
+
+        # An environment that is there and not the default changes nothing.
+        table.write_text('default = "local"\n' + remote)
+        (here / "where.txt").write_text("there\n")
+        (there / "where.txt").write_text("untouched\n")
+        proc = run("exec", "Go.")
+        require(proc.returncode == 0, "local run", proc.stdout[-1500:] + proc.stderr[-1500:])
+        require((here / "where.txt").read_text() == "edited\n", "local patch", proc.stdout[-800:])
+        require((there / "where.txt").read_text() == "untouched\n", "remote file changed")
+        print(json.dumps({"case": "local default", "passed": True}), flush=True)
+
+
+if __name__ == "__main__":
+    main()

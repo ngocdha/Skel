@@ -692,7 +692,7 @@ def check(cli, server, case, root):
             if json.loads(line).get("metadata", {}).get("tool_journal") != journal[-1]
         )
         for settings, history, expected in (
-            (changed, text, "original profile, route and tool policy"),
+            (changed, text, "settings that the session began with"),
             (config, partial, "uncertain tool outcome"),
         ):
             (home / "config.toml").write_text(settings)

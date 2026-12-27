@@ -1,4 +1,4 @@
-# Hosted Team subscription. Requires current seat verification on every launch.
+# Your Claude plan. Check in Claude's settings that usage credits are off before every launch.
 model = "claude-haiku-5-5"
 model_provider = "claude_code"
 # Medium unless set: "low", "medium" or "high".

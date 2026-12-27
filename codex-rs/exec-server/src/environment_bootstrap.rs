@@ -3,6 +3,7 @@ use codex_http_client::HttpClientFactory;
 use crate::EnvironmentManager;
 use crate::ExecServerError;
 use crate::ExecServerRuntimeOptions;
+use crate::LOCAL_ENVIRONMENT_ID;
 use crate::environment_provider::EnvironmentDefault;
 use crate::environment_provider::EnvironmentProviderSnapshot;
 use crate::remote::NoiseRendezvousEnvironmentConfig;
@@ -24,6 +25,19 @@ pub struct PreparedEnvironmentManager {
 }
 
 impl PreparedEnvironmentManager {
+    /// Leaves out every environment but the default one, for a host whose tools work in one.
+    pub fn with_default_only(mut self) -> Self {
+        if let PreparedEnvironmentSource::Snapshot(snapshot) = &mut self.source {
+            let default = match &snapshot.default {
+                EnvironmentDefault::EnvironmentId(id) => id.as_str(),
+                EnvironmentDefault::Disabled => "",
+            };
+            snapshot.include_local &= default == LOCAL_ENVIRONMENT_ID;
+            snapshot.environments.retain(|entry| entry.id == default);
+        }
+        self
+    }
+
     /// Returns whether the discovered default environment is remote.
     pub fn default_environment_is_remote(&self) -> bool {
         match &self.source {

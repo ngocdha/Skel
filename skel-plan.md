@@ -2,7 +2,8 @@
 
 Plan for Codex `e783d554bf` · 13 December 2026 · independent fork · macOS arm64 first
 
-**Build one local CLI around `ThreadManager`.** Keep Codex's turn loop, shell,
+**Build one CLI around `ThreadManager`.** (It was "one local CLI" for coding until
+27 December 2026. Commands may run on another machine, and the task may be any.) Keep Codex's turn loop, shell,
 patch verification, sandbox, approval machinery and session store. Replace the
 front end, add a native Chat Completions client alongside Responses, then delete
 the applications around Core and [what Skel never runs inside it](#keep-core-whole). We will
@@ -1877,8 +1878,9 @@ The note was dropped on 18 December 2026 to keep Skel lean.
   matches the metadata for an unknown model, and a test holds it to that. In
   the first `hosted_responses` request, the only change is one sentence in
   `read`'s description, which now offers images on the models that take them.
-  The default window stays 272,000 tokens, or 262,144 for Flint and Ripple.
-  Raising it moves compaction, so that waits for live checks.
+  The default window stayed 272,000 tokens, or 262,144 for Flint and Ripple, until
+  27 December 2026. It is now what the model's maker or most hosts publish. The live
+  checks with DeepSeek ran on the smaller window and have not been repeated.
   **Popular models added, 23 December 2026.** [popular-models.json](codex-rs/models-manager/popular-models.json)
   brings the catalog to 100 models, added in order of the tokens OpenRouter
   served in a week, and gives each its rank as the reason. A
