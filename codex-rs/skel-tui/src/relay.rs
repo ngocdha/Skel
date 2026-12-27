@@ -3,7 +3,6 @@
 
 use std::io;
 use std::io::Write as _;
-use std::path::PathBuf;
 
 use crate::attention;
 use crate::clipboard;
@@ -55,8 +54,13 @@ pub(crate) struct Taken {
     pub(crate) late: bool,
 }
 
-/// Does what the session says until it has no more use for this terminal; its last word.
-pub(crate) fn show(downs: impl Iterator<Item = Down>, up: &dyn Fn(Up) -> bool) -> Option<Down> {
+/// Does what the session says until it has no more use for this terminal; its last word. `host` is
+/// this machine when the person sits at another one.
+pub(crate) fn show(
+    downs: impl Iterator<Item = Down>,
+    up: &dyn Fn(Up) -> bool,
+    host: Option<&str>,
+) -> Option<Down> {
     let mut out = terminal::out();
     let mut write = |text: &str| out.write_all(text.as_bytes()).and_then(|()| out.flush());
     let size = || crossterm::terminal::size().unwrap_or((80, 24));
@@ -79,14 +83,13 @@ pub(crate) fn show(downs: impl Iterator<Item = Down>, up: &dyn Fn(Up) -> bool) -
                 let told = clipboard::copy(&text, &env, &clipboard::runs, &terminal::say);
                 up(Up::Copied(told));
             }
-            Down::Write { text, to, host } => {
-                let home = std::env::var_os("HOME").map(PathBuf::from);
+            Down::Write { text, to } => {
                 let told = file::write(
                     &text,
                     &to,
-                    host.as_deref(),
+                    host,
                     std::env::current_dir().ok().as_deref(),
-                    home.as_deref(),
+                    std::env::home_dir().as_deref(),
                 );
                 up(Up::Copied(told));
             }
@@ -126,8 +129,9 @@ pub enum Left {
 }
 
 /// Shows the session at the other end of `stream` in this terminal, until one of them leaves.
+/// `host` is what the person calls this machine when they came to it over SSH.
 #[cfg(unix)]
-pub fn attach(stream: std::os::unix::net::UnixStream) -> io::Result<Left> {
+pub fn attach(stream: std::os::unix::net::UnixStream, host: Option<&str>) -> io::Result<Left> {
     use std::sync::Arc;
     use std::sync::Mutex;
     use std::sync::PoisonError;
@@ -147,7 +151,7 @@ pub fn attach(stream: std::os::unix::net::UnixStream) -> io::Result<Left> {
         .spawn(move || terminal::read_keys(taken.late, keys))?;
     let mut stream = io::BufReader::new(stream);
     let mut downs = std::iter::from_fn(|| wire::receive::<Down>(&mut stream).ok());
-    let last = show(&mut downs, &up);
+    let last = show(&mut downs, &up, host);
     terminal::restore();
     let say = |text: &str| {
         // The terminal may be gone.

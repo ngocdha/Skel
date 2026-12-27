@@ -34,13 +34,11 @@ pub(crate) enum Down {
     Say(String),
     Copy(String),
     /// The person keeps `text` in the file they named `to`, and [`Up::Copied`] says what came of
-    /// it. `host` is the machine this terminal's side runs on when that is not the person's own.
-    /// A Skel from before this ends at a message it does not know, so only a terminal whose
+    /// it. A Skel from before this ends at a message it does not know, so only a terminal whose
     /// [`Look::files`] says that it knows this one is sent it.
     Write {
         text: String,
         to: String,
-        host: Option<String>,
     },
     /// The person writes this in their editor, and [`Up::Edited`] brings it back.
     Editor(String),
@@ -164,7 +162,6 @@ mod tests {
         let write = Down::Write {
             text: "# né\n\u{1b}]52;c;eA==\u{7}".into(),
             to: "~/my notes.md".into(),
-            host: Some("box".into()),
         };
         let mut bytes = vec![];
         send(&mut bytes, &write).unwrap();

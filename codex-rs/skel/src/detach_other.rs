@@ -18,6 +18,7 @@ pub struct Visit {
     pub take_over: bool,
     pub visitor: Option<Visitor>,
     pub prompt: Option<String>,
+    pub via: Option<String>,
 }
 
 pub fn prepare() -> anyhow::Result<()> {

@@ -353,7 +353,7 @@ fn own(mut ui: Ui, taken: relay::Taken) -> io::Result<Ui> {
         .spawn(move || terminal::read_keys(taken.late, keys))?;
     let shown = std::thread::Builder::new()
         .name("skel-terminal".into())
-        .spawn(move || match relay::show(downs.into_iter(), &up) {
+        .spawn(move || match relay::show(downs.into_iter(), &up, None) {
             Some(Down::Leave { farewell }) => farewell,
             _ => None,
         })?;
@@ -693,10 +693,7 @@ fn run(
                     ),
                     now,
                 ),
-                Some(Action::Write { text, to }) => {
-                    let host = app.session.via.clone();
-                    own.send(Down::Write { text, to, host });
-                }
+                Some(Action::Write { text, to }) => own.send(Down::Write { text, to }),
                 Some(Action::Editor) => {
                     let text = app.lend();
                     own.hand_over(&mut app, Down::Editor(text));

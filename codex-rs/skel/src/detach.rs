@@ -130,6 +130,10 @@ pub struct Visit {
     pub visitor: Option<Visitor>,
     /// Said for the person as they come in.
     pub prompt: Option<String>,
+    /// What the person calls this machine when they come over SSH. Only their terminal's side needs
+    /// it.
+    #[serde(skip)]
+    pub via: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -388,6 +392,7 @@ pub async fn attach(home: &Path, thread: ThreadId, visit: Visit) -> anyhow::Resu
         return Ok(false);
     };
     let profile = visit.profile.clone();
+    let via = visit.via.clone();
     let asked = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
         let Some((stream, reply)) = sockets.ask(&thread, Want::Attach(visit))? else {
             return Ok(None);
@@ -417,18 +422,23 @@ pub async fn attach(home: &Path, thread: ThreadId, visit: Visit) -> anyhow::Resu
             env!("CARGO_PKG_VERSION")
         ),
     }
-    show(home, &thread, stream).await?;
+    show(home, &thread, stream, via).await?;
     Ok(true)
 }
 
 /// Gives this process's terminal to the session at the other end of `stream`.
-async fn show(home: &Path, thread: &ThreadId, stream: UnixStream) -> anyhow::Result<()> {
+async fn show(
+    home: &Path,
+    thread: &ThreadId,
+    stream: UnixStream,
+    via: Option<String>,
+) -> anyhow::Result<()> {
     let mut signals = Signals::new()?;
     let (done, ended) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("skel-terminal".into())
         .spawn(move || {
-            let _ = done.send(skel_tui::attach(stream));
+            let _ = done.send(skel_tui::attach(stream, via.as_deref()));
         })?;
     let left = tokio::select! {
         left = ended => left.context("the terminal's thread ended")?,
@@ -546,7 +556,7 @@ pub async fn launch(home: &Path, exe: Option<PathBuf>, visit: Visit) -> anyhow::
     match ready {
         Ready::Started(thread) => {
             let thread = ThreadId::from_string(&thread)?;
-            show(home, &thread, stream).await
+            show(home, &thread, stream, visit.via).await
         }
         Ready::Elsewhere(thread) => {
             let thread = ThreadId::from_string(&thread)?;

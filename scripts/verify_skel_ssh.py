@@ -277,6 +277,23 @@ def copies(far):
     # The command is back, to be given another name.
     s.say("\x7f" * len("out.md") + "more.md")
     s.until("wrote the last answer to ~/more.md on box")
+    # Who took the session over in a terminal of the other machine is told of no other one.
+    thread, _ = the_socket(far.session)
+    sat = far.start(
+        ["Unused."],
+        arguments=("--detachable", "resume", "--take-over", thread),
+        env=far.env,
+        cwd=far.work,
+    )
+    sat.until("Kept there.", READY)
+    s.exit(1)
+    sat.say("/copy there.md")
+    sat.until(f"wrote the last answer to ~/work/there.md, {len(answer)} characters")
+    # And who takes it from there over SSH is told, though it was not started so.
+    s = far.go(["Unused."], "resume", "--take-over", thread)
+    sat.exit(1)
+    s.say("/copy last.md")
+    s.until("wrote the last answer to ~/last.md on box")
     s.leave()
 
 

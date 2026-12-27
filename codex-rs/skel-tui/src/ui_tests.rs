@@ -731,8 +731,7 @@ fn a_file_is_written_by_a_terminal_that_knows_how() {
     terminal.enter("/copy notes/out.md");
     let write = terminal.until(|down| matches!(down, Down::Write { .. }));
     let (text, to) = ("**So.**".to_string(), "notes/out.md".to_string());
-    let host = None;
-    assert_eq!(write, Down::Write { text, to, host });
+    assert_eq!(write, Down::Write { text, to });
     // What came of it is the terminal's to say, and is shown as text.
     terminal.up(Up::Copied(
         "wrote the last answer to ~/a\u{1b}]52;c;eA==\u{7}.md, 7 characters".into(),

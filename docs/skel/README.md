@@ -243,7 +243,7 @@ editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
 | `/ps` | The commands in the background. Enter shows what one printed last, and Ctrl+X stops it. |
 | `/open` | What was folded, the newest first. Enter prints it whole. |
 | `/copy` | Copy the last answer, as the model wrote it. Over SSH, or where no clipboard tool works (on Linux `wl-copy`, `xclip` or `xsel`), your terminal is asked to take it, which some refuse, so paste to check. A terminal is sent at most 100,000 bytes. |
-| `/copy FILE` | Write the last answer to a new file. A name that is no whole path starts at the folder you ran `skel` in, and `~/` is your home. A file that is there is never replaced, and the command stays to be given another name. Only you can ask for this: it is a command you type, and no model's tool. |
+| `/copy FILE` | Write the last answer to a new file. A name that is no whole path starts at the folder you ran `skel` in, and `~/` is your home. A file that is there is never replaced, and the command stays to be given another name. No model can ask for this. |
 | `/compact` | Make room: a summary replaces the older conversation. Ctrl+O shows it. What you send meanwhile waits until it is done. |
 | `/new` | Leave this session and begin an empty one here, with the same profile and folder. Not in a session that can detach, over SSH, or with the `chatgpt` and `claude` profiles. |
 | `/detach` | Leave a session that can detach, which goes on. |
@@ -442,7 +442,7 @@ terminal.
   forwarded agent has another socket, so `git push` over it can fail.
 - **Updates.** A session goes on with the Skel it was started with. A newer one
   that cannot show it says so and leaves it running. `/copy FILE` needs both to
-  know it, and says so where one does not.
+  know it, and is refused where one does not.
 - **Logout.** A system with `KillUserProcesses=yes` in `logind.conf` ends the
   session with your login. Start it with `systemd-run --user --scope` there.
 
