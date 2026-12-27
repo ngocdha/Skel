@@ -700,6 +700,11 @@ in-place reconciliation command yet. A shell command can have effects
 outside the checkout, and a recorded result cannot prevent a later model
 step from independently requesting the same action.
 
+If the calls themselves cannot be saved, as on a full disk, none of them runs.
+Each is recorded as not run, and Skel warns once that the session is not being
+saved and once when it is again. What is missing is kept in memory until then,
+so make room before you quit.
+
 ### When the context fills
 
 Device Responses, custom hosted Responses, Claude Code and both Chat routes

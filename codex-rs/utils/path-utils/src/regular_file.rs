@@ -3,6 +3,10 @@
 use std::fs::File;
 use std::fs::OpenOptions;
 use std::io;
+use std::io::Read;
+use std::io::Seek;
+use std::io::SeekFrom;
+use std::io::Write;
 use std::path::Path;
 
 #[derive(Clone, Copy)]
@@ -12,6 +16,10 @@ pub enum RegularFileMode {
     ReadNoFollow,
     /// Create or truncate the file, following symlinks.
     Replace,
+    /// Create the file or open it as it is, for [`replace_contents`], following symlinks.
+    Update {
+        readable: bool,
+    },
 }
 
 /// Open without waiting for a Unix FIFO writer or allowing Windows pipe impersonation.
@@ -32,13 +40,22 @@ fn open_regular_file_with_validation(
         RegularFileMode::Replace => {
             options.write(true).create(true).truncate(false);
         }
+        RegularFileMode::Update { readable } => {
+            options
+                .read(readable)
+                .write(true)
+                .create(true)
+                .truncate(false);
+        }
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         let flags = match mode {
             RegularFileMode::ReadNoFollow => libc::O_NONBLOCK | libc::O_NOFOLLOW,
-            RegularFileMode::Read | RegularFileMode::Replace => libc::O_NONBLOCK,
+            RegularFileMode::Read | RegularFileMode::Replace | RegularFileMode::Update { .. } => {
+                libc::O_NONBLOCK
+            }
         };
         options.custom_flags(flags);
     }
@@ -59,6 +76,69 @@ fn open_regular_file_with_validation(
         file.set_len(/*size*/ 0)?;
     }
     Ok(file)
+}
+
+/// A file whose contents [`replace_contents`] can replace.
+pub trait Replaceable: Read + Write + Seek {
+    fn resize(&mut self, len: u64) -> io::Result<()>;
+}
+
+impl Replaceable for File {
+    fn resize(&mut self, len: u64) -> io::Result<()> {
+        self.set_len(len)
+    }
+}
+
+/// Replaces what is in `file`, or leaves it as it was, as when the disk is full.
+///
+/// What goes past the old end is written first, so the space is there before an old byte is lost.
+/// The rest takes the place of old bytes, which can still fail where a file system writes them
+/// elsewhere. The old bytes then go back, which needs a `file` that is open for reading too.
+/// This guards against a failed write, not against a crash in the middle of one.
+pub fn replace_contents(file: &mut impl Replaceable, contents: &[u8]) -> io::Result<()> {
+    let old_len = file.seek(SeekFrom::End(0))?;
+    let shared = usize::try_from(old_len).map_or(contents.len(), |len| len.min(contents.len()));
+    let (head, tail) = contents.split_at(shared);
+    if let Err(err) = file.write_all(tail) {
+        file.resize(old_len)?;
+        return Err(err);
+    }
+    let mut old_head = Vec::new();
+    file.rewind()?;
+    let readable = Read::by_ref(file)
+        .take(shared as u64)
+        .read_to_end(&mut old_head);
+    let replaced = file
+        .rewind()
+        .and_then(|()| file.write_all(head))
+        .and_then(|()| file.resize(contents.len() as u64));
+    let Err(err) = replaced else {
+        return Ok(());
+    };
+    let restored = readable
+        .and_then(|_| file.rewind())
+        .and_then(|()| file.write_all(&old_head))
+        .and_then(|()| file.resize(old_len));
+    match restored {
+        Ok(()) => Err(err),
+        Err(restore) => Err(io::Error::new(
+            err.kind(),
+            format!(
+                "{err}; the file is damaged, as its old contents could not be put back: {restore}"
+            ),
+        )),
+    }
+}
+
+/// Opens a regular file and [replaces its contents](replace_contents), creating it if need be.
+pub fn replace_regular_file(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let open = |readable| open_regular_file(path, RegularFileMode::Update { readable });
+    let mut file = match open(true) {
+        // It may be writable and not readable.
+        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => open(false)?,
+        opened => opened?,
+    };
+    replace_contents(&mut file, contents)
 }
 
 /// Validate the opened handle so a path change cannot redirect the check.

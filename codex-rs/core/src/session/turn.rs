@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use super::inject::JournalError;
 use crate::client::ModelClientSession;
 use crate::client::SamplingOptions;
 use crate::client_common::Prompt;
@@ -3255,7 +3256,7 @@ async fn run_journaled_group(
     cancellation: &CancellationToken,
 ) -> CodexResult<()> {
     let fatal = |message: &str| CodexErr::Fatal(message.to_owned());
-    let (entries, refusals) = match admit_group(sess, step, pending, &items) {
+    let (entries, mut refusals) = match admit_group(sess, step, pending, &items) {
         Ok(admitted) => admitted,
         Err(err) => {
             record_without_calls(sess, step, &mut items).await;
@@ -3284,8 +3285,22 @@ async fn run_journaled_group(
             envelope
         })
         .collect();
-    sess.record_journal_items(step, records, super::HistorySource::Internal)
-        .await?;
+    // No call has started. If the calls could not be saved, none does: each is answered as not
+    // run, so that the step is complete and the session can go on once it can be saved again.
+    let saved = sess
+        .record_journal_items(step, records, super::HistorySource::Internal)
+        .await;
+    let mut not_saved = match saved {
+        Err(err @ JournalError::NotSaved(_)) => Some(err),
+        saved => {
+            saved?;
+            None
+        }
+    };
+    let nothing_ran = not_saved.is_some();
+    if nothing_ran {
+        refusals.get_or_insert_with(|| vec![NOT_SAVED.to_owned(); entries.len()]);
+    }
     if usage_covers_output {
         mark_output_counted(sess).await;
     }
@@ -3353,16 +3368,32 @@ async fn run_journaled_group(
         metadata.not_run = not_run;
         mark_thread_memory_mode_polluted_if_external_context(sess, &step.turn, &envelope.item)
             .await;
-        sess.record_journal_items(
-            step,
-            vec![envelope],
-            super::HistorySource::Tool(cancellation),
-        )
-        .await?;
+        let saved = sess
+            .record_journal_items(
+                step,
+                vec![envelope],
+                super::HistorySource::Tool(cancellation),
+            )
+            .await;
+        not_saved = match saved {
+            // The store writes what it kept first, so the last write tells for the whole step.
+            Err(err @ JournalError::NotSaved(_)) if nothing_ran => Some(err),
+            saved => {
+                saved?;
+                None
+            }
+        };
     }
     pending.0.store(false, Ordering::Release);
-    Ok(())
+    match not_saved {
+        Some(err) => Err(err.into()),
+        None => Ok(()),
+    }
 }
+
+/// What the model is told of a call that was held back because it could not be saved first.
+const NOT_SAVED: &str = "not run, because the session could not be saved first. \
+     Nothing was changed. Send the call again if it is still needed.";
 
 /// The most calls of one step that run at the same time.
 const MAX_SIDE_BY_SIDE: usize = 8;

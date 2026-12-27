@@ -225,6 +225,110 @@ async fn invalid_call_arguments_are_refused_instead_of_ending_the_turn() {
     assert!(pending.0.load(Ordering::Acquire));
 }
 
+/// Only until the disk has room again: the calls that could not be saved never ran.
+#[tokio::test]
+async fn calls_that_could_not_be_saved_are_not_run_and_do_not_block_the_session() {
+    let (mut session, turn) = make_session_and_context().await;
+    let (sender, events) = async_channel::unbounded();
+    session.tx_event = sender;
+    let rollout = crate::session::tests::open_thread_persistence(&mut session).await;
+    let session = Arc::new(session);
+    // Another call seems to be running, so an `edit` that runs panics.
+    let edit = Arc::new(Meeting {
+        name: "edit",
+        running: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
+        pair: Arc::new(tokio::sync::Barrier::new(2)),
+    }) as Arc<dyn codex_tools::ToolExecutor>;
+    let step = StepContext::for_test(Arc::new(turn));
+    let router = crate::tools::router::tests::test_tool_router(&step, Vec::new(), [edit], &[]);
+    let step = step.with_tool_router_for_test(Arc::new(router));
+    let pending = PendingToolGroup::default();
+    let cancel = CancellationToken::new();
+    let group = |ids: [&str; 2]| {
+        ids.map(|id| {
+            let item: ResponseItem = serde_json::from_value(serde_json::json!({
+                "type":"function_call", "name":"edit", "call_id":id, "arguments":"{}"
+            }))
+            .unwrap();
+            let call = step.tool_router.build_tool_call(&item).unwrap().unwrap();
+            let ctx = HandleOutputCtx {
+                sess: Arc::clone(&session),
+                step_context: Arc::clone(&step),
+                turn_store: Arc::new(ExtensionData::new(step.turn.sub_id.clone())),
+                tool_runtime: ToolCallRuntime::new(
+                    Arc::clone(&session),
+                    Arc::clone(&step),
+                    Default::default(),
+                ),
+                cancellation_token: cancel.child_token(),
+            };
+            (ctx, DeferredItem::Call(item, call))
+        })
+        .into_iter()
+        .collect::<Vec<_>>()
+    };
+    let warnings = || {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|event| match event.msg {
+                EventMsg::Warning(warning) => Some(warning.message),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // A file where the folder of the session belongs: nothing can be written.
+    let folder = rollout.parent().unwrap();
+    std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    std::fs::write(folder, "").unwrap();
+    warnings();
+    for ids in [["a", "b"], ["c", "d"]] {
+        let err = run_journaled_group(&session, &step, &pending, group(ids), false, &cancel)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err.details(), CodexErrorDetails::Fatal(message)
+                if message.contains("tool journal write failed")),
+            "{err:?}"
+        );
+        assert!(!pending.0.load(Ordering::Acquire));
+    }
+    let told = warnings();
+    assert!(
+        matches!(&told[..], [warning] if warning.contains("This session cannot be saved")),
+        "{told:?}"
+    );
+
+    std::fs::remove_file(folder).unwrap();
+    session.flush_rollout().await.unwrap();
+    assert_eq!(
+        warnings(),
+        ["This session is saved again, with nothing missing."]
+    );
+
+    // What is on disk is what a resume accepts: every call has its answer.
+    let (items, _, damaged) = codex_rollout::RolloutRecorder::load_rollout_items(&rollout)
+        .await
+        .unwrap();
+    assert_eq!(damaged, 0);
+    let mut scan = codex_history::ToolJournalScan::default();
+    let mut answers = Vec::new();
+    for item in &items {
+        scan.observe(item).unwrap();
+        if let codex_history::RolloutItem::ResponseItem(envelope) = item
+            && let ResponseItem::FunctionCallOutput {
+                call_id: Some(id),
+                output,
+                ..
+            } = &envelope.item
+        {
+            assert!(output.to_string().contains(NOT_SAVED), "{output:?}");
+            assert!(envelope.metadata.as_ref().is_some_and(|m| m.not_run));
+            answers.push(id.clone());
+        }
+    }
+    scan.finish().unwrap();
+    assert_eq!(answers, ["a", "b", "c", "d"]);
+}
+
 #[tokio::test]
 async fn a_single_refused_call_is_marked_as_one_that_did_nothing() {
     let (mut session, turn) = make_session_and_context().await;

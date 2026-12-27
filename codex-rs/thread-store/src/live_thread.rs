@@ -1,6 +1,7 @@
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::PoisonError;
 
 use codex_app_server_protocol::ThreadTurnMetadataFileEdit;
 use codex_protocol::ThreadId;
@@ -45,6 +46,23 @@ pub struct LiveThread {
     thread_store: Arc<dyn ThreadStore>,
     metadata_sync: Arc<Mutex<ThreadMetadataSync>>,
     persistence_telemetry: RolloutPersistenceTelemetry,
+    saving: Arc<std::sync::Mutex<Saving>>,
+}
+
+/// How the last write of a thread ended, and what was told about it.
+#[derive(Default)]
+struct Saving {
+    error: Option<String>,
+    told: bool,
+}
+
+/// A change in whether a thread can be saved, for the person to know.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SavingChange {
+    /// What is not saved yet is kept in memory, and each later write tries it again first.
+    Failed(String),
+    /// Everything that was kept is saved.
+    Recovered,
 }
 
 /// Owns persistence acquisition and its live thread while initialization is still fallible.
@@ -135,6 +153,31 @@ impl Drop for LiveThreadInitGuard {
 }
 
 impl LiveThread {
+    /// Whether the thread stopped or began again to be saved since this was last asked.
+    pub fn take_saving_change(&self) -> Option<SavingChange> {
+        let mut saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        let failing = saving.error.is_some();
+        let told = std::mem::replace(&mut saving.told, failing);
+        match &saving.error {
+            Some(error) if !told => Some(SavingChange::Failed(error.clone())),
+            None if told => Some(SavingChange::Recovered),
+            _ => None,
+        }
+    }
+
+    /// Notes how a write of the history ended. Only the history counts: what else is stored
+    /// about a thread can be made again from it.
+    fn note_saving(&self, written: ThreadStoreResult<()>) -> ThreadStoreResult<()> {
+        // A write that comes after the thread was closed says nothing about the disk.
+        if !matches!(written, Err(ThreadStoreError::ThreadNotFound { .. })) {
+            self.saving
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .error = written.as_ref().err().map(ToString::to_string);
+        }
+        written
+    }
+
     /// Only route-bound local runs require a durable tool journal.
     pub fn requires_tool_journal(&self) -> bool {
         self.thread_store
@@ -215,6 +258,7 @@ impl LiveThread {
             thread_store,
             metadata_sync: Arc::new(Mutex::new(metadata_sync)),
             persistence_telemetry: RolloutPersistenceTelemetry::new(thread_id),
+            saving: Arc::default(),
         })
     }
 
@@ -299,6 +343,7 @@ impl LiveThread {
                 thread_store,
                 metadata_sync: Arc::new(Mutex::new(metadata_sync)),
                 persistence_telemetry: RolloutPersistenceTelemetry::new(thread_id),
+                saving: Arc::default(),
             },
             history,
         ))
@@ -337,12 +382,14 @@ impl LiveThread {
             .persistence_telemetry
             .is_enabled()
             .then(|| measure_and_filter_rollout_items(raw_items, self.history_mode));
-        self.thread_store
+        let written = self
+            .thread_store
             .append_items(AppendThreadItemsParams {
                 thread_id: self.thread_id,
                 items: raw_items.to_vec(),
             })
-            .await?;
+            .await;
+        self.note_saving(written)?;
         Ok(measured.map(|(items, measurement)| {
             self.persistence_telemetry
                 .record_batch(raw_items, &measurement);
@@ -378,9 +425,11 @@ impl LiveThread {
                 .take_pending_update_for_existing_history();
             self.apply_pending_metadata_update(update, context).await?;
         }
-        self.thread_store
+        let written = self
+            .thread_store
             .persist_thread(self.thread_id, context)
-            .await?;
+            .await;
+        self.note_saving(written)?;
         let update = self.metadata_sync.lock().await.take_pending_update();
         self.apply_pending_metadata_update(update, context).await
     }
@@ -408,7 +457,7 @@ impl LiveThread {
     }
 
     pub async fn flush(&self) -> ThreadStoreResult<()> {
-        self.thread_store.flush_thread(self.thread_id).await?;
+        self.note_saving(self.thread_store.flush_thread(self.thread_id).await)?;
         self.flush_pending_metadata_update_for_existing_history()
             .await
     }

@@ -194,6 +194,7 @@ use codex_thread_store::LocalThreadStore;
 use codex_thread_store::PersistContext;
 use codex_thread_store::ReadThreadParams;
 use codex_thread_store::ResumeThreadParams;
+use codex_thread_store::SavingChange;
 use codex_thread_store::ThreadStore;
 use codex_thread_store::ThreadStoreCreatePreparation;
 use codex_thread_store::ThreadStoreResumePreparation;
@@ -1816,10 +1817,31 @@ impl Session {
     #[instrument(name = "session.flush_rollout", level = "trace", skip_all)]
     pub(crate) async fn flush_rollout(&self) -> std::io::Result<()> {
         if let Some(live_thread) = self.live_thread() {
-            live_thread.flush().await.map_err(std::io::Error::other)
+            let flushed = live_thread.flush().await.map_err(std::io::Error::other);
+            self.tell_saving_change().await;
+            flushed
         } else {
             Ok(())
         }
+    }
+
+    /// Warns once when the session can no longer be saved, and once when it is saved again.
+    async fn tell_saving_change(&self) {
+        let Some(change) = self.live_thread().and_then(LiveThread::take_saving_change) else {
+            return;
+        };
+        let message = match change {
+            SavingChange::Failed(error) => format!(
+                "This session cannot be saved: {error}. What is missing is kept and tried again \
+                 with each step. It is lost if you quit before then."
+            ),
+            SavingChange::Recovered => "This session is saved again, with nothing missing.".into(),
+        };
+        self.deliver_event_raw(Event {
+            id: INITIAL_SUBMIT_ID.to_owned(),
+            msg: EventMsg::Warning(WarningEvent { message }),
+        })
+        .await;
     }
 
     pub(crate) async fn try_ensure_rollout_materialized(
@@ -1827,10 +1849,9 @@ impl Session {
         context: PersistContext,
     ) -> std::io::Result<()> {
         if let Some(live_thread) = self.live_thread() {
-            live_thread
-                .persist(context)
-                .await
-                .map_err(std::io::Error::other)?;
+            let persisted = live_thread.persist(context).await;
+            self.tell_saving_change().await;
+            persisted.map_err(std::io::Error::other)?;
         }
         Ok(())
     }
@@ -4434,11 +4455,13 @@ impl Session {
                     "cannot journal a deferred review write",
                 ));
             }
-            self.live_thread()
+            let appended = self
+                .live_thread()
                 .ok_or_else(|| std::io::Error::other("missing tool journal"))?
                 .append_items(&rollout_items)
-                .await
-                .map_err(std::io::Error::other)?;
+                .await;
+            self.tell_saving_change().await;
+            appended.map_err(std::io::Error::other)?;
         } else if let Some(write) = review_write {
             if let Some(recording) =
                 self.start_review_write(rollout_items, write, early_guard.take())
@@ -5802,13 +5825,15 @@ impl Session {
     }
 
     pub(crate) async fn persist_rollout_items(&self, items: &[RolloutItem]) -> bool {
-        Self::append_rollout_items(
+        let saved = Self::append_rollout_items(
             self.live_thread(),
             &self.services.local_agent_runtime,
             self.thread_id,
             items,
         )
-        .await
+        .await;
+        self.tell_saving_change().await;
+        saved
     }
 
     #[tracing::instrument(name = "persist_rollout_items", level = "trace", skip_all, fields(item_count = items.len()))]

@@ -22,6 +22,23 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
+/// Why the records of a tool step are not in the journal.
+pub(super) enum JournalError {
+    /// They were no journal records, so they went nowhere.
+    Refused,
+    /// They are in the history, and the store keeps them to write them later.
+    NotSaved(std::io::Error),
+}
+
+impl From<JournalError> for CodexErr {
+    fn from(err: JournalError) -> Self {
+        CodexErr::Fatal(match err {
+            JournalError::Refused => "missing tool journal metadata".into(),
+            JournalError::NotSaved(err) => format!("tool journal write failed: {err}"),
+        })
+    }
+}
+
 /// Native queue-only delivery accepts only ordinary plaintext agent messages.
 pub(crate) fn plaintext_agent_messages<'a>(
     items: impl IntoIterator<Item = &'a ResponseItem>,
@@ -338,7 +355,7 @@ impl Session {
         step: &StepContext,
         items: Vec<ResponseItemEnvelope>,
         source: HistorySource<'_>,
-    ) -> CodexResult<()> {
+    ) -> Result<(), JournalError> {
         let model = &step.settings.model_info;
         let (items, images) = self
             .prepare_history_media(&step.turn, model, items, source)
@@ -359,11 +376,11 @@ impl Session {
                 call && !journaled(e)
             })
         {
-            return Err(CodexErr::Fatal("missing tool journal metadata".into()));
+            return Err(JournalError::Refused);
         }
         self.record_prepared_items(&step.turn, model, items, images)
             .await
-            .map_err(|err| CodexErr::Fatal(format!("tool journal write failed: {err}")))?;
+            .map_err(JournalError::NotSaved)?;
         Ok(())
     }
 

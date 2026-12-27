@@ -1,11 +1,14 @@
 use std::fs::File;
 use std::io;
+use std::io::BufRead;
 use std::io::Read;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
 use std::time::Instant;
+
+use tokio::io::AsyncBufReadExt;
 
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
@@ -264,7 +267,7 @@ pub struct RolloutLineReader {
 }
 
 enum RolloutLineReaderInner {
-    Plain(tokio::io::Lines<tokio::io::BufReader<tokio::fs::File>>),
+    Plain(PlainLineReader),
     Blocking(Option<BlockingLineReader>),
 }
 
@@ -331,7 +334,60 @@ impl RolloutLineReader {
     }
 }
 
-type BlockingLineReader = std::io::Lines<std::io::BufReader<Box<dyn Read + Send>>>;
+/// Lines of a plain rollout. The buffer outlives a canceled read, so no bytes are lost.
+struct PlainLineReader {
+    reader: tokio::io::BufReader<tokio::fs::File>,
+    line: Vec<u8>,
+}
+
+impl PlainLineReader {
+    async fn next_line(&mut self) -> io::Result<Option<String>> {
+        self.reader.read_until(b'\n', &mut self.line).await?;
+        Ok(take_line(&mut self.line))
+    }
+}
+
+/// Lines of a rollout read on a blocking worker.
+struct BlockingLineReader(io::BufReader<Box<dyn Read + Send>>);
+
+impl BlockingLineReader {
+    fn new(reader: Box<dyn Read + Send>) -> Self {
+        Self(io::BufReader::new(reader))
+    }
+}
+
+impl Iterator for BlockingLineReader {
+    type Item = io::Result<String>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let mut line = Vec::new();
+        match self.0.read_until(b'\n', &mut line) {
+            Ok(_) => take_line(&mut line).map(Ok),
+            Err(err) => Some(Err(err)),
+        }
+    }
+}
+
+/// Takes a line without its ending, or `None` at the end of the file.
+///
+/// A write that stopped inside a character leaves bytes that are not UTF-8. They are replaced
+/// here, so that callers skip that line as they skip any other torn one.
+fn take_line(line: &mut Vec<u8>) -> Option<String> {
+    if line.is_empty() {
+        return None;
+    }
+    let mut line = std::mem::take(line);
+    if line.last() == Some(&b'\n') {
+        line.pop();
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+    }
+    Some(
+        String::from_utf8(line)
+            .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()),
+    )
+}
 
 mod worker {
     use std::ffi::OsStr;
@@ -1360,15 +1416,14 @@ mod file_name {
 mod reader {
     use std::fs::File;
     use std::io;
-    use std::io::BufRead;
-    use std::io::Read;
     use std::path::Path;
 
+    use super::BlockingLineReader;
+    use super::PlainLineReader;
     use super::ReadFailureSource;
     use super::ReadMetrics;
     use super::RolloutLineReaderInner;
     use super::path;
-    use tokio::io::AsyncBufReadExt;
 
     pub(super) async fn open_once(
         path: &Path,
@@ -1382,9 +1437,7 @@ mod reader {
             let reader = tokio::task::spawn_blocking(move || {
                 let input = File::open(path.as_path())?;
                 let decoder = super::read_diagnostics::DiagnosticDecoder::new(input)?;
-                Ok::<_, io::Error>(
-                    io::BufReader::new(Box::new(decoder) as Box<dyn Read + Send>).lines(),
-                )
+                Ok::<_, io::Error>(BlockingLineReader::new(Box::new(decoder)))
             })
             .await
             .map_err(io::Error::other)
@@ -1393,9 +1446,10 @@ mod reader {
         }
         metrics.format = "plain";
         let file = tokio::fs::File::open(path).await?;
-        Ok(RolloutLineReaderInner::Plain(
-            tokio::io::BufReader::new(file).lines(),
-        ))
+        Ok(RolloutLineReaderInner::Plain(PlainLineReader {
+            reader: tokio::io::BufReader::new(file),
+            line: Vec::new(),
+        }))
     }
 }
 

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **A full disk or a cut-off file costs less.**
+  - **A session file cut off inside a character**, such as `é`, can be resumed. Skel skips that
+    line as it skips any other that was cut off. The bug is
+    [open upstream](https://github.com/openai/codex/issues/36802) too.
+  - **`apply_patch` keeps the old file when it cannot write the new one.** It used to empty the
+    file first. Now it takes the space for what is added before it replaces an old byte, and puts
+    the old bytes back if a write fails. A crash in the middle of a write can still damage the file.
+    The error also gives its cause, such as `No space left on device`.
+  - **A warning says when a session cannot be saved**, and another when it is saved again. Until
+    now only the log had it.
+  - **Tool calls that could not be saved are recorded as not run**, and the session goes on once
+    it can be saved. Before, it refused every later call. If Skel ends before then, such a session
+    can still be refused on resume.
+- **A patch that does not match says more to the model**: the closest lines of the file, whether
+  the text is in another place, and whether the patch has the line numbers that `read` shows.
+
 - **A desktop window for Linux.** [`skel-desktop`](docs/skel/desktop.md) shows a session in a window:
   chat, commands and diffs, approvals, saved sessions, profiles and how an account stands, in the
   colours and words of the terminal interface. It draws with OpenCode's `session-view` on Rune, in a
