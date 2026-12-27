@@ -36,13 +36,21 @@ from verify_skel import (
 from verify_skel_tui import OVER, READY, Session
 
 # Groups with one wrong call: none of them runs, and the model is told why.
-REFUSED = ("invalid", "wide-batch-invalid", "unknown", "invalid-patch")
+REFUSED = (
+    "invalid",
+    "wide-batch-invalid",
+    "unknown",
+    "invalid-patch",
+    "outside-schema",
+)
 # What the wrong call of each group is told.
 REASONS = {
     "invalid": "invalid type: boolean `false`, expected a string",
     "wide-batch-invalid": "invalid type: boolean `false`, expected a string",
     "unknown": "unsupported call: not_registered",
     "invalid-patch": "apply_patch verification failed: invalid patch",
+    # The tool itself would take this one. Only the offered schema refuses it.
+    "outside-schema": "`workdir` has a type or value that this tool does not take",
 }
 FAILURES = (
     "malformed",
@@ -220,6 +228,8 @@ def calls_for(case):
         calls = [("wait_command", {"id": 7})]
     elif case in ("invalid", "ephemeral-wrong"):
         calls.append(("exec_command", {"cmd": False}))
+    elif case == "outside-schema":
+        calls.append(("exec_command", {"cmd": "true", "workdir": None}))
     elif case == "invalid-patch":
         calls.append(("apply_patch", {"patch": "bad patch"}))
     return [
