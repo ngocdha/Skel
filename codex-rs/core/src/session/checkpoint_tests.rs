@@ -195,6 +195,22 @@ impl Thread {
             .record_annotated_items(&mut items, TruncationPolicy::Tokens(100_000));
     }
 
+    /// The server counted the history as it is now at `tokens`.
+    async fn report_usage(&self, tokens: i64) {
+        let mut state = self.sess.state.lock().await;
+        let covered = state.history.annotated_items().len();
+        let usage = TokenUsage {
+            total_tokens: tokens,
+            ..Default::default()
+        };
+        let info = TokenUsageInfo::new_or_append(
+            &None, &usage, /*includes_reasoning*/ true, /*model_context_window*/ None,
+        );
+        state
+            .history
+            .set_token_info_with_boundary(Some(info), covered);
+    }
+
     async fn prepare(&self, summary: &str) -> String {
         self.prepare_from(summary, /*from_step*/ None).await
     }
@@ -494,6 +510,42 @@ async fn a_second_attempt_keeps_the_work_and_not_the_rejected_call() {
     assert!(texts.contains("the diff the summary describes"));
     assert!(!texts.contains("checkpoint rejected"));
     assert_eq!(reading_of(&text), thread.sess.get_total_token_usage().await);
+}
+
+/// What a fallback leaves for a later view to keep as an older record.
+fn earlier_summary(text: &str) -> ResponseItemEnvelope {
+    user(&format!("{}\n{text}", crate::compact::SUMMARY_PREFIX))
+}
+
+/// The server's count decides when the next cue comes. So an extra stays only
+/// if the view is under the mark with everything that the server counts beyond
+/// Skel's estimate, and the call is accepted either way.
+#[tokio::test]
+async fn an_extra_is_held_to_the_count_of_the_server() {
+    for (gap, kept) in [(0, true), (10_000, true), (19_900, false), (30_000, false)] {
+        let thread = Thread::new("an early result the summary replaces").await;
+        {
+            let mut state = thread.sess.state.lock().await;
+            let mut items = state.history.annotated_items().to_vec();
+            items.insert(1, earlier_summary("what the first steps did"));
+            state.history.replace_annotated(items);
+        }
+        let history = thread.sess.clone_history().await;
+        let estimate = crate::compact_shrink::estimate_view(
+            history.annotated_items(),
+            &thread.sess.get_base_instructions().await,
+            &history.file_audio_durations,
+        );
+        thread.report_usage(estimate + gap).await;
+
+        let text = thread.prepare("the summary").await;
+        assert!(text.starts_with("checkpoint accepted"), "{gap}: {text}");
+        thread.record_result(&text).await;
+        assert!(thread.install().await);
+        let texts = format!("{:?}", thread.history().await);
+        assert_eq!(texts.contains("what the first steps did"), kept, "{gap}");
+        assert!(!texts.contains("an early result the summary replaces"));
+    }
 }
 
 #[tokio::test]

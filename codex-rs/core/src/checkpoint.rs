@@ -591,6 +591,21 @@ fn older_replaceable(expected: &[ResponseItemEnvelope], start: usize) -> CodexRe
         .count())
 }
 
+/// How many tokens the server counts for the current history beyond Skel's
+/// estimate of it: dense text, and what the estimate leaves out, such as the
+/// tool declarations. How much of it a smaller view would still carry is not
+/// known, so a view with extras is charged all of it.
+pub(crate) fn uncounted(reported: i64, estimate: i64) -> i64 {
+    reported.saturating_sub(estimate).max(0)
+}
+
+/// Whether a checkpoint's view of `used` tokens has room for its extras. The
+/// next cue follows the server's count, so by that count too the view must be
+/// under the mark. Otherwise the extras would bring that cue closer.
+pub(crate) fn extras_fit(used: i64, gap: i64, mark: i64) -> bool {
+    used.saturating_add(gap) <= mark
+}
+
 /// A checkpoint's view with the call's own result in place.
 struct MeasuredView {
     view: Vec<ResponseItemEnvelope>,
@@ -810,13 +825,17 @@ async fn build_and_check(
     // if it passes every check and still replaces something. Otherwise the call
     // is judged as if there were none.
     let before = estimate_view(&expected, &base_instructions, audio);
+    let gap = uncounted(
+        sess.get_total_token_usage().await,
+        estimate_view(items, &base_instructions, audio),
+    );
     let with_extras = (start == 0 && !numbers_steps(step))
         .then(|| build_checkpoint_history(&history, &expected, start, Some(Extras::new(trigger))))
         .and_then(Result::ok)
         .filter(|kept| replaceable(kept) < replaceable(&expected))
         .and_then(|kept| measure(kept).ok())
         .filter(|measured| {
-            measured.used <= limits.mark
+            extras_fit(measured.used, gap, limits.mark)
                 && measured.used < before
                 && ToolJournalScan::check_replacement(&expected, &measured.view).is_ok()
         });
