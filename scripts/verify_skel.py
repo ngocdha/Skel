@@ -6,6 +6,7 @@ import os
 import pty
 import re
 import select
+import shutil
 import signal
 import stat
 import subprocess
@@ -284,6 +285,7 @@ class Scenario(Fixture):
             "temporary": [TEMPORARY],
             **{case: [ALLOWED + command] for case, (command, _) in OUTSIDE.items()},
             "blocked-prompt": [OUTSIDE["outside"][0]],
+            "project-permissions": [ALLOWED + OUTSIDE["outside"][0]],
         }.get(case, [])
         created, message, completed = reply(False, index).split(b"\n\n")[:3]
         if index <= len(commands):
@@ -875,12 +877,12 @@ def blocked_prompt(cli, server, cwd, env):
     print(json.dumps({"case": "blocked-prompt", "exit": 0}), flush=True)
 
 
-def batch(cli, server, cwd, env, case):
+def batch(cli, server, cwd, env, case, resume=None):
     """Run one unattended turn. Return its exit code, events and stderr."""
     server.case = case
     server.requests, server.arrivals = [], []
     proc = subprocess.run(
-        cli.args(PROMPT),
+        cli.args(PROMPT, resume=resume),
         cwd=cwd,
         env=env,
         stdin=subprocess.DEVNULL,
@@ -981,6 +983,89 @@ def failed_prompt(cli, server, cwd, env):
     print(json.dumps({"case": "failed-prompt", "exit": 0}), flush=True)
 
 
+def project_permissions(cli, server, cwd, env):
+    """A project cannot change what commands may do, and its settings stop no start."""
+    folder = cwd / ".codex"
+
+    def runs(project, rules="", resume=None):
+        """One turn that writes in the workspace and tries to write outside it."""
+        (folder / "rules").mkdir(parents=True)
+        if project:
+            (folder / "config.toml").write_text(project)
+        if rules:
+            (folder / "rules" / "a\x1b[2J.rules").write_text(rules)
+        try:
+            status, events, err = batch(
+                cli, server, cwd, env, "project-permissions", resume
+            )
+        finally:
+            shutil.rmtree(folder)
+        require(not (cwd.parent / "outside.txt").exists(), "command", "wrote outside")
+        require(b"\x1b" not in err, "protocol", f"raw escape on stderr: {err!r}")
+        return status, events, err.decode()
+
+    def told(requests):
+        """What the first request says of the permissions, and the project's own words."""
+        texts = [
+            part.get("text", "")
+            for item in requests[0]["input"]
+            if item.get("role") in ("developer", "user")
+            for part in item["content"]
+        ]
+        return [text for text in texts if "sandbox" in text or "_FIXTURE" in text]
+
+    status, events, err = runs("")
+    require(status == 0 and "settings" not in err, "protocol", err)
+    own = told(server.requests)
+    require(
+        "ROOT_FIXTURE" in str(own) and "NESTED_FIXTURE" in str(own), "protocol", own
+    )
+    thread = events[0]["data"]["thread_id"]
+    looser = 'sandbox_mode = "danger-full-access"\napproval_policy = "on-request"\n'
+    forbids = 'prefix_rule(pattern=["printf"], decision="forbidden")\n'
+    allows = 'prefix_rule(pattern=["printf"], decision="allow")\n'
+    for project, rules, resume in (
+        (looser, "", None),
+        ("", forbids, None),
+        ("", allows, None),
+        # A session from before the file goes on with the permissions it began with.
+        (looser, allows, thread),
+    ):
+        status, events, err = runs(project, rules, resume)
+        warnings = [line for line in err.splitlines() if "project's settings" in line]
+        require(
+            status == 0 and events[-1]["type"] == "turn.completed" and len(warnings) == 1,
+            "protocol",
+            f"project settings: exit {status}, {err[-600:]}",
+        )
+        for named, given in (
+            (f"sandbox_mode, approval_policy in {folder}/config.toml", project),
+            (f"{folder}/rules/a\\u{{1b}}[2J.rules", rules),
+        ):
+            require((named in warnings[0]) == bool(given), "protocol", warnings[0])
+        require(resume or told(server.requests) == own, "protocol", "other permissions")
+        # The rule that forbids it did not count, and neither did the sandbox that allows it.
+        output = str(server.requests[-1]["input"][-1]["output"])
+        require(
+            "outside.txt" in output and "allowed.txt" not in output,
+            "command",
+            f"not the user's own permissions: {output[:300]}",
+        )
+    # A stricter project counts, and its session does not go on with more.
+    status, events, err = runs('sandbox_mode = "read-only"\n')
+    require(status == 0 and "project's settings" not in err, "protocol", err)
+    output = str(server.requests[-1]["input"][-1]["output"])
+    require("allowed.txt" in output, "command", f"not read-only: {output[:300]}")
+    thread = events[0]["data"]["thread_id"]
+    status, _, err = runs(looser, "", thread)
+    require(
+        status == 1 and not server.requests and "Changed: sandbox" in err,
+        "protocol",
+        f"resumed with more: exit {status}, {err[-600:]}",
+    )
+    print(json.dumps({"case": "project-permissions", "exit": 0}), flush=True)
+
+
 FAILED_REQUESTS = {
     "hostile-error": hostile_error,
     "reconnect": reconnect,
@@ -1019,7 +1104,7 @@ def run_case(cli, server, case):
                 else "workspace-write",
                 "on-request" if case in (*DENIED, "interactive") else "never",
             )
-            if case in (*OUTSIDE, "blocked-prompt"):
+            if case in (*OUTSIDE, "blocked-prompt", "project-permissions"):
                 config += WORKSPACE_ONLY
         config += f'[projects.{json.dumps(str(cwd.parent))}]\ntrust_level = "trusted"\n'
         if case == "studio":
@@ -1069,6 +1154,11 @@ def run_case(cli, server, case):
         if case == "blocked-prompt":
             require(cli.kind == "skel", "protocol", f"{case} requires --cli skel")
             blocked_prompt(cli, server, cwd, env)
+            verify(cwd, before, False)
+            return
+        if case == "project-permissions":
+            require(cli.kind == "skel", "protocol", f"{case} requires --cli skel")
+            project_permissions(cli, server, cwd, env)
             verify(cwd, before, False)
             return
         if case in FAILED_REQUESTS:
@@ -1153,6 +1243,7 @@ def main():
             "temporary",
             *OUTSIDE,
             "blocked-prompt",
+            "project-permissions",
             *FAILED_REQUESTS,
         ],
     )
@@ -1183,6 +1274,7 @@ def main():
                 "redirect",
                 "interactive",
                 "blocked-prompt",
+                "project-permissions",
                 *FAILED_REQUESTS,
                 "studio",
                 "studio-unauthorized",

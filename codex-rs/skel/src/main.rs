@@ -691,9 +691,10 @@ async fn session(
     let described = interface.then(|| tui::describe(&config, &profile.to_string(), &recall));
     let own_effort = config.model_reasoning_effort.clone();
     let skel_tools = config.features.enabled(Feature::SkelTools);
-    if !interface {
-        for warning in &config.startup_warnings {
-            eprintln!("warning: {warning}");
+    // Taken, since Core would say each of them again as the first turn begins.
+    for warning in std::mem::take(&mut config.startup_warnings) {
+        if !interface {
+            eprintln!("warning: {}", skel_events::printable(&warning));
         }
     }
     // It starts a process, so it goes beside the start.

@@ -6,6 +6,16 @@
   the system cleaned up its last process, Skel could see the command as ended and then as running
   again. This also made a Core test fail at times.
 
+- **A project's own permission settings no longer stop Skel from starting.** When a trusted
+  project's
+  `.codex` folder loosens the sandbox, changes approvals or the command environment, or adds command
+  rules, Skel starts with your own permissions and rules, and warns once with what it left out. The
+  project's `AGENTS.md`, its trust and settings such as the effort still count, and a sandbox that
+    is
+  certainly stricter still applies. **An unattended run that counted on the refusal now goes on with
+  the profile's permissions**, so give the profile the strictest ones that the run needs. A project
+  can also no longer turn off the question before input to a command outside the sandbox. `exec` and
+  `--plain` no longer print a start warning twice, and they show control characters in it as text.
 - **Early limits are gone** that had lost their reason or never had one.
   - **Context windows.** ChatGPT sessions use the model's own window, not 65,536 tokens. Listed
     models, DeepSeek among them, use the window that is published for them, not at most 272,000. For

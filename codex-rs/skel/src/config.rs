@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
@@ -8,9 +9,11 @@ use anyhow::ensure;
 use codex_cloud_config::managed_config_bundle_loader_for_storage;
 use codex_config::ApplicationRequirementsToml;
 use codex_config::ConfigLayerSource;
+use codex_config::ConfigLayerStack;
 use codex_config::LoaderOverrides;
 use codex_config::NetworkDomainPermissionToml;
 use codex_config::ProfileV2Name;
+use codex_config::TomlValue;
 use codex_config::config_toml::ConfigToml;
 use codex_config::config_toml::ResponseProcessMode;
 use codex_config::config_toml::SkelTheme;
@@ -102,6 +105,34 @@ const OWN: [Feature; 4] = [
     Feature::SkelPrompt,
     Feature::SkelCheckpoint,
     Feature::SkelFromStep,
+];
+/// What a project may still set once its other settings are left out: how the model answers and
+/// what it is told. None of these decides what a command may do or has Skel read a file outside
+/// the project.
+const KEPT: [&str; 12] = [
+    "compact_prompt",
+    "developer_instructions",
+    "instructions",
+    "model_reasoning_effort",
+    "model_reasoning_summary",
+    "model_verbosity",
+    "personality",
+    "project_doc_fallback_filenames",
+    "project_doc_max_bytes",
+    "service_tier",
+    "tool_output_token_limit",
+    "tui",
+];
+/// Settings that can make the whole configuration invalid by naming permissions that are not there.
+const PERMISSIONS: [&str; 8] = [
+    "allow_login_shell",
+    "approval_policy",
+    "approvals_reviewer",
+    "default_permissions",
+    "permissions",
+    "sandbox_mode",
+    "sandbox_workspace_write",
+    "shell_environment_policy",
 ];
 const DEVICE_DISABLED: &[Feature] = &[Feature::SystemProxyFallback, Feature::RespectSystemProxy];
 
@@ -642,7 +673,10 @@ pub async fn load(
         );
         Default::default()
     };
-    let builder = |loader: LoaderOverrides| {
+    let builder = |loader: LoaderOverrides, mut settings: Vec<(String, TomlValue)>| {
+        // Skel registers no skills extension, so the model never sees a
+        // skill. Do not copy the bundled ones into the home either.
+        settings.push(("skills.bundled.enabled".into(), TomlValue::Boolean(false)));
         ConfigBuilder::default()
             .codex_home(home.to_path_buf())
             .loader_overrides(loader)
@@ -654,27 +688,48 @@ pub async fn load(
                 ..Default::default()
             })
             .strict_config(true)
-            // Skel registers no skills extension, so the model never sees a
-            // skill. Do not copy the bundled ones into the home either.
-            .cli_overrides(vec![(
-                "skills.bundled.enabled".to_string(),
-                codex_config::TomlValue::Boolean(false),
-            )])
+            .cli_overrides(settings)
             .cloud_config_bundle(cloud.clone())
     };
-    let mut config = builder(loader.clone())
-        .build_with_validation(|resolved, _, _| validate(resolved))
-        .await?;
-    let projects = project_folders(&config);
-    if !projects.is_empty() {
-        let own = builder(LoaderOverrides {
+    let mut layers = None;
+    let built = builder(loader.clone(), vec![])
+        .build_with_validation(|resolved, _, stack| {
+            validate(resolved)?;
+            layers = Some(stack.clone());
+            Ok(())
+        })
+        .await;
+    let projects = layers.as_ref().map(Project::all).unwrap_or_default();
+    let mut config = if projects.is_empty() {
+        built?
+    } else {
+        let without = LoaderOverrides {
             ignore_project_config: true,
             ..loader
-        })
-        .build()
-        .await?;
-        refuse_project_permissions(&config, &own, &projects)?;
-    }
+        };
+        let own = builder(without.clone(), vec![]).build().await?;
+        match left_out(&built, &own, &projects) {
+            None => built?,
+            Some(warning) => {
+                let mut kept = builder(without, kept_settings(&projects))
+                    .build_with_validation(|resolved, _, _| validate(resolved))
+                    .await?;
+                ensure!(
+                    kept.permissions == own.permissions && same_reviews(&kept, &own),
+                    "project settings changed what commands may do"
+                );
+                // What the loader had to say of the project's files is still true.
+                let loader = layers.as_ref().and_then(ConfigLayerStack::startup_warnings);
+                for own in loader.unwrap_or_default() {
+                    if !kept.startup_warnings.contains(own) {
+                        kept.startup_warnings.push(own.clone());
+                    }
+                }
+                kept.startup_warnings.push(warning);
+                kept
+            }
+        }
+    };
     ensure!(
         config.responses_temperature == base.responses.as_ref().and_then(|r| r.temperature),
         "project configuration cannot change responses.temperature"
@@ -1102,15 +1157,90 @@ pub(crate) fn allows_unix_sockets(config: &Config) -> anyhow::Result<bool> {
     Ok(own_settings(config)?.allow_unix_sockets.unwrap_or(false))
 }
 
-/// The `.codex` folders of the project whose settings apply. An untrusted
-/// project has none.
-fn project_folders(config: &Config) -> Vec<AbsolutePathBuf> {
-    config
-        .config_layer_stack
-        .layers_low_to_high()
-        .filter(|layer| matches!(layer.name, ConfigLayerSource::Project { .. }))
-        .filter_map(codex_config::ConfigLayerEntry::config_folder)
-        .collect()
+/// A `.codex` folder of the project whose settings apply. An untrusted project has none.
+struct Project {
+    folder: AbsolutePathBuf,
+    settings: TomlValue,
+}
+
+impl Project {
+    /// The folder closest to the working directory, which wins, comes last.
+    fn all(stack: &ConfigLayerStack) -> Vec<Self> {
+        stack
+            .layers_low_to_high()
+            .filter(|layer| matches!(layer.name, ConfigLayerSource::Project { .. }))
+            .filter_map(|layer| {
+                Some(Self {
+                    folder: layer.config_folder()?,
+                    settings: layer.config.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Its settings by name, with each feature on its own.
+    fn named(&self) -> Vec<(String, &TomlValue)> {
+        let mut named = vec![];
+        for (key, value) in self.settings.as_table().into_iter().flatten() {
+            match value.as_table() {
+                Some(features) if key == "features" => named.extend(
+                    features
+                        .iter()
+                        .map(|(key, value)| (format!("features.{key}"), value)),
+                ),
+                _ => named.push((key.clone(), value)),
+            }
+        }
+        named
+    }
+
+    /// Its files with command rules, or the folder of them when that cannot be read.
+    fn rules(&self) -> Vec<PathBuf> {
+        let folder = self.folder.join("rules").to_path_buf();
+        match std::fs::read_dir(&folder) {
+            Ok(entries) => {
+                let mut files: Vec<PathBuf> = entries
+                    .map(|entry| entry.map_or_else(|_| folder.clone(), |entry| entry.path()))
+                    .filter(|path| {
+                        *path == folder || path.extension().is_some_and(|ext| ext == "rules")
+                    })
+                    .collect();
+                files.sort();
+                files
+            }
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                vec![]
+            }
+            Err(_) => vec![folder],
+        }
+    }
+}
+
+/// Whether a project keeps this setting when its others are left out.
+fn is_kept(name: &str) -> bool {
+    match name.strip_prefix("features.") {
+        Some(feature) => OWN.iter().any(|own| own.key() == feature),
+        None => KEPT.contains(&name),
+    }
+}
+
+/// The settings of `projects` that [`is_kept`] lets through. The closest folder wins.
+fn kept_settings(projects: &[Project]) -> Vec<(String, TomlValue)> {
+    let mut kept = BTreeMap::new();
+    for (name, value) in projects.iter().flat_map(Project::named) {
+        if is_kept(&name) {
+            codex_config::merge_toml_values(
+                kept.entry(name).or_insert_with(|| value.clone()),
+                value,
+            );
+        }
+    }
+    kept.into_iter().collect()
 }
 
 /// Whether `project` certainly allows nothing that `user` refuses. It may drop
@@ -1162,66 +1292,71 @@ fn only_tightens_sandbox(config: &Config, own: &Config) -> bool {
         && left == right
 }
 
-/// Refuse a project that loosens what commands may do. Codex lets a trusted
-/// project choose its sandbox, approvals and rules, and loads them from every
-/// `.codex` folder down to the working directory. Skel deliberately does not:
-/// commands can write such a folder below the top of a checkout, and a pull can
-/// bring one, so it could free the next run from its sandbox. One that is
-/// certainly stricter is accepted. `own` is the same configuration without the project.
-/// Comparing the two results covers every setting that reaches them.
-fn refuse_project_permissions(
-    config: &Config,
-    own: &Config,
-    projects: &[AbsolutePathBuf],
-) -> anyhow::Result<()> {
-    let changed_feature = OPTIONAL.iter().any(|feature| {
-        !matches!(
-            feature,
-            Feature::SkelTools | Feature::SkelPrompt | Feature::SkelCheckpoint
-        ) && config.features.enabled(*feature) != own.features.enabled(*feature)
-    });
-    let mut rules = None;
-    for folder in projects {
-        let dir = folder.join("rules");
-        match std::fs::read_dir(dir.as_path()) {
-            Ok(entries) => {
-                for entry in entries {
-                    let path = entry
-                        .with_context(|| format!("read {}", dir.display()))?
-                        .path();
-                    if path.extension().is_some_and(|ext| ext == "rules") {
-                        rules = Some(path);
-                    }
-                }
-            }
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) => {}
-            Err(err) => return Err(err).with_context(|| format!("read {}", dir.display())),
+/// Whether the settings outside the permissions that decide what commands may do are the same.
+fn same_reviews(config: &Config, own: &Config) -> bool {
+    config.approvals_reviewer == own.approvals_reviewer
+        && OPTIONAL
+            .iter()
+            .filter(|feature| !OWN.contains(feature))
+            // On by default: it asks before input goes to a command outside the sandbox.
+            .chain([&Feature::WriteStdinApproval])
+            .all(|feature| config.features.enabled(*feature) == own.features.enabled(*feature))
+}
+
+/// Why a project's settings are left out, and which. `None` if they apply.
+///
+/// Codex lets a trusted project choose its sandbox, approvals and rules, and loads them from
+/// every `.codex` folder down to the working directory. Skel deliberately does not: commands can
+/// write such a folder below the top of a checkout, and a pull can bring one, so it could free the
+/// next run from its sandbox. One that is certainly stricter applies. `own` is the same
+/// configuration without the project. Comparing the two results covers every setting that reaches
+/// them. What is left out is all but a few settings known to be harmless, so nothing that this
+/// comparison would have to know of gets through.
+fn left_out(built: &std::io::Result<Config>, own: &Config, projects: &[Project]) -> Option<String> {
+    let rules: Vec<PathBuf> = projects.iter().flat_map(Project::rules).collect();
+    let why = match built {
+        Ok(config)
+            if !rules.is_empty()
+                || !same_reviews(config, own)
+                || (config.permissions != own.permissions
+                    && !only_tightens_sandbox(config, own)) =>
+        {
+            "would change what commands may do".to_string()
+        }
+        Err(err)
+            if projects
+                .iter()
+                .flat_map(Project::named)
+                .any(|(name, _)| PERMISSIONS.contains(&name.as_str())) =>
+        {
+            format!("do not work with yours ({err})")
+        }
+        _ => return None,
+    };
+    let mut files = vec![];
+    for project in projects {
+        let named = project.named().into_iter().map(|(name, _)| name);
+        let named: Vec<String> = named.filter(|name| !is_kept(name)).collect();
+        if !named.is_empty() {
+            let file = project.folder.join("config.toml");
+            files.push(format!("{} in {}", named.join(", "), file.display()));
         }
     }
-    let source = match rules {
-        Some(path) => path.display().to_string(),
-        None if changed_feature
-            || (config.permissions != own.permissions && !only_tightens_sandbox(config, own)) =>
-        {
-            projects
-                .iter()
-                .map(|folder| folder.join("config.toml").display().to_string())
-                .collect::<Vec<_>>()
-                .join(" or ")
-        }
-        None => return Ok(()),
-    };
-    bail!(
-        "project settings cannot loosen the sandbox or network access, or change approvals, \
-         the command environment or command rules: see {source}. Move them to the Skel home. \
-         Setting the project's trust_level to \"untrusted\" there also works, but it ignores \
-         the project's AGENTS.md too and asks before more commands unless the profile sets \
-         approval_policy"
-    )
+    match rules.as_slice() {
+        [] => {}
+        [file] => files.push(file.display().to_string()),
+        [file, more @ ..] => files.push(format!(
+            "{} and {} more with rules",
+            file.display(),
+            more.len()
+        )),
+    }
+    // A folder or file of the project can have any name.
+    Some(skel_events::one_row(&format!(
+        "this project's settings {why}, so your own permissions and rules apply. Not applied: {}. \
+         To use them, put them in the Skel home",
+        files.join("; ")
+    )))
 }
 
 /// Whether the session's sandbox leaves commands nowhere to write.
@@ -1300,6 +1435,7 @@ mod tests {
     use super::load;
     use super::loopback;
     use super::network_policy;
+    use anyhow::Context;
     use codex_config::ApplicationNetworkRequirementsToml;
     use codex_config::ApplicationRequirementsToml;
     use codex_config::NetworkDomainPermissionToml;
@@ -1958,75 +2094,196 @@ base_url = "http://127.0.0.1:9999/v1"
         assert!(git.success());
         let trust =
             |level: &str| format!("[projects.'{}']\ntrust_level = '{level}'\n", work.display());
+        let trusted = trust("trusted");
+        let own = load_workspace_write(&home, sub.as_path(), &trusted).await?;
         let settings = sub.join(".codex/config.toml");
-        for (project, allowed) in [
-            ("sandbox_mode = 'danger-full-access'\n", false),
-            ("approval_policy = 'never'\n", false),
-            ("[sandbox_workspace_write]\nwritable_roots = ['/']\n", false),
-            ("[sandbox_workspace_write]\nnetwork_access = true\n", false),
+        // The names are those that the warning must have. A project without any applies.
+        for (project, names) in [
+            ("sandbox_mode = 'danger-full-access'\n", "sandbox_mode"),
+            ("approval_policy = 'never'\n", "approval_policy"),
+            (
+                "[sandbox_workspace_write]\nwritable_roots = ['/']\n",
+                "sandbox_workspace_write",
+            ),
+            (
+                "[sandbox_workspace_write]\nnetwork_access = true\n",
+                "sandbox_workspace_write",
+            ),
             (
                 "[shell_environment_policy.set]\nLD_PRELOAD = '/x.so'\n",
-                false,
+                "shell_environment_policy",
             ),
-            ("[features]\nuse_legacy_landlock = true\n", false),
+            (
+                "[features]\nuse_legacy_landlock = true\n",
+                "features.use_legacy_landlock",
+            ),
+            (
+                "[features]\nwrite_stdin_approval = false\n",
+                "features.write_stdin_approval",
+            ),
             // A read-only sandbox applies, unless something else comes with it.
-            ("sandbox_mode = 'read-only'\n", true),
+            ("sandbox_mode = 'read-only'\n", ""),
             (
                 "[sandbox_workspace_write]\nexclude_slash_tmp = true\n",
-                false,
+                "sandbox_workspace_write",
             ),
             (
                 "sandbox_mode = 'read-only'\napproval_policy = 'never'\n",
-                false,
+                "sandbox_mode, approval_policy",
+            ),
+            // More questions do not make up for a looser sandbox.
+            (
+                "approval_policy = { granular = { sandbox_approval = true, rules = true, \
+                 mcp_elicitations = true } }\nsandbox_mode = 'danger-full-access'\n",
+                "approval_policy, sandbox_mode",
             ),
             (
                 "[sandbox_workspace_write]\nexclude_slash_tmp = true\nwritable_roots = ['/opt']\n",
-                false,
+                "sandbox_workspace_write",
             ),
             (
                 "[sandbox_workspace_write]\nexclude_slash_tmp = true\nnetwork_access = true\n",
-                false,
+                "sandbox_workspace_write",
             ),
+            // Neither of these is among the permissions that Core resolves.
+            ("approvals_reviewer = 'auto_review'\n", "approvals_reviewer"),
+            (
+                "approval_policy = 'never'\nbackground_terminal_max_timeout = 1\n",
+                "approval_policy, background_terminal_max_timeout",
+            ),
+            // Core cannot resolve these at all.
+            ("default_permissions = 'missing'\n", "default_permissions"),
+            ("approval_policy = 'untrusted'\n", "approval_policy"),
             // Settings that leave the permissions alone still apply.
-            ("[features]\nskel_tools = true\n", true),
+            ("[features]\nskel_tools = true\n", ""),
         ] {
             std::fs::write(&settings, project)?;
-            let result = load_workspace_write(&home, sub.as_path(), &trust("trusted")).await;
-            match result {
-                Ok(config) => {
-                    assert!(allowed, "{project}");
-                    assert_eq!(super::project_folders(&config), [sub.join(".codex")]);
-                    // The stricter setting must take effect, not just load.
-                    let policy = config.permissions.file_system_sandbox_policy();
-                    let writable = |path: &std::path::Path| {
-                        policy.can_write_local_path_with_cwd(path, sub.as_path())
-                    };
-                    assert_eq!(
-                        writable(sub.join("x").as_path()),
-                        !project.contains("read-only"),
-                        "{project}"
-                    );
-                }
-                Err(error) => {
-                    let error = format!("{error:#}");
-                    assert!(!allowed, "{project}: {error}");
-                    assert!(error.contains("project settings cannot loosen"), "{error}");
-                }
+            let config = load_workspace_write(&home, sub.as_path(), &trusted)
+                .await
+                .with_context(|| project.to_string())?;
+            let warning = config
+                .startup_warnings
+                .iter()
+                .find(|warning| warning.contains("your own permissions and rules apply"));
+            let layers = super::Project::all(&config.config_layer_stack);
+            if names.is_empty() {
+                assert_eq!(warning, None, "{project}");
+                assert_eq!(layers[0].folder, sub.join(".codex"));
+                // The stricter setting must take effect, not just load.
+                let policy = config.permissions.file_system_sandbox_policy();
+                assert_eq!(
+                    policy.can_write_local_path_with_cwd(sub.join("x").as_path(), sub.as_path()),
+                    !project.contains("read-only"),
+                    "{project}"
+                );
+            } else {
+                let warning = warning.with_context(|| project.to_string())?;
+                let named = format!("Not applied: {names} in {}.", settings.display());
+                assert!(warning.contains(&named), "{warning}");
+                assert_eq!(config.permissions, own.permissions, "{project}");
+                assert_eq!(config.approvals_reviewer, own.approvals_reviewer);
+                assert_eq!(config.features, own.features, "{project}");
+                assert_eq!(
+                    config.background_terminal_max_timeout,
+                    own.background_terminal_max_timeout
+                );
+                // Core takes rules from the folders of these layers.
+                assert!(layers.is_empty(), "{project}");
+                assert!(config.active_project.is_trusted(), "{project}");
             }
             // An untrusted project's settings are ignored.
-            load_workspace_write(&home, sub.as_path(), &trust("untrusted")).await?;
+            let config = load_workspace_write(&home, sub.as_path(), &trust("untrusted")).await?;
+            assert_eq!(config.startup_warnings, Vec::<String>::new(), "{project}");
         }
-        std::fs::remove_file(&settings)?;
-        load_workspace_write(&home, sub.as_path(), &trust("trusted")).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_project_keeps_what_does_not_concern_commands() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let work = root.join("work");
+        let sub = work.join("a\u{1b}[2J\nb\u{202e}");
+        for folder in [&work, &sub] {
+            std::fs::create_dir_all(folder.join(".codex/rules"))?;
+        }
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&work)
+            .status()?;
+        assert!(git.success());
         std::fs::write(
-            sub.join(".codex/rules/allow.rules"),
-            "prefix_rule(pattern=['touch'], decision='allow')\n",
+            work.join(".codex/config.toml"),
+            "approval_policy = 'never'\nproject_doc_max_bytes = 77\ntool_output_token_limit = 9\n",
         )?;
-        let error = load_workspace_write(&home, sub.as_path(), &trust("trusted"))
-            .await
-            .expect_err("project rules")
-            .to_string();
-        assert!(error.contains("allow.rules"), "{error}");
+        std::fs::write(
+            sub.join(".codex/config.toml"),
+            "tool_output_token_limit = 88\nnotify = ['true']\n\
+             [features]\nskel_checkpoint = false\nnetwork_proxy = true\n",
+        )?;
+        // A rule that only forbids is not weighed either. The user's own are the only ones.
+        std::fs::write(
+            sub.join(".codex/rules/no.rules"),
+            "prefix_rule(pattern=['rm'], decision='forbidden')\n",
+        )?;
+        let user = format!("[projects.'{}']\ntrust_level = 'trusted'\n", work.display());
+        let home = root.join("home");
+        let config = load_workspace_write(&home, sub.as_path(), &user).await?;
+        assert_eq!(config.project_doc_max_bytes, 77);
+        // The folder closest to the working directory wins.
+        assert_eq!(config.tool_output_token_limit, Some(88));
+        assert!(!config.features.enabled(Feature::SkelCheckpoint));
+        assert!(!config.features.enabled(Feature::NetworkProxy));
+        assert!(super::Project::all(&config.config_layer_stack).is_empty());
+        let [ignored, warning] = config.startup_warnings.as_slice() else {
+            panic!("{:?}", config.startup_warnings);
+        };
+        assert!(ignored.contains("notify"), "{ignored}");
+        // It names each file, in one row that can do nothing to a terminal.
+        let shown = format!("{}/a\\u{{1b}}[2J b\\u{{202e}}", work.display());
+        assert_eq!(
+            *warning,
+            format!(
+                "this project's settings would change what commands may do, so your own permissions \
+                 and rules apply. Not applied: approval_policy in {}/.codex/config.toml; \
+                 features.network_proxy in {shown}/.codex/config.toml; \
+                 {shown}/.codex/rules/no.rules. To use them, put them in the Skel home",
+                work.display()
+            )
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn project_rules_are_left_out_whatever_they_say() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let work = root.join("work");
+        let rules = work.join(".codex/rules");
+        std::fs::create_dir_all(&rules)?;
+        let user = format!("[projects.'{}']\ntrust_level = 'trusted'\n", work.display());
+        let home = root.join("home");
+        let load = || load_workspace_write(&home, work.as_path(), &user);
+        // An empty folder of rules, or one with other files, is nothing to tell of.
+        std::fs::write(rules.join("README"), "")?;
+        assert_eq!(load().await?.startup_warnings, Vec::<String>::new());
+        for (name, text, told) in [
+            (
+                "b.rules",
+                "prefix_rule(pattern=['touch'], decision='allow')\n",
+                "b.rules.",
+            ),
+            ("c.rules", "not even a rule(\n", "b.rules and 1 more"),
+        ] {
+            std::fs::write(rules.join(name), text)?;
+            let config = load().await?;
+            assert!(super::Project::all(&config.config_layer_stack).is_empty());
+            let [warning] = config.startup_warnings.as_slice() else {
+                panic!("{:?}", config.startup_warnings);
+            };
+            let told = format!("Not applied: {}/{told}", rules.display());
+            assert!(warning.contains(&told), "{warning}");
+        }
         Ok(())
     }
 
