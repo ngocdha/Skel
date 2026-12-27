@@ -65,6 +65,8 @@ pub struct Remote {
     pub cd: Option<PathBuf>,
     pub worktree: Option<String>,
     pub codex_defaults: bool,
+    pub read_only: bool,
+    pub ceilings: crate::budget::Asked,
     pub team_credits_disabled: bool,
     pub chatgpt_account: Option<String>,
     pub resume: Resume,
@@ -151,6 +153,12 @@ impl Remote {
         if self.codex_defaults {
             out.push("--codex-defaults".into());
         }
+        // A Skel over there that is too old for these refuses to start, and nothing runs without
+        // what was asked for.
+        if self.read_only {
+            out.push("--read-only".into());
+        }
+        out.extend(self.ceilings.options());
         if self.team_credits_disabled {
             // Its first name, which a Skel of any age over there knows.
             out.push("--verified-team-credits-disabled".into());
@@ -195,6 +203,12 @@ impl Remote {
         }
         if self.codex_defaults {
             out.push_str(" --codex-defaults");
+        }
+        if self.read_only {
+            out.push_str(" --read-only");
+        }
+        for option in self.ceilings.options() {
+            out.push_str(&format!(" {option}"));
         }
         if self.resume != Resume::Latest {
             return format!("{out} resume {thread}");

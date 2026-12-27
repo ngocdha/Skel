@@ -4,7 +4,7 @@ use skel_events::window::Home;
 
 use super::*;
 
-const HELLO: &str = r#"{"hello":{"window":2,"version":"1"}}"#;
+const HELLO: &str = r#"{"hello":{"window":3,"version":"1"}}"#;
 const HOME: &str = r#"{"home":{"profiles":[],"sessions":[],"more":false}}"#;
 
 fn heard(text: &str) -> (Vec<Down>, Option<String>) {
@@ -115,7 +115,7 @@ fn an_engine_that_is_let_go_reads_the_end_of_its_input() {
         std::thread::sleep(Duration::from_millis(5));
     };
     let lines: Vec<_> = told.lines().collect();
-    assert!(lines[0].starts_with(r#"{"hello":{"window":2"#), "{told}");
+    assert!(lines[0].starts_with(r#"{"hello":{"window":3"#), "{told}");
     assert_eq!(lines[1..], [r#"{"check":{"profile":"p"}}"#, "over"]);
 }
 

@@ -17,6 +17,7 @@ use codex_config::ProfileV2Name;
 use codex_config::TomlValue;
 use codex_config::config_toml::ConfigToml;
 use codex_config::config_toml::ResponseProcessMode;
+use codex_config::config_toml::SkelPrice;
 use codex_config::config_toml::SkelTheme;
 use codex_config::config_toml::SkelToml;
 use codex_core::config::ConfigBuilder;
@@ -1706,6 +1707,20 @@ fn skel_table(user: Option<&codex_config::TomlValue>) -> anyhow::Result<SkelToml
         Some(own) => own.clone().try_into().context("read [skel]"),
         None => Ok(SkelToml::default()),
     }
+}
+
+/// The ceilings that the user's own files give a session, and what its model costs. A project
+/// names neither: it could lift a ceiling, or count money at a price of nothing.
+pub(crate) fn ceilings(
+    config: &Config,
+) -> anyhow::Result<(crate::budget::Asked, Option<SkelPrice>)> {
+    let own = own_settings(config)?;
+    let asked = crate::budget::Asked {
+        requests: own.max_requests,
+        tokens: own.max_tokens,
+        spend: own.max_spend,
+    };
+    Ok((asked, own.price))
 }
 
 /// See [`Settings::unix_sockets`].

@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use anyhow::bail;
 use codex_core_api::EventMsg;
@@ -31,6 +32,7 @@ use codex_protocol::request_permissions::RequestPermissionsEvent;
 use codex_protocol::turn_input::NotSubmittedReason;
 use serde_json::Value;
 use skel_tui::Ask;
+use skel_tui::Cause;
 use skel_tui::Change;
 use skel_tui::Compacted;
 use skel_tui::Edit;
@@ -43,6 +45,7 @@ use skel_tui::Subject;
 use skel_tui::Tool;
 use skel_tui::Usage;
 
+use crate::budget::Budget;
 use crate::failure;
 
 /// What an approval's answer goes to.
@@ -133,6 +136,8 @@ pub(super) enum Step {
     Stop(i32),
     /// The turns from the next one on have this effort.
     Effort(String),
+    /// The turns from the next one on are read-only, or as the profile says again.
+    ReadOnly(bool),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -183,6 +188,8 @@ pub(super) struct Bridge {
     compacting: bool,
     /// The processes that `wait_command` calls wait for, by call ID.
     waits: BTreeMap<String, i32>,
+    /// The session's ceilings, which say why a request was not sent.
+    pub(super) budget: Option<Arc<Budget>>,
 }
 
 impl Bridge {
@@ -274,6 +281,7 @@ impl Bridge {
                 }
             }
             Request::Effort(effort) => self.steps.push_back(Step::Effort(effort)),
+            Request::ReadOnly(on) => self.steps.push_back(Step::ReadOnly(on)),
             Request::Answer {
                 id,
                 allow,
@@ -781,8 +789,12 @@ impl Bridge {
 
     fn fail(&mut self, error: ErrorEvent) {
         if self.failure.as_ref() != Some(&error.message) {
-            let text = failure::server_words(&error.message);
             let cause = failure::cause(error.codex_error_info.as_ref());
+            let at = self.budget.as_ref().and_then(|budget| budget.at());
+            let text = match (cause, at) {
+                (Cause::Ceiling, Some((reached, option))) => format!("{reached} · {option}"),
+                _ => failure::server_words(&error.message),
+            };
             self.show(Event::Error { text, cause });
         }
         self.failure = Some(error.message);

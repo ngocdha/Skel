@@ -23,7 +23,7 @@ from types import SimpleNamespace
 import verify_skel_tui as tui
 from verify_skel_tui import ESCALATED, alive, call, require, run
 
-HELLO = {"hello": {"window": 2, "version": "test"}}
+HELLO = {"hello": {"window": 3, "version": "test"}}
 # The window takes these on a thread of its own, and what it starts inherits that they are blocked.
 BLOCKED = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
 WAIT = "echo $$ > {0}.pid; echo ticking; exec sleep 60"

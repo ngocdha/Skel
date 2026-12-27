@@ -151,18 +151,28 @@ impl App {
         if !self.allowed.is_empty() {
             at.with("allowed", self.allowed.join("\n"), "until the session ends");
         }
+        // While it is on it stands for what the profile says of edits, questions and the network.
+        if session.read_only {
+            at.with(
+                "read-only",
+                "on: commands change no file, there is no network and nothing is asked",
+                "shift+tab turns it off",
+            );
+        }
 
         let mut fixed = Facts::default();
         let bare = session.sandbox == "danger-full-access";
-        match bare {
-            true => fixed.warn(
+        match (session.read_only, bare) {
+            (true, _) => {}
+            (false, true) => fixed.warn(
                 "may edit",
                 terms::writes(&session.sandbox, &session.approvals).1,
             ),
-            false => fixed.with("may edit", writes(session), &session.sandbox),
+            (false, false) => fixed.with("may edit", writes(session), &session.sandbox),
         }
         let (_, asks) = terms::asks(&session.approvals, &session.sandbox);
         match bare && session.approvals == "never" {
+            _ if session.read_only => {}
             true => fixed.warn("asks", asks),
             false if !session.asked_for.is_empty() => {
                 let asks = format!("for {}", session.asked_for.join(", "));
@@ -171,6 +181,7 @@ impl App {
             false => fixed.with("asks", asks, &session.approvals),
         }
         match (bare, session.network, session.sockets) {
+            _ if session.read_only => {}
             (true, ..) => {}
             (_, true, true) => fixed.warn(
                 "network",

@@ -11,6 +11,19 @@ use crate::text::Span;
 /// Both on one row, and the network when commands have it, the longest way to say it first. What
 /// takes a guard away stands out.
 pub(crate) fn forms(session: &Session) -> Forms {
+    // It is a guard that the person put on, so it is said first and how it comes off.
+    if session.read_only {
+        let on = Span::raw("read-only");
+        let dim = |text: &str| Span::styled(text.to_string(), style::dim());
+        return vec![
+            vec![
+                on.clone(),
+                dim(" · changes nothing, asks nothing · shift+tab turns it off"),
+            ],
+            vec![on.clone(), dim(" · shift+tab turns it off")],
+            vec![on],
+        ];
+    }
     let bare = session.sandbox == "danger-full-access";
     let writes = writes(&session.sandbox, &session.approvals).0;
     let asks = asks(&session.approvals, &session.sandbox).0;

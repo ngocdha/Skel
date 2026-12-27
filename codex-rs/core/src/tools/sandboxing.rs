@@ -267,7 +267,14 @@ pub(crate) fn sandbox_override_for_first_attempt(
     exec_approval_requirement: &ExecApprovalRequirement,
     has_denied_reads: bool,
     already_approved: bool,
+    confined: bool,
 ) -> SandboxOverride {
+    // Skel only: a read-only session keeps every command in its sandbox, whatever a rule or
+    // an earlier approval allows.
+    if confined {
+        return SandboxOverride::NoOverride;
+    }
+
     // Only actual approval of an explicit escalation may widen the filesystem;
     // a command allow rule does not authorize removing filesystem restrictions.
     if has_denied_reads {

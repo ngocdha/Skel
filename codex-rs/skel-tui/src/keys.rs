@@ -25,13 +25,17 @@ const NOTICE: Duration = Duration::from_secs(4);
 pub(crate) const STAYS: Duration = Duration::from_secs(60);
 
 /// The commands `/` offers, each with what it does, those used most first.
-pub(crate) const COMMANDS: [(&str, &str); 10] = [
+pub(crate) const COMMANDS: [(&str, &str); 11] = [
     ("help", "all keys and commands"),
     (
         "status",
         "what Skel may do, what it used and how to come back",
     ),
     ("effort", "how hard the model thinks"),
+    (
+        "read-only",
+        "change nothing: no edits, no network, nothing asked (shift+tab)",
+    ),
     (
         "ps",
         "commands in the background: see their output, or stop one",
@@ -54,18 +58,21 @@ pub(crate) const COMMANDS: [(&str, &str); 10] = [
 pub(crate) const UNWRITTEN: &str = "not written: ";
 
 /// What people look for because other tools have it, and what to say of it.
-const ELSEWHERE: [(&[&str], &str); 8] = [
+const ELSEWHERE: [(&[&str], &str); 9] = [
+    (
+        &["model", "profile", "config"],
+        "fixed while the session runs · /status shows it",
+    ),
     (
         &[
-            "model",
-            "profile",
             "sandbox",
             "permissions",
             "approvals",
             "network",
-            "config",
+            "plan",
+            "readonly",
         ],
-        "fixed while the session runs · /status shows it",
+        "/read-only stops every change · the rest is the profile's · /status shows it",
     ),
     (
         &["resume", "sessions"],
@@ -242,7 +249,8 @@ impl App {
                     }
                 }
             }
-            KeyCode::Tab | KeyCode::BackTab => {}
+            KeyCode::BackTab => self.read_only(now),
+            KeyCode::Tab => {}
             // What was kept for after the turn, or waits for the answer and so was not told yet: the
             // last first, before the earlier prompts.
             KeyCode::Up
@@ -434,10 +442,24 @@ impl App {
             }
             "ps" => self.open_panel(List::Commands, now),
             "effort" => self.open_panel(List::Efforts, now),
+            "read-only" => self.read_only(now),
             "open" => self.open_panel(List::Folds, now),
             _ => return Some(Action::Quit),
         }
         None
+    }
+
+    /// Turns read-only on or off for the turns after this. A turn keeps the permissions it began
+    /// with, so one that runs is stopped first.
+    fn read_only(&mut self, now: Instant) {
+        if self.turn.is_some() {
+            self.refuse(
+                "read-only changes between turns · esc stops this one".into(),
+                now,
+            );
+            return;
+        }
+        self.outbox.push(Request::ReadOnly(!self.session.read_only));
     }
 
     fn suspend(&mut self, now: Instant) -> Option<Action> {

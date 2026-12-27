@@ -47,6 +47,10 @@ const KEYS: [(&str, &[Pair]); 5] = [
             ),
             ("ctrl+r", "find an earlier message with the words typed"),
             ("ctrl+g", "write in your own editor"),
+            (
+                "shift+tab",
+                "read-only on or off, between turns: no edits, no network, nothing asked",
+            ),
         ],
     ),
     (

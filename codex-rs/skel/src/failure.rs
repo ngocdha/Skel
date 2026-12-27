@@ -43,6 +43,7 @@ pub fn cause(info: Option<&CodexErrorInfo>) -> Cause {
     match info {
         Some(info) if info.is_usage_limit() => Cause::Spent,
         Some(Info::ContextWindowExceeded) => Cause::Full,
+        Some(Info::SessionBudgetExceeded) => Cause::Ceiling,
         Some(Info::ModelNotFound) => Cause::Model,
         Some(Info::Unauthorized) => Cause::Key,
         Some(

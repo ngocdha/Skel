@@ -1,6 +1,8 @@
 //! The complete set of tools Skel can offer. Core intersects it with the
 //! session's own policy for every request, on a new thread and on resume.
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use codex_core_api::Config;
 use codex_core_api::Feature;
@@ -9,32 +11,41 @@ use codex_extension_api::ToolName;
 use codex_extension_api::ToolPolicy;
 use codex_extension_api::ToolRestriction;
 
-pub(crate) fn policy() -> Arc<HostToolPolicy<Config>> {
-    let allowing = |poller: &str, checkpoint: bool| {
+/// The policy for a session. While `read_only` is set the model is offered nothing that changes a
+/// file or asks for more than the sandbox gives.
+pub(crate) fn policy(read_only: Arc<AtomicBool>) -> Arc<HostToolPolicy<Config>> {
+    let allowing = |poller: &str, checkpoint: bool, read_only: bool| {
         let mut allowed_tools = vec![
             ToolName::plain("exec_command"),
             ToolName::plain(poller),
-            ToolName::plain("apply_patch"),
             ToolName::plain("read"),
-            ToolName::namespaced("permissions", "request_permissions"),
         ];
+        if !read_only {
+            allowed_tools.push(ToolName::plain("apply_patch"));
+            allowed_tools.push(ToolName::namespaced("permissions", "request_permissions"));
+        }
         // The `skel_checkpoint` setting adds Core's `checkpoint`.
         if checkpoint {
             allowed_tools.push(ToolName::plain("checkpoint"));
         }
         Arc::new(ToolPolicy {
             allowed_tools: Some(allowed_tools),
+            expose_additional_permissions: !read_only,
             ..Default::default()
         })
     };
     // The `skel_tools` setting renames Core's `write_stdin` to `wait_command`.
-    let policies = [false, true].map(|checkpoint| {
-        (
-            allowing("write_stdin", checkpoint),
-            allowing("wait_command", checkpoint),
-        )
+    let policies = [false, true].map(|read_only| {
+        [false, true].map(|checkpoint| {
+            (
+                allowing("write_stdin", checkpoint, read_only),
+                allowing("wait_command", checkpoint, read_only),
+            )
+        })
     });
     Arc::new(move |config: &Config, _, _| {
+        // Read at each request, so that the mode counts from the one after it is turned on.
+        let policies = &policies[usize::from(read_only.load(Ordering::Relaxed))];
         let (stock, skel) =
             &policies[usize::from(config.features.enabled(Feature::SkelCheckpoint))];
         let policy = if config.features.enabled(Feature::SkelTools) {
@@ -55,6 +66,9 @@ mod tests {
     use codex_extension_api::ToolName;
     use codex_extension_api::ToolRestriction;
     use codex_protocol::protocol::SessionSource;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
 
     #[tokio::test]
     async fn the_poller_follows_the_tool_setting() -> anyhow::Result<()> {
@@ -64,7 +78,8 @@ mod tests {
             .without_project_context()
             .build()
             .await?;
-        let policy = policy();
+        let read_only = Arc::new(AtomicBool::new(false));
+        let policy = policy(Arc::clone(&read_only));
         let allowed = |config: &_| {
             let Some(ToolRestriction::Remove(policy)) =
                 policy(config, &SessionSource::Exec, &ExtensionData::new("test"))
@@ -91,6 +106,46 @@ mod tests {
         assert!(codex.contains(&ToolName::plain("write_stdin")));
         assert!(!codex.contains(&ToolName::plain("wait_command")));
         assert_eq!(codex.len(), without.len());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn read_only_offers_nothing_that_writes_or_asks_for_more() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        let config = ConfigBuilder::default()
+            .codex_home(home.path().to_path_buf())
+            .without_project_context()
+            .build()
+            .await?;
+        let read_only = Arc::new(AtomicBool::new(false));
+        let policy = policy(Arc::clone(&read_only));
+        let now = || {
+            let Some(ToolRestriction::Remove(policy)) =
+                policy(&config, &SessionSource::Exec, &ExtensionData::new("test"))
+            else {
+                panic!("Skel always restricts tools");
+            };
+            policy
+        };
+        let writes = [
+            ToolName::plain("apply_patch"),
+            ToolName::namespaced("permissions", "request_permissions"),
+        ];
+        let before = now();
+        assert!(writes.iter().all(|tool| before.allows(tool)));
+        assert!(before.expose_additional_permissions);
+
+        // The same session, from the request after the mode was turned on.
+        read_only.store(true, Ordering::Relaxed);
+        let during = now();
+        assert!(writes.iter().all(|tool| !during.allows(tool)));
+        assert!(!during.expose_additional_permissions);
+        for tool in ["exec_command", "wait_command", "read", "checkpoint"] {
+            assert!(during.allows(&ToolName::plain(tool)), "{tool}");
+        }
+
+        read_only.store(false, Ordering::Relaxed);
+        assert!(writes.iter().all(|tool| now().allows(tool)));
         Ok(())
     }
 }

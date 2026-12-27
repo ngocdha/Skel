@@ -71,6 +71,12 @@ pub fn failure(text: &str, cause: Cause, session: &Session, kept: bool) -> Strin
             format!("Wait a little. {again}"),
         ),
         Cause::Broke => (format!("{host} failed while it answered"), again.into()),
+        Cause::Ceiling => (
+            "The session is at a ceiling you set".into(),
+            "Nothing more is sent to the model. To go on, resume it from a terminal with a higher \
+             ceiling."
+                .into(),
+        ),
         Cause::Full => {
             // The engine's words for this name what cannot be done here.
             return "The context is full\nSkel could not make it smaller, and kept all of it. \
