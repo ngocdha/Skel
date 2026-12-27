@@ -537,7 +537,10 @@ mod tests {
         // What is named when the device's server gives way to one on the network, and when a
         // server on the network gets a key.
         let refused = resumes(&routes[0].0, &routes[1].0, &[]).unwrap_err();
-        assert!(refused.contains("Changed: server address (was "), "{refused}");
+        assert!(
+            refused.contains("Changed: server address (was "),
+            "{refused}"
+        );
         let refused = resumes(&routes[1].0, &routes[2].0, &[]).unwrap_err();
         assert!(refused.contains("Changed: credential source"), "{refused}");
         assert_eq!(routes[1].0.base_url, "http://192.168.1.20:8080/v1");

@@ -146,10 +146,10 @@ async fn a_refused_resume_names_the_call_that_has_no_result() {
     assert_eq!(
         check(&home, &[&intent]).await,
         Err(
-            "invalid thread-store request: cannot safely resume: uncertain tool outcome: inspect \
-             the working tree and resolve outstanding changes before starting a new thread. No \
-             result was recorded for apply_patch. A leftover `.skel-*.tmp` file beside a patched \
-             file is a write that did not finish. Delete it."
+            "cannot safely resume: uncertain tool outcome: inspect the working tree and resolve \
+             outstanding changes before starting a new thread. No result was recorded for \
+             apply_patch. A leftover `.skel-*.tmp` file beside a patched file is a write that did \
+             not finish. Delete it."
                 .to_owned()
         )
     );
