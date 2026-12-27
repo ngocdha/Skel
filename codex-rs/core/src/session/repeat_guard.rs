@@ -11,11 +11,17 @@ use std::collections::VecDeque;
 use std::hash::BuildHasher;
 use std::hash::BuildHasherDefault;
 use std::hash::DefaultHasher;
+use std::sync::Arc;
 use std::sync::LazyLock;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
 
+use codex_features::Feature;
 use codex_protocol::models::ResponseItem;
 use regex_lite::Regex;
 
+use crate::session::turn_context::TurnContext;
 use crate::tools::context::ToolPayload;
 use crate::tools::router::ToolCall;
 
@@ -33,7 +39,7 @@ const RELAPSES: usize = 4;
 const RECOVERED: usize = 2;
 
 /// What the person is told when the turn is stopped.
-pub(super) const STOPPED: &str = "The model kept making the same calls and got the same results, \
+pub(crate) const STOPPED: &str = "The model kept making the same calls and got the same results, \
      so this turn was stopped. Say what it should do instead, or ask it to go on.";
 
 /// What was called, and what came back.
@@ -52,6 +58,80 @@ pub(super) struct RepeatGuard {
     refused_steps: usize,
     relapses: usize,
     clean_steps: usize,
+    /// The calls of the step that is running, and how many of them were refused.
+    in_step: (usize, usize),
+}
+
+/// The guard of one turn, for the calls of a step. It is the same guard with a journal and
+/// without one. Nothing is watched while `skel_repeat_guard` is off.
+pub(crate) struct TurnGuard(Option<Arc<Mutex<RepeatGuard>>>);
+
+/// A call that runs, until the guard is told its answer.
+pub(crate) struct Watched {
+    call: String,
+    patches: bool,
+}
+
+impl TurnGuard {
+    pub(crate) fn of(turn: &TurnContext) -> Self {
+        let on = turn.config.features.enabled(Feature::SkelRepeatGuard);
+        Self(on.then(|| {
+            turn.extension_data
+                .get_or_init(Mutex::<RepeatGuard>::default)
+        }))
+    }
+
+    fn guard(&self) -> Option<MutexGuard<'_, RepeatGuard>> {
+        let guard = self.0.as_ref()?;
+        Some(guard.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Asks before `call` runs. `digest` is the same for the same tool with the same
+    /// arguments. The answer is why the call is not run, or what [`Self::answered`] takes.
+    pub(crate) fn asked(&self, call: &ToolCall, digest: &str) -> Result<Option<Watched>, String> {
+        let Some(mut guard) = self.guard().filter(|_| !waits_for_something(call)) else {
+            return Ok(None);
+        };
+        guard.in_step.0 += 1;
+        if let Some(refusal) = guard.refuse(digest) {
+            guard.in_step.1 += 1;
+            return Err(refusal);
+        }
+        Ok(Some(Watched {
+            call: digest.to_owned(),
+            patches: call.tool_name.name == "apply_patch",
+        }))
+    }
+
+    /// Notes what a call came back with, and returns a warning if this is a loop. `not_run`
+    /// says that something else than the guard held the call back.
+    pub(crate) fn answered(
+        &self,
+        watched: Option<Watched>,
+        item: &ResponseItem,
+        not_run: bool,
+    ) -> Option<String> {
+        let (mut guard, watched) = self.guard().zip(watched)?;
+        let failed = match item {
+            ResponseItem::FunctionCallOutput { output, .. }
+            | ResponseItem::CustomToolCallOutput { output, .. } => output.success == Some(false),
+            _ => true,
+        };
+        if watched.patches && !failed && !not_run {
+            guard.changed();
+            return None;
+        }
+        guard.note(watched.call, item)
+    }
+
+    /// Ends a step, when each of its calls has its answer. Whether the turn has to stop.
+    pub(crate) fn step_ended(&self) -> bool {
+        let Some(mut guard) = self.guard() else {
+            return false;
+        };
+        let (calls, refused) = std::mem::take(&mut guard.in_step);
+        calls > 0 && guard.step(calls, refused)
+    }
 }
 
 impl RepeatGuard {
@@ -143,7 +223,7 @@ impl RepeatGuard {
 }
 
 /// Whether a call waits for something, which takes as many as it takes.
-pub(super) fn waits_for_something(call: &ToolCall) -> bool {
+fn waits_for_something(call: &ToolCall) -> bool {
     match &call.payload {
         ToolPayload::Function { arguments } => {
             call.tool_name.is_default_namespace() && waits(&call.tool_name.name, arguments)

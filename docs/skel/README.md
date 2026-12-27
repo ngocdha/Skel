@@ -721,7 +721,7 @@ make its result another one.
 
 A patch that was applied starts the count again. `wait_command` and commands
 with `sleep` do not count, so waiting for a server or for CI is no loop.
-`--ephemeral` sessions have no such guard. The
+The guard also covers `--ephemeral` sessions and `--codex-defaults`. The
 limits are [Plank's](https://github.com/aovestdipaperino/plank/blob/main/docs/LOOP-FINDINGS.md),
 found with recorded loops of other models. They have no setting.
 

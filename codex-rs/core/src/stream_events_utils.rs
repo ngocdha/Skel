@@ -12,6 +12,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::function_tool::FunctionCallError;
 use crate::parse_turn_item;
+use crate::session::repeat_guard::TurnGuard;
+use crate::session::repeat_guard::Watched;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
@@ -266,6 +268,8 @@ pub(crate) struct OutputItemResult {
     pub last_agent_message: Option<AssistantText>,
     pub needs_follow_up: bool,
     pub tool_future: Option<InFlightFuture<'static>>,
+    /// What the guard against loops takes with the answer of `tool_future`.
+    pub watched: Option<Watched>,
     /// Set on route-bound threads, where the caller records items in model order.
     pub deferred: Option<Box<DeferredItem>>,
 }
@@ -422,7 +426,19 @@ pub(crate) async fn handle_output_item_done(
                 output.deferred = Some(Box::new(DeferredItem::Call(item, call)));
             } else {
                 record_completed_response_item(&ctx.sess, &ctx.step_context, &item).await;
-                output.tool_future = Some(dispatch_call(ctx, call).await);
+                // Without a journal a call starts as soon as it arrives, so the guard against
+                // loops is asked here. It knows the answers of the steps before this one.
+                let asked = match codex_history::tool_call_digest(&item) {
+                    Ok(digest) => TurnGuard::of(&ctx.step_context.turn).asked(&call, &digest),
+                    Err(_) => Ok(None),
+                };
+                output.tool_future = Some(match asked {
+                    Ok(watched) => {
+                        output.watched = watched;
+                        dispatch_call(ctx, call).await
+                    }
+                    Err(refusal) => answer_not_run(ctx, &item, call, refusal),
+                });
             }
             output.needs_follow_up = true;
         }
@@ -525,9 +541,19 @@ pub(crate) async fn dispatch_journaled_call(
     refusal: Option<String>,
 ) -> InFlightFuture<'static> {
     after_completed_item(&ctx.sess, &ctx.step_context, item, None).await;
-    let Some(reason) = refusal else {
-        return dispatch_call(ctx, call).await;
-    };
+    match refusal {
+        Some(reason) => answer_not_run(ctx, item, call, reason),
+        None => dispatch_call(ctx, call).await,
+    }
+}
+
+/// The answer of a call that is not run, which is the reason.
+fn answer_not_run(
+    ctx: &HandleOutputCtx,
+    item: &ResponseItem,
+    call: ToolCall,
+    reason: String,
+) -> InFlightFuture<'static> {
     ctx.sess
         .services
         .executed_tool_calls

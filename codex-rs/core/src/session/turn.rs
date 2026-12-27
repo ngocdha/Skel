@@ -4,14 +4,14 @@ use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
 use super::inject::JournalError;
 use super::repeat_guard;
-use super::repeat_guard::RepeatGuard;
+use super::repeat_guard::TurnGuard;
+use super::repeat_guard::Watched;
 use crate::client::ModelClientSession;
 use crate::client::SamplingOptions;
 use crate::client_common::Prompt;
@@ -3314,13 +3314,7 @@ async fn run_journaled_group(
     // are still recorded one by one, in the order of the calls.
     let mut entries = entries.into_iter();
     let mut refusals = refusals.map(Vec::into_iter);
-    let guard = step
-        .turn
-        .extension_data
-        .get_or_init(std::sync::Mutex::<RepeatGuard>::default);
-    let guard = || guard.lock().unwrap_or_else(PoisonError::into_inner);
-    let guarded = step.turn.config.features.enabled(Feature::SkelRepeatGuard);
-    let (mut watched, mut repeated) = (0, 0);
+    let guard = TurnGuard::of(&step.turn);
     let mut calls_left = items.iter().filter(|item| is_deferred_call(item)).count();
     let mut items = items.into_iter().peekable();
     let mut running = VecDeque::new();
@@ -3349,21 +3343,14 @@ async fn run_journaled_group(
                 && call.tool_name.name == crate::checkpoint::CHECKPOINT_TOOL_NAME;
             let refusal = refusals.as_mut().and_then(Iterator::next);
             // What was held back for another reason than the call itself is no sign of a loop.
-            let watch = guarded
-                && !nothing_ran
-                && !is_checkpoint
-                && !repeat_guard::waits_for_something(&call);
-            let repeats = match watch {
-                true => guard().refuse(entry.digest()),
-                false => None,
+            let asked = match nothing_ran || is_checkpoint {
+                true => Ok(None),
+                false => guard.asked(&call, entry.digest()),
             };
-            watched += usize::from(watch);
-            repeated += usize::from(repeats.is_some());
-            let watch = (watch && repeats.is_none()).then(|| Watched {
-                call: entry.digest().to_owned(),
-                patches: call.tool_name.name == "apply_patch",
-            });
-            let refusal = repeats.or(refusal);
+            let (watch, refusal) = match asked {
+                Ok(watch) => (watch, refusal),
+                Err(repeats) => (None, Some(repeats)),
+            };
             let not_run = refusal.is_some();
             let future =
                 crate::stream_events_utils::dispatch_journaled_call(&ctx, &item, call, refusal)
@@ -3380,9 +3367,7 @@ async fn run_journaled_group(
             .await
             .map_err(|err| fatal(&format!("tool outcome uncertain: {err}")))?;
         calls_left -= 1;
-        if let Some(watch) = watch
-            && let Some(warning) = watch.answered(&mut guard(), &envelope.item, not_run)
-        {
+        if let Some(warning) = guard.answered(watch, &envelope.item, not_run) {
             envelope.item = crate::checkpoint::with_trailing_line(envelope.item, &warning);
         }
         // The meter is the last line of the step's last result. An accepted
@@ -3420,35 +3405,9 @@ async fn run_journaled_group(
         return Err(err.into());
     }
     // Every call has its answer, so the session can go on with another turn.
-    match watched > 0 && guard().step(watched, repeated) {
+    match guard.step_ended() {
         true => Err(CodexErr::InvalidRequest(repeat_guard::STOPPED.to_owned())),
         false => Ok(()),
-    }
-}
-
-/// A call that the guard against loops is told the answer of.
-struct Watched {
-    call: String,
-    patches: bool,
-}
-
-impl Watched {
-    fn answered(
-        self,
-        guard: &mut RepeatGuard,
-        item: &ResponseItem,
-        not_run: bool,
-    ) -> Option<String> {
-        let failed = match item {
-            ResponseItem::FunctionCallOutput { output, .. }
-            | ResponseItem::CustomToolCallOutput { output, .. } => output.success == Some(false),
-            _ => true,
-        };
-        if self.patches && !failed && !not_run {
-            guard.changed();
-            return None;
-        }
-        guard.note(self.call, item)
     }
 }
 
@@ -3587,19 +3546,30 @@ fn group_refusals<'a>(
     Ok(Some(reasons))
 }
 
+/// A call that runs without a journal: what the guard against loops takes with its answer,
+/// and the answer.
+type InFlight = (Option<Watched>, CodexResult<ResponseItemEnvelope>);
+
+/// Records the answers in the order of their calls. Whether the model kept repeating itself,
+/// so that the turn has to stop.
 #[instrument(level = "trace", skip_all)]
 async fn drain_in_flight(
-    in_flight: &mut (impl Stream<Item = CodexResult<ResponseItemEnvelope>> + Unpin),
+    in_flight: &mut (impl Stream<Item = InFlight> + Unpin),
     mut results_left: usize,
     sess: Arc<Session>,
     step_context: &StepContext,
     tool_cancellation: &CancellationToken,
-) {
+) -> bool {
     let turn_context = &step_context.turn;
-    while let Some(res) = in_flight.next().await {
+    let guard = TurnGuard::of(turn_context);
+    while let Some((watched, res)) = in_flight.next().await {
         results_left = results_left.saturating_sub(1);
         match res {
             Ok(mut envelope) => {
+                // The warning comes before the meter, as it does with a journal.
+                if let Some(warning) = guard.answered(watched, &envelope.item, false) {
+                    envelope.item = crate::checkpoint::with_trailing_line(envelope.item, &warning);
+                }
                 // Under Skel's `skel_checkpoint` setting the step's last
                 // result carries the meter.
                 if results_left == 0 {
@@ -3630,6 +3600,7 @@ async fn drain_in_flight(
             }
         }
     }
+    guard.step_ended()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4125,7 +4096,9 @@ async fn try_run_sampling_request(
                     }
                 }
                 if let Some(tool) = output_result.tool_future {
-                    in_flight.push_back(tool);
+                    // Each answer stays with what the guard against loops knows of its call.
+                    let watched = output_result.watched;
+                    in_flight.push_back(async move { (watched, tool.await) });
                 }
                 if let Some(agent_message) = output_result.last_agent_message {
                     last_agent_message.record(agent_message);
@@ -4614,6 +4587,7 @@ async fn try_run_sampling_request(
             mark_output_counted(&sess).await;
         }
     }
+    let mut repeats = false;
     if !in_flight.is_empty() || !completed_tools.is_empty() {
         let _tool_blocking_timing_guard = turn_context
             .turn_timing_state
@@ -4626,7 +4600,7 @@ async fn try_run_sampling_request(
         );
         let results = completed_tools.len() + in_flight.len();
         let mut outputs = futures::stream::iter(completed_tools).chain(in_flight);
-        drain_in_flight(
+        repeats = drain_in_flight(
             &mut outputs,
             results,
             Arc::clone(&sess),
@@ -4646,6 +4620,10 @@ async fn try_run_sampling_request(
 
     if cancellation_token.is_cancelled() {
         return Err(CodexErr::TurnAborted);
+    }
+    // Every call has its answer, so the session can go on with another turn.
+    if repeats {
+        return Err(CodexErr::InvalidRequest(repeat_guard::STOPPED.to_owned()));
     }
 
     response_work.finish(&sess.services.budget_policy)?;
