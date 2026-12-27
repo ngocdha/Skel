@@ -3,16 +3,12 @@
 ## Unreleased
 
 - **A crash in the middle of a patch no longer damages the file, on Linux.** `apply_patch` writes
-  the
-  new text to a temporary file beside the file, syncs it and gives it the file's name, so the file
-    is
-  the old one or the new one. A recorded result now means that the change is on disk. Some files are
-  still written in place, such as those with hard links, those in a directory that cannot be
-    written,
-  those that you let a patch change outside the sandbox, and every file on macOS and Windows. A
-    session
-  that cannot be resumed names the calls that have no result and, for a patch, its files. A leftover
-  `.skel-*.tmp` is a write that did not finish. Delete it.
+  the new text to a temporary file beside the file, syncs it and gives it the file's name, so the
+  file is the old one or the new one. A recorded result now means that the change is on disk. Some
+  files are still written in place, such as those with hard links, those in a directory that cannot
+  be written, those that you let a patch change outside the sandbox, and every file on macOS and
+  Windows. A session that cannot be resumed names the calls that have no result and, for a patch,
+  its files. A leftover `.skel-*.tmp` is a write that did not finish. Delete it.
 - **Commands in the sandbox cannot read Skel's keys, logins or other sessions.** Under `read-only`
   and `workspace-write`, a command could print `.env` or the saved ChatGPT login, which then went to
   the model in use and into the saved session. Now neither a command nor the model's `read` and
@@ -25,24 +21,21 @@
   again. This also made a Core test fail at times.
 
 - **A project's own permission settings no longer stop Skel from starting.** When a trusted
-  project's
-  `.codex` folder loosens the sandbox, changes approvals or the command environment, or adds command
-  rules, Skel starts with your own permissions and rules, and warns once with what it left out. The
-  project's `AGENTS.md`, its trust and settings such as the effort still count, and a sandbox that
-    is
-  certainly stricter still applies. **An unattended run that counted on the refusal now goes on with
-  the profile's permissions**, so give the profile the strictest ones that the run needs. A project
-  can also no longer turn off the question before input to a command outside the sandbox. `exec` and
-  `--plain` no longer print a start warning twice, and they show control characters in it as text.
+  project's `.codex` folder loosens the sandbox, changes approvals or the command environment, or
+  adds command rules, Skel starts with your own permissions and rules, and warns once with what it
+  left out. The project's `AGENTS.md`, its trust and settings such as the effort still count, and a
+  sandbox that is certainly stricter still applies. **An unattended run that counted on the refusal
+  now goes on with the profile's permissions**, so give the profile the strictest ones that the run
+  needs. A project can also no longer turn off the question before input to a command outside the
+  sandbox. `exec` and `--plain` no longer print a start warning twice, and they show control
+  characters in it as text.
 - **A hosted service is known by its address, and a model can run on another machine of your
   network.**
   - **Hosted services.** A provider of any name at an HTTPS address on a public host name is hosted,
-    on
-    Responses or Chat. Its `env_key` names a variable of its own, such as `DEEPSEEK_API_KEY`. Until
-      now
-    all services on a wire shared one variable, so one company's key could be sent to another.
-    `hosted_responses` and `hosted_chat` still work with their old variables, and their sessions
-      resume.
+    on Responses or Chat. Its `env_key` names a variable of its own, such as `DEEPSEEK_API_KEY`.
+    Until now all services on a wire shared one variable, so one company's key could be sent to
+    another. `hosted_responses` and `hosted_chat` still work with their old variables, and their
+    sessions resume.
   - **Keys.** No command, alert command or `ssh` sees a variable that any profile in the Skel home
     names as `env_key`, whichever profile runs. Name none that your commands need. A server on this
     device or on your network does not start with a variable that the home names for another host,
@@ -50,9 +43,8 @@
     variable with another host starts with a warning.
   - **Your own network.** A server at a private IP address with a port, such as
     `http://192.168.1.20:8080/v1`, has a route of its own. Skel reaches it past proxies and says
-      that
-    it is another machine. Over plain HTTP that network can read the conversation, and Skel says so
-    at each start. Host names over plain HTTP and public addresses are still refused.
+    that it is another machine. Over plain HTTP that network can read the conversation, and Skel
+    says so at each start. Host names over plain HTTP and public addresses are still refused.
   - A start-up warning is said once and no longer twice.
   - Core edits: `client.rs`, `client/chat.rs` and `client/http_transport.rs` treat such a server as
     they do one on the device. Outside Core, `model-provider-info` has the new kind of route.
@@ -82,8 +74,7 @@
     same checks. A running session that can detach checks this itself for every terminal that joins,
     so an older Skel, which does not pass the option on, cannot join a Claude or ChatGPT session.
 - **A project can no longer have Skel send a file of yours to the model's server.** Skel leaves out
-  a
-  project's `model_instructions_file`, `experimental_compact_prompt_file` and `log_dir`, with a
+  a project's `model_instructions_file`, `experimental_compact_prompt_file` and `log_dir`, with a
   warning, and opens no agent file of a project. Skel itself runs outside the sandbox, so the first
   two could name any file you can read. Put project instructions in `AGENTS.md`. A resumed session
   uses the instructions that your settings name now, not custom ones that it recorded.
@@ -122,13 +113,11 @@
   its message, Skel summarizes and tries the step once more, as it did for OpenAI's
   `context_length_exceeded` code and llama.cpp's error type. Before, the turn ended with the raw
   JSON. It knows the wordings of DeepSeek's Chat API, vLLM, OpenRouter, Mistral, Together, LM
-    Studio,
-  Ollama, xAI, Gemini and Anthropic behind a proxy. Any other 400 is still an invalid request, and a
-  server that stays full ends the turn after one summary request. No live server has been tried. The
-  guide now names `model_auto_compact_token_limit` as the way to compact earlier and gives what
-  DeepSeek's trigger of 943,718 tokens costs. The DeepSeek profile has a commented line that
-    restores
-  244,800.
+  Studio, Ollama, xAI, Gemini and Anthropic behind a proxy. Any other 400 is still an invalid
+  request, and a server that stays full ends the turn after one summary request. No live server has
+  been tried. The guide now names `model_auto_compact_token_limit` as the way to compact earlier and
+  gives what DeepSeek's trigger of 943,718 tokens costs. The DeepSeek profile has a commented line
+  that restores 244,800.
 - **A busy server no longer ends the turn.** After a 429, a 5xx or an overload that gives no delay,
   Skel sends the same request again after about 1, 2, 4, 8, 16 and then 30 seconds, within the retry
   limits: four times by default. A 429 without `Retry-After` used to end the turn at once, and four
@@ -187,8 +176,8 @@
   `skel_from_step` has its settings left out, with a warning.
 - **A model that repeats itself is stopped.** The third time that it makes the same calls and gets
   the same results it is warned, from the sixth on they are not run, and after three such steps the
-  turn ends. The session goes on. Rounds of up to eight calls and calls that were refused
-  count too. Waiting, another result and a call after a different patch do not. The guard and its limits come
+  turn ends. The session goes on. Rounds of up to eight calls and calls that were refused count too.
+  Waiting, another result and a call after a different patch do not. The guard and its limits come
   from [Plank](https://github.com/aovestdipaperino/plank).
 - **A folder that vanishes no longer stops a sandboxed command on Linux.** With a deny-read glob in
   the permission profile, such as `"**/*.env" = "none"`, each command first scans for the files to
@@ -218,11 +207,10 @@
 - **Skel says at the start when the Linux sandbox cannot work**: bubblewrap is missing, or the
   system keeps it from making user namespaces.
 - **`skel sessions --find TEXT`** lists the sessions in which you or the model said TEXT, in any
-  case,
-  and shows the place under each. It keeps to this folder unless you add `--all`, and works with or
-  without ripgrep, and over `--ssh` where the other Skel has it too. Outside Core, the search in
-  `rollout` no longer counts what Skel itself tells the model, ignores your ripgrep settings, also
-  reads a file that a crash left with NUL bytes, and names a file it cannot read.
+  case, and shows the place under each. It keeps to this folder unless you add `--all`, and works
+  with or without ripgrep, and over `--ssh` where the other Skel has it too. Outside Core, the
+  search in `rollout` no longer counts what Skel itself tells the model, ignores your ripgrep
+  settings, also reads a file that a crash left with NUL bytes, and names a file it cannot read.
 - **`/copy` has no dead ends.**
   - **Without a clipboard tool**, on Linux none of `wl-copy`, `xclip` and `xsel`, it asks your
     terminal as it did over SSH, tmux and GNU Screen included. It promises nothing, so paste to
@@ -285,16 +273,14 @@
   compaction starts earlier. Every check on what may run is as strict as before, and an error now
   says which field or finish reason was wrong. Core edit: a comment in `client/chat.rs`.
 - **Unused files from stock Codex are gone:** four scripts, the file-size list, the update notices
-  and
-  the archived issue forms. Nothing in Skel used them, and the history keeps them.
+  and the archived issue forms. Nothing in Skel used them, and the history keeps them.
 - **Groundwork for the benchmark.** [`bench_skel.py`](docs/skel/benchmark.md) runs tasks through a
   Skel build, stops before a request that could pass the spend ceiling, and labels each attempt as a
   pass or as a failure of capability, time limit or environment. It is checked offline only: two
   tasks are ready and there is no live mode yet.
   - **The JSONL records say more.** `stop_reason` ends with the HTTP status when there is one, as in
     `failed:http_connection_failed:402`. `thread.started` has `sandbox`, `ok` or `unavailable`,
-      unless
-    commands run on another machine.
+    unless commands run on another machine.
   - **The live DeepSeek checks** interrupt a stage that runs out of time, and print what it spent.
 - **A wrong call on Chat no longer ends the turn.** When a call names an unknown tool, has a wrong
   argument or holds a patch that cannot be read, no call of its group runs. The model is told why
@@ -312,20 +298,20 @@
   subscription, testing and the run records have pages of their own beside it, with their text
   unchanged apart from corrections. `scripts/check_links.py` checks every link between the
   documents, in the suite and on every pull request.
-- **The project page is new.** [README.md](README.md) opens with what Skel is, a real picture of it at
-  work and how to try it. The qualification notes, the routes and the roadmap moved to
-  [Where Skel stands](docs/skel/status.md), and [`local.config.toml`](docs/skel/local.config.toml) is
-  an example profile for a model server on your machine.
+- **The project page is new.** [README.md](README.md) opens with what Skel is, a real picture of it
+  at work and how to try it. The qualification notes, the routes and the roadmap moved to [Where
+  Skel stands](docs/skel/status.md), and [`local.config.toml`](docs/skel/local.config.toml) is an
+  example profile for a model server on your machine.
 - **Building or installing Skel from source fetches about 42 MB less.** Cargo cloned a Bazel
   repository that only a test helper used. The helper's Bazel half and that dependency are gone.
   Skel itself is unchanged.
 - **Project instructions are read only from inside the project.** A cloned repository could carry an
   `AGENTS.md` that is a link to `~/.ssh/id_ed25519` or `/proc/self/environ`, and Skel sent that file
   to the model and saved it in the session. Now a project's instruction file counts only if it
-  really is inside the project, also on
-  [another machine](docs/skel/routes.md#run-commands-on-another-machine). Others are skipped with a
-  warning, and instructions that fail to load now give one too. Links inside the project work as
-  before, and so do your own instructions in the Skel home.
+  really is inside the project, also on [another
+  machine](docs/skel/routes.md#run-commands-on-another-machine). Others are skipped with a warning,
+  and instructions that fail to load now give one too. Links inside the project work as before, and
+  so do your own instructions in the Skel home.
 - The code for the databases that Skel stopped opening is gone: the stores for goals, logs, memories
   and queued messages, about 14,000 lines with their tests. Saved sessions and settings work as
   before, `log_dir` is still accepted, and database files that an older version left stay unchanged.
