@@ -2428,7 +2428,8 @@ describes optional usage in a final chunk with an empty `choices` array. The
 following are the fork's conservative v1 rules for streaming Chat servers.
 
 1. Parse SSE frames across arbitrary byte and UTF-8 boundaries. Bound event size,
-   total argument bytes, pending calls and idle time. Ignore keepalives. Reject
+   total argument bytes, pending calls and idle time. Keepalives carry nothing,
+   but count as a sign of life for up to six idle limits without an event. Reject
    malformed JSON, unexpected choices, conflicting IDs and excess data. Require
    the expected choice index. Collect each call by tool index and retain the ID
    and name across chunks. Concatenate only its own argument fragments.

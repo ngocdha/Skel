@@ -376,7 +376,7 @@ gaps have a probe showing that no test catches the behaviour.
 | 29 | `scripts/verify_skel.py` (`OUTSIDE`) | Symlinked file and directory pointing outside the workspace, for `exec_command` and `apply_patch`, and `apply_patch` adding `.git/hooks/pre-commit`. Assert the denial is reported as a sandbox refusal. | I | Regression only. All are blocked on macOS today | Confirmed blocked |
 | 30 | Linux deny-read globs | Create `x.env` after the command starts, then read it. Linux expands globs when the command starts. | I | Deny-read bypass on Linux only | Suspected |
 | 31 | `apply-patch/src/invocation.rs:378` | Pin heredoc parsing: unquoted `<<EOF` keeps `$HOME` literal, `<<-'EOF'` with tabs fails, and a CRLF script is accepted where bash would not end the heredoc. | U | The applied patch differs from what the shell would run | Confirmed behaviours |
-| 32 | `chat.rs:394-426` | Keepalive comments 600 ms apart with a 1 s idle limit. Today this times out on both wires. Decide and pin the behaviour. | U | Hosted proxies that send keepalives fail | Confirmed, design choice |
+| 32 | `codex-api/src/sse/mod.rs` (`Wait`) | Keepalive comments 600 ms apart with a 1 s idle limit. This timed out on both wires. | U | Hosted proxies that send keepalives fail | Fixed and tested: any bytes count, and comments alone end after six limits (`sse/chat_tests.rs`, `sse/responses_idle_tests.rs`) |
 | 33 | `apply-patch/src/streaming_parser.rs` | Property test: the streaming and one-shot parsers agree at every split point. | U | Guards a path that works today | Confirmed OK |
 
 ## Known audit findings
