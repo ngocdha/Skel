@@ -1,6 +1,6 @@
 # Skel development plan
 
-Plan for Codex `e783d554bf` · 13 December 2026 · independent fork · macOS arm64 first
+Plan for Codex `e783d554bf` · 13 December 2026 · independent fork · macOS arm64 first, and Linux x86-64 since Phase 4
 
 **Build one CLI around `ThreadManager`.** (It was "one local CLI" for coding until
 27 December 2026. Commands may run on another machine, and the task may be any.) Keep Codex's turn loop, shell,
@@ -27,8 +27,8 @@ quality. Every default is chosen on that model and the results say so.
 Measuring on a frontier model is optional and is needed only to publish a
 claim about one. Treat local models as a
 compatibility target. Verify safe tool use, recovery, isolation and memory fit
-on the target machine. Smaller models keep runtime-managed context by default,
-whether hosted or local. Protocol and location never determine model capability.
+on the target machine. Since 25 December 2026 every model has the checkpoint and
+the context meter by default, whether hosted or local. Protocol and location never determine model capability.
 
 The [original mock experiment](#what-i-reproduced) reduced selected request
 bytes by 63–87% and changed median time to first request by only 0.2–2.3 ms.
@@ -160,7 +160,7 @@ JSON over the engine's stdin and stdout.
 **Accounts.** The window never reads, stores or asks for a credential. For Claude it uses
 the login of the installed Claude Code, and says how to sign in. Every
 [Team-seat and credit check](docs/skel/claude-code.md#never-spend-claude-credits) stays in the engine, and the person
-confirms for each session that usage credits are off, as `--verified-team-credits-disabled` does.
+confirms for each session that usage credits are off, as `--verified-credits-disabled` does.
 
 **Limits.** Both programs compressed: 100 MiB. The window's memory: 150 MB idle and 250 MB
 in a busy session.
@@ -431,8 +431,8 @@ has already passed live repair, compaction and cold resume.
   findings 1–4, 7–9 and 11. No command starts after an interrupted response,
   a broken item or an unparsed batch. History keeps the model's order, and an
   empty answer or a denial cannot pass as success. Both stages run unattended
-  repairs, and the Phase 4 control will include the fixes. Finding 5 waits for
-  Chat work and 6 is extra protection. Finding 10 was fixed on 27 December.
+  repairs, and the Phase 4 control will include the fixes. Finding 5 was
+  fixed on 20 December and 10 on 27 December. Finding 6 is extra protection.
 - **Done, 18 December 2026, except quoting.** Report reads, token usage, compactions and stop reasons in JSONL as
   content-free counters. The live checks read them to confirm a tool was
   used, and Phase 9 compares runs with them without raw session logs.
@@ -758,8 +758,8 @@ the command does not inherit.
    DeepSeek, revert its commit and record why.
    - On 21 December 2026 both settings became the default for
      `hosted_responses` only, after the macOS live checks of that day and
-     the earlier Linux multi-step task. Every other route keeps them off,
-     since only DeepSeek has run them live. A profile that names either
+     the earlier Linux multi-step task. Every other route kept them off
+     until 25 December, since only DeepSeek had run them live. A profile that names either
      setting keeps its value, and both stay in the route fingerprint, so
      older `hosted_responses` threads need `--confirm-legacy-route` or both
      set to `false`. The Phase 4 fixtures name both settings `false`
@@ -883,10 +883,11 @@ it sent before, so the Stage B live checks still stand. The
 
 **One setting.** `skel_checkpoint` is a ninth optional feature, and
 `skel_from_step`, which needs it, a tenth. It was off by
-default until 23 December 2026 and is now on for `hosted_responses` only. It turns on the tool and the meter together, joins the route
+default until 23 December 2026, then on for `hosted_responses` only, and since
+25 December it is on for every route. It turns on the tool and the meter together, joins the route
 fingerprint as every optional feature does, and adds `checkpoint` to the
-[tool list](codex-rs/skel/src/tools.rs) only when on. Skel refuses it on
-Chat routes, since [Chat work is paused](#chat-work-is-paused). Core
+[tool list](codex-rs/skel/src/tools.rs) only when on. Until
+25 December Skel refused it on Chat routes. Core
 refuses the tool where automatic compaction is disabled.
 
 **One low-water mark.** Every replacement aims to bring the request under
@@ -1304,7 +1305,7 @@ uncached.
 
 **Fixtures.** Add these to the [recovery suite](scripts/verify_skel_recovery.py).
 The fallback cases run on both wires, since that behavior changes on Chat
-too. The checkpoint and meter cases run on the Responses routes only.
+too. Until 25 December the checkpoint and meter cases ran on the Responses routes only.
 The checkpoint cases were added on 22 December 2026 as nine
 `checkpoint-*` cases on the three Responses routes and `checkpoint-chat`
 on the two Chat routes. They pass on Linux. A tenth,
@@ -1346,7 +1347,8 @@ the result with the token count Skel records right after the install.
 - a pending checkpoint installed ahead of a fallback due in the same step;
 - the meter on the last result of every step, once, and absent with the
   setting off;
-- a Chat profile that names the setting, which must be refused at start.
+- a Chat profile that names the setting, which was refused at start until
+  25 December 2026 and now works as on the other routes.
 
 **Model check the journal with Stateright.** Proposed on 21 December 2026
 and made part of the exit check the same day. Written on 22 December 2026,
@@ -1737,8 +1739,8 @@ of step 1 are not part of the setting and are reverted by their commit.
 
 Turn the checkpoint and meter on by default for the DeepSeek profile once
 the exit check passes. **Done on 23 December 2026**, after the live check
-passed on macOS. The default covers `hosted_responses` only. Smaller models retain runtime-managed context by
-default. If DeepSeek Flash never calls `checkpoint`, or loses the early
+passed on macOS. The default covered `hosted_responses` only until
+25 December, when it became that of every route. If DeepSeek Flash never calls `checkpoint`, or loses the early
 fact, keep the feature opt-in and retest when the release model changes,
 because the cause may be the model and not the idea. If it calls
 `checkpoint` but cannot use a summary held in call arguments, move the
@@ -2315,11 +2317,11 @@ translation proxy, background router or universal provider framework is needed.
 | --- | --- | --- | --- |
 | `hosted` | Built-in `openai` | Responses HTTP or eligible WebSocket | Experimental, fixtures only since 16 December 2026. Existing configured auth. Preserve native behavior on the selected model. |
 | `chatgpt` | Pinned `chatgpt` | Same Responses route as `hosted` | Experimental. [Subscription only](skel-history.md#subscription-only-qualification), fixtures only since 16 December 2026. Separate Skel login and no paid fallback. |
-| `claude` | Pinned `claude_code` | Hosted CLI session, no HTTP client in Skel | Experimental. [Team subscription](docs/skel/claude-code.md#use-claude-code), offline checks only since 16 December 2026. Current verification and no credits. |
+| `claude` | Pinned `claude_code` | Hosted CLI session, no HTTP client in Skel | Experimental since 16 December 2026. [A Claude login on any plan](docs/skel/claude-code.md#use-claude-code), with current verification and no credits. |
 | `hosted-chat` | Custom `hosted_chat`, or any name at an HTTPS address | Chat Completions HTTP with SSE | Provider-specific API key in a variable of its own. Test a model with function calling. |
-| `device` | Custom `device_chat` | Chat Completions HTTP with SSE | Loopback only, no hosted credentials. Use when a server lacks Responses. |
+| `device` | Custom `device_chat` | Chat Completions HTTP with SSE | Loopback only, with a key of its own if the server wants one. Use when a server lacks Responses. |
 | `device-responses` | Custom `device_responses` | Stateless Responses HTTP with SSE | Loopback only, preloaded model with working Responses tool calls. First choice for local servers. |
-| A name of your own | Custom, at a private IP address | Responses or Chat Completions HTTP with SSE | Another machine on the user's network. No hosted credentials. Plain HTTP exposes the conversation to that network. |
+| A name of your own | Custom, at a private IP address | Responses or Chat Completions HTTP with SSE | Another machine on the user's network, with a key of its own if the server wants one. Plain HTTP exposes the conversation to that network. |
 
 The names are only names. Skel knows the ChatGPT and Claude routes by the profile's provider,
 so each can have several profiles, and every one needs its confirmation at each launch.
@@ -2371,8 +2373,8 @@ tool_output_token_limit = 2048
 Since 27 December 2026 that output limit is also what the window gives when the
 line is left out.
 
-**Device boundary.** Validate the resolved scheme, host, port and base path
-before opening a connection. Pin the endpoint in user-owned configuration.
+**Device boundary.** Validate the resolved scheme, host and port
+before opening a connection. The base path is the server's own. Pin the endpoint in user-owned configuration.
 Reject project redirection, non-loopback destinations, redirects, inherited
 proxies, cloud-backed aliases and hosted auth on this route. Check
 [base URL overrides](codex-rs/model-provider-info/src/lib.rs#L927). No automatic

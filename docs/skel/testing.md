@@ -35,19 +35,26 @@ Run them from the repository root. Set `stock` to a pinned binary or use
 python3 scripts/verify_skel.py --cli stock --binary "$stock"
 python3 scripts/verify_skel.py --cli skel --binary "$agent"
 python3 scripts/verify_skel.py --cli skel --binary "$agent" --case startup
+python3 scripts/verify_skel.py --cli skel --binary "$agent" --codex-defaults
 python3 scripts/verify_skel_tui.py --binary "$agent"
 python3 scripts/verify_skel_detach.py --binary "$agent"
+python3 scripts/verify_skel_window.py --binary "$agent"
 python3 scripts/verify_skel_ssh.py --binary "$agent"
+python3 scripts/verify_skel_remote.py --binary "$agent"
 python3 scripts/verify_agent_routes.py --binary "$agent"
 python3 scripts/verify_skel_chat.py --binary "$agent"
 python3 scripts/verify_skel_hosted_responses.py --binary "$agent"
+python3 scripts/verify_skel_custom_responses.py --binary "$agent"
+python3 scripts/verify_skel_saved_output.py --binary "$agent"
+python3 scripts/verify_skel_startup.py --binary "$agent"
+python3 scripts/verify_skel_chatgpt.py --binary "$agent"
 python3 scripts/verify_skel_recovery.py --binary "$agent"
 python3 scripts/probe_agent_profile.py --cli stock --binary "$stock" --timing-pairs 3
 python3 scripts/probe_agent_profile.py --cli skel --binary "$agent" --timing-pairs 3
 python3 scripts/agent_dependency_graph.py skel
 ```
 
-Use the current Phase 4 build for the route and Chat checks. The route verifier counts
+Use a current build for the route and Chat checks. The route verifier counts
 requests on both the model and proxy listeners, including unexpected paths
 and upgrade attempts. The Chat verifier runs shared cases over device HTTP
 and hosted HTTPS, plus route-specific checks. A loopback CONNECT listener terminates TLS for

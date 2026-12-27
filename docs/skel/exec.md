@@ -55,8 +55,7 @@ such as approved escalations, and both the macOS and Linux sandboxes.
 Skel stops a command's process group. On macOS, and for commands run
 without a sandbox, a process that leaves it with `setsid` or a double fork
 keeps running after Skel exits, still under the command's sandbox if it had one.
-Under the Linux sandbox its namespace should end with Skel, but this has
-not been tested.
+Under the Linux sandbox it ends with Skel, as its namespace does.
 
 Under the Linux sandbox the namespace's first process reports the command's
 exit and then stays until the server ends. A stop asks that process to send

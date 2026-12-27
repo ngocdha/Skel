@@ -76,7 +76,8 @@ Only a `hosted_responses` session can be newer than the settings: one from after
 ## What each tool does
 
 Skel exposes `exec_command`, `wait_command`, `checkpoint`, `apply_patch`
-and [`read`](../../codex-rs/skel/src/read.rs). Both protocols use the same
+and [`read`](../../codex-rs/skel/src/read.rs), and `request_permissions` to a
+profile that turns on the feature `request_permissions_tool`. Both protocols use the same
 `read` handler. It opens a file under the turn’s filesystem permissions
 without starting a shell. For example, `{"path":"src/main.rs","offset":21,"limit":10}`
 requests lines 21 through 30 relative to the working directory. Absolute
@@ -108,9 +109,9 @@ large to fit on its own, invalid UTF-8 or a NUL byte produces an error.
 
 Under `skel_tools`, shell output that is cut is also saved whole, after
 progress redraws are dropped, so nothing the model needs is lost. The file
-is `skel-output/<thread>/<call>-<id>.txt` under `CODEX_HOME`, readable
+is `skel-output/<thread>/<call>-<id>.txt` in the Skel home, readable
 by the owner only, and the cut marker names it with the range of the omitted lines,
-for example `[… lines 41-960 of 1000 omitted; full output: ~/.codex/skel-output/…/call_1-….txt.
+for example `[… lines 41-960 of 1000 omitted; full output: /home/me/.skel/skel-output/…/call_1-….txt.
 Read it with offset=41 limit=920 or search it with rg -n …]`. With that limit `read`
 stops before the tail, which the model already has. Skel saves and names the
 file only when the environment is local and the sandbox lets the model read
@@ -129,7 +130,7 @@ The [saved-output fixture](../../scripts/verify_skel_saved_output.py) checks
 this end to end against the local DeepSeek stand-in: a command prints 30,000
 lines, the marker names the file, a second command reads every line from
 it, the folder is gone after exit, and a sandbox that cannot read
-`CODEX_HOME` gets a marker with no file. It also checks the sizes below for a
+the Skel home gets a marker with no file. It also checks the sizes below for a
 listed model and for one whose window is a guess.
 
 ```bash
@@ -166,7 +167,8 @@ and a limit above 10,000 tokens changed nothing.
 
 `skel_prompt` replaces each model's prompt with
 [Skel's own](../../codex-rs/skel/src/prompt.md), about 430 tokens. It names
-only the four tools Skel offers and tells batch runs that no one will
+only four of the tools, which are `exec_command`, `wait_command`, `read` and
+`apply_patch`, and tells batch runs that no one will
 answer. Your own
 `model_instructions_file` or `instructions` still wins. A resumed session
 uses the instructions that your settings name then, not those that it recorded.

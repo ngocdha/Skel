@@ -361,7 +361,8 @@ model ran the failing test, and a separate run of the test then passed.
 | Custom hosted Responses | `deepseek-flash`, high effort | Passed | Not run |
 
 In the declined runs Qwen repeated one blocked command until the driver
-stopped it after 100 seconds. Skel has no limit on repeated identical calls.
+stopped it after 100 seconds. That build had no limit on
+repeated identical calls. Skel now [has one](sessions.md#when-a-model-repeats-itself).
 That build sent no event for a blocked command, so the prompt looked frozen.
 Later builds report each one.
 Stock Codex remains the control.

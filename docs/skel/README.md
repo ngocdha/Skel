@@ -438,7 +438,7 @@ show how to select the protocol independently of where the model runs.
 | --- | --- | --- |
 | Built-in `openai` | Responses | Experimental, fixtures only since 16 December 2026. Uses the configured credential store in the isolated home, HTTP and eligible WebSockets. |
 | `chatgpt` | Responses | Experimental, fixtures only since 16 December 2026. [ChatGPT subscription](chatgpt.md#run-with-chatgpt) with a per-launch spending confirmation and the public OpenAI endpoint. |
-| `claude_code` | Hosted subprocess | Experimental, fixtures only since 16 December 2026. [Claude Code](claude-code.md#use-claude-code) returns a single validated proposal using a Claude plan whose usage credits you checked are off. |
+| `claude_code` | Hosted subprocess | Experimental since 16 December 2026. [Claude Code](claude-code.md#use-claude-code) serves as the model of the whole conversation, in one process, on a Claude plan whose usage credits you checked are off. |
 | A hosted service under any name, such as `deepseek` | Responses or Chat | Known by its address: HTTPS on a public host name, at whatever base path the provider has. Skel sends the full history to that one address. `env_key` names a variable of the service's own, such as `DEEPSEEK_API_KEY`. See [Use DeepSeek](routes.md#use-deepseek). |
 | `hosted_chat`, `hosted_responses` | Chat, Responses | The first names for a hosted service. They still work, with `HOSTED_CHAT_API_KEY` or `HOSTED_RESPONSES_API_KEY`, or with a variable of the service's own. |
 | Custom loopback provider such as `device_chat` | Chat | Streams text and direct function calls over HTTP without a hosted key. |
