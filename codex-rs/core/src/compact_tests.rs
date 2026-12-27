@@ -278,7 +278,7 @@ fn compact_items(items: &[ResponseItemEnvelope], summary: &str) -> Vec<ResponseI
         items,
         summary,
         COMPACT_USER_MESSAGE_MAX_TOKENS,
-        /*extras*/ true,
+        /*extras*/ None,
         &FileAudioDurations::default(),
     )
     .unwrap()
@@ -594,7 +594,7 @@ fn build_token_limited_compacted_history_truncates_overlong_user_messages(
         std::slice::from_ref(&original),
         "SUMMARY",
         max_tokens,
-        /*extras*/ true,
+        /*extras*/ None,
         &FileAudioDurations::default(),
     )
     .unwrap();
@@ -697,7 +697,7 @@ fn journal_pins_task_and_group_or_stops_compaction() {
             items,
             "summary",
             /*max_tokens*/ 1,
-            /*extras*/ true,
+            /*extras*/ None,
             &FileAudioDurations::default(),
         )
     };
@@ -731,7 +731,7 @@ fn local_compaction_keeps_an_ordinary_user_beside_a_pinned_user() {
         &items,
         "summary",
         /*max_tokens*/ 1,
-        /*extras*/ true,
+        /*extras*/ None,
         &FileAudioDurations::default(),
     )
     .unwrap();
@@ -1062,6 +1062,7 @@ fn checkpoint_items(items: &[ResponseItemEnvelope], start: usize) -> Vec<Respons
         items,
         start,
         /*max_tokens*/ 1,
+        /*extras*/ None,
         &FileAudioDurations::default(),
     )
     .unwrap()
@@ -1088,7 +1089,7 @@ fn checkpoint_keeps_the_step_before_the_call_and_adds_no_summary() {
         &items,
         "summary",
         /*max_tokens*/ 1,
-        /*extras*/ true,
+        /*extras*/ None,
         &FileAudioDurations::default(),
     )
     .unwrap();
@@ -1137,10 +1138,21 @@ fn the_fallback_keeps_the_work_before_a_step_that_did_nothing() {
             .map(|kept| items.iter().position(|item| item == kept).unwrap())
             .collect()
     };
-    assert_eq!(
-        kept(&compact_items(&items, "summary")),
-        [0, 4, 5, 6, 10, 11, 12]
-    );
+    let with_extras = |items: &[ResponseItemEnvelope]| {
+        let extras = Extras::new(/*trigger*/ 60_000);
+        let limit = COMPACT_USER_MESSAGE_MAX_TOKENS;
+        build_compacted_history_with_limit(
+            &Default::default(),
+            items,
+            "summary",
+            limit,
+            Some(extras),
+            &FileAudioDurations::default(),
+        )
+        .unwrap()
+    };
+    assert_eq!(kept(&with_extras(&items)), [0, 4, 5, 6, 10, 11, 12]);
+    assert_eq!(kept(&compact_items(&items, "summary")), [0, 10, 11, 12]);
 
     let mut history = ContextManager::default();
     history.replace_annotated(items.clone());
@@ -1155,7 +1167,7 @@ fn the_fallback_keeps_the_work_before_a_step_that_did_nothing() {
         rejected("one").to_vec(),
     ]
     .concat();
-    assert_eq!(compact_items(&idle, "summary")[..3], idle);
+    assert_eq!(with_extras(&idle)[..3], idle);
 }
 
 /// Each kept step goes back with the reasoning the model sent with it, as an
@@ -1240,7 +1252,7 @@ fn a_kept_step_keeps_the_reasoning_sent_with_it() {
         &items,
         "summary",
         /*max_tokens*/ 1,
-        /*extras*/ true,
+        /*extras*/ None,
         &FileAudioDurations::default(),
     )
     .unwrap();
@@ -1344,6 +1356,7 @@ fn checkpoint_refuses_a_bad_start_or_an_incomplete_step() {
             items,
             start,
             COMPACT_USER_MESSAGE_MAX_TOKENS,
+            /*extras*/ None,
             &FileAudioDurations::default(),
         )
         .unwrap_err()

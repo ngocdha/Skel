@@ -230,12 +230,27 @@ fn due(scheme: Scheme, trigger: i64) -> i64 {
 fn summary_view(
     items: &[ResponseItemEnvelope],
     summary: &str,
-    extras: bool,
+    extras: Option<Extras>,
 ) -> Vec<ResponseItemEnvelope> {
     build_compacted_history_with_limit(
         &Default::default(),
         items,
         &format!("{SUMMARY_PREFIX}\n{summary}"),
+        COMPACT_USER_MESSAGE_MAX_TOKENS,
+        extras,
+        &FileAudioDurations::default(),
+    )
+    .unwrap()
+}
+
+fn checkpoint_view(
+    items: &[ResponseItemEnvelope],
+    extras: Option<Extras>,
+) -> Vec<ResponseItemEnvelope> {
+    build_checkpoint_history_with_limit(
+        &Default::default(),
+        items,
+        /*start*/ 0,
         COMPACT_USER_MESSAGE_MAX_TOKENS,
         extras,
         &FileAudioDurations::default(),
@@ -265,7 +280,7 @@ fn compact_once(
             fit_summary_view(
                 items,
                 build,
-                /*extras*/ true,
+                Some(Extras::new(trigger)),
                 Some(limits),
                 Some(trigger),
                 &no_instructions(),
@@ -296,15 +311,17 @@ fn compact_once(
                 "checkpoint accepted: your summary in this call replaces the earlier \
                  conversation; continue from its next step.",
             ));
-            let kept = build_checkpoint_history_with_limit(
-                &Default::default(),
-                &called,
-                /*start*/ 0,
-                COMPACT_USER_MESSAGE_MAX_TOKENS,
-                &audio,
-            )
-            .unwrap();
-            let view = assemble_compaction_history(kept, Vec::new(), context());
+            let build = |extras| {
+                let kept = checkpoint_view(&called, extras);
+                assemble_compaction_history(kept, Vec::new(), context())
+            };
+            // What `build_and_check` does with the sizes it measures.
+            let with_extras = build(Some(Extras::new(trigger)));
+            let size = estimate(&with_extras);
+            let view = match size <= limits.mark && size < estimate(&called) {
+                true => with_extras,
+                false => build(None),
+            };
             if estimate(&view) > limits.mark {
                 items.extend(call("checkpoint rejected: the new view is too large."));
                 return None;
@@ -614,7 +631,7 @@ fn with_and_without_extras(
         _ => fit_summary_view(
             items,
             |extras| Ok(summary_view(items, NO_FACTS, extras)),
-            extras,
+            extras.then(|| Extras::new(trigger)),
             Some(limits),
             Some(trigger),
             &no_instructions(),
@@ -673,6 +690,129 @@ fn an_extra_never_takes_a_view_over_the_mark() {
             assert_eq!(result_of(&view, "idle"), result_of(&items, "idle"), "{at}");
         }
     }
+}
+
+/// A step, then `messages`, then a step that is the latest.
+fn between_steps(messages: Vec<ResponseItem>) -> Vec<ResponseItemEnvelope> {
+    let step = |name| journaled_step(name, "exec_command", json!({"cmd": "ls"}), "ok");
+    let mut items = annotated(messages);
+    items.splice(1..1, step("first"));
+    items.extend(step("last"));
+    items
+}
+
+fn user_texts(view: &[ResponseItemEnvelope]) -> Vec<String> {
+    annotated_user_messages(view)
+        .map(|(_, message)| message.message)
+        .collect()
+}
+
+/// Long pastes no longer take a short correction with them. The message that
+/// the ordinary budget cuts, and those it keeps whole, are the same as before.
+#[test]
+fn short_messages_outlive_long_pastes_and_take_nothing_from_them() {
+    let trigger = 60_000;
+    let extras = Extras::new(trigger);
+    assert_eq!(extras.messages, 3_750);
+    let paste = |label| user_message(&lines(label, /*tokens*/ 9_000));
+    let long = lines("old paste", /*tokens*/ 1_100);
+    let items = between_steps(vec![
+        user_message(&format!("Use port {OLD_VALUE}.")),
+        user_message(&format!("Correction: port {NEW_VALUE}.")),
+        user_message(&long),
+        user_message(CONSTRAINT),
+        paste("paste one"),
+        paste("paste two"),
+        paste("paste three"),
+    ]);
+    for build in [
+        (|items, extras| summary_view(items, NO_FACTS, extras)) as fn(&[_], _) -> Vec<_>,
+        checkpoint_view,
+    ] {
+        let plain = build(&items, None);
+        assert_eq!(values(&plain), "old only");
+        assert_eq!(user_texts(&plain).len(), 4);
+        let view = build(&items, Some(extras));
+        assert_eq!(values(&view), "old, new");
+        let mut texts = user_texts(&view);
+        let kept: Vec<_> = texts.splice(1..3, []).collect();
+        assert_eq!(
+            kept,
+            [
+                format!("Correction: port {NEW_VALUE}."),
+                CONSTRAINT.to_string()
+            ]
+        );
+        assert_eq!(texts, user_texts(&plain));
+        assert!(!holds(&view, "old paste"));
+        // A second pass keeps the same ones. It cuts the cut paste again by a
+        // few tokens, as the ordinary budget always has.
+        let again = build(&view, Some(extras));
+        assert_eq!(user_texts(&again)[..3], user_texts(&view)[..3]);
+        assert_eq!(user_texts(&again)[4..], user_texts(&view)[4..]);
+    }
+}
+
+/// Many short messages: the newest that fit the slice stay, however many
+/// passes there are, and the newest messages are never cut for older ones.
+#[test]
+fn the_slice_of_short_messages_does_not_grow_or_displace() {
+    let trigger = 60_000;
+    let extras = Extras::new(trigger);
+    let mut history = between_steps(vec![user_message("the task")]);
+    let mut count = 0;
+    for pass in 0..8 {
+        let new: Vec<_> = (0..12)
+            .map(|_| {
+                count += 1;
+                user_message(&around(&format!("message {count:03}"), /*tokens*/ 900))
+            })
+            .collect();
+        history.extend(annotated(new));
+        let last = format!("pass-{pass}");
+        history.extend(journaled_step(&last, "exec_command", json!({}), "ok"));
+
+        let plain = user_texts(&summary_view(&history, NO_FACTS, None));
+        history = summary_view(&history, NO_FACTS, Some(extras));
+        let texts = user_texts(&history);
+        assert_eq!(texts[0], "the task");
+        assert!(texts.ends_with(&plain[1..]), "pass {pass}");
+        // The newest, without a gap, each of them whole.
+        for (text, number) in texts.iter().rev().zip((1..=count).rev()) {
+            let found =
+                text.contains(&format!("message {number:03}")) || text.contains("truncated");
+            assert!(found || text == "the task", "pass {pass}, message {number}");
+        }
+        let extra: usize = texts[1..texts.len() - (plain.len() - 1)]
+            .iter()
+            .map(|text| approx_token_count(text))
+            .sum();
+        assert!(extra <= extras.messages, "pass {pass}: {extra}");
+    }
+}
+
+/// With a full user budget and a small window, the slice would take the view
+/// over the mark. The pass then installs what it would without extras.
+#[test]
+fn short_messages_do_not_take_a_view_over_the_mark() {
+    let trigger = 42_000;
+    let mut messages = vec![user_message("the task"), user_message(CONSTRAINT)];
+    messages.extend((0..3).map(|_| user_message(&lines("note", /*tokens*/ 900))));
+    messages.push(user_message(&lines("paste", /*tokens*/ 25_000)));
+    let items = between_steps(messages);
+    let [with, without] = with_and_without_extras(&items, Scheme::Summary, trigger);
+    let extended = summary_view(&items, NO_FACTS, Some(Extras::new(trigger)));
+    assert!(estimate(&extended) > trigger / 2);
+    assert!(holds(&extended, "note line"));
+    assert_eq!(with, without);
+
+    // The rebuild of an old session never holds them, whatever its size.
+    let mut history = ContextManager::default();
+    history.replace_annotated(items.clone());
+    let rebuilt =
+        build_compacted_history(&history, &format!("{SUMMARY_PREFIX}\n{NO_FACTS}")).unwrap();
+    assert!(!holds(&rebuilt, "note line"));
+    assert_eq!(user_texts(&rebuilt), user_texts(&without.unwrap().0));
 }
 
 /// The meter is part of the recorded result. How does the result of the last

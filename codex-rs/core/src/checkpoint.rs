@@ -32,8 +32,10 @@ use tokio_util::sync::CancellationToken;
 use tracing::info;
 use tracing::warn;
 
+use crate::compact::assemble_compaction_history;
 use crate::compact::build_checkpoint_history;
-use crate::compact::build_compaction_replacement_history;
+use crate::compact::render_compaction_context;
+use crate::compact_extras::Extras;
 use crate::compact_shrink::ShrinkLimits;
 use crate::compact_shrink::estimate_view;
 use crate::context::world_state::WorldStateSnapshot;
@@ -569,6 +571,16 @@ fn older_replaceable(expected: &[ResponseItemEnvelope], start: usize) -> CodexRe
         .count())
 }
 
+/// A checkpoint's view with the call's own result in place.
+struct MeasuredView {
+    view: Vec<ResponseItemEnvelope>,
+    /// Where the call's result sits in `view`.
+    result_index: usize,
+    result: ResponseItemEnvelope,
+    /// The reading that `result` states, which is the size of `view`.
+    used: i64,
+}
+
 fn result_item(call_id: &str, payload: &ToolPayload, text: String) -> ResponseItem {
     FunctionToolOutput::from_text(text, Some(true))
         .to_response_item(call_id, payload)
@@ -690,7 +702,7 @@ async fn build_and_check(
             }
         },
     };
-    let kept = build_checkpoint_history(&history, &expected, start)?;
+    let kept = build_checkpoint_history(&history, &expected, start, /*extras*/ None)?;
     let replaceable =
         |items: &[ResponseItemEnvelope]| items.iter().filter(|e| is_replaceable(&e.item)).count();
     // The view always drops the text and reasoning sent with its own two
@@ -707,14 +719,17 @@ async fn build_and_check(
         }));
     }
 
-    let (mut view, world_state_baseline, reference_context_item) = if start == 0 {
+    let (rendered, world_state_baseline, reference_context_item) = if start == 0 {
         // Render the instructions again from the current state, as compaction does.
         let world_state = sess
             .build_world_state_for_step(step, /*new_window*/ true)
             .await?;
-        let (view, baseline) =
-            build_compaction_replacement_history(sess, step, &world_state, kept).await;
-        (view, baseline, step.to_turn_context_item())
+        let (prefix, context, baseline) = render_compaction_context(sess, step, &world_state).await;
+        (
+            Some((prefix, context)),
+            baseline,
+            step.to_turn_context_item(),
+        )
     } else {
         // The kept steps come after the instructions as they were recorded.
         // Rendering them again would change the start of the request, which
@@ -728,35 +743,72 @@ async fn build_and_check(
         let reference = history
             .reference_context_item()
             .unwrap_or_else(|| step.to_turn_context_item());
-        (kept, baseline, reference)
-    };
-    let Some(result_index) = view.iter().rposition(|envelope| {
-        envelope
-            .metadata
-            .as_ref()
-            .is_some_and(|metadata| metadata.tool_journal == outcome_entry)
-    }) else {
-        return Err(CodexErr::Fatal(
-            "checkpoint view lost the call's own result".to_string(),
-        ));
+        (None, baseline, reference)
     };
 
-    // Measure the view with the meter's own count, this line included.
     let base_instructions = sess.get_base_instructions().await;
     let audio = &history.file_audio_durations;
-    let rest = estimate_view(&view, &base_instructions, audio).saturating_sub(
-        estimate_item_token_count_with_audio(&view[result_index].item, audio),
-    );
     let accepted = from_step.map_or_else(|| ACCEPTED.to_string(), accepted_from);
-    let (used, item) = settle(rest, audio, |used| {
-        result_item(
-            call_id,
-            payload,
-            format!("{accepted} {}", meter_line(used, trigger, number)),
-        )
-    });
-    let result = tagged(item)?;
-    view[result_index] = result.clone();
+    let measure = |kept: Vec<ResponseItemEnvelope>| -> CodexResult<MeasuredView> {
+        let mut view = match &rendered {
+            Some((prefix, context)) => {
+                assemble_compaction_history(kept, prefix.clone(), context.clone())
+            }
+            None => kept,
+        };
+        let Some(result_index) = view.iter().rposition(|envelope| {
+            envelope
+                .metadata
+                .as_ref()
+                .is_some_and(|metadata| metadata.tool_journal == outcome_entry)
+        }) else {
+            return Err(CodexErr::Fatal(
+                "checkpoint view lost the call's own result".to_string(),
+            ));
+        };
+        // Measure the view with the meter's own count, this line included.
+        let rest = estimate_view(&view, &base_instructions, audio).saturating_sub(
+            estimate_item_token_count_with_audio(&view[result_index].item, audio),
+        );
+        let (used, item) = settle(rest, audio, |used| {
+            result_item(
+                call_id,
+                payload,
+                format!("{accepted} {}", meter_line(used, trigger, number)),
+            )
+        });
+        let result = tagged(item)?;
+        view[result_index] = result.clone();
+        Ok(MeasuredView {
+            view,
+            result_index,
+            result,
+            used,
+        })
+    };
+    // Extras decide nothing about the call. A view that holds them all is used
+    // if it passes every check and still replaces something. Otherwise the call
+    // is judged as if there were none.
+    let before = estimate_view(&expected, &base_instructions, audio);
+    let with_extras = (start == 0 && !numbers_steps(step))
+        .then(|| build_checkpoint_history(&history, &expected, start, Some(Extras::new(trigger))))
+        .and_then(Result::ok)
+        .filter(|kept| replaceable(kept) < replaceable(&expected))
+        .and_then(|kept| measure(kept).ok())
+        .filter(|measured| {
+            measured.used <= limits.mark
+                && measured.used < before
+                && ToolJournalScan::check_replacement(&expected, &measured.view).is_ok()
+        });
+    let MeasuredView {
+        view,
+        result_index,
+        result,
+        used,
+    } = match with_extras {
+        Some(measured) => measured,
+        None => measure(kept)?,
+    };
     if let Some(last) = expected.last_mut() {
         *last = result.clone();
     }
