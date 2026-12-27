@@ -1809,7 +1809,7 @@ trigger, four to five compactions per run and five runs per arm.
   kept a stale `Past 85%: call checkpoint.`
 - **Built.** Earlier summaries, short older messages and the work before an idle
   step stay when the view with them is at or under
-  [half of the trigger](docs/skel/context.md#what-a-view-keeps-when-there-is-room).
+  [half of the trigger](skel/context.md#what-a-view-keeps-when-there-is-room).
   The summary prompt has sections, and the checkpoint's outline names decisions
   and failed attempts.
 - **Measured at the end of a run.** The stale cue went from 20 of 20 fallback
