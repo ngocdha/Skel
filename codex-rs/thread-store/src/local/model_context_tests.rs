@@ -2,6 +2,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use codex_protocol::ThreadId;
 use codex_protocol::config_types::ReasoningSummary;
@@ -30,6 +31,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::ThreadStore;
+use crate::local::SessionRouteCheck;
 use crate::local::test_support::test_config;
 use crate::local::test_support::write_session_file_with_history_mode;
 
@@ -60,11 +62,13 @@ async fn route_binding_survives_compaction_and_rejects_changed_destination() {
         base_url: "http://127.0.0.1:9000/v1".into(),
         credential_source: "none".into(),
         policy_sha256: "a".repeat(64),
+        policy: None,
     };
+    let refuse: SessionRouteCheck = Arc::new(|_| Err("another route".into()));
     let store = LocalThreadStore::new(test_config(home.path()), None);
     let bound = store
         .clone()
-        .with_session_route(route.clone(), Vec::new(), false);
+        .with_session_route(route.clone(), refuse.clone(), false);
     assert!(matches!(
         bound.load_latest_model_context(params.clone()).await,
         Err(ThreadStoreError::InvalidRequest { .. })
@@ -91,9 +95,20 @@ async fn route_binding_survives_compaction_and_rejects_changed_destination() {
         policy_sha256: "b".repeat(64),
         ..route.clone()
     };
+    let older = route.clone();
     let context = store
         .clone()
-        .with_session_route(newer.clone(), vec![route.clone()], false)
+        .with_session_route(
+            newer.clone(),
+            Arc::new(move |saved: &SessionRoute| {
+                if *saved == older {
+                    Ok(())
+                } else {
+                    Err(String::new())
+                }
+            }),
+            false,
+        )
         .load_latest_model_context(params.clone())
         .await
         .expect("earlier route");
@@ -102,7 +117,7 @@ async fn route_binding_survives_compaction_and_rejects_changed_destination() {
     assert!(matches!(
         store
             .clone()
-            .with_session_route(newer, Vec::new(), true)
+            .with_session_route(newer, refuse.clone(), true)
             .load_latest_model_context(params.clone())
             .await,
         Err(ThreadStoreError::InvalidRequest { .. })
@@ -113,7 +128,7 @@ async fn route_binding_survives_compaction_and_rejects_changed_destination() {
     };
     assert!(matches!(
         store
-            .with_session_route(changed, Vec::new(), true)
+            .with_session_route(changed, refuse, true)
             .load_latest_model_context(params)
             .await,
         Err(ThreadStoreError::InvalidRequest { .. })

@@ -93,6 +93,8 @@ pub struct Model {
     pub images: bool,
     /// How the session comes back other than the profile says.
     pub left: Option<String>,
+    /// The machine that commands and files are on, if it is not this one.
+    pub away: Option<String>,
 }
 
 impl Model {
@@ -119,6 +121,7 @@ impl Model {
             efforts,
             images: false,
             left: None,
+            away: None,
         }
     }
 }
@@ -237,7 +240,7 @@ pub(crate) fn describe(config: &Config, profile: &str, recall: &Recall) -> Sessi
     let place = host.unwrap_or_else(|| config.model_provider_id.clone());
     // Its address names no server: Claude Code sends, with the login it keeps itself.
     let place = match config.model_provider_id.as_str() {
-        "claude_code" => "Anthropic · Claude Code's Team login".to_string(),
+        "claude_code" => "Anthropic · Claude Code's login".to_string(),
         _ => place,
     };
     let route = if provider.is_device() {

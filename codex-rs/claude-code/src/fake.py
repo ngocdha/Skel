@@ -28,7 +28,7 @@ if args == base + ["auth", "status", "--json"]:
                 "expired": case == "expired",
                 "apiProvider": "firstParty",
                 "authMethod": "claude.ai",
-                "subscriptionType": "max" if case == "personal" else "team",
+                "subscriptionType": {"personal": "max", "api_plan": None}.get(case, "team"),
                 "apiKeySource": "user" if case == "api_key" else None,
                 "extraUsageEnabled": case == "credits",
                 "orgId": "other"

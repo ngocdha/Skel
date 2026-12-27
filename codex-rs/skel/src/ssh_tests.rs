@@ -117,7 +117,7 @@ fn the_command_names_the_same_session_each_time() {
     // The person has to say again what they checked.
     let again = whole.again(thread);
     assert!(
-        again.contains(" --verified-team-credits-disabled "),
+        again.contains(" --verified-credits-disabled "),
         "{again}"
     );
     assert!(again.contains(" --codex-defaults "), "{again}");

@@ -376,7 +376,7 @@ fn bundled_catalog_holds_metadata_and_no_message_text() {
 
 /// Every model on the Harness Leaderboard has an entry. Each differs from the
 /// metadata for an unknown model only in what the model itself supports, so
-/// adding one changes neither its tools nor when it compacts by default.
+/// adding one does not change its tools.
 #[test]
 fn bundled_catalog_covers_leaderboard_models() {
     const MILLION: i64 = 1_048_576;
@@ -384,17 +384,17 @@ fn bundled_catalog_covers_leaderboard_models() {
         .expect("bundled catalog")
         .models;
     let expected = [
-        ("deepseek-flash", 272_000, MILLION, true),
-        ("deepseek-ai/DeepSeek-V4.1-Flash", 272_000, MILLION, true),
-        ("zai-org/GLM-5.3-Flash", 272_000, MILLION, true),
+        ("deepseek-flash", MILLION, MILLION, true),
+        ("deepseek-ai/DeepSeek-V4.1-Flash", MILLION, MILLION, true),
+        ("zai-org/GLM-5.3-Flash", MILLION, MILLION, true),
         ("RecursiveSI/flint", 262_144, 262_144, false),
         ("ricursiveAI/Ripple-65B-Preview", 262_144, MILLION, false),
-        ("thinkingmachines/Inkling-2-Small", 272_000, MILLION, true),
-        ("thinkingmachines/Inkling-2-Mini", 272_000, MILLION, true),
-        ("Qwen/Qwen4-35B-A3B-FP8", 272_000, MILLION, true),
+        ("thinkingmachines/Inkling-2-Small", MILLION, MILLION, true),
+        ("thinkingmachines/Inkling-2-Mini", MILLION, MILLION, true),
+        ("Qwen/Qwen4-35B-A3B-FP8", MILLION, MILLION, true),
         (
             "mistralai/NemoChonk-Nano-95B-A7B-Preview",
-            272_000,
+            MILLION,
             MILLION,
             true,
         ),

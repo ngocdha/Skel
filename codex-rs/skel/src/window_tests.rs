@@ -74,7 +74,7 @@ fn a_session_of_the_window_is_checked_like_a_command_line() -> anyhow::Result<()
         chatgpt_account: None,
     };
     let args = Args::of_window(&open)?;
-    assert!(args.verified_team_credits_disabled && args.verified_chatgpt_account.is_none());
+    assert!(args.verified_credits_disabled && args.verified_chatgpt_account.is_none());
     assert_eq!(args.cd.as_deref(), Some(Path::new("/w x")));
     assert_eq!(args.background, crate::Background::Session);
     assert!(!args.detachable && !args.json && !args.codex_defaults && args.ssh.is_none());
@@ -95,7 +95,7 @@ fn a_session_of_the_window_is_checked_like_a_command_line() -> anyhow::Result<()
         ..open.clone()
     };
     let args = Args::of_window(&plain)?;
-    assert!(!args.verified_team_credits_disabled && args.command.is_none());
+    assert!(!args.verified_credits_disabled && args.command.is_none());
     for wrong in [
         Open {
             folder: "here".into(),

@@ -124,8 +124,8 @@ pub struct Open {
     pub folder: PathBuf,
     /// The saved session to go on with; without it, a new one.
     pub resume: Option<String>,
-    /// The person confirmed for this session that Team usage credits and paid overage are off, as
-    /// `--verified-team-credits-disabled` says it.
+    /// The person confirmed for this session that Claude's usage credits and paid overage are off, as
+    /// `--verified-credits-disabled` says it.
     pub team_credits_disabled: bool,
     /// The label of the ChatGPT login whose spending controls the person confirmed for this
     /// session, as `--verified-chatgpt-account` says it.
@@ -157,7 +157,7 @@ pub struct Profile {
 pub enum Confirms {
     #[default]
     Nothing,
-    /// That usage credits are off for the Claude Team seat.
+    /// That usage credits are off for the Claude plan.
     TeamCredits,
     /// The spending controls of a ChatGPT login, by its label.
     ChatgptAccount,

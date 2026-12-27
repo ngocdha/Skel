@@ -14,19 +14,37 @@ use serde_json::json;
 
 pub const VERSION: &str = "2.1.355";
 pub const MODEL: &str = "claude-haiku-5-5";
-/// What a session may ask for.
-pub const MODELS: [&str; 2] = [MODEL, "claude-sonnet-5-6"];
+
+/// Whether a session may ask for `model`: any of Claude's, by its full name. An alias such as
+/// `opus` would not match the name that the answers come with.
+pub fn is_model(model: &str) -> bool {
+    model.strip_prefix("claude-").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-._".contains(&c))
+    })
+}
+
 /// The efforts a session may ask for, the least first. Claude Code takes two
 /// more, which only some models do.
 pub const EFFORTS: [&str; 3] = ["low", "medium", "high"];
 pub const EFFORT: &str = "medium";
+
 /// The tokens of a conversation that Claude Code 2.1.355 takes before it refuses
-/// the next prompt as too long, for both models: their window of 1,000,000 less
-/// the 24,000 it keeps back for the answer. Measured with the real CLI against a
-/// model server on the same machine: it took a prompt after 976,000 and refused
-/// one after 977,000. With `CLAUDE_CODE_DISABLE_1M_CONTEXT`, which Skel set
-/// until 26 December 2026, the same held at 176,000.
-pub const WINDOW: i64 = 976_000;
+/// the next prompt as too long: the model's window less the 24,000 it keeps back
+/// for the answer. Measured with the real CLI against a model server on the same
+/// machine, for Haiku 5.5 and Sonnet 5.6: it took a prompt after 976,000 and
+/// refused one after 977,000. With `CLAUDE_CODE_DISABLE_1M_CONTEXT`, which Skel
+/// set until 26 December 2026, the same held at 176,000. Opus, Sonnet and Fable
+/// from 4.8 on also went on after 800,000. Sonnet 4.6 did not, though it is
+/// published with 1,000,000: for the models before that, and for one that Skel
+/// does not know, the window is the smaller one.
+pub fn window(model: &str, published: Option<i64>) -> i64 {
+    let small = published.is_none() || model.starts_with("claude-sonnet-4");
+    let most = if small { 200_000 } else { i64::MAX };
+    published.unwrap_or(most).min(most) - 24_000
+}
 
 // serde_json::Value normally keeps the last copy of a repeated key. Reject
 // ambiguous identity, billing, capability and decision fields at every depth.

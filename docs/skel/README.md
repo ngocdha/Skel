@@ -649,11 +649,12 @@ instructions and tool permissions. Resume still requires the same directory
 recorded for the thread. Selecting its parent or another checkout fails.
 
 New Skel threads record a versioned route in the rollout's first `session_meta`
-record. Skel compares the selected profile, provider, model, wire API, base
-URL and credential source before replay. It also compares a SHA-256 digest
-of execution settings including project trust, approvals, sandbox permissions,
-shell policy, the optional features a profile turns on, model tool support
-and available account identifiers.
+record. Skel compares the provider, model, wire API, base URL and credential
+source before replay. It also compares project trust, approvals, the command
+environment, the features a profile turns on, model tool support, the account and
+the [machine that commands run on](#run-commands-on-another-machine). The sandbox
+may be the same or stricter. A message names whatever else changed.
+The profile's name and `tool_output_token_limit` may change freely.
 The route record contains no tokens or API keys.
 
 The context window is not compared. A catalog update or a profile change can
@@ -666,7 +667,7 @@ the old value.
 
 If the comparison fails, restore the original settings or start a fresh
 thread. Changing a provider's URL in place can otherwise send an existing
-transcript to another server. The digest detects configuration changes.
+transcript to another server. The record detects configuration changes.
 It cannot authenticate a replacement server listening at the same address.
 
 For an older thread without a route record, Skel stops and displays the
@@ -989,9 +990,7 @@ python3 scripts/verify_skel_saved_output.py --binary codex-rs/target/debug/skel
 DeepSeek, every other model outside the GPT entries and any model with no entry
 get 20,000 bytes of shell output before the cut. Stock Codex gave such models 10,000 bytes, a quarter
 of what catalog models get. Set `tool_output_token_limit` in the profile to
-change it; at four bytes a token, 5,000 gives 20,000 bytes. That setting is
-part of the thread's route, so a thread started before a change does not
-resume after it.
+change it; at four bytes a token, 5,000 gives 20,000 bytes.
 
 `skel_prompt` replaces each model's prompt with
 [Skel's own](../../codex-rs/skel/src/prompt.md), about 430 tokens. It names
@@ -1022,8 +1021,8 @@ show how to select the protocol independently of where the model runs.
 | --- | --- | --- |
 | Built-in `openai` | Responses | Experimental, fixtures only since 16 December 2026. Uses the configured credential store in the isolated home, HTTP and eligible WebSockets. |
 | `chatgpt` | Responses | Experimental, fixtures only since 16 December 2026. [ChatGPT subscription](#run-with-chatgpt) with a per-launch spending confirmation and the public OpenAI endpoint. |
-| `claude_code` | Hosted subprocess | Experimental, fixtures only since 16 December 2026. [Claude Code](#use-claude-code) returns a single validated proposal using an explicitly verified Team seat. |
-| `hosted_chat` | Chat | Streams over HTTPS to a pinned domain with a `/v1` base and `env_key = "HOSTED_CHAT_API_KEY"`. |
+| `claude_code` | Hosted subprocess | Experimental, fixtures only since 16 December 2026. [Claude Code](#use-claude-code) returns a single validated proposal using a Claude plan whose usage credits you checked are off. |
+| `hosted_chat` | Chat | Streams over HTTPS to a pinned domain, at whatever base path the provider has, and `env_key = "HOSTED_CHAT_API_KEY"`. |
 | `hosted_responses` | Responses | Sends full history over HTTPS to one pinned address with `env_key = "HOSTED_RESPONSES_API_KEY"`. See [Use DeepSeek](#use-deepseek). |
 | Custom loopback provider such as `device_chat` | Chat | Streams text and direct function calls over HTTP without a hosted key. |
 | Custom loopback provider such as `device_responses` | Responses | Sends full history over HTTP with direct tools and local compaction. Studio has its own key as described below. |
@@ -1067,7 +1066,7 @@ large to fit on its own, invalid UTF-8 or a NUL byte produces an error.
 **Both Chat routes are experimental** and new Chat work is
 [paused](../../skel-plan.md#chat-work-is-paused). Choose Responses when a server
 offers both. On Chat, Skel sends the full text history and function
-catalog to `/v1/chat/completions`. The server must stream one indexed choice
+catalog to `/chat/completions` under the base URL. The server must stream one indexed choice
 as `text/event-stream`, finish with `stop` or `tool_calls` and send `[DONE]`.
 Tool calls need unique IDs and indexed arguments. Skel validates the complete
 batch before execution.
@@ -1094,8 +1093,9 @@ Remote thread configuration remains Responses-only. The retired
 Both Chat routes passed [crash recovery fixtures](#phase-4-qualification). Hosted
 Chat has not run against a live provider.
 
-Device inference requires a numeric loopback address, an explicit port and
-the HTTP path `/v1`. Requests bypass inherited proxies and reject redirects.
+Device inference requires `localhost` or a loopback address with an explicit
+port, over HTTP. The base path is the server's own, and `env_key` names a key if
+the server wants one, which commands never see. Requests bypass inherited proxies and reject redirects.
 Model metadata comes from the bundled or explicitly selected file catalog.
 The bundled catalog holds limits and capabilities only. Besides the GPT models,
 it lists every model on the [Harness Leaderboard](https://huggingface.co/spaces/harness-hub/harness-leaderboard)
@@ -1106,7 +1106,8 @@ brings the total to 100 models. Each was added for its use: `reason` gives its
 rank and weekly tokens on [OpenRouter](https://openrouter.ai/rankings). Skel
 matches these by exact name: the OpenRouter ID, the Hub ID or the lab's own API
 name. The window is the one most hosts publish on [models.dev](https://models.dev),
-capped at the 272,000-token default, and `model_context_window` can raise it. A
+and `model_context_window` can change it. A model that Skel does not know is
+assumed to have 272,000 tokens until the profile says otherwise, up to any size. A
 host that serves a smaller window needs that setting too. An entry says what a
 model can take, not that Skel has been tested with it. To update the file, run
 the script and review the diff:
@@ -1145,8 +1146,32 @@ configuration is still an error. `gpt-5.6-luna`, one of these models, passed
 macOS. The others have passed local fixtures only, and their quality with direct
 tools still needs a live run.
 
-Remote execution, automatic approval review and required unsupported
-integrations fail closed.
+Automatic approval review and required unsupported integrations fail closed.
+
+### Run commands on another machine
+
+Commands, reads and edits run on this machine unless `environments.toml` in the Skel
+home names another. That one needs a Skel too, and the project at the same path.
+
+```toml
+default = "devbox"
+
+[[environments]]
+id = "devbox"
+program = "ssh"
+args = ["devbox", "skel", "exec-server"]
+```
+
+The model connection, its key, approvals and the saved session stay here. The sandbox
+runs there. A session uses only the default environment, so with `devbox` no command or
+edit reaches this machine, and it resumes only with the same one. The interface says where
+commands run. Its Git line and `@` file list still read this machine's folder.
+`url` with a `ws://` or `wss://` address works in place of `program`, and so does the
+variable `CODEX_EXEC_SERVER_URL`. To run the whole of Skel elsewhere, use
+[`--ssh`](#work-on-another-machine).
+
+`scripts/verify_skel_remote.py` checks this on Linux with a second mount namespace as the
+other machine. It has not run between two real machines, or on macOS.
 
 [Qwen3.5-4B](device-qwen.md) is the default local test model. Its page has
 the setup steps and the results on both protocols. The
@@ -1251,9 +1276,10 @@ history, so Skel resends the conversation and its thinking each time. It leaves
 out the installation ID and git details that Codex attaches for OpenAI. The
 prompt still includes the working directory and project instructions.
 
-The [catalog](../../codex-rs/models-manager/models.json) lists this model with a
-272,000-token default window. DeepSeek documents 1,048,576, and
-`model_context_window` in the profile can raise it that far. The entry also says the model accepts images, so `read` opens them.
+The [catalog](../../codex-rs/models-manager/models.json) lists this model with the
+1,048,576 tokens that DeepSeek documents, so Skel compacts at about 944,000. Until
+27 December 2026 it was 272,000. A long session sends more tokens with each request now:
+set `model_context_window` in the profile to compact earlier. The entry also says the model accepts images, so `read` opens them.
 DeepSeek [documents](https://api-docs.deepseek.com/guides/responses_api/) images
 in tool results, but no live run has sent one. Skel declares `apply_patch` as a tool, which DeepSeek
 accepted in a live repair on 18 December 2026. `model_reasoning_effort` accepts
@@ -1843,8 +1869,12 @@ passed there on Sonnet 5.6, on a Team seat with usage credits off.
 This opt-in hosted route sends instructions, transcript, tool schemas and tool
 results to Claude via the official CLI. Only use it with projects approved for
 hosted processing. It requires the native Claude Code 2.1.355 installation,
-a first-party Claude.ai Team login and one of two models, `claude-haiku-5-5` or
-`claude-sonnet-5-6`. The example names Haiku. Both run at medium effort unless
+a Claude.ai login on any plan and a Claude model by its full name, such as
+`claude-haiku-5-5`, `claude-sonnet-5-6` or `claude-opus-5-6`. **First check in Claude's
+settings, under Usage, that usage credits are off**: `--verified-credits-disabled` says
+that you did. A later Claude Code may be installed beside that version. Provider keys and
+proxies in your environment are no obstacle, as Claude Code never gets them.
+The example names Haiku. Models run at medium effort unless
 `model_reasoning_effort` in the profile, or `/effort`, says `low` or `high`.
 Login and refresh stay with Claude Code. The [probe report](claude-probe.md)
 describes the billing and isolation checks.
@@ -1864,9 +1894,9 @@ are off. The flag says that you did. Skel [checks again](#never-spend-claude-cre
 by itself. Without the flag, use the offline fixtures below.
 
 ```sh
-"$agent" --profile claude --verified-team-credits-disabled
-"$agent" exec --profile claude --verified-team-credits-disabled "Read counter.py and explain increment"
-"$agent" resume --profile claude --verified-team-credits-disabled THREAD_ID
+"$agent" --profile claude --verified-credits-disabled
+"$agent" exec --profile claude --verified-credits-disabled "Read counter.py and explain increment"
+"$agent" resume --profile claude --verified-credits-disabled THREAD_ID
 ```
 
 Skel requires the original account, organization, policy, CLI version and
@@ -1911,14 +1941,16 @@ compaction and the saved history.
   said whether a program may set its own. `SKEL_CLAUDE_LABEL=off` leaves Claude Code's name
   for print mode, `sdk-cli`. Skel offers no other name.
 
-Skel gives a conversation on this route 976,000 tokens, and replaces its older part
-from 878,400. That is what Claude Code 2.1.355 takes before it calls the next prompt
-too long: the window of 1,000,000 that it has for both models, less the 24,000 it keeps
+Skel gives a conversation on this route 976,000 tokens with most models, and replaces its
+older part from 878,400. That is what Claude Code 2.1.355 takes before it calls the next prompt
+too long: the window of 1,000,000 that it has for Haiku 5.5 and Sonnet 5.6, less the 24,000 it keeps
 back for the answer. If Claude Code or Anthropic still calls a conversation too long,
-Skel shortens it and asks again, as on the other routes. Until 26 December 2026 the
+Skel shortens it and asks again, as on the other routes. Opus, Sonnet and Fable from 4.8 on
+went on after 800,000 in the same offline check. Sonnet 4.6, Haiku 4.5 and models that Skel
+does not know get 176,000. Until 26 December 2026 the
 route had 65,536 tokens and a limit of 256 KiB, from when a process answered once, and
 Skel set `CLAUDE_CODE_DISABLE_1M_CONTEXT`, with which Claude Code takes 176,000. A long
-conversation uses up the plan's limit faster. Whether a Team seat is charged for the
+conversation uses up the plan's limit faster. Whether a plan is charged for the
 part above 200,000 tokens [is not known](#never-spend-claude-credits).
 
 A preflight command has ten seconds, and an
@@ -1943,10 +1975,10 @@ in which Claude Code could charge for more, and what Skel does about each.
 | --- | --- |
 | [Usage credits](https://code.claude.com/docs/en/costs#add-usage-credits-to-your-subscription) carry on when the plan's limit is reached. | Before every prompt it asks Claude Code for the seat's usage page, which starts no model. If the page says that credits are on or can pay, or something that Skel does not know, it sends nothing. Claude Code answers from its own copy of the page, so a change at the account can take minutes to show, and it often has no copy. A missing page does not hold a prompt back, unless a prompt of the session already failed over credits or billing. |
 | Credits are turned on in the middle of a turn. | It reads what paid for each answer before a call can run. Any sign of credits ends the turn. One answer may have been charged by then, and so may one that is stopped before the report. |
-| An API key takes [precedence over the login](https://code.claude.com/docs/en/authentication#authentication-precedence). | It refuses to start with a provider key or proxy in the environment, ignores keys and helpers in settings files, and checks which login the process uses. |
-| A [model](https://code.claude.com/docs/en/model-config#fable-and-usage-credits) or [fast mode](https://code.claude.com/docs/en/fast-mode) that is billed to credits. In print mode Claude Code does not ask first. | It accepts Haiku 5.5 and Sonnet 5.6 only, and turns off fast mode and model fallbacks. |
-| A long conversation. Both models run with their whole window of 1,000,000 tokens since 26 December 2026, and it is not known whether a Team seat is charged for the part above 200,000. | Nothing of its own. The two rows on usage credits apply: with credits off nothing is sent, and credits that Claude Code reports as in use end the turn. |
-| Another plan, which may have no included usage. | It accepts a Team seat only. |
+| An API key takes [precedence over the login](https://code.claude.com/docs/en/authentication#authentication-precedence). | It starts Claude Code without your environment, so no provider key or proxy reaches it, ignores keys and helpers in settings files, and checks which login the process uses. |
+| A [model](https://code.claude.com/docs/en/model-config#fable-and-usage-credits) or [fast mode](https://code.claude.com/docs/en/fast-mode) that is billed to credits. In print mode Claude Code does not ask first. | It takes the model you name, and turns off fast mode and model fallbacks. With credits off, a model that needs them is refused. |
+| A long conversation. Models run with their whole window of 1,000,000 tokens since 26 December 2026, and it is not known whether a plan is charged for the part above 200,000. | Nothing of its own. The two rows on usage credits apply: with credits off nothing is sent, and credits that Claude Code reports as in use end the turn. |
+| Another plan, which may have no included usage. | It takes any plan. Check yourself that credits are off. |
 
 **The sure way is the account itself.** With usage credits off, a request over the limit
 is refused, whatever a program does. On a Team plan an owner turns them off under
@@ -1981,7 +2013,7 @@ python3 scripts/verify_skel_claude_cli.py --binary codex-rs/target/debug/skel-fi
 ```
 
 After verifying the seat, use the regular binary with
-`python3 scripts/verify_skel_claude.py --binary "$agent" --live --verified-team-credits-disabled`
+`python3 scripts/verify_skel_claude.py --binary "$agent" --live --verified-credits-disabled`
 for two synthetic repairs. Add `--model claude-sonnet-5-6` for Sonnet, and `--case ok`
 for the first repair alone. The batch case grants workspace writes in a disposable
 checkout, then verifies a cold resume. The terminal case approves only the
@@ -1998,8 +2030,7 @@ Leave Studio running. A separate server and the stock Codex launcher are
 unnecessary.
 
 Copy the [example profile](studio.config.toml) once from the repository root.
-Match the model ID and port to the values Studio displays. Use a numeric
-loopback address in the URL. Keep the key out of TOML and shell startup files.
+Match the model ID and port to the values Studio displays. Keep the key out of TOML and shell startup files.
 Skel unsets every provider key it knows once a command's shell has started, but
 a command that may read a startup file can still print the key from it.
 
@@ -2020,8 +2051,7 @@ value in a temporary file and asks the model to read it with `exec_command`.
 It requires a successful command, the value in the answer and a completed
 turn. It does not submit project files or switch to stock Codex.
 
-The host accepts `UNSLOTH_STUDIO_AUTH_TOKEN` only for `unsloth_api` and
-excludes it from shell tool environments. A missing key stops startup.
+The host keeps the key that `env_key` names out of shell tool environments. A missing key stops startup.
 If Studio returns HTTP 401, check the key and the selected Studio instance.
 The verifier tests this profile with a simulated endpoint and synthetic key.
 Qwen3.5-4B has passed on llama.cpp but has not yet run through Studio. The
@@ -2213,7 +2243,7 @@ tree based on `420c4962bb`. Its SHA-256 was
 | Hosted Chat | 13 recovery cases passed over loopback TLS. Partial groups and a changed host stopped before a proxy connection. | Pending |
 | Hosted Responses | Five [loopback TLS cases](../../scripts/verify_skel_hosted_responses.py) passed, including HTTP fallback after a rejected upgrade, repair and cold resume with a rotated synthetic key. | Pending |
 | Custom hosted Responses | Seven [loopback TLS cases](../../scripts/verify_skel_custom_responses.py), four verifier cases and 23 [recovery cases](../../scripts/verify_skel_recovery.py) passed, including interrupted writes and a torn checkpoint. | [DeepSeek Flash](#verify-deepseek-responses) passed default and zero-temperature probes, a verified repair, [post-turn compaction and cold resume](#check-compaction-and-resume), and [again](#repeat-on-the-phase-4-code) on the Phase 4 code. With Skel's prompt and tools it passed a [multi-step task](#run-the-multi-step-task), two cold resumes and a returned argument error and patch failure on Linux. Crash tests used loopback only. |
-| Claude Code Team | 40 [fixture cases](../../scripts/verify_skel_claude.py) passed on Linux, including rejected credentials, usage credits, duplicate calls, calls sent back for a wrong argument, a chosen effort, a thought shown and reopened, quota recovery, denial, steering, compaction, and child cancellation by Ctrl-C or SIGTERM. The [real CLI](../../scripts/verify_skel_claude_cli.py) passed a repair and resume against a local model server at each effort, with thoughts saved and two calls sent back. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64, before the route was rebuilt. Since then Sonnet 5.6 passed one unattended repair and resume on Linux. [No more live runs are planned](../../skel-history.md#subscription-only-qualification). |
+| Claude Code | 40 [fixture cases](../../scripts/verify_skel_claude.py) passed on Linux, including rejected credentials, usage credits, duplicate calls, calls sent back for a wrong argument, a chosen effort, a thought shown and reopened, quota recovery, denial, steering, compaction, and child cancellation by Ctrl-C or SIGTERM. The [real CLI](../../scripts/verify_skel_claude_cli.py) passed a repair and resume against a local model server at each effort, with thoughts saved and two calls sent back. | [Haiku Medium](claude-probe.md#haiku-verification) passed interactive and unattended repairs on macOS arm64, before the route was rebuilt. Since then Sonnet 5.6 passed one unattended repair and resume on Linux. [No more live runs are planned](../../skel-history.md#subscription-only-qualification). |
 | ChatGPT subscription | [Browser callback](../../codex-rs/skel/src/chatgpt/browser.rs), [signed-token and refresh tests](../../codex-rs/skel/src/chatgpt_tests.rs) and [credential isolation](../../scripts/verify_agent_routes.py) passed on macOS arm64. | Open-source sign-in and public catalog access passed. [Automated browser spending check](#check-spending-controls-on-a-personal-plan) passed on macOS for one Plus account. Batch and interactive repairs, cold resume, denial and interruption passed on macOS arm64. Direct CLI access to billing settings, live refresh and sign-out qualification, and native Linux checks remain open. |
 
 On 15 December, Skel registered with OpenAI’s open-source browser flow

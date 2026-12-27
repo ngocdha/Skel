@@ -1072,11 +1072,19 @@ def latest(start):
     s = start(["Unused."], arguments=("resume",), profile="other")
     s.exit(1)
     require(none in s.text, f"another model's session: {s.text[-400:]!r}")
-    # The same model with another profile is chosen, and then refused by name.
-    (home / "strict.config.toml").write_text('sandbox_mode = "read-only"\n' + profile)
-    s = start(["Unused."], arguments=("resume",), profile="strict")
+    # The same model with another profile is chosen. A looser sandbox is then refused by name.
+    (home / "loose.config.toml").write_text(
+        'sandbox_mode = "danger-full-access"\n' + profile
+    )
+    s = start(["Unused."], arguments=("resume",), profile="loose")
     s.exit(1)
     require("resume the latest session, " in s.text, f"{s.text[-400:]!r}")
+    require("Changed: sandbox" in s.text, f"{s.text[-400:]!r}")
+    # A stricter one goes on.
+    (home / "strict.config.toml").write_text('sandbox_mode = "read-only"\n' + profile)
+    s = start(["Unused."], arguments=("resume",), profile="strict")
+    s.until("then unattended", "resumed", READY)
+    s.leave()
 
 
 def earlier(start):

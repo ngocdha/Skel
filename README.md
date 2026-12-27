@@ -1,7 +1,8 @@
 # Skel
 
-Skel is a terminal coding agent built on the Codex Rust engine. It can inspect
-a checkout, run commands, apply patches and resume a session. Use it interactively
+Skel is an agent for coding and other work, built on the Codex Rust engine. It can
+inspect files, run commands here or [on another machine](docs/skel/README.md#run-commands-on-another-machine),
+apply patches and resume a session. Use it interactively
 or run a single task with JSONL output for automation.
 
 **Development preview · Phases 4 and 6 complete.** Skel checks the saved

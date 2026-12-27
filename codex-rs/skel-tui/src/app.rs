@@ -1341,8 +1341,8 @@ impl App {
     /// What the command that comes back says in the person's name, where it does.
     fn check_first(&self) -> &'static str {
         match self.session.confirms.as_deref() {
-            // That seat's usage page is one Skel reads itself, before every message.
-            Some(own) if own.contains("team-credits") => {
+            // That account's usage page is one Skel reads itself, before every message.
+            Some(own) if own.contains("credits") => {
                 "\nBefore you come back, check that paid usage is still off: the --verified option \
                  says that you did. Skel checks it too, before every message."
             }
