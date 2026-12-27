@@ -1652,6 +1652,15 @@ on, the page could not be read, or the plan changed.
   for the part above 200,000 from usage credits is not known. The two checks on credits
   are what stands against that.
 
+**A missing usage page no longer blocks, 27 December 2026.** The five seconds did not
+help: Claude Code, asked as Skel asks it, had no page for 5.3 seconds. In a live session a
+prompt was refused 212 seconds after `/usage` had saved a copy, and one went out after 419,
+so the age of the copy does not explain it, and the cause is not known. The user never asked for proof before every prompt, and
+decided that a missing page is no reason to stop. A page that shows credits still is, and
+so is a missing one after a prompt that failed over credits or billing. The model's
+property on charges now says that: nothing more is charged once Skel has read that
+credits paid. Before that, a person who stops an answer can leave one charge unread.
+
 **Both models trimmed, 25 December 2026.** Edits planted in the real code, one at a
 time, showed what each model finds that nothing else does.
 

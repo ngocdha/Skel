@@ -39,6 +39,17 @@ pub fn waiting(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
             .color(p.danger);
         return Some(why.wrap().w_full().px(4.0));
     }
+    let command = app.no_command.as_deref();
+    if let Some(command) = command.filter(|own| app.edit.text.trim().starts_with(own)) {
+        let command = one_row(command);
+        let why = format!("The window has no / commands, so {command} was not sent.");
+        let why = text(why)
+            .key("no-command")
+            .role("status")
+            .font(style::UI)
+            .color(p.danger);
+        return Some(why.wrap().w_full().px(4.0));
+    }
     if talk.told.is_empty() && talk.held.is_empty() {
         return None;
     }

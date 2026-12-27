@@ -46,7 +46,9 @@ NOT_STARTED = (
     "expired",
     "credits",
 )
-NOTHING_SENT = ("credits_on", "credits_can_pay", "credits_unknown", "usage_unavailable")
+NOTHING_SENT = ("credits_on", "credits_can_pay", "credits_odd")
+# Claude Code has no usage page, which says nothing about credits.
+NO_PAGE = ("credits_unknown", "usage_unavailable")
 # The patch comes with a wrong argument first. Skel sends it back, and the repair goes on.
 SENT_BACK = ("schema", "duplicate_key", "wrong_type")
 # Claude Code answers these calls itself and asks the model again.
@@ -340,7 +342,7 @@ def run(binary, root, case, live, model=MODEL):
         verify(cwd, before, True)
         return
 
-    ok = case in ("ok", "sonnet", "effort", "usage_busy", *SENT_BACK)
+    ok = case in ("ok", "sonnet", "effort", *NO_PAGE, *SENT_BACK)
     events = invoke(cmd, ok)
     kinds = [e["type"] for e in events]
 
@@ -371,7 +373,7 @@ def run(binary, root, case, live, model=MODEL):
         if case in NOTHING_SENT:
             # The message says which it was: credits that are on, or a page not read.
             said = events[-1]["data"]["message"]
-            unread = case in ("credits_unknown", "usage_unavailable")
+            unread = case == "credits_odd"
             require(
                 "Nothing was sent" in said
                 and ("could not read" in said) == unread
@@ -458,8 +460,7 @@ def main():
         cases += [
             "sonnet",
             "effort",
-            # Claude Code has no copy of the usage page for two reads out of three.
-            "usage_busy",
+            *NO_PAGE,
             "terminal",
             "deny",
             "cancel-approval",

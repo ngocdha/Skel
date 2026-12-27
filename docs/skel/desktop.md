@@ -24,7 +24,8 @@ nobody has tried with it yet.
 
 Start it from your desktop, or with `skel-desktop [FOLDER]`. Choose a folder and a
 [profile](README.md#choose-a-route). It runs the `skel` beside it, or else the one on the `PATH`;
-`--engine FILE` names another.
+`--engine FILE` names another. It offers the last folder again, but not your home folder, where
+logins are kept.
 
 | Key | Does |
 | --- | --- |
@@ -42,7 +43,7 @@ Start it from your desktop, or with `skel-desktop [FOLDER]`. Choose a folder and
   or press Esc to say no.
 - **Links** in an answer show their whole address and ask before they open.
 - **Closing the window** stops the turn and its commands, and saves the session. It asks first if
-  something runs.
+  something runs, and waits for your answer even if that ends meanwhile.
 - **Keys of servers.** A program that is started from the desktop does not see what your shell
   sets. Put the key into `.env` in Skel's home.
 - **Claude and ChatGPT.** The window says whether you are signed in and how to do that in a
@@ -53,7 +54,7 @@ What it remembers is in `~/.config/skel-desktop.json`: the theme, the last folde
 
 ## Not in the window
 
-`@` file names, `/` commands, images, search in earlier messages, desktop notifications,
+`@` file names, `/` commands (it says so and sends nothing), images, search in earlier messages, desktop notifications,
 `--detachable`, `--ssh`, `--worktree`, `--codex-defaults` and sessions of a profile that was not
 recorded. Use the terminal interface for those.
 

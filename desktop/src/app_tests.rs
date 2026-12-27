@@ -351,6 +351,28 @@ fn a_press_is_over_when_its_question_is() {
 }
 
 #[test]
+fn a_command_is_not_sent_as_a_message() {
+    let mut w = Window::live();
+    let write = |w: &mut Window, text: &str| {
+        let text = text.to_owned();
+        w.rt.update(move |app, tx| {
+            app.edit = TextEdit::new(text);
+            app.say(tx);
+        });
+        w.waits(0.1);
+    };
+    write(&mut w, "/usage");
+    assert!(w.has("no-command") && w.told().is_empty());
+    assert_eq!(w.rt.state.edit.text, "/usage");
+    // Said no longer than it is there.
+    w.rt.update(|app, _| app.edit = TextEdit::new("usage"));
+    w.waits(0.1);
+    assert!(!w.has("no-command"));
+    write(&mut w, "/no/such/file is gone");
+    assert_eq!(w.told(), [Request::Say("/no/such/file is gone".into())]);
+}
+
+#[test]
 fn a_message_that_is_too_long_stays_in_the_box() {
     let mut w = Window::live();
     w.rt.update(|app, tx| {
@@ -586,19 +608,33 @@ fn closing_asks_first_while_something_runs() {
 }
 
 #[test]
-fn a_turn_that_ends_by_itself_leaves_nothing_to_ask() {
-    let mut w = Window::live();
-    w.click("new-session");
-    w.waits(0.5);
-    assert!(w.has("leave-stay") && w.told().is_empty());
-    let ended = Event::TurnEnded {
+fn leaving_waits_for_an_answer_when_the_turn_ends_meanwhile() {
+    let done = || Event::TurnEnded {
         end: skel_events::End::Done,
         unread: vec![],
     };
-    w.happens(ended);
-    w.waits(0.5);
-    assert!(!w.has("leave-stay"));
-    assert_eq!(w.told(), [Request::Quit]);
+    // By the close button, and for a new session.
+    for closes in [true, false] {
+        for answer in ["leave-stay", "leave-stop"] {
+            let mut w = Window::live();
+            match closes {
+                true => drop(w.rt.request_close()),
+                false => w.click("new-session"),
+            }
+            w.waits(0.5);
+            w.happens(done());
+            w.waits(2.0);
+            assert!(
+                w.has("leave-stay") && w.told().is_empty(),
+                "{closes} {answer}"
+            );
+            w.click(answer);
+            w.waits(0.5);
+            assert!(!w.has("leave-stay"), "{closes} {answer}");
+            let quits = answer == "leave-stop";
+            assert_eq!(w.told() == [Request::Quit], quits, "{closes} {answer}");
+        }
+    }
 }
 
 #[test]
@@ -836,4 +872,22 @@ fn every_page_can_be_read_out_and_used_by_key() {
             assert!(w.has(key), "{key} at {size:?}");
         }
     }
+}
+
+#[test]
+fn the_home_folder_is_not_offered_again() {
+    let root = tempfile::tempdir().unwrap();
+    let (home, project) = (root.path(), root.path().join("project"));
+    std::fs::create_dir(&project).unwrap();
+    let of = |folder: Option<&Path>| {
+        let prefs = Prefs {
+            folder: folder.map(Path::to_path_buf),
+            ..Prefs::default()
+        };
+        last_folder(&prefs, Some(home))
+    };
+    assert_eq!(of(None), None);
+    assert_eq!(of(Some(home)), None);
+    assert_eq!(of(Some(&root.path().join("gone"))), None);
+    assert_eq!(of(Some(&project)), Some(project.clone()));
 }

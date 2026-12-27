@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
+use std::path::Path;
 use std::path::PathBuf;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
@@ -153,6 +154,8 @@ pub struct App {
 
     /// What the person wrote is more than the engine takes at once.
     pub too_long: bool,
+    /// What was written as a command, and stays in the message box.
+    pub no_command: Option<String>,
     /// The question has the keys.
     pub card_has_keys: bool,
     /// What to do instead, where the person says no to a question.
@@ -183,8 +186,7 @@ impl App {
         let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
         let prefs_file = crate::prefs::file(config, home_folder.as_deref());
         let prefs = Prefs::load(prefs_file.as_deref());
-        let last = prefs.folder.clone().filter(|own| own.is_dir());
-        let folder = folder.or(last).or_else(|| home_folder.clone());
+        let folder = folder.or_else(|| last_folder(&prefs, home_folder.as_deref()));
         let folder = folder.map(|own| words::folder(&own, home_folder.as_deref()));
         Self {
             knobs: Knobs::default(),
@@ -220,6 +222,7 @@ impl App {
             after: None,
             dialog: None,
             too_long: false,
+            no_command: None,
             card_has_keys: false,
             why: TextEdit::new(""),
             branch: None,
@@ -564,7 +567,7 @@ impl App {
     }
 
     /// Whether something runs that the end of the session would stop.
-    fn works(&self) -> bool {
+    pub fn works(&self) -> bool {
         let works = |talk: &Talk| talk.running() || !talk.feed.background().is_empty();
         self.stage == Stage::Live && !self.leaving && self.talk.as_ref().is_some_and(works)
     }
@@ -979,6 +982,11 @@ impl App {
         if text.is_empty() || self.stage != Stage::Live || self.leaving {
             return;
         }
+        self.no_command = words::command(&text).map(str::to_owned);
+        if self.no_command.is_some() {
+            tx.instant();
+            return;
+        }
         // The engine takes no longer line, and would take one for a fault.
         let length = serde_json::to_string(&text).map_or(usize::MAX, |line| line.len());
         self.too_long = length > MOST_UP - (1 << 10);
@@ -1147,14 +1155,6 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     if app.focused && app.talk.as_mut().is_some_and(Talk::looked) {
         changed = true;
     }
-    // What the person was asked about is over by itself.
-    if let Some(Dialog::Leave(next)) = &app.dialog
-        && !app.works()
-    {
-        let next = next.clone();
-        app.leave(next, tx);
-        changed = true;
-    }
     let title = app.titled();
     if title != app.title {
         tx.set_title(title.clone());
@@ -1213,6 +1213,13 @@ fn wake(card: &card::Card, tx: &mut Tx) {
     if let Some(from) = card.from() {
         tx.wake_at(from);
     }
+}
+
+/// The folder to offer again. The home folder is not a project: it holds logins, which some
+/// profiles refuse to work beside. Whoever wants it can still write it.
+fn last_folder(prefs: &Prefs, home: Option<&Path>) -> Option<PathBuf> {
+    let last = prefs.folder.clone()?;
+    (last.is_dir() && Some(last.as_path()) != home).then_some(last)
 }
 
 /// The close button. A turn that runs is stopped by it, which the person has to know.

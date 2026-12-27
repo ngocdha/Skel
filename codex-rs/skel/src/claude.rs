@@ -14,6 +14,7 @@ use codex_claude_code::session::Session;
 use codex_claude_code::session::TOO_LONG;
 use codex_claude_code::session::UNREAD;
 use codex_claude_code::session::WRONG;
+use codex_claude_code::team::ENVIRONMENT;
 use codex_claude_code::team::Team;
 #[cfg(unix)]
 use codex_claude_code::team::Unfit;
@@ -53,6 +54,8 @@ struct Seat {
     label: Option<&'static str>,
     started: usize,
     live: Option<Session>,
+    /// A step ended over credits or billing.
+    wary: bool,
 }
 
 pub struct Adapter(Arc<Mutex<Seat>>);
@@ -115,6 +118,7 @@ impl Adapter {
             label,
             started: 0,
             live: None,
+            wary: false,
         }))))
     }
 }
@@ -193,6 +197,19 @@ impl Seat {
         stop: &AtomicBool,
         on_piece: &mut dyn FnMut(Piece),
     ) -> anyhow::Result<ModelProposal> {
+        let result = self.try_step(input, stop, on_piece);
+        if let Err(error) = &result {
+            self.wary |= [CREDITS, BILLING].contains(&error.to_string().as_str());
+        }
+        result
+    }
+
+    fn try_step(
+        &mut self,
+        input: &[u8],
+        stop: &AtomicBool,
+        on_piece: &mut dyn FnMut(Piece),
+    ) -> anyhow::Result<ModelProposal> {
         let request = Request::parse(input)?;
         // A rollback, a compaction or a stop leaves the process with a
         // conversation that is no longer Skel's. Skel's history is the one that counts.
@@ -204,7 +221,7 @@ impl Seat {
                 let (cmd, policy, login) =
                     self.team
                         .session_command(&self.project, self.label, self.started, stop)?;
-                Session::open(cmd, &request, policy, login, stop)?
+                Session::open(cmd, &request, policy, login, self.wary, stop)?
             }
         };
         let step = live.step(&request, stop, &check, on_piece)?;
@@ -274,13 +291,18 @@ fn explain(error: &anyhow::Error) -> String {
         return limit_reached(limit, now.map_or(0, |now| now.as_secs()));
     }
     let reason = error.to_string();
+    if let Some(names) = reason.strip_prefix(ENVIRONMENT) {
+        return format!(
+            "These environment variables could move Claude Code to another account or to paid usage{names}. Start Skel without them, for example from the app menu or another terminal"
+        );
+    }
     match reason.as_str() {
         BILLING => {
             "Claude Code quota or billing check failed. Verify included usage before resuming"
         }
         CREDITS => CREDITS_ON,
         UNREAD => {
-            "Claude Code could not read this seat's usage page for five seconds, so Skel cannot tell whether usage credits are off. Nothing was sent. Send the message again"
+            "Claude Code could not read this seat's usage page, or it says something that Skel does not know. Skel sends nothing without it after a billing failure. Nothing was sent. Run `claude`, type /usage, then send the message again"
         }
         PLAN => NO_PLAN,
         ALONE => {
@@ -449,6 +471,8 @@ mod tests {
         }
         assert!(told(CREDITS).contains("are on") && told(UNREAD).contains("could not read"));
         assert!(told(BILLING).contains("quota"));
+        let refused = explain(&anyhow::anyhow!("{ENVIRONMENT}: CLAUDE_A, http_proxy"));
+        assert!(refused.contains("usage: CLAUDE_A, http_proxy. Start Skel without them"));
         assert!(told(ALONE).contains("does not exist"));
         assert!(told(WRONG).contains("three times"));
         assert!(told("identity mismatch").contains(protocol::VERSION));

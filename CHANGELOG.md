@@ -15,6 +15,14 @@
     check changed.
   - An approval takes a yes until the session ends only where it offered one.
 
+- With someone at the screen, the model is told to request approval for a command that the sandbox
+  blocks, such as one that needs the network, and not to say that it cannot be done.
+
+- **Claude: a missing usage page no longer stops a message.** Claude Code often has none, and
+  Skel took that for credits that might be on. It still sends nothing when the page shows credits,
+  and ends the turn when an answer was paid with them. After that, or another billing failure, it
+  needs the page again. A refused environment now names its variables.
+
 - Skel holds less memory and waits less between a model's steps. The changes come from a
   comparison with [localix-cli](https://github.com/localixai/localix-cli). The first is a
   build setting; the next three are small edits to Core and its session store.

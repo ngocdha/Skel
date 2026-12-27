@@ -15,8 +15,7 @@
 //! - A message queued before the last result joins the next model request.
 //! - A call with wrong arguments is asked for like any other, and an error for it
 //!   goes to the model as its result.
-//! - The usage page comes from Claude Code's own copy, which is missing for one
-//!   read at times.
+//! - The usage page comes from Claude Code's own copy, which is missing at times.
 //!
 //! What it leaves out: text and thinking, the tool listing, damaged or unknown
 //! events, time limits, and a usage page that lags behind the account. The tests
@@ -40,7 +39,7 @@ struct Bound {
     rewrites: u8,
     /// Answers whose last call has wrong arguments.
     wrongs: u8,
-    /// Times that Claude Code has no copy of the usage page for one read.
+    /// Reads of the usage page for which Claude Code has no copy.
     aways: u8,
 }
 
@@ -51,7 +50,7 @@ const BOUND: Bound = Bound {
     stops: 2,
     rewrites: 1,
     wrongs: 1,
-    aways: 1,
+    aways: 2,
 };
 
 /// How Claude Code might differ from the picture. Each must break a property,
@@ -76,7 +75,7 @@ enum Differs {
 
 const NOT_ON_CREDITS: &str = "no call runs from an answer that credits paid for";
 const KNOWN_PAID: &str = "no answer is used or sent back before something said what paid";
-const ONE_CHARGE: &str = "credits pay for one answer at most";
+const ONE_CHARGE: &str = "credits pay for nothing more once Skel has read that they paid";
 const REPLIES_ONCE: &str = "each call gets its own result, once";
 const SAME_HISTORY: &str = "every model request holds Skel's history, whole and in order";
 const SENT_BACK: &str = "every call of a wrong answer gets an error, and none runs";
@@ -88,6 +87,7 @@ const KEPT: &str = "a prompt after stopped calls stays in the process";
 const RESTARTED: &str = "a new process takes over a history with results";
 const CAUGHT: &str = "credits end a turn before its calls run";
 const REFUSED: &str = "a prompt is held back because credits are on";
+const HELD: &str = "a prompt is held back because credits paid and the page is missing";
 const REWRITTEN: &str = "a new process takes over a rewritten history";
 const CORRECTED: &str = "a step uses the answer that follows a wrong one";
 
@@ -129,7 +129,8 @@ struct State {
     credits: bool,
     /// Calls from answers that credits paid for.
     charged: BTreeSet<String>,
-    charges: u8,
+    /// Skel has read that credits are on or paid.
+    wary: bool,
     answers: u8,
     prompts: u8,
     steers: u8,
@@ -236,8 +237,6 @@ impl State {
 
     fn flush(&mut self) {
         if let Some(flow) = &mut self.flow {
-            // A pause before these lines changes no order.
-            flow.waits();
             self.to_claude.extend(flow.take());
         }
     }
@@ -257,6 +256,7 @@ impl State {
                 }
             }
             _ => {
+                let wary = self.wary;
                 if self
                     .history
                     .iter()
@@ -269,7 +269,12 @@ impl State {
                 }
                 self.end_process();
                 self.busy = true;
-                self.flow = Some(Flow::new(&request, Policy::NoPlugins, Login::Plan));
+                self.flow = Some(Flow::new(
+                    &request,
+                    Policy::NoPlugins,
+                    Login::Plan,
+                    wary,
+                ));
                 self.opening = true;
             }
         }
@@ -328,7 +333,11 @@ impl State {
                 self.released = step.calls;
             }
             Err(error) => {
-                match error.to_string().as_str() {
+                let error = error.to_string();
+                let wary = self.wary;
+                self.wary |= [CREDITS, BILLING].contains(&error.as_str());
+                match error.as_str() {
+                    UNREAD if wary => self.seen.insert(HELD),
                     CREDITS if self.credits => self.seen.insert(REFUSED),
                     BILLING if self.credits => self.seen.insert(CAUGHT),
                     _ => self.broken.insert(NO_FALSE_ALARM),
@@ -520,7 +529,9 @@ impl State {
             self.claude.calls = ids.iter().map(|id| (id.clone(), false)).collect();
         }
         if self.credits {
-            self.charges += 1;
+            if self.wary {
+                self.broken.insert(ONE_CHARGE);
+            }
             self.charged.extend(ids);
         }
         if early && !alone {
@@ -564,7 +575,7 @@ impl Model for Conversation {
             released: Vec::new(),
             credits: false,
             charged: BTreeSet::new(),
-            charges: 0,
+            wary: false,
             answers: 0,
             prompts: 0,
             steers: 0,
@@ -707,9 +718,6 @@ impl Model for Conversation {
             } => state.reply(calls, early, wrong, self.differs),
             Action::Ask(at) => state.ask(at),
         }
-        if state.charges > 1 {
-            state.broken.insert(ONE_CHARGE);
-        }
         let waits = state.to_skel.is_empty()
             && state.to_claude.is_empty()
             && !state.model_speaks()
@@ -744,6 +752,7 @@ impl Model for Conversation {
             Property::sometimes(RESTARTED, |_, s: &State| s.seen.contains(RESTARTED)),
             Property::sometimes(CAUGHT, |_, s: &State| s.seen.contains(CAUGHT)),
             Property::sometimes(REFUSED, |_, s: &State| s.seen.contains(REFUSED)),
+            Property::sometimes(HELD, |_, s: &State| s.seen.contains(HELD)),
             Property::sometimes(REWRITTEN, |_, s: &State| s.seen.contains(REWRITTEN)),
             Property::sometimes(CORRECTED, |_, s: &State| s.seen.contains(CORRECTED)),
         ]
