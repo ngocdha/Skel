@@ -5,7 +5,7 @@
 **Go for Phase 3.5.** The seat holder confirmed that usage credits and paid
 overage were disabled. The pinned CLI confirmed a first-party Claude.ai Team
 login. The [shared transport](../../codex-rs/claude-code/) passed a Low plumbing
-check and repeated Medium repairs. The [Skel profile](README.md#use-claude-code)
+check and repeated Medium repairs. The [Skel profile](claude-code.md#use-claude-code)
 then passed a real repair and cold resume, with unchanged Responses and Chat suites.
 Phase 4 qualification continues separately.
 
@@ -38,7 +38,7 @@ inspection and approval of the exact one-line diff. Both used Haiku Medium,
 preserved an unrelated dirty file and passed the independent Python test.
 Skel accepted only complete proposals that passed the same billing and
 capability checks. No external invoice was inspected. The remaining Linux
-and broader release checks are listed in [Phase 4](README.md#phase-4-qualification).
+and broader release checks are listed in [Phase 4](phase-4.md#phase-4-qualification).
 
 ## Local verification of the revised policy
 

@@ -19,4 +19,5 @@ Before changing Core, the model client or a fixture, run the full set with
 `python3 scripts/test_skel.py`. It skips the inherited TUI and app server tests.
 
 Describe which checks passed and any limitations. See the
-[Studio guide](skel/README.md) for live testing.
+[tests](skel/testing.md) for what each one covers and the
+[Studio page](skel/studio.md) for live testing.

@@ -19,7 +19,7 @@ summary and consume another 12.5% of an 8,192-token window. **What can the
 model remove from its next request?** Under the proposed design, nothing
 directly.
 
-Skel is midway through [Phase 4 qualification](README.md#phase-4-qualification).
+Skel is midway through [Phase 4 qualification](phase-4.md#phase-4-qualification).
 Seven routes already have some fixture coverage. Selected local and hosted
 models have repaired a tiny project on macOS. Built-in OpenAI live checks,
 full device isolation and native Linux qualification remain open. There is
@@ -54,7 +54,7 @@ successful action.
 > checks every checkpoint before installing it. A model catalog alone could
 > also turn the reset on, which the experiments below did not cover. Skel does
 > not yet record the tool names with the route. See
-> [Features and tools](README.md#features-and-tools).
+> [Features and tools](tools.md#features-and-tools).
 
 I ran persistent device Responses sessions against a scripted loopback
 server. All used the same fallback model and a read-only workspace.
@@ -137,7 +137,7 @@ switch was a no-op for these measurements.**
 These measurements say nothing about paid tokens, cache hits, latency or
 repair quality. The model names selected metadata. No live model ran.
 
-The [documented probe](README.md#verify-without-a-model) itself exits 1
+The [documented probe](testing.md#verify-without-a-model) itself exits 1
 because it [expects Code Mode rejection](../../scripts/probe_agent_profile.py#L277).
 Skel now [forces direct tools](../../codex-rs/models-manager/src/model_info.rs#L62).
 I used a separate fixture to finish the comparison. I also found no
@@ -246,7 +246,7 @@ arithmetic fix, macOS edit command and test. Its
 [grader](../../scripts/qualify_skel_device.py#L432) accepts a `read` anywhere
 in the repair and rejects correct shell-only inspections. Both 16K Nanbeige
 default runs made the fix and passed the test but failed that requirement.
-The [DeepSeek compaction trial](README.md#check-compaction-and-resume)
+The [DeepSeek compaction trial](deepseek-verification.md#check-compaction-and-resume)
 recalls a ticket from the original user request, which the runtime already
 pins. Keep these compatibility checks. They cannot establish a benefit from
 letting the model choose its context.

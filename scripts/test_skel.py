@@ -1,4 +1,4 @@
-"""Run the tests that cover Skel: changed crates, the Core library and local fixtures.
+"""Run the tests that cover Skel: links in its documents, changed crates, Core and local fixtures.
 
 Every check runs even if an earlier one fails. The exit code is 1 if any did.
 Nothing here contacts a model or an account. Cargo may download locked crates.
@@ -322,7 +322,9 @@ def main():
     # CI runs --fixtures, --crates and --core in a job each. Together they must
     # stay all of the suite.
     only.add_argument(
-        "--fixtures", action="store_true", help="run only the fixture scripts"
+        "--fixtures",
+        action="store_true",
+        help="run only the link check and the fixture scripts",
     )
     only.add_argument(
         "--crates", action="store_true", help="run only the changed crates' tests"
@@ -377,6 +379,9 @@ def main():
             fixtures(suite, args.binary.resolve(), None)
             return suite.report()
         if everything or args.fixtures:
+            # It takes no time and needs no build, so it comes first.
+            links = [sys.executable, ROOT / "scripts/check_links.py"]
+            suite.run("check_links.py", links, cwd=ROOT)
             # The fixture build cannot start the real Claude CLI. Build it first
             # so the target directory is left with the ordinary binary.
             claude = build(suite, cargo, Path(tmp) / "skel-claude", "claude-fixtures")

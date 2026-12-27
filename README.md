@@ -1,13 +1,13 @@
 # Skel
 
 Skel is an agent for coding and other work, built on the Codex Rust engine. It can
-inspect files, run commands here or [on another machine](docs/skel/README.md#run-commands-on-another-machine),
+inspect files, run commands here or [on another machine](docs/skel/routes.md#run-commands-on-another-machine),
 apply patches and resume a session. Use it interactively
 or run a single task with JSONL output for automation.
 
 **Development preview · Phases 4 and 6 complete.** Skel checks the saved
 [route and tool policy](docs/skel/README.md#resume-safely) before replaying
-a thread. Persistent runs [record tool calls and results](docs/skel/README.md#after-an-interrupted-command)
+a thread. Persistent runs [record tool calls and results](docs/skel/sessions.md#after-an-interrupted-command)
 and stop on resume if a result is missing. Device and hosted Chat Completions
 passed [local fixtures](scripts/verify_skel_chat.py) for streamed tool calls,
 verified edits and session replay. Both device APIs completed a
@@ -18,7 +18,7 @@ No run wrote outside its permission policy. With write access, a small model giv
 request sometimes edited the checkout. Use read-only permissions for
 inspection. Hosted Chat remains unverified against a live provider, and new
 Chat work is [paused](skel-plan.md#chat-work-is-paused).
-The opt-in [Claude Code profile](docs/skel/README.md#use-claude-code)
+The opt-in [Claude Code profile](docs/skel/claude-code.md#use-claude-code)
 passed live Haiku Medium repairs in terminal and batch modes on macOS arm64.
 It was rebuilt since and is experimental, with offline checks and one live Sonnet
 repair on Linux. Skel focuses on DeepSeek and a local model.
@@ -27,7 +27,7 @@ repair on Linux. Skel focuses on DeepSeek and a local model.
 
 Install rustup. The [workspace toolchain](codex-rs/rust-toolchain.toml) pins
 Rust 1.101.0. For the example below, follow the
-[Studio setup guide](docs/skel/README.md) to start a local model server,
+[Studio setup guide](docs/skel/studio.md) to start a local model server,
 configure authentication and create the `studio` profile.
 
 ```sh
@@ -70,7 +70,7 @@ patch verification, sandbox, approvals and session history across providers.
   [Apple Silicon comparison](docs/skel/baseline/nanbeige.md) demonstrates
   a repair and restart on one setup. It establishes no speed advantage.
   Two models have passed on llama.cpp. On native Linux, a third has passed
-  only a [read test](docs/skel/README.md#read-test-on-linux) through Unsloth
+  only a [read test](docs/skel/studio.md#read-test-on-linux) through Unsloth
   Studio. Ollama and LM Studio are untested.
 
 ## Roadmap
@@ -81,11 +81,11 @@ patch verification, sandbox, approvals and session history across providers.
 | 2.6 | Complete | The [Team probe](docs/skel/claude-probe.md) passed Haiku Low plumbing and repeated Haiku Medium repair and replay checks. |
 | 3 | Complete | Both Chat routes pass deterministic tool, patch, failure and replay checks. The Responses fixtures still pass. |
 | 3.5 | Complete | Claude Code serves as the model of a conversation, in one process. Skel validates every step and owns the loop, tools, approvals and resume. |
-| 4 | Complete | Both release routes passed live repairs and cold resume on macOS: device Responses with [Qwen3.5-4B](docs/skel/device-qwen.md) and custom hosted Responses with [DeepSeek Flash](docs/skel/README.md#verify-deepseek-responses). [Local checks](docs/skel/README.md#phase-4-qualification) cover every route. The [tagged build](docs/skel/README.md#phase-4-control) passed on macOS and native Linux, where no live repair has run. The built-in OpenAI, ChatGPT, Claude and Chat routes are experimental. |
+| 4 | Complete | Both release routes passed live repairs and cold resume on macOS: device Responses with [Qwen3.5-4B](docs/skel/device-qwen.md) and custom hosted Responses with [DeepSeek Flash](docs/skel/deepseek-verification.md#verify-deepseek-responses). [Local checks](docs/skel/phase-4.md#phase-4-qualification) cover every route. The [tagged build](docs/skel/phase-4.md#phase-4-control) passed on macOS and native Linux, where no live repair has run. The built-in OpenAI, ChatGPT, Claude and Chat routes are experimental. |
 | 6 | Complete | [46 unused crates are deleted](docs/skel/phase-6.md), including the old applications and the Code Mode, V8 and voice crates. Core stayed whole then. On 26 December 2026 it lost [what Skel never runs](skel-plan.md#keep-core-whole). No kept test newly fails on [Linux](docs/skel/phase-6.md#linux-results) or [macOS](docs/skel/phase-6.md#macos-results), and both release builds pass. |
-| 5 | In progress | **Stage A is the default.** The Freehand-inspired [Skel prompt](codex-rs/skel/src/prompt.md) and the Pi-inspired [four-tool set](docs/skel/minimal-tools-research.md) (`exec_command`, `wait_command`, `read` and a declared `apply_patch`, with tool results shaped by oppi's findings) passed live DeepSeek checks on Linux and macOS, and are the default for every model since 25 December 2026. `--codex-defaults` [brings back Codex's](docs/skel/README.md#use-codexs-prompt-and-tools). **Stage B is under way.** The [model-managed context](skel-plan.md#stage-b-model-managed-context) design is settled: a model-chosen checkpoint with a context meter. Its first step, a compaction fallback that always shrinks the request, is built with local fixtures. The `checkpoint` tool, the meter and their counters are built behind `skel_checkpoint` and pass local fixtures on Linux and macOS. The [live DeepSeek check](docs/skel/README.md#check-the-checkpoint-and-the-meter) ran five times on Linux. In four the model called `checkpoint` before the fallback ran and its summary carried an early fact through a cold resume. Without a cue it mostly called at a 95% to 98% reading, and asking for 70% did not bring the calls forward. With a cue in the meter line from 85% on, twenty-two runs of twenty-two called before the fallback, nearly always on the first cued reading, four of them on the default window at about 208,000 tokens. It [passed once on macOS](docs/skel/README.md#check-the-checkpoint-and-the-meter) on 23 December 2026, and became the default for `hosted_responses` that day and for every route on 25 December. No performance is measured in this phase. |
+| 5 | In progress | **Stage A is the default.** The Freehand-inspired [Skel prompt](codex-rs/skel/src/prompt.md) and the Pi-inspired [four-tool set](docs/skel/minimal-tools-research.md) (`exec_command`, `wait_command`, `read` and a declared `apply_patch`, with tool results shaped by oppi's findings) passed live DeepSeek checks on Linux and macOS, and are the default for every model since 25 December 2026. `--codex-defaults` [brings back Codex's](docs/skel/tools.md#use-codexs-prompt-and-tools). **Stage B is under way.** The [model-managed context](skel-plan.md#stage-b-model-managed-context) design is settled: a model-chosen checkpoint with a context meter. Its first step, a compaction fallback that always shrinks the request, is built with local fixtures. The `checkpoint` tool, the meter and their counters are built behind `skel_checkpoint` and pass local fixtures on Linux and macOS. The [live DeepSeek check](docs/skel/deepseek-verification.md#check-the-checkpoint-and-the-meter) ran five times on Linux. In four the model called `checkpoint` before the fallback ran and its summary carried an early fact through a cold resume. Without a cue it mostly called at a 95% to 98% reading, and asking for 70% did not bring the calls forward. With a cue in the meter line from 85% on, twenty-two runs of twenty-two called before the fallback, nearly always on the first cued reading, four of them on the default window at about 208,000 tokens. It [passed once on macOS](docs/skel/deepseek-verification.md#check-the-checkpoint-and-the-meter) on 23 December 2026, and became the default for `hosted_responses` that day and for every route on 25 December. No performance is measured in this phase. |
 | 7 | In progress | Simplify the remaining repository and require Linux builds and smoke tests in CI. The [model catalog is trimmed](skel-plan.md#phase-7-simplify-the-remaining-repository) to its metadata and covers 100 models, including every Harness Leaderboard model. |
-| 7.5 | Done | [Session features and detach](skel-plan.md#phase-75-session-features-and-detach) are built and pass on Linux and macOS: a live window title, [alerts](docs/skel/README.md#get-called-back), `skel resume` without an ID, [worktrees](docs/skel/README.md#work-in-a-worktree), [sessions that outlive their terminal](docs/skel/README.md#leave-a-session-running) and [work over SSH](docs/skel/README.md#work-on-another-machine) that survives a lost connection. None of them changes what Skel sends to a model. |
+| 7.5 | Done | [Session features and detach](skel-plan.md#phase-75-session-features-and-detach) are built and pass on Linux and macOS: a live window title, [alerts](docs/skel/sessions.md#get-called-back), `skel resume` without an ID, [worktrees](docs/skel/sessions.md#work-in-a-worktree), [sessions that outlive their terminal](docs/skel/sessions.md#leave-a-session-running) and [work over SSH](docs/skel/sessions.md#work-on-another-machine) that survives a lost connection. None of them changes what Skel sends to a model. |
 | 8 | Planned | [Repeat the context checks](skel-plan.md#phase-8-requalify-context-management-after-pruning) if Phase 7 changes what Skel sends. Otherwise rerun the fixtures only. |
 | 9 | Planned | Benchmark against frozen controls, publish compatibility results, test installed builds and verify rollback on macOS and Linux. |
 

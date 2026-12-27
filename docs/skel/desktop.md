@@ -62,7 +62,7 @@ logins are kept.
   sets. Put the key into `.env` in Skel's home. Sandboxed commands cannot read that file.
 - **Claude and ChatGPT.** The window says whether you are signed in and how to do that in a
   terminal. It never sees a credential. For each session you confirm that paid usage is off, and
-  every [check of the engine](README.md#never-spend-claude-credits) stays.
+  every [check of the engine](claude-code.md#never-spend-claude-credits) stays.
 
 What it remembers is in `~/.config/skel-desktop.json`: the theme, the size, the last folder and
 profile. The 24 newest drafts are in `~/.local/state/skel-desktop-drafts.json`, for you alone,
@@ -88,7 +88,7 @@ python3 scripts/measure_desktop.py desktop/target/release/skel-desktop codex-rs/
 `verify_desktop.py` clicks and types in the real window against a loopback model. It opens on a
 display of its own, which takes `kwin_wayland` and `dbus-run-session`, so CI does not run it. The
 notification is checked where PyGObject is installed. With
-`--claude` it takes a [fixture build](README.md#check-it-offline) and shows every state of an account.
+`--claude` it takes a [fixture build](claude-code.md#check-it-offline) and shows every state of an account.
 
 Measured on 27 December 2026 on an AMD graphics card (memory is Pss, in MB):
 
