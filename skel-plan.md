@@ -2284,8 +2284,11 @@ protocol change or deletion.
 
 ## Responses and Chat Completions
 
-**Location and protocol are independent.** Require a named profile on first
-use. Bind the destination and credentials to the selected provider explicitly.
+**Location and protocol are independent.** Require a named profile wherever
+there is a choice. A run that names none takes the profile of the session it
+resumes, then the user's `default_profile`, then the only profile, and says
+which; the subscription profiles still need their confirmation on every run.
+Bind the destination and credentials to the selected provider explicitly.
 Since 27 December 2026 a hosted provider is known by its address, HTTPS on a
 public host name, under any name, and reads its key from a variable of its own.
 Until then only `hosted_responses` and `hosted_chat` were hosted, each with one

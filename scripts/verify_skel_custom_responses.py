@@ -147,7 +147,7 @@ def check_changed_profile(binary, server, env, cwd, home, thread, key, provider)
             original.replace("api.deepseek.com", "other.invalid"),
             "Changed: server address",
         ),
-        (original.replace(MODEL, "other-model"), "original provider and model"),
+        (original.replace(MODEL, "other-model"), "Changed: model"),
         # Another variable may hold another account's key, or another service's.
         (
             original.replace(f'"{key}"', '"MOVED_API_KEY"'),
@@ -156,7 +156,7 @@ def check_changed_profile(binary, server, env, cwd, home, thread, key, provider)
         # A provider of another name does not take the first name's variable either.
         (
             renamed,
-            "original provider and model" if key == KEY else "never another service's",
+            "Changed: provider" if key == KEY else "never another service's",
         ),
     ):
         require(text != original, why, "profile not changed")

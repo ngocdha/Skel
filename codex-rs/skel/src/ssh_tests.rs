@@ -7,7 +7,7 @@ use super::*;
 fn remote() -> Remote {
     Remote {
         host: "me@box".into(),
-        profile: "deepseek".into(),
+        profile: Some("deepseek".into()),
         ..Remote::default()
     }
 }
@@ -116,10 +116,7 @@ fn the_command_names_the_same_session_each_time() {
     );
     // The person has to say again what they checked.
     let again = whole.again(thread);
-    assert!(
-        again.contains(" --verified-credits-disabled "),
-        "{again}"
-    );
+    assert!(again.contains(" --verified-credits-disabled "), "{again}");
     assert!(again.contains(" --codex-defaults "), "{again}");
     // Another terminal that has it by now keeps it from a connection made again.
     let named = Remote {
@@ -152,6 +149,19 @@ fn the_command_names_the_same_session_each_time() {
     );
     let again = format!("skel --ssh me@box --profile deepseek resume {thread}");
     assert_eq!(new.again(thread), again);
+    // Without a profile the Skel there takes one, as it would for a person at that machine.
+    let unnamed = Remote {
+        profile: None,
+        ..remote()
+    };
+    assert_eq!(
+        of(&unnamed, 1),
+        format!("{common} --session-id={thread}").replace(" --profile=deepseek", "")
+    );
+    assert_eq!(
+        unnamed.again(thread),
+        format!("skel --ssh me@box resume {thread}")
+    );
     let command = new.command(thread, visitor, 1).unwrap();
     assert!(
         command.starts_with("exec /bin/sh -c 'trap \"exit 130\" INT; for skel in "),

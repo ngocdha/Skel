@@ -60,7 +60,8 @@ const FIND: &str = r#"trap "exit 130" INT; for skel in "$(command -v skel)" "$HO
 #[derive(Clone, Debug, Default)]
 pub struct Remote {
     pub host: String,
-    pub profile: String,
+    /// Without one the Skel there takes a profile by its own rules.
+    pub profile: Option<String>,
     pub cd: Option<PathBuf>,
     pub worktree: Option<String>,
     pub codex_defaults: bool,
@@ -131,13 +132,15 @@ impl Remote {
         visitor: Uuid,
         visit: u32,
     ) -> anyhow::Result<Vec<String>> {
-        let mut out = vec![
-            "--detachable".to_string(),
-            format!("--profile={}", self.profile),
+        let mut out = vec!["--detachable".to_string()];
+        if let Some(profile) = &self.profile {
+            out.push(format!("--profile={profile}"));
+        }
+        out.extend([
             format!("--visitor={visitor}"),
             format!("--visit={visit}"),
             format!("--via={}", self.host),
-        ];
+        ]);
         if let Some(cd) = &self.cd {
             let cd = cd.to_str().context("--cd is not UTF-8")?;
             out.push(format!("--cd={cd}"));
@@ -182,11 +185,10 @@ impl Remote {
 
     /// How the person comes back by hand.
     fn again(&self, thread: ThreadId) -> String {
-        let mut out = format!(
-            "skel --ssh {} {}",
-            skel_tui::quoted(&self.host),
-            skel_tui::named(&self.profile.to_string())
-        );
+        let mut out = format!("skel --ssh {}", skel_tui::quoted(&self.host));
+        if let Some(profile) = &self.profile {
+            out.push_str(&format!(" {}", skel_tui::named(profile)));
+        }
         let confirms = crate::confirms(self.team_credits_disabled, self.chatgpt_account.as_deref());
         if let Some(confirms) = confirms {
             out.push_str(&format!(" {confirms}"));

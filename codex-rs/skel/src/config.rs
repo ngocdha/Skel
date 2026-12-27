@@ -1337,6 +1337,22 @@ pub async fn peek(home: &AbsolutePathBuf, profile: &ProfileV2Name) -> anyhow::Re
     Ok(loaded.config_toml)
 }
 
+/// `default_profile` under `[skel]` in the `config.toml` of `home`: the profile of a run that names
+/// none. No profile is loaded for it, so only that file can say it, and no project's.
+pub async fn default_profile(home: &AbsolutePathBuf) -> anyhow::Result<Option<String>> {
+    let options = ConfigLoadOptions {
+        loader_overrides: LoaderOverrides {
+            ignore_project_config: true,
+            ..Default::default()
+        },
+        strict_config: true,
+        ..Default::default()
+    };
+    let loaded = load_config_toml_with_layer_stack(home, None, vec![], options).await?;
+    let user = loaded.config_layer_stack.effective_user_config();
+    Ok(skel_table(user.as_ref())?.default_profile)
+}
+
 /// The variable that `profile` wants its key in, if that is not set.
 pub async fn missing_key(
     home: &AbsolutePathBuf,
@@ -1352,7 +1368,11 @@ pub async fn missing_key(
 
 /// The profiles there are in `home`, for someone who named none of them.
 pub fn profiles(home: &Path) -> String {
-    let names = profile_names(home);
+    listed(&profile_names(home), home)
+}
+
+/// See [`profiles`]. `names` are those of `home`.
+pub fn listed(names: &[ProfileV2Name], home: &Path) -> String {
     let names: Vec<String> = names.iter().map(ToString::to_string).collect();
     match names.is_empty() {
         true => format!(
@@ -1407,8 +1427,12 @@ pub fn settings(config: &Config) -> anyhow::Result<Settings> {
 }
 
 fn own_settings(config: &Config) -> anyhow::Result<SkelToml> {
-    let user = config.config_layer_stack.effective_user_config();
-    match user.as_ref().and_then(|user| user.get("skel")) {
+    skel_table(config.config_layer_stack.effective_user_config().as_ref())
+}
+
+/// `[skel]` of the user's own files, merged as `user`.
+fn skel_table(user: Option<&codex_config::TomlValue>) -> anyhow::Result<SkelToml> {
+    match user.and_then(|user| user.get("skel")) {
         Some(own) => own.clone().try_into().context("read [skel]"),
         None => Ok(SkelToml::default()),
     }
@@ -2634,6 +2658,23 @@ base_url = "http://127.0.0.1:9999/v1"
         ] {
             assert!(load(own).await.is_err(), "{own}");
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_default_profile_is_what_the_homes_own_file_says() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        assert_eq!(super::default_profile(&home).await?, None);
+        let own = "[skel]\ndefault_profile = 'a'\n";
+        std::fs::write(home.join("config.toml"), own)?;
+        assert_eq!(super::default_profile(&home).await?, Some("a".into()));
+        // A profile's file is read once the profile is known, which is too late to name it.
+        std::fs::write(home.join("config.toml"), "[skel]\ntheme = 'light'\n")?;
+        std::fs::write(home.join("a.config.toml"), own)?;
+        assert_eq!(super::default_profile(&home).await?, None);
+        std::fs::write(home.join("config.toml"), "[skel]\ndefault_profile = 3\n")?;
+        assert!(super::default_profile(&home).await.is_err());
         Ok(())
     }
 

@@ -33,6 +33,19 @@ const VERSION: u32 = 3;
 const PLACE: &str = "execution environment";
 /// A session without one has no tools.
 const NOWHERE: &str = "none";
+/// When a command waits for the person's yes, as a person is told of it.
+const APPROVALS: &str = "approval policy";
+/// What a profile turns on.
+const FEATURES_PART: &str = "features";
+/// The settings that are recorded as a digest, which only says that one differs.
+const SHELL: &str = "command environment";
+const TOOLS: &str = "model tools";
+const ACCOUNT: &str = "account";
+const DIGESTS: [&str; 3] = [SHELL, TOOLS, ACCOUNT];
+/// The approval policies by how much they ask, the least first. `on-failure` is in records of
+/// versions that had it. A granular policy asks for some things and refuses others unasked, so it
+/// has no place among them.
+const ASKS: [&str; 4] = ["never", "on-failure", "on-request", "untrusted"];
 /// The window that every unlisted model had while version 1 was written.
 const UNLISTED_WINDOW: i64 = 272_000;
 
@@ -119,11 +132,11 @@ fn parts(
     let sockets = crate::config::allows_unix_sockets(config)?;
     Ok([
         ("project trust", trust),
-        ("approval policy", approvals),
-        ("command environment", shell),
-        ("features", features.join(" ")),
-        ("model tools", tools),
-        ("account", account),
+        (APPROVALS, approvals),
+        (SHELL, shell),
+        (FEATURES_PART, features.join(" ")),
+        (TOOLS, tools),
+        (ACCOUNT, account),
         ("allow_unix_sockets", sockets.to_string()),
         (PLACE, environment.unwrap_or(NOWHERE).into()),
     ]
@@ -131,55 +144,119 @@ fn parts(
     .into())
 }
 
+/// Whether the approval policy `now` certainly asks the person more than `before` did, both as a
+/// session records them.
+fn asks_more(before: &str, now: &str) -> bool {
+    let place = |policy: &str| {
+        let name: String = serde_json::from_str(policy).ok()?;
+        ASKS.iter().position(|own| *own == name)
+    };
+    matches!((place(before), place(now)), (Some(before), Some(now)) if now > before)
+}
+
+/// A setting as a person is told of it: a policy by its word, and a larger one by its first name.
+fn shown(value: &str) -> String {
+    use serde_json::Value;
+    match serde_json::from_str(value) {
+        Ok(Value::String(word)) => word,
+        Ok(Value::Object(own)) if own.len() == 1 => own.keys().next().cloned().unwrap_or_default(),
+        Ok(Value::Null) => NOWHERE.into(),
+        _ => value.to_string(),
+    }
+}
+
+/// What a person is told of a setting that is not what the session began with. `why` says what is
+/// wrong with a change that could have been right.
+fn changed(name: &str, before: &str, now: &str, why: &str) -> String {
+    let (mut was, mut is) = (shown(before), shown(now));
+    // Two granular policies have the same first name.
+    if was == is {
+        (was, is) = (before.into(), now.into());
+    }
+    format!("{name} (was {was}, now {is}{why})")
+}
+
+/// The features that are on `now` and were not `before`, and the other way round.
+fn switched(before: &str, now: &str) -> String {
+    let (before, now): (BTreeSet<&str>, BTreeSet<&str>) =
+        (before.split(' ').collect(), now.split(' ').collect());
+    let list = |own: &BTreeSet<&str>, other: &BTreeSet<&str>| {
+        let only: Vec<&str> = own.difference(other).copied().collect();
+        only.join(" ")
+    };
+    let sides = [
+        ("now on", list(&now, &before)),
+        ("now off", list(&before, &now)),
+    ];
+    let sides = sides.iter().filter(|(_, names)| !names.is_empty());
+    let sides: Vec<String> = sides
+        .map(|(what, names)| format!("{what}: {names}"))
+        .collect();
+    sides.join(", ")
+}
+
 /// Whether a session recorded with `saved` may go on with `now`, and if not, what differs. The
 /// destination has to be the same, since the whole transcript goes there. The sandbox may be the
-/// same or certainly stricter. The profile's name is only a name. `older` are the records that
-/// earlier versions wrote for `now`.
+/// same or certainly stricter, and the approval policy the same or one that certainly asks more.
+/// The profile's name is only a name. `older` are the records that earlier versions wrote for
+/// `now`.
 pub fn resumes(
     saved: &SessionRoute,
     now: &SessionRoute,
     older: &[SessionRoute],
 ) -> Result<(), String> {
-    let mut differ: Vec<&str> = [
-        ("provider", saved.provider == now.provider),
-        ("model", saved.model == now.model),
-        ("wire API", saved.wire_api == now.wire_api),
-        ("server address", saved.base_url == now.base_url),
-        (
-            "credential source",
-            saved.credential_source == now.credential_source,
-        ),
+    let mut differ: Vec<String> = [
+        ("provider", &saved.provider, &now.provider),
+        ("model", &saved.model, &now.model),
+        ("wire API", &saved.wire_api, &now.wire_api),
+        ("server address", &saved.base_url, &now.base_url),
     ]
     .iter()
-    .filter(|(_, same)| !same)
-    .map(|(name, _)| *name)
+    .filter(|(_, before, now)| before != now)
+    .map(|(name, before, now)| changed(name, before, now, ""))
     .collect();
+    // It can hold the digest of an account, which says nothing to a person.
+    if saved.credential_source != now.credential_source {
+        differ.push("credential source".into());
+    }
     let mut hint = "";
     match (saved.version, &saved.policy, &now.policy) {
         (VERSION, Some(before), Some(now)) => {
             if before.sandbox != now.sandbox && !is_stricter(&now.sandbox, &before.sandbox) {
-                differ.push("sandbox, which is not certainly stricter");
+                differ.push("sandbox, which is not certainly stricter".into());
             }
             let names: BTreeSet<&String> = before.parts.keys().chain(now.parts.keys()).collect();
-            differ.extend(
-                names
-                    .into_iter()
-                    .filter(|name| before.parts.get(*name) != now.parts.get(*name))
-                    .map(String::as_str),
-            );
+            for name in names {
+                match (before.parts.get(name), now.parts.get(name)) {
+                    (before, now) if before == now => {}
+                    (Some(before), Some(now)) if name == APPROVALS && asks_more(before, now) => {}
+                    (Some(before), Some(now)) if name == APPROVALS => {
+                        let less = ", which does not certainly ask more";
+                        differ.push(changed(name, before, now, less));
+                    }
+                    (Some(before), Some(now)) if name == FEATURES_PART => {
+                        differ.push(format!("{name} ({})", switched(before, now)));
+                    }
+                    (Some(before), Some(now)) if !DIGESTS.contains(&name.as_str()) => {
+                        differ.push(changed(name, before, now, ""));
+                    }
+                    _ => differ.push(name.clone()),
+                }
+            }
         }
         (1 | 2, _, now) => {
             // Those versions ran everything on this machine.
             let place = now.as_ref().and_then(|now| now.parts.get(PLACE));
-            if place.is_some_and(|place| ![LOCAL_ENVIRONMENT_ID, NOWHERE].contains(&place.as_str()))
+            if let Some(place) = place
+                && ![LOCAL_ENVIRONMENT_ID, NOWHERE].contains(&place.as_str())
             {
-                differ.push(PLACE);
+                differ.push(changed(PLACE, LOCAL_ENVIRONMENT_ID, place, ""));
             }
             let same = older.iter().any(|old| {
                 old.version == saved.version && old.policy_sha256 == saved.policy_sha256
             });
             if !same {
-                differ.push("sandbox, approvals, tools or output limit");
+                differ.push("sandbox, approvals, tools or output limit".into());
                 hint = ". The session is from a version that did not record which. One from before 25 December 2026 can need --codex-defaults";
             }
         }
@@ -188,10 +265,35 @@ pub fn resumes(
     if differ.is_empty() {
         return Ok(());
     }
-    Err(format!(
+    Err(refusal(&differ, hint))
+}
+
+fn refusal(differ: &[String], hint: &str) -> String {
+    format!(
         "resume needs the settings that the session began with. Changed: {}. Restore them or start a new session{hint}",
-        differ.join(", ")
-    ))
+        differ.join("; ")
+    )
+}
+
+/// Whether a saved session has the provider and model of this run, by what the store lists of it.
+/// A session without a route record has nothing else to compare.
+pub fn same_model(
+    provider: (&str, &str),
+    model: (Option<&str>, Option<&str>),
+) -> Result<(), String> {
+    let mut differ = vec![];
+    if provider.0 != provider.1 {
+        differ.push(changed("provider", provider.0, provider.1, ""));
+    }
+    if let (Some(before), now) = model
+        && Some(before) != now
+    {
+        differ.push(changed("model", before, now.unwrap_or(NOWHERE), ""));
+    }
+    match differ.is_empty() {
+        true => Ok(()),
+        false => Err(refusal(&differ, "")),
+    }
 }
 
 /// Core's features that change a session's tools.
@@ -353,6 +455,8 @@ mod tests {
     use codex_login::CodexAuth;
     use codex_model_provider::CHATGPT_CODEX_BASE_URL;
     use codex_protocol::models::PermissionProfile;
+    use codex_protocol::protocol::AskForApproval;
+    use codex_protocol::protocol::GranularApprovalConfig;
     use std::sync::Arc;
 
     /// A session stays with the kind of server it began on: this device, the user's own
@@ -433,7 +537,7 @@ mod tests {
         // What is named when the device's server gives way to one on the network, and when a
         // server on the network gets a key.
         let refused = resumes(&routes[0].0, &routes[1].0, &[]).unwrap_err();
-        assert!(refused.contains("Changed: server address."), "{refused}");
+        assert!(refused.contains("Changed: server address (was "), "{refused}");
         let refused = resumes(&routes[1].0, &routes[2].0, &[]).unwrap_err();
         assert!(refused.contains("Changed: credential source"), "{refused}");
         assert_eq!(routes[1].0.base_url, "http://192.168.1.20:8080/v1");
@@ -512,6 +616,19 @@ mod tests {
             assert_eq!(resumes(&beside, &alone, &[]), Ok(()));
         }
         Ok(())
+    }
+
+    #[test]
+    fn another_provider_or_model_is_named() {
+        let same = super::same_model;
+        assert_eq!(same(("a", "a"), (Some("m"), Some("m"))), Ok(()));
+        assert_eq!(same(("a", "a"), (None, Some("m"))), Ok(()));
+        assert_eq!(
+            same(("a", "b"), (Some("m"), Some("n"))).unwrap_err(),
+            "resume needs the settings that the session began with. Changed: provider (was a, now b); model (was m, now n). Restore them or start a new session"
+        );
+        let refused = same(("a", "a"), (Some("m"), None)).unwrap_err();
+        assert!(refused.contains("Changed: model (was m, now none)."));
     }
 
     #[tokio::test]
@@ -597,16 +714,145 @@ mod tests {
         assert_eq!(resumes(&writes, &reads, &[]), Ok(()));
         let refused = resumes(&reads, &writes, &[]).unwrap_err();
         assert!(refused.contains("Changed: sandbox"), "{refused}");
+        // A policy that asks more may follow one that asks less, and not the other way round.
+        let asks = |policy| -> anyhow::Result<_> {
+            let mut config = config.clone();
+            config.permissions.approval_policy.set(policy)?;
+            identity(&config, &profile, &info, &key, None)
+        };
+        let granular = AskForApproval::Granular(GranularApprovalConfig {
+            sandbox_approval: true,
+            rules: true,
+            skill_approval: true,
+            request_permissions: true,
+            mcp_elicitations: true,
+        });
+        let never = asks(AskForApproval::Never)?;
+        let request = asks(AskForApproval::OnRequest)?;
+        let untrusted = asks(AskForApproval::UnlessTrusted)?;
+        let granular = asks(granular)?;
+        let order = [&never, &request, &untrusted];
+        for (less, before) in order.iter().enumerate() {
+            for (more, now) in order.iter().enumerate() {
+                let resumed = resumes(before, now, &[]);
+                match less <= more {
+                    true => assert_eq!(resumed, Ok(()), "{less} to {more}"),
+                    false => {
+                        let refused = resumed.unwrap_err();
+                        let names = ["never", "on-request", "untrusted"];
+                        let told = format!(
+                            "Changed: approval policy (was {}, now {}, which does not certainly ask more).",
+                            names[less], names[more]
+                        );
+                        assert!(refused.contains(&told), "{less} to {more}: {refused}");
+                    }
+                }
+            }
+            // One with parts of its own has no place in the order, in either direction.
+            for (before, now) in [(*before, &granular), (&granular, *before)] {
+                let refused = resumes(before, now, &[]).unwrap_err();
+                assert!(
+                    refused.contains("Changed: approval policy (was "),
+                    "{refused}"
+                );
+                assert!(refused.contains("granular"), "{refused}");
+                assert!(refused.contains("which does not certainly ask more"));
+            }
+        }
+        assert_eq!(resumes(&granular, &granular, &[]), Ok(()));
+        let mut other = granular.clone();
+        let parts = &mut other.policy.as_mut().expect("a policy").parts;
+        let policy = parts.get_mut(super::APPROVALS).expect("approvals");
+        *policy = policy.replace("\"rules\":true", "\"rules\":false");
+        let refused = resumes(&granular, &other, &[]).unwrap_err();
+        for part in ["\"rules\":true", "\"rules\":false"] {
+            assert!(refused.contains(part), "{refused}");
+        }
+        // Asking more lets nothing else through.
+        let mut moved = request.clone();
+        moved.base_url = "https://other.invalid".into();
+        let refused = resumes(&never, &moved, &[]).unwrap_err();
+        assert!(
+            refused.contains("now https://other.invalid). Restore"),
+            "{refused}"
+        );
+        let mut looser = config.clone();
+        looser
+            .permissions
+            .approval_policy
+            .set(AskForApproval::OnRequest)?;
+        looser
+            .permissions
+            .set_permission_profile(PermissionProfile::workspace_write())?;
+        let looser = identity(&looser, &profile, &info, &key, None)?;
+        let mut strict = config.clone();
+        strict
+            .permissions
+            .approval_policy
+            .set(AskForApproval::Never)?;
+        strict
+            .permissions
+            .set_permission_profile(PermissionProfile::read_only())?;
+        let strict = identity(&strict, &profile, &info, &key, None)?;
+        let refused = resumes(&strict, &looser, &[]).unwrap_err();
+        assert!(refused.contains("Changed: sandbox"), "{refused}");
+        assert!(!refused.contains("approval policy"), "{refused}");
+        // Each thing that changed is named, with what it was where that says something.
+        let mut other = strict.clone();
+        other.provider = "elsewhere".into();
+        other.model = "other-model".into();
+        other.wire_api = "chat".into();
+        other.credential_source = "env:OTHER_KEY".into();
+        let parts = &mut other.policy.as_mut().expect("a policy").parts;
+        parts.insert("project trust".into(), "\"trusted\"".into());
+        parts.insert(super::FEATURES_PART.into(), "shell_tool skel_tools".into());
+        parts.insert(super::SHELL.into(), "0".repeat(64));
+        parts.insert(super::ACCOUNT.into(), "1".repeat(64));
+        parts.insert("allow_unix_sockets".into(), "true".into());
+        parts.insert("a later setting".into(), "x".into());
+        let mut began = strict.clone();
+        let parts = &mut began.policy.as_mut().expect("a policy").parts;
+        parts.insert("project trust".into(), "null".into());
+        parts.insert(
+            super::FEATURES_PART.into(),
+            "shell_tool unified_exec".into(),
+        );
+        let refused = resumes(&began, &other, &[]).unwrap_err();
+        assert_eq!(
+            refused,
+            "resume needs the settings that the session began with. Changed: \
+             provider (was openai, now elsewhere); \
+             model (was fixture-model, now other-model); \
+             wire API (was responses, now chat); \
+             credential source; \
+             a later setting; \
+             account; \
+             allow_unix_sockets (was false, now true); \
+             command environment; \
+             features (now on: skel_tools, now off: unified_exec); \
+             project trust (was none, now trusted). \
+             Restore them or start a new session"
+        );
+        // A record that an older Skel wrote names a policy that is one no more.
+        assert!(super::asks_more("\"never\"", "\"on-failure\""));
+        assert!(super::asks_more("\"on-failure\"", "\"on-request\""));
+        assert!(!super::asks_more("\"on-request\"", "\"on-failure\""));
+        assert!(!super::asks_more("\"never\"", "\"never\""));
+        assert!(!super::asks_more("\"never\"", "\"always\""));
+        assert!(!super::asks_more("never", "untrusted"));
+        assert!(!super::asks_more("\"never\"", "{\"granular\":{}}"));
         // Another machine and another server are told by name.
         let refused = resumes(&api, &away, &[]).unwrap_err();
         assert!(
-            refused.contains("Changed: execution environment."),
+            refused.contains("Changed: execution environment (was none, now devbox)."),
             "{refused}"
         );
         let mut moved = api.clone();
         moved.base_url = "https://other.invalid".into();
-        let refused = resumes(&api, &moved, &[]).unwrap_err();
-        assert!(refused.contains("Changed: server address."), "{refused}");
+        assert_eq!(
+            resumes(&api, &moved, &[]).unwrap_err(),
+            "resume needs the settings that the session began with. Changed: server address (was https://api.openai.com/v1, now https://other.invalid). Restore them or start a new session"
+        );
         let mut newer = api.clone();
         newer.version += 1;
         assert!(resumes(&newer, &api, &[]).is_err());

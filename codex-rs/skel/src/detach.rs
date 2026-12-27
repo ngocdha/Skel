@@ -500,12 +500,19 @@ fn here(sockets: &Sockets, folder: &Path) -> anyhow::Result<ThreadId> {
     }
 }
 
-/// Starts the session's own process with this one's arguments, and shows it here.
-pub async fn launch(home: &Path, exe: Option<PathBuf>, visit: Visit) -> anyhow::Result<()> {
+/// Starts the session's own process with this one's arguments, and shows it here. `settled` are
+/// those that the command line did not have.
+pub async fn launch(
+    home: &Path,
+    exe: Option<PathBuf>,
+    visit: Visit,
+    settled: &[String],
+) -> anyhow::Result<()> {
     let exe = exe.context("cannot tell where this Skel is")?;
     let (mut mine, theirs) = UnixStream::pair()?;
     let mut host = std::process::Command::new(exe);
     host.arg(HOST)
+        .args(settled)
         .args(std::env::args_os().skip(1))
         .stdin(OwnedFd::from(theirs))
         .stdout(std::process::Stdio::null());

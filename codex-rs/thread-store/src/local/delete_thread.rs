@@ -466,9 +466,7 @@ mod tests {
 
         assert_eq!(
             err.to_string(),
-            format!(
-                "invalid thread-store request: cannot delete thread {source_thread_id}: forked history still references it"
-            )
+            format!("cannot delete thread {source_thread_id}: forked history still references it")
         );
         assert!(source_path.exists());
     }
@@ -532,9 +530,7 @@ mod tests {
 
         assert_eq!(
             err.to_string(),
-            format!(
-                "invalid thread-store request: cannot delete thread {thread_id}: forked history still references it"
-            )
+            format!("cannot delete thread {thread_id}: forked history still references it")
         );
         assert!(source_path.exists());
         assert!(replacement_path.exists());

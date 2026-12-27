@@ -283,6 +283,7 @@ impl Terminal {
         thread: &Arc<CodexThread>,
         id: ThreadId,
         mut prompt: String,
+        profile: &str,
         temperature: Option<f64>,
         // Where the model's server is, when that is another machine of the person's network.
         server: Option<&str>,
@@ -290,7 +291,7 @@ impl Terminal {
         skel_tools: bool,
         signals: &mut Signals,
     ) -> anyhow::Result<()> {
-        let mut data = json!({"thread_id": id});
+        let mut data = json!({"thread_id": id, "profile": profile});
         if let Some(value) = temperature {
             data["temperature"] = json!(value);
         }

@@ -405,6 +405,12 @@ def check_resume(cli, server, other):
                     "unsafe resume",
                     f"{error}: {proc.stderr[-500:]} {server.attempts}",
                 )
+                # The words are for a person, without the kind of error the store has.
+                require(
+                    "invalid thread-store request" not in proc.stderr,
+                    "refusal",
+                    proc.stderr[-500:],
+                )
                 return None
             require(
                 proc.returncode == 0
@@ -523,18 +529,20 @@ def check_resume(cli, server, other):
             base.replace(f":{server.server_port}/", f":{other.server_port}/"),
             base.replace('"responses"', '"chat"'),
             base.replace('"read-only"', '"workspace-write"'),
-            base.replace('"never"', '"on-request"'),
             "allow_login_shell = false\n" + base,
         ):
             run(changed, thread, confirm=True, error=mismatch)
-        run(base.replace("fixture-model", "different"), thread, error="original")
+        model = "Changed: model (was fixture-model, now different). Restore"
+        run(base.replace("fixture-model", "different"), thread, error=model)
         require(
             path.read_text() == original, "resume", "rejected resume changed history"
         )
-        # Neither the profile's name nor the size of a tool's output is part of the route.
+        # Neither the profile's name nor the size of a tool's output is part of the
+        # route, and approvals may come to ask more.
         for changed, name in (
             (base, "alias"),
             ("tool_output_token_limit = 4000\n" + base, "freehand"),
+            (base.replace('"never"', '"on-request"'), "freehand"),
         ):
             require(run(changed, thread, profile=name) == thread, "harmless change", name)
             path.write_text(original)
@@ -546,6 +554,18 @@ def check_resume(cli, server, other):
             "failed to restore history",
         )
         path.write_text(original)
+        # A session that asked more does not go on with a profile that asks less.
+        parts = route["policy"]["parts"]
+        require(parts["approval policy"] == '"never"', "route metadata", parts)
+        parts["approval policy"] = '"on-request"'
+        path.write_text(json.dumps(header) + "\n" + suffix)
+        less = (
+            "skel: resume needs the settings that the session began with. Changed: "
+            "approval policy (was on-request, now never, which does not certainly "
+            "ask more). Restore them or start a new session"
+        )
+        run(base, thread, confirm=True, error=less)
+        parts["approval policy"] = '"never"'
         route["version"] += 1
         path.write_text(json.dumps(header) + "\n" + suffix)
         run(base, thread, confirm=True, error="another version of Skel")

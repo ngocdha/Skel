@@ -47,6 +47,19 @@
   - A start-up warning is said once and no longer twice.
   - Core edits: `client.rs`, `client/chat.rs` and `client/http_transport.rs` treat such a server as
     they do one on the device. Outside Core, `model-provider-info` has the new kind of route.
+- **Fewer refusals at start and on resume.**
+  - **`--profile` is needed only where there is a choice.** Without it Skel takes the profile of the
+    session that `resume` goes on with, then `default_profile` under `[skel]` in your own
+    `config.toml`, then the only profile, and prints which and why. The `claude` and `chatgpt`
+    profiles still need their confirmation option on every run, and `--confirm-legacy-route` still
+    needs `--profile`. Over SSH the other machine chooses. `thread.started` of `exec --json` also
+    has the `profile`.
+  - **`skel resume` alone, without a profile, resumes the session last used in the folder**, or says
+    why that one cannot go on.
+  - **A session resumes under an approval policy that asks more**, such as `on-request` after
+    `never`. One that asks less is still refused.
+  - **A refused resume says what changed**, with what it was and is now where the record can show
+    it, and names the folder of a session that belongs to another one.
 - **Early limits are gone** that had lost their reason or never had one.
   - **Context windows.** ChatGPT sessions use the model's own window, not 65,536 tokens. Listed
     models, DeepSeek among them, use the window that is published for them, not at most 272,000. For

@@ -59,3 +59,17 @@ fn missing_read_requires_the_requested_thread_and_a_known_store_error() {
         assert!(!error.is_missing_for_read(requested), "{error:?}");
     }
 }
+
+#[test]
+fn a_refused_request_is_said_in_its_own_words() {
+    let message = "resume needs the settings that the session began with";
+    let refused = ThreadStoreError::InvalidRequest {
+        message: message.to_owned(),
+    };
+    assert_eq!(refused.to_string(), message);
+    // What went wrong inside the store still says so.
+    let inside = ThreadStoreError::Internal {
+        message: "disk".to_owned(),
+    };
+    assert_eq!(inside.to_string(), "thread-store internal error: disk");
+}

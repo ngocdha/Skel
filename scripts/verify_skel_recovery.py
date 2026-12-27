@@ -1469,8 +1469,9 @@ def check_poll_resume(cli, server, root, env, cwd):
 
     thread = run(PROMPT, flags=("-C", "../project"))
     require(len(server.requests) == 2, "patch request count", server.case)
-    run("Continue.", thread, (), "original project directory")
-    run("Continue.", thread, ("--cd", cwd.parent), "original project directory")
+    belongs = f"session {thread} belongs to "
+    run("Continue.", thread, (), belongs)
+    run("Continue.", thread, ("--cd", cwd.parent), belongs)
     run("Continue.", thread, ("--cd", cwd / "counter.py"), "must name a directory")
     run("Continue.", thread, ("--cd", "missing"), "resolve --cd")
     (path,) = (root / "home/sessions").rglob("*.jsonl")
