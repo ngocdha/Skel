@@ -1288,3 +1288,6 @@ fn checkpoint_refuses_a_bad_start_or_an_incomplete_step() {
     broken.remove(5);
     assert!(build(&broken, 0).contains("uncertain tool outcome"));
 }
+
+#[path = "compact_retention_tests.rs"]
+mod retention;

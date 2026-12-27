@@ -1,0 +1,11 @@
+---
+source: core/src/compact_retention_tests.rs
+expression: table
+---
+last step before the pass                                 scheme      test        idle step
+rejected checkpoint call                                  Summary     lost        kept
+rejected checkpoint call                                  Masked      kept        kept
+rejected checkpoint call                                  Checkpoint  kept        lost
+poll of a running command                                 Summary     lost        kept
+poll of a running command                                 Masked      kept        kept
+poll of a running command                                 Checkpoint  lost        kept

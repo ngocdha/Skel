@@ -1,0 +1,102 @@
+---
+source: core/src/compact_retention_tests.rs
+expression: "SCHEMES.map(table).join(\"\\n\")"
+---
+== Summary                                                gen 1       gen 2       gen 3
+1 original task                                           kept        kept        kept
+2 early constraint, short later messages                  kept        kept        kept
+3 early constraint, 8k/16k/24k of later user text         kept        kept        lost
+4 correction, short later messages                        kept        kept        kept
+4 correction, 8k/16k/24k of later user text               kept        kept        lost
+5 superseded value and correction, short messages         old, new    old, new    old, new
+5 superseded value and correction, long messages          old, new    old, new    old only
+6 rule in the middle of a 25k message                     lost        lost        lost
+7 decision and reason in assistant text                   lost        lost        lost
+8 open item in assistant text                             lost        lost        lost
+9 file state in an old patch                              lost        lost        lost
+10 newest step of that generation                         kept        kept        kept
+10 newest step of generation 1                            kept        lost        lost
+11 failed attempt in an old result                        lost        lost        lost
+12 fact only in an old result                             lost        lost        lost
+13 a third into a huge newest result                      lost        lost        lost
+13 halfway into a huge newest result                      kept        lost        lost
+14 fact only in the first summary                         kept        lost        lost
+-- estimated tokens
+short messages: before                                    61513       61576       61581
+short messages: view                                      756         761         766
+short messages: prefix shared with the request before     0           20          30
+long messages: before                                     61176       61413       61334
+long messages: view                                       8757        16758       20746
+long messages: prefix shared with the request before      0           30          13
+paste: before                                             62003       61366       61366
+paste: view                                               20746       20746       20746
+paste: prefix shared with the request before              0           13          13
+huge result: before                                       16018       16447       16317
+huge result: view                                         7998        744         749
+huge result: prefix shared with the request before        415         0           13
+
+== Masked                                                 gen 1       gen 2       gen 3
+1 original task                                           kept        kept        kept
+2 early constraint, short later messages                  kept        kept        kept
+3 early constraint, 8k/16k/24k of later user text         kept        kept        kept
+4 correction, short later messages                        kept        kept        kept
+4 correction, 8k/16k/24k of later user text               kept        kept        kept
+5 superseded value and correction, short messages         old, new    old, new    old, new
+5 superseded value and correction, long messages          old, new    old, new    old, new
+6 rule in the middle of a 25k message                     kept        kept        kept
+7 decision and reason in assistant text                   kept        kept        kept
+8 open item in assistant text                             kept        kept        kept
+9 file state in an old patch                              kept        kept        kept
+10 newest step of that generation                         kept        kept        kept
+10 newest step of generation 1                            kept        lost        lost
+11 failed attempt in an old result                        lost        lost        lost
+12 fact only in an old result                             lost        lost        lost
+13 a third into a huge newest result                      lost        lost        lost
+13 halfway into a huge newest result                      kept        lost        lost
+14 fact only in the first summary                         kept        kept        kept
+-- estimated tokens
+short messages: before                                    61513       60187       60836
+short messages: view                                      29667       28296       28953
+short messages: prefix shared with the request before     424         555         1163
+long messages: before                                     61176       61945       60534
+long messages: view                                       29489       28078       28651
+long messages: prefix shared with the request before      8457        8457        9065
+paste: before                                             62003       60875       61530
+paste: view                                               28335       28990       29646
+paste: prefix shared with the request before              25444       25444       26090
+huge result: before                                       16018       16445       16281
+huge result: view                                         7996        7832        7952
+huge result: prefix shared with the request before        426         426         882
+
+== Checkpoint                                             gen 1       gen 2       gen 3
+1 original task                                           kept        kept        kept
+2 early constraint, short later messages                  kept        kept        kept
+3 early constraint, 8k/16k/24k of later user text         kept        kept        lost
+4 correction, short later messages                        kept        kept        kept
+4 correction, 8k/16k/24k of later user text               kept        kept        lost
+5 superseded value and correction, short messages         old, new    old, new    old, new
+5 superseded value and correction, long messages          old, new    old, new    old only
+6 rule in the middle of a 25k message                     lost        lost        lost
+7 decision and reason in assistant text                   lost        lost        lost
+8 open item in assistant text                             lost        lost        lost
+9 file state in an old patch                              lost        lost        lost
+10 newest step of that generation                         kept        kept        kept
+10 newest step of generation 1                            kept        lost        lost
+11 failed attempt in an old result                        lost        lost        lost
+12 fact only in an old result                             lost        lost        lost
+13 a third into a huge newest result                      kept        lost        lost
+13 halfway into a huge newest result                      kept        lost        lost
+14 fact only in the first summary                         kept        lost        lost
+-- estimated tokens
+short messages: before                                    51413       51416       51421
+short messages: view                                      696         701         706
+short messages: prefix shared with the request before     0           20          30
+long messages: before                                     51076       51253       51174
+long messages: view                                       8697        16698       20686
+long messages: prefix shared with the request before      0           30          13
+paste: before                                             51903       51206       51206
+paste: view                                               20686       20686       20686
+paste: prefix shared with the request before              0           13          13
+huge result: before                                       13826       14084       14065
+huge result: view                                         refused     684         689
+huge result: prefix shared with the request before        refused     0           13
