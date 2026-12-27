@@ -1985,8 +1985,18 @@ pub(super) async fn check_acquisition(enabled: bool, version: &'static str) -> R
             !reads.is_empty(),
             "explicit mentions must read through the captured executor"
         );
+        // The policy may read the whole disk but not write it. The request names it, so that the
+        // executor keeps its own keys and logins from the read, which needs no sandbox there.
+        let policy = codex_exec_server::FileSystemSandboxContext::from_permission_profile(
+            test.config.permissions.permission_profile().clone(),
+            cwd.clone(),
+        );
+        assert!(!policy.should_read_from_sandbox() && policy.should_write_into_sandbox());
+        let policy = json!(codex_file_system::WireFileSystemSandboxContext::from(
+            policy
+        ));
         for read in reads {
-            assert!(read["params"]["sandbox"].is_null());
+            assert_eq!(read["params"]["sandbox"], policy);
         }
     }
     let discovery = requests
