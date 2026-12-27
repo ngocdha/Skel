@@ -86,6 +86,16 @@
   byte-order mark and the file keeps the mark, sign-out says when nothing was revoked at ChatGPT, a
   command's wall time includes starting it, and one warning at the start names settings that Skel
   leaves out, such as `[mcp_servers]` and `notify`.
+- **Tool output follows the model's context window**, not a fixed 20,000 bytes. One call gives an
+  eighth of a known window, from 4,096 to 100,000 bytes: a 1,500-line file takes a million-token
+  model one `read`, not four, and a page no longer fills most of an 8,192-token window. A shell
+  result stops at 40,000 bytes, as its whole output is saved. A model whose window is a guess keeps
+  20,000 bytes.
+  - **`tool_output_token_limit` works above 10,000 tokens.** It was silently capped there. The
+    Claude
+    route takes 100,000 at most.
+  - **The marker in cut output gives the range**, `offset=A limit=N`, so the model does not read
+    again what it already has. Earlier sessions still resume.
 - **A patch that does not match says more to the model**: the closest lines of the file, whether
   the text is in another place, and whether the patch has the line numbers that `read` shows.
 - **A model that repeats itself is stopped.** The third time that it makes the same calls and gets

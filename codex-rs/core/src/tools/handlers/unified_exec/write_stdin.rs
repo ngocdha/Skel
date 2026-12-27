@@ -201,7 +201,10 @@ impl WriteStdinHandler {
                     terminal: &terminal,
                     input: &args.chars,
                     yield_time_ms: args.yield_time_ms,
-                    max_output_tokens: args.max_output_tokens,
+                    max_output_tokens: crate::unified_exec::output_token_limit(
+                        &context.step_context.turn.config,
+                        args.max_output_tokens,
+                    ),
                     truncation_policy: context
                         .step_context
                         .settings

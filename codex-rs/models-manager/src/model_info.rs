@@ -33,6 +33,44 @@ apply_patch <<'EOF'
 EOF
 ```"#;
 
+// Skel: how much output one tool call returns when neither the profile nor the
+// model's catalog entry says. `read` gives this much as one page. A shell result
+// stops at 10,000 tokens by default, since its full output is saved and can be
+// read back.
+//
+// A model whose window is a guess gets a fixed figure, twice upstream's 10,000
+// bytes. Until 27 December 2026 every model that Skel ran got it.
+const UNKNOWN_WINDOW_OUTPUT_BYTES: i64 = 20_000;
+// A known window gives one eighth of itself, at four bytes a token. Compaction
+// keeps that share of its trigger when it cuts the newest results, and the
+// device profiles had set this share by hand (1,024 tokens for 8,192).
+const WINDOW_TOKENS_PER_OUTPUT_BYTE: i64 = 2;
+// About a hundred lines of code, under which a page is of little use.
+const LEAST_WINDOW_OUTPUT_BYTES: i64 = 4_096;
+// A judgment, not a measurement of models: about 25,000 tokens, which is what
+// Claude Code gives one read. Of this repository's 4,110 Rust, Python and
+// Markdown files, 2% then need a second read. At 51,200 bytes, the page of Pi
+// and OpenCode, 6% do, and at 20,000 bytes 21%.
+const MOST_WINDOW_OUTPUT_BYTES: i64 = 100_000;
+
+/// The output budget of a model whose context window is known to be `window` tokens.
+pub fn output_policy_for_window(window: i64) -> TruncationPolicyConfig {
+    let bytes = window / WINDOW_TOKENS_PER_OUTPUT_BYTE;
+    TruncationPolicyConfig::bytes(bytes.clamp(LEAST_WINDOW_OUTPUT_BYTES, MOST_WINDOW_OUTPUT_BYTES))
+}
+
+/// Size the output budget from the window, for a model whose window is known and whose entry
+/// still has the figure that unknown models get. An entry that states its own budget keeps it,
+/// as upstream's GPT entries do. The caller checks that the profile sets no limit of its own.
+pub(crate) fn follow_window(model: &mut ModelInfo) {
+    let unset = TruncationPolicyConfig::bytes(UNKNOWN_WINDOW_OUTPUT_BYTES);
+    if model.truncation_policy == unset
+        && let Some(window) = model.context_window
+    {
+        model.truncation_policy = output_policy_for_window(window);
+    }
+}
+
 pub fn with_config_overrides(mut model: ModelInfo, config: &ModelsManagerConfig) -> ModelInfo {
     if let Some(context_window) = config.model_context_window {
         model.context_window = Some(
@@ -194,9 +232,9 @@ pub(crate) fn fallback_model_info(slug: &str) -> ModelInfo {
         apply_patch_tool_type: None,
         web_search_tool_type: WebSearchToolType::Text,
         // Skel: upstream gave unknown models 10,000 bytes, a quarter of the
-        // 10,000 tokens (about 40,000 bytes) every catalog model gets. Skel's
-        // hosted and device routes run unknown models, so they get 20,000.
-        truncation_policy: TruncationPolicyConfig::bytes(/*limit*/ 20_000),
+        // 10,000 tokens (about 40,000 bytes) every catalog model gets. A model
+        // whose window is known gets more or less than this: see `follow_window`.
+        truncation_policy: TruncationPolicyConfig::bytes(UNKNOWN_WINDOW_OUTPUT_BYTES),
         supports_image_detail_original: false,
         // A guess, and no limit: a profile may set what its server has.
         context_window: Some(272_000),

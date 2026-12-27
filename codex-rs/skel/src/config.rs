@@ -47,6 +47,7 @@ use codex_model_provider_info::WireApi;
 use codex_model_provider_info::uses_builtin_auth;
 use codex_models_manager::manager::ModelsManager;
 use codex_models_manager::manager::StaticModelsManager;
+use codex_models_manager::model_info;
 use codex_protocol::config_types::EnvironmentVariablePattern;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::ModelOrigin;
@@ -486,6 +487,16 @@ impl Route {
                 "stateless routes require web_search = \"disabled\""
             );
         }
+        if self == Self::ClaudeCode {
+            // A result is at most the limit and history's fifth more, at four bytes a token.
+            let most = codex_claude_code::protocol::MAX_RESULT_CHARS / 5;
+            ensure!(
+                cfg.tool_output_token_limit
+                    .is_none_or(|limit| limit <= most),
+                "claude takes tool results of up to {} characters: set tool_output_token_limit to {most} or less",
+                codex_claude_code::protocol::MAX_RESULT_CHARS
+            );
+        }
         if self == Self::ChatGpt {
             ensure!(
                 cfg.model_catalog_json.is_none()
@@ -841,7 +852,7 @@ pub async fn load(
             "Subscription profiles use their built-in tool catalog"
         );
         let slug = config.model.as_deref().context("model required")?;
-        let mut model = codex_models_manager::model_info::model_info_from_slug(slug);
+        let mut model = model_info::model_info_from_slug(slug);
         let listed = StaticModelsManager::bundled()
             .get_model_info(slug, &Default::default())
             .await;
@@ -862,6 +873,16 @@ pub async fn load(
         } else {
             model.context_window = listed.context_window;
             model.max_context_window = listed.max_context_window;
+        }
+        // The models manager leaves the tool output of a catalog entry as it is. Skel wrote this
+        // one, so it sizes it as a listed model's is: from a window that is known.
+        let own = config.model_context_window;
+        if (known || own.is_some())
+            && let Some(window) = model.context_window
+        {
+            let most = model.max_context_window.unwrap_or(i64::MAX);
+            model.truncation_policy =
+                model_info::output_policy_for_window(own.map_or(window, |own| own.min(most)));
         }
         config.model_catalog = Some(codex_protocol::openai_models::ModelsResponse {
             models: vec![model],
@@ -1851,13 +1872,27 @@ stream_max_retries = 4
                       [model_providers.llama]\nname = 'llama.cpp'\nenv_key = 'LLAMA_KEY'\n\
                       base_url = 'http://localhost:8080/v1'\n";
         let named = |model: &str| claude.replace("claude-haiku-5-5", model);
-        for (profile, text, window) in [
-            ("chatgpt", chatgpt.to_string(), Some(272_000)),
-            ("claude", named("claude-opus-5-6"), Some(976_000)),
-            ("claude", named("claude-haiku-4-5"), Some(176_000)),
-            ("claude", named("claude-sonnet-4-6"), Some(176_000)),
-            ("claude", named("claude-unheard-of"), Some(176_000)),
-            ("device", device.to_string(), None),
+        // Tool output follows a window that is known, and one that the profile states.
+        let small = "model_context_window = 32768\n";
+        for (profile, text, window, output) in [
+            ("chatgpt", chatgpt.to_string(), Some(272_000), 100_000),
+            (
+                "chatgpt",
+                format!("{small}{chatgpt}"),
+                Some(272_000),
+                16_384,
+            ),
+            ("claude", named("claude-opus-5-6"), Some(976_000), 100_000),
+            ("claude", named("claude-haiku-4-5"), Some(176_000), 88_000),
+            ("claude", named("claude-sonnet-4-6"), Some(176_000), 88_000),
+            ("claude", named("claude-unheard-of"), Some(176_000), 20_000),
+            (
+                "claude",
+                format!("{small}{}", named("claude-unheard-of")),
+                Some(176_000),
+                16_384,
+            ),
+            ("device", device.to_string(), None, 0),
         ] {
             std::fs::write(home.join(format!("{profile}.config.toml")), text)?;
             let config = Box::pin(load(
@@ -1870,9 +1905,38 @@ stream_max_retries = 4
             .await?;
             let own = config.model_catalog.as_ref();
             assert_eq!(own.and_then(|all| all.models[0].context_window), window);
+            if let Some(own) = own {
+                let policy = own.models[0].truncation_policy;
+                let expected = codex_protocol::openai_models::TruncationPolicyConfig::bytes(output);
+                assert_eq!(policy, expected, "{profile}");
+            }
             if profile == "device" {
                 let shell = &config.permissions.shell_environment_policy;
                 assert!(shell.exclude.iter().any(|own| own.pattern() == "LLAMA_KEY"));
+            }
+        }
+        // Claude Code moves a longer result to a file that Skel's tools do not serve.
+        for (limit, taken) in [(100_000, true), (100_001, false)] {
+            let text = format!("tool_output_token_limit = {limit}\n{claude}");
+            std::fs::write(home.join("claude.config.toml"), text)?;
+            let result = Box::pin(load(
+                home.clone(),
+                "claude".parse()?,
+                Arg0DispatchPaths::default(),
+                true,
+                Some(cwd.path().to_path_buf()),
+            ))
+            .await;
+            match result {
+                Ok(config) => {
+                    assert!(taken);
+                    assert_eq!(config.tool_output_token_limit, Some(limit));
+                }
+                Err(error) => {
+                    assert!(!taken, "{error:#}");
+                    let error = format!("{error:#}");
+                    assert!(error.contains("to 100000 or less"), "{error}");
+                }
             }
         }
         Ok(())

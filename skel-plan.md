@@ -624,12 +624,28 @@ the command does not inherit.
      with `rg -n` (or search/slice from the shell when lines exceed `read`'s
      page limit), as oppi's marker does. What collection already dropped past
      its 1 MiB buffer stays lost, and the file keeps that omission notice.
-   - **Output budget.** Unknown models, DeepSeek included, now get 20,000
+     **Since 27 December 2026** the marker gives the range, `offset=A limit=N`.
+     Without the limit a page ran on into the tail that the model already
+     had: in one measured run 459 of the 900 lines it returned.
+   - **Output budget.** Unknown models, DeepSeek included, got 20,000
      bytes of shell output, decided on 19 December 2026. Stock Codex gave
      them 10,000 bytes while catalog models get 10,000 tokens, about 40,000
      bytes. `tool_output_token_limit` still overrides it per profile. Under
-     `skel_tools`, `exec_command` no longer declares `max_output_tokens`,
-     which could only lower that budget.
+     `skel_tools`, `exec_command` no longer declares `max_output_tokens`.
+     **Changed, 27 December 2026.** No run had chosen 20,000 bytes, and it
+     was set while windows were held to 272,000 and 65,536 tokens. Once they
+     were lifted, a 1,500-line file cost a million-token model 4 reads and 5
+     requests, and the same page was 61% of an 8,192-token window. The budget
+     now follows a window that is known: an eighth of it at four bytes a
+     token, from 4,096 to 100,000 bytes. `read` gives all of it as a page,
+     so that file takes 1 read and 2 requests. A shell result stays at
+     10,000 tokens, since its whole output is saved. A model whose window
+     is a guess keeps 20,000 bytes, and an entry that states a budget
+     keeps it. The ceiling is a judgment, not a measurement of models:
+     about what Claude Code gives one read. Of the 4,110 Rust, Python and
+     Markdown files here, 2% still need a second read at 100,000 bytes, 6%
+     at 51,200 and 21% at 20,000. A limit that a profile sets now also
+     holds above 10,000 tokens, where it was silently capped before.
      - Keep one third from the head and two thirds from the tail. On the
        leaderboard the last error sat in the tail of 66% of long
        outputs and the first error in the head of 33%.
@@ -642,8 +658,9 @@ the command does not inherit.
      `path`. Add one only if the rejected-name counter shows it recurring.
    - **`read`.** Open images on models and routes that accept them, and name
      the image file in the result. Match the
-     shell's output limit, drop the 200-line cap and return plain text with a
-     continuation note. Tell the model to use it, and replace prompt advice
+     shell's output limit (since 27 December 2026 the model's whole limit,
+     which a shell result stays under), drop the 200-line cap and return
+     plain text with a continuation note. Tell the model to use it, and replace prompt advice
      that favors `cat` and `sed`. Count its use in live runs.
      **Line numbers, 19 December 2026.** Pi and oppi return plain text; Skel
      keeps numbers, since tracebacks, `rg -n` and patch results all point by
@@ -2326,6 +2343,9 @@ model_auto_compact_token_limit_scope = "total"
 model_auto_compact_token_limit = 12288
 tool_output_token_limit = 2048
 ```
+
+Since 27 December 2026 that output limit is also what the window gives when the
+line is left out.
 
 **Device boundary.** Validate the resolved scheme, host, port and base path
 before opening a connection. Pin the endpoint in user-owned configuration.

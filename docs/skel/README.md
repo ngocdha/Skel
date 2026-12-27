@@ -1044,7 +1044,8 @@ head and two thirds from the tail, and drops progress-bar redraws. It renames
 `write_stdin` to `wait_command` with `session_id`, `wait`, `input` and
 `stop`, removes `shell`, `login` and `max_output_tokens` from
 `exec_command`, and names every parameter when an argument is missing or
-unknown. `read` returns plain-text pages sized like shell output, each line
+unknown. `read` returns plain-text pages of up to the
+[tool output limit](#use-codexs-prompt-and-tools), each line
 its number, a tab and the text, with a continuation note, and images on
 models that accept them. A line too long for a page gets a `sed` command
 that prints its start. The setting is part of the thread's route, so a
@@ -1073,9 +1074,10 @@ Only a `hosted_responses` session can be newer than the settings: one from after
 Under `skel_tools`, shell output that is cut is also saved whole, after
 progress redraws are dropped, so nothing the model needs is lost. The file
 is `skel-output/<thread>/<call>-<id>.txt` under `CODEX_HOME`, readable
-by the owner only, and the cut marker names it with the first omitted line,
+by the owner only, and the cut marker names it with the range of the omitted lines,
 for example `[… lines 41-960 of 1000 omitted; full output: ~/.codex/skel-output/…/call_1-….txt.
-Read it from offset=41 or search it with rg -n …]`. Skel saves and names the
+Read it with offset=41 limit=920 or search it with rg -n …]`. With that limit `read`
+stops before the tail, which the model already has. Skel saves and names the
 file only when the environment is local and the sandbox lets the model read
 it. A thread saves at most 64 MiB; past that, output is
 cut as before. Output larger than the roughly 1 MiB that Skel collects per
@@ -1089,19 +1091,39 @@ output can hold whatever a command printed, secrets included, for as long
 as the session runs.
 
 The [saved-output fixture](../../scripts/verify_skel_saved_output.py) checks
-this end to end against the local DeepSeek stand-in: a command prints 3,000
+this end to end against the local DeepSeek stand-in: a command prints 30,000
 lines, the marker names the file, a second command reads every line from
 it, the folder is gone after exit, and a sandbox that cannot read
-`CODEX_HOME` gets a marker with no file.
+`CODEX_HOME` gets a marker with no file. It also checks the sizes below for a
+listed model and for one whose window is a guess.
 
 ```bash
 python3 scripts/verify_skel_saved_output.py --binary codex-rs/target/debug/skel
 ```
 
-DeepSeek, every other model outside the GPT entries and any model with no entry
-get 20,000 bytes of shell output before the cut. Stock Codex gave such models 10,000 bytes, a quarter
-of what catalog models get. Set `tool_output_token_limit` in the profile to
-change it; at four bytes a token, 5,000 gives 20,000 bytes.
+How much output one tool call gives the model follows the model's context window:
+half a byte for each token of the window, which is an eighth of it at four bytes a
+token. It is never under 4,096 bytes or over 100,000. So a window of 8,192 tokens
+gives 4,096 bytes, 65,536 gives 32,768, and 200,000 or more gives 100,000. `read`
+returns that much as one page. A shell result stops at 40,000 bytes, because its
+whole output is saved. The ceiling is a judgment: about 25,000 tokens, as Claude
+Code gives one read. Of the 4,110 Rust, Python and Markdown files here, 2% then
+need a second read, against 21% at 20,000 bytes.
+
+The window has to be known: the model is [listed](#choose-a-route), or the profile
+sets `model_context_window`. A model whose window is a guess keeps 20,000 bytes.
+The GPT entries state 10,000 tokens and keep them, and so does any entry of a
+catalog you select. On the ChatGPT and Claude routes Skel writes the entry itself,
+and it follows the window.
+
+Set `tool_output_token_limit` in the profile to choose the size, in tokens of four
+bytes. It then holds for `read`, `exec_command` and `wait_command` alike, also above
+40,000 bytes. The Claude route takes 100,000 at most, because Claude Code moves a
+result of more than 500,000 characters to a file of its own. The device profiles
+here set 1,024 and 2,048, which their windows now give anyway.
+
+Until 27 December 2026 all of these models got 20,000 bytes whatever their window,
+and a limit above 10,000 tokens changed nothing.
 
 `skel_prompt` replaces each model's prompt with
 [Skel's own](../../codex-rs/skel/src/prompt.md), about 430 tokens. It names
@@ -1184,11 +1206,11 @@ verification and permissions. A command's wall time includes starting it, and
 not the wait for your approval.
 
 The result of `read` is a page of numbered lines. It ends with the offset to
-continue from, or `[End of file]`. The first line is 1. A page holds as much as shell
-output may: 10,000 tokens or the model's own limit, whichever is smaller. No line is
-cut from the middle. With `skel_tools` off the result is JSON instead, with the text in
-`content` and `next_offset`, which is `null` at EOF, and a page stops at 200 lines or
-16 KiB too.
+continue from, or `[End of file]`. The first line is 1. A page holds the model's whole
+[tool output limit](#use-codexs-prompt-and-tools), which follows its window, and the
+tool's description gives it in bytes. No line is cut from the middle. With `skel_tools`
+off the result is JSON instead, with the text in `content` and `next_offset`, which is
+`null` at EOF, and a page stops at 200 lines or 16 KiB too.
 Each call scans at most 8 MiB plus one byte to detect overflow. A page that
 reaches the limit ends there and says so. A page that starts past it, a line too
 large to fit on its own, invalid UTF-8 or a NUL byte produces an error.
@@ -1519,9 +1541,9 @@ prompt and tools on work that takes more than one step. It copies a small
 [ledger package](../../scripts/skel_ledger_fixture/) written for this check,
 so only code from this repository reaches DeepSeek. The package has three
 planted bugs, one of them far down a 405-line file. Its suite runs for
-about 35 seconds and prints about 85 KB. That is past the 10-second yield
-and the 20,000-byte output budget, so the model needs `wait_command` and
-gets a cut result. The repair stage must make the suite pass. A cold
+about 35 seconds and prints about 85 KB. That is past the 10-second yield, so
+the model needs `wait_command`. A result is cut only when one wait covers more than
+40,000 bytes, about 17 seconds of the suite. The repair stage must make the suite pass. A cold
 resume in a new process then adds a `--since` option and must recall a
 ticket from the first stage. After each stage a
 [hidden check](../../scripts/skel_ledger_check.py) tests values the suite

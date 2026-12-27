@@ -372,7 +372,10 @@ impl<'a> ParsedExecCommand<'a> {
             resolved: resolved_command,
             hook_command: args.cmd,
             yield_time_ms: args.yield_time_ms,
-            max_output_tokens: args.max_output_tokens,
+            max_output_tokens: crate::unified_exec::output_token_limit(
+                &step.turn.config,
+                args.max_output_tokens,
+            ),
             completion_timeout,
             cwd,
             tty: args.tty,

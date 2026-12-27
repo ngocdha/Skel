@@ -816,6 +816,48 @@ fn skel_exec_code_mode_result_collapses_progress_without_a_limit() {
     assert_eq!(code_mode_output(/*skel_tools*/ false), json!(raw_output));
 }
 
+#[test]
+fn skel_exec_output_passes_the_default_only_with_a_limit_from_the_profile() {
+    // 5,000 lines of 20 bytes.
+    let raw_output = (1..=5_000)
+        .map(|line| format!("line {line:04} of output\n"))
+        .collect::<String>();
+    assert_eq!(raw_output.len(), 100_000);
+    let shown = |policy, max_output_tokens| {
+        let mut output = skel_exec_output(
+            raw_output.as_str().into(),
+            policy,
+            Some(0),
+            /*skel_tools*/ true,
+        );
+        output.max_output_tokens = max_output_tokens;
+        let text = exec_response_text(&output);
+        let (_header, shown) = text.split_once("Output:\n").expect("a header");
+        shown.to_string()
+    };
+
+    // A model with a large budget and a silent profile: 10,000 tokens, with a marker.
+    for policy in [
+        TruncationPolicy::Bytes(100_000),
+        TruncationPolicy::Tokens(25_000),
+    ] {
+        let cut = shown(policy, None);
+        assert!(cut.len() <= 40_000 && cut.len() > 39_000, "{}", cut.len());
+        assert!(cut.contains(" of 5000 omitted …]\n"), "{policy:?}");
+    }
+    // The profile sets 25,000 tokens, which holds the output, and 50,000.
+    for (policy, limit) in [
+        (TruncationPolicy::Bytes(100_000), 25_000),
+        (TruncationPolicy::Tokens(25_000), 25_000),
+        (TruncationPolicy::Bytes(200_000), 50_000),
+    ] {
+        assert_eq!(shown(policy, Some(limit)), raw_output, "{policy:?}");
+    }
+    // A limit under the default still lowers it.
+    let cut = shown(TruncationPolicy::Bytes(4_096), Some(1_024));
+    assert!(cut.len() <= 4_096 && cut.len() > 3_900, "{}", cut.len());
+}
+
 fn saved_output_case(text: &str, skel_tools: bool) -> ExecCommandToolOutput {
     ExecCommandToolOutput {
         event_call_id: "call-7".to_string(),
@@ -920,14 +962,15 @@ async fn skel_saves_cut_output_and_names_it_in_the_marker() {
         .lines()
         .find(|line| line.starts_with("[… lines "))
         .expect("cut marker");
-    let first: usize = marker["[… lines ".len()..]
-        .split('-')
-        .next()
-        .and_then(|n| n.parse().ok())
-        .expect("first omitted line");
+    let (range, _) = marker["[… lines ".len()..]
+        .split_once(" of ")
+        .expect("a range");
+    let (first, last) = range.split_once('-').expect("first and last");
+    let first: usize = first.parse().expect("first omitted line");
+    let count = last.parse::<usize>().expect("last omitted line") - first + 1;
     assert!(
         marker.ends_with(&format!(
-            "omitted; full output: {}. Read it from offset={first} or search it with rg -n …]",
+            "omitted; full output: {}. Read it with offset={first} limit={count} or search it with rg -n …]",
             path.display()
         )),
         "{marker}"

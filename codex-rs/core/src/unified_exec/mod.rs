@@ -255,6 +255,25 @@ pub(crate) fn resolve_max_tokens(max_tokens: Option<usize>) -> usize {
     max_tokens.unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS)
 }
 
+/// The most tokens of output a result gives the model, for a call that asked for `requested`.
+///
+/// Skel: with `skel_tools` the model has no `max_output_tokens` to send, so a
+/// `tool_output_token_limit` that the profile sets stands in for it. A result
+/// may then pass `DEFAULT_MAX_OUTPUT_TOKENS`, which before held it to 40,000
+/// bytes whatever the profile said. Without the setting the default stays,
+/// under a model's own larger budget: the whole output is saved and the
+/// marker says how to read the rest.
+pub(crate) fn output_token_limit(
+    config: &crate::config::Config,
+    requested: Option<usize>,
+) -> Option<usize> {
+    if config.features.enabled(codex_features::Feature::SkelTools) {
+        requested.or(config.tool_output_token_limit)
+    } else {
+        requested
+    }
+}
+
 pub(crate) fn generate_chunk_id() -> String {
     let mut rng = rng();
     (0..6)
