@@ -65,6 +65,8 @@ pub(super) const LINUX_PLATFORM_DEFAULT_READ_ROOTS: &[&str] = &[
 ];
 
 const MAX_UNREADABLE_GLOB_MATCHES: usize = 8192;
+/// Scans of all search roots before directories that keep vanishing stop the launch.
+const MAX_UNREADABLE_GLOB_SCANS: usize = 8;
 pub(crate) const WSL_INTEROP_DIR: &str = "/run/WSL";
 pub(crate) const WSLG_DISTRO_ROOT: &str = "/mnt/wslg/distro";
 
@@ -1670,6 +1672,39 @@ fn expand_globs(
         return Ok(Vec::new());
     }
 
+    // A directory can be listed and then deleted before the scan opens it, as builds
+    // and concurrent sandboxes do. Do not skip it and go on: it may have been renamed
+    // to a place that this scan has passed, even under another search root, and its
+    // files would stay readable. Only a scan without any error may decide what to
+    // mask, so start again from the first root.
+    let mut scans = 1;
+    loop {
+        match scan_globs(patterns, cwd, max_depth, planning) {
+            Err(GlobScanError::Vanished(_)) if scans < MAX_UNREADABLE_GLOB_SCANS => scans += 1,
+            Err(GlobScanError::Vanished(err) | GlobScanError::Other(err)) => return Err(err),
+            Ok(paths) => return Ok(paths),
+        }
+    }
+}
+
+enum GlobScanError {
+    /// An entry was gone when the scan reached it.
+    Vanished(CodexErr),
+    Other(CodexErr),
+}
+
+impl From<CodexErr> for GlobScanError {
+    fn from(err: CodexErr) -> Self {
+        Self::Other(err)
+    }
+}
+
+fn scan_globs(
+    patterns: &[String],
+    cwd: &Path,
+    max_depth: Option<usize>,
+    planning: MountPlanning<'_>,
+) -> std::result::Result<Vec<AbsolutePathBuf>, GlobScanError> {
     // Group each pattern by the static path prefix before its first glob
     // metacharacter. That keeps scans narrow, avoids searching from `/`, and
     // lets one walk handle all patterns under the same root.
@@ -1679,7 +1714,8 @@ fn expand_globs(
         let Some((search_root, glob)) = split_glob_pattern(pattern, cwd) else {
             return Err(CodexErr::Fatal(format!(
                 "unreadable glob `{pattern}` cannot be safely expanded; use a pattern with a non-root directory prefix"
-            )));
+            ))
+            .into());
         };
         // Follow symlink roots, but never discard a deny because inspecting its
         // search root failed. Only absent or non-directory roots have no matches.
@@ -1700,7 +1736,8 @@ fn expand_globs(
                 return Err(CodexErr::Fatal(format!(
                     "failed to inspect unreadable glob search root {}: {err}",
                     search_root.display()
-                )));
+                ))
+                .into());
             }
         }
     }
@@ -1714,14 +1751,17 @@ fn expand_globs(
         for path in paths {
             planning.check_cancelled()?;
             if let Some(target) = canonical_target_if_symlinked_path(path.as_path()) {
-                expanded_paths.insert(AbsolutePathBuf::from_absolute_path_checked(target)?);
+                expanded_paths.insert(
+                    AbsolutePathBuf::from_absolute_path_checked(target).map_err(CodexErr::from)?,
+                );
             }
             expanded_paths.insert(path);
             if expanded_paths.len() > MAX_UNREADABLE_GLOB_MATCHES {
                 return Err(CodexErr::Fatal(format!(
                     "unreadable glob expansion for {} matched more than {MAX_UNREADABLE_GLOB_MATCHES} paths",
                     search_root.display()
-                )));
+                ))
+                .into());
             }
         }
     }
@@ -1763,7 +1803,7 @@ fn glob_files(
     globs: &[String],
     max_depth: Option<usize>,
     planning: MountPlanning<'_>,
-) -> Result<Vec<AbsolutePathBuf>> {
+) -> std::result::Result<Vec<AbsolutePathBuf>, GlobScanError> {
     let mut builder = OverrideBuilder::new(search_root);
     builder.allow_unclosed_class(/*yes*/ true);
     for glob in globs {
@@ -1807,7 +1847,7 @@ fn glob_files(
     }
     let visit = |entry: std::result::Result<ignore::DirEntry, ignore::Error>| {
         let path = match (planning.check_cancelled(), entry) {
-            (Err(err), _) => Err(err),
+            (Err(err), _) => Err(err.into()),
             (Ok(()), Ok(entry)) => {
                 if !entry.file_type().is_some_and(|kind| kind.is_file())
                     || (rechecking
@@ -1818,12 +1858,18 @@ fn glob_files(
                     return WalkState::Continue;
                 }
                 AbsolutePathBuf::from_absolute_path_checked(entry.into_path())
-                    .map_err(CodexErr::from)
+                    .map_err(|err| CodexErr::from(err).into())
             }
-            (Ok(()), Err(err)) => Err(CodexErr::Fatal(format!(
-                "failed to enumerate unreadable glob paths under {}: {err}",
-                search_root.display()
-            ))),
+            (Ok(()), Err(err)) => {
+                let fatal = CodexErr::Fatal(format!(
+                    "failed to enumerate unreadable glob paths under {}: {err}",
+                    search_root.display()
+                ));
+                match err.io_error().map(io::Error::kind) {
+                    Some(io::ErrorKind::NotFound) => Err(GlobScanError::Vanished(fatal)),
+                    _ => Err(fatal.into()),
+                }
+            }
         };
         let Ok(mut paths) = paths.lock() else {
             return WalkState::Quit;
@@ -1835,14 +1881,18 @@ fn glob_files(
                         *paths = Err(CodexErr::Fatal(format!(
                             "unreadable glob expansion for {} matched more than {MAX_UNREADABLE_GLOB_MATCHES} paths",
                             search_root.display()
-                        )));
+                        ))
+                        .into());
                         return WalkState::Quit;
                     }
                     matches.push(path);
                 }
             }
             Err(err) => {
-                *paths = Err(err);
+                // Workers can fail together. Never let a retry replace a fatal error.
+                if !matches!(*paths, Err(GlobScanError::Other(_))) {
+                    *paths = Err(err);
+                }
                 return WalkState::Quit;
             }
         }

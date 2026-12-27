@@ -195,3 +195,6 @@ Nothing below needs this repository's CI or its maintainer.
   `(cherry picked from commit ...)`, so `git log --grep 'cherry picked'`
   lists those. A fix ported in part or by hand names its upstream commit in
   the message instead.
+
+  Fixes to MCP can be skipped while Skel clears every MCP server
+  (`codex-rs/skel/src/config.rs`). Port them first if that changes.
