@@ -706,6 +706,25 @@ Each is recorded as not run, and Skel warns once that the session is not being
 saved and once when it is again. What is missing is kept in memory until then,
 so make room before you quit.
 
+### When a model repeats itself
+
+A model can get stuck and make the same call again and again. Skel counts a
+call with the same arguments and the same result, or a round of up to eight of
+them, as long as nothing else comes between. The time that a call took does not
+make its result another one.
+
+- From the third time on, the result warns the model.
+- From the sixth on, the call is not run, and the model is told so.
+- After three steps in a row with nothing but such calls, or four that have one
+  with little else between them, the turn ends. Say what the model should do
+  instead, or ask it to go on.
+
+A patch that was applied starts the count again. `wait_command` and commands
+with `sleep` do not count, so waiting for a server or for CI is no loop.
+`--ephemeral` sessions have no such guard. There is no setting for it. The
+limits are [Plank's](https://github.com/aovestdipaperino/plank/blob/main/docs/LOOP-FINDINGS.md),
+found with recorded loops of other models.
+
 ### When the context fills
 
 Device Responses, custom hosted Responses, Claude Code and both Chat routes

@@ -31,6 +31,11 @@ impl ToolJournalEntry {
     pub const MISSING_OR_DUPLICATE_CALL_ID: &'static str =
         "missing or duplicate tool call ID in model step";
 
+    /// What was called: the same for the same tool with the same arguments.
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+
     /// Find the last complete step in the active window. Do not infer a batch
     /// from adjacent call IDs, which can be reused by a later model step.
     /// Only an unjournaled window has no group. An invalid group must stop compaction.

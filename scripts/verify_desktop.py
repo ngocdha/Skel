@@ -67,6 +67,11 @@ class Person:
         except RuntimeError as error:
             raise RuntimeError(f"{text!r} did not come: {error}; {self.log()}") from None
 
+    def written(self):
+        """What is in the message box."""
+        found = self.shown(key="prompt")
+        return found[0].get("text", "") if found else ""
+
     def there(self, key, timeout=20):
         try:
             self.w("wait", key=key, timeout=timeout)
@@ -481,8 +486,123 @@ def themes(p):
     require(any(own["focused"] for own in p.shown(role="button")), "Tab goes nowhere")
 
 
+def drafts(p):
+    """What was written and not sent comes back with its session, and what was sent with the arrow."""
+    p.server.script = ["To the first.", "To the second."]
+    p.open()
+    p.start()
+    p.say("first one")
+    p.sees("To the first.")
+    p.gone(text="Working")
+    p.keys("text:half a thought")
+    p.tap("new-session")
+    p.start()
+    require("half a thought" not in p.written(), "a draft went over to another session")
+    # The new one has what was said in this folder before.
+    p.keys("Up")
+    p.until(lambda: p.written() == "first one", "the last message")
+    p.keys("Down")
+    p.until(lambda: p.written() == "", "an empty box")
+    p.quits(lambda: p.keys("cmd+q"))
+    kept = p.root / ".local/state/skel-desktop-drafts.json"
+    require(kept.stat().st_mode & 0o777 == 0o600, "others may read the drafts")
+    p.open()
+    p.sees("first one")
+    [saved] = [own["key"] for own in p.shown(role="button") if own["key"].startswith("saved-")]
+    p.tap(saved)
+    p.there("prompt")
+    p.until(lambda: p.written() == "half a thought", "the draft")
+    p.picture("draft")
+    p.keys("Enter")
+    p.sees("To the second.")
+    p.gone(text="Working")
+    p.quits(lambda: p.keys("cmd+q"))
+    require(not kept.exists(), "a draft that was sent is still there")
+
+
+def comments(p):
+    """Comments on changed lines go to the model as one message."""
+    p.server.script = [{"patch": PATCH, "call_id": "call_1"}, "Changed.", "I will."]
+    p.open()
+    p.start()
+    p.say("change it")
+    p.sees("Changed.")
+    p.gone(text="Working")
+    p.tap("changes-button")
+    p.there("changes")
+    p.sees("b.txt")
+    for line, words in (("df0.n1", "Say three."), ("df1.n1", "Not this file.")):
+        # The button shows under the pointer, and only once that has moved.
+        row = f"zoom/window/changes/#1/changes-view/scroll-scroll-area/scroll/rows/{line}"
+        moves = [{"t": at, "type": "move", "key": row} for at in (0, 0.1)]
+        p.w("input", paced=True, events=moves)
+        p.w.tap(f"{row}/gutter/plus")
+        p.there("note")
+        p.picture(f"comment-{line[2]}")
+        p.keys(f"text:{words}", "Enter")
+        p.gone(key="note")
+    p.sees("Send 2 comments")
+    # All of the bar above is still in the window.
+    [close] = p.shown(key="changes-close")
+    require(close["rect"][0] + close["rect"][2] <= 1100, "the changes cannot be closed")
+    p.pictures("comments")
+    p.tap("notes-send")
+    p.sees("I will.")
+    said = p.sent("message")[-1]["content"][0]["text"]
+    for part in ("a.txt, line 1:", "> two", "Say three.", "b.txt, line 1:", "> new", "Not this file."):
+        require(part in said, f"{part!r} is not in {said!r}")
+
+
+def alerted(p):
+    """An approval that waits is shown on the desktop, in words that others may read."""
+    found = subprocess.run([sys.executable, "-c", "import gi"], check=False, capture_output=True)
+    if found.returncode or not shutil.which("dbus-daemon"):
+        print("the desktop alert is not checked: it needs gi and dbus-daemon", file=sys.stderr)
+        return
+    settings = p.root / "home/config.toml"
+    settings.write_text(settings.read_text() + "[tui]\nnotification_condition = 'always'\n")
+    told = p.root / "told"
+    (p.root / "window.log").touch()
+    # A bus of its own that starts no other program.
+    (p.root / "bus.conf").write_text(
+        f"""<busconfig><type>session</type><listen>unix:dir={p.root}</listen>
+        <policy context="default"><allow send_destination="*" eavesdrop="true"/>
+        <allow eavesdrop="true"/><allow own="*"/></policy></busconfig>"""
+    )
+    bus = subprocess.Popen(
+        ["dbus-daemon", "--config-file", p.root / "bus.conf", "--nofork", "--print-address"],
+        env=p.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+    )
+    desktop = None
+    try:
+        p.env["DBUS_SESSION_BUS_ADDRESS"] = bus.stdout.readline().strip()
+        script = Path(__file__).with_name("desktop_notifications.py")
+        desktop = subprocess.Popen([sys.executable, script, str(told)], env=p.env)
+        p.until(told.exists, "the desktop")
+        p.server.script = [run("echo a-secret > one.txt", "call_1", **ESCALATED), "Fine."]
+        p.open()
+        p.start()
+        p.say("another secret")
+        p.asked()
+        p.until(lambda: told.read_text(), "an alert")
+        said = json.loads(told.read_text().splitlines()[0])
+        require(said == ["Skel needs your approval", "work"], f"told {said}")
+        time.sleep(1.5)
+        require(len(told.read_text().splitlines()) == 1, "told more than once")
+        p.keys("Escape")
+        p.sees("Fine.")
+    finally:
+        for own in (desktop, bus):
+            if own:
+                own.kill()
+                own.wait()
+
+
 CASES = {
     "chat": chat,
+    "drafts": drafts,
+    "comments": comments,
+    "alerted": alerted,
     "approvals": approvals,
     "early_keys": early_keys,
     "interrupt": interrupt,
@@ -531,7 +651,9 @@ def account(p, case):
             require(not (p.root / "tmp/fixture-requests").exists(), "it asked a model")
         else:
             p.sees("HELLO-35")
-            p.gone(text="Working")
+            # The turn says one of these for as long as it runs.
+            for word in ("Thinking", "Writing", "Working"):
+                p.gone(text=word)
             # The next session is another one, and has to be confirmed anew.
             p.tap("new-session")
             p.tap("profile-claude")

@@ -85,7 +85,8 @@ DENIED = {
 INSPECTIONS += tuple(case for case in DENIED if case not in INSPECTIONS)
 # A model whose tokenizer is denser than four bytes per token, on a small window.
 WINDOW, LIMIT, LOOPS, STEP = 8192, 6144, 30, 500
-NOISE = "printf '%0600d' 0"
+# No two commands are the same: a model that repeats one is stopped.
+NOISE = "printf '%0600d' {}"
 COMMAND = 'test -z "$OPENAI_API_KEY$CODEX_API_KEY$HOSTED_CHAT_API_KEY$UNSLOTH_STUDIO_AUTH_TOKEN" && printf "café\\nline 2\\n"'
 
 
@@ -304,7 +305,9 @@ class ChatFixture(BaseHTTPRequestHandler):
                     "id": f"call_{len(server.requests)}",
                     "function": {
                         "name": "exec_command",
-                        "arguments": encode({"cmd": NOISE}).decode(),
+                        "arguments": encode(
+                            {"cmd": NOISE.format(len(server.requests))}
+                        ).decode(),
                     },
                 }
                 payload = frame({"role": "assistant", "content": "Checking."})

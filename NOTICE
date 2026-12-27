@@ -18,6 +18,9 @@ Copyright (c) 2025 opencode
 Skel's Claude Code session (codex-rs/claude-code/src/session.rs and flow.rs) is adapted from the Claude adapter in [T3 Code](https://github.com/pingdotgg/t3code) at revision a04b1b1975, licensed under the MIT license. Skel is not affiliated with or endorsed by T3 Tools, Inc.
 Copyright (c) 2026 T3 Tools Inc.
 
+The guard against repeated calls (codex-rs/core/src/session/repeat_guard.rs) is adapted from [Plank](https://github.com/aovestdipaperino/plank) at revision 5b9497790f, licensed under the MIT license.
+Copyright (c) 2026 Enzo Lombardi
+
 Skel's desktop window (desktop) is built with crates of [OpenCode](https://github.com/anomalyco/opencode) at revision 749499592f and with [Rune](https://github.com/anomalyco/rune) at revision 591bc516d5, both licensed under the MIT license. It contains the fonts Inter and IBM Plex Mono, licensed under the SIL Open Font License 1.1. A package of the window has their license texts.
 Copyright (c) 2026 Anomaly
 

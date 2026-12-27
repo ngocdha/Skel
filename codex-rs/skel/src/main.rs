@@ -696,6 +696,12 @@ async fn session(
             eprintln!("warning: {warning}");
         }
     }
+    // It starts a process, so it goes beside the start.
+    let sandbox = tokio::task::spawn_blocking({
+        let permissions = config.permissions.effective_permission_profile();
+        let cwd = config.cwd.to_path_buf();
+        move || codex_sandboxing::system_bwrap_warning(&permissions, &cwd)
+    });
     let codex_home = config.codex_home.to_path_buf();
     let source = effort::Source {
         home: config.codex_home.clone(),
@@ -759,8 +765,13 @@ async fn session(
     };
     let mut last = None;
     let mut anew = false;
+    let sandbox = sandbox.await.ok().flatten();
+    if !interface && let Some(warning) = &sandbox {
+        eprintln!("warning: {warning}");
+    }
     let result = match described {
         Some(mut described) => {
+            described.notes.extend(sandbox);
             if model.assumed {
                 described.notes.push(
                     "the size of this model's context is a guess: set model_context_window in the profile to what the server has"

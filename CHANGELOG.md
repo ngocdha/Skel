@@ -37,6 +37,19 @@
     can still be refused on resume.
 - **A patch that does not match says more to the model**: the closest lines of the file, whether
   the text is in another place, and whether the patch has the line numbers that `read` shows.
+- **A model that repeats itself is stopped.** The third time that it makes the same calls and gets
+  the same results it is warned, from the sixth on they are not run, and after three such steps the
+  turn ends. The session goes on. Rounds of up to eight calls and calls that were refused
+  count too. Waiting, another result and a call after a patch do not. The guard and its limits come
+  from [Plank](https://github.com/aovestdipaperino/plank).
+- **Skel says at the start when the Linux sandbox cannot work**: bubblewrap is missing, or the
+  system keeps it from making user namespaces.
+- **The desktop window**
+  - **shows a notification** when Skel needs you, is done or stopped on an error while you look
+    elsewhere. It follows the terminal's settings, and names only the folder.
+  - **keeps what you wrote and did not send** with its session, also after you quit, and ↑
+    reaches what you said in this folder in other sessions.
+  - **takes comments on changed lines**, and sends them as one message.
 
 - **A desktop window for Linux.** [`skel-desktop`](docs/skel/desktop.md) shows a session in a window:
   chat, commands and diffs, approvals, saved sessions, profiles and how an account stands, in the

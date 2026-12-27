@@ -4,11 +4,14 @@ use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::ops::ControlFlow;
 use std::sync::Arc;
+use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
 use super::inject::JournalError;
+use super::repeat_guard;
+use super::repeat_guard::RepeatGuard;
 use crate::client::ModelClientSession;
 use crate::client::SamplingOptions;
 use crate::client_common::Prompt;
@@ -3311,6 +3314,12 @@ async fn run_journaled_group(
     // are still recorded one by one, in the order of the calls.
     let mut entries = entries.into_iter();
     let mut refusals = refusals.map(Vec::into_iter);
+    let guard = step
+        .turn
+        .extension_data
+        .get_or_init(std::sync::Mutex::<RepeatGuard>::default);
+    let guard = || guard.lock().unwrap_or_else(PoisonError::into_inner);
+    let (mut watched, mut repeated) = (0, 0);
     let mut calls_left = items.iter().filter(|item| is_deferred_call(item)).count();
     let mut items = items.into_iter().peekable();
     let mut running = VecDeque::new();
@@ -3338,22 +3347,40 @@ async fn run_journaled_group(
             let is_checkpoint = call.tool_name.is_default_namespace()
                 && call.tool_name.name == crate::checkpoint::CHECKPOINT_TOOL_NAME;
             let refusal = refusals.as_mut().and_then(Iterator::next);
+            // What was held back for another reason than the call itself is no sign of a loop.
+            let watch = !nothing_ran && !is_checkpoint && !repeat_guard::waits_for_something(&call);
+            let repeats = match watch {
+                true => guard().refuse(entry.digest()),
+                false => None,
+            };
+            watched += usize::from(watch);
+            repeated += usize::from(repeats.is_some());
+            let watch = (watch && repeats.is_none()).then(|| Watched {
+                call: entry.digest().to_owned(),
+                patches: call.tool_name.name == "apply_patch",
+            });
+            let refusal = repeats.or(refusal);
             let not_run = refusal.is_some();
             let future =
                 crate::stream_events_utils::dispatch_journaled_call(&ctx, &item, call, refusal)
                     .await;
-            running.push_back((entry, is_checkpoint, not_run, future));
+            running.push_back((entry, is_checkpoint, not_run, watch, future));
             if alone {
                 break;
             }
         }
-        let Some((entry, is_checkpoint, not_run, future)) = running.pop_front() else {
+        let Some((entry, is_checkpoint, not_run, watch, future)) = running.pop_front() else {
             break;
         };
         let mut envelope = future
             .await
             .map_err(|err| fatal(&format!("tool outcome uncertain: {err}")))?;
         calls_left -= 1;
+        if let Some(watch) = watch
+            && let Some(warning) = watch.answered(&mut guard(), &envelope.item, not_run)
+        {
+            envelope.item = crate::checkpoint::with_trailing_line(envelope.item, &warning);
+        }
         // The meter is the last line of the step's last result. An accepted
         // checkpoint already ends with the reading of the view it built.
         if calls_left == 0 && !crate::checkpoint::is_pending_result(step, &envelope.item) {
@@ -3385,9 +3412,39 @@ async fn run_journaled_group(
         };
     }
     pending.0.store(false, Ordering::Release);
-    match not_saved {
-        Some(err) => Err(err.into()),
-        None => Ok(()),
+    if let Some(err) = not_saved {
+        return Err(err.into());
+    }
+    // Every call has its answer, so the session can go on with another turn.
+    match watched > 0 && guard().step(watched, repeated) {
+        true => Err(CodexErr::InvalidRequest(repeat_guard::STOPPED.to_owned())),
+        false => Ok(()),
+    }
+}
+
+/// A call that the guard against loops is told the answer of.
+struct Watched {
+    call: String,
+    patches: bool,
+}
+
+impl Watched {
+    fn answered(
+        self,
+        guard: &mut RepeatGuard,
+        item: &ResponseItem,
+        not_run: bool,
+    ) -> Option<String> {
+        let failed = match item {
+            ResponseItem::FunctionCallOutput { output, .. }
+            | ResponseItem::CustomToolCallOutput { output, .. } => output.success == Some(false),
+            _ => true,
+        };
+        if self.patches && !failed && !not_run {
+            guard.changed();
+            return None;
+        }
+        guard.note(self.call, item)
     }
 }
 
