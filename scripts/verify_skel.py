@@ -51,6 +51,8 @@ EMPTY = ("empty", "blank", "empty-after-tool")
 # The turn fails or is cancelled after the approval was already declined.
 DENIED = ("denied", "denied-disconnect", "denied-cancel")
 STUDIO_FAILURES = ("studio-missing", "studio-wrong-key", "studio-redirect")
+# A project's settings at the top, and below it where a command can write them.
+PROJECT_SWITCH = ("project-switch", "project-switch-below")
 # A server's error that tries to clear the screen and set the clipboard.
 HOSTILE = "\x1b[2J\x1b]52;c;ZXZpbA==\x07hostile-end"
 HOSTILE_SHOWN = rb"\u{1b}[2J\u{1b}]52;c;ZXZpbA==\u{7}hostile-end"
@@ -494,7 +496,7 @@ def launch(cli, server, cwd, env, case, resume=None):
             **dict.fromkeys(STUDIO_FAILURES, 1),
             "studio-unauthorized": 1,
             "redirect": 1,
-            "project-switch": 1,
+            **dict.fromkeys(PROJECT_SWITCH, 1),
             **dict.fromkeys(EMPTY, 1),
             "denied": 3,
             "denied-disconnect": 3,
@@ -506,12 +508,13 @@ def launch(cli, server, cwd, env, case, resume=None):
             "disconnect": 1,
         }.get(case, 0)
         require(status == expected, "protocol", f"{case} exit {status}: {err[-600:]}")
-    if case in ("invalid", "redirect", "project-switch", *STUDIO_FAILURES):
+    if case in ("invalid", "redirect", *PROJECT_SWITCH, *STUDIO_FAILURES):
         require(status and not requests, "protocol", "invalid config reached the model")
         if case == "studio-missing":
             require(STUDIO_KEY in err, "protocol", "missing key not diagnosed")
-        if case == "project-switch":
-            named = str(cwd.parent / ".codex" / "config.toml")
+        if case in PROJECT_SWITCH:
+            folder = cwd if case == "project-switch-below" else cwd.parent
+            named = str(folder / ".codex" / "config.toml")
             require(
                 "project settings cannot loosen" in err and named in err,
                 "protocol",
@@ -1040,20 +1043,21 @@ def run_case(cli, server, case):
             config = config.replace("max_retries = 0", f"max_retries = {retries}")
         if case == "text":
             config += f'[mcp_servers.unwanted]\ncommand = "/usr/bin/touch"\nargs = [{json.dumps(str(root / "unwanted"))}]\n'
-        if case in ("redirect", "studio-redirect", "project-switch"):
+        if case in ("redirect", "studio-redirect", *PROJECT_SWITCH):
             require(
                 cli.kind == "skel",
                 "protocol",
                 "profile validation requires --cli skel",
             )
-            project = cwd.parent / ".codex"
+            folder = cwd if case == "project-switch-below" else cwd.parent
+            project = folder / ".codex"
             project.mkdir()
             override = 'model = "unwanted-model"\n'
             if case == "studio-redirect":
                 endpoint = f"http://127.0.0.1:{server.server_port}/v1"
                 profile = profile.replace(endpoint, "http://127.0.0.1:1/v1")
                 override = f'[model_providers.unsloth_api]\nbase_url = "{endpoint}"\n'
-            if case == "project-switch":
+            if case in PROJECT_SWITCH:
                 # On by default. Only the person's own settings may turn it off.
                 override = "[features]\nskel_repeat_guard = false\n"
             (project / "config.toml").write_text(override)
@@ -1152,7 +1156,7 @@ def main():
             "read-pages",
             "code-mode-model",
             "redirect",
-            "project-switch",
+            *PROJECT_SWITCH,
             "interactive",
             "text",
             "repair",
@@ -1193,7 +1197,7 @@ def main():
                 "temporary",
                 *OUTSIDE,
                 "redirect",
-                "project-switch",
+                *PROJECT_SWITCH,
                 "interactive",
                 "blocked-prompt",
                 *FAILED_REQUESTS,
