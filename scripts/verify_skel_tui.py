@@ -1662,8 +1662,10 @@ def sessions(start):
     (file,) = (file for file in s.saved() if "ledger" in file.read_text())
     old, new = file.name[-42:-6], "01a2b5b2-a441-7f63-ba1f-1dabb83dcfe1"
     copy = file.read_text().replace(old, new).replace("ledger", "abacus")
-    file.with_name(file.name.replace(old, new)).write_text(copy)
+    # A write that a crash cut short left it with NULs, for which ripgrep takes a file as binary.
+    file.with_name(file.name.replace(old, new)).write_text(copy + "\0" * 64)
     require(f" {new}" in listed("--find", "abacus"), "a session that is only a file")
+    require(f" {new}" in listed("--find", "abacus", PATH=str(bare)), "the same without ripgrep")
     command = re.findall(r"skel (resume .*)", listed("--most", "1"))[0]
     s = start(["Unused."], arguments=shlex.split(command), profile=None)
     s.until("then unattended", "resumed", READY)

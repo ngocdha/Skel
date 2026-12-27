@@ -222,7 +222,34 @@ printf '%s\n' "$@" > "$root/told"
         )?;
         search_rollout_matches(&rg, home.path(), /*archived*/ false, "needle").await?;
         let told = std::fs::read_to_string(root.join("told"))?;
-        assert!(told.lines().any(|word| word == "--no-config"), "{told}");
+        for wanted in ["--no-config", "--text"] {
+            assert!(told.lines().any(|word| word == wanted), "{told}");
+        }
+        Ok(())
+    }
+
+    /// One file that cannot be read ends the search, so the error has to name it.
+    #[tokio::test]
+    async fn a_failed_search_says_what_ripgrep_said() -> anyhow::Result<()> {
+        let home = TempDir::new()?;
+        std::fs::create_dir(home.path().join(SESSIONS_SUBDIR))?;
+        let rg = home.path().join("failed-rg");
+        // More than is kept of it, which must not stall ripgrep either.
+        codex_utils_cargo_bin::write_executable(
+            &rg,
+            r#"#!/bin/sh
+echo "rg: /locked.jsonl: Permission denied" >&2
+head -c 300000 /dev/zero >&2
+exit 2
+"#,
+        )?;
+        let search = search_rollout_matches(&rg, home.path(), /*archived*/ false, "needle");
+        let err = timeout(Duration::from_secs(30), search).await?.unwrap_err();
+        let said = err.to_string();
+        assert!(
+            said.ends_with(": rg: /locked.jsonl: Permission denied"),
+            "{said}"
+        );
         Ok(())
     }
 
