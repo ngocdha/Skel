@@ -34,6 +34,7 @@ pub fn private_paths() -> Vec<PathBuf> {
 /// hides one stays as it is. The Linux sandbox covers a denied path that exists and, inside a
 /// writable folder, would put an empty file in place of a missing one. So a missing path gets
 /// no rule there. Each launch looks again, and a file made later is hidden from the next one.
+/// So is one that is replaced by a rename: that takes the cover off in commands already running.
 pub fn deny_private(policy: &mut FileSystemSandboxPolicy, cwd: &Path, private: &[PathBuf]) {
     // The Windows sandboxes have not been tried with these rules.
     if cfg!(windows) || private.is_empty() || policy.has_full_disk_write_access() {

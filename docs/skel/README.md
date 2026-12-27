@@ -43,22 +43,26 @@ to the model in use and into the saved session. So a command in the sandbox
 and the model's `read` and `apply_patch` cannot read these in the home, by any
 name of it:
 
-- the key file `.env`, the logins `auth.json`, `chatgpt-auth`, `secrets` and
-  `.credentials.json`, and `environments.toml`
-- what sessions said: `sessions`, `archived_sessions`, `prompts.jsonl`,
-  `history.jsonl`, `detached`, `log`, `memories` and the `*.sqlite*` databases
+- the key file `.env` and its copies such as `.env.old`, the logins `auth.json`,
+  `chatgpt-auth`, `secrets` and `.credentials.json`, and `environments.toml`
+- what sessions said: `sessions`, `archived_sessions`, `session_index.jsonl`,
+  `prompts.jsonl`, `history.jsonl`, `detached`, `log`, `memories` and the
+  `*.sqlite*` databases
 
 Claude Code's login in `~/.claude/.credentials.json` and `~/.claude.json` is
 kept the same way. Skel itself reads all of them as before, and commands still
-read the settings, `skel-output`, `shell_snapshots` and `tmp`. The limits:
+read the settings, `skel-output`, `shell_snapshots` and `tmp`. An `AGENTS.md`
+that is a link to one of these files is skipped with a warning. The limits:
 
 - A profile that gives commands the whole disk, such as `danger-full-access`,
   still gives the whole disk. A command you approve to run outside the sandbox
   has your own rights.
 - Only the file is kept. The variables in `.env` are passed on to commands,
   except the key of the profile in use and the key names Skel knows.
-- On Linux a file is hidden from each command that starts after the file
-  exists. A command that was already running when you made it can read it.
+- On Linux a single file is hidden from the commands that start while it is
+  there. One already running can read a file that was made or replaced since,
+  such as an `.env` you just saved or a Claude Code login that was renewed.
+  Folders such as `chatgpt-auth` stay hidden from it.
 - With [another machine for commands](#run-commands-on-another-machine), the
   Skel there keeps its own home this way. This machine's files are not there.
 
