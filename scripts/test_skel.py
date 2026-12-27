@@ -215,9 +215,16 @@ def core_tests(suite, cargo):
     )
 
 
-def part_of(names, part, parts):
-    """Every `parts`-th name. Tests that are slow together stand together, so this spreads them."""
-    return sorted(names)[part - 1 :: parts]
+def others(names, part, parts):
+    """The tests that a part leaves to the others. Each part takes every `parts`-th name, as tests
+    that are slow together stand together.
+
+    Naming what to skip is safer than naming what to run: a test that the list lacks runs in every
+    part and not in none. Core's macros also register some tests twice, and of those Cargo's test
+    runner would start only one for a name.
+    """
+    names = sorted(set(names))
+    return [name for i, name in enumerate(names) if i % parts != part - 1]
 
 
 def integration_tests(suite, cargo, part, parts):
@@ -244,7 +251,7 @@ def integration_tests(suite, cargo, part, parts):
     # Threads are capped because many of these tests time real processes.
     # The same packages, so that nothing is built again.
     test = ["cargo", "test", *cargo, *packages, "--test", "all", "--"]
-    name, chosen = "core integration", []
+    name, skipped = "core integration", []
     if parts > 1:
         listed = subprocess.run(
             [*test, "--list", "--format", "terse"],
@@ -259,13 +266,13 @@ def integration_tests(suite, cargo, part, parts):
             for line in listed.stdout.splitlines()
             if line.endswith(": test")
         ]
-        chosen = part_of(names, part, parts)
-        name += f", part {part} of {parts}, {len(chosen)} of {len(names)} tests"
-        if listed.returncode or not chosen:
+        skip = others(names, part, parts)
+        name += f", part {part} of {parts}"
+        if listed.returncode or not skip:
             suite.results.append((name, 1, 0))
             return
-        chosen = ["--exact", *chosen]
-    suite.run(name, [*test, "--test-threads", "6", *chosen], cwd=WORKSPACE, env=env)
+        skipped = ["--exact", *(f"--skip={own}" for own in skip)]
+    suite.run(name, [*test, "--test-threads", "6", *skipped], cwd=WORKSPACE, env=env)
 
 
 def build(suite, cargo, target, *features):

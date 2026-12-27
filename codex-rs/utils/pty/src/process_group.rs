@@ -206,14 +206,21 @@ impl LeaderPidfd {
 /// are all zombies counts as empty.
 #[cfg(unix)]
 pub(crate) fn group_alive(leader: &LeaderPidfd, process_group_id: u32) -> bool {
-    let signalled = leader
-        .signal_group(/*signal*/ 0)
-        .unwrap_or_else(|| process_group_exists(process_group_id));
+    let answers = || {
+        leader
+            .signal_group(/*signal*/ 0)
+            .unwrap_or_else(|| process_group_exists(process_group_id))
+    };
+    // The last zombie can be reaped after the group answered and before the
+    // scan reads it. The scan then finds no member, so the group is asked again.
     #[cfg(target_os = "linux")]
-    if signalled && linux::group_has_only_zombies(process_group_id) {
-        return false;
+    {
+        answers() && !linux::group_has_only_zombies(process_group_id) && answers()
     }
-    signalled
+    #[cfg(not(target_os = "linux"))]
+    {
+        answers()
+    }
 }
 
 #[cfg(unix)]

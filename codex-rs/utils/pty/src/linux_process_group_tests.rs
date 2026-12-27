@@ -93,3 +93,33 @@ fn stat_parsing_handles_parentheses_in_the_command_name() {
     assert_eq!(stat_group_and_state("42 (sleep) S 1 7 7 0"), Some((7, 'S')));
     assert_eq!(stat_group_and_state("garbage"), None);
 }
+
+/// A zombie that is reaped while the group is looked at does not bring the
+/// group back.
+#[test]
+fn a_group_that_ended_does_not_come_back_as_it_is_reaped() -> io::Result<()> {
+    use std::os::unix::process::CommandExt;
+
+    let leader = crate::process_group::LeaderPidfd::numeric();
+    let mut came_back = 0;
+    for round in 0..200 {
+        let mut child = std::process::Command::new("/bin/true")
+            .process_group(0)
+            .spawn()?;
+        let pid = child.id();
+        let reaper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_micros(500 + round * 10));
+            child.wait()
+        });
+        let mut ended = false;
+        while !reaper.is_finished() {
+            let alive = crate::process_group::group_alive(&leader, pid);
+            came_back += usize::from(ended && alive);
+            ended |= !alive;
+        }
+        reaper.join().expect("reaper")?;
+    }
+
+    assert_eq!(came_back, 0);
+    Ok(())
+}
