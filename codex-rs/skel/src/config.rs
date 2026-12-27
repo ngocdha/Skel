@@ -107,7 +107,8 @@ const OWN: [Feature; 4] = [
     Feature::SkelFromStep,
 ];
 /// What a project may still set once its other settings are left out: how the model answers and
-/// what it is told. None of these decides what a command may do or names a file to read.
+/// what it is told. None of these decides what a command may do or has Skel read a file outside
+/// the project.
 const KEPT: [&str; 12] = [
     "compact_prompt",
     "developer_instructions",
@@ -1297,6 +1298,8 @@ fn same_reviews(config: &Config, own: &Config) -> bool {
         && OPTIONAL
             .iter()
             .filter(|feature| !OWN.contains(feature))
+            // On by default: it asks before input goes to a command outside the sandbox.
+            .chain([&Feature::WriteStdinApproval])
             .all(|feature| config.features.enabled(*feature) == own.features.enabled(*feature))
 }
 
@@ -2113,6 +2116,10 @@ base_url = "http://127.0.0.1:9999/v1"
             (
                 "[features]\nuse_legacy_landlock = true\n",
                 "features.use_legacy_landlock",
+            ),
+            (
+                "[features]\nwrite_stdin_approval = false\n",
+                "features.write_stdin_approval",
             ),
             // A read-only sandbox applies, unless something else comes with it.
             ("sandbox_mode = 'read-only'\n", ""),

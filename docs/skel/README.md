@@ -599,8 +599,9 @@ starts with your own permissions and rules, and warns once, when the project's
 - changes approvals, the command environment or a feature that affects them
 - adds command rules, even ones that forbid commands
 
-The warning names each file and each setting that was not applied. `exec`,
-`--json` and `--plain` print it on stderr, with no record in the JSON.
+The warning names the settings that were not applied and their files. Of several
+rules files it names the first and counts the rest. `exec`, `--json` and
+`--plain` print it on stderr, with no record in the JSON.
 
 Skel then leaves out all of the project's `.codex` settings but these:
 `model_reasoning_effort`, `model_reasoning_summary`, `model_verbosity`,
