@@ -6,6 +6,15 @@
   the system cleaned up its last process, Skel could see the command as ended and then as running
   again. This also made a Core test fail at times.
 
+- **Claude and ChatGPT profiles are easier to keep.**
+  - **A Claude session goes on after Skel moves to another Claude Code version.** On resume Skel
+    says which version it began under. Until now each new version refused every earlier session.
+    Another provider, model or account is still refused. When the pinned Claude Code is not
+    installed, the message names the path where Skel looked.
+  - **A profile is known by its `model_provider`, not its file's name**, so you can have several
+    Claude or ChatGPT profiles, each with its own model. Every one still needs
+    `--verified-credits-disabled` or `--verified-chatgpt-account LABEL` at each launch, and gets the
+    same checks.
 - **Early limits are gone** that had lost their reason or never had one.
   - **Context windows.** ChatGPT sessions use the model's own window, not 65,536 tokens. Listed
     models, DeepSeek among them, use the window that is published for them, not at most 272,000. For
