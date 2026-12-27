@@ -1,6 +1,7 @@
 //! Skel's read-only file viewer. File access stays with the turn's executor.
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::io::ErrorKind;
 use std::sync::Arc;
 
 use codex_extension_api::ExtensionData;
@@ -268,9 +269,24 @@ impl ToolExecutor for ReadTool {
     }
 }
 
-// Executor errors can contain credentials in connection URLs.
+/// Says what is wrong by the error's kind alone. Its message is never shown, since executor errors
+/// can contain credentials in connection URLs.
 fn read_error(err: std::io::Error) -> FunctionCallError {
-    RespondToModel(format!("read: {}", err.kind()))
+    let kind = err.kind();
+    let why = match kind {
+        ErrorKind::NotFound => "no such file",
+        // The sandbox's file helper also reports a refusal as this kind.
+        ErrorKind::InvalidInput => {
+            "not a regular file but a directory, FIFO or device, or the sandbox policy denies it. \
+             List a directory with exec_command"
+        }
+        ErrorKind::InvalidData => {
+            "expected UTF-8 text. Use exec_command for a file in another encoding"
+        }
+        ErrorKind::PermissionDenied => "permission denied by the file's mode or the sandbox policy",
+        _ => return RespondToModel(format!("read: {kind}")),
+    };
+    RespondToModel(format!("read: {why}"))
 }
 
 /// The page size for a call: shell output's limit with `skel_tools`, else a
@@ -644,6 +660,28 @@ mod tests {
             json!({"path": "x", "extra": true}),
         ] {
             assert!(ReadArgs::parse(&args.to_string()).is_err());
+        }
+    }
+
+    #[test]
+    fn errors_say_what_is_wrong_without_the_executors_words() {
+        for (kind, expected) in [
+            (ErrorKind::NotFound, "no such file"),
+            (ErrorKind::InvalidInput, "directory with exec_command"),
+            (ErrorKind::InvalidData, "expected UTF-8 text"),
+            (ErrorKind::PermissionDenied, "permission denied by"),
+            (ErrorKind::BrokenPipe, "broken pipe"),
+            (ErrorKind::Other, "other error"),
+        ] {
+            let error = std::io::Error::new(kind, "wss://user:secret@host/x");
+            let RespondToModel(message) = read_error(error) else {
+                panic!("{kind:?} must reach the model");
+            };
+            assert!(
+                message.starts_with("read: ") && message.contains(expected),
+                "{kind:?}: {message}"
+            );
+            assert!(!message.contains("secret"), "{kind:?}: {message}");
         }
     }
 

@@ -1063,7 +1063,9 @@ without starting a shell. For example, `{"path":"src/main.rs","offset":21,"limit
 requests lines 21 through 30 relative to the working directory. Absolute
 paths also work within those permissions. A path containing `..` is
 refused, because dropping the segment before it as text can step over a
-symbolic link and open a different file than the shell would.
+symbolic link and open a different file than the shell would. An error says
+what is wrong, such as a missing file, a directory or text that is not UTF-8,
+in Skel's own words, since the executor's can hold credentials.
 
 Commands run on plain pipes with stdin closed unless `tty` is true.
 `wait_command` waits for any running command or stops it, and
