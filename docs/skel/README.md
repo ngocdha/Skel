@@ -1843,6 +1843,7 @@ The example uses `gpt-5.6-luna` at low effort, reads the workspace and
 asks before editing. Choose a visible model from `login verify` if needed.
 Skel knows a ChatGPT profile by `model_provider = "chatgpt"`, not by its file's name, so
 you can have several, each with its own model. One login serves them all.
+An older Skel cannot join a running session of such a profile: it does not pass on the flag below.
 A policy that exposes the ChatGPT credentials to tools is rejected.
 
 After [checking spending controls](#check-spending-controls-on-a-personal-plan),
@@ -1912,6 +1913,8 @@ your home directory itself. The example selects the built-in catalog. Remove any
 Skel knows a Claude profile by `model_provider = "claude_code"`, not by its file's name.
 For a second model, copy the file as, say, `opus.config.toml`, change `model` and use
 `--profile opus`. Every such profile needs the flag below and gets the same checks.
+A [session that can detach](#leave-a-session-running) needs it from each terminal that joins, and checks
+it itself. An older Skel does not pass it on, so it cannot join.
 The `chat` setting selects the ordered text and tool projection. The
 `claude-code://team` marker cannot serve HTTP requests.
 

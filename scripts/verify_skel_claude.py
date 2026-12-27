@@ -23,7 +23,7 @@ from verify_skel import (
     verify,
     wait_for_terminal,
 )
-from verify_skel_detach import the_socket
+from verify_skel_detach import ask, the_socket
 from verify_skel_tui import OVER, READY, STOPPED, Session
 
 PROFILE = Path(__file__).resolve().parents[1] / "docs/skel/claude.config.toml"
@@ -361,6 +361,9 @@ def names(binary, root):
     def starts():
         return len(log.read_text().splitlines()) if log.exists() else 0
 
+    def requests():
+        return len((root / "tmp/fixture-requests").read_text().splitlines())
+
     def files():
         return {path: path.read_text() for path in home.rglob("sessions/**/*.jsonl")}
 
@@ -451,7 +454,19 @@ def names(binary, root):
         s.until(READY)
         s.say(step)
         s.until("NAMED-35", OVER)
-        running, _ = the_socket(s)
+        running, path = the_socket(s)
+        # An earlier Skel knows such a profile only by the name `claude`, so it asks nobody and
+        # says nothing. The session itself does not let it in, nor its prompt.
+        asked = requests()
+        visit = {"want": "attach", "profile": "sonnet", "take_over": True, "prompt": step}
+        for more in ({}, {"confirmed": {"credits": False}}):
+            connection, reply = ask(path, {**visit, **more})
+            connection.close()
+            require(reply["answer"] == "other_wire", "earlier Skel", reply)
+            require("--verified option" in reply["version"], "earlier Skel", reply)
+        s.pump(1)
+        require(s.proc.poll() is None, "earlier Skel", "it took the session")
+        require(requests() == asked > 0, "earlier Skel", "its prompt went to the model")
         device = (
             'model = "m"\nmodel_provider = "own"\n[model_providers.own]\nname = "own"\n'
             'base_url = "http://127.0.0.1:1/v1"\n'

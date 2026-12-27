@@ -50,6 +50,8 @@ use codex_protocol::openai_models::ModelOrigin;
 use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemSandboxEntry;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
+use serde::Deserialize;
+use serde::Serialize;
 use skel_events::window::Confirms;
 
 use crate::alert::AlertCommand;
@@ -69,8 +71,10 @@ pub fn confirms(provider: &str) -> Confirms {
     }
 }
 
-/// What the person confirmed of their account for this launch.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// What the person confirmed of their account for this launch. A terminal tells it to the session it
+/// joins, and what is not told is not confirmed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Confirmed {
     /// `--verified-credits-disabled`
     pub credits: bool,
