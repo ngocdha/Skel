@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **A crash in the middle of a patch no longer damages the file, on Linux.** `apply_patch` writes
+  the
+  new text to a temporary file beside the file, syncs it and gives it the file's name, so the file
+    is
+  the old one or the new one. A recorded result now means that the change is on disk. Some files are
+  still written in place, such as those with hard links, those in a directory that cannot be
+    written,
+  those that you let a patch change outside the sandbox, and every file on macOS and Windows. A
+    session
+  that cannot be resumed names the calls that have no result and, for a patch, its files. A leftover
+  `.skel-*.tmp` is a write that did not finish. Delete it.
 - **A background command that has ended is no longer taken for one that runs.** For a moment, while
   the system cleaned up its last process, Skel could see the command as ended and then as running
   again. This also made a Core test fail at times.

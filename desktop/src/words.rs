@@ -80,9 +80,14 @@ pub fn failure(text: &str, cause: Cause, session: &Session, kept: bool) -> Strin
 /// Why a session did not start, where the engine's own words speak of its insides.
 pub fn not_started(why: &str) -> String {
     if why.contains("uncertain tool outcome") {
-        return "It ended while a command waited or ran, and Skel cannot tell what came of that. So \
-                it does not go on from there: look at the folder, then start a new session."
-            .into();
+        let plain = "It ended while a command waited or ran, and Skel cannot tell what came of \
+                     that. So it does not go on from there: look at the folder, then start a new \
+                     session.";
+        // The engine names the calls and, for a patch, its files.
+        return match why.find("No result was recorded for") {
+            Some(calls) => format!("{plain} {}", why[calls..].trim_end()),
+            None => plain.into(),
+        };
     }
     if why.contains("filesystem policy excluding its login") {
         return "From this folder the profile could read Claude Code's login. Choose a project's \
@@ -224,6 +229,11 @@ mod tests {
     fn a_session_that_does_not_start_says_why_in_plain_words() {
         let own = "Fatal error: cannot safely resume: uncertain tool outcome: inspect the tree";
         assert!(not_started(own).contains("cannot tell what came of that"));
+        assert!(not_started(own).ends_with("then start a new session."));
+        let named = format!("{own}. No result was recorded for apply_patch (src/a.rs).\n");
+        let shown = not_started(&named);
+        assert!(shown.contains("cannot tell what came of that"));
+        assert!(shown.ends_with("session. No result was recorded for apply_patch (src/a.rs)."));
         assert!(not_started("the session is open elsewhere; leave it").contains("another window"));
         let own = "Claude Code requires a filesystem policy excluding its login in ~/.claude";
         assert!(not_started(own).contains("Choose a project's folder"));
