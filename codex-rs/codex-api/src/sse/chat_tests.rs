@@ -1171,6 +1171,10 @@ fn another_error_is_final_and_what_the_server_said_stays_short() {
             json!({"message":"Quota","type":"insufficient_quota","code":429}),
             "Quota (429)",
         ),
+        (
+            json!({"message":"Top up","type":"exceeded_current_quota_error","code":429}),
+            "Top up (429)",
+        ),
         (json!("Boom"), "Boom"),
         (json!({"message":{"text":"x"}}), "no reason given"),
         (json!({}), "no reason given"),

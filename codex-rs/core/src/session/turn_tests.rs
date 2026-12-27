@@ -307,7 +307,7 @@ async fn stepped(
         crate::session::tests::attach_thread_persistence(session).await;
     }
     let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let tools = ["edit", "look", "count", "wait_command"]
+    let tools = ["edit", "look", "count", "wait_command", "checkpoint"]
         .map(|tool| Arc::new(Same(Arc::clone(&ran), tool)) as Arc<dyn codex_tools::ToolExecutor>);
     let step = StepContext::for_test(turn);
     let router = crate::tools::router::tests::test_tool_router(&step, Vec::new(), tools, &[]);
@@ -510,7 +510,7 @@ async fn calls_that_run_at_the_same_time_keep_their_answers_and_their_order() {
 
     // A call that the check of its step turned down waits for nothing, whichever tool it names.
     // It never runs.
-    for tool in ["edit", "wait_command"] {
+    for tool in ["edit", "wait_command", "checkpoint"] {
         let wrong: &[(&str, &str)] = &[(tool, r#"{"wrong":1}"#)];
         let (answers, ended, ran) = stepped(true, true, &[wrong; 20]).await;
         assert_eq!((told(&answers).as_str(), ran), ("..wwwrrr", 0), "{tool}");

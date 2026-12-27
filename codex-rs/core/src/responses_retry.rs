@@ -219,8 +219,10 @@ pub(crate) async fn handle_response_stream_error(
     if validated && err.subreason() == Some(CodexErrorSubreason::BalanceExhausted) {
         return Err(CodexErr::QuotaExceeded);
     }
-    // Chat stream failures are terminal after opening. Only retry transient
-    // opening errors, with no Responses guidance or transport switching.
+    // Chat stream failures are terminal after opening, but for a rate limit or an
+    // overload that came before any output, which the decoder gives as a
+    // `RateLimitExceeded`. Only retry that and transient opening errors, with no
+    // Responses guidance or transport switching.
     if chat
         && !matches!(
             err.details(),

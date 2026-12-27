@@ -814,7 +814,10 @@ def check(cli, server, case, root):
                 and len(server.requests) == 2
                 and server.requests[0] == server.requests[1]
                 and kinds[-1] == "turn.completed"
-                and "command.started" not in kinds,
+                and "command.started" not in kinds
+                # It waits as for HTTP 429, within the same limit.
+                and kinds.count("request.retrying") == 1
+                and 0.9 <= server.arrivals[1] - server.arrivals[0] < 3,
                 "error before output",
                 detail,
             )

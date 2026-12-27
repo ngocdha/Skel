@@ -388,10 +388,10 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
     }
 }
 
-/// Whether a 429 names a used-up balance or plan in its `type` or `code`, in words that
+/// Whether a 429, or an error in a Chat stream, names a used-up balance or plan in its `type` or `code`, in words that
 /// providers other than OpenAI use, such as Moonshot's `exceeded_current_quota_error`. A plain
 /// "quota" is left out: some servers name a rate throttle so.
-fn names_spent_balance(error: &Value) -> bool {
+pub(crate) fn names_spent_balance(error: &Value) -> bool {
     const WORDS: [&str; 6] = [
         "balance",
         "billing",

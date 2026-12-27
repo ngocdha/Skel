@@ -9,6 +9,7 @@ use crate::ApiError;
 use crate::ChatCall;
 use crate::ResponseEvent;
 use crate::ResponseStream;
+use crate::api_bridge::names_spent_balance;
 use crate::error::parse_terminal_provider_error;
 use crate::sse::Wait;
 use crate::sse::responses_error::retry_delay_in;
@@ -94,6 +95,10 @@ fn told(error: &Value) -> String {
 /// The same request again can succeed after these. The kind is the one that
 /// Core asks again for on Chat and that keeps the message.
 fn passing_error(error: &Value) -> Option<ApiError> {
+    // Waiting does not refill a balance, whether an HTTP status or the stream says it.
+    if names_spent_balance(error) {
+        return None;
+    }
     let names = [error.get("code"), error.get("type")];
     let names = names.into_iter().flatten().map(|name| match name {
         Value::String(name) => name.to_ascii_lowercase().replace(['_', '-', ' '], ""),
