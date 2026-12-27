@@ -7,7 +7,8 @@ every connection goes through the proxy to the route's own endpoint, the model
 is offered only Skel's tools, nothing the settings name is started, and the
 home gains only the files Skel uses, with one database among them. A setting
 that managed policy would make mandatory is refused before anything is contacted.
-A fault in a database Skel does not use leaves the session and its index alone.
+A fault in a database Skel does not use leaves the session and its index alone,
+and a healthy one that an older version left keeps every byte.
 
 A run that names no profile takes the session's own, the home's
 `default_profile` or the only one there is, says which, and is refused where
@@ -59,8 +60,14 @@ HOME = [
 ]
 
 
-# Databases Core has a store for and Skel never uses.
-UNUSED = ["logs_2.sqlite", "goals_1.sqlite", "memories_1.sqlite", "queue_1.sqlite"]
+# Databases that stock Codex and older versions of Skel keep in their home.
+UNUSED = [
+    "logs_2.sqlite",
+    "goals_1.sqlite",
+    "memories_1.sqlite",
+    "memories_v2_1.sqlite",
+    "queue_1.sqlite",
+]
 
 
 class Startup(ChatFixture):
@@ -313,6 +320,38 @@ def check_broken_databases(binary, server, root):
     print(f"startup {case} passed", flush=True)
 
 
+def check_old_databases(binary, server, root, options, seeded):
+    """Databases from an older version stay as they are, and a new home gets none."""
+    case = " ".join(["old databases" if seeded else "new home", *options])
+    env, home, cwd, _ = prepare(root, server, lambda _: "")
+    for name in UNUSED if seeded else []:
+        with closing(sqlite3.connect(home / name)) as db:
+            db.executescript("CREATE TABLE old (body); INSERT INTO old VALUES ('kept');")
+
+    def found():
+        return {
+            path.name: path.read_bytes()
+            for path in home.iterdir()
+            if any(path.name.startswith(name) for name in UNUSED)
+        }
+
+    before = found()
+    require(len(before) == (len(UNUSED) if seeded else 0), case, sorted(before))
+    proc = run(binary, env, cwd, "exec", *options, "Write started.txt.")
+    require(proc.returncode == 0, case, (proc.stdout + proc.stderr)[-900:])
+    thread = json.loads(proc.stdout.splitlines()[0])["data"]["thread_id"]
+    proc = run(binary, env, cwd, "resume", *options, thread, "Confirm.")
+    require(proc.returncode == 0, case, proc.stderr[-900:])
+    listed = subprocess.run(
+        [binary, "sessions"], env=env, cwd=cwd, capture_output=True, text=True
+    )
+    require(thread in listed.stdout, case, (listed.stdout + listed.stderr)[-900:])
+    after = found()
+    changed = [name for name in before | after if before.get(name) != after.get(name)]
+    require(not changed, case, sorted(changed))
+    print(f"startup {case} passed", flush=True)
+
+
 def check_refused(binary, server, root, case, settings, reason):
     env, home, cwd, sentinels = prepare(root, server, lambda _: settings)
     proc = run(binary, env, cwd, "exec", "Write started.txt.")
@@ -487,6 +526,11 @@ if __name__ == "__main__":
             check_unnamed(binary, server, Path(temp).resolve())
         with tempfile.TemporaryDirectory() as temp:
             check_broken_databases(binary, server, Path(temp).resolve())
+        for options in ([], ["--codex-defaults"]):
+            for seeded in (False, True):
+                with tempfile.TemporaryDirectory() as temp:
+                    root = Path(temp).resolve()
+                    check_old_databases(binary, server, root, options, seeded)
         for case, settings, reason in REFUSED:
             with tempfile.TemporaryDirectory() as temp:
                 check_refused(

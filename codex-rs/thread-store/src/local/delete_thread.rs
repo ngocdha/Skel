@@ -5,8 +5,6 @@
 //! associated rollout is removed, under the same lifecycle lock, so queued artifact mutations cannot
 //! use deleted thread metadata. Host-owned data is cleaned after reference and writer checks,
 //! before removing rollouts, so cleanup failures remain retryable even without a state DB.
-//! A database that may hold thread data and cannot be opened must be rejected before any
-//! destructive cleanup.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -43,7 +41,6 @@ impl LocalThreadStore {
         thread_ids: &[ThreadId],
         include_fork_references: bool,
     ) -> ThreadStoreResult<()> {
-        ensure_thread_data_available(self).await?;
         let reference_index = scan_reference_index(self).await?;
         check_attached_children(&reference_index, thread_ids)?;
         if include_fork_references {
@@ -57,17 +54,6 @@ impl LocalThreadStore {
         }
         Ok(())
     }
-}
-
-async fn ensure_thread_data_available(store: &LocalThreadStore) -> ThreadStoreResult<()> {
-    if let Some(db) = store.state_db.as_ref()
-        && let Some(error) = db.thread_data_error().await
-    {
-        return Err(ThreadStoreError::Internal {
-            message: format!("cannot delete thread while a database is unavailable: {error}"),
-        });
-    }
-    Ok(())
 }
 
 fn check_attached_children(
@@ -120,8 +106,6 @@ pub(super) async fn delete_thread(
 ) -> ThreadStoreResult<()> {
     let thread_id = params.thread_id;
     let _lifecycle_guard = store.live_writer_locks.lock_lifecycle(thread_id).await;
-    // This can open databases. Queue for the lock first, ahead of later changes to the thread.
-    ensure_thread_data_available(store).await?;
     let _live_writer_guard = store.live_writer_locks.lock(thread_id).await;
     let mut writer_guards = store.acquire_writer_locks(&[thread_id]).await?;
     let reference_index = scan_reference_index(store).await?;
@@ -159,7 +143,6 @@ pub(super) async fn delete_threads(
     for thread_id in &lock_thread_ids {
         _lifecycle_guards.push(store.live_writer_locks.lock_lifecycle(*thread_id).await);
     }
-    ensure_thread_data_available(store).await?;
     let mut _live_writer_guards = Vec::with_capacity(lock_thread_ids.len());
     for &thread_id in &lock_thread_ids {
         _live_writer_guards.push(store.live_writer_locks.lock(thread_id).await);
@@ -420,53 +403,6 @@ mod tests {
             assert!(!path.exists());
         }
         assert!(!compressed_path.exists());
-    }
-
-    /// A database that cannot be opened may hold the thread's data, so nothing of it is deleted.
-    #[tokio::test]
-    async fn delete_thread_keeps_the_rollout_while_an_existing_database_cannot_open() {
-        for database in [
-            "logs_2",
-            "queue_1",
-            "memories_1",
-            "memories_v2_1",
-            "goals_1",
-        ] {
-            let home = TempDir::new().expect("temp dir");
-            let config = test_config(home.path());
-            let path = config.sqlite.home().join(format!("{database}.sqlite"));
-            let state_db = codex_state::StateRuntime::init(
-                config.sqlite.clone(),
-                config.default_model_provider_id.clone(),
-            )
-            .await
-            .expect("state db should initialize");
-            let store = LocalThreadStore::new(config, Some(state_db));
-            let uuid = Uuid::from_u128(311);
-            let rollout =
-                write_session_file(home.path(), "2025-01-03T12-00-00", uuid).expect("session file");
-            let thread_id = ThreadId::from_string(&uuid.to_string()).expect("valid thread id");
-
-            std::fs::create_dir(&path).expect("unopenable database");
-            let error = store
-                .delete_thread(DeleteThreadParams { thread_id })
-                .await
-                .expect_err("an unavailable database should prevent deletion")
-                .to_string();
-            assert!(
-                error.contains("cannot delete thread while") && error.contains(database),
-                "{error}"
-            );
-            assert!(rollout.exists(), "{database}");
-
-            std::fs::remove_dir(&path).expect("remove the fault");
-            store
-                .delete_thread(DeleteThreadParams { thread_id })
-                .await
-                .expect("delete thread");
-            assert!(!rollout.exists());
-            assert!(!path.exists());
-        }
     }
 
     #[tokio::test]

@@ -20,6 +20,9 @@ WORKSPACE = ROOT / "codex-rs"
 PROFILE = "dev-small"
 # Crates whose sources differ from stock Codex. Core is tested separately.
 CRATES = [
+    "codex-feedback",
+    "codex-file-system",
+    "codex-memories-read",
     "skel",
     "skel-draw",
     "skel-events",

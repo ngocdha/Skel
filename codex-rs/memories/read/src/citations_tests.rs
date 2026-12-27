@@ -1,5 +1,4 @@
 use super::parse_memory_citation;
-use super::thread_ids_from_memory_citation;
 use codex_protocol::ThreadId;
 use pretty_assertions::assert_eq;
 
@@ -15,8 +14,12 @@ fn parse_memory_citation_supports_legacy_thread_ids() {
     let parsed = parse_memory_citation(citations).expect("memory citation should parse");
 
     assert_eq!(
-        thread_ids_from_memory_citation(&parsed),
-        vec![first, second]
+        parsed.rollout_ids,
+        vec![
+            first.to_string(),
+            "not-a-uuid".to_string(),
+            second.to_string()
+        ]
     );
 }
 
@@ -30,7 +33,7 @@ fn parse_memory_citation_supports_rollout_ids() {
 
     let parsed = parse_memory_citation(citations).expect("memory citation should parse");
 
-    assert_eq!(thread_ids_from_memory_citation(&parsed), vec![thread_id]);
+    assert_eq!(parsed.rollout_ids, vec![thread_id.to_string()]);
 }
 
 #[test]

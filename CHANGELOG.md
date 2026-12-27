@@ -316,6 +316,9 @@
   [another machine](docs/skel/routes.md#run-commands-on-another-machine). Others are skipped with a
   warning, and instructions that fail to load now give one too. Links inside the project work as
   before, and so do your own instructions in the Skel home.
+- The code for the databases that Skel stopped opening is gone: the stores for goals, logs, memories
+  and queued messages, about 14,000 lines with their tests. Saved sessions and settings work as
+  before, `log_dir` is still accepted, and database files that an older version left stay unchanged.
 - **Claude: a missing usage page no longer stops a message.** Claude Code often has none, and
   Skel took that for credits that might be on. It still sends nothing when the page shows credits,
   and ends the turn when an answer was paid with them. After that, or another billing failure, it

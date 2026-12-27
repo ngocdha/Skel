@@ -1888,8 +1888,7 @@ The note was dropped on 18 December 2026 to keep Skel lean.
   database, so a home gets `state_5.sqlite` alone, and the fixture checks that. On Linux the median
   first start went from 27 `fsync` calls to 6 and from 191 ms to 109 ms before the first model
   request, and the open SQLite files from about 20 to between 5 and 7. A later start is about 5 ms
-  faster. The stores stay in the code: they are stock, with their own tests, and deleting them is a
-  separate decision.
+  faster. The stores were removed the same day: see the end of this phase.
 - **Trim the model catalog** once Skel's own prompt has passed Phase 5. The
   catalog sits outside Core, and the saved stock binary carries its own copy. Of the 739 KB in
   [the old models.json](https://github.com/ngocdha/Skel/blob/99c311f2ad/codex-rs/models-manager/models.json), about 302 KB is prompts,
@@ -1943,6 +1942,11 @@ The note was dropped on 18 December 2026 to keep Skel lean.
   incoming edges with `cargo tree -i` and the graph script before proposing a cut.
   Preserve [Linux helper pinning](codex-rs/sandboxing/src/linux.rs#L254) and the
   [Linux integration tests](codex-rs/linux-sandbox/Cargo.toml#L45).
+  **One cut with a measured cost, 27 December 2026.** The stores for goals, logs, memories and the
+  message queue are gone from `codex-rs/state`, as nothing in Skel wrote to them. The crate went
+  from 32,249 lines to 18,392. Compiling all of it takes 1.7 s of processor time instead of 2.5 s,
+  and its tests 5.8 s instead of 10.0 s. The debug `skel` is only 0.4 MB smaller, of 300 MB.
+  `state_5.sqlite` and its migrations are as they were, and older databases in a home stay in place.
 
 **Exit check.** A fresh checkout can build, regenerate schemas, run the retained
 suite and install using only documented prerequisites. CI reports graph drift,

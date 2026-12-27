@@ -1,13 +1,9 @@
-use crate::LogEntry;
-use crate::LogQuery;
-use crate::LogRow;
 use crate::SortKey;
 use crate::SqliteConfig;
 use crate::ThreadMetadata;
 use crate::ThreadMetadataBuilder;
 use crate::ThreadsPage;
 use crate::apply_rollout_item;
-use crate::migrations::runtime_memories_migrator;
 use crate::migrations::runtime_state_migrator;
 use crate::migrations::runtime_thread_history_migrator;
 use crate::model::ThreadRow;
@@ -19,7 +15,6 @@ use crate::paths::file_modified_time_utc;
 use crate::sqlite::SqliteWriteQueryExt;
 use crate::telemetry::DbKind;
 use crate::telemetry::DbTelemetry;
-use anyhow::Context as _;
 use chrono::DateTime;
 use chrono::Utc;
 use codex_history::RolloutItem;
@@ -28,31 +23,19 @@ use serde_json::Value;
 use sqlx::QueryBuilder;
 use sqlx::Row;
 use sqlx::Sqlite;
-use sqlx::SqliteConnection;
 use sqlx::SqlitePool;
-use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::OnceLock;
 use std::sync::atomic::AtomicI64;
-use std::time::Duration;
 use std::time::Instant;
 use tracing::warn;
 
 mod backfill;
 mod external_agent_config_imports;
-mod goals;
 mod guardian_feedback;
-mod logs;
-mod logs_maintenance;
-mod memories;
-mod memory_versions;
 pub(crate) mod model_ids;
-mod on_demand;
 mod projects;
-mod queued_items;
-pub(crate) mod reclamation;
 pub(crate) mod recovery;
 mod remote_control;
 mod rollout_migration;
@@ -69,18 +52,10 @@ pub use external_agent_config_imports::ExternalAgentConfigImportDetailsRecord;
 pub use external_agent_config_imports::ExternalAgentConfigImportFailureRecord;
 pub use external_agent_config_imports::ExternalAgentConfigImportHistoryRecord;
 pub use external_agent_config_imports::ExternalAgentConfigImportSuccessRecord;
-pub use goals::GoalAccountingMode;
-pub use goals::GoalAccountingOutcome;
-pub use goals::GoalStore;
-pub use goals::GoalUpdate;
 pub use guardian_feedback::GuardianReviewRecord;
 pub use guardian_feedback::MAX_GUARDIAN_REVIEW_BYTES;
 pub use guardian_feedback::MAX_GUARDIAN_REVIEW_RECORDS;
 pub use guardian_feedback::MAX_GUARDIAN_REVIEW_RECORDS_PER_THREAD;
-pub use memories::MemoryStore;
-use on_demand::OnDemandDb;
-use on_demand::OnDemandPool;
-pub use queued_items::SqliteQueueStore;
 pub use recovery::backup_runtime_db_for_fresh_start;
 pub use recovery::collect_runtime_db_backups;
 pub use recovery::is_sqlite_corruption_error;
@@ -92,28 +67,11 @@ pub use thread_read_state::ReadStateUpdate;
 pub use thread_read_state::ThreadReadState;
 pub use threads::ThreadFilterOptions;
 
-// "Partition" is the retained-log-content bucket we cap at 10 MiB:
-// - one bucket per non-null thread_id
-// - one bucket per threadless (thread_id IS NULL) non-null process_uuid
-// - one bucket for threadless rows with process_uuid IS NULL
-// This budget tracks each row's persisted rendered log body plus non-body
-// metadata, rather than the exact sum of all persisted SQLite column bytes.
-const LOG_PARTITION_SIZE_LIMIT_BYTES: i64 = 10 * 1024 * 1024;
-const LOG_PARTITION_ROW_LIMIT: i64 = 1_000;
-
 #[derive(Clone)]
 pub struct StateRuntime {
     sqlite: SqliteConfig,
     default_provider: String,
     pool: Arc<sqlx::SqlitePool>,
-    logs: Arc<OnDemandPool>,
-    /// Set when something first uses the diagnostic logs. Holds `None` when the runtime closed
-    /// before that.
-    logs_reclamation: Arc<OnceLock<Option<Arc<reclamation::SqliteReclamationWorker>>>>,
-    thread_goals: GoalStore,
-    memories: MemoryStore,
-    memories_v2: MemoryStore,
-    thread_queue: SqliteQueueStore,
     thread_updated_at_millis: Arc<AtomicI64>,
     thread_recency_at_millis: Arc<AtomicI64>,
 }
@@ -122,8 +80,7 @@ impl StateRuntime {
     /// Initialize the state runtime using the provided SQLite configuration and default provider.
     ///
     /// This opens (and migrates) the state database under the configured `sqlite_home`.
-    /// Logs, goals, memories and the message queue live in dedicated files, which
-    /// their first use opens. So does paginated thread history.
+    /// Paginated thread history lives in a dedicated file, which its first use opens.
     pub async fn init(sqlite: SqliteConfig, default_provider: String) -> anyhow::Result<Arc<Self>> {
         Self::init_inner(sqlite, default_provider, /*telemetry_override*/ None).await
     }
@@ -193,15 +150,7 @@ impl StateRuntime {
             };
         let thread_updated_at_millis = thread_updated_at_millis.unwrap_or(0);
         let thread_recency_at_millis = thread_recency_at_millis.unwrap_or(0);
-        let on_demand = |db| OnDemandPool::new(sqlite.clone(), db);
-        let memories = |db| MemoryStore::new(on_demand(db), Arc::clone(&pool));
         Ok(Arc::new(Self {
-            logs: Arc::new(on_demand(OnDemandDb::Logs)),
-            logs_reclamation: Arc::new(OnceLock::new()),
-            thread_goals: GoalStore::new(on_demand(OnDemandDb::Goals)),
-            memories: memories(OnDemandDb::Memories),
-            memories_v2: memories(OnDemandDb::MemoriesV2),
-            thread_queue: SqliteQueueStore::new(on_demand(OnDemandDb::Queue)),
             pool,
             sqlite,
             default_provider,
@@ -215,93 +164,9 @@ impl StateRuntime {
         &self.sqlite
     }
 
-    pub fn thread_goals(&self) -> &GoalStore {
-        &self.thread_goals
-    }
-
-    pub fn memories(&self) -> &MemoryStore {
-        &self.memories
-    }
-
-    /// Return the durable, SQLite-backed user-message queue.
-    pub fn thread_queue(&self) -> &SqliteQueueStore {
-        &self.thread_queue
-    }
-
-    /// Why a database already in this home that may hold a thread's data cannot be opened,
-    /// for callers about to delete one.
-    pub async fn thread_data_error(&self) -> Option<String> {
-        for database in [
-            self.logs.as_ref(),
-            &self.thread_queue.pool,
-            &self.memories.pool,
-            &self.memories_v2.pool,
-            &self.thread_goals.pool,
-        ] {
-            if let Err(error) = database.get_existing().await {
-                return Some(format!("{}: {error}", database.path().display()));
-            }
-        }
-        None
-    }
-
-    /// The diagnostic log database. Its first use also starts its upkeep, which covers logs
-    /// an older version left elsewhere even when this database is unavailable.
-    async fn diagnostic_logs_pool(&self) -> anyhow::Result<&SqlitePool> {
-        let result = self.logs.get().await;
-        self.logs_reclamation.get_or_init(|| {
-            self.start_periodic_logs_maintenance(Duration::from_secs(30 * 60));
-            Some(reclamation::SqliteReclamationWorker::spawn(
-                self.sqlite.clone(),
-            ))
-        });
-        result.context("diagnostic database unavailable")
-    }
-
-    /// Close all SQLite pools and wait for outstanding pool workers to exit.
+    /// Close the SQLite pool and wait for outstanding pool workers to exit.
     pub async fn close(&self) {
-        // A first use of the logs that is still under way must not start a worker after this.
-        if let Some(worker) = self.logs_reclamation.get_or_init(|| None) {
-            worker.close().await;
-        }
-        self.thread_queue.close().await;
-        self.memories.close().await;
-        self.memories_v2.close().await;
-        self.thread_goals.close().await;
-        self.logs.close().await;
         self.pool.close().await;
-    }
-
-    pub async fn clear_memory_data_in_sqlite_home(sqlite: &SqliteConfig) -> anyhow::Result<bool> {
-        let mut cleared = false;
-        for version in [
-            codex_protocol::MemoryVersion::V1,
-            codex_protocol::MemoryVersion::V2,
-        ] {
-            let path = match version {
-                codex_protocol::MemoryVersion::V1 => sqlite.memories_db_path(),
-                codex_protocol::MemoryVersion::V2 => sqlite.memories_v2_db_path(),
-            };
-            if !tokio::fs::try_exists(path).await? {
-                continue;
-            }
-            let pool = match version {
-                codex_protocol::MemoryVersion::V1 => {
-                    sqlite
-                        .open_memories_db(
-                            &runtime_memories_migrator(),
-                            /*telemetry_override*/ None,
-                        )
-                        .await?
-                }
-                codex_protocol::MemoryVersion::V2 => sqlite.open_memories_v2_db().await?,
-            };
-            let result = memories::clear_memory_data_in_pool(&pool).await;
-            pool.close().await;
-            result?;
-            cleared = true;
-        }
-        Ok(cleared)
     }
 }
 
@@ -473,8 +338,6 @@ mod tests {
             _tags: &[(&str, &str)],
         ) {
         }
-
-        fn histogram(&self, _name: &str, _value: i64, _tags: &[(&str, &str)]) {}
     }
 
     fn tags_to_map(tags: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -657,6 +520,46 @@ mod tests {
 
         runtime.close().await;
         let _ = tokio::fs::remove_dir_all(codex_home).await;
+    }
+
+    /// Earlier versions, and stock Codex, kept these databases beside the state database.
+    #[tokio::test]
+    async fn databases_of_removed_stores_are_neither_created_nor_touched() -> anyhow::Result<()> {
+        const OLD: [&str; 5] = [
+            "goals_1.sqlite",
+            "logs_2.sqlite",
+            "memories_1.sqlite",
+            "memories_v2_1.sqlite",
+            "queue_1.sqlite",
+        ];
+        for present in [false, true] {
+            let home = unique_temp_dir();
+            tokio::fs::create_dir_all(&home).await?;
+            if present {
+                for name in OLD {
+                    // Opening any of these would fail or rebuild it.
+                    tokio::fs::write(home.join(name), name).await?;
+                }
+            }
+            let sqlite = crate::SqliteConfig::new_for_testing(home.as_path().abs());
+            let runtime = StateRuntime::init(sqlite, "test-provider".to_string()).await?;
+            let thread_id = ThreadId::new();
+            let metadata = test_thread_metadata(&home, thread_id, home.clone());
+            runtime.upsert_thread(&metadata).await?;
+            assert!(runtime.mark_thread_memory_mode_polluted(thread_id).await?);
+            assert_eq!(runtime.delete_thread(thread_id).await?, 1);
+            runtime.close().await;
+            for name in OLD {
+                let path = home.join(name);
+                if present {
+                    assert_eq!(tokio::fs::read_to_string(path).await?, name);
+                } else {
+                    assert!(!path.exists(), "{name}");
+                }
+            }
+            tokio::fs::remove_dir_all(home).await?;
+        }
+        Ok(())
     }
 
     #[tokio::test]

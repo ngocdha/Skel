@@ -38,7 +38,6 @@ pub(super) async fn prepare_database(
     };
     // The primary runtime opens state first. Include lazy databases so startup also
     // resumes interrupted migrations whose source path has not been reinstalled yet.
-    // A separate logs directory is checked and locked when its own database opens.
     let paths = if path == sqlite.state_db_path() {
         sqlite
             .runtime_db_paths()

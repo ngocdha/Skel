@@ -83,26 +83,3 @@ pub(super) fn test_thread_metadata(
         git_origin_url: None,
     }
 }
-
-/// Opens each database that a runtime leaves to its first use.
-#[cfg(test)]
-pub(crate) async fn use_every_store(runtime: &crate::StateRuntime) -> anyhow::Result<()> {
-    let thread_id = ThreadId::new();
-    runtime.max_log_id(&crate::LogQuery::default()).await?;
-    runtime.thread_goals().get_thread_goal(thread_id).await?;
-    for version in [
-        codex_protocol::MemoryVersion::V1,
-        codex_protocol::MemoryVersion::V2,
-    ] {
-        runtime
-            .memories_for_version(version)
-            .await?
-            .list_stage1_outputs_for_global(/*n*/ 1)
-            .await?;
-    }
-    runtime
-        .thread_queue()
-        .list_page(thread_id, /*offset*/ 0, /*limit*/ 1)
-        .await?;
-    Ok(())
-}
