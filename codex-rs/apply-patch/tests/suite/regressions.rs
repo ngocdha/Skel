@@ -195,3 +195,52 @@ async fn one_stray_carriage_return_does_not_set_the_line_ending() -> anyhow::Res
     );
     Ok(())
 }
+
+/// A model cannot see a byte-order mark, so line 1 must match without it. The file keeps it.
+#[tokio::test]
+async fn line_one_of_a_file_with_a_byte_order_mark_can_be_edited() -> anyhow::Result<()> {
+    let cases = [
+        (
+            "context on line 1",
+            "@@\n using System;\n+using System.Linq;\n using System.IO;",
+            "using System;\nusing System.Linq;\nusing System.IO;\n",
+        ),
+        (
+            "replacing line 1",
+            "@@\n-using System;\n+using System.Linq;",
+            "using System.Linq;\nusing System.IO;\n",
+        ),
+        (
+            "inserting before line 1",
+            "@@\n+using A;\n using System;",
+            "using A;\nusing System;\nusing System.IO;\n",
+        ),
+        (
+            "a header on line 1",
+            "@@ using System;\n+using System.Linq;",
+            "using System;\nusing System.Linq;\nusing System.IO;\n",
+        ),
+        (
+            "a patch that has the mark",
+            "@@\n-\u{feff}using System;\n+\u{feff}using System.Linq;",
+            "using System.Linq;\nusing System.IO;\n",
+        ),
+        (
+            "a hunk below line 1",
+            "@@\n-using System.IO;\n+using System.Text;",
+            "using System;\nusing System.Text;\n",
+        ),
+    ];
+    let original = "using System;\nusing System.IO;\n";
+    for (case, body, expected) in cases {
+        for (mark, ending) in [("\u{feff}", "\n"), ("\u{feff}", "\r\n"), ("", "\n")] {
+            if mark.is_empty() && body.contains('\u{feff}') {
+                continue;
+            }
+            let file = |text: &str| format!("{mark}{}", text.replace('\n', ending));
+            let after = edit(&file(original), body).await?;
+            assert_eq!(after, Some(file(expected)), "{case}, {ending:?}");
+        }
+    }
+    Ok(())
+}

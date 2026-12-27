@@ -1024,7 +1024,8 @@ patch result adds the changed lines, up to 3,000 characters: an added line
 as its new line number, a tab and the text, a removed one as `-`, a tab and
 the text. The final JSONL record counts patches with a line that starts
 with such a number, which the model should have left out, as
-`patches_with_line_numbers`. A model that types `apply_patch` as a shell command
+`patches_with_line_numbers`. A patch needs no byte-order mark to match line 1
+of a file that has one, and the file keeps it. A model that types `apply_patch` as a shell command
 still goes through patch verification. Threads started on DeepSeek or
 Studio with a build from before 18 December 2026 do not resume, since the
 declaration changes their tool policy.
