@@ -2736,7 +2736,7 @@ forces us to duplicate engine behavior or weakens the retained test suite.
 
 ### Blocker — the proposed profile cannot run as written
 
-[Lines 111–138](freehand-assessment.md#L111) use `[profiles.freehand]`. With
+[The profile sketch](freehand-assessment.md#profile-sketch) uses `[profiles.freehand]`. With
 `--profile freehand`, the [loader](codex-rs/config/src/loader/mod.rs#L333) rejects a
 matching legacy table even when the new profile file exists. I reproduced exit 1 with zero
 model requests. Put top-level overrides and `[features]` in
@@ -2747,7 +2747,7 @@ project settings and CLI options can change the result. See the
 
 ### High — the evidence supports a cost experiment more strongly than a speed claim
 
-The [assessment's conclusion](freehand-assessment.md#L8) attributes most of the gain to
+The [assessment's conclusion](freehand-assessment.md#verdict) attributes most of the gain to
 three model-visible changes. The authors tested **bundles**. The following results come
 directly from [Freehand v2, Tables 2, 4, 7 and 8](https://arxiv.org/pdf/2612.02442v2#page=23).
 
@@ -2773,7 +2773,7 @@ directly from [Freehand v2, Tables 2, 4, 7 and 8](https://arxiv.org/pdf/2612.024
   had a slightly lower mean time than full Freehand in both ablation suites.
   [Appendix E](https://arxiv.org/pdf/2612.02442v2#page=22)
 - The two ablation suites used **63 tasks × 5 rounds** and **105 × 3**, correcting
-  [line 44](freehand-assessment.md#L44). Only the latter established score equivalence
+  [its caveats](freehand-assessment.md#evidence). Only the latter established score equivalence
   within ±3 points for the self-management comparison. Repeated attempts share a task.
   They do not increase the number of distinct tasks. [Appendix G](https://arxiv.org/pdf/2612.02442v2#page=29)
 - The strongest warning for this product is **self-hosted DeepSeek V4.1 Flash**.
@@ -2801,7 +2801,7 @@ a regression on the hard ones.
   [synthetic metadata](codex-rs/models-manager/src/model_info.rs#L158) with 272,000 tokens,
   a **10,000-byte** truncation policy, no native patch declaration and no search tool.
   That context number is independent of the server's allocation. The
-  [fallback instructions](codex-rs/models-manager/prompt.md#L132) describe
+  [fallback instructions](codex-rs/models-manager/prompt.md#task-execution) describe
   `apply_patch` as a tool. Skel rewrites that line to the shell form, which the
   patch handler [intercepts](codex-rs/core/src/tools/handlers/apply_patch.rs#L437).
   Test the edit path that actually runs.
@@ -2811,7 +2811,8 @@ a regression on the hard ones.
   can put declarations in `input` as `additional_tools`. [Incremental declarations](codex-rs/core/src/session/world_state.rs#L273)
   can change later steps. The [prompt caching test](codex-rs/core/tests/suite/prompt_caching.rs#L133)
   uses a configured fixture. Inspect the actual request for every tested route.
-- **Silencing permissions changes the experiment.** [Lines 83–85 and 137–138](freehand-assessment.md#L83)
+- **Silencing permissions changes the experiment.** The [advice on approvals](freehand-assessment.md#dont-adopt)
+  and the note under the [profile sketch](freehand-assessment.md#profile-sketch)
   conflate a shorter prompt, a different interaction policy and a different environment.
   The [compact permission branch](codex-rs/core/src/session/world_state.rs#L341) can still
   add context. Keep permission guidance and repository instructions. Count denials and
@@ -2819,7 +2820,7 @@ a regression on the hard ones.
 
 ### High — the suggested runtime changes have hidden costs
 
-| Proposal in [lines 53–79](freehand-assessment.md#L53) | What the code actually implies | Decision |
+| Proposal in [Point by point](freehand-assessment.md#point-by-point) and [Context management](freehand-assessment.md#context-management) | What the code actually implies | Decision |
 | --- | --- | --- |
 | Raise `background_terminal_max_timeout` or flip one flag | [Initial yield](codex-rs/core/src/unified_exec/mod.rs#L69) is capped at 30 s. Only [empty polls](codex-rs/core/src/unified_exec/process_manager.rs#L1155) use the configurable ceiling, 300 s by default. Yield preserves the process. [One-shot](codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs#L363) defaults to 10 s, kills on timeout and loses stdin. [Managed policy](codex-rs/core/src/config/managed_features.rs#L211) owns that selection. | Measure empty polls. Test longer initial waits on the resumable path before changing execution semantics. |
 | Save full output after truncation | [Two bounded buffers](codex-rs/core/src/unified_exec/process.rs#L47) can already have lost the middle. [Direct and nested output](codex-rs/core/src/tools/context.rs#L549) take different paths. Logs may contain secrets. | First use targeted output and a measured cap. If recovery matters, capture before loss with a quota and expiry. |

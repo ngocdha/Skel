@@ -2504,7 +2504,8 @@ Run the offline checks that cover Skel from the repository root with
 python3 scripts/test_skel.py
 ```
 
-It builds Skel, runs the fixture scripts below, then tests the changed crates
+It [checks the links](../../scripts/check_links.py) in these documents, builds Skel, runs the
+fixture scripts below, then tests the changed crates
 and the Core library. `just test-skel` does the same. Later checks still run
 after a failure, and the exit code is 1 if any failed. Use `--fixtures`,
 `--crates` or `--core` for one part, `--rust` for the last two, or
@@ -2586,6 +2587,9 @@ parts run at the same time, each on a machine of its own:
   which fails if a sandbox test skipped itself unexpectedly.
 - **Core library**, then the [schemas](release.md#schemas), which fail if
   regenerating them changes a checked-in file.
+
+**Links in the documents** are checked on every pull request, also one that changes only
+prose.
 
 **Core integration tests** run beside them, on a pull request that changes Core or a
 crate below it, and on `main`. They notice changes to how Core runs turns, stops and

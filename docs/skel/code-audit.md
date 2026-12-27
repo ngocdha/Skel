@@ -99,7 +99,7 @@ disconnection must still discard all work from the abandoned attempt.
 
 ### 3. Batch validation stops short of parsing the actual tools
 
-The [Chat contract](README.md#L450) promises rejection of a whole invalid
+The [Chat contract](README.md#choose-a-route) promises rejection of a whole invalid
 batch. Each test sent a command to create `audit-marker`, followed by the
 call shown. The fixture returned `OK` if Skel requested another step.
 
@@ -239,7 +239,7 @@ changes to exercise the verifier, with no evidence a live model made them.
 With that synthetic grant, [logout](../../codex-rs/skel/src/chatgpt.rs#L397)
 took the `(None, _) => true` branch, erased local credentials and printed
 only local success. The next offline status marked the signed-out label
-with `*` before asking for sign-in. The [documented guidance](README.md#L806)
+with `*` before asking for sign-in. The [documented guidance](README.md#check-a-chatgpt-subscription)
 tells users to disconnect in Settings when revocation is unconfirmed.
 
 Distinguish revoked, unconfirmed and unavailable. Show
