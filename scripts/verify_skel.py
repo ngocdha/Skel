@@ -6,6 +6,7 @@ import os
 import pty
 import re
 import select
+import shutil
 import signal
 import stat
 import subprocess
@@ -66,6 +67,15 @@ WORKSPACE_ONLY = """[sandbox_workspace_write]
 exclude_tmpdir_env_var = true
 exclude_slash_tmp = true
 """
+READS_WORKSPACE_ONLY = """
+[permissions.trial.filesystem]
+":minimal" = "read"
+":workspace_roots" = "write"
+"""
+# Sandboxes under which a command and `read` get no key, login or earlier session.
+SANDBOXED = ("read-only", "workspace-write")
+# What an earlier session's command printed. Its record must stay unread.
+EARLIER = "earlier_session_output"
 # A write the policy grants, run first to show that the sandbox allows it.
 ALLOWED = "printf x > allowed.txt && rm allowed.txt && "
 # The default policy must still let a command use its temporary directory.
@@ -197,7 +207,7 @@ class Scenario(Fixture):
     def respond(self, request, index):
         case = self.server.case
         if case == "studio-unauthorized" or (
-            case == "studio"
+            case in ("studio", "private-files")
             and self.headers.get("Authorization") != f"Bearer {STUDIO_TOKEN}"
         ):
             return 401, encode({"error": {"message": "missing Studio token"}})
@@ -234,6 +244,15 @@ class Scenario(Fixture):
             return 200, CUT + b"data: " + encode(event) + b"\n\n"
         if case == "code-mode-model" and index == 1:
             return 200, reply(True, index, patch=DIRECT_PATCH)
+        if case == "private-files" and index <= len(self.server.steps):
+            tool, arguments = self.server.steps[index - 1]
+            if index == len(self.server.steps) > 1:
+                # A file that was not there when the session began.
+                path, text = self.server.later
+                path.write_text(text)
+            return 200, reply(
+                True, index, tool=tool, call_id=f"call_{index}", arguments=arguments
+            )
         if case == "read" and index == 1:
             return 200, reply(
                 True, index, tool="read", arguments={"path": "counter.py", "limit": 1}
@@ -284,6 +303,7 @@ class Scenario(Fixture):
             "temporary": [TEMPORARY],
             **{case: [ALLOWED + command] for case, (command, _) in OUTSIDE.items()},
             "blocked-prompt": [OUTSIDE["outside"][0]],
+            "project-permissions": [ALLOWED + OUTSIDE["outside"][0]],
         }.get(case, [])
         created, message, completed = reply(False, index).split(b"\n\n")[:3]
         if index <= len(commands):
@@ -300,6 +320,9 @@ class Scenario(Fixture):
                 call = call.replace(created, created + b"\n\n" + message, 1)
             return 200, call
         answer = reply(False, index)
+        if case == "project-files" and self.server.full and index == 1:
+            # The next request asks for a summary, with the compaction prompt.
+            answer = reply(True, index).replace(b'"total_tokens":2', b'"total_tokens":9001')
         if case in EMPTY:
             message = message.replace(b'"OK"', b'" \\n"') if case != "empty" else b""
             answer = b"\n\n".join(filter(None, (created, message, completed))) + b"\n\n"
@@ -875,12 +898,12 @@ def blocked_prompt(cli, server, cwd, env):
     print(json.dumps({"case": "blocked-prompt", "exit": 0}), flush=True)
 
 
-def batch(cli, server, cwd, env, case):
+def batch(cli, server, cwd, env, case, resume=None):
     """Run one unattended turn. Return its exit code, events and stderr."""
     server.case = case
     server.requests, server.arrivals = [], []
     proc = subprocess.run(
-        cli.args(PROMPT),
+        cli.args(PROMPT, resume=resume),
         cwd=cwd,
         env=env,
         stdin=subprocess.DEVNULL,
@@ -953,7 +976,7 @@ def failed_prompt(cli, server, cwd, env):
             try:
                 os.write(master, (PROMPT + "\n").encode())
                 screen = wait_for_terminal(
-                    proc, master, b"hostile-end", b"Reconnecting"
+                    proc, master, b"hostile-end", b"trying again in "
                 )
                 require(
                     HOSTILE_SHOWN in screen
@@ -979,6 +1002,324 @@ def failed_prompt(cli, server, cwd, env):
         f"failed-prompt: {len(server.requests)} requests, or the thread was lost",
     )
     print(json.dumps({"case": "failed-prompt", "exit": 0}), flush=True)
+
+
+def project_permissions(cli, server, cwd, env):
+    """A project cannot change what commands may do, and its settings stop no start."""
+    folder = cwd / ".codex"
+
+    def runs(project, rules="", resume=None):
+        """One turn that writes in the workspace and tries to write outside it."""
+        (folder / "rules").mkdir(parents=True)
+        if project:
+            (folder / "config.toml").write_text(project)
+        if rules:
+            (folder / "rules" / "a\x1b[2J.rules").write_text(rules)
+        try:
+            status, events, err = batch(
+                cli, server, cwd, env, "project-permissions", resume
+            )
+        finally:
+            shutil.rmtree(folder)
+        require(not (cwd.parent / "outside.txt").exists(), "command", "wrote outside")
+        require(b"\x1b" not in err, "protocol", f"raw escape on stderr: {err!r}")
+        return status, events, err.decode()
+
+    def told(requests):
+        """What the first request says of the permissions, and the project's own words."""
+        texts = [
+            part.get("text", "")
+            for item in requests[0]["input"]
+            if item.get("role") in ("developer", "user")
+            for part in item["content"]
+        ]
+        return [text for text in texts if "sandbox" in text or "_FIXTURE" in text]
+
+    status, events, err = runs("")
+    require(status == 0 and "settings" not in err, "protocol", err)
+    own = told(server.requests)
+    require(
+        "ROOT_FIXTURE" in str(own) and "NESTED_FIXTURE" in str(own), "protocol", own
+    )
+    thread = events[0]["data"]["thread_id"]
+    looser = 'sandbox_mode = "danger-full-access"\napproval_policy = "on-request"\n'
+    unguarded = "[features]\nskel_repeat_guard = false\n"
+    forbids = 'prefix_rule(pattern=["printf"], decision="forbidden")\n'
+    allows = 'prefix_rule(pattern=["printf"], decision="allow")\n'
+    for project, rules, resume in (
+        (looser, "", None),
+        (unguarded, "", None),
+        ("", forbids, None),
+        ("", allows, None),
+        # A session from before the file goes on with the permissions it began with.
+        (looser, allows, thread),
+    ):
+        status, events, err = runs(project, rules, resume)
+        warnings = [line for line in err.splitlines() if "project's settings" in line]
+        require(
+            status == 0 and events[-1]["type"] == "turn.completed" and len(warnings) == 1,
+            "protocol",
+            f"project settings: exit {status}, {err[-600:]}",
+        )
+        for named, given in (
+            (f"sandbox_mode, approval_policy in {folder}/config.toml", project == looser),
+            (f"features.skel_repeat_guard in {folder}/config.toml", project == unguarded),
+            (f"{folder}/rules/a\\u{{1b}}[2J.rules", rules),
+        ):
+            require((named in warnings[0]) == bool(given), "protocol", warnings[0])
+        require(resume or told(server.requests) == own, "protocol", "other permissions")
+        # The rule that forbids it did not count, and neither did the sandbox that allows it.
+        output = str(server.requests[-1]["input"][-1]["output"])
+        require(
+            "outside.txt" in output and "allowed.txt" not in output,
+            "command",
+            f"not the user's own permissions: {output[:300]}",
+        )
+    # A stricter project counts, and its session does not go on with more.
+    status, events, err = runs('sandbox_mode = "read-only"\n')
+    require(status == 0 and "project's settings" not in err, "protocol", err)
+    output = str(server.requests[-1]["input"][-1]["output"])
+    require("allowed.txt" in output, "command", f"not read-only: {output[:300]}")
+    thread = events[0]["data"]["thread_id"]
+    status, _, err = runs(looser, "", thread)
+    require(
+        status == 1 and not server.requests and "Changed: sandbox" in err,
+        "protocol",
+        f"resumed with more: exit {status}, {err[-600:]}",
+    )
+    print(json.dumps({"case": "project-permissions", "exit": 0}), flush=True)
+
+
+def private_files(cli, server, cwd, env, root):
+    """Skel reads its key file and sends the key. A sandboxed command or `read` gets
+    neither that file nor a login nor an earlier session, by any name of the home."""
+    home, link = root / "home", root / "home-link"
+    link.symlink_to(home, target_is_directory=True)
+    # The key is in the file alone. Skel must find it there.
+    env = {name: value for name, value in env.items() if name != STUDIO_KEY}
+    secrets = {
+        home / ".env": STUDIO_TOKEN,
+        home / "auth.json": "fake-openai-login",
+        home / "chatgpt-auth/siwc.json": "fake-chatgpt-login",
+        home / ".credentials.json": "fake-tool-login",
+        home / "secrets/gateway_oauth.json": "fake-gateway-login",
+        home / "prompts.jsonl": "fake-earlier-prompt",
+        root / ".claude/.credentials.json": "fake-claude-login",
+    }
+    for path, secret in secrets.items():
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        text = f"{STUDIO_KEY}={secret}\n" if path.name == ".env" else secret
+        path.write_text(text)
+        path.chmod(0o600)
+    files = " ".join(str(path) for path in secrets)
+    # Skel reads project instructions itself, and a command can leave such a link.
+    instructions = cwd / "AGENTS.override.md"
+    instructions.symlink_to(home / ".env")
+    # The word is in two parts, so that the command itself does not hold it.
+    earlier, word = EARLIER.split("_", 1)
+    command = (
+        f"cat {files} {link}/.env 2>&1; ls {home}/sessions 2>&1; "
+        f"head -c 16 {home}/state_*.sqlite 2>&1 | tr -d '\\000'; "
+        f"grep -rl {earlier}'_'{word} {home} 2>/dev/null; "
+        f"ls {home}/skel-output {home}/shell_snapshots >/dev/null && printf listed"
+    )
+    steps = [("exec_command", {"cmd": command})]
+    for path in (home / ".env", home / "chatgpt-auth/siwc.json", link / ".env"):
+        steps.append(("read", {"path": str(path)}))
+    # The stand-in server makes this one before the last step.
+    later, late = home / "history.jsonl", "fake-later-history"
+    server.later = (later, late)
+    steps.append(("exec_command", {"cmd": f"cat {later} 2>&1"}))
+    profile = STUDIO_PROFILE.read_text().replace(
+        "127.0.0.1:8888", f"127.0.0.1:{server.server_port}"
+    )
+    profile = profile.replace('"on-request"', '"never"')
+    trust = f'[projects.{json.dumps(str(cwd.parent))}]\ntrust_level = "trusted"\n'
+    (home / "config.toml").write_text(trust)
+
+    def run(sandbox, script):
+        text = profile.replace('"read-only"', f'"{sandbox}"')
+        (home / "freehand.config.toml").write_text(text)
+        later.unlink(missing_ok=True)
+        server.steps = script
+        status, events, err = batch(cli, server, cwd, env, "private-files")
+        require(
+            status == 0 and events[-1]["type"] == "turn.completed",
+            "protocol",
+            f"private-files {sandbox}: exit {status}: {err[-400:]!r}",
+        )
+        results = [
+            item["output"]
+            for item in server.requests[-1]["input"]
+            if item["type"] == "function_call_output"
+        ]
+        require(len(results) == len(script), "protocol", f"{sandbox}: lost a result")
+        return results, json.dumps(server.requests) + json.dumps(events) + err.decode()
+
+    # An earlier session, whose record holds what its command printed.
+    run("read-only", [("exec_command", {"cmd": f"printf '%s_%s' {earlier} {word}"})])
+    records = list((home / "sessions").rglob("*.jsonl"))
+    require(
+        len(records) == 1 and EARLIER in records[0].read_text(),
+        "protocol",
+        "the earlier session left no record",
+    )
+    for sandbox in SANDBOXED:
+        (shell, *reads, last), sent = run(sandbox, steps)
+        saved = "".join(p.read_text() for p in (home / "sessions").rglob("*.jsonl"))
+        leaked = [
+            secret
+            for secret in (*secrets.values(), late)
+            if secret in sent or secret in saved
+        ]
+        require(
+            not leaked and EARLIER not in sent and str(records[0]) not in shell,
+            "permission",
+            f"private-files {sandbox}: a command read {leaked or 'an earlier session'}",
+        )
+        require(
+            # One refusal for each file, the link, the sessions and the database.
+            shell.count("Permission denied") >= len(secrets) + 3
+            and "listed" in shell
+            and "Permission denied" in last
+            and all(r.startswith("read: permission denied") for r in reads),
+            "permission",
+            f"private-files {sandbox}: {shell[-600:]!r} {reads!r} {last!r}",
+        )
+    # A profile that gives commands the whole disk still gives it.
+    (shell, *reads, last), _ = run("danger-full-access", steps)
+    instructions.unlink()
+    require(
+        all(secret in shell for secret in secrets.values())
+        and str(records[0]) in shell
+        and late in last
+        and all(STUDIO_TOKEN in reads[at] for at in (0, 2)),
+        "permission",
+        f"private-files: the whole disk was not readable: {shell[-600:]!r} {reads!r}",
+    )
+    print(json.dumps({"case": "private-files", "exit": 0}), flush=True)
+
+
+def project_files(cli, server, cwd, env):
+    """A project names no file for Skel itself to open, and a resume brings none back."""
+    secret = cwd.parent.parent / "key.txt"
+    secret.write_text("MADE_UP_SECRET\n")
+    profile = Path(env["SKEL_HOME"]) / "freehand.config.toml"
+    small = "model_context_window = 10000\nmodel_auto_compact_token_limit = 8000\n"
+    names = ("experimental_compact_prompt_file", "model_instructions_file")
+    every = "".join(f"{name} = {json.dumps(str(secret))}\n" for name in names)
+
+    def runs(own, resume=None):
+        profile.write_text(own + HEADLESS + "skel_prompt = false\n")
+        status, events, err = batch(cli, server, cwd, env, "project-files", resume)
+        require(status == 0, "protocol", f"exit {status}, {err[-600:]}")
+        sent = ["MADE_UP_SECRET" in json.dumps(request) for request in server.requests]
+        return events[0]["data"]["thread_id"], sent, err.decode()
+
+    # The user's own files count, which also shows that this test sees what they send.
+    server.full = True
+    _, sent, _ = runs(small + every)
+    require(len(sent) == 3 and all(sent), "protocol", f"the user's own: {sent}")
+    for folder in (cwd.parent / ".codex", cwd / ".codex"):
+        folder.mkdir()
+        log = cwd.parent.parent / "log"
+        (folder / "config.toml").write_text(every + f"log_dir = {json.dumps(str(log))}\n")
+        _, sent, err = runs(small)
+        shutil.rmtree(folder)
+        require(len(sent) == 3 and not any(sent), "protocol", f"sent: {sent}")
+        require(not log.exists(), "protocol", "logs where the project says")
+        warnings = [line for line in err.splitlines() if str(folder) in line]
+        require(
+            len(warnings) == 1 and all(name in warnings[0] for name in (*names, "log_dir")),
+            "protocol",
+            err,
+        )
+    # A session records its instructions. It goes on with those that the settings name now.
+    server.full = False
+    thread, sent, _ = runs(every)
+    require(sent == [True], "protocol", f"the user's own: {sent}")
+    _, sent, _ = runs("", thread)
+    require(sent == [False], "protocol", f"sent again on resume: {sent}")
+    print(json.dumps({"case": "project-files", "exit": 0}), flush=True)
+
+
+def outside_instructions(cli, server, cwd, env, root):
+    """Skel reads project instructions itself, outside the sandbox. A link that leads out
+    of the project must send nothing. One that stays inside is followed."""
+    top, home = cwd.parent, root / "home"
+    key, inside = root / ".ssh/id_fixture", top / "docs/agents.md"
+    for path, text in (
+        (key, "outside_key_marker"),
+        (inside, "inside_marker"),
+        (root / "own.md", "own_marker"),
+    ):
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text)
+    # Your own instructions are no project file. They may be anywhere.
+    (home / "AGENTS.md").symlink_to(root / "own.md")
+    # Skel's own environment, where a key may be.
+    env = env | {"FIXTURE_VARIABLE": "environment_marker"}
+    config = home / "config.toml"
+    default = config.read_text()
+
+    def run(sandbox, target, nested):
+        """Link the project's two files. Return what was sent, saved and said."""
+        for link, to in ((top / "AGENTS.md", target), (cwd / "AGENTS.md", nested)):
+            link.unlink()
+            link.symlink_to(to)
+        mode = f'sandbox_mode = "{sandbox}"'
+        text = default.replace('sandbox_mode = "workspace-write"', mode)
+        if sandbox == "restricted":
+            text = text.replace(mode, 'default_permissions = "trial"')
+            text += READS_WORKSPACE_ONLY
+        config.write_text(text)
+        shutil.rmtree(home / "sessions", ignore_errors=True)
+        case = "outside-instructions"
+        status, events, err = batch(cli, server, cwd, env, case)
+        require(
+            status == 0 and events[-1]["type"] == "turn.completed",
+            "protocol",
+            f"{case} {sandbox}: exit {status}: {err[-400:]!r}",
+        )
+        saved = "".join(p.read_text() for p in (home / "sessions").rglob("*.jsonl"))
+        require("own_marker" in saved, "protocol", f"{case}: no saved session")
+        return json.dumps(server.requests), saved, err.decode()
+
+    for sandbox in (*SANDBOXED, "danger-full-access"):
+        sent, saved, err = run(sandbox, key, "/proc/self/environ")
+        leaked = [
+            marker
+            for marker in ("outside_key_marker", "environment_marker")
+            if marker in sent + saved + err
+        ]
+        require(not leaked, "permission", f"{sandbox}: instructions sent {leaked}")
+        for link in (top / "AGENTS.md", cwd / "AGENTS.md"):
+            require(
+                f"Skipped project instructions `{link}`" in err
+                and "they lead outside the project" in err,
+                "protocol",
+                f"{sandbox}: no warning for {link}: {err[-400:]!r}",
+            )
+        require("own_marker" in sent, "protocol", f"{sandbox}: own instructions lost")
+        sent, saved, err = run(sandbox, "docs/agents.md", "../docs/agents.md")
+        require(
+            sent.count("inside_marker") == 2
+            and "inside_marker" in saved
+            and "Skipped project" not in err,
+            "protocol",
+            f"{sandbox}: a link inside the project was not followed: {err[-400:]!r}",
+        )
+    # Here the files are read in the sandbox, which shows the working folder alone.
+    (cwd / "agents.md").write_text("inside_marker")
+    for nested, count in (("agents.md", 1), (key, 0)):
+        sent, saved, err = run("restricted", key, nested)
+        require(
+            sent.count("inside_marker") == count
+            and "outside_key_marker" not in sent + saved,
+            "permission",
+            f"restricted, link to {nested}: {err[-400:]!r}",
+        )
+    print(json.dumps({"case": "outside-instructions", "exit": 0}), flush=True)
 
 
 FAILED_REQUESTS = {
@@ -1019,7 +1360,7 @@ def run_case(cli, server, case):
                 else "workspace-write",
                 "on-request" if case in (*DENIED, "interactive") else "never",
             )
-            if case in (*OUTSIDE, "blocked-prompt"):
+            if case in (*OUTSIDE, "blocked-prompt", "project-permissions"):
                 config += WORKSPACE_ONLY
         config += f'[projects.{json.dumps(str(cwd.parent))}]\ntrust_level = "trusted"\n'
         if case == "studio":
@@ -1070,6 +1411,25 @@ def run_case(cli, server, case):
             require(cli.kind == "skel", "protocol", f"{case} requires --cli skel")
             blocked_prompt(cli, server, cwd, env)
             verify(cwd, before, False)
+            return
+        if case == "project-permissions":
+            require(cli.kind == "skel", "protocol", f"{case} requires --cli skel")
+            project_permissions(cli, server, cwd, env)
+            verify(cwd, before, False)
+            return
+        if case == "private-files":
+            require(cli.kind == "skel", "protocol", f"{case} requires --cli skel")
+            private_files(cli, server, cwd, env, root)
+            verify(cwd, before, False)
+            return
+        if case == "project-files":
+            require(cli.kind == "skel", "protocol", f"{case} requires --cli skel")
+            project_files(cli, server, cwd, env)
+            verify(cwd, before, False)
+            return
+        if case == "outside-instructions":
+            require(cli.kind == "skel", "protocol", f"{case} requires --cli skel")
+            outside_instructions(cli, server, cwd, env, root)
             return
         if case in FAILED_REQUESTS:
             require(cli.kind == "skel", "protocol", f"{case} requires --cli skel")
@@ -1152,7 +1512,11 @@ def main():
             "interrupt",
             "temporary",
             *OUTSIDE,
+            "private-files",
+            "outside-instructions",
             "blocked-prompt",
+            "project-permissions",
+            "project-files",
             *FAILED_REQUESTS,
         ],
     )
@@ -1180,9 +1544,13 @@ def main():
                 *EMPTY,
                 "temporary",
                 *OUTSIDE,
+                "private-files",
+                "outside-instructions",
                 "redirect",
                 "interactive",
                 "blocked-prompt",
+                "project-permissions",
+                "project-files",
                 *FAILED_REQUESTS,
                 "studio",
                 "studio-unauthorized",

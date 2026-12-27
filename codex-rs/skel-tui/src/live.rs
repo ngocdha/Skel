@@ -7,6 +7,7 @@
 use std::time::Duration;
 use std::time::Instant;
 
+use crate::Retry;
 use crate::app::App;
 use crate::approval::Room;
 use crate::cells;
@@ -106,7 +107,7 @@ fn under_header(app: &App, now: Instant) -> (Vec<Line>, Option<Cursor>) {
         }
         None => {
             let (mut rows, cursor) = composer(app, now);
-            let mut above = waiting(app);
+            let mut above = waiting(app, now);
             // The last rows of a low window are the ones kept.
             above.truncate(app.height.saturating_sub(rows.len() + 1));
             // One blank row over the rule in every state, as under an answer that is coming.
@@ -153,9 +154,32 @@ fn running(app: &App, now: Instant, room: usize) -> Vec<Line> {
     out
 }
 
+/// How long until a request that failed is sent again, where that is known.
+fn left(until: Option<Instant>, now: Instant) -> Option<Duration> {
+    until.map(|until| until.saturating_duration_since(now))
+}
+
+/// Why a request is sent again and when, in at most `room` columns. The time is what changes, so
+/// it is the reason that is cut.
+fn retry(app: &App, retry: &Retry, left: Option<Duration>, room: usize) -> String {
+    let what = retry.what(&app.session.route);
+    let when = format!(" · {}", retry.when(left));
+    // The rule under it says so as long as nothing is written there.
+    let stop = match app.composer.is_empty() || app.typed_command().is_some() {
+        true => "",
+        false => " · esc stops it",
+    };
+    let fits = |tail: &String| columns(&what) + columns(tail) <= room;
+    let tail = Some(format!("{when}{stop}")).filter(fits).unwrap_or(when);
+    match room.saturating_sub(columns(&tail)) {
+        0..8 => cut(&format!("{what}{tail}"), room),
+        room => format!("{}{tail}", cut(&what, room)),
+    }
+}
+
 /// What comes in while the person can write, right over their rule: the thought being written, why
 /// a request is sent again, and their own words that are not read yet.
-fn waiting(app: &App) -> Vec<Line> {
+fn waiting(app: &App, now: Instant) -> Vec<Line> {
     let width = app.width;
     let low = app.height < LOW;
     let mut out = vec![];
@@ -163,9 +187,10 @@ fn waiting(app: &App) -> Vec<Line> {
         let text = cut(&one_row(text), width.saturating_sub(2));
         Line::styled(format!("  {text}"), look)
     };
-    if let Some(why) = &app.retrying {
-        // The rule says that it tries again, so this needs nothing of the person.
-        out.push(set_in(why, style::dim()));
+    if let Some((again, until)) = &app.retrying {
+        // It goes on by itself, so this needs nothing of the person.
+        let line = retry(app, again, left(*until, now), width.saturating_sub(2));
+        out.push(set_in(&line, style::dim()));
     } else if !low {
         out.extend(match (&app.preview, &app.thought) {
             (Some(preview), _) => preview.peek(width, app.height),
@@ -257,8 +282,8 @@ fn state(app: &App, now: Instant) -> Forms {
         "Stopping"
     } else if app.compacting {
         "Compacting"
-    } else if app.retrying.is_some() {
-        "Trying again"
+    } else if let Some((_, until)) = &app.retrying {
+        Retry::doing(left(*until, now))
     } else if let Some(preview) = &app.preview {
         preview.doing()
     } else if app.thought.is_some() {
@@ -445,7 +470,8 @@ fn hints(app: &App) -> &'static [&'static str] {
             true => &["ctrl+c twice leaves"],
             false => &["esc stop"],
         },
-        (false, false) => &["enter send · shift+enter new line", "enter send"],
+        (false, false) if app.shift_enter() => &["enter send · shift+enter new line", "enter send"],
+        (false, false) => &["enter send · ctrl+j new line", "enter send"],
         // Once somebody has sent a message, the one key that shows the others is enough.
         (false, true) if app.greeted => &["? keys"],
         (false, true) if app.composer.recalls() => &[
@@ -487,7 +513,7 @@ fn under_composer(app: &App, now: Instant, room: usize) -> Vec<Line> {
         return panel::drawn(&rows, open.at, app.width, room);
     }
     if app.keys_shown() {
-        return help::short(app.width, room);
+        return help::short(app.shift_enter(), app.width, room);
     }
     // Once Enter was pressed, the rule says it.
     if let Some(why) = app.no_offers().filter(|_| app.notice.is_none()) {

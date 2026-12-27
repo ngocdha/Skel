@@ -53,14 +53,6 @@ impl Composer {
         self.pastes.iter().map(|(mark, _)| mark.as_str())
     }
 
-    /// Where the mark that `at` is inside of starts. The cursor never stands there: typed into, a
-    /// mark would stand for nothing, and what was pasted would not be sent.
-    pub(crate) fn mark_around(&self, at: usize) -> Option<usize> {
-        let longest = self.marks().map(|mark| mark.chars().count()).max()?;
-        (at.saturating_sub(longest)..at)
-            .find(|start| self.mark_after(*start).is_some_and(|end| end > at))
-    }
-
     /// Where the mark ending at `at` starts.
     pub(crate) fn mark_before(&self, at: usize) -> Option<usize> {
         self.marks().find_map(|mark| {

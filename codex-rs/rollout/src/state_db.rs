@@ -14,7 +14,6 @@ use chrono::Utc;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::ThreadHistoryMode;
-pub use codex_state::LogEntry;
 use codex_state::SqliteConfig;
 use codex_state::ThreadMetadataBuilder;
 use codex_utils_path::normalize_for_path_comparison;
@@ -437,12 +436,8 @@ pub async fn mark_thread_memory_mode_polluted(
     let Some(ctx) = context else {
         return;
     };
-    if let Err(err) = ctx
-        .memories()
-        .mark_thread_memory_mode_polluted(thread_id)
-        .await
-    {
-        warn!("memories db mark_thread_memory_mode_polluted failed during {stage}: {err}");
+    if let Err(err) = ctx.mark_thread_memory_mode_polluted(thread_id).await {
+        warn!("state db mark_thread_memory_mode_polluted failed during {stage}: {err}");
     }
 }
 

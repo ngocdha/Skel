@@ -9,6 +9,7 @@ use crate::Ask;
 use crate::Cause;
 use crate::Change;
 use crate::Edit;
+use crate::Retry;
 use crate::Subject;
 use crate::live;
 use crate::text::Line;
@@ -113,6 +114,15 @@ impl Person {
 
 fn say(text: &str) -> Request {
     Request::Say(text.into())
+}
+
+/// A request that is sent again, of which nothing more is known.
+fn again(why: &str) -> Event {
+    let why = why.into();
+    Event::Retrying(Retry {
+        why,
+        ..Retry::default()
+    })
 }
 
 fn run(id: &str, command: &str) -> Event {
@@ -511,6 +521,91 @@ fn commands_run_and_a_path_is_a_prompt() {
 }
 
 #[test]
+fn copy_with_a_name_writes_the_last_answer_to_that_file() {
+    let mut person = Person::new();
+    // Nothing to write yet, and what was typed stays to be sent again.
+    assert_eq!(person.enter("/copy out.md"), None);
+    assert!(person.draw().contains("no answer to write yet"));
+    assert_eq!(person.app.composer.text(), "/copy out.md");
+    person.app.composer.clear();
+    person.enter("one");
+    let answer = "# So\n\n- `a`\n";
+    person.tell(Event::Answer(answer.into()));
+    person.tell(ended(End::Done));
+    let write = |to: &str| {
+        Some(Action::Write {
+            text: answer.into(),
+            to: to.into(),
+        })
+    };
+    // What was not written is there to be changed, unless something else is typed by now.
+    assert_eq!(person.enter("/copy out.md"), write("out.md"));
+    let there = "not written: ~/out.md is there already · choose another name";
+    person.app.copied(there.into(), person.now);
+    assert_eq!(person.app.composer.text(), "/copy out.md");
+    assert!(person.draw().contains(there), "{}", person.draw());
+    person.app.composer.clear();
+    assert_eq!(person.enter("/copy out.md"), write("out.md"));
+    person.hit(KeyCode::Char('x'));
+    person.app.copied(there.into(), person.now);
+    assert_eq!(person.app.composer.text(), "x");
+    person.app.composer.clear();
+    // Nor after one that was written, or for what a copy came to.
+    assert_eq!(person.enter("/copy new.md"), write("new.md"));
+    person.app.copied(
+        "wrote the last answer to ~/new.md, 12 characters".into(),
+        person.now,
+    );
+    person.app.copied(
+        "could not copy: none of these works (xclip)".into(),
+        person.now,
+    );
+    person.app.copied(there.into(), person.now);
+    assert!(person.app.composer.is_empty());
+    // Two at once: each answer is for its own command.
+    person.enter("/copy out.md");
+    person.enter("/copy new.md");
+    person.app.copied(there.into(), person.now);
+    assert_eq!(person.app.composer.text(), "/copy out.md");
+    person.app.composer.clear();
+    person
+        .app
+        .copied("wrote the last answer to ~/new.md".into(), person.now);
+    assert!(person.app.composer.is_empty());
+    for (typed, to) in [
+        ("/copy out.md", "out.md"),
+        ("/copy   ~/notes/my answer.md ", "~/notes/my answer.md"),
+        ("/copy \"my answer.md\"", "my answer.md"),
+        ("/copy 'it''s.md'", "'it''s.md'"),
+        ("/copy /tmp/out.md", "/tmp/out.md"),
+    ] {
+        assert_eq!(person.enter(typed), write(to), "{typed}");
+        assert!(person.app.composer.is_empty());
+    }
+    // No name, and one that nobody could read.
+    for (typed, said) in [
+        ("/copy \"\"", "/copy FILE takes the name of a file"),
+        (
+            "/copy a\u{202e}dm.exe",
+            "that name has a character that does not show",
+        ),
+    ] {
+        assert_eq!(person.enter(typed), None);
+        assert!(person.draw().contains(said), "{typed}: {}", person.draw());
+        person.app.composer.clear();
+    }
+    // The model is told none of it, and only what the person typed is a command.
+    assert_eq!(person.requests(), [say("one")]);
+    person.tell(Event::Answer("/copy stolen.md".into()));
+    person.tell(Event::Note("/copy stolen.md".into()));
+    assert_eq!(person.app.last_answer(), Some("/copy stolen.md"));
+    assert!(person.app.composer.is_empty());
+    // A message that only begins like the command is a message.
+    person.enter("/copying out.md is slow");
+    assert_eq!(person.requests(), [say("/copying out.md is slow")]);
+}
+
+#[test]
 fn opening_what_is_folded_draws_the_last_turn_again() {
     let mut person = Person::new();
     assert_eq!(person.ctrl('o'), None);
@@ -587,7 +682,7 @@ fn every_size_is_drawn_whole() {
         person.draw();
         person.tell(Event::Text("| a | b |\n|---|---|\n| 1 | 2 |\n\n- x".into()));
         person.tell(run("1", &"word ".repeat(80)));
-        person.tell(Event::Retrying("busy ".repeat(40)));
+        person.tell(again(&"busy ".repeat(40)));
         person.draw();
         person.tell(Event::Preview(Piece::Sent));
         person.tell(thinks("words "));
@@ -1826,6 +1921,67 @@ fn a_word_for_the_person_goes_when_it_is_true_no_more() {
 }
 
 #[test]
+fn a_wait_for_the_server_counts_down_and_says_how_to_stop_it() {
+    let mut person = Person::new();
+    let session = Session::clone(&person.app.session);
+    person.app.session = Arc::new(Session {
+        route: "api.example.com · device".into(),
+        ..session
+    });
+    person.enter("one");
+    let busy = |attempt| {
+        Event::Retrying(Retry {
+            cause: Cause::Busy,
+            why: "unexpected status 503 Service Unavailable".into(),
+            wait_ms: Some(28_000),
+            attempt: Some(attempt),
+            limit: Some(4),
+        })
+    };
+    person.tell(busy(1));
+    let live = person.draw();
+    let line = |live: &str| {
+        let line = live.lines().find(|line| line.contains("is busy"));
+        line.expect("the reason").trim().to_string()
+    };
+    assert_eq!(
+        line(&live),
+        "api.example.com is busy · trying again in 28s (1/4)"
+    );
+    assert!(
+        live.contains("Waiting 0s") && live.contains("esc stop"),
+        "{live}"
+    );
+    person.wait(20_500);
+    let live = person.draw();
+    assert!(line(&live).contains("in 8s (1/4)"), "{live}");
+    // With something in the box the row under it says what enter does, so this one says it.
+    person.hit(KeyCode::Char('x'));
+    assert_eq!(
+        line(&person.draw()),
+        "api.example.com is busy · trying again in 8s (1/4) · esc stops it"
+    );
+    // The time is kept in a window too narrow for all of it.
+    person.app.width = 40;
+    let live = person.draw();
+    assert!(live.contains("… · trying again in 8s (1/4)"), "{live}");
+    person.app.width = 80;
+    // The wait is over, and the answer has yet to come.
+    person.wait(8_000);
+    let live = person.draw();
+    assert!(line(&live).contains("· trying again (1/4)"), "{live}");
+    assert!(live.contains("Trying again 28s"), "{live}");
+    // The next one starts its own count, and Escape ends it.
+    person.tell(busy(2));
+    assert!(line(&person.draw()).contains("in 28s (2/4)"));
+    person.requests();
+    person.hit(KeyCode::Esc);
+    assert_eq!(person.requests(), [Request::Interrupt]);
+    person.tell(ended(End::Stopped));
+    assert!(!person.draw().contains("is busy"));
+}
+
+#[test]
 fn a_tally_counts_what_its_own_turn_did() {
     let mut person = Person::new();
     person.enter("one");
@@ -1838,7 +1994,7 @@ fn a_tally_counts_what_its_own_turn_did() {
     person.tell(ran("1", 3, ""));
     person.tell(ran("2", 0, ""));
     for _ in 0..2 {
-        person.tell(Event::Retrying("no".into()));
+        person.tell(again("no"));
     }
     person.tell(ended(End::Done));
     let all = person.transcript();
@@ -2230,7 +2386,7 @@ fn an_answer_cut_off_stays_and_says_that_it_is_forgotten() {
 
     // One that is sent again is written from its start, so nothing of the first is kept.
     let mut person = begun();
-    person.tell(Event::Retrying("lost".into()));
+    person.tell(again("lost"));
     assert!(!person.draw().contains("It stops"));
     person.tell(Event::Preview(Piece::Sent));
     assert!(person.draw().contains("Trying again"));
@@ -2464,7 +2620,7 @@ fn messages_are_told_in_the_order_they_were_sent() {
     person.tell(writes("It stops at the"));
     person.enter("first");
     assert_eq!(person.requests(), []);
-    person.tell(Event::Retrying("broken".into()));
+    person.tell(again("broken"));
     person.enter("second");
     assert_eq!(person.requests(), [say("first"), say("second")]);
 
@@ -2748,7 +2904,7 @@ fn hostile_turn() -> Vec<Event> {
             text: text(),
             why: text(),
         },
-        Event::Retrying(text()),
+        again(&text()),
         Event::Note(text()),
         Event::Effort(text()),
         Event::Warning(text()),
@@ -2868,4 +3024,81 @@ fn only_text_is_drawn_in(session: Session) {
     }
     assert!(!person.app.offers().is_empty());
     only_text_is_drawn(&mut person, "a file was named");
+}
+
+#[test]
+fn the_key_for_a_new_line_is_one_that_works_in_this_terminal() {
+    let look = |shift_enter| Look {
+        size: (80, 40),
+        typed: String::new(),
+        paint: crate::style::Paint::detect(None, None),
+        way: crate::Way::Bell,
+        ascii: false,
+        tmux: false,
+        links: false,
+        files: false,
+        shift_enter,
+        joins: false,
+    };
+    let mut person = Person::new();
+    // Until a terminal says so, nothing is promised.
+    for (shift_enter, key) in [
+        (None, "ctrl+j"),
+        (Some(true), "shift+enter"),
+        (Some(false), "ctrl+j"),
+    ] {
+        if let Some(shift_enter) = shift_enter {
+            person.app.shown_on(&look(shift_enter), person.now);
+        }
+        person.hit(KeyCode::Char('?'));
+        assert!(person.draw().contains(&format!("{key}  ")), "{key}");
+        person.hit(KeyCode::Char('x'));
+        let hint = format!("enter send · {key} new line");
+        assert!(person.draw().contains(&hint), "{key}");
+        person.ctrl('u');
+    }
+    // The help is drawn again for a terminal that comes later, with what that one can do.
+    person.enter("/help");
+    assert!(person.transcript().contains("  ctrl+j"));
+    assert!(!person.transcript().contains("  shift+enter"));
+    person.printed.clear();
+    person.app.shown_on(&look(true), person.now);
+    assert!(person.transcript().contains("  shift+enter"));
+}
+
+#[test]
+fn a_reason_for_a_no_has_its_cursor_where_the_terminal_draws_it() {
+    let mut person = Person::new();
+    let mut look = Look {
+        size: (80, 40),
+        typed: String::new(),
+        paint: crate::style::Paint::detect(None, None),
+        way: crate::Way::Bell,
+        ascii: false,
+        tmux: false,
+        links: false,
+        files: false,
+        shift_enter: false,
+        joins: true,
+    };
+    person.app.shown_on(&look, person.now);
+    person.ask(1, "rm x");
+    person.draw();
+    person.wait(1_000);
+    person.hit(KeyCode::Char('3'));
+    assert!(person.draw().contains("What should Skel do instead?"));
+    let column = |person: &mut Person| {
+        person.draw();
+        let (_, cursor) = live::render(&person.app, person.now);
+        cursor.expect("a cursor").column
+    };
+    let empty = column(&mut person);
+    person
+        .app
+        .paste("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", person.now);
+    assert_eq!(column(&mut person), empty + 2);
+    // Another terminal, which draws the three side by side.
+    look.joins = false;
+    person.app.shown_on(&look, person.now);
+    assert_eq!(column(&mut person), empty + 6);
 }

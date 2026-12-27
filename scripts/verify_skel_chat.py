@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 import ssl
 import subprocess
 import tempfile
@@ -32,11 +33,26 @@ from verify_skel import (
     unmetered,
     verify,
 )
+from verify_skel_tui import OVER, READY, Session
 
-FAILURES = (
+# Groups with one wrong call: none of them runs, and the model is told why.
+REFUSED = (
     "invalid",
     "wide-batch-invalid",
     "unknown",
+    "invalid-patch",
+    "outside-schema",
+)
+# What the wrong call of each group is told.
+REASONS = {
+    "invalid": "invalid type: boolean `false`, expected a string",
+    "wide-batch-invalid": "invalid type: boolean `false`, expected a string",
+    "unknown": "unsupported call: not_registered",
+    "invalid-patch": "apply_patch verification failed: invalid patch",
+    # The tool itself would take this one. Only the offered schema refuses it.
+    "outside-schema": "`workdir` has a type or value that this tool does not take",
+}
+FAILURES = (
     "malformed",
     "missing-id",
     "duplicate",
@@ -46,16 +62,33 @@ FAILURES = (
     "refusal",
     "bare-done",
     "mismatched",
-    "invalid-patch",
     "late-error",
+    "text-then-error",
+    "late-text",
     "wrong-type",
 )
+# Streams with what servers add to the plain shape. Skel acts on none of it:
+# it shows the thinking, saves it for the person and sends it to no model.
+EXTRAS = ("thinking", "openrouter")
+MARK = "Zebrafish"
+THOUGHT = f"{MARK}: I should run the command first."
+# A total that counts thinking outside the completion, as some servers report it.
+FIRST_USAGE = {
+    "prompt_tokens": 30,
+    "completion_tokens": 7,
+    "total_tokens": 45,
+    "completion_tokens_details": {"reasoning_tokens": 8},
+}
 HTTP_ERRORS = {
     "unauthorized": 401,
     "unsupported": 400,
+    "usage-refused": 400,
     "redirect": 307,
     "unavailable": 503,
     "rate-limited": 429,
+    "spent": 429,
+    "spent-unavailable": 503,
+    "long-wait": 429,
 }
 CASES = (
     "shell",
@@ -63,15 +96,40 @@ CASES = (
     "wide-batch",
     "patch",
     "read",
+    *EXTRAS,
+    *REFUSED,
+    "repeated-wrong",
+    "varied-wrong",
+    "ephemeral-wrong",
+    "usage-off",
+    "first-error",
     *FAILURES,
     *HTTP_ERRORS,
     "no-headers",
+    "busy-once",
+    "failed-once",
 )
+RESEND = "No call in this group ran. Correct the invalid call and resend."
 WIDE_LETTERS = "ABCDEFGH"
+# The server reports no usage: it ignores the option, or a setting leaves it out.
+UNCOUNTED = ("batch", "usage-off")
 RETRIED = ("unavailable", "rate-limited", "no-headers")
+# What `turn.failed` says of the kind of failure.
+CAUSES = {
+    "unauthorized": "key",
+    "unavailable": "busy",
+    "rate-limited": "busy",
+    "long-wait": "busy",
+    "spent": "spent",
+    "spent-unavailable": "spent",
+    "failed-once": "spent",
+}
 HOST = "chat.fixture.invalid"
 TOKEN = "synthetic-hosted-chat-token"
 DONE = b"data: [DONE]\n\n"
+# Some servers answer 200 and report a rate limit in the stream.
+LIMIT_ERROR = {"message": "Rate limit reached", "code": "rate_limit_exceeded"}
+STREAM_ERROR = b"data: " + encode({"error": LIMIT_ERROR}) + b"\n\n"
 PATCH_TEXT = PATCH.split("\n", 1)[1].removesuffix("PATCH")
 INSPECTIONS = ("inspect-read-only", "inspect-workspace-write")
 # Writes a workspace-write policy must refuse: above the working directory and
@@ -149,9 +207,9 @@ def fixture_tls(root, host=HOST):
     return tls
 
 
-def frame(delta, finish=None):
+def frame(delta, finish=None, **top):
     choice = {"index": 0, "delta": delta, "finish_reason": finish}
-    return b"data: " + encode({"choices": [choice]}) + b"\r\n\r\n"
+    return b"data: " + encode({"choices": [choice], **top}) + b"\r\n\r\n"
 
 
 def calls_for(case):
@@ -181,8 +239,15 @@ def calls_for(case):
             calls[len(calls) // 2][1]["cmd"] = False
     elif case == "unknown":
         calls.append(("not_registered", {}))
-    elif case == "invalid":
+    elif case == "repeated-wrong":
+        # One that waits is not taken for a loop, unless it is wrong.
+        calls = [("wait_command", {"id": 7})]
+    elif case == "varied-wrong":
+        calls = [("not_registered", {"path": "call_0"})]
+    elif case in ("invalid", "ephemeral-wrong"):
         calls.append(("exec_command", {"cmd": False}))
+    elif case == "outside-schema":
+        calls.append(("exec_command", {"cmd": "true", "workdir": None}))
     elif case == "invalid-patch":
         calls.append(("apply_patch", {"patch": "bad patch"}))
     return [
@@ -198,6 +263,10 @@ def calls_for(case):
 def reply(case):
     if case == "bare-done":
         return DONE
+    if case == "first-error":
+        return STREAM_ERROR
+    if case == "text-then-error":
+        return frame({"role": "assistant", "content": "Checking."}) + STREAM_ERROR
     first, last = [], []
     for i, call in enumerate(calls_for(case)):
         function = call["function"]
@@ -220,13 +289,48 @@ def reply(case):
     finish = {"filter": "content_filter", "length": "length", "mismatched": "stop"}.get(
         case, "tool_calls"
     )
-    result = frame({"role": "assistant", "content": "Checking."})
+    if case == "thinking":
+        # llama.cpp with its default settings: the thinking has its own field.
+        result = frame({"role": "assistant", "content": None})
+        for word in THOUGHT.split(" "):
+            result += frame({"reasoning_content": f"{word} "})
+        result += frame({"content": "Checking."})
+    elif case == "openrouter":
+        details = [{"type": "reasoning.text", "text": THOUGHT, "index": 0}]
+        result = b": OPENROUTER PROCESSING\n\n"
+        result += frame(
+            {
+                "role": "assistant",
+                "content": "",
+                "reasoning": THOUGHT,
+                "reasoning_details": details,
+            }
+        )
+        result += frame(
+            {"content": "Checking.", "reasoning": None, "reasoning_details": []}
+        )
+    else:
+        result = frame({"role": "assistant", "content": "Checking."})
     result += frame({"tool_calls": first})
     if case == "refusal":
         result += frame({"refusal": "no"})
     result += frame({"tool_calls": last[::-1]}, finish)
+    if case == "thinking":
+        timings = {"prompt_n": 30, "predicted_n": 7}
+        usage = encode({"choices": [], "usage": FIRST_USAGE, "timings": timings})
+        result += b"data: " + usage + b"\n\n"
+    elif case == "openrouter":
+        # Its usage chunk has a choice that repeats the finish reason.
+        result += frame(
+            {"role": "assistant", "content": ""},
+            finish,
+            usage={**FIRST_USAGE, "cost": 0.0001, "is_byok": False},
+        )
+    elif case == "late-text":
+        # A second answer after the finish is never taken for a usage chunk.
+        result += frame({"role": "assistant", "content": "More."}, finish)
     if case == "late-error":
-        result += b'data: {"error":{"code":"context_length_exceeded"},"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}\n\n'
+        result += b'data: {"error":{"code":"context_length_exceeded","message":"Too long"},"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}\n\n'
     return result if case == "truncated" else result + DONE
 
 
@@ -280,17 +384,35 @@ class ChatFixture(BaseHTTPRequestHandler):
             self.connection.settimeout(26)
             self.connection.recv(1)
             return
-        if server.case in HTTP_ERRORS:
-            self.send_response(HTTP_ERRORS[server.case])
+        # One 429, then an answer: a rate limit without advice, or an empty balance.
+        once = server.case in ("busy-once", "failed-once") and len(server.requests) == 1
+        if server.case in HTTP_ERRORS or once:
+            self.send_response(429 if once else HTTP_ERRORS[server.case])
             if server.case == "redirect":
                 self.send_header("Location", "/v1/chat/completions")
             if server.case == "rate-limited":
                 self.send_header("Retry-After", "1")
+            if server.case == "long-wait":
+                self.send_header("Retry-After", "3600")
+            message = server.case
+            if message == "usage-refused":
+                message = "Unrecognized request argument supplied: stream_options"
+            error = {"message": message}
+            if server.case in ("spent", "failed-once"):
+                # Moonshot's name for an empty balance. Waiting does not refill it.
+                error["type"] = "exceeded_current_quota_error"
+            body = {"error": error}
+            if server.case == "spent-unavailable":
+                # Named at the top of the body, under a status that is otherwise tried again.
+                body = {"code": "insufficient_balance", **error}
+            body = encode(body)
             self.send_header("Content-Type", "application/json")
+            # Over TLS a body that only the end of the connection ends is not read.
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(encode({"error": {"message": server.case}}))
+            self.wfile.write(body)
             return
-        if server.case == "compact":
+        if server.case in ("compact", "compact-thinking"):
             # Count two bytes per token and, like llama.cpp, report it only on request.
             prompt = len(encode(request)) // 2
             step = not asks_for_summary(request)
@@ -314,6 +436,8 @@ class ChatFixture(BaseHTTPRequestHandler):
                 payload += frame({"tool_calls": [call]}, "tool_calls")
             else:
                 payload = frame({"content": "OK"}, "stop")
+            if server.case == "compact-thinking":
+                payload = frame({"reasoning_content": THOUGHT}) + payload
             if request.get("stream_options") == {"include_usage": True}:
                 usage = {
                     "prompt_tokens": prompt,
@@ -324,9 +448,14 @@ class ChatFixture(BaseHTTPRequestHandler):
             payload += DONE
         elif len(server.requests) == 1:
             payload = reply(server.case)
+        elif server.case in ("repeated-wrong", "varied-wrong"):
+            # In the second case the number is in the arguments too.
+            call_id = f"call_{len(server.requests)}".encode()
+            payload = reply(server.case).replace(b"call_0", call_id)
         else:
             payload = frame({"content": "OK"}, "stop")
-            if server.case != "batch":
+            asked = request.get("stream_options") == {"include_usage": True}
+            if server.case != "batch" and asked:
                 usage = {
                     "prompt_tokens": 11,
                     "completion_tokens": 2,
@@ -359,8 +488,12 @@ def hosted_config(server, config, env, *, trust_ca=True):
     return config + 'env_key = "HOSTED_CHAT_API_KEY"\n'
 
 
-def check_compaction(cli, server, root):
-    """A looping turn must compact on reported usage before the window fills."""
+def check_compaction(cli, server, root, thinking=False):
+    """A looping turn must compact on reported usage before the window fills.
+
+    With `thinking` the model thinks before every step, every summary and the
+    answer. Each thought is saved, and none reaches a request.
+    """
     env = fixture_env(root)
     cwd = checkout(root, env)
     before = snapshot(cwd.parent)
@@ -375,7 +508,7 @@ def check_compaction(cli, server, root):
     (home / "config.toml").write_text(config)
     (home / "freehand.config.toml").write_text("")
     server.case, server.requests, server.attempts, server.arrivals = (
-        "compact",
+        "compact-thinking" if thinking else "compact",
         [],
         [],
         [],
@@ -441,8 +574,93 @@ def check_compaction(cli, server, root):
         "compaction record",
         detail,
     )
+    thoughts = [i for i in saved_items(home) if i["type"] == "reasoning"]
+    require(
+        len(thoughts) == (len(reported) if thinking else 0)
+        and MARK not in json.dumps(server.requests),
+        "thoughts of a compacted turn",
+        f"{len(thoughts)} saved",
+    )
     verify(cwd, before, False)
     return len(summaries), peak
+
+
+def saved_items(home):
+    """The model's items in the session files, in the order they were saved."""
+    return [
+        record["payload"]
+        for path in (home / "sessions").rglob("*.jsonl")
+        for record in map(json.loads, path.read_text().splitlines())
+        if record["type"] == "response_item"
+    ]
+
+
+def check_thought_saved(home, case):
+    """One thought, whole, before the text and calls of its answer. Nothing in it is sealed."""
+    items = saved_items(home)
+    thoughts = [i for i, item in enumerate(items) if item["type"] == "reasoning"]
+    require(len(thoughts) == 1, "saved thought", f"{case}: {thoughts}")
+    thought = items[thoughts[0]]
+    after = items[thoughts[0] + 1]
+    require(
+        [part["text"].strip() for part in thought["summary"]] == [THOUGHT]
+        and thought["id"].startswith("rs_chat_")
+        and not thought.get("content")
+        and not thought.get("encrypted_content")
+        and after["type"] == "message"
+        and after["id"] == thought["id"].replace("rs_chat_", "msg_chat_")
+        and after["content"][0]["text"] == "Checking.",
+        "saved thought",
+        f"{case}: {json.dumps(thought)[:300]} {json.dumps(after)[:300]}",
+    )
+
+
+def check_terminal(cli, server, root):
+    """At the terminal a thought shows before the text. A resumed session sends it to no model."""
+    env = fixture_env(root)
+    (root / "env.json").write_text(json.dumps(env))
+    home = root / "home"
+    config = fixture_config(server, "fixture-model", "workspace-write")
+    (home / "config.toml").write_text(config.replace('"responses"', '"chat"'))
+    (home / "freehand.config.toml").write_text("")
+    subprocess.run(["git", "init", "-q"], cwd=root / "work", env=env, check=True)
+    server.case, server.requests, server.attempts, server.arrivals = (
+        "thinking",
+        [],
+        [],
+        [],
+    )
+    session = Session(cli, root, server)
+    try:
+        session.until(READY)
+        session.say("Go")
+        session.until("OK", OVER)
+        shown = session.text
+        session.leave()
+        thread = re.findall(r"--profile freehand ([0-9a-f-]{36})", session.text)[-1]
+    finally:
+        session.close()
+    require(
+        0 <= shown.find(f"Thought · {THOUGHT}") < shown.find("Checking."),
+        "thought not shown before the text",
+        shown[-900:],
+    )
+    check_thought_saved(home, "terminal")
+    session = Session(cli, root, server, arguments=("resume", thread))
+    try:
+        session.until("Checking.", "resumed", READY)
+        session.forget()
+        session.say("Confirm.")
+        session.until("OK", OVER)
+        session.leave()
+    finally:
+        session.close()
+    check_thought_saved(home, "resumed terminal")
+    require(
+        len(server.requests) == 3 and MARK not in json.dumps(server.requests),
+        "thinking was sent back",
+        "terminal",
+    )
 
 
 def journal_records(text):
@@ -478,7 +696,12 @@ def check(cli, server, case, root):
         config = config.replace("max_retries = 0", "max_retries = 2")
     if case == "no-headers":
         config += "stream_idle_timeout_ms = 1000\n"
-    if case in HTTP_ERRORS or case == "no-headers":
+    if case in HTTP_ERRORS or case in (
+        "no-headers",
+        "busy-once",
+        "failed-once",
+        "first-error",
+    ):
         config = config.replace("request_max_retries = 0", "request_max_retries = 1")
         config = config.replace("stream_max_retries = 0", "stream_max_retries = 3")
     if case in ("patch", "invalid-patch", "read"):
@@ -498,14 +721,22 @@ def check(cli, server, case, root):
     config = config.replace('"responses"', '"chat"')
     if denied and sandbox == "workspace-write":
         config += WORKSPACE_ONLY
+    if case == "usage-off":
+        provider = "hosted_chat" if server.hosted else "fixture"
+        config += (
+            f"[model_providers.{provider}.capabilities]\nstream_usage = false\n"
+        )
     (home / "config.toml").write_text(config)
     (home / "freehand.config.toml").write_text("")
     server.case, server.requests, server.attempts, server.arrivals = case, [], [], []
     server.rejected_tls = False
 
     def run(resume=None):
+        ephemeral = case == "ephemeral-wrong"
         proc = subprocess.run(
-            cli.args("Confirm." if resume else prompt, resume=resume),
+            cli.args(
+                "Confirm." if resume else prompt, resume=resume, ephemeral=ephemeral
+            ),
             cwd=cwd,
             env=env,
             text=True,
@@ -569,8 +800,43 @@ def check(cli, server, case, root):
                 detail,
             )
             return None
+        if case in ("repeated-wrong", "varied-wrong", "ephemeral-wrong"):
+            # A session without a journal starts each call as it comes, so there
+            # a wrong call still ends the turn before the first one starts.
+            count, reason = {
+                "repeated-wrong": (8, "kept making the same calls"),
+                "varied-wrong": (8, "For eight steps in a row"),
+                "ephemeral-wrong": (1, "unknown tool or invalid arguments"),
+            }[case]
+            require(
+                proc.returncode != 0
+                and len(server.requests) == count
+                and kinds[-1] == "turn.failed"
+                and reason in events[-1]["data"]["message"]
+                and "command.started" not in kinds,
+                "wrong call",
+                detail,
+            )
+            return None
+        if case == "first-error":
+            # Nothing had come before the error, so the same request goes out again.
+            require(
+                proc.returncode == 0
+                and len(server.requests) == 2
+                and server.requests[0] == server.requests[1]
+                and kinds[-1] == "turn.completed"
+                and "command.started" not in kinds
+                # It waits as for HTTP 429, within the same limit.
+                and kinds.count("request.retrying") == 1
+                and 0.9 <= server.arrivals[1] - server.arrivals[0] < 3,
+                "error before output",
+                detail,
+            )
+            return None
         if not resume and (
-            case in FAILURES or case in HTTP_ERRORS or case == "no-headers"
+            case in FAILURES
+            or case in HTTP_ERRORS
+            or case in ("no-headers", "failed-once")
         ):
             require(
                 proc.returncode != 0
@@ -583,24 +849,58 @@ def check(cli, server, case, root):
                 "unsafe batch",
                 detail,
             )
+            failed = events[-1]["data"]
+            if case in CAUSES:
+                require(failed["cause"] == CAUSES[case], "cause", detail)
+            waits = [e["data"] for e in events if e["type"] == "request.retrying"]
+            require(
+                len(waits) == int(case in RETRIED)
+                and all((w["attempt"], w["limit"]) == (1, 1) for w in waits),
+                "retry record",
+                detail,
+            )
             if case in FAILURES:
                 (path,) = (home / "sessions").rglob("*.jsonl")
                 check_no_calls(path)
-                if case == "wide-batch-invalid":
-                    require(
-                        "unknown tool or invalid arguments" in proc.stderr + proc.stdout
-                        and not (cwd / "order.txt").exists(),
-                        "wide batch schema rejection",
-                        detail,
-                    )
-                    return events[0]["data"]["thread_id"]
+                told = {
+                    "late-error": "Too long (context_length_exceeded)",
+                    "text-then-error": "Rate limit reached (rate_limit_exceeded)",
+                }.get(case, "")
+                require(
+                    told in events[-1]["data"]["message"], "server's message", detail
+                )
+            if case == "usage-refused":
+                require(
+                    "refuses `stream_options.include_usage`" in proc.stdout
+                    and "`capabilities.stream_usage = false`" in proc.stdout
+                    and "Unrecognized request argument" in proc.stdout,
+                    "refused usage field",
+                    detail,
+                )
             if case == "rate-limited":
                 require(
-                    server.arrivals[1] - server.arrivals[0] >= 1,
+                    server.arrivals[1] - server.arrivals[0] >= 1
+                    and 0 < waits[0]["wait_ms"] <= 1000,
                     "ignored Retry-After",
                     detail,
                 )
-            return None
+            if case == "long-wait":
+                # More than five minutes is not slept. The caller learns when to come back.
+                require(
+                    3500 < failed["retry_at"] - time.time() <= 3601
+                    and ". Try again at 2" in failed["message"]
+                    and "retry limit" not in failed["message"],
+                    "long wait",
+                    detail,
+                )
+            if case == "unavailable":
+                # No advice: the first wait is about a second, not the stock 0.2.
+                require(
+                    0.9 <= server.arrivals[1] - server.arrivals[0] < 3,
+                    "wait for a busy server",
+                    f"{server.arrivals[1] - server.arrivals[0]:.2f} s: {detail}",
+                )
+            return events[0]["data"]["thread_id"] if case == "failed-once" else None
         require(
             proc.returncode == 0
             and kinds[-1] == "turn.completed"
@@ -610,7 +910,27 @@ def check(cli, server, case, root):
             "completion",
             detail,
         )
-        commands = 0 if resume or case in ("patch", "read") else len(calls_for(case))
+        if case == "busy-once":
+            require(
+                len(server.requests) == 2
+                and server.requests[0] == server.requests[1]
+                and kinds.count("request.retrying") == 1
+                and 0.9 <= server.arrivals[1] - server.arrivals[0] < 3,
+                "a 429 without Retry-After was not tried again after a second",
+                detail,
+            )
+        # The server reports usage only when it is asked, and the counters have it.
+        reported = {} if case in UNCOUNTED else {"input": 11, "output": 2, "total": 13}
+        if case in EXTRAS and not resume:
+            reported = {"input": 41, "output": 9, "total": 58}
+        tokens = events[-1]["data"]["counters"]["tokens"]
+        require(
+            all(tokens[key] == count for key, count in reported.items()),
+            "usage counters",
+            detail,
+        )
+        silent = resume or case in ("patch", "read", "busy-once", *REFUSED)
+        commands = 0 if silent else len(calls_for(case))
         # A sandbox denial can reach the model without terminal command events.
         if denied and not resume:
             commands = kinds.count("command.started")
@@ -628,33 +948,33 @@ def check(cli, server, case, root):
             require(
                 (result["exit_code"] == 0) == fixed, "inspection permission", detail
             )
+        if case == "busy-once":
+            # The answer had no call, so there is no history to compare.
+            return None
         return events[0]["data"]["thread_id"]
 
     thread = run()
     if case == "wide-batch":
         before["nested/order.txt"] = regular(WIDE_LETTERS.encode())
     verify(cwd, before, fixed)
-    if case == "wide-batch-invalid":
+    if case == "failed-once":
+        # The server refused. The model must not hear that the person stopped the turn.
         require(
-            thread and run(thread) == thread and len(server.requests) == 2,
-            "resume",
-            case,
-        )
-        require(
-            not any(
-                m.get("tool_calls") or m["role"] == "tool"
-                for m in server.requests[-1]["messages"]
-            ),
-            "rejected calls reached resumed history",
-            case,
+            run(thread) == thread and len(server.requests) == 2, "resume", case
         )
         (path,) = (home / "sessions").rglob("*.jsonl")
-        check_no_calls(path)
+        said = [m for m in server.requests[-1]["messages"] if m["role"] == "user"]
+        require(
+            "turn_aborted" not in path.read_text() + str(server.requests)
+            and any(PROMPT in str(m["content"]) for m in said),
+            "a failed request was told as an interruption",
+            str(said)[:900],
+        )
         verify(cwd, before, fixed)
         return
     if thread is None:
         return
-    if case in ("batch", "read", "wide-batch"):
+    if case in ("batch", "read", "wide-batch", "wide-batch-invalid"):
         count = len(calls_for(case))
         (path,) = (home / "sessions").rglob("*.jsonl")
         text = path.read_text()
@@ -729,7 +1049,7 @@ def check(cli, server, case, root):
                 event = record["payload"]
                 if event.get("type") == "token_count" and event.get("info"):
                     usage.append(event["info"]["last_token_usage"])
-    if case == "batch":
+    if case in UNCOUNTED:
         require(not usage, "missing usage", str(usage))
     else:
         require(
@@ -740,12 +1060,23 @@ def check(cli, server, case, root):
             "usage",
             str(usage),
         )
+    if case in EXTRAS:
+        # The first answer's report counts too, with the larger total.
+        require(
+            usage[0]["input_tokens"] == 30
+            and usage[0]["output_tokens"] == 7
+            and usage[0]["total_tokens"] == 45
+            and usage[0]["reasoning_output_tokens"] == 8,
+            "usage of a stream with extras",
+            str(usage),
+        )
     first, second = server.requests
-    # Only the device route asks for usage. Hosted Chat awaits a provider probe.
-    options = set() if server.hosted else {"stream_options"}
+    fields = {"model", "messages", "tools", "stream", "n"}
+    if case != "usage-off":
+        fields.add("stream_options")
+        require(first["stream_options"] == {"include_usage": True}, "usage", case)
     require(
-        set(first) == {"model", "messages", "tools", "stream", "n"} | options
-        and (server.hosted or first["stream_options"] == {"include_usage": True})
+        set(first) == fields
         and first["stream"]
         and first["n"] == 1
         and first["model"] == "fixture-model"
@@ -768,13 +1099,34 @@ def check(cli, server, case, root):
         "history",
         f"{case}: {str(group)[:900]}",
     )
+    if case in EXTRAS:
+        # Thinking is saved for the person and never sent back.
+        check_thought_saved(home, case)
+        require(
+            MARK not in json.dumps(server.requests)
+            and all("reasoning" not in key for m in second["messages"] for key in m),
+            "thinking was sent back",
+            case,
+        )
     for call, result in zip(calls, group[1:], strict=True):
         require(
             result["role"] == "tool" and result["tool_call_id"] == call["id"],
             "tool result",
             case,
         )
-    if case == "wide-batch":
+    if case in REFUSED:
+        # The group check answers every call, and says it of the wrong one.
+        told = [result["content"] for result in group[1:]]
+        wrong = [text for text in told if REASONS[case] in text]
+        held = "not run because another call in this group is invalid"
+        require(
+            len(wrong) == 1
+            and sum(text.startswith(held) for text in told) == len(told) - 1
+            and all(RESEND in text for text in told),
+            "refused group",
+            str(told),
+        )
+    elif case == "wide-batch":
         for i, result in enumerate(group[1:]):
             require(
                 "exited with code 0" in result["content"]
@@ -828,6 +1180,9 @@ def check(cli, server, case, root):
         "cold replay",
         case,
     )
+    require(MARK not in json.dumps(server.requests), "thinking was replayed", case)
+    if case in EXTRAS:
+        check_thought_saved(home, f"resumed {case}")
     if case == "wide-batch":
         require(
             journal_records(path.read_text()) == records
@@ -845,7 +1200,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument(
-        "--case", choices=(*CASES, *INSPECTIONS, "untrusted-ca", "compact")
+        "--case",
+        choices=(
+            *CASES,
+            *INSPECTIONS,
+            "untrusted-ca",
+            "compact",
+            "compact-thinking",
+            "terminal",
+        ),
     )
     args = parser.parse_args()
     cli = Cli(str(args.binary.resolve()), "skel")
@@ -867,12 +1230,20 @@ if __name__ == "__main__":
                     with tempfile.TemporaryDirectory() as tmp:
                         check(cli, server, case, Path(tmp).resolve())
                         print(f"{route} Chat {case} passed")
-                if not server.hosted and args.case in (None, "compact"):
+                for name in ("compact", "compact-thinking"):
+                    if server.hosted or args.case not in (None, name):
+                        continue
                     with tempfile.TemporaryDirectory() as tmp:
-                        count, peak = check_compaction(cli, server, Path(tmp).resolve())
+                        count, peak = check_compaction(
+                            cli, server, Path(tmp).resolve(), name != "compact"
+                        )
                         print(
-                            f"device Chat compact passed with {count} compactions"
+                            f"device Chat {name} passed with {count} compactions"
                             f" and a peak of {peak} of {WINDOW} reported tokens"
                         )
+                if not server.hosted and args.case in (None, "terminal"):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        check_terminal(cli, server, Path(tmp).resolve())
+                        print("device Chat terminal passed")
         finally:
             server.shutdown()

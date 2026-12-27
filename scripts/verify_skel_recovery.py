@@ -85,6 +85,36 @@ DEVICE_OVERFLOW = encode(
         }
     }
 )
+# The same said in the message alone, under a generic code: DeepSeek's
+# wording, and vLLM's with its numeric code.
+MESSAGE_OVERFLOW = encode(
+    {
+        "error": {
+            "message": "This model's maximum context length is 16384 tokens. "
+            "However, you requested 17409 tokens (17409 in the messages, 0 in the "
+            "completion). Please reduce the length of the messages or completion.",
+            "type": "invalid_request_error",
+            "param": None,
+            "code": "invalid_request_error",
+        }
+    }
+)
+DEVICE_MESSAGE_OVERFLOW = encode(
+    {
+        "error": {
+            "message": "This model's maximum context length is 16384 tokens. "
+            "However, your prompt contains at least 16385 input tokens, which exceeds "
+            "this limit even without any output tokens. Please reduce the length of "
+            "the input prompt.",
+            "type": "BadRequestError",
+            "param": "input_tokens",
+            "code": 400,
+        }
+    }
+)
+# overflow-message is overflow in those words. In full-message the server
+# says so to every later request, the summary request included.
+MESSAGE_CASES = ("overflow-message", "full-message")
 MARKER = "# inspected once"
 PREPARE = [("prepare", f"printf '{MARKER}\\n' >> counter.py")]
 EVIDENCE = [("diff", "git diff -- counter.py"), ("test", "python3 -B test_counter.py")]
@@ -117,8 +147,9 @@ OLDER = [
     (key, f"seq 1 1400 | sed 's/^/{key} older output line /'")
     for key in ("old1", "old2")
 ]
-# One result of about 80,000 tokens, more than the whole window. Only a call of
-# Codex's shell tool can ask for that much. Skel's stops at 10,000.
+# One result of about 80,000 tokens, more than the whole window. A call of
+# Codex's shell tool asks for that much itself. Skel's gives what the profile
+# sets, and 10,000 tokens when it sets nothing.
 HUGE = {
     "cmd": "seq 1 20000 | sed 's/^/huge line /'",
     "yield_time_ms": 30000,
@@ -236,10 +267,12 @@ CASES = (
     "threshold",
     "overflow",
     "repeated",
+    *MESSAGE_CASES,
     "summary-overflow",
     "invalid-summary",
     "interrupted-summary",
     "refused-groups",
+    "wrong-calls",
     "ordered-text",
     "damaged-groups",
     "context-reset",
@@ -265,8 +298,7 @@ BLOCKED = {
     "sandbox-read-only": {"inside": ("printf x > counter.py", "counter.py")},
 }
 WRITE = {"cmd": "printf x >> sentinel"}
-# Each group pairs a valid write with a call its handler cannot parse. The
-# Chat schema accepts these numbers, so only the handler's own parser objects.
+# Each group pairs a valid write with a call that its handler cannot parse.
 REFUSED = [
     [("w1", "exec_command", WRITE), ("r1", "read", {"path": "a", "offset": -1})],
     [("r2", "read", {"path": "a", "limit": 0}), ("w2", "exec_command", WRITE)],
@@ -278,12 +310,13 @@ REFUSED = [
         ("w4", "exec_command", WRITE),
         ("e4", "exec_command", {**WRITE, "yield_time_ms": -5}),
     ],
-]
-# Chat stops the turn for calls outside its catalog or schema.
-REFUSED_RESPONSES = [
     [("w5", "exec_command", WRITE), ("r5", "read", {"path": None})],
     [("w6", "exec_command", WRITE), ("u6", "not_a_tool", {})],
 ]
+
+# How many wrong calls in a row, each another one, end the turn.
+WRONG_STEPS = 8
+GO_ON = "Go on."
 
 
 def output(
@@ -469,8 +502,17 @@ def ordered_transcript(index):
     ]
 
 
-def refused_groups(server):
-    return REFUSED if server.chat else REFUSED + REFUSED_RESPONSES
+def wrong_step(chat, request, index):
+    """One wrong call too few to end the turn, twice, and then enough of them."""
+    if GO_ON in str(request):
+        return output(chat, index, "OK")
+    if index == WRONG_STEPS:
+        return step(chat, index, "", [("ran", "exec_command", WRITE)])
+    if index == 2 * WRONG_STEPS and not chat:
+        # The server can ask for another step after an answer without a call.
+        payload = output(chat, index, "Still looking.")
+        return payload.replace(b'"usage"', b'"end_turn":false,"usage"')
+    return step(chat, index, "", [(f"n{index}", "read", {"path": "a", "limit": -index})])
 
 
 def poll_step(server, request, index):
@@ -496,6 +538,8 @@ def poll_step(server, request, index):
 
 
 def overflow(server):
+    if server.case in MESSAGE_CASES:
+        return MESSAGE_OVERFLOW if server.hosted else DEVICE_MESSAGE_OVERFLOW
     return OVERFLOW if server.hosted else DEVICE_OVERFLOW
 
 
@@ -601,8 +645,7 @@ def checkpoint_step(server, request, index):
                 ),
             ),
             3: one(checkpoint_call("empty", " \n")),
-            # Chat stops the turn for a call that does not fit its schema.
-            4: one(("missing", "checkpoint", {"summary": ""} if chat else {})),
+            4: one(("missing", "checkpoint", {})),
             5: one(("large", "exec_command", LARGE)),
             # The step before the call stays whole and is over the mark.
             6: one(checkpoint_call("over")),
@@ -701,19 +744,16 @@ class RecoveryFixture(ChatFixture):
                 if case == "interrupted-summary" and first_summary(server):
                     payload = interrupted(payload)
         elif case == "refused-groups":
-            groups = refused_groups(server)
             payload = (
-                step(server.chat, index, "", groups[index - 1])
-                if index <= len(groups)
+                step(server.chat, index, "", REFUSED[index - 1])
+                if index <= len(REFUSED)
                 else output(server.chat, index, "OK")
             )
+        elif case == "wrong-calls":
+            payload = wrong_step(server.chat, request, index)
         elif case == "context-reset":
-            # Chat stops the turn for a tool outside the request's catalog.
-            tool = ("read", {"path": "notes.txt"})
-            if not server.chat:
-                tool = ("new_context", {})
             payload = (
-                step(server.chat, index, "", [("reset", *tool)])
+                step(server.chat, index, "", [("reset", "new_context", {})])
                 if index == 1
                 else output(server.chat, index, "OK")
             )
@@ -809,6 +849,7 @@ class RecoveryFixture(ChatFixture):
             (index == 4 and case != "threshold")
             or (index == 5 and case == "summary-overflow")
             or (index == 6 and case == "repeated")
+            or (index > 4 and case == "full-message")
         ):
             status = 400
             payload = overflow(server)
@@ -895,7 +936,8 @@ def configure(server, root):
     if server.case not in CHECKPOINT_CASES or server.case == "checkpoint-off":
         features.append("skel_checkpoint = false")
     if server.case in ("cut-newest", "checkpoint-rejected"):
-        # One result that is larger than Skel's shell tool gives.
+        # The call asks for the size of its one large result, as only Codex's
+        # shell tool lets it.
         features.append("skel_tools = false")
     if server.case == "checkpoint-from-step":
         features.append("skel_from_step = true")
@@ -1266,9 +1308,13 @@ def check_journal(cli, server, root, env, cwd):
     # continues like crash-complete.
     if count < 4:
         reason = "uncertain tool outcome"
+        # The refusal names the calls that were recorded and have no result.
+        unfinished = ["exec_command"] * (min(count, 2) - max(count - 2, 0))
+        named = f"No result was recorded for {', '.join(unfinished)}."
         require(
             resumed.returncode == 1
             and reason in resumed.stderr
+            and named in resumed.stderr
             and not resumed.stdout
             and len(server.attempts) == attempts
             and path.read_bytes() == original,
@@ -1429,8 +1475,9 @@ def check_poll_resume(cli, server, root, env, cwd):
 
     thread = run(PROMPT, flags=("-C", "../project"))
     require(len(server.requests) == 2, "patch request count", server.case)
-    run("Continue.", thread, (), "original project directory")
-    run("Continue.", thread, ("--cd", cwd.parent), "original project directory")
+    belongs = f"session {thread} belongs to "
+    run("Continue.", thread, (), belongs)
+    run("Continue.", thread, ("--cd", cwd.parent), belongs)
     run("Continue.", thread, ("--cd", cwd / "counter.py"), "must name a directory")
     run("Continue.", thread, ("--cd", "missing"), "resolve --cd")
     (path,) = (root / "home/sessions").rglob("*.jsonl")
@@ -1485,7 +1532,6 @@ def check_poll_resume(cli, server, root, env, cwd):
 
 def check_refused_groups(cli, server, root, env, cwd):
     before = snapshot(cwd.parent)
-    groups = refused_groups(server)
 
     def run(prompt, thread=None):
         proc = subprocess.run(
@@ -1510,8 +1556,8 @@ def check_refused_groups(cli, server, root, env, cwd):
     thread = run("Check the groups.")
     results = results_for(server.requests[-1])
     require(
-        len(server.requests) == len(groups) + 1
-        and [key for key, _ in results] == [key for g in groups for key, _, _ in g]
+        len(server.requests) == len(REFUSED) + 1
+        and [key for key, _ in results] == [key for g in REFUSED for key, _, _ in g]
         and all("No call in this group ran" in text for _, text in results)
         and all(("another call" in text) == (key[0] == "w") for key, text in results),
         "refused group results",
@@ -1527,10 +1573,58 @@ def check_refused_groups(cli, server, root, env, cwd):
     )
     require(
         run("Confirm what happened.", thread) == thread
-        and len(server.requests) == len(groups) + 2
+        and len(server.requests) == len(REFUSED) + 2
         and results_for(server.requests[-1]) == results,
         "refused group replay",
         server.case,
+    )
+
+
+def check_wrong_calls(cli, server, root, env, cwd):
+    def run(prompt, thread=None):
+        proc = subprocess.run(
+            cli.args(prompt, resume=thread),
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=40,
+            check=False,
+        )
+        events = list(map(json.loads, proc.stdout.splitlines()))
+        return proc.returncode, events, proc.stderr[-500:] + proc.stdout[-800:]
+
+    status, events, detail = run("Look around.")
+    # Chat has no way to ask for a step after a plain answer.
+    count = (2 if server.chat else 3) * WRONG_STEPS
+    require(
+        status == 1
+        and len(server.requests) == count
+        and events[-1]["type"] == "turn.failed"
+        and "For eight steps in a row" in events[-1]["data"]["message"]
+        and [e["type"] for e in events].count("command.started") == 1,
+        "wrong calls not stopped",
+        f"{len(server.requests)} requests: {detail}",
+    )
+    # The last answer was billed too.
+    (path,) = (root / "home/sessions").rglob("*.jsonl")
+    totals = [
+        record["payload"]["info"]["total_token_usage"]["total_tokens"]
+        for record in map(json.loads, path.read_text().splitlines())
+        if record["type"] == "event_msg" and record["payload"]["type"] == "token_count"
+    ]
+    require(totals[-1] == 101 * count, "usage of the last answer lost", totals[-3:])
+    # Every call has its answer, so the session goes on when it is asked to.
+    status, events, detail = run(GO_ON, events[0]["data"]["thread_id"])
+    results = results_for(server.requests[-1])
+    require(
+        status == 0
+        and events[-1]["type"] == "turn.completed"
+        and len(server.requests) == count + 1
+        and len(results) == (count if server.chat else count - 1),
+        "resume after wrong calls",
+        detail,
     )
 
 
@@ -1590,7 +1684,7 @@ def check_context_reset(cli, server, root, env, cwd):
     results = results_for(server.requests[-1])
     require(
         [key for key, _ in results] == ["reset"]
-        and (server.chat or "unsupported call" in results[0][1]),
+        and "unsupported call" in results[0][1],
         "context reset result",
         str(results)[-500:],
     )
@@ -2178,9 +2272,7 @@ def check_checkpoint(cli, server, root, env, cwd):
             "write": STANDALONE,
             "empty": REJECTED
             + "the summary is empty. Write the summary in the `summary` argument.",
-            "missing": REJECTED + "the summary is empty."
-            if server.chat
-            else "checkpoint: missing parameter `summary`; parameters: summary (required)",
+            "missing": "checkpoint: missing parameter `summary`; parameters: summary (required)",
         }
         for key, text in expected.items():
             require(
@@ -2547,6 +2639,8 @@ def check(cli, server, case, root):
         return check_journal(cli, server, root, env, cwd)
     if case == "refused-groups":
         return check_refused_groups(cli, server, root, env, cwd)
+    if case == "wrong-calls":
+        return check_wrong_calls(cli, server, root, env, cwd)
     if case == "context-reset":
         return check_context_reset(cli, server, root, env, cwd)
     if case == "ordered-text":
@@ -2643,17 +2737,18 @@ def check(cli, server, case, root):
         )
         return
     thread = run(TASK)
-    hosted_overflow = server.remote and case == "overflow"
+    hosted_overflow = server.remote and case in ("overflow", "overflow-message")
     # A failed summary ends the turn after native remote compaction. On the
     # stateless routes the fallback masks older results instead.
     summary_failure = case in (
         "summary-overflow",
         "invalid-summary",
         "interrupted-summary",
+        "full-message",
     )
     rejected = server.remote and summary_failure
     masked = summary_failure and not server.remote
-    failure = hosted_overflow or rejected or case == "repeated"
+    failure = hosted_overflow or rejected or case in ("repeated", "full-message")
     require(run(LATE, thread, failure) == thread, "resume", case)
     requests = server.requests
     if case == "estimate":
@@ -2761,6 +2856,16 @@ def check(cli, server, case, root):
             and evidence(request, server.chat, compacted=True) == group,
             "compacted replay",
             case,
+        )
+    if case == "full-message":
+        # A server that stays full costs each later turn one pass and ends it.
+        count = len(requests)
+        require(run("Confirm the findings.", thread, True) == thread, "resume", case)
+        later = [is_summary(server, r) for r in requests[count:]]
+        require(
+            0 < len(later) <= 3 and sum(later) <= 1,
+            "full server stop",
+            f"{len(later)} requests, {sum(later)} summaries",
         )
     if case == "threshold":
         check_damaged_checkpoint(cli, server, env, cwd, thread, path)
@@ -2880,7 +2985,8 @@ def run_suite(cli, args, parser):
             cases = tuple(
                 case
                 for case in CASES
-                if case not in ("repeated", "no-headers", *FALLBACK_CASES)
+                if case
+                not in ("repeated", "full-message", "no-headers", *FALLBACK_CASES)
             )
         if args.case:
             if args.case not in cases:

@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use codex_protocol::models::ContentItem;
+use codex_protocol::models::ContentItemProvenance;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::protocol::ENVIRONMENT_CONTEXT_OPEN_TAG;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::strip_user_message_prefix;
 use futures::FutureExt;
@@ -133,6 +135,11 @@ async fn ripgrep_rollout_paths(
     }
 
     let mut command = Command::from(codex_utils_process::background_command(rg_command));
+    // The person's own configuration is for their searches: it can colour the paths, leave large
+    // files out or add lines around a match, none of which this reader expects.
+    command.arg("--no-config");
+    // A write that a crash cut short can leave NULs, for which ripgrep would pass over the file.
+    command.arg("--text");
     // A NUL-only file listing does not flush through ripgrep's line buffer. A one-match
     // count adds a newline after each NUL-delimited path and still stops at the first hit.
     command.args(["--count", "--max-count", "1", "--null"]);
@@ -168,7 +175,13 @@ async fn ripgrep_rollout_paths(
         .stderr
         .take()
         .ok_or_else(|| io::Error::other("missing ripgrep stderr"))?;
-    let mut sink = tokio::io::sink();
+    // The start of what it says names the file it could not read. The rest is only drained.
+    let read_stderr = async {
+        let mut said = Vec::new();
+        (&mut stderr).take(4096).read_to_end(&mut said).await?;
+        tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await?;
+        Ok(said)
+    };
     let read_paths = async {
         let mut paths = HashSet::new();
         let mut record = Vec::new();
@@ -200,7 +213,7 @@ async fn ripgrep_rollout_paths(
         }
         Ok::<_, io::Error>(paths)
     };
-    let (paths, stderr_bytes, status) = tokio::select! {
+    let (paths, stderr, status) = tokio::select! {
         biased;
         () = &mut *cancelled => {
             // Cancellation completes only after ripgrep is reaped.
@@ -209,16 +222,18 @@ async fn ripgrep_rollout_paths(
             return Err(search_cancelled());
         }
         result = async {
-            tokio::try_join!(read_paths, tokio::io::copy(&mut stderr, &mut sink), child.wait())
+            tokio::try_join!(read_paths, read_stderr, child.wait())
         } => result?,
     };
     if !status.success() {
-        if status.code() == Some(1) && stderr_bytes == 0 {
+        if status.code() == Some(1) && stderr.is_empty() {
             return Ok(Some(HashSet::new()));
         }
+        let stderr = String::from_utf8_lossy(&stderr);
         return Err(io::Error::other(format!(
-            "ripgrep rollout search failed under {}",
-            root.display()
+            "ripgrep rollout search failed under {}: {}",
+            root.display(),
+            stderr.lines().next().unwrap_or("it did not say why")
         )));
     }
 
@@ -260,10 +275,10 @@ async fn scan_plain_rollout_matches(
     let json_search_term = case_insensitive_literal_regex(json_search_term)?;
 
     while let Some(dir) = dirs.pop() {
-        let mut entries = match tokio::fs::read_dir(dir).await {
+        let mut entries = match tokio::fs::read_dir(&dir).await {
             Ok(entries) => entries,
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(err),
+            Err(err) => return Err(could_not_read(&dir, err)),
         };
         while let Some(entry) = entries.next_entry().await? {
             let path = entry.path();
@@ -281,7 +296,8 @@ async fn scan_plain_rollout_matches(
             if rollout_file.is_compressed() {
                 continue;
             }
-            if rollout_contains(rollout_file.path(), &json_search_term).await? {
+            let contains = rollout_contains(rollout_file.path(), &json_search_term).await;
+            if contains.map_err(|err| could_not_read(rollout_file.path(), err))? {
                 let path = rollout_file.into_path();
                 report_candidate(&mut progress, RolloutSearchCandidate { path: path.clone() });
                 matches.insert(path);
@@ -290,6 +306,10 @@ async fn scan_plain_rollout_matches(
     }
 
     Ok(matches)
+}
+
+fn could_not_read(path: &Path, err: io::Error) -> io::Error {
+    io::Error::new(err.kind(), format!("{}: {err}", path.display()))
 }
 
 async fn rollout_contains(path: &Path, search_term: &Regex) -> io::Result<bool> {
@@ -346,12 +366,29 @@ fn conversation_text_from_item(item: &RolloutItem) -> Option<String> {
             }
         }
         RolloutItem::ResponseItem(ResponseItemEnvelope {
-            item: ResponseItem::Message { role, content, .. },
+            item:
+                ResponseItem::Message {
+                    role,
+                    content,
+                    internal_chat_message_metadata_passthrough: metadata,
+                    ..
+                },
             ..
         }) => {
+            // The harness also writes with the user's role: the folder, the shell, AGENTS.md.
+            // Nobody said that, and every thread has it.
+            let sources = metadata
+                .as_ref()
+                .and_then(|metadata| metadata.content_item_metadata.as_deref())
+                .filter(|sources| sources.len() == content.len());
             let text = content
                 .iter()
-                .filter_map(content_item_text)
+                .enumerate()
+                .filter(|(at, item)| {
+                    role != "user"
+                        || said_by_user(sources.map(|sources| &sources[*at].provenance), item)
+                })
+                .filter_map(|(_, item)| content_item_text(item))
                 .collect::<Vec<_>>()
                 .join(" ");
             if text.trim().is_empty() || (role != "user" && role != "assistant") {
@@ -373,6 +410,23 @@ fn conversation_text_from_item(item: &RolloutItem) -> Option<String> {
         | RolloutItem::SecurityRiskScore(_)
         | RolloutItem::TokenUsageRecord(_)
         | RolloutItem::WorldState(_) => None,
+    }
+}
+
+/// Whether a part of a message with the user's role is what the user wrote.
+fn said_by_user(provenance: Option<&ContentItemProvenance>, item: &ContentItem) -> bool {
+    match provenance {
+        Some(ContentItemProvenance::User) => true,
+        // History from before parts said where they came from: the harness's are known by how
+        // they begin.
+        Some(ContentItemProvenance::Unknown) | None => {
+            !content_item_text(item).is_some_and(|text| {
+                let text = text.trim_start();
+                text.starts_with(ENVIRONMENT_CONTEXT_OPEN_TAG)
+                    || text.starts_with("# AGENTS.md instructions")
+            })
+        }
+        Some(_) => false,
     }
 }
 

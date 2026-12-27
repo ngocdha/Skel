@@ -12,9 +12,11 @@ use tokio_util::sync::CancellationToken;
 
 const MAX_READ_FILE_BYTES: u64 = 512 * 1024 * 1024;
 
+/// `private` is what the caller may not read, checked against the file that was opened.
 pub(super) async fn read_file(
     path: AbsolutePathBuf,
     options: ReadFileOptions,
+    private: Vec<std::path::PathBuf>,
 ) -> io::Result<Vec<u8>> {
     let cancelled = CancellationToken::new();
     let _cancel_on_drop = cancelled.clone().drop_guard();
@@ -27,6 +29,7 @@ pub(super) async fn read_file(
         } else {
             no_follow::open_file(path.as_path())?
         };
+        crate::local_file_system::refuse_private_file(&file, &private)?;
         let metadata = file.metadata()?;
         if metadata.len() > MAX_READ_FILE_BYTES {
             return Err(file_too_large_error());

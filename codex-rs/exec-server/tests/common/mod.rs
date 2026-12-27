@@ -80,11 +80,6 @@ fn dispatch() -> Option<TestBinaryDispatchGuard> {
 
 #[cfg(test)]
 pub(crate) fn current_test_binary_helper_paths() -> anyhow::Result<(PathBuf, Option<PathBuf>)> {
-    #[cfg(target_env = "musl")]
-    if option_env!("BAZEL_PACKAGE").is_some() {
-        let helper = codex_utils_cargo_bin::find_resource!("exec-server-test-helper")?;
-        return Ok((helper.clone(), Some(helper)));
-    }
     let current_exe = env::current_exe()?;
     let codex_linux_sandbox_exe = if cfg!(target_os = "linux") {
         TEST_BINARY_DISPATCH_GUARD

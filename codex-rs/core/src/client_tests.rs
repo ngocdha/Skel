@@ -3192,3 +3192,113 @@ async fn inference_tools_changes_follow_full_specs_across_turns() {
         );
     }
 }
+
+/// A stream that Skel holds until it is whole, as every Skel route does.
+async fn held_response(
+    events: impl futures::Stream<Item = std::result::Result<ResponseEvent, ApiError>>
+    + Unpin
+    + Send
+    + 'static,
+) -> super::SamplingStream {
+    let (session, turn, _events) =
+        crate::session::tests::make_session_and_context_with_auth_and_config_and_rx(
+            CodexAuth::create_dummy_chatgpt_auth_for_testing(),
+            Vec::new(),
+            |config| {
+                config.response_process_mode =
+                    codex_config::config_toml::ResponseProcessMode::AfterCompleteResponse;
+            },
+        )
+        .await;
+    super::map_response_events(
+        /*upstream_request_id*/ None,
+        events,
+        test_session_telemetry(),
+        InferenceTraceAttempt::disabled(),
+        &test_model_client(SessionSource::Cli).state,
+        /*last_response_tx*/ None,
+        super::ResponseDelivery::new(
+            &mut None,
+            Some((session, turn)),
+            /*wait_for_output*/ false,
+        ),
+    )
+}
+
+fn completed(response_id: &str) -> ResponseEvent {
+    ResponseEvent::Completed {
+        response_id: response_id.into(),
+        token_usage: None,
+        usage_metadata: None,
+        reasoning_removals: None,
+        end_turn: None,
+        engine_timing: None,
+    }
+}
+
+#[tokio::test]
+async fn a_held_answer_of_seventy_thousand_deltas_arrives_whole_and_only_once_complete()
+-> anyhow::Result<()> {
+    const DELTAS: usize = 70_000;
+    let text = "w ".repeat(DELTAS);
+    let (tx, rx) = tokio::sync::mpsc::channel(DELTAS + 3);
+    tx.send(Ok(ResponseEvent::OutputItemAdded(output_message("1", ""))))
+        .await?;
+    for _ in 0..DELTAS {
+        tx.send(Ok(ResponseEvent::OutputTextDelta("w ".into())))
+            .await?;
+    }
+    tx.send(Ok(ResponseEvent::OutputItemDone(output_message(
+        "1", &text,
+    ))))
+    .await?;
+    let events = futures::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|event| (event, rx))
+    });
+    let mut stream = held_response(events.boxed()).await;
+
+    // Nothing of a response is handed on before all of it came.
+    let early = tokio::time::timeout(Duration::from_millis(300), stream.next()).await;
+    let early = early.map(|item| item.map(|item| item.event));
+    assert!(early.is_err(), "released before completion: {early:?}");
+
+    tx.send(Ok(completed("response"))).await?;
+    drop(tx);
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        events.push(event.event?);
+    }
+    assert_eq!(events.len(), 4, "{:?}", &events[..events.len().min(4)]);
+    assert!(matches!(&events[0], ResponseEvent::OutputItemAdded(_)));
+    assert!(matches!(&events[1], ResponseEvent::OutputTextDelta(held) if *held == text));
+    assert!(
+        matches!(&events[2], ResponseEvent::OutputItemDone(item) if *item == output_message("1", &text))
+    );
+    assert!(matches!(&events[3], ResponseEvent::Completed { .. }));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_response_too_large_to_hold_ends_incomplete_and_hands_nothing_on() -> anyhow::Result<()> {
+    // Events that do not join, one more than can be held.
+    let events = (0..=65_535).map(|_| Ok(ResponseEvent::Created { response_id: None }));
+    let mut stream =
+        held_response(futures::stream::iter(events).chain(futures::stream::pending())).await;
+
+    let error = match stream.next().await.map(|item| item.event) {
+        Some(Err(error)) => error,
+        other => anyhow::bail!("expected the failure first, got {other:?}"),
+    };
+    assert!(
+        matches!(
+            error.details(),
+            CodexErrorDetails::ResponseIncomplete(incomplete)
+                if incomplete.reason.contains("too large to hold")
+        ),
+        "{error:?}"
+    );
+    // An incomplete response ends the turn. A broken stream would be requested again.
+    assert!(crate::responses_retry::is_terminal_sampling_outcome(&error));
+    assert!(stream.next().await.is_none());
+    Ok(())
+}

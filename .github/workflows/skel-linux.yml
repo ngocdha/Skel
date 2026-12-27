@@ -44,6 +44,18 @@ jobs:
       - id: changes
         run: python3 scripts/ci_changes.py
 
+  # For every pull request, as prose is what breaks links. It takes seconds and builds nothing.
+  links:
+    name: Links in the documents
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the links
+        run: python3 scripts/check_links.py
+
   # The suite in parts, each on a machine of its own. A part must not count on
   # what another one built.
   fixtures:
@@ -151,7 +163,7 @@ jobs:
   # takes for a pass, also when they were skipped because something broke.
   result:
     name: CI result
-    needs: [changes, fixtures, crates, sandbox, core, integration]
+    needs: [changes, links, fixtures, crates, sandbox, core, integration]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -163,5 +175,6 @@ jobs:
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
           jq -e 'def want($run): if $run == "false" then "skipped" else "success" end;
             want(.changes.outputs.suite) as $suite | want(.changes.outputs.core) as $core
-            | .changes.result == "success" and .integration.result == $core
-              and all(del(.changes, .integration)[]; .result == $suite)' <<<"$NEEDS"
+            | .changes.result == "success" and .links.result == "success"
+              and .integration.result == $core
+              and all(del(.changes, .links, .integration)[]; .result == $suite)' <<<"$NEEDS"

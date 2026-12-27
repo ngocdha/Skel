@@ -2,6 +2,7 @@
 //! prompt for every model, unless the user supplied their own instructions.
 use codex_core_api::Config;
 use codex_core_api::Feature;
+use codex_history::RolloutItem;
 use codex_protocol::models::BaseInstructionsProvenance;
 
 const TEMPLATE: &str = include_str!("prompt.md");
@@ -41,11 +42,29 @@ pub(crate) fn apply(config: &mut Config, unattended: bool) {
     config.base_instructions_provenance = Some(BaseInstructionsProvenance::Custom);
 }
 
+/// Removes recorded custom instructions from a session to resume. Core would go on with them where
+/// the settings name none now, and they may be a file that a project once had Skel read. The
+/// settings alone decide, as at a new start.
+pub(crate) fn forget_custom(history: &mut [RolloutItem]) {
+    for item in history {
+        if let RolloutItem::SessionMeta(line) = item {
+            line.meta.base_instructions.take_if(|own| {
+                !matches!(
+                    own.provenance,
+                    Some(BaseInstructionsProvenance::Model { .. })
+                )
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use codex_core_api::AbsolutePathBuf;
     use codex_core_api::Arg0DispatchPaths;
+    use codex_protocol::models::BaseInstructions;
+    use codex_protocol::protocol::SessionMetaLine;
 
     async fn load(profile: &str) -> anyhow::Result<Config> {
         let temp = tempfile::tempdir()?;
@@ -93,6 +112,34 @@ mod tests {
             Some("My own instructions.")
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_resumed_session_forgets_custom_instructions() {
+        let model = BaseInstructionsProvenance::Model {
+            model: "fixture".into(),
+        };
+        for (provenance, kept) in [
+            (Some(model), true),
+            (Some(BaseInstructionsProvenance::Custom), false),
+            // An older version did not record where they came from.
+            (None, false),
+        ] {
+            let mut line = SessionMetaLine {
+                meta: Default::default(),
+                git: None,
+            };
+            line.meta.base_instructions = Some(BaseInstructions {
+                text: "made-up secret".into(),
+                provenance,
+            });
+            let mut history = [RolloutItem::SessionMeta(Box::new(line))];
+            forget_custom(&mut history);
+            let [RolloutItem::SessionMeta(line)] = &history else {
+                panic!("{history:?}");
+            };
+            assert_eq!(line.meta.base_instructions.is_some(), kept);
+        }
     }
 
     #[test]

@@ -3786,7 +3786,7 @@ async fn skel_tools_cuts_exec_output_on_lines_and_collapses_progress() -> Result
     // 2003 lines: HEAD, the progress line, 2000 numbered lines and TAIL. The
     // sandbox is off, so the whole collapsed output is saved and named.
     let output_text = output.output.as_str();
-    let marker = r"\[… lines (\d+)-(\d+) of 2003 omitted; full output: (\S+\.txt)\. Read it from offset=(\d+) or search it with rg -n …\]";
+    let marker = r"\[… lines (\d+)-(\d+) of 2003 omitted; full output: (\S+\.txt)\. Read it with offset=(\d+) limit=(\d+) or search it with rg -n …\]";
     assert_regex_match(
         &format!(r"(?s)^HEAD\n100%\n(?:LINE-\d{{4}}\n)*{marker}\n(?:LINE-\d{{4}}\n)+TAIL\n$"),
         output_text,
@@ -3800,6 +3800,7 @@ async fn skel_tools_cuts_exec_output_on_lines_and_collapses_progress() -> Result
     let first: usize = captures[1].parse()?;
     let last: usize = captures[2].parse()?;
     assert_eq!(captures[4].parse::<usize>()?, first);
+    assert_eq!(captures[5].parse::<usize>()?, last - first + 1);
 
     // The saved file is the thread's, holds the collapsed output, and its line
     // `first` is the first line the model did not see.
@@ -3892,6 +3893,73 @@ async fn skel_tools_collapses_progress_in_wait_command_output() -> Result<()> {
     let poll_output = outputs.get(poll_call_id).expect("missing poll output");
     assert_eq!(poll_output.exit_code, Some(0));
     assert_eq!(poll_output.output, "100%\nready\n");
+
+    Ok(())
+}
+
+/// Skel: a limit that the profile sets holds above the default of 10,000 tokens, both for a
+/// command's first result and for one that `wait_command` returns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_results_follow_a_profile_limit_above_the_default() -> Result<()> {
+    skip_if_target_windows!(Ok(()), "uses a POSIX-only command fixture");
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+
+    let server = start_mock_server().await;
+    let mut builder = test_codex().with_config(|config| {
+        config
+            .features
+            .enable(Feature::SkelTools)
+            .expect("enable skel tools");
+        config.tool_output_token_limit = Some(20_000);
+    });
+    let test = builder.build_with_auto_env(&server).await?;
+
+    // 60,000 bytes: more than 10,000 tokens and less than 20,000.
+    let print = "seq -f 'LINE-%04g' 1 6000";
+    let whole: String = (1..=6000).map(|line| format!("LINE-{line:04}\n")).collect();
+    let calls = [
+        (
+            "exec_command",
+            json!({"cmd": print, "yield_time_ms": 10_000}),
+        ),
+        (
+            "exec_command",
+            json!({"cmd": format!("sleep 1; {print}"), "yield_time_ms": 250}),
+        ),
+        ("wait_command", json!({"session_id": 1001, "wait": 10_000})),
+    ];
+    let mut responses = Vec::new();
+    for (index, (tool, args)) in calls.iter().enumerate() {
+        responses.push(sse(vec![
+            ev_response_created(&format!("resp-{index}")),
+            ev_function_call(&format!("call-{index}"), tool, &args.to_string()),
+            ev_completed(&format!("resp-{index}")),
+        ]));
+    }
+    responses.push(sse(vec![
+        ev_assistant_message("msg-1", "done"),
+        ev_completed("resp-done"),
+    ]));
+    let request_log = mount_sse_sequence(&server, responses).await;
+
+    submit_unified_exec_turn(&test, "print a lot", PermissionProfile::Disabled).await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+
+    let bodies = request_log
+        .requests()
+        .into_iter()
+        .map(|request| request.body_json())
+        .collect::<Vec<_>>();
+    let outputs = collect_tool_outputs(&bodies)?;
+    for call_id in ["call-0", "call-2"] {
+        let output = outputs.get(call_id).expect("missing output");
+        assert_eq!(output.output.len(), whole.len(), "{call_id}");
+        assert!(output.output == whole, "{call_id}");
+    }
 
     Ok(())
 }

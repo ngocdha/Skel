@@ -79,12 +79,12 @@ async fn managed_sqlite_home_preserves_configured_log_dir() -> std::io::Result<(
         let config = load_with_enterprise_requirement(&home, requirements).await?;
         assert_eq!(
             (
-                config.sqlite.logs_db_path().parent(),
+                config.sqlite.home(),
                 config.log_dir.as_path(),
                 config.configured_log_dir(),
             ),
             (
-                Some(state.as_path()),
+                state.as_path(),
                 diagnostics.as_path(),
                 Some(diagnostics.as_path()),
             ),
@@ -1480,14 +1480,8 @@ enabled = false
     );
     assert_eq!(config.log_dir, required_log_dir);
     assert_eq!(
-        (
-            config.sqlite.logs_db_path().parent(),
-            config.configured_log_dir(),
-        ),
-        (
-            Some(required_sqlite_home.as_path()),
-            Some(required_log_dir.as_path())
-        ),
+        config.configured_log_dir(),
+        Some(required_log_dir.as_path())
     );
     assert_eq!(config.model_catalog, Some(catalog));
     assert!(!config.check_for_update_on_startup);

@@ -31,6 +31,10 @@ pub fn failure(text: &str, cause: Cause, session: &Session, kept: bool) -> Strin
             format!("No answer from {host}"),
             format!("Start the server. {again}"),
         ),
+        Cause::NoAnswer if session.nearby => (
+            format!("No answer from {host}"),
+            format!("Start the server, or check the network. {again}"),
+        ),
         Cause::NoAnswer => (
             format!("No answer from {host}"),
             format!("Check the network. {again}"),
@@ -80,9 +84,14 @@ pub fn failure(text: &str, cause: Cause, session: &Session, kept: bool) -> Strin
 /// Why a session did not start, where the engine's own words speak of its insides.
 pub fn not_started(why: &str) -> String {
     if why.contains("uncertain tool outcome") {
-        return "It ended while a command waited or ran, and Skel cannot tell what came of that. So \
-                it does not go on from there: look at the folder, then start a new session."
-            .into();
+        let plain = "It ended while a command waited or ran, and Skel cannot tell what came of \
+                     that. So it does not go on from there: look at the folder, then start a new \
+                     session.";
+        // The engine names the calls and, for a patch, its files.
+        return match why.find("No result was recorded for") {
+            Some(calls) => format!("{plain} {}", why[calls..].trim_end()),
+            None => plain.into(),
+        };
     }
     if why.contains("filesystem policy excluding its login") {
         return "From this folder the profile could read Claude Code's login. Choose a project's \
@@ -136,6 +145,14 @@ pub fn command(text: &str) -> Option<&str> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     (named && !Path::new(first).exists()).then_some(first)
+}
+
+/// Whether every word of `filter` is in one of `texts`, in capitals or not. A filter without a word
+/// finds everything.
+pub fn found(filter: &str, texts: &[&str]) -> bool {
+    let texts: Vec<String> = texts.iter().map(|own| own.to_lowercase()).collect();
+    let mut words = filter.split_whitespace().map(str::to_lowercase);
+    words.all(|word| texts.iter().any(|own| own.contains(&word)))
 }
 
 /// How long ago something was, briefly.
@@ -210,6 +227,17 @@ mod tests {
             assert!(!said.contains("ctrl") && !said.contains('/'), "{said}");
             assert!(!said.contains('\u{202e}'), "{said}");
         }
+        let nearby = Session {
+            route: "192.168.1.20:8080 · your network, not encrypted".into(),
+            nearby: true,
+            plain: true,
+            ..session.clone()
+        };
+        let none = failure("x", Cause::NoAnswer, &nearby, true);
+        assert!(
+            none.starts_with("No answer from 192.168.1.20:8080\nStart the server, or check"),
+            "{none}"
+        );
         assert_eq!(failure("why", Cause::Other, &session, false), "why");
         assert!(failure("why", Cause::Other, &session, true).contains("go on"));
         assert!(!failure("ctrl+c", Cause::Full, &session, true).contains("ctrl"));
@@ -224,6 +252,11 @@ mod tests {
     fn a_session_that_does_not_start_says_why_in_plain_words() {
         let own = "Fatal error: cannot safely resume: uncertain tool outcome: inspect the tree";
         assert!(not_started(own).contains("cannot tell what came of that"));
+        assert!(not_started(own).ends_with("then start a new session."));
+        let named = format!("{own}. No result was recorded for apply_patch (src/a.rs).\n");
+        let shown = not_started(&named);
+        assert!(shown.contains("cannot tell what came of that"));
+        assert!(shown.ends_with("session. No result was recorded for apply_patch (src/a.rs)."));
         assert!(not_started("the session is open elsewhere; leave it").contains("another window"));
         let own = "Claude Code requires a filesystem policy excluding its login in ~/.claude";
         assert!(not_started(own).contains("Choose a project's folder"));
@@ -266,6 +299,29 @@ mod tests {
         ] {
             assert_eq!(command(text), own, "{text}");
         }
+    }
+
+    #[test]
+    fn a_filter_finds_what_has_every_word_of_it() {
+        let texts = ["Fix the Parser's tests", "~/Work/skel", "deepseek-flash"];
+        for (filter, there) in [
+            ("", true),
+            ("  \t ", true),
+            ("parser", true),
+            ("PARSER fix", true),
+            ("fix  flash\twork", true),
+            ("~/work/sk", true),
+            ("ser's", true),
+            ("parser website", false),
+            ("fixes", false),
+            // A word is in one of them whole, and not half in one and half in the next.
+            ("testswork", false),
+            ("tests ~", true),
+        ] {
+            assert_eq!(found(filter, &texts), there, "{filter:?}");
+        }
+        assert!(found("ÄRGER é", &["ärger", "É"]));
+        assert!(found("", &[]) && !found("a", &[]));
     }
 
     #[test]

@@ -21,7 +21,11 @@ CALLS = [
     ("read", {"path": "where.txt"}),
     ("apply_patch", {"patch": PATCH}),
     ("exec_command", {"cmd": "cat where.txt"}),
+    # The key file of the Skel on the other machine.
+    ("exec_command", {"cmd": "cat ../far-home/.env 2>&1"}),
+    ("read", {"path": "key-link"}),
 ]
+KEY = "fake-key-of-the-other-machine"
 
 
 class Model(BaseHTTPRequestHandler):
@@ -75,8 +79,14 @@ def main():
         home, here, there, far = (root / n for n in ("home", "project", "there", "far-home"))
         for folder in (home, here, there, far):
             folder.mkdir()
+        for project in (here, there):
+            (project / ".git").mkdir()
         (here / "where.txt").write_text("here\n")
         (there / "where.txt").write_text("there\n")
+        (far / ".env").write_text(f"REMOTE_FIXTURE_KEY={KEY}\n")
+        # Skel reads the second one itself, as project instructions.
+        for link in ("key-link", "AGENTS.md"):
+            (there / link).symlink_to(far / ".env")
         binary = shutil.copy2(args.binary, root / "skel")
         (home / "p.config.toml").write_text(
             'model = "fixture"\nmodel_provider = "own"\napproval_policy = "never"\n'
@@ -110,11 +120,19 @@ def main():
         require("there" in results[0] and "ran-devbox" in results[0], "command", said)
         require("there" in results[1], "read", said)
         require("edited" in results[3], "patch", said)
+        require("Permission denied" in results[4], "key file by command", said)
+        # The executor's refusal comes back without its kind.
+        require(results[5].startswith("read: "), "key file by read", said)
+        require(KEY not in json.dumps(server.requests), "key file sent", said)
+        require("Skipped project instructions" in proc.stderr, "warning", proc.stderr)
         require((there / "where.txt").read_text() == "edited\n", "remote file", said)
         require((here / "where.txt").read_text() == "here\n", "local file changed", said)
         print(json.dumps({"case": "remote", "passed": True}), flush=True)
 
-        thread = json.loads(proc.stdout.splitlines()[0])["data"]["thread_id"]
+        started = json.loads(proc.stdout.splitlines()[0])["data"]
+        # Only the other machine's sandbox counts, and this one did not check it.
+        require("sandbox" not in started, "sandbox of another machine", str(started))
+        thread = started["thread_id"]
         count = len(server.requests)
         table.rename(home / "away.toml")
         proc = run("resume", thread, "Go on.")
@@ -130,12 +148,34 @@ def main():
         require((there / "where.txt").read_text() == "edited\n", "resumed patch")
         print(json.dumps({"case": "resume", "passed": True}), flush=True)
 
+        # The Skel there resolves the links of project instructions.
+        (root / "far-key").write_text("outside-marker")
+        (there / "notes").mkdir()
+        (there / "notes/agents.md").write_text("inside-marker")
+        for target, sent in ((root / "far-key", False), ("notes/agents.md", True)):
+            (there / "AGENTS.md").unlink()
+            (there / "AGENTS.md").symlink_to(target)
+            (there / "where.txt").write_text("there\n")
+            server.requests.clear()
+            proc = run("exec", "Go.")
+            require(proc.returncode == 0, "linked instructions", proc.stderr)
+            said = json.dumps(server.requests)
+            require("outside-marker" not in said, "outside file sent", said[:3000])
+            require(("inside-marker" in said) == sent, "linked instructions", said[:3000])
+            require(
+                ("they lead outside the project" in proc.stderr) != sent,
+                "warning", proc.stderr,
+            )
+        print(json.dumps({"case": "linked instructions", "passed": True}), flush=True)
+
         # An environment that is there and not the default changes nothing.
         table.write_text('default = "local"\n' + remote)
         (here / "where.txt").write_text("there\n")
         (there / "where.txt").write_text("untouched\n")
         proc = run("exec", "Go.")
         require(proc.returncode == 0, "local run", proc.stdout[-1500:] + proc.stderr[-1500:])
+        started = json.loads(proc.stdout.splitlines()[0])["data"]
+        require(started.get("sandbox") == "ok", "sandbox of this machine", str(started))
         require((here / "where.txt").read_text() == "edited\n", "local patch", proc.stdout[-800:])
         require((there / "where.txt").read_text() == "untouched\n", "remote file changed")
         print(json.dumps({"case": "local default", "passed": True}), flush=True)

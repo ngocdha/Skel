@@ -33,6 +33,25 @@ const VERSION: u32 = 3;
 const PLACE: &str = "execution environment";
 /// A session without one has no tools.
 const NOWHERE: &str = "none";
+/// When a command waits for the person's yes, as a person is told of it.
+const APPROVALS: &str = "approval policy";
+/// What a profile turns on.
+const FEATURES_PART: &str = "features";
+/// The settings that are recorded as a digest, which only says that one differs.
+const SHELL: &str = "command environment";
+const TOOLS: &str = "model tools";
+const ACCOUNT: &str = "account";
+const DIGESTS: [&str; 3] = [SHELL, TOOLS, ACCOUNT];
+/// The approval policies by how much they ask, the least first. `on-failure` is in records of
+/// versions that had it. A granular policy asks for some things and refuses others unasked, so it
+/// has no place among them.
+const ASKS: [&str; 4] = ["never", "on-failure", "on-request", "untrusted"];
+/// The version of Claude Code that a session began under, for the person to know. It holds up no
+/// resume: a process of the pinned version takes over the history, which is Skel's own, and what
+/// answers is checked at its start and with every answer.
+pub const CLAUDE_CODE: &str = "Claude Code version";
+/// How the address of every Claude Code session begins. No other route has this scheme.
+const CLAUDE_CODE_SCHEME: &str = "claude-code://";
 /// The window that every unlisted model had while version 1 was written.
 const UNLISTED_WINDOW: i64 = 272_000;
 
@@ -99,7 +118,7 @@ fn parts(
         permissions.allow_login_shell,
         &shell.inherit,
         shell.ignore_default_excludes,
-        sorted(&shell.exclude),
+        sorted(crate::config::recorded_excludes(config)),
         sorted(&shell.include_only),
         shell.r#set.iter().collect::<BTreeMap<_, _>>(),
         shell.use_profile,
@@ -119,11 +138,11 @@ fn parts(
     let sockets = crate::config::allows_unix_sockets(config)?;
     Ok([
         ("project trust", trust),
-        ("approval policy", approvals),
-        ("command environment", shell),
-        ("features", features.join(" ")),
-        ("model tools", tools),
-        ("account", account),
+        (APPROVALS, approvals),
+        (SHELL, shell),
+        (FEATURES_PART, features.join(" ")),
+        (TOOLS, tools),
+        (ACCOUNT, account),
         ("allow_unix_sockets", sockets.to_string()),
         (PLACE, environment.unwrap_or(NOWHERE).into()),
     ]
@@ -131,55 +150,144 @@ fn parts(
     .into())
 }
 
+/// Whether the approval policy `now` certainly asks the person more than `before` did, both as a
+/// session records them.
+fn asks_more(before: &str, now: &str) -> bool {
+    let place = |policy: &str| {
+        let name: String = serde_json::from_str(policy).ok()?;
+        ASKS.iter().position(|own| *own == name)
+    };
+    matches!((place(before), place(now)), (Some(before), Some(now)) if now > before)
+}
+
+/// A setting as a person is told of it: a policy by its word, and a larger one by its first name.
+fn shown(value: &str) -> String {
+    use serde_json::Value;
+    match serde_json::from_str(value) {
+        Ok(Value::String(word)) => word,
+        Ok(Value::Object(own)) if own.len() == 1 => own.keys().next().cloned().unwrap_or_default(),
+        Ok(Value::Null) => NOWHERE.into(),
+        _ => value.to_string(),
+    }
+}
+
+/// What a person is told of a setting that is not what the session began with. `why` says what is
+/// wrong with a change that could have been right.
+fn changed(name: &str, before: &str, now: &str, why: &str) -> String {
+    let (mut was, mut is) = (shown(before), shown(now));
+    // Two granular policies have the same first name.
+    if was == is {
+        (was, is) = (before.into(), now.into());
+    }
+    format!("{name} (was {was}, now {is}{why})")
+}
+
+/// The features that are on `now` and were not `before`, and the other way round.
+fn switched(before: &str, now: &str) -> String {
+    let (before, now): (BTreeSet<&str>, BTreeSet<&str>) =
+        (before.split(' ').collect(), now.split(' ').collect());
+    let list = |own: &BTreeSet<&str>, other: &BTreeSet<&str>| {
+        let only: Vec<&str> = own.difference(other).copied().collect();
+        only.join(" ")
+    };
+    let sides = [
+        ("now on", list(&now, &before)),
+        ("now off", list(&before, &now)),
+    ];
+    let sides = sides.iter().filter(|(_, names)| !names.is_empty());
+    let sides: Vec<String> = sides
+        .map(|(what, names)| format!("{what}: {names}"))
+        .collect();
+    sides.join(", ")
+}
+
+/// The address of a route, and the version of Claude Code where it ends with one. Until 27 December
+/// 2026 it did, so that each new version orphaned every session of the one before.
+fn address(route: &SessionRoute) -> (&str, Option<&str>) {
+    let url = route.base_url.as_str();
+    match url.rsplit_once('/') {
+        Some((own, version)) if url.starts_with(CLAUDE_CODE_SCHEME) && is_version(version) => {
+            (own, Some(version))
+        }
+        _ => (url, None),
+    }
+}
+
+fn is_version(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_digit())
+        && text.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+}
+
+/// The version of Claude Code that the session of `saved` began under.
+pub fn claude_code(saved: &SessionRoute) -> Option<&str> {
+    let parts = saved.policy.as_ref().map(|policy| &policy.parts);
+    let own = parts.and_then(|parts| parts.get(CLAUDE_CODE));
+    let own = own.map(String::as_str).or(address(saved).1);
+    own.filter(|version| is_version(version))
+}
+
 /// Whether a session recorded with `saved` may go on with `now`, and if not, what differs. The
 /// destination has to be the same, since the whole transcript goes there. The sandbox may be the
-/// same or certainly stricter. The profile's name is only a name. `older` are the records that
-/// earlier versions wrote for `now`.
+/// same or certainly stricter, and the approval policy the same or one that certainly asks more.
+/// The profile's name is only a name. `older` are the records that earlier versions wrote for
+/// `now`.
 pub fn resumes(
     saved: &SessionRoute,
     now: &SessionRoute,
     older: &[SessionRoute],
 ) -> Result<(), String> {
-    let mut differ: Vec<&str> = [
-        ("provider", saved.provider == now.provider),
-        ("model", saved.model == now.model),
-        ("wire API", saved.wire_api == now.wire_api),
-        ("server address", saved.base_url == now.base_url),
-        (
-            "credential source",
-            saved.credential_source == now.credential_source,
-        ),
+    let mut differ: Vec<String> = [
+        ("provider", saved.provider.as_str(), now.provider.as_str()),
+        ("model", &saved.model, &now.model),
+        ("wire API", &saved.wire_api, &now.wire_api),
+        ("server address", address(saved).0, address(now).0),
     ]
     .iter()
-    .filter(|(_, same)| !same)
-    .map(|(name, _)| *name)
+    .filter(|(_, before, now)| before != now)
+    .map(|(name, before, now)| changed(name, before, now, ""))
     .collect();
+    // It can hold the digest of an account, which says nothing to a person.
+    if saved.credential_source != now.credential_source {
+        differ.push("credential source".into());
+    }
     let mut hint = "";
     match (saved.version, &saved.policy, &now.policy) {
         (VERSION, Some(before), Some(now)) => {
             if before.sandbox != now.sandbox && !is_stricter(&now.sandbox, &before.sandbox) {
-                differ.push("sandbox, which is not certainly stricter");
+                differ.push("sandbox, which is not certainly stricter".into());
             }
             let names: BTreeSet<&String> = before.parts.keys().chain(now.parts.keys()).collect();
-            differ.extend(
-                names
-                    .into_iter()
-                    .filter(|name| before.parts.get(*name) != now.parts.get(*name))
-                    .map(String::as_str),
-            );
+            for name in names.into_iter().filter(|name| *name != CLAUDE_CODE) {
+                match (before.parts.get(name), now.parts.get(name)) {
+                    (before, now) if before == now => {}
+                    (Some(before), Some(now)) if name == APPROVALS && asks_more(before, now) => {}
+                    (Some(before), Some(now)) if name == APPROVALS => {
+                        let less = ", which does not certainly ask more";
+                        differ.push(changed(name, before, now, less));
+                    }
+                    (Some(before), Some(now)) if name == FEATURES_PART => {
+                        differ.push(format!("{name} ({})", switched(before, now)));
+                    }
+                    (Some(before), Some(now)) if !DIGESTS.contains(&name.as_str()) => {
+                        differ.push(changed(name, before, now, ""));
+                    }
+                    _ => differ.push(name.clone()),
+                }
+            }
         }
         (1 | 2, _, now) => {
             // Those versions ran everything on this machine.
             let place = now.as_ref().and_then(|now| now.parts.get(PLACE));
-            if place.is_some_and(|place| ![LOCAL_ENVIRONMENT_ID, NOWHERE].contains(&place.as_str()))
+            if let Some(place) = place
+                && ![LOCAL_ENVIRONMENT_ID, NOWHERE].contains(&place.as_str())
             {
-                differ.push(PLACE);
+                differ.push(changed(PLACE, LOCAL_ENVIRONMENT_ID, place, ""));
             }
             let same = older.iter().any(|old| {
                 old.version == saved.version && old.policy_sha256 == saved.policy_sha256
             });
             if !same {
-                differ.push("sandbox, approvals, tools or output limit");
+                differ.push("sandbox, approvals, tools or output limit".into());
                 hint = ". The session is from a version that did not record which. One from before 25 December 2026 can need --codex-defaults";
             }
         }
@@ -188,10 +296,35 @@ pub fn resumes(
     if differ.is_empty() {
         return Ok(());
     }
-    Err(format!(
+    Err(refusal(&differ, hint))
+}
+
+fn refusal(differ: &[String], hint: &str) -> String {
+    format!(
         "resume needs the settings that the session began with. Changed: {}. Restore them or start a new session{hint}",
-        differ.join(", ")
-    ))
+        differ.join("; ")
+    )
+}
+
+/// Whether a saved session has the provider and model of this run, by what the store lists of it.
+/// A session without a route record has nothing else to compare.
+pub fn same_model(
+    provider: (&str, &str),
+    model: (Option<&str>, Option<&str>),
+) -> Result<(), String> {
+    let mut differ = vec![];
+    if provider.0 != provider.1 {
+        differ.push(changed("provider", provider.0, provider.1, ""));
+    }
+    if let (Some(before), now) = model
+        && Some(before) != now
+    {
+        differ.push(changed("model", before, now.unwrap_or(NOWHERE), ""));
+    }
+    match differ.is_empty() {
+        true => Ok(()),
+        false => Err(refusal(&differ, "")),
+    }
 }
 
 /// Core's features that change a session's tools.
@@ -210,7 +343,9 @@ const FEATURES: [Feature; 9] = [
 /// The records that versions 1 and 2 wrote for the same route. A digest cannot be read back, so
 /// for version 1 this tries the windows such a thread is likely to have had: the current one,
 /// and the one its model had before it was listed. A thread saved with another
-/// window still needs that window restored.
+/// window still needs that window restored. Both hashed the output limit as it was written, and
+/// what a project wrote is cut now, so this tries that number too. It changes nothing that a
+/// command may do.
 pub fn earlier(
     config: &Config,
     info: &ModelInfo,
@@ -218,21 +353,28 @@ pub fn earlier(
     route: &SessionRoute,
 ) -> anyhow::Result<Vec<SessionRoute>> {
     let cached = auth.auth_cached();
-    [
-        (2, None),
-        (1, info.context_window),
-        (1, Some(UNLISTED_WINDOW)),
-    ]
-    .into_iter()
-    .map(|(version, window)| {
-        Ok(SessionRoute {
-            version,
-            policy: None,
-            policy_sha256: policy_digest(config, info, cached.as_ref(), window)?,
-            ..route.clone()
-        })
-    })
-    .collect()
+    let mut written = config.clone();
+    written.tool_output_token_limit = config
+        .config_layer_stack
+        .effective_config()
+        .get("tool_output_token_limit")
+        .and_then(|limit| usize::try_from(limit.as_integer()?).ok());
+    let mut records = vec![];
+    for config in [config, &written] {
+        for (version, window) in [
+            (2, None),
+            (1, info.context_window),
+            (1, Some(UNLISTED_WINDOW)),
+        ] {
+            records.push(SessionRoute {
+                version,
+                policy: None,
+                policy_sha256: policy_digest(config, info, cached.as_ref(), window)?,
+                ..route.clone()
+            });
+        }
+    }
+    Ok(records)
 }
 
 /// `window` is set only to rebuild a version 1 digest.
@@ -255,7 +397,7 @@ fn policy_digest(
             permissions.allow_login_shell,
             &shell.inherit,
             shell.ignore_default_excludes,
-            patterns(&shell.exclude),
+            patterns(crate::config::recorded_excludes(config)),
             patterns(&shell.include_only),
             shell.r#set.iter().collect::<BTreeMap<_, _>>(),
             shell.use_profile,
@@ -341,6 +483,8 @@ fn patterns(values: &[EnvironmentVariablePattern]) -> Vec<(String, bool)> {
 
 #[cfg(test)]
 mod tests {
+    use super::CLAUDE_CODE;
+    use super::claude_code;
     use super::earlier;
     use super::identity;
     use super::policy_digest;
@@ -348,12 +492,281 @@ mod tests {
     use codex_core::config::ConfigBuilder;
     use codex_core::config::ConfigOverrides;
     use codex_core_api::AuthManager;
+    use codex_core_api::Feature;
     use codex_core_api::ModelCatalogSettings;
     use codex_core_api::build_startup_models;
     use codex_login::CodexAuth;
     use codex_model_provider::CHATGPT_CODEX_BASE_URL;
     use codex_protocol::models::PermissionProfile;
+    use codex_protocol::protocol::AskForApproval;
+    use codex_protocol::protocol::GranularApprovalConfig;
+    use codex_protocol::protocol::SessionPolicy;
+    use codex_protocol::protocol::SessionRoute;
     use std::sync::Arc;
+
+    /// A session stays with the kind of server it began on: this device, the user's own
+    /// network or a hosted service. The kind follows from the address, which is recorded.
+    #[tokio::test]
+    async fn a_session_does_not_resume_on_another_kind_of_server() -> anyhow::Result<()> {
+        use codex_core_api::AbsolutePathBuf;
+        use codex_core_api::Arg0DispatchPaths;
+        let route_of = async |provider: &str| {
+            let temp = tempfile::tempdir()?;
+            let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+            std::fs::write(
+                home.join("test.config.toml"),
+                format!(
+                    "model = 'fixture'\nmodel_provider = 'own'\n\
+                     [model_providers.own]\nname = 'own'\n{provider}"
+                ),
+            )?;
+            let paths = Arg0DispatchPaths::default();
+            let profile = "test".parse()?;
+            let config = Box::pin(crate::config::load(home, profile, paths, true, None)).await?;
+            let auth = AuthManager::from_auth_for_testing(CodexAuth::from_api_key("synthetic"));
+            let startup = build_startup_models(
+                &config,
+                Arc::clone(&auth),
+                "fixture".into(),
+                Arc::new(ModelCatalogSettings::default()),
+            );
+            let info = startup
+                .models_manager()
+                .get_model_info("fixture", &config.to_models_manager_config())
+                .await;
+            let kind = config.model_provider.capabilities;
+            let kind = kind.and_then(|caps| caps.validated_route);
+            let route = identity(&config, &"test".parse()?, &info, &auth, None)?;
+            anyhow::Ok((route, kind.expect("a validated route")))
+        };
+        let key = "env_key = 'OWN_KEY'\n";
+        let mut routes = Vec::new();
+        for provider in [
+            "base_url = 'http://127.0.0.1:8080/v1'\n".to_string(),
+            "base_url = 'http://192.168.1.20:8080/v1'\n".to_string(),
+            format!("base_url = 'http://192.168.1.20:8080/v1'\n{key}"),
+            format!("base_url = 'https://192.168.1.20:8443/v1'\n{key}"),
+            format!("base_url = 'https://own.example.com/v1'\n{key}"),
+            format!("base_url = 'https://own.example.com/v1'\nwire_api = 'chat'\n{key}"),
+        ] {
+            routes.push(route_of(&provider).await?);
+        }
+        use codex_model_provider_info::ValidatedRoute::*;
+        let kinds: Vec<_> = routes.iter().map(|(_, kind)| *kind).collect();
+        let expected = [
+            Device,
+            Network,
+            Network,
+            Network,
+            CustomResponses,
+            HostedChat,
+        ];
+        assert_eq!(kinds, expected);
+        for (saved, before) in &routes {
+            for (now, kind) in &routes {
+                let resumed = resumes(saved, now, &[]);
+                if saved == now {
+                    assert_eq!(resumed, Ok(()));
+                    continue;
+                }
+                // The same kind at another address or with another key is refused as well.
+                let refused = resumed.expect_err("another server");
+                assert!(
+                    refused.contains("server address")
+                        || refused.contains("credential source")
+                        || refused.contains("wire API"),
+                    "{before:?} to {kind:?}: {refused}"
+                );
+            }
+        }
+        // What is named when the device's server gives way to one on the network, and when a
+        // server on the network gets a key.
+        let refused = resumes(&routes[0].0, &routes[1].0, &[]).unwrap_err();
+        assert!(
+            refused.contains("Changed: server address (was "),
+            "{refused}"
+        );
+        let refused = resumes(&routes[1].0, &routes[2].0, &[]).unwrap_err();
+        assert!(refused.contains("Changed: credential source"), "{refused}");
+        assert_eq!(routes[1].0.base_url, "http://192.168.1.20:8080/v1");
+        assert_eq!(routes[2].0.credential_source, "env:OWN_KEY");
+        Ok(())
+    }
+
+    /// The key of another profile is kept from commands, and that profile may come or go: it is
+    /// not a setting of this session's.
+    #[tokio::test]
+    async fn another_profiles_key_is_hidden_and_does_not_stop_a_resume() -> anyhow::Result<()> {
+        use codex_core_api::AbsolutePathBuf;
+        use codex_core_api::Arg0DispatchPaths;
+        use codex_protocol::shell_environment::create_env_from_vars;
+        let profile = |url: &str, key: &str| {
+            format!(
+                "model = 'fixture'\nmodel_provider = 'own'\n[model_providers.own]\n\
+                 name = 'own'\nbase_url = '{url}'\n{key}"
+            )
+        };
+        for (url, key) in [
+            ("http://127.0.0.1:8080/v1", ""),
+            ("http://127.0.0.1:8080/v1", "env_key = 'OWN_KEY'\n"),
+            ("http://192.168.1.20:8080/v1", "env_key = 'OWN_KEY'\n"),
+            ("https://own.example.com/v1", "env_key = 'OWN_KEY'\n"),
+            (
+                "https://own.example.com/v1",
+                "env_key = 'OWN_KEY'\n[shell_environment_policy]\nexclude = ['KIMI_API_KEY']\n",
+            ),
+        ] {
+            let temp = tempfile::tempdir()?;
+            let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+            std::fs::write(home.join("test.config.toml"), profile(url, key))?;
+            let record = async || {
+                let paths = Arg0DispatchPaths::default();
+                let load = crate::config::load(home.clone(), "test".parse()?, paths, true, None);
+                let config = Box::pin(load).await?;
+                let auth = AuthManager::from_auth_for_testing(CodexAuth::from_api_key("synthetic"));
+                let startup = build_startup_models(
+                    &config,
+                    Arc::clone(&auth),
+                    "fixture".into(),
+                    Arc::new(ModelCatalogSettings::default()),
+                );
+                let info = startup
+                    .models_manager()
+                    .get_model_info("fixture", &config.to_models_manager_config())
+                    .await;
+                let held = ["OWN_KEY", "DEEPSEEK_API_KEY", "LAN_KEY", "OTHER"];
+                let held = held.map(|name| (name.to_string(), "x".to_string()));
+                let shell = &config.permissions.shell_environment_policy;
+                let given = create_env_from_vars(held, shell, None);
+                let route = identity(&config, &"test".parse()?, &info, &auth, None)?;
+                let earlier = earlier(&config, &info, &auth, &route)?;
+                anyhow::Ok((route, earlier, given))
+            };
+            let (alone, alone_earlier, given) = record().await?;
+            assert!(given.contains_key("DEEPSEEK_API_KEY"), "{url}");
+            assert_eq!(given.contains_key("OWN_KEY"), key.is_empty(), "{url}");
+            // One profile beside it, one provider in the shared file, and a file that is no TOML.
+            let other = profile("https://api.deepseek.com", "env_key = 'DEEPSEEK_API_KEY'\n");
+            std::fs::write(home.join("deepseek.config.toml"), other)?;
+            std::fs::write(
+                home.join("config.toml"),
+                "[model_providers.gpu]\nname = 'gpu'\nenv_key = 'LAN_KEY'\n\
+                 base_url = 'http://192.168.1.21:8080/v1'\n",
+            )?;
+            std::fs::write(home.join("broken.config.toml"), "= [")?;
+            let (beside, beside_earlier, given) = record().await?;
+            assert!(given.contains_key("OTHER"), "{url}");
+            for hidden in ["DEEPSEEK_API_KEY", "LAN_KEY"] {
+                assert!(!given.contains_key(hidden), "{url} {hidden}");
+            }
+            assert_eq!((&alone, &alone_earlier), (&beside, &beside_earlier));
+            assert_eq!(resumes(&alone, &beside, &[]), Ok(()));
+            assert_eq!(resumes(&beside, &alone, &[]), Ok(()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn another_provider_or_model_is_named() {
+        let same = super::same_model;
+        assert_eq!(same(("a", "a"), (Some("m"), Some("m"))), Ok(()));
+        assert_eq!(same(("a", "a"), (None, Some("m"))), Ok(()));
+        assert_eq!(
+            same(("a", "b"), (Some("m"), Some("n"))).unwrap_err(),
+            "resume needs the settings that the session began with. Changed: provider (was a, now b); model (was m, now n). Restore them or start a new session"
+        );
+        let refused = same(("a", "a"), (Some("m"), None)).unwrap_err();
+        assert!(refused.contains("Changed: model (was m, now none)."));
+    }
+
+    fn claude(base_url: &str, version: Option<&str>) -> SessionRoute {
+        let part = |version: &str| (CLAUDE_CODE.to_string(), version.to_string());
+        SessionRoute {
+            version: super::VERSION,
+            profile: "claude".into(),
+            provider: "claude_code".into(),
+            model: "claude-haiku-5-5".into(),
+            wire_api: "claude_code_session".into(),
+            base_url: base_url.into(),
+            credential_source: "claude.ai:team:included:1".into(),
+            policy_sha256: "p".into(),
+            policy: Some(SessionPolicy {
+                sandbox: PermissionProfile::read_only(),
+                parts: version.map(part).into_iter().collect(),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_claude_session_goes_on_under_another_version_and_nowhere_else() {
+        let now = claude("claude-code://team", Some("2.2.0"));
+        // As it was saved when the address had the version, and as it is now.
+        for (saved, began) in [
+            (claude("claude-code://team/2.1.346", None), "2.1.346"),
+            (claude("claude-code://team", Some("2.1.355")), "2.1.355"),
+        ] {
+            assert_eq!(resumes(&saved, &now, &[]), Ok(()), "{began}");
+            assert_eq!(claude_code(&saved), Some(began));
+        }
+        let saved = claude("claude-code://team/2.1.346", None);
+        for url in [
+            "claude-code://other",
+            "claude-code://team/other",
+            "claude-code://team/2.1.346/other",
+            "https://team/2.1.346",
+        ] {
+            let moved = claude(url, Some("2.2.0"));
+            for (saved, now) in [(&saved, &moved), (&moved, &now)] {
+                let refused = resumes(saved, now, &[]).unwrap_err();
+                assert!(
+                    refused.contains("Changed: server address (was "),
+                    "{url}: {refused}"
+                );
+            }
+        }
+        type Change = fn(&mut SessionRoute);
+        let changes: [(&str, Change); 4] = [
+            ("provider", |own| own.provider = "openai".into()),
+            ("model", |own| own.model = "claude-opus-5-6".into()),
+            ("wire API", |own| own.wire_api = "chat".into()),
+            // The account is in it.
+            ("credential source", |own| {
+                own.credential_source = "claude.ai:team:included:2".into();
+            }),
+        ];
+        for (name, change) in changes {
+            // Only what may be said of it is said: an account is not.
+            let told = match name {
+                "credential source" => format!("Changed: {name}."),
+                _ => format!("Changed: {name} (was "),
+            };
+            let mut other = now.clone();
+            change(&mut other);
+            let refused = resumes(&saved, &other, &[]).unwrap_err();
+            assert!(refused.contains(&told), "{refused}");
+        }
+        // The version is no part of any other address.
+        let server = |url: &str| SessionRoute {
+            provider: "llama".into(),
+            ..claude(url, None)
+        };
+        let refused = resumes(
+            &server("http://localhost:8080/2.1"),
+            &server("http://localhost:8080"),
+            &[],
+        );
+        let refused = refused.unwrap_err();
+        assert!(
+            refused.contains("Changed: server address (was "),
+            "{refused}"
+        );
+        assert_eq!(claude_code(&server("http://localhost:8080/2.1")), None);
+        // What is not a version is not said to anyone.
+        assert_eq!(
+            claude_code(&claude("claude-code://team", Some("\u{1b}[2J"))),
+            None
+        );
+    }
 
     #[tokio::test]
     async fn builtin_responses_distinguishes_auth_routes_without_sending_a_request()
@@ -420,6 +833,17 @@ mod tests {
         let renamed = identity(&other, &"renamed".parse()?, &info, &key, None)?;
         assert_ne!(api, renamed);
         assert_eq!(resumes(&api, &renamed, &[]), Ok(()));
+        // The guard against repeated calls changes no prompt and no tool, so a session goes
+        // on with it or without it, whichever it began with.
+        assert!(config.features.enabled(Feature::SkelRepeatGuard));
+        let mut unguarded = config.clone();
+        unguarded
+            .features
+            .set_enabled(Feature::SkelRepeatGuard, false)?;
+        let unguarded = identity(&unguarded, &profile, &info, &key, None)?;
+        assert_eq!(api, unguarded);
+        assert_eq!(resumes(&api, &unguarded, &[]), Ok(()));
+        assert_eq!(resumes(&unguarded, &api, &[]), Ok(()));
         let away = identity(&config, &profile, &info, &key, Some("devbox"))?;
         assert!(resumes(&second, &away, &accepted).is_err());
         let here = identity(&config, &profile, &info, &key, Some("local"))?;
@@ -438,16 +862,145 @@ mod tests {
         assert_eq!(resumes(&writes, &reads, &[]), Ok(()));
         let refused = resumes(&reads, &writes, &[]).unwrap_err();
         assert!(refused.contains("Changed: sandbox"), "{refused}");
+        // A policy that asks more may follow one that asks less, and not the other way round.
+        let asks = |policy| -> anyhow::Result<_> {
+            let mut config = config.clone();
+            config.permissions.approval_policy.set(policy)?;
+            identity(&config, &profile, &info, &key, None)
+        };
+        let granular = AskForApproval::Granular(GranularApprovalConfig {
+            sandbox_approval: true,
+            rules: true,
+            skill_approval: true,
+            request_permissions: true,
+            mcp_elicitations: true,
+        });
+        let never = asks(AskForApproval::Never)?;
+        let request = asks(AskForApproval::OnRequest)?;
+        let untrusted = asks(AskForApproval::UnlessTrusted)?;
+        let granular = asks(granular)?;
+        let order = [&never, &request, &untrusted];
+        for (less, before) in order.iter().enumerate() {
+            for (more, now) in order.iter().enumerate() {
+                let resumed = resumes(before, now, &[]);
+                match less <= more {
+                    true => assert_eq!(resumed, Ok(()), "{less} to {more}"),
+                    false => {
+                        let refused = resumed.unwrap_err();
+                        let names = ["never", "on-request", "untrusted"];
+                        let told = format!(
+                            "Changed: approval policy (was {}, now {}, which does not certainly ask more).",
+                            names[less], names[more]
+                        );
+                        assert!(refused.contains(&told), "{less} to {more}: {refused}");
+                    }
+                }
+            }
+            // One with parts of its own has no place in the order, in either direction.
+            for (before, now) in [(*before, &granular), (&granular, *before)] {
+                let refused = resumes(before, now, &[]).unwrap_err();
+                assert!(
+                    refused.contains("Changed: approval policy (was "),
+                    "{refused}"
+                );
+                assert!(refused.contains("granular"), "{refused}");
+                assert!(refused.contains("which does not certainly ask more"));
+            }
+        }
+        assert_eq!(resumes(&granular, &granular, &[]), Ok(()));
+        let mut other = granular.clone();
+        let parts = &mut other.policy.as_mut().expect("a policy").parts;
+        let policy = parts.get_mut(super::APPROVALS).expect("approvals");
+        *policy = policy.replace("\"rules\":true", "\"rules\":false");
+        let refused = resumes(&granular, &other, &[]).unwrap_err();
+        for part in ["\"rules\":true", "\"rules\":false"] {
+            assert!(refused.contains(part), "{refused}");
+        }
+        // Asking more lets nothing else through.
+        let mut moved = request.clone();
+        moved.base_url = "https://other.invalid".into();
+        let refused = resumes(&never, &moved, &[]).unwrap_err();
+        assert!(
+            refused.contains("now https://other.invalid). Restore"),
+            "{refused}"
+        );
+        let mut looser = config.clone();
+        looser
+            .permissions
+            .approval_policy
+            .set(AskForApproval::OnRequest)?;
+        looser
+            .permissions
+            .set_permission_profile(PermissionProfile::workspace_write())?;
+        let looser = identity(&looser, &profile, &info, &key, None)?;
+        let mut strict = config.clone();
+        strict
+            .permissions
+            .approval_policy
+            .set(AskForApproval::Never)?;
+        strict
+            .permissions
+            .set_permission_profile(PermissionProfile::read_only())?;
+        let strict = identity(&strict, &profile, &info, &key, None)?;
+        let refused = resumes(&strict, &looser, &[]).unwrap_err();
+        assert!(refused.contains("Changed: sandbox"), "{refused}");
+        assert!(!refused.contains("approval policy"), "{refused}");
+        // Each thing that changed is named, with what it was where that says something.
+        let mut other = strict.clone();
+        other.provider = "elsewhere".into();
+        other.model = "other-model".into();
+        other.wire_api = "chat".into();
+        other.credential_source = "env:OTHER_KEY".into();
+        let parts = &mut other.policy.as_mut().expect("a policy").parts;
+        parts.insert("project trust".into(), "\"trusted\"".into());
+        parts.insert(super::FEATURES_PART.into(), "shell_tool skel_tools".into());
+        parts.insert(super::SHELL.into(), "0".repeat(64));
+        parts.insert(super::ACCOUNT.into(), "1".repeat(64));
+        parts.insert("allow_unix_sockets".into(), "true".into());
+        parts.insert("a later setting".into(), "x".into());
+        let mut began = strict.clone();
+        let parts = &mut began.policy.as_mut().expect("a policy").parts;
+        parts.insert("project trust".into(), "null".into());
+        parts.insert(
+            super::FEATURES_PART.into(),
+            "shell_tool unified_exec".into(),
+        );
+        let refused = resumes(&began, &other, &[]).unwrap_err();
+        assert_eq!(
+            refused,
+            "resume needs the settings that the session began with. Changed: \
+             provider (was openai, now elsewhere); \
+             model (was fixture-model, now other-model); \
+             wire API (was responses, now chat); \
+             credential source; \
+             a later setting; \
+             account; \
+             allow_unix_sockets (was false, now true); \
+             command environment; \
+             features (now on: skel_tools, now off: unified_exec); \
+             project trust (was none, now trusted). \
+             Restore them or start a new session"
+        );
+        // A record that an older Skel wrote names a policy that is one no more.
+        assert!(super::asks_more("\"never\"", "\"on-failure\""));
+        assert!(super::asks_more("\"on-failure\"", "\"on-request\""));
+        assert!(!super::asks_more("\"on-request\"", "\"on-failure\""));
+        assert!(!super::asks_more("\"never\"", "\"never\""));
+        assert!(!super::asks_more("\"never\"", "\"always\""));
+        assert!(!super::asks_more("never", "untrusted"));
+        assert!(!super::asks_more("\"never\"", "{\"granular\":{}}"));
         // Another machine and another server are told by name.
         let refused = resumes(&api, &away, &[]).unwrap_err();
         assert!(
-            refused.contains("Changed: execution environment."),
+            refused.contains("Changed: execution environment (was none, now devbox)."),
             "{refused}"
         );
         let mut moved = api.clone();
         moved.base_url = "https://other.invalid".into();
-        let refused = resumes(&api, &moved, &[]).unwrap_err();
-        assert!(refused.contains("Changed: server address."), "{refused}");
+        assert_eq!(
+            resumes(&api, &moved, &[]).unwrap_err(),
+            "resume needs the settings that the session began with. Changed: server address (was https://api.openai.com/v1, now https://other.invalid). Restore them or start a new session"
+        );
         let mut newer = api.clone();
         newer.version += 1;
         assert!(resumes(&newer, &api, &[]).is_err());
@@ -494,6 +1047,85 @@ mod tests {
             .await?;
         let route = identity(&looser, &profile, &info, &key, None)?;
         assert!(seen.insert(route.policy_sha256));
+        Ok(())
+    }
+
+    /// Since 27 December 2026 a listed model's tool output follows its window. Every version of
+    /// the record hashes only the limit that a profile sets, so a session from before goes on.
+    #[tokio::test]
+    async fn a_session_from_before_tool_output_followed_the_window_resumes() -> anyhow::Result<()> {
+        use codex_protocol::openai_models::TruncationPolicyConfig;
+        let home = tempfile::tempdir()?;
+        let load = async || {
+            ConfigBuilder::default()
+                .codex_home(home.path().to_path_buf())
+                .without_project_context()
+                .harness_overrides(ConfigOverrides {
+                    model: Some("deepseek-flash".into()),
+                    model_provider: Some("openai".into()),
+                    ..Default::default()
+                })
+                .build()
+                .await
+        };
+        let config = load().await?;
+        let profile = "hosted".parse()?;
+        let key = AuthManager::from_auth_for_testing(CodexAuth::from_api_key("synthetic-only"));
+        let startup = build_startup_models(
+            &config,
+            Arc::clone(&key),
+            "fixture".into(),
+            Arc::new(ModelCatalogSettings::default()),
+        );
+        let info = startup
+            .models_manager()
+            .get_model_info("deepseek-flash", &config.to_models_manager_config())
+            .await;
+        let followed = TruncationPolicyConfig::bytes(/*limit*/ 100_000);
+        assert_eq!(info.truncation_policy, followed);
+        // The size is the model's, and is not written into the setting that the records hash.
+        assert_eq!(config.tool_output_token_limit, None);
+
+        // What the version before gave the same model and profile.
+        let mut before = codex_protocol::openai_models::ModelInfo::clone(&info);
+        before.truncation_policy = TruncationPolicyConfig::bytes(/*limit*/ 20_000);
+        let now = identity(&config, &profile, &info, &key, None)?;
+        let saved = identity(&config, &profile, &before, &key, None)?;
+        assert_eq!(resumes(&saved, &now, &[]), Ok(()));
+        let accepted = earlier(&config, &info, &key, &now)?;
+        let auth = key.auth_cached();
+        for (version, window) in [(2, None), (1, before.context_window), (1, Some(272_000))] {
+            let old = codex_protocol::protocol::SessionRoute {
+                version,
+                policy: None,
+                policy_sha256: policy_digest(&config, &before, auth.as_ref(), window)?,
+                ..saved.clone()
+            };
+            assert_eq!(resumes(&old, &now, &accepted), Ok(()), "version {version}");
+        }
+
+        // They hashed a project's limit as it was written, which is cut since.
+        std::fs::write(
+            home.path().join("config.toml"),
+            "tool_output_token_limit = 2000000\n",
+        )?;
+        let written = load().await?;
+        assert_eq!(written.tool_output_token_limit, Some(2_000_000));
+        let mut cut = written.clone();
+        cut.tool_output_token_limit = Some(10_000);
+        let now = identity(&cut, &profile, &info, &key, None)?;
+        let accepted = earlier(&cut, &info, &key, &now)?;
+        for (limit, goes_on) in [(2_000_000, true), (10_000, true), (50_000, false)] {
+            let mut before = written.clone();
+            before.tool_output_token_limit = Some(limit);
+            let old = codex_protocol::protocol::SessionRoute {
+                version: 2,
+                policy: None,
+                policy_sha256: policy_digest(&before, &info, auth.as_ref(), None)?,
+                ..now.clone()
+            };
+            assert_eq!(resumes(&old, &now, &accepted).is_ok(), goes_on, "{limit}");
+        }
         Ok(())
     }
 }

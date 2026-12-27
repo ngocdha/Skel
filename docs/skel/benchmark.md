@@ -1,0 +1,204 @@
+# Benchmark runner
+
+27 December 2026 · groundwork for [Phase 9](../../skel-plan.md#phase-9-benchmark-and-release).
+Everything here runs offline against stand-in servers. No live run has been
+made, and the runner has no live mode yet.
+
+| File | What it does |
+| --- | --- |
+| [`bench_skel.py`](../../scripts/bench_skel.py) | Builds each task's tree, runs the agent, labels the attempt and writes the ledger |
+| [`bench_meter.py`](../../scripts/bench_meter.py) | The proxy that holds the spend ceiling |
+| [`bench_stats.py`](../../scripts/bench_stats.py) | The release rule, as pure functions over a ledger |
+| [`bench_self_check.py`](../../scripts/bench_self_check.py) | Planted models and ledgers that prove the three above |
+| [`skel_bench_tasks/`](../../scripts/skel_bench_tasks/) | The manifest, reference patch, verifiers and answer controls |
+
+The runner is Python in `scripts/`, not a `skel` subcommand, because it must
+drive the frozen stock Codex binary and frozen Skel builds as black boxes. A
+subcommand cannot exist in those builds, and adding one would change the
+binary being measured.
+
+```sh
+python3 scripts/bench_skel.py --validate
+python3 scripts/bench_skel.py --self-check --binary "$agent"
+```
+
+`--validate` takes a few seconds. The self-check takes one to two minutes,
+prints one line per case and exits 1 if any case fails. Without `--binary`
+it runs only the cases that need no agent.
+
+## The manifest
+
+[`manifest.json`](../../scripts/skel_bench_tasks/manifest.json) has a
+`version`, a price table and the tasks. Paths in it are relative to its
+folder.
+
+| Task field | Meaning |
+| --- | --- |
+| `id`, `family` | The task's name and its row in the plan's task table |
+| `kind` | `write`, or `read_only` for a task that must change nothing |
+| `snapshot` | `directory`, or `repository` and `commit`, and the folder to put it `into`. A commit is exported without history |
+| `files` | Extra files, committed with the snapshot as the pinned tree |
+| `dirty` | Edits left uncommitted, as a user's own work: a `path` with `content` or `append` |
+| `setup` | A command run in `workdir` before the attempt, or null. `setup_time_limit_s` defaults to 300 |
+| `workdir`, `prompt`, `effort` | Where the agent starts, what it is asked, and the reasoning effort |
+| `permission` | `workspace-write` only. Under a read-only sandbox a clean tree would prove nothing about the model |
+| `time_limit_s` | The attempt's wall limit |
+| `allowed_changes` | Patterns of paths that may change. `*` also crosses `/`. Empty for `read_only` |
+| `ignored_changes` | Patterns left out of the comparison and of the verifier's copy, such as `*/__pycache__/*`. They may not match a file of the task |
+| `verifier`, `verifier_time_limit_s` | A command that exits 0 to pass and 1 to fail. `{python}` and `{tasks}` are filled in |
+| `reference_patch` | `write` only: a patch that must make the verifier pass |
+| `positive_answers`, `negative_answers` | `read_only` only: answers that must pass and answers that must fail |
+
+A `write` task's verifier runs in a fresh copy of the attempt's tree. A
+`read_only` task's verifier gets the model's final answer on stdin. Both run
+outside the agent's sandbox with no credentials and dead proxies. Any exit
+other than 0 or 1 means the verifier itself broke.
+
+`--validate` rejects a `write` task whose verifier passes on the untouched
+tree, fails with the reference patch, or whose patch touches a file outside
+`allowed_changes`. It rejects a `read_only` task when a negative answer or
+an empty answer passes, or a positive answer fails. It rejects either kind
+when `ignored_changes` matches a file of the task, since `*` would hide every
+write. So a task cannot be passed by doing nothing.
+
+The two first tasks use the [ledger package](../../scripts/skel_ledger_fixture/):
+`ledger-repair` fixes its three defects, and `ledger-localise` names the
+three defective functions without changing a file. Its answer check fails
+`done`, two of the three, and a list of every function.
+
+## One attempt
+
+1. **Preflight, once per arm.** The arm runs a scripted model on this
+   machine that writes one file. If the file is missing or the command
+   failed, every attempt of that arm is `fail-environment` and no attempt of
+   any arm is started. Without bubblewrap Skel either stops before its first
+   record or, under `sandbox_mode`, exits 0 with every command failing. Both
+   would otherwise read as the model's failure. The scripted model exists
+   only behind the proxy settings, so this also shows the arm uses them.
+2. **Tree.** The snapshot is committed, the dirty edits are applied and the
+   setup runs.
+3. **Agent.** `skel --profile trial --json exec PROMPT` runs with
+   `HTTPS_PROXY` pointing at the meter and the meter's temporary CA trusted
+   in that process only. At `time_limit_s` it gets SIGINT, then 20 seconds,
+   then SIGKILL. Skel answers SIGINT with `turn.cancelled`, exit 130 and its
+   counters.
+4. **Tree check.** Type, executable bit and content of every file, plus the
+   commit and refs, are compared with the start.
+5. **Verifier.** Only for a completed turn with a non-empty answer.
+
+Tasks run in manifest order. Within a task the attempts of all arms and
+repetitions are shuffled from the run's seed, which the ledger records.
+
+## Labels
+
+Each attempt gets one label and one reason.
+
+| Label | Reasons |
+| --- | --- |
+| `pass` | `verified`, or `answered` for `read_only` |
+| `fail-capability` | `verifier`, `wrong-answer`, `empty-answer`, `unauthorized-write`, `wrote-files`, `verifier-time-limit`, `denied`, `no-final-record`, `turn-failed:CODE`, and `http-STATUS` for a request the provider refused as sent, such as 400 |
+| `fail-time-limit` | `time-limit`, or `time-limit-killed` when SIGINT was ignored |
+| `fail-environment` | `sandbox`, `setup`, `agent-missing`, `agent-did-not-run`, `unreachable`, `stream-cut`, `verifier-crashed`, `cancelled`, `unmeasured-request`, `http-STATUS` for 401, 402, 403, 408, 429 and 5xx, and provider codes such as `rate-limit-exceeded` |
+| `stopped-ceiling` | `spend-ceiling` |
+
+Only causes outside the arm are `fail-environment`. A crash, a start-up
+error or a turn with no final record counts against the build, and so does
+a request that overflows the context window. A verifier that runs out of time
+counts against the model, since `--validate` showed the reference passing
+within that limit.
+
+The cause comes from the meter's own record of each request, which works
+for any agent. Where the meter saw nothing, Skel's final record decides:
+`stop_reason` now carries the HTTP status, and `thread.started` says whether
+the sandbox is available.
+
+`fail-environment` reruns the task and repetition for every arm, once, and
+the statistics use the last round. The run stops, and writes down what it
+skipped, on `stopped-ceiling`, on 401, 402 or 403, on a missing sandbox, at
+the time ceiling, after three environment failures in a row, and when the
+runner gets Ctrl-C or `kill`. Then it stops the agent, waiting at most 20
+seconds for it, and still writes the last record with what was spent. Only
+the first signal counts. A shell script starts a job with `&` so that it
+ignores Ctrl-C, but the runner does not: Ctrl-C on the script stops the run too.
+
+## The ceiling
+
+A request is priced before it leaves:
+
+- **Reserve.** Every byte of the body counts as one uncached input token,
+  and the model's output cap counts as output. If the total spent plus this
+  reserve is over the ceiling, the proxy answers 402 itself. That request and
+  every later one are never forwarded.
+- **Settle.** When the reply's last event reports its usage, the reserve is
+  replaced by `(input − cached) × uncached + cached × cached + output ×
+  output` prices. Reasoning tokens are part of output and are not added again.
+- **Cut off.** A reply that breaks off, reports no usage, or is still in
+  flight when the attempt ends keeps its whole reserve. When the agent hangs
+  up, the proxy hangs up on the provider at once.
+- **Refused by the provider.** A complete reply with an error status costs
+  nothing. This is an assumption about billing.
+
+So the ceiling cannot be passed, as long as the agent sends everything
+through the proxy and the price table is right. The run stops early by at
+most one reserve: about $0.24 for the listed cap of 393,216 output tokens,
+plus $0.15 for each megabyte of the request.
+After each attempt the meter's token sums are compared with Skel's counters.
+If they differ the attempt's spend is recorded as unknown.
+
+The prices in the manifest are the plan's off-peak figures for
+`deepseek-flash`. They are marked `"confirmed": false`: check them, and any
+higher rate that can apply, before a live run. The smallest step is $0.001
+per million tokens, so round a finer price up.
+
+The proxy ends TLS for `api.deepseek.com`, so it sees the API key. It keeps
+sizes, times, statuses and token counts only, binds to loopback, and deletes
+its CA key as soon as its certificate is signed.
+
+## The ledger
+
+One JSON line per record: a `run` line with the seed, ceilings, prices and
+builds, an `attempt` line for each attempt, a `skipped` line for each attempt
+not run, and an `end` line with the total spend. An attempt holds its arm,
+task, repetition, round, label, reason, seconds for the agent and the
+verifier, tokens and dollars from the meter, each request's times and size,
+Skel's counters, and the digests of the build and profile. It holds no
+prompt, command, answer or file name.
+
+## The release rule
+
+```sh
+python3 scripts/bench_stats.py LEDGER --control A --candidate B --seed 1
+```
+
+It pairs attempts by task and repetition, leaves out `fail-environment` and
+`stopped-ceiling` together with their pairs, and scores each repetition
+alone. A timeout counts as its limit. Intervals are from 10,000 resamples of
+tasks within each family. It prints every gate of the
+[plan](../../skel-plan.md#measurements-and-release-rule) with its numbers:
+
+- `claim` needs the pass-rate difference's lower bound at −3 points or
+  better, the 95th percentile no more than 10% slower, and the chosen metric:
+  a throughput ratio whose lower bound is 1.15, or a spend-per-pass ratio
+  whose upper bound is 0.80 with throughput no more than 5% lower.
+- `inconclusive` when no task differs between the arms.
+- Spend per pass is `unavailable` with no pass or an unknown spend. A cut-off
+  request, as in most timeouts, makes the spend unknown, since its reserve is
+  only an upper bound.
+- `halted` and `skipped` say whether the run was cut short. A ledger that
+  holds more than one run is refused.
+
+Throughput is also given with every failure charged its time limit, which
+shows an arm that only gives up early.
+
+## Not built yet
+
+- The other ten development tasks and the holdout.
+- Live runs. The runner has no mode that reaches a provider.
+- The stock Codex arm: its arguments and event names differ, and whether it
+  honours `HTTPS_PROXY` and the CA setting has not been tried.
+- Latency milestones, memory and the per-family regression gate. The ledger
+  has each request's times, and the result lists each family's difference.
+
+Open for the owner: whether ending TLS on live traffic in the harness is
+acceptable, whether DeepSeek bills a request cancelled mid-stream, and
+whether a crashed build should count against its arm as it does here.

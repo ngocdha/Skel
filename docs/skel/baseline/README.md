@@ -50,7 +50,7 @@ agent="$rs/target/release/local-agent"
 
 The first build of each projection allows Cargo to reconcile the member
 list. Check the resulting package identities against the original before
-using another build for comparisons. The [verification commands](../README.md#verify-without-a-model)
+using another build for comparisons. The [verification commands](../testing.md#verify-without-a-model)
 accept both paths. For a full workspace with V8 available, use the normal
 locked commands instead. To refresh the original graph, run
 `python3 scripts/freeze_agent_control.py OUTPUT --binary PATH --helper PATH`

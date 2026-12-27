@@ -109,8 +109,11 @@ fn check(
         .calls
         .into_iter()
         .map(|call| ChatCall::new(call.id, call.name, call.arguments.to_string()))
-        .collect();
-    let mut items = validate_batch(catalog, calls, group).map_err(|_| rejected())?;
+        .collect::<Vec<_>>();
+    // Claude Code corrects a wrong call itself, so one that gets here ends the turn.
+    let mut items = check_offered(catalog, &calls)
+        .and_then(|()| batch_items(calls, group))
+        .map_err(|_| rejected())?;
     if !shown.is_empty() {
         items.insert(0, message(group, shown.to_owned()));
     }

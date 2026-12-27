@@ -126,6 +126,9 @@ impl Headless {
             ascii: false,
             tmux: false,
             links: false,
+            files: false,
+            shift_enter: true,
+            joins: false,
         };
         self.app.shown_on(&look, self.now);
         self.printed()

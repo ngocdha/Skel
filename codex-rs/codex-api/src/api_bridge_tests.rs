@@ -195,6 +195,393 @@ fn map_http_error_recognizes_llama_cpp_context_overflow() {
     }
 }
 
+fn http_error(status: u16, body: serde_json::Value) -> CodexErr {
+    map_api_error(ApiError::Transport(TransportError::Http {
+        status: http::StatusCode::from_u16(status).unwrap(),
+        url: None,
+        headers: None,
+        body: Some(body.to_string()),
+        retry_after: None,
+    }))
+}
+
+/// Each body is what the named server sends, or is reported to send, when a
+/// request no longer fits. None carries OpenAI's code.
+#[test]
+fn map_http_error_recognizes_a_full_context_said_in_other_words() {
+    use serde_json::json;
+    let wrapped = |error: serde_json::Value| json!({"error": error});
+    let generic = |message: &str| {
+        wrapped(json!({
+            "message": message,
+            "type": "invalid_request_error",
+            "param": null,
+            "code": "invalid_request_error",
+        }))
+    };
+    for (server, status, body) in [
+        (
+            "DeepSeek",
+            400,
+            generic(
+                "This model's maximum context length is 131072 tokens. However, you requested \
+                 131329 tokens (123137 in the messages, 8192 in the completion). Please reduce \
+                 the length of the messages or completion.",
+            ),
+        ),
+        (
+            "vLLM",
+            400,
+            wrapped(json!({
+                "message": "This model's maximum context length is 32768 tokens. However, your \
+                            prompt contains at least 32769 input tokens, which exceeds this limit \
+                            even without any output tokens. Please reduce the length of the input \
+                            prompt.",
+                "type": "BadRequestError",
+                "param": "input_tokens",
+                "code": 400,
+            })),
+        ),
+        (
+            "vLLM, older body",
+            400,
+            json!({
+                "object": "error",
+                "message": "This model's maximum context length is 4096 tokens. However, you \
+                            requested 4354 tokens (3330 in the messages, 1024 in the completion). \
+                            Please reduce the length of the messages or completion.",
+                "type": "BadRequestError",
+                "param": null,
+                "code": 400,
+            }),
+        ),
+        (
+            "vLLM, output too large",
+            400,
+            wrapped(json!({
+                "message": "'max_tokens' or 'max_completion_tokens' is too large: 21333. This \
+                            model's maximum context length is 196608 tokens and your request has \
+                            175808 input tokens (21333 > 196608 - 175808).",
+                "type": "BadRequestError",
+                "param": "max_tokens",
+                "code": 400,
+            })),
+        ),
+        (
+            "OpenRouter Chat",
+            400,
+            wrapped(json!({
+                "message": "This endpoint's maximum context length is 8192 tokens. However, you \
+                            requested about 9301 tokens (8277 of text input, 1024 in the output). \
+                            Please reduce the length of either one, or use the \"middle-out\" \
+                            transform to compress your prompt automatically.",
+                "code": 400,
+            })),
+        ),
+        (
+            "OpenRouter Chat, by its error type",
+            400,
+            wrapped(json!({
+                "message": "Provider returned error",
+                "code": 400,
+                "metadata": {"error_type": "context_length_exceeded"},
+            })),
+        ),
+        (
+            "OpenRouter Responses, by its error type",
+            400,
+            json!({
+                "error": {"code": "invalid_prompt", "message": "Provider returned error"},
+                "metadata": null,
+                "error_type": "context_length_exceeded",
+            }),
+        ),
+        (
+            "Mistral",
+            400,
+            json!({
+                "object": "error",
+                "message": "Prompt contains 65673 tokens, too large for model with 32768 maximum \
+                            context length",
+                "type": "invalid_request_error",
+                "param": null,
+                "code": "3051",
+            }),
+        ),
+        (
+            "Mistral, as a validation error",
+            422,
+            json!({
+                "object": "error",
+                "message": "Prompt contains 40007 tokens and 0 draft tokens, too large for model \
+                            with 32768 maximum context length",
+                "type": "invalid_request_error",
+                "param": null,
+                "code": null,
+            }),
+        ),
+        (
+            "Together",
+            400,
+            generic(
+                "The input (140213 tokens) is longer than the model's context length (131072 \
+                 tokens).",
+            ),
+        ),
+        (
+            "LiteLLM",
+            400,
+            generic(
+                "Requested token count exceeds the model's maximum context length of 131072 \
+                 tokens.",
+            ),
+        ),
+        (
+            "llama.cpp behind a proxy",
+            400,
+            wrapped(json!({
+                "message": "request (9009 tokens) exceeds the available context size (4096 \
+                            tokens), try increasing it",
+                "code": 400,
+            })),
+        ),
+        (
+            "LM Studio",
+            400,
+            json!({
+                "error": "The number of tokens to keep from the initial prompt is greater than \
+                          the context length. Try to load the model with a larger context \
+                          length, or provide a shorter input",
+            }),
+        ),
+        (
+            "LM Studio, newer",
+            400,
+            wrapped(json!({
+                "message": "Trying to keep the first 111490 tokens when context the overflows. \
+                            However, the model is loaded with context length of only 32768 \
+                            tokens, which is not enough. Try to load the model with a larger \
+                            context length, or provide a shorter input",
+                "type": "invalid_request_error",
+                "param": null,
+                "code": null,
+            })),
+        ),
+        (
+            "Ollama",
+            400,
+            wrapped(json!({
+                "message": "prompt too long; exceeded max context length by 4 tokens",
+                "type": "invalid_request_error",
+                "param": null,
+                "code": null,
+            })),
+        ),
+        (
+            "OpenAI's message without its code",
+            400,
+            generic(
+                "Your input exceeds the context window of this model. Please adjust your input \
+                 and try again.",
+            ),
+        ),
+        (
+            "Anthropic behind a proxy",
+            400,
+            generic("prompt is too long: 213462 tokens > 200000 maximum"),
+        ),
+        (
+            "xAI",
+            400,
+            generic(
+                "This model's maximum prompt length is 131072 but the request contains 537812 \
+                 tokens.",
+            ),
+        ),
+        (
+            "Gemini",
+            400,
+            generic(
+                "The input token count (1196265) exceeds the maximum number of tokens allowed \
+                 (1048575).",
+            ),
+        ),
+        (
+            "Gemini, in the list it sends for a stream",
+            400,
+            json!([{"error": {
+                "code": 400,
+                "message": "The input token count (1196265) exceeds the maximum number of tokens \
+                            allowed (1048575).",
+                "status": "INVALID_ARGUMENT",
+            }}]),
+        ),
+    ] {
+        let error = http_error(status, body);
+        assert!(
+            matches!(error.details(), CodexErrorDetails::ContextWindowExceeded),
+            "{server}: {error:?}"
+        );
+    }
+    // A server may also choose the status for a body that is too large.
+    let error = http_error(
+        413,
+        generic("This model's maximum context length is 8192 tokens."),
+    );
+    assert!(matches!(
+        error.details(),
+        CodexErrorDetails::ContextWindowExceeded
+    ));
+}
+
+/// A request that is wrong for another reason is not answered with a summary.
+#[test]
+fn map_http_error_leaves_other_rejections_alone() {
+    use serde_json::json;
+    let overflow = "This model's maximum context length is 131072 tokens. However, you requested \
+                    131329 tokens.";
+    let wrapped = |code: serde_json::Value, message: &str| {
+        json!({"error": {
+            "message": message,
+            "type": "invalid_request_error",
+            "param": null,
+            "code": code,
+        }})
+    };
+    for (what, status, body) in [
+        (
+            "a tool schema that names a context",
+            400,
+            wrapped(
+                json!("invalid_function_parameters"),
+                "Invalid schema for function 'read': context length is not of type 'object'.",
+            ),
+        ),
+        (
+            "an unknown parameter",
+            400,
+            wrapped(
+                json!("unknown_parameter"),
+                "Unknown parameter: 'context_length'.",
+            ),
+        ),
+        (
+            "an output limit",
+            400,
+            wrapped(
+                json!("invalid_value"),
+                "max_tokens is too large: 100000. This model supports at most 16384 completion \
+                 tokens, whereas you provided 100000.",
+            ),
+        ),
+        (
+            "one string over its length limit",
+            400,
+            wrapped(
+                json!("string_above_max_length"),
+                "Invalid 'input[3].content': string too long. Expected a string with maximum \
+                 length 10485760, but got a string with length 11000000 instead.",
+            ),
+        ),
+        (
+            "a missing thinking block",
+            400,
+            wrapped(
+                json!("invalid_request_error"),
+                "The `reasoning_content` in the thinking mode must be passed back to the API.",
+            ),
+        ),
+        (
+            "an image prompt",
+            400,
+            wrapped(
+                json!(null),
+                "Prompt is too long. Use at most 4000 characters.",
+            ),
+        ),
+        (
+            // Older vLLM repeats the request in a validation error, and the
+            // conversation in it can hold any of the wordings.
+            "a validation error that repeats the request",
+            400,
+            json!({
+                "object": "error",
+                "message": format!(
+                    "[{{'type': 'extra_forbidden', 'loc': ('body', 'store'), 'input': '{overflow} {}'}}]",
+                    "text of the conversation ".repeat(200),
+                ),
+                "type": "BadRequestError",
+                "param": null,
+                "code": 400,
+            }),
+        ),
+        (
+            "a rate limit in tokens",
+            413,
+            wrapped(
+                json!("rate_limit_exceeded"),
+                "The request exceeds the maximum number of tokens allowed per minute.",
+            ),
+        ),
+        (
+            "Groq's tokens per minute",
+            413,
+            wrapped(
+                json!("rate_limit_exceeded"),
+                "Request too large for model `llama-3.3-70b-versatile` in organization `org_x` \
+                 service tier `on_demand` on tokens per minute (TPM): Limit 6000, Requested \
+                 8212, please reduce your message size and try again.",
+            ),
+        ),
+        (
+            "a validation list",
+            422,
+            json!({"detail": [{
+                "type": "missing",
+                "loc": ["body", "messages"],
+                "msg": "Field required",
+            }]}),
+        ),
+        (
+            "the wording under a key error",
+            401,
+            wrapped(json!(null), overflow),
+        ),
+        (
+            "the wording under a refusal",
+            403,
+            wrapped(json!(null), overflow),
+        ),
+        (
+            "the wording under a missing model",
+            404,
+            wrapped(json!(null), overflow),
+        ),
+        (
+            "the wording under a rate limit",
+            429,
+            wrapped(json!(null), overflow),
+        ),
+        (
+            "the wording under a server fault",
+            500,
+            wrapped(json!(null), overflow),
+        ),
+    ] {
+        let error = http_error(status, body.clone());
+        assert!(
+            !matches!(error.details(), CodexErrorDetails::ContextWindowExceeded),
+            "{what}: {error:?}"
+        );
+        if status == 400 {
+            assert!(
+                matches!(error.details(), CodexErrorDetails::InvalidRequest(text) if text == &body.to_string()),
+                "{what}: {error:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn map_http_error_classifies_provider_codes() {
     use CodexErrorInfo::ModelNotFound;
@@ -828,6 +1215,148 @@ async fn route_rate_limit_subreason_preserves_the_429_error_and_retry_advice() {
             Some(Duration::from_secs(3))
         );
         assert!(!error.requires_http_fallback());
+    }
+}
+
+/// The mark is all that changes: the error, its words and its advice stay those of any 429.
+#[test]
+fn a_429_that_names_a_spent_balance_is_marked_and_otherwise_unchanged() {
+    let map_429 = |error: serde_json::Value| {
+        map_api_error(ApiError::Transport(TransportError::Http {
+            status: http::StatusCode::TOO_MANY_REQUESTS,
+            url: None,
+            headers: None,
+            body: Some(serde_json::json!({ "error": error }).to_string()),
+            retry_after: None,
+        }))
+    };
+    let plain = map_429(serde_json::json!({"type": "rate_limit_error", "message": "slow down"}));
+    assert_eq!(plain.subreason(), None);
+    for error in [
+        serde_json::json!({"type": "exceeded_current_quota_error", "message": "m"}),
+        serde_json::json!({"code": "Insufficient_Balance", "message": "m"}),
+        serde_json::json!({"type": "billing_not_active", "message": "m"}),
+        serde_json::json!({"code": "credits_exhausted", "type": "rate_limit_error"}),
+    ] {
+        let marked = map_429(error.clone());
+        assert!(
+            matches!(marked.details(), CodexErrorDetails::RetryLimit(_)),
+            "{error}"
+        );
+        assert_eq!(
+            marked.subreason(),
+            Some(CodexErrorSubreason::BalanceExhausted),
+            "{error}"
+        );
+        assert_eq!(
+            marked.to_error_event(/*message_prefix*/ None),
+            plain.to_error_event(/*message_prefix*/ None)
+        );
+    }
+    // A throttle that has "quota" in its name, a number for a code and words in the message only.
+    for error in [
+        serde_json::json!({"code": "Throttling.AllocationQuota", "message": "m"}),
+        serde_json::json!({"code": 1113, "message": "balance"}),
+        serde_json::json!({"type": "rate_limit_error", "message": "check your billing"}),
+    ] {
+        assert_eq!(map_429(error.clone()).subreason(), None, "{error}");
+    }
+    // OpenAI's own names keep their own error.
+    let spent = map_429(serde_json::json!({"type": "insufficient_quota", "message": "m"}));
+    assert!(matches!(spent.details(), CodexErrorDetails::QuotaExceeded));
+}
+
+/// OpenAI's sentence. Alibaba Cloud and Gemini use it for limits per minute.
+const PLAN_SENTENCE: &str =
+    "You exceeded your current quota, please check your plan and billing details.";
+
+fn map_body(status: u16, body: &serde_json::Value) -> codex_protocol::error::CodexErr {
+    map_api_error(ApiError::Transport(TransportError::Http {
+        status: http::StatusCode::from_u16(status).expect("status"),
+        url: None,
+        headers: None,
+        body: Some(body.to_string()),
+        retry_after: None,
+    }))
+}
+
+/// At the top of the body, in the message and under a 5xx a spent balance is marked too. The mark
+/// is all that changes.
+#[test]
+fn a_spent_balance_is_marked_wherever_the_body_says_it() {
+    let openai = format!(
+        "{PLAN_SENTENCE} For more information on this error, read the docs: \
+         https://platform.openai.com/docs/guides/error-codes/api-errors."
+    );
+    let errors = [
+        serde_json::json!({"code": "insufficient_balance", "message": "m"}),
+        serde_json::json!({"type": "exceeded_current_quota_error", "message": "m"}),
+        serde_json::json!({"type": "billing_not_active"}),
+        serde_json::json!({"code": "credits_exhausted", "type": "error"}),
+        serde_json::json!({"code": "quota_exceeded", "message": openai}),
+        serde_json::json!({"code": 1113, "message": "Insufficient balance, please recharge"}),
+    ];
+    for status in [429, 500, 502, 503] {
+        let plain = map_body(status, &serde_json::json!({"error": {"message": "busy"}}));
+        assert_eq!(plain.subreason(), None);
+        for error in &errors {
+            for body in [error.clone(), serde_json::json!({ "error": error })] {
+                let marked = map_body(status, &body);
+                assert_eq!(
+                    marked.subreason(),
+                    Some(CodexErrorSubreason::BalanceExhausted),
+                    "{status} {body}"
+                );
+                assert_eq!(
+                    marked.to_codex_protocol_error(),
+                    plain.to_codex_protocol_error(),
+                    "{status} {body}"
+                );
+            }
+        }
+    }
+    // Other statuses are final or not for reasons of their own.
+    assert_eq!(map_body(408, &errors[0]).subreason(), None);
+}
+
+/// A limit that passes, or an outage, taken for a spent balance would end a run for nothing.
+#[test]
+fn a_rate_limit_or_an_outage_is_not_taken_for_a_spent_balance() {
+    let gemini = format!(
+        "{PLAN_SENTENCE} For more information on this error, head to: \
+         https://ai.google.dev/gemini-api/docs/rate-limits. Please retry in 32.5s."
+    );
+    for error in [
+        serde_json::json!({"code": "quota_exceeded", "message": "Quota exceeded for requests per minute"}),
+        serde_json::json!({"type": "rate_limit_error", "message":
+            "Rate limit reached. To raise it, add a payment method at https://example.com/account/billing"}),
+        serde_json::json!({"code": 429, "status": "RESOURCE_EXHAUSTED", "message": gemini}),
+        serde_json::json!({"code": 1113, "message": "m"}),
+        serde_json::json!({"message": format!("bad input: insufficient balance {}", "x".repeat(500))}),
+        // Alibaba Cloud's limit on tokens per minute, and a server that repeats the conversation.
+        serde_json::json!({"code": "Throttling.AllocationQuota", "message": PLAN_SENTENCE}),
+        serde_json::json!({"code": 500, "message":
+            "Failed to parse tool call arguments as JSON: unexpected end; last read: '\"insufficient balance'"}),
+        serde_json::json!({"message": "Failed to parse input at pos 9: insufficient_credit = 0"}),
+    ] {
+        for status in [429, 503] {
+            for body in [error.clone(), serde_json::json!({ "error": error })] {
+                assert_eq!(map_body(status, &body).subreason(), None, "{status} {body}");
+            }
+        }
+    }
+    // Alibaba Cloud's other name for it. Under `error` in a 429 it has OpenAI's meaning.
+    let named = serde_json::json!({"code": "insufficient_quota", "message": PLAN_SENTENCE});
+    for status in [429, 503] {
+        assert_eq!(map_body(status, &named).subreason(), None, "{status}");
+    }
+    for code in [
+        "billing_service_unavailable",
+        "load_balancer_error",
+        "payment_timeout",
+    ] {
+        let body = serde_json::json!({"error": {"code": code, "message": "try later"}});
+        assert_eq!(map_body(503, &body).subreason(), None, "{code}");
     }
 }
 

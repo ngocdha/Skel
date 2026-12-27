@@ -6,16 +6,25 @@
 //! so in the end the turn stops. Unlike Plank's, this guard also compares the results, and a call
 //! counts only while the calls before it repeat as well. So a test that runs again after an edit,
 //! or that says something else, is no repetition.
+//!
+//! It also stops a model that keeps sending wrong calls. Those can differ each time, so what is
+//! counted is the steps in a row in which nothing ran because of one.
 
 use std::collections::VecDeque;
 use std::hash::BuildHasher;
 use std::hash::BuildHasherDefault;
 use std::hash::DefaultHasher;
+use std::sync::Arc;
 use std::sync::LazyLock;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
 
+use codex_features::Feature;
 use codex_protocol::models::ResponseItem;
 use regex_lite::Regex;
 
+use crate::session::turn_context::TurnContext;
 use crate::tools::context::ToolPayload;
 use crate::tools::router::ToolCall;
 
@@ -31,10 +40,17 @@ const STEPS_REFUSED: usize = 3;
 const RELAPSES: usize = 4;
 /// The steps in a row without a refused call after which the model has moved on.
 const RECOVERED: usize = 2;
+/// The steps in a row that end the turn when a wrong call kept each of them from running.
+const STEPS_WRONG: usize = 8;
 
 /// What the person is told when the turn is stopped.
-pub(super) const STOPPED: &str = "The model kept making the same calls and got the same results, \
+pub(crate) const STOPPED: &str = "The model kept making the same calls and got the same results, \
      so this turn was stopped. Say what it should do instead, or ask it to go on.";
+
+/// What the person is told when the turn is stopped after [`STEPS_WRONG`] steps.
+pub(crate) const STOPPED_WRONG: &str = "For eight steps in a row the model made calls that could \
+     not run, such as an unknown tool or wrong arguments, so this turn was stopped. Say what it \
+     should do instead, or ask it to go on.";
 
 /// What was called, and what came back.
 #[derive(Clone, PartialEq, Eq)]
@@ -52,6 +68,92 @@ pub(super) struct RepeatGuard {
     refused_steps: usize,
     relapses: usize,
     clean_steps: usize,
+    wrong_steps: usize,
+    /// The calls of the step that is running, and how many of them were refused.
+    in_step: (usize, usize),
+}
+
+/// The guard of one turn, for the calls of a step. It is the same guard with a journal and
+/// without one. Nothing is watched while `skel_repeat_guard` is off.
+pub(crate) struct TurnGuard(Option<Arc<Mutex<RepeatGuard>>>);
+
+/// A call that runs, until the guard is told its answer.
+pub(crate) struct Watched {
+    call: String,
+    waits: bool,
+}
+
+impl TurnGuard {
+    pub(crate) fn of(turn: &TurnContext) -> Self {
+        let on = turn.config.features.enabled(Feature::SkelRepeatGuard);
+        Self(on.then(|| {
+            turn.extension_data
+                .get_or_init(Mutex::<RepeatGuard>::default)
+        }))
+    }
+
+    fn guard(&self) -> Option<MutexGuard<'_, RepeatGuard>> {
+        let guard = self.0.as_ref()?;
+        Some(guard.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Asks before `call` runs. `digest` is the same for the same tool with the same
+    /// arguments. The answer is why the call is not run, or what [`Self::answered`] takes.
+    pub(crate) fn asked(&self, call: &ToolCall, digest: &str) -> Result<Option<Watched>, String> {
+        let Some(mut guard) = self.guard() else {
+            return Ok(None);
+        };
+        if let Some(refusal) = guard.refuse(digest) {
+            guard.in_step.0 += 1;
+            guard.in_step.1 += 1;
+            return Err(refusal);
+        }
+        Ok(Some(Watched {
+            call: digest.to_owned(),
+            waits: waits_for_something(call),
+        }))
+    }
+
+    /// Notes what a call came back with, and returns a warning if this is a loop.
+    pub(crate) fn answered(&self, watched: Option<Watched>, item: &ResponseItem) -> Option<String> {
+        let (mut guard, watched) = self.guard().zip(watched)?;
+        let failed = match item {
+            ResponseItem::FunctionCallOutput { output, .. }
+            | ResponseItem::CustomToolCallOutput { output, .. } => output.success == Some(false),
+            _ => true,
+        };
+        // Waiting takes as many calls as it takes. A call that failed has not waited, whatever its
+        // name, and one that was not run has failed. A command that ran has not, whatever its
+        // exit code.
+        if watched.waits && !failed {
+            guard.waited();
+            return None;
+        }
+        guard.in_step.0 += 1;
+        guard.note(watched.call, item)
+    }
+
+    /// Ends a step, when each of its calls has its answer. Whether the turn has to stop.
+    pub(crate) fn step_ended(&self) -> bool {
+        let Some(mut guard) = self.guard() else {
+            return false;
+        };
+        let (calls, refused) = std::mem::take(&mut guard.in_step);
+        calls > 0 && guard.step(calls, refused)
+    }
+
+    /// Notes a step in which nothing ran because one of its calls was wrong. Whether the turn has
+    /// to stop.
+    pub(crate) fn wrong_step(&self) -> bool {
+        self.guard().is_some_and(|mut guard| guard.wrong_step())
+    }
+
+    /// A call ran, or the model answered without one.
+    pub(crate) fn went_on(&self) {
+        if let Some(mut guard) = self.guard() {
+            guard.wrong_steps = 0;
+        }
+    }
 }
 
 impl RepeatGuard {
@@ -72,11 +174,15 @@ impl RepeatGuard {
         }
         self.refused += 1;
         // The number goes up, so that no two refusals are the same to the model.
-        let refused = self.refused;
+        let refused = match self.refused {
+            1 => "once".to_owned(),
+            refused => format!("{refused} times"),
+        };
         Some(format!(
             "not run: it was made {} times with the same result, and calls like it have been \
-             refused {refused} times. Do something else. Use what the results say, or tell the \
-             user what is in the way.",
+             refused {refused}. Do something else: use what the results say, or tell the user \
+             what is in the way. After other work it runs again. {STEPS_REFUSED} steps in a row \
+             with nothing but such calls end the turn.",
             REFUSED - 1
         ))
     }
@@ -93,17 +199,20 @@ impl RepeatGuard {
         let round = (1..=LONGEST_ROUND).find(|round| self.rounds(*round) >= WARNED)?;
         let times = self.rounds(round);
         let what = match round {
-            1 => format!("This call was made {times} times in a row with the same result."),
-            _ => format!("The last {round} calls were made {times} times with the same results."),
+            1 => format!("This call was made {times} times in a row with the same result"),
+            _ => format!("The last {round} calls were made {times} times with the same results"),
         };
         Some(format!(
-            "[{what} Do not repeat it. Use what the results say, try something else, or tell the \
-             user what is in the way. To wait for something, put `sleep` in the command.]"
+            "[{what}, apart from how long things took. Do not repeat it. Use what the results \
+             say, try something else, or tell the user what is in the way. To wait for something, \
+             run `sleep` with a number of seconds first. To run something several times on \
+             purpose, put a loop in one command.]"
         ))
     }
 
-    /// The work changed, so the same call can now say something else.
-    pub(super) fn changed(&mut self) {
+    /// Time passed, so the same call can now say something else. A poll with its wait in a call
+    /// of its own is like one with `sleep` in the command.
+    pub(super) fn waited(&mut self) {
         self.made.clear();
     }
 
@@ -126,6 +235,11 @@ impl RepeatGuard {
         self.refused_steps >= STEPS_REFUSED || self.relapses >= RELAPSES
     }
 
+    fn wrong_step(&mut self) -> bool {
+        self.wrong_steps += 1;
+        self.wrong_steps >= STEPS_WRONG
+    }
+
     /// How many times the newest `round` calls were made one round after the other.
     fn rounds(&self, round: usize) -> usize {
         let newest = self.made.iter().rev();
@@ -142,8 +256,8 @@ impl RepeatGuard {
     }
 }
 
-/// Whether a call waits for something, which takes as many as it takes.
-pub(super) fn waits_for_something(call: &ToolCall) -> bool {
+/// Whether a call is there to wait for something.
+fn waits_for_something(call: &ToolCall) -> bool {
     match &call.payload {
         ToolPayload::Function { arguments } => {
             call.tool_name.is_default_namespace() && waits(&call.tool_name.name, arguments)
@@ -158,14 +272,24 @@ fn waits(tool: &str, arguments: &str) -> bool {
         "exec_command" => {
             let arguments = serde_json::from_str::<serde_json::Value>(arguments);
             let command = arguments.as_ref().ok().and_then(|own| own["cmd"].as_str());
-            command.is_some_and(|command| {
-                command
-                    .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/')))
-                    .any(|word| word == "sleep")
-            })
+            command.is_some_and(sleeps)
         }
         _ => false,
     }
+}
+
+/// Whether a command line runs `sleep` with a number. The word alone can be anything, such as
+/// what `grep` looks for.
+fn sleeps(command: &str) -> bool {
+    static SLEEPS: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?m)(?:^|[;&|({`]|\b(?:do|then|else|if|elif|while|until|time)\s|\b(?:ba|da|z)?sh\s[^;&|'"]*-\w*c\s+['"])\s*sleep\s+\.?\d"#,
+        )
+        .ok()
+    });
+    SLEEPS
+        .as_ref()
+        .is_some_and(|sleeps| sleeps.is_match(command))
 }
 
 /// A result without what differs each time: the number of the output, and how long things took.

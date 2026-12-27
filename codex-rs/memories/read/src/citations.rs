@@ -1,4 +1,3 @@
-use codex_protocol::ThreadId;
 use codex_protocol::memory_citation::MemoryCitation;
 use codex_protocol::memory_citation::MemoryCitationEntry;
 use std::collections::HashSet;
@@ -40,14 +39,6 @@ pub fn parse_memory_citation(citations: Vec<String>) -> Option<MemoryCitation> {
             rollout_ids,
         })
     }
-}
-
-pub fn thread_ids_from_memory_citation(memory_citation: &MemoryCitation) -> Vec<ThreadId> {
-    memory_citation
-        .rollout_ids
-        .iter()
-        .filter_map(|id| ThreadId::try_from(id.as_str()).ok())
-        .collect()
 }
 
 fn parse_memory_citation_entry(line: &str) -> Option<MemoryCitationEntry> {

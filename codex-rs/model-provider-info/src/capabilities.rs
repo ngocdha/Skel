@@ -10,7 +10,10 @@ use serde::Serialize;
 /// Runtime proof that the host checked the destination and credential source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValidatedRoute {
+    /// A server on this device, at a loopback address.
     Device,
+    /// A server on another machine of the user's own network, at a private address.
+    Network,
     HostedChat,
     HostedResponses,
     /// Another provider's Responses API, with its own key and no stored history.
@@ -35,6 +38,10 @@ pub struct ModelProviderCapabilities {
     pub external_web_access: Option<bool>,
     /// Remote context-compaction protocol; omission preserves provider defaults.
     pub remote_compaction: Option<RemoteCompactionSupport>,
+    /// Whether Chat Completions requests ask for token usage with
+    /// `stream_options.include_usage`. Defaults to true. Set it to false only for a
+    /// server that refuses the option.
+    pub stream_usage: Option<bool>,
 }
 
 /// Remote context-compaction protocols supported by a model provider.

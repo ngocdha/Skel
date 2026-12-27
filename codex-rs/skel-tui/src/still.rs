@@ -82,6 +82,9 @@ impl Window {
             ascii: false,
             tmux: false,
             links: false,
+            files: false,
+            shift_enter: true,
+            joins: false,
         };
         app.shown_on(&look, now);
         Self {

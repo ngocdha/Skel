@@ -184,7 +184,10 @@ impl Request {
                     "description": t.function.description,
                     "inputSchema": t.function.parameters,
                     // Never defer a tool, and never move its output to a file.
-                    "_meta": {"anthropic/alwaysLoad": true, "anthropic/maxResultSizeChars": 500_000},
+                    "_meta": {
+                        "anthropic/alwaysLoad": true,
+                        "anthropic/maxResultSizeChars": crate::protocol::MAX_RESULT_CHARS,
+                    },
                 })
             })
             .collect();

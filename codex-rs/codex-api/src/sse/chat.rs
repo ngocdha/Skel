@@ -1,15 +1,25 @@
 //! Chat has no actionable partial items. A finish reason is provisional until
 //! the optional usage chunk and [DONE] have been consumed.
+//!
+//! Servers add fields of their own. Skel acts only on text and tool calls, so
+//! a field it does not know is ignored. What a call needs before it may run
+//! is checked as strictly as before. Thinking is shown and saved as an item
+//! of its own. Core's Chat history sends it to no model.
 use crate::ApiError;
 use crate::ChatCall;
 use crate::ResponseEvent;
 use crate::ResponseStream;
+use crate::api_bridge::names_spent_balance;
 use crate::error::parse_terminal_provider_error;
+use crate::sse::Wait;
+use crate::sse::responses_error::retry_delay_in;
 use codex_client::StreamResponse;
 use codex_http_client::CodexHeaderMap;
+use codex_http_client::RetryAfter;
 use codex_protocol::ResponseItemId;
 use codex_protocol::error::ResponseIncompleteError;
 use codex_protocol::models::ContentItem;
+use codex_protocol::models::ReasoningItemReasoningSummary;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::TokenUsage;
 use futures::StreamExt;
@@ -23,9 +33,15 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 const MAX_EVENT: usize = 1024 * 1024;
-const MAX_STREAM: usize = 16 * MAX_EVENT;
+/// Bytes on the wire, not of text. A server wraps each token in about 280 bytes of JSON, so this
+/// is some 240,000 tokens.
+const MAX_STREAM: usize = 64 * MAX_EVENT;
 const MAX_ARGUMENTS: usize = 2 * MAX_EVENT;
 const MAX_CALLS: usize = 64;
+// The most of a server's own words that a reason may carry.
+const MAX_REASON: usize = 160;
+const MAX_FINISH: usize = 32;
+const MAX_CODE: usize = 64;
 
 type Events = mpsc::Sender<Result<ResponseEvent, ApiError>>;
 
@@ -38,93 +54,211 @@ fn incomplete(reason: &str) -> ApiError {
     }))
 }
 
+/// A server's own words in a reason: printable ASCII only, and not many.
+fn bounded(text: &str, limit: usize) -> String {
+    text.chars()
+        .take(limit)
+        .map(|c| {
+            if c == ' ' || c.is_ascii_graphic() {
+                c
+            } else {
+                '?'
+            }
+        })
+        .collect()
+}
+
+/// The server's own message and code, as far as it gave them.
+fn told(error: &Value) -> String {
+    let message = [error.get("message"), Some(error)]
+        .into_iter()
+        .flatten()
+        .find_map(Value::as_str)
+        .map(str::trim)
+        .filter(|message| !message.is_empty())
+        .map(|message| bounded(message, MAX_REASON));
+    let code = [error.get("code"), error.get("type")]
+        .into_iter()
+        .flatten()
+        .find_map(|code| match code {
+            Value::String(code) if !code.is_empty() => Some(bounded(code, MAX_CODE)),
+            Value::Number(code) => Some(code.to_string()),
+            _ => None,
+        });
+    match (message, code) {
+        (Some(message), Some(code)) => format!("{message} ({code})"),
+        (Some(text), None) | (None, Some(text)) => text,
+        (None, None) => "no reason given".into(),
+    }
+}
+
+/// The same request again can succeed after these. The kind is the one that
+/// Core asks again for on Chat and that keeps the message.
+fn passing_error(error: &Value) -> Option<ApiError> {
+    // Waiting does not refill a balance, whether an HTTP status or the stream says it.
+    if names_spent_balance(error) {
+        return None;
+    }
+    let names = [error.get("code"), error.get("type")];
+    let names = names.into_iter().flatten().map(|name| match name {
+        Value::String(name) => name.to_ascii_lowercase().replace(['_', '-', ' '], ""),
+        name => name.to_string(),
+    });
+    let mut told = told(error);
+    let mut limited = false;
+    let mut overloaded = false;
+    for name in names {
+        if name == "insufficientquota" {
+            // Waiting does not help, whatever code stands beside it.
+            return None;
+        }
+        limited |= ["ratelimit", "toomanyrequests"]
+            .iter()
+            .any(|own| name.contains(own))
+            || matches!(name.as_str(), "slowdown" | "429");
+        overloaded |= name.contains("overload") || matches!(name.as_str(), "503" | "529");
+    }
+    if !limited && !overloaded {
+        return None;
+    }
+    if !limited {
+        told.insert_str(0, "the server is overloaded: ");
+    }
+    let message = error.get("message").and_then(Value::as_str);
+    Some(ApiError::RateLimitExceeded {
+        message: told,
+        retry_after: message
+            .and_then(retry_delay_in)
+            .and_then(RetryAfter::from_delay),
+    })
+}
+
+// Each function puts its field's name before an error from inside the field,
+// so the reason says where a chunk could not be read.
+mod field {
+    use serde::Deserialize;
+    use serde::Deserializer;
+    use serde::de::Error;
+
+    macro_rules! named {
+        ($($function:ident $name:literal),*) => {$(
+            pub(super) fn $function<'de, D, T>(from: D) -> Result<T, D::Error>
+            where
+                D: Deserializer<'de>,
+                T: Deserialize<'de>,
+            {
+                T::deserialize(from)
+                    .map_err(|error| D::Error::custom(format_args!(concat!($name, ": {}"), error)))
+            }
+        )*};
+    }
+    named!(
+        id "id", choices "choices", index "index", delta "delta",
+        finish_reason "finish_reason", role "role", content "content",
+        tool_calls "tool_calls", kind "type", function "function", name "name",
+        arguments "arguments"
+    );
+}
+
+// Only the fields Skel acts on are typed. A known field of the wrong type and
+// a known field given twice still fail the chunk.
 #[derive(Deserialize)]
 struct Chunk {
+    #[serde(default, deserialize_with = "field::id")]
     id: Option<String>,
     error: Option<Value>,
+    #[serde(default, deserialize_with = "field::choices")]
     choices: Option<Vec<Choice>>,
-    usage: Option<Usage>,
+    usage: Option<Value>,
 }
 
 #[derive(Deserialize)]
 struct Choice {
+    #[serde(deserialize_with = "field::index")]
     index: usize,
     message: Option<Value>,
     error: Option<Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "field::delta")]
     delta: Delta,
+    #[serde(default, deserialize_with = "field::finish_reason")]
     finish_reason: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Delta {
+    #[serde(default, deserialize_with = "field::role")]
     role: Option<String>,
+    #[serde(default, deserialize_with = "field::content")]
     content: Option<String>,
+    #[serde(default, deserialize_with = "field::tool_calls")]
     tool_calls: Option<Vec<CallDelta>>,
-    refusal: Option<String>,
+    refusal: Option<Value>,
     function_call: Option<Value>,
+    // Thinking: llama.cpp, DeepSeek and older vLLM use the first name, and
+    // Ollama, LM Studio, vLLM and OpenRouter the second.
+    reasoning_content: Option<Value>,
+    reasoning: Option<Value>,
+}
+
+impl Delta {
+    /// Thinking is text under either name. Null and other values are no thought.
+    fn thought(&self) -> Option<&str> {
+        [&self.reasoning_content, &self.reasoning]
+            .into_iter()
+            .find_map(|value| value.as_ref()?.as_str().filter(|text| !text.is_empty()))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.content.as_deref().is_none_or(str::is_empty)
+            && self.tool_calls.as_deref().is_none_or(<[_]>::is_empty)
+            && self.thought().is_none()
+            && self.refusal.is_none()
+            && self.function_call.is_none()
+    }
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct CallDelta {
+    #[serde(deserialize_with = "field::index")]
     index: usize,
+    #[serde(default, deserialize_with = "field::id")]
     id: Option<String>,
-    r#type: Option<String>,
-    #[serde(default)]
+    #[serde(default, rename = "type", deserialize_with = "field::kind")]
+    kind: Option<String>,
+    #[serde(default, deserialize_with = "field::function")]
     function: FunctionDelta,
 }
 
 #[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct FunctionDelta {
+    #[serde(default, deserialize_with = "field::name")]
     name: Option<String>,
+    #[serde(default, deserialize_with = "field::arguments")]
     arguments: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct Usage {
-    prompt_tokens: i64,
-    completion_tokens: i64,
-    total_tokens: i64,
-    prompt_tokens_details: Option<PromptDetails>,
-    completion_tokens_details: Option<CompletionDetails>,
-}
-
-#[derive(Deserialize)]
-struct PromptDetails {
-    #[serde(default)]
-    cached_tokens: i64,
-}
-
-#[derive(Deserialize)]
-struct CompletionDetails {
-    #[serde(default)]
-    reasoning_tokens: i64,
-}
-
-impl Usage {
-    fn checked(self) -> Result<TokenUsage, ApiError> {
-        let cached = self.prompt_tokens_details.map_or(0, |d| d.cached_tokens);
-        let reasoning = self
-            .completion_tokens_details
-            .map_or(0, |d| d.reasoning_tokens);
-        if !(0..=self.prompt_tokens).contains(&cached)
-            || !(0..=self.completion_tokens).contains(&reasoning)
-            || self.prompt_tokens.checked_add(self.completion_tokens) != Some(self.total_tokens)
-        {
-            return Err(incomplete("invalid usage"));
-        }
-        Ok(TokenUsage {
-            input_tokens: self.prompt_tokens,
-            output_tokens: self.completion_tokens,
-            total_tokens: self.total_tokens,
-            cached_input_tokens: cached,
-            reasoning_output_tokens: reasoning,
-            ..Default::default()
-        })
-    }
+/// Read a usage report as far as it goes. Servers count thinking and cached
+/// tokens in different places, so the counts may not add up. The larger total
+/// stands: compaction may then start earlier, never later. Without both the
+/// prompt and the completion count the report is of no use.
+fn usage(report: &Value) -> Option<TokenUsage> {
+    let count = |from: &Value, key: &str| from.get(key)?.as_i64().filter(|n| *n >= 0);
+    let detail = |object: &str, key: &str| count(report.get(object)?, key);
+    let input = count(report, "prompt_tokens")?;
+    let output = count(report, "completion_tokens")?;
+    Some(TokenUsage {
+        input_tokens: input,
+        output_tokens: output,
+        total_tokens: count(report, "total_tokens")
+            .unwrap_or(0)
+            .max(input.saturating_add(output)),
+        cached_input_tokens: detail("prompt_tokens_details", "cached_tokens")
+            .unwrap_or(0)
+            .min(input),
+        reasoning_output_tokens: detail("completion_tokens_details", "reasoning_tokens")
+            .unwrap_or(0),
+        ..Default::default()
+    })
 }
 
 #[derive(Default)]
@@ -152,13 +286,26 @@ enum CutOff {
     ContentFilter,
 }
 
+/// What one chunk gives the person to read.
+#[derive(Default)]
+struct Step {
+    thought: Option<String>,
+    text: Option<String>,
+}
+
 #[derive(Default)]
 struct Answer {
     id: Option<String>,
     text: String,
     calls: BTreeMap<usize, Pending>,
     argument_bytes: usize,
-    finished: bool,
+    /// Whether the model thought at all.
+    thought: bool,
+    /// The thought being shown. It is whole when the text starts, or before
+    /// the calls of an answer without text.
+    thinks: Option<String>,
+    /// The finish reason as the server gave it, once there is one.
+    finish: Option<String>,
     cut_off: Option<CutOff>,
     usage: Option<TokenUsage>,
 }
@@ -188,37 +335,56 @@ impl Answer {
         self.id.clone().unwrap_or_else(|| format!("chat_{group}"))
     }
 
-    fn push(&mut self, data: &str) -> Result<Option<String>, ApiError> {
-        let chunk: Chunk =
-            serde_json::from_str(data).map_err(|_| incomplete("malformed or unsupported chunk"))?;
-        if let Some(error) = chunk.error {
-            // Never turn a late error into a compaction retry after output.
-            if !self.finished
+    fn push(&mut self, data: &str) -> Result<Step, ApiError> {
+        let chunk: Chunk = serde_json::from_str(data).map_err(|error| {
+            let error = bounded(&error.to_string(), MAX_REASON);
+            incomplete(&format!("unreadable chunk: {error}"))
+        })?;
+        let choices = chunk.choices.iter().flatten();
+        let error = chunk
+            .error
+            .as_ref()
+            .or_else(|| choices.clone().find_map(|choice| choice.error.as_ref()));
+        if let Some(error) = error {
+            // Never turn a late error into a retry or a compaction after output.
+            // OpenRouter's error has a choice beside it, with nothing in it.
+            let before_output = self.finish.is_none()
+                && !self.thought
                 && self.text.is_empty()
                 && self.calls.is_empty()
-                && chunk.choices.as_ref().is_none_or(Vec::is_empty)
-                && let Some(terminal) = parse_terminal_provider_error(Some(&error), None)
+                && choices
+                    .clone()
+                    .all(|choice| choice.message.is_none() && choice.delta.is_empty());
+            if before_output
+                && let Some(kind) = parse_terminal_provider_error(Some(error), None)
+                    .or_else(|| passing_error(error))
             {
-                return Err(terminal);
+                return Err(kind);
             }
-            return Err(incomplete("provider reported a stream error"));
+            return Err(incomplete(&format!(
+                "provider reported a stream error: {}",
+                told(error)
+            )));
         }
         retain(&mut self.id, chunk.id)?;
         let choices = chunk.choices.ok_or_else(|| incomplete("missing choices"))?;
-        if choices.is_empty()
-            && self.finished
-            && self.usage.is_none()
-            && let Some(usage) = chunk.usage
-        {
-            self.usage = Some(usage.checked()?);
-            return Ok(None);
+        // A report may come on any chunk, before or after the finish. The
+        // latest one that can be read counts. It never ends the answer.
+        if let Some(report) = &chunk.usage {
+            match usage(report) {
+                Some(usage) => self.usage = Some(usage),
+                None => tracing::debug!("ignored a Chat usage report without both counts"),
+            }
+        }
+        if choices.is_empty() {
+            // The usage chunk, or the chunk Azure opens with.
+            return Ok(Step::default());
         }
         let [choice]: [Choice; 1] = choices
             .try_into()
             .map_err(|_| incomplete("expected one choice"))?;
-        if self.finished || choice.index != 0 || choice.message.is_some() || choice.error.is_some()
-        {
-            return Err(incomplete("unexpected choice or data after finish"));
+        if choice.index != 0 || choice.message.is_some() {
+            return Err(incomplete("unexpected choice index or message"));
         }
         let delta = choice.delta;
         if delta
@@ -232,12 +398,24 @@ impl Answer {
                 "unexpected role, refusal or legacy function call",
             ));
         }
+        let thought = delta.thought().map(str::to_owned);
+        if let Some(finish) = &self.finish {
+            // OpenRouter ends with a usage chunk whose choice repeats the
+            // finish reason. Anything more would be a second answer.
+            return if delta.is_empty() && choice.finish_reason.as_ref().is_none_or(|r| r == finish)
+            {
+                Ok(Step::default())
+            } else {
+                Err(incomplete("text, thinking or a call after the finish"))
+            };
+        }
+        self.thought |= thought.is_some();
+        // A thought after the text began is neither shown nor kept: the text
+        // is Core's open item by then.
+        let thought = thought.filter(|_| self.text.is_empty());
         for part in delta.tool_calls.unwrap_or_default() {
             if part.index >= MAX_CALLS
-                || part
-                    .r#type
-                    .as_deref()
-                    .is_some_and(|kind| kind != "function")
+                || part.kind.as_deref().is_some_and(|kind| kind != "function")
             {
                 return Err(incomplete("invalid call index or type"));
             }
@@ -256,34 +434,37 @@ impl Answer {
         if let Some(value) = &text {
             self.text.push_str(value);
         }
-        match choice.finish_reason.as_deref() {
-            None => {}
-            Some("stop") if self.calls.is_empty() && !self.text.trim().is_empty() => {
-                self.finished = true
+        let step = Step { thought, text };
+        let Some(finish) = choice.finish_reason else {
+            return Ok(step);
+        };
+        let called = !self.calls.is_empty();
+        match finish.as_str() {
+            "stop" if called => {
+                return Err(incomplete("finish reason stop with a tool call pending"));
             }
-            Some("tool_calls") if !self.calls.is_empty() => self.finished = true,
+            "stop" if !self.text.trim().is_empty() => {}
+            "stop" if self.thought => return Err(incomplete("the answer was only thinking")),
+            "stop" => return Err(incomplete("empty answer")),
+            "tool_calls" if called => {}
+            "tool_calls" => {
+                return Err(incomplete("finish reason tool_calls without a tool call"));
+            }
             // Keep reading so the usage chunk that follows is not lost.
-            Some("length") => {
-                self.finished = true;
-                self.cut_off = Some(CutOff::Length);
+            // Mistral says `model_length` when the model's own window is full.
+            "length" | "model_length" => self.cut_off = Some(CutOff::Length),
+            "content_filter" => self.cut_off = Some(CutOff::ContentFilter),
+            other => {
+                let other = bounded(other, MAX_FINISH);
+                return Err(incomplete(&format!("unsupported finish reason `{other}`")));
             }
-            Some("content_filter") => {
-                self.finished = true;
-                self.cut_off = Some(CutOff::ContentFilter);
-            }
-            Some(_) => return Err(incomplete("unsupported or mismatched finish reason")),
         }
-        if let Some(usage) = chunk.usage {
-            if !self.finished {
-                return Err(incomplete("usage before finish"));
-            }
-            self.usage = Some(usage.checked()?);
-        }
-        Ok(text)
+        self.finish = Some(finish);
+        Ok(step)
     }
 
     fn take_calls(&mut self) -> Result<Vec<ChatCall>, ApiError> {
-        if !self.finished {
+        if self.finish.is_none() {
             return Err(incomplete("missing finish reason"));
         }
         if self.cut_off.is_some() {
@@ -327,9 +508,11 @@ impl Frames {
             self.line.push(byte);
         } else if self.line.is_empty() {
             self.size = 0;
-            if !self.data.is_empty() {
-                self.data.pop();
-                return Ok(Some(std::mem::take(&mut self.data)));
+            let mut data = std::mem::take(&mut self.data);
+            data.pop();
+            // An event without data, as some gateways send, is a keepalive.
+            if !data.trim().is_empty() {
+                return Ok(Some(data));
             }
         } else {
             let line = std::str::from_utf8(&self.line).map_err(|_| incomplete("invalid UTF-8"))?;
@@ -365,6 +548,18 @@ fn message(group: &str, text: String) -> ResponseItem {
     }
 }
 
+/// What the model thought before it wrote. It is the person's to read: nothing
+/// in it is sealed, and Core's Chat history sends such an item to no model.
+fn thought(group: &str, text: String) -> ResponseItem {
+    ResponseItem::Reasoning {
+        id: Some(ResponseItemId::with_suffix("rs_chat", group)),
+        summary: vec![ReasoningItemReasoningSummary::SummaryText { text }],
+        content: None,
+        encrypted_content: None,
+        internal_chat_message_metadata_passthrough: None,
+    }
+}
+
 async fn send(tx: &Events, event: ResponseEvent) -> Result<(), ApiError> {
     tx.send(Ok(event))
         .await
@@ -380,12 +575,12 @@ async fn read_answer(
 ) -> Result<(), ApiError> {
     let mut frames = Frames::default();
     let mut remaining = MAX_STREAM;
-    let mut deadline = Instant::now() + idle;
+    let mut wait = Wait::new(idle, Instant::now(), Instant::now());
     let mut started = false;
     loop {
-        let bytes = tokio::time::timeout_at(deadline, stream.bytes.next())
+        let bytes = tokio::time::timeout_at(wait.deadline(), stream.bytes.next())
             .await
-            .map_err(|_| incomplete("idle timeout"))?
+            .map_err(|_| incomplete(wait.quiet().as_deref().unwrap_or("idle timeout")))?
             .ok_or_else(|| incomplete("EOF before [DONE]"))?
             .map_err(|_| incomplete("stream disconnected"))?;
         // The `[DONE]` frame ends the answer. Count bytes only through it and
@@ -402,7 +597,7 @@ async fn read_answer(
                 return Ok(());
             }
             let first_text = answer.text.is_empty();
-            let text = answer.push(&data)?;
+            let step = answer.push(&data)?;
             if !started {
                 send(
                     tx,
@@ -413,8 +608,30 @@ async fn read_answer(
                 .await?;
                 started = true;
             }
-            if let Some(text) = text {
+            if let Some(part) = step.thought {
+                if answer.thinks.is_none() {
+                    send(
+                        tx,
+                        ResponseEvent::OutputItemAdded(thought(group, String::new())),
+                    )
+                    .await?;
+                }
+                answer.thinks.get_or_insert_default().push_str(&part);
+                send(
+                    tx,
+                    ResponseEvent::ReasoningSummaryDelta {
+                        delta: part,
+                        summary_index: 0,
+                    },
+                )
+                .await?;
+            }
+            if let Some(text) = step.text {
                 if first_text {
+                    // Core has one open item. The thought ends where the text starts.
+                    if let Some(whole) = answer.thinks.take() {
+                        send(tx, ResponseEvent::OutputItemDone(thought(group, whole))).await?;
+                    }
                     send(
                         tx,
                         ResponseEvent::OutputItemAdded(message(group, String::new())),
@@ -423,7 +640,11 @@ async fn read_answer(
                 }
                 send(tx, ResponseEvent::OutputTextDelta(text)).await?;
             }
-            deadline = Instant::now() + idle;
+            wait.event();
+        }
+        // A comment or a part of a frame is no event, and still shows the server is there.
+        if !bytes.is_empty() {
+            wait.bytes();
         }
         remaining -= bytes.len();
     }
@@ -449,6 +670,10 @@ pub(crate) fn spawn_stream(
                 .and_then(|()| answer.take_calls())
                 .and_then(|calls| validate_batch(calls, &group))
                 .map_err(|error| answer.fail(error, &group))?;
+            // No text followed this thought. It ends here, before the calls.
+            if let Some(whole) = answer.thinks.take() {
+                send(&tx, ResponseEvent::OutputItemDone(thought(&group, whole))).await?;
+            }
             if !answer.text.is_empty() {
                 let text = std::mem::take(&mut answer.text);
                 send(&tx, ResponseEvent::OutputItemDone(message(&group, text))).await?;

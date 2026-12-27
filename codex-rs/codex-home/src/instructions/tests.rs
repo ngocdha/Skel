@@ -76,6 +76,23 @@ async fn override_takes_precedence_over_default() {
     );
 }
 
+/// These are your own. They may be a link to anywhere, unlike a project's.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_out_of_the_home_is_followed() {
+    let home = TempDir::new().expect("temp dir");
+    let shared = TempDir::new().expect("temp dir");
+    let target = shared.path().join("shared.md");
+    fs::write(&target, "shared").expect("write shared instructions");
+    std::os::unix::fs::symlink(&target, home.path().join(DEFAULT_AGENTS_MD_FILENAME))
+        .expect("create symlink");
+
+    assert_eq!(
+        provider(&home).load_user_instructions().await,
+        expected(&home, DEFAULT_AGENTS_MD_FILENAME, "shared", Vec::new())
+    );
+}
+
 #[tokio::test]
 async fn empty_override_falls_back_to_trimmed_default() {
     let home = TempDir::new().expect("temp dir");

@@ -61,7 +61,7 @@ impl CachedTransport {
 }
 
 enum CachedClient {
-    /// Skel's own client for a model on this device, and the headers it adds.
+    /// Skel's own client for a server that the user runs, and the headers it adds.
     Device(ReqwestTransport, HeaderMap),
     Shared(HttpClient, Arc<HttpClientReuseKey>),
 }
@@ -99,7 +99,7 @@ impl ResponsesTransportCache {
         };
         let mut previous = self.0.take();
         if setup.device {
-            // Preserve Skel's device isolation: no proxy, no redirects, no pool shared with
+            // Keep the user's own server apart: no proxy, no redirects, no pool shared with
             // another route. Reading the system's certificates for a new client took most of
             // a step's own time, so the session keeps this one.
             let headers = default_headers();

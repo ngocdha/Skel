@@ -545,9 +545,9 @@ async fn symlinked_cwd_uses_logical_parent_for_agents_discovery() -> Result<()> 
             //     `-- workspace/
             //         `-- AGENTS.md          ("workspace doc")
             //
-            // Discovery should walk the lexical path through logical-repo,
-            // while opening logical-repo/workspace/AGENTS.md still follows the
-            // symlink into physical-repo/workspace.
+            // Discovery should walk the lexical path through logical-repo. The
+            // workspace really is outside that repository, so its AGENTS.md is
+            // skipped.
             let logical_root = cwd.parent().expect("symlink should have a parent");
             let test_root = logical_root
                 .parent()
@@ -576,10 +576,7 @@ async fn symlinked_cwd_uses_logical_parent_for_agents_discovery() -> Result<()> 
 
     assert_eq!(
         test.codex.instruction_sources().await,
-        vec![
-            PathUri::from_abs_path(&logical_root.join("AGENTS.md")),
-            PathUri::from_abs_path(&test.config.cwd.join("AGENTS.md"))
-        ]
+        vec![PathUri::from_abs_path(&logical_root.join("AGENTS.md"))]
     );
 
     test.submit_turn("hello").await?;
@@ -590,7 +587,7 @@ async fn symlinked_cwd_uses_logical_parent_for_agents_discovery() -> Result<()> 
         .find(|text| text.starts_with("# AGENTS.md instructions"))
         .expect("instructions message");
     assert!(instructions.contains("logical parent doc"));
-    assert!(instructions.contains("workspace doc"));
+    assert!(!instructions.contains("workspace doc"));
     assert!(!instructions.contains("physical parent doc"));
 
     Ok(())

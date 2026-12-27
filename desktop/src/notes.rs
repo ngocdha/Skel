@@ -10,6 +10,7 @@ use opencode_code_view::diff::DiffDocState;
 use opencode_code_view::notes::Handoff;
 use opencode_code_view::notes::LineNotes;
 use opencode_code_view::notes::LineRange;
+use opencode_code_view::notes::diff_range;
 use opencode_ui::palette::Pal;
 use opencode_ui::palette::kit;
 use opencode_ui::style;
@@ -266,6 +267,7 @@ fn saved(p: &Pal, at: usize, own: &Note) -> El {
     let remove = button("Remove", ButtonVariant::Ghost)
         .on_press(move |app: &mut App, tx: &mut Tx| {
             app.notes.remove(at);
+            app.back_to_lines(tx);
             tx.instant();
         })
         .build(&kit(p))
@@ -327,12 +329,46 @@ fn written(app: &App, p: &Pal) -> El {
 impl App {
     pub fn add_note(&mut self, tx: &mut Tx) {
         self.notes.add(files(&self.changes_shown));
+        self.back_to_lines(tx);
         tx.instant();
     }
 
     pub fn drop_note(&mut self, tx: &mut Tx) {
         self.notes.drop_written();
+        self.back_to_lines(tx);
         tx.instant();
+    }
+
+    /// Whether someone is writing a comment.
+    pub fn comments(&self) -> bool {
+        self.changes && self.notes.writes.is_some() && self.notes.edit.focused
+    }
+
+    /// The box or button that a key was pressed in goes away.
+    fn back_to_lines(&mut self, tx: &mut Tx) {
+        if tx.by_keys() {
+            self.enter_changes(tx);
+        }
+    }
+
+    /// Lines of the changes were marked by key.
+    pub fn mark_lines(&mut self, range: Option<rune_kit::diff::LineRange>, tx: &mut Tx) {
+        // Without any, no file is asked for.
+        let file = range.map_or(0, |own| own.file);
+        if let Some(file) = files(&self.changes_shown)
+            .get(file)
+            .map(|own| own.path().to_owned())
+        {
+            Beside.handoff(self, &file, Handoff::Ended(range.map(diff_range)), tx);
+        }
+    }
+
+    /// Begins a comment on them, as the button beside a line does.
+    pub fn comment(&mut self, range: rune_kit::diff::LineRange, tx: &mut Tx) {
+        let file = files(&self.changes_shown).get(range.file);
+        if let Some(file) = file.map(|own| own.path().to_owned()) {
+            Beside.plus(self, &file, Some(range.start.side), range.start.line, tx);
+        }
     }
 
     /// The comments as one message, which leaves none.

@@ -381,6 +381,7 @@ pub async fn compact(sess: &Arc<Session>, sub_id: String) {
                 misalignment: None,
                 message,
                 codex_error_info: Some(CodexErrorInfo::BadRequest),
+                retry_at: None,
             })
         };
         if let Err(error) = sess.tx_event.try_send(Event { id: sub_id, msg }) {
@@ -434,6 +435,7 @@ pub async fn set_thread_memory_mode(sess: &Arc<Session>, sub_id: String, mode: T
                 misalignment: None,
                 message: err.to_string(),
                 codex_error_info: Some(CodexErrorInfo::Other),
+                retry_at: None,
             }),
         };
         sess.send_event_raw(event).await;
@@ -624,6 +626,7 @@ pub async fn shutdown(sess: &Arc<Session>, sub_id: String) -> bool {
                 misalignment: None,
                 message: "Failed to shutdown thread persistence".to_string(),
                 codex_error_info: Some(CodexErrorInfo::Other),
+                retry_at: None,
             }),
         };
         sess.send_event_raw(event).await;
@@ -885,6 +888,7 @@ pub(super) async fn submission_loop(sess: Arc<Session>, rx_sub: Receiver<Box<Sub
                                         misalignment: None,
                                         message,
                                         codex_error_info: Some(CodexErrorInfo::BadRequest),
+                                        retry_at: None,
                                     }),
                                 })
                                 .await;

@@ -366,6 +366,7 @@ pub(crate) fn with_codex_tools(mut config: Config) -> Config {
         Feature::SkelTools,
         Feature::SkelPrompt,
         Feature::SkelCheckpoint,
+        Feature::SkelRepeatGuard,
     ] {
         config
             .features
@@ -1102,8 +1103,6 @@ pub struct Config {
     pub sqlite: codex_state::SqliteConfig,
 
     /// Directory for log files (defaults to `$CODEX_HOME/log`).
-    /// SQLite logs use this directory only when `log_dir` is explicitly configured
-    /// and no managed `sqlite_home` requirement applies.
     pub log_dir: PathBuf,
 
     /// Settings that govern if and what will be written to `~/.codex/history.jsonl`.
@@ -4351,8 +4350,17 @@ impl Config {
             .unwrap_or_default();
         let terminal_resize_reflow = resolve_terminal_resize_reflow_config(&cfg);
 
-        let agent_roles =
-            load_agent_roles(fs, &cfg, &config_layer_stack, &mut startup_warnings).await?;
+        let agents_enabled = cfg
+            .agents
+            .as_ref()
+            .and_then(|agents| agents.enabled)
+            .unwrap_or(true);
+        // Nothing uses the roles without agents, so do not open the files that they name.
+        let agent_roles = if agents_enabled || features.enabled(Feature::MultiAgentV2) {
+            load_agent_roles(fs, &cfg, &config_layer_stack, &mut startup_warnings).await?
+        } else {
+            BTreeMap::new()
+        };
 
         let openai_base_url = cfg
             .openai_base_url
@@ -4461,11 +4469,6 @@ impl Config {
             ));
         }
         validate_multi_agent_v2_tool_namespace(multi_agent_v2.tool_namespace.as_deref())?;
-        let agents_enabled = cfg
-            .agents
-            .as_ref()
-            .and_then(|agents| agents.enabled)
-            .unwrap_or(true);
         let agent_max_threads = cfg
             .agents
             .as_ref()
@@ -4718,14 +4721,10 @@ impl Config {
             .unwrap_or_else(|| codex_home.clone());
         let enforce_delete_on_nfs =
             unsafe_enforce_sqlite_journal_mode.is_some_and(|required| required.value);
-        let mut sqlite = codex_state::SqliteConfig::from_sqlite_home_with_nfs_enforcement(
+        let sqlite = codex_state::SqliteConfig::from_sqlite_home_with_nfs_enforcement(
             sqlite_home,
             enforce_delete_on_nfs,
         );
-        let requirements = config_layer_stack.requirements_toml();
-        if cfg.log_dir.is_some() && requirements.sqlite_home.is_none() {
-            sqlite = sqlite.with_local_logs_home(log_dir.clone());
-        }
         let original_permission_profile = permission_profile.clone();
         apply_requirement_constrained_value(
             "approval_policy",

@@ -14,6 +14,7 @@ use codex_claude_code::session::Session;
 use codex_claude_code::session::TOO_LONG;
 use codex_claude_code::session::UNREAD;
 use codex_claude_code::session::WRONG;
+use codex_claude_code::team::Missing;
 use codex_claude_code::team::Team;
 #[cfg(unix)]
 use codex_claude_code::team::Unfit;
@@ -39,6 +40,8 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
+
+use crate::route::CLAUDE_CODE;
 
 /// Part of what a saved session is tied to, from when every session ran at this
 /// effort. A session may change its effort, so the mark stays as it was.
@@ -107,7 +110,10 @@ impl Adapter {
             EFFORT,
         ))?);
         route.wire_api = "claude_code_session".into();
-        route.base_url = format!("claude-code://team/{}", protocol::VERSION);
+        if let Some(policy) = &mut route.policy {
+            let version = protocol::VERSION.to_string();
+            policy.parts.insert(CLAUDE_CODE.into(), version);
+        }
         let source = if team.live() { "claude.ai" } else { "fixture" };
         route.credential_source = format!("{source}:team:included:{digest:x}");
         Ok(Self(Arc::new(Mutex::new(Seat {
@@ -288,6 +294,9 @@ fn explain(error: &anyhow::Error) -> String {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         return limit_reached(limit, now.map_or(0, |now| now.as_secs()));
     }
+    if let Some(missing) = error.downcast_ref::<Missing>() {
+        return missing.to_string();
+    }
     let reason = error.to_string();
     match reason.as_str() {
         BILLING => {
@@ -327,7 +336,7 @@ fn explain(error: &anyhow::Error) -> String {
         "Claude Code stopped" => {
             "Claude Code ended, or sent an event that was cut off or too large. Send the message again"
         }
-        "identity mismatch" | "unexpected Claude version" | "Claude version is not installed" => {
+        "identity mismatch" | "unexpected Claude version" => {
             return format!(
                 "Claude Code is not version {version}, or another model answered than the one asked for. Install that version and check the model in the profile"
             );
@@ -470,6 +479,8 @@ mod tests {
         assert!(told(ALONE).contains("does not exist"));
         assert!(told(WRONG).contains("three times"));
         assert!(told("identity mismatch").contains(protocol::VERSION));
+        let missing = Missing("/h/versions/2".into());
+        assert!(explain(&missing.into()).contains("no program /h/versions/2"));
         assert!(told("independent activity").contains("of its own"));
         assert!(told("Claude Code stopped").contains("ended"));
         assert!(told(OVERLOADED).contains("in a moment"));

@@ -139,6 +139,23 @@ async fn torn_writes_are_skipped_because_they_were_never_acknowledged() {
 }
 
 #[tokio::test]
+async fn a_refused_resume_names_the_call_that_has_no_result() {
+    let home = TempDir::new().expect("temp dir");
+    let (intent, result) = (journal(T0, false), journal(T1, true));
+    check(&home, &[&intent, &result]).await.unwrap();
+    assert_eq!(
+        check(&home, &[&intent]).await,
+        Err(
+            "cannot safely resume: uncertain tool outcome: inspect the working tree and resolve \
+             outstanding changes before starting a new thread. No result was recorded for \
+             apply_patch. A leftover `.skel-*.tmp` file beside a patched file is a write that did \
+             not finish. Delete it."
+                .to_owned()
+        )
+    );
+}
+
+#[tokio::test]
 async fn complete_unreadable_lines_are_skipped_unless_they_may_be_journal_records() {
     let home = TempDir::new().expect("temp dir");
     let (intent, result) = (journal(T0, false), journal(T1, true));

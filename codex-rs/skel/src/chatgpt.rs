@@ -439,7 +439,7 @@ pub async fn authorize(config: &mut codex_core_api::Config, label: &str) -> Resu
     ))?);
     let provider = &mut config.model_provider;
     ensure!(
-        config.model_provider_id == "chatgpt"
+        config.model_provider_id == crate::config::CHATGPT
             && provider.is_stateless()
             && provider.base_url.as_deref() == Some(RESOURCE)
             && provider.env_key.is_none(),
@@ -518,6 +518,18 @@ async fn session_token(home: &codex_core_api::AbsolutePathBuf, label: &str) -> R
     Ok(())
 }
 
+/// What a sign-out has to say of ChatGPT's side. `revoked` is whether ChatGPT confirmed it, or
+/// `None` when there was no refresh token to revoke.
+fn left_at_chatgpt(revoked: Option<bool>) -> Option<&'static str> {
+    match revoked {
+        Some(true) => None,
+        Some(false) => Some("Remote revocation unconfirmed. Disconnect Skel in ChatGPT Settings."),
+        None => Some(
+            "Nothing was revoked at ChatGPT: the saved login has no refresh token. Disconnect Skel in ChatGPT Settings.",
+        ),
+    }
+}
+
 pub async fn run(command: Command) -> Result<()> {
     let home = find_codex_home()?;
     let selected = match &command {
@@ -545,18 +557,20 @@ pub async fn run(command: Command) -> Result<()> {
             eprintln!("No Skel open-source login for {label}");
             return Ok(());
         };
-        let revoked = match (creds.refresh_token, api(&home).await) {
-            (Some(refresh), Ok(api)) => {
-                api.revoke(&store.data.accounts[&label].client_id, &refresh)
-                    .await
-            }
-            (None, _) => true,
-            _ => false,
+        let revoked = match creds.refresh_token {
+            Some(refresh) => Some(match api(&home).await {
+                Ok(api) => {
+                    let client = &store.data.accounts[&label].client_id;
+                    api.revoke(client, &refresh).await
+                }
+                Err(_) => false,
+            }),
+            None => None,
         };
         store.save()?;
         eprintln!("Signed out of Skel locally for {label}");
-        if !revoked {
-            eprintln!("Remote revocation unconfirmed. Disconnect Skel in ChatGPT Settings.");
+        if let Some(left) = left_at_chatgpt(revoked) {
+            eprintln!("{left}");
         }
         return Ok(());
     };

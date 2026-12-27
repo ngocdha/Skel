@@ -15,6 +15,7 @@ mod talk;
 mod theme;
 mod view;
 mod words;
+mod zoom;
 
 use std::path::PathBuf;
 use std::time::Duration;

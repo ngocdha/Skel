@@ -207,6 +207,20 @@ async fn exchange_refresh_catalog_and_revocation_use_only_registered_client() ->
     Ok(())
 }
 
+#[test]
+fn sign_out_names_the_settings_unless_chatgpt_confirmed_it() {
+    assert_eq!(left_at_chatgpt(Some(true)), None);
+    let unconfirmed = left_at_chatgpt(Some(false)).expect("unconfirmed");
+    let not_attempted = left_at_chatgpt(None).expect("not attempted");
+    assert_ne!(unconfirmed, not_attempted);
+    for left in [unconfirmed, not_attempted] {
+        assert!(
+            left.contains("Disconnect Skel in ChatGPT Settings"),
+            "{left}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn failed_exchange_keeps_registration_and_does_not_replace_account() -> Result<()> {
     let home = tempfile::tempdir()?;

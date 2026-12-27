@@ -2,7 +2,7 @@
 
 The rules behind [Skel's terminal interface](README.md#use-the-terminal-interface),
 settled on 25 December 2026. They came out of a critique of every state in the
-[gallery](README.md#how-the-interface-is-built), a walk through it as someone who
+[gallery](#how-the-interface-is-built), a walk through it as someone who
 never saw Skel, and a look at what other agents and terminals do. The older
 [research note](terminal-interface-research.md) has the sources from before. When a
 change breaks a rule here, change the rule first, or not at all.
@@ -141,3 +141,65 @@ dangerous", not "before more".
   some erase or redraw what is marked as a prompt when the window changes.
 - What the model writes into a call, as it writes it. The parser of the Responses stream
   drops those pieces, so the rule says only that a change or a command is written.
+
+## How the interface is built
+
+The interface is the [`skel-tui`](../../codex-rs/skel-tui/src/lib.rs) crate.
+It knows the engine only through the events and requests in that file.
+Its state and its drawing stay with the session, and
+[`relay.rs`](../../codex-rs/skel-tui/src/relay.rs) is all that runs at the
+terminal: it writes what it is sent and passes on keys. In an ordinary session
+the two are threads of one process. In one that can detach a socket is between
+them ([`detach.rs`](../../codex-rs/skel/src/detach.rs)).
+[`skel/src/tui/bridge.rs`](../../codex-rs/skel/src/tui/bridge.rs) translates
+between them and Core, and [`skel/src/tui.rs`](../../codex-rs/skel/src/tui.rs)
+carries out what it says. What is shown of a response before Core has it comes from
+[`preview.rs`](../../codex-rs/skel/src/preview.rs), which looks at the provider's
+events on their way to Core and changes none. A
+[model](../../codex-rs/skel/src/tui/model.rs) checks both in every order in which
+messages, stops, compactions, commands and their approvals can meet, also while
+the terminal goes and comes. It leaves out reads, patches, permissions, `/effort`,
+a stop from `/ps`, a yes that lasts and what a command leaves behind with `&`. After a change
+to either, or to how Core runs turns, stops, approvals or commands, run it from `codex-rs`:
+
+```sh
+cargo test --offline --locked --profile dev-small -p skel tui::model
+```
+
+To see a change to how the interface looks or moves without building Skel, run
+the [demo](../../codex-rs/skel-tui/examples/demo.rs) from `codex-rs`. It plays a
+script in place of the engine: no model is asked, no command is run and no file
+is changed. Name a scene (`answer`, `drawings`, `tools`, `approval`, `background`, `compact`
+or `error`) on the command line or as a prompt. Any other prompt plays them all.
+`DEMO_STILL=1` stops all motion, and `DEMO_THEME` takes a [theme](README.md#use-the-terminal-interface).
+What other interfaces do, and what of it fits here, is in the
+[research note](terminal-interface-research.md) and the
+[comparison with opencode-native](opencode-native-comparison.md). Formulas and diagrams are laid out by the
+[`skel-draw`](../../codex-rs/skel-draw/src/lib.rs) crate.
+
+```sh
+cargo run --offline --locked --profile dev-small -p skel-tui --example demo -- tools
+```
+
+To see its states side by side, draw the [gallery](../../codex-rs/skel-tui/examples/gallery/main.rs)
+from the repository root:
+
+```sh
+python3 scripts/tui_gallery.py --watch
+```
+
+It serves one page on this machine, by default at `http://127.0.0.1:8737/`: the
+demo's scenes, and the composer, the lists, `/status`, risky requests, failures
+and more, in six themes and five window sizes. Save a source
+file of the interface and the page is drawn again, in about two seconds. It
+marks the stills that changed, and shows the compiler's message when the build
+fails. Without `--watch` the script writes the page to
+`codex-rs/target/tui-gallery/index.html` and ends. `just gallery` does the same.
+
+State, keys and drawing are the interface's own, on a clock that the scenes
+move, so the same sources always give the same page. The browser draws the text:
+fonts, how dim text looks and the terminal's own sixteen colours differ between
+terminals, so check a colour in the demo too. Motion shows in the demo only. A
+dashed line marks the window's top, above which a terminal has scrolled. Add a
+state to `SHOTS` in the gallery, or to the
+[scenes](../../codex-rs/skel-tui/examples/scenes/mod.rs) that the demo plays too.

@@ -52,7 +52,7 @@ macOS arm64, Apple M4, Rust 1.100.1, from a clean export of commit 2,
 
 All 295 failures also [failed before the deletion](phase-6-prep.md#test-results).
 There were 296 then, and the other one is retired. The Skel suite and release
-counts match the [Phase 4 control](README.md#phase-4-control).
+counts match the [Phase 4 control](phase-4.md#phase-4-control).
 
 The release binary has SHA-256
 `7d6685cb9b9cb6050f946124664bd1b9905637019186a0d9e49c32cbfba0f28c`. At 207,578,776

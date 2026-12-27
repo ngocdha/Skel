@@ -93,6 +93,8 @@ pub struct Model {
     pub images: bool,
     /// How the session comes back other than the profile says.
     pub left: Option<String>,
+    /// The other version of Claude Code that the session began under.
+    pub began: Option<String>,
     /// The machine that commands and files are on, if it is not this one.
     pub away: Option<String>,
 }
@@ -109,7 +111,7 @@ impl Model {
             .map(ToString::to_string);
         // Claude Code is told one in any case.
         let effort = effort.or_else(|| {
-            (config.model_provider_id == "claude_code")
+            (config.model_provider_id == crate::config::CLAUDE)
                 .then(|| codex_claude_code::protocol::EFFORT.to_owned())
         });
         Self {
@@ -121,6 +123,7 @@ impl Model {
             efforts,
             images: false,
             left: None,
+            began: None,
             away: None,
         }
     }
@@ -129,14 +132,14 @@ impl Model {
 /// The efforts there are to choose from. The Chat wire carries none, and Claude Code takes its
 /// own as an argument.
 fn efforts(info: &CatalogModel, config: &Config) -> Vec<(String, String)> {
-    if config.model_provider_id == "claude_code" {
+    if config.model_provider_id == crate::config::CLAUDE {
         return claude_efforts();
     }
     if config.model_provider.wire_api != WireApi::Responses {
         return vec![];
     }
     let mut levels = info.supported_reasoning_levels.clone();
-    if levels.is_empty() && config.model_provider_id == "chatgpt" {
+    if levels.is_empty() && config.model_provider_id == crate::config::CHATGPT {
         // That profile's own entry leaves them out.
         let listed = codex_models_manager::bundled_models_response().ok();
         let own = listed.and_then(|all| all.models.into_iter().find(|m| m.slug == info.slug));
@@ -240,13 +243,15 @@ pub(crate) fn describe(config: &Config, profile: &str, recall: &Recall) -> Sessi
     let place = host.unwrap_or_else(|| config.model_provider_id.clone());
     // Its address names no server: Claude Code sends, with the login it keeps itself.
     let place = match config.model_provider_id.as_str() {
-        "claude_code" => "Anthropic · Claude Code's login".to_string(),
+        crate::config::CLAUDE => "Anthropic · Claude Code's login".to_string(),
         _ => place,
     };
-    let route = if provider.is_device() {
-        format!("{place} · device")
-    } else {
-        place
+    // A server on the person's network is theirs, and is not on this device.
+    let nearby = crate::config::nearby(provider);
+    let route = match (provider.is_device(), nearby) {
+        (true, _) => format!("{place} · device"),
+        (false, Some(plain)) => format!("{place} · {}", skel_events::terms::nearby(plain).0),
+        (false, None) => place,
     };
     let unread = unread(config);
     let mut notes = config.startup_warnings.clone();
@@ -294,8 +299,12 @@ pub(crate) fn describe(config: &Config, profile: &str, recall: &Recall) -> Sessi
         rules: rules(config),
         temperature: config.responses_temperature.map(|own| own.to_string()),
         key: provider.env_key.clone(),
-        login: (profile == "chatgpt").then(|| "skel --profile chatgpt login".to_string()),
+        // One login serves every profile with this provider.
+        login: (config.model_provider_id == crate::config::CHATGPT)
+            .then(|| "skel --profile chatgpt login".to_string()),
         device: provider.is_device(),
+        nearby: nearby.is_some(),
+        plain: nearby == Some(true),
         motion: config.animations,
         alerts: alerts(&config.tui_notifications),
         recalled: recall.earlier(),

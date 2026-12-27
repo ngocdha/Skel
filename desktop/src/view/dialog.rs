@@ -29,6 +29,7 @@ pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let next = match &app.dialog {
         None => return vec![],
         Some(Dialog::Link(url)) => return link(p, url, cx),
+        Some(Dialog::Keys) => return super::keys::dialog(p, cx),
         Some(Dialog::Leave(next)) => next,
     };
     let k = &kit(p);
@@ -52,6 +53,10 @@ pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     };
     let stay = |app: &mut App, tx: &mut Tx| {
         app.dialog = None;
+        if !app.wide() {
+            // The session that was chosen in the list is gone with the list.
+            app.give_back_keys(tx);
+        }
         tx.instant();
     };
     let next = next.clone();
@@ -112,12 +117,15 @@ fn link(p: &Pal, url: &str, cx: &Cx<App>) -> Vec<El> {
     let k = &kit(p);
     let close = |app: &mut App, tx: &mut Tx| {
         app.dialog = None;
+        // The link does not get them back.
+        app.give_back_keys(tx);
         tx.instant();
     };
     let own = url.to_owned();
     let open = button("Open in the browser", ButtonVariant::Contrast)
         .on_press(move |app: &mut App, tx: &mut Tx| {
             app.dialog = None;
+            app.give_back_keys(tx);
             let _ = tx.open_url(&own);
             tx.instant();
         })

@@ -1,0 +1,5 @@
+Both amounts and months are wrong.
+
+DEFECT ledger/money.py:to_cents
+DEFECT ledger/parse.py:parse_amount
+DEFECT ledger/report.py:monthly_totals

@@ -43,3 +43,27 @@ async fn http_dates_and_invalid_advice() {
         assert_eq!(RetryAfter::from_header(value), None, "{value}");
     }
 }
+
+/// Milliseconds are the finer advice. A value that is not a whole number leaves `Retry-After`.
+#[tokio::test(start_paused = true)]
+async fn retry_after_ms_is_read_before_retry_after() {
+    let mut headers = HeaderMap::new();
+    headers.insert("retry-after-ms", HeaderValue::from_static("1500"));
+    let advice = RetryAfter::from_headers(&headers).expect("valid advice");
+    assert_eq!(advice.remaining_delay(), Duration::from_millis(1500));
+
+    headers.insert(RETRY_AFTER, HeaderValue::from_static("2"));
+    let advice = RetryAfter::from_headers(&headers).expect("valid advice");
+    assert_eq!(advice.remaining_delay(), Duration::from_millis(1500));
+
+    for value in ["", "-1", "1.5", "soon", "18446744073709551616"] {
+        headers.insert(
+            "retry-after-ms",
+            HeaderValue::from_str(value).expect("header"),
+        );
+        let advice = RetryAfter::from_headers(&headers).expect("Retry-After still counts");
+        assert_eq!(advice.remaining_delay(), Duration::from_secs(2), "{value}");
+    }
+    headers.remove(RETRY_AFTER);
+    assert_eq!(RetryAfter::from_headers(&headers), None);
+}

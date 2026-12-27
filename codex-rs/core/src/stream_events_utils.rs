@@ -12,6 +12,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::function_tool::FunctionCallError;
 use crate::parse_turn_item;
+use crate::session::repeat_guard::TurnGuard;
+use crate::session::repeat_guard::Watched;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
@@ -21,7 +23,6 @@ use crate::tools::parallel::ToolCallRuntime;
 use crate::tools::registry::AnyToolResult;
 use crate::tools::router::ToolCall;
 use codex_memories_read::citations::parse_memory_citation;
-use codex_memories_read::citations::thread_ids_from_memory_citation;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result;
 use codex_protocol::memory_citation::MemoryCitation;
@@ -166,21 +167,8 @@ pub(crate) async fn after_completed_item(
             .await;
     }
     mark_thread_memory_mode_polluted_if_external_context(sess, turn_context, item).await;
-    let memory_usage_db = match sess.services.state_db.as_ref() {
-        Some(db) => db
-            .memories_for_version(turn_context.config.memories.version)
-            .await
-            .ok(),
-        None => None,
-    };
-    let has_memory_citation = if let Some(memory_citation) =
-        finalized_facts.and_then(|facts| facts.memory_citation.as_ref())
-    {
-        record_stage1_output_usage_for_memory_citation(memory_usage_db.as_ref(), memory_citation)
-            .await
-    } else {
-        record_stage1_output_usage_and_detect_memory_citation(memory_usage_db.as_ref(), item).await
-    };
+    let has_memory_citation = finalized_facts.is_some_and(|facts| facts.memory_citation.is_some())
+        || memory_citation_from_item(item).is_some();
     if has_memory_citation {
         sess.record_memory_citation_for_turn(&turn_context.sub_id)
             .await;
@@ -215,34 +203,10 @@ pub(crate) async fn mark_thread_memory_mode_polluted_if_external_context(
     .await;
 }
 
-async fn record_stage1_output_usage_and_detect_memory_citation(
-    state_db_ctx: Option<&codex_state::MemoryStore>,
-    item: &ResponseItem,
-) -> bool {
-    let Some(raw_text) = raw_assistant_output_text_from_item(item) else {
-        return false;
-    };
-
+fn memory_citation_from_item(item: &ResponseItem) -> Option<MemoryCitation> {
+    let raw_text = raw_assistant_output_text_from_item(item)?;
     let (_, citations) = strip_citations(&raw_text);
-    let Some(memory_citation) = parse_memory_citation(citations) else {
-        return false;
-    };
-    record_stage1_output_usage_for_memory_citation(state_db_ctx, &memory_citation).await
-}
-
-async fn record_stage1_output_usage_for_memory_citation(
-    state_db_ctx: Option<&codex_state::MemoryStore>,
-    memory_citation: &MemoryCitation,
-) -> bool {
-    let thread_ids = thread_ids_from_memory_citation(memory_citation);
-    if thread_ids.is_empty() {
-        return true;
-    }
-
-    if let Some(db) = state_db_ctx {
-        let _ = db.record_stage1_output_usage(&thread_ids).await;
-    }
-    true
+    parse_memory_citation(citations)
 }
 
 pub(crate) type InFlightFuture<'f> =
@@ -266,6 +230,8 @@ pub(crate) struct OutputItemResult {
     pub last_agent_message: Option<AssistantText>,
     pub needs_follow_up: bool,
     pub tool_future: Option<InFlightFuture<'static>>,
+    /// What the guard against loops takes with the answer of `tool_future`.
+    pub watched: Option<Watched>,
     /// Set on route-bound threads, where the caller records items in model order.
     pub deferred: Option<Box<DeferredItem>>,
 }
@@ -422,7 +388,19 @@ pub(crate) async fn handle_output_item_done(
                 output.deferred = Some(Box::new(DeferredItem::Call(item, call)));
             } else {
                 record_completed_response_item(&ctx.sess, &ctx.step_context, &item).await;
-                output.tool_future = Some(dispatch_call(ctx, call).await);
+                // Without a journal a call starts as soon as it arrives, so the guard against
+                // loops is asked here. It knows the answers of the steps before this one.
+                let asked = match codex_history::tool_call_digest(&item) {
+                    Ok(digest) => TurnGuard::of(&ctx.step_context.turn).asked(&call, &digest),
+                    Err(_) => Ok(None),
+                };
+                output.tool_future = Some(match asked {
+                    Ok(watched) => {
+                        output.watched = watched;
+                        dispatch_call(ctx, call).await
+                    }
+                    Err(refusal) => answer_not_run(ctx, &item, call, refusal),
+                });
             }
             output.needs_follow_up = true;
         }
@@ -525,9 +503,19 @@ pub(crate) async fn dispatch_journaled_call(
     refusal: Option<String>,
 ) -> InFlightFuture<'static> {
     after_completed_item(&ctx.sess, &ctx.step_context, item, None).await;
-    let Some(reason) = refusal else {
-        return dispatch_call(ctx, call).await;
-    };
+    match refusal {
+        Some(reason) => answer_not_run(ctx, item, call, reason),
+        None => dispatch_call(ctx, call).await,
+    }
+}
+
+/// The answer of a call that is not run, which is the reason.
+fn answer_not_run(
+    ctx: &HandleOutputCtx,
+    item: &ResponseItem,
+    call: ToolCall,
+    reason: String,
+) -> InFlightFuture<'static> {
     ctx.sess
         .services
         .executed_tool_calls

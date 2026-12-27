@@ -56,7 +56,7 @@ and passes with the fix.
 
 Bug 12 has no fix: macOS has no PID namespace, and a process that leaves
 its group with `setsid` cannot be found afterwards. The
-[README](README.md) now says so. Bug 15 was later
+[guide](exec.md#background-servers) now says so. Bug 15 was later
 reproduced and [fixed](#15-provider-error-text-reaches-the-terminal-unescaped).
 The end-to-end probes in this document were not rerun against the fixes.
 
@@ -105,6 +105,8 @@ check that their own credential paths are unreadable
 ([skel/src/config.rs:789-831](../../codex-rs/skel/src/config.rs#L789)).
 Add the resolved `CODEX_HOME` as a read-only carve-out of any writable root,
 or refuse to start when the policy can write it.
+Since 27 December 2026 sandboxed commands cannot read these files either
+([guide](README.md#run-the-host)).
 
 ### 2. Moving a file onto itself deletes it
 
@@ -369,14 +371,14 @@ gaps have a probe showing that no test catches the behaviour.
 | 22 | `skel/src/terminal.rs:437`, `skel/src/main.rs:143` | An `Error` event containing ESC, OSC 52 and bidi characters prints escaped on stderr. | U | Terminal injection from a provider | Fixed and tested (bug 15) |
 | 23 | `codex-api/src/endpoint/responses_websocket.rs:1111-1212` | Run the strict frame sequences above through the WebSocket processor. | U | Same check, different framing, and no fixture reaches it | Suspected |
 | 24 | `skel/src/config.rs:158` (`isolate_home`) | Stock Codex at a custom `CODEX_HOME` and `SKEL_HOME` set inside it must be refused. Only `~/.codex` is checked today. | U | Skel writes into a stock home it does not recognise | Suspected |
-| 25 | `apply-patch/src/text_file.rs:46` | A lone CR in an LF file, CRLF on the first line only, and a CRLF file without a final newline. A BOM file is matched ignoring the BOM and keeps it on write. | I | Mixed endings corrupt files on either system | Confirmed (lone CR; BOM fails cleanly) |
-| 26 | `core/src/client/response_delivery.rs:19`, `client.rs:3425` | An answer of more than 65,535 deltas in complete-response mode. It must fail once and not be retried as the same request. | U | Costly retry loop on long answers | Suspected |
-| 27 | `skel/src/read.rs:258`, `exec-server/src/sandboxed_file_system.rs:515` | `read` reports a sandbox denial differently from a directory, FIFO or device. All four give “invalid input parameter” today. | U | The model cannot tell a policy refusal from a wrong path | Confirmed |
+| 25 | `apply-patch/src/text_file.rs:46` | A lone CR in an LF file, CRLF on the first line only, and a CRLF file without a final newline. A BOM file is matched ignoring the BOM and keeps it on write. | I | Mixed endings corrupt files on either system | Fixed (lone CR on 20 December, BOM on 27 December) |
+| 26 | `core/src/client/response_delivery.rs` (`Held`), `client.rs:3253` | An answer of more than 65,535 deltas in complete-response mode. It must fail once and not be retried as the same request. | U | Costly retry loop on long answers | Fixed and tested: it failed and was sent five times. Deltas are now joined, so it passes. A response over the byte bound fails once (`core/src/client/response_delivery_tests.rs`) |
+| 27 | `skel/src/read.rs:258`, `exec-server/src/sandboxed_file_system.rs:515` | `read` reports a sandbox denial differently from a directory, FIFO or device. All four share one sentence, which names both causes. | U | The model cannot tell a policy refusal from a wrong path | Confirmed |
 | 28 | `protocol/src/permissions.rs:2804` | `git init && printf … > .git/hooks/pre-commit` in one command, and writes to `vendor/x/.git/hooks/`. Only a top-level `.git` that already exists is protected. | I | Hooks can later run outside the sandbox | Suspected |
 | 29 | `scripts/verify_skel.py` (`OUTSIDE`) | Symlinked file and directory pointing outside the workspace, for `exec_command` and `apply_patch`, and `apply_patch` adding `.git/hooks/pre-commit`. Assert the denial is reported as a sandbox refusal. | I | Regression only. All are blocked on macOS today | Confirmed blocked |
 | 30 | Linux deny-read globs | Create `x.env` after the command starts, then read it. Linux expands globs when the command starts. | I | Deny-read bypass on Linux only | Suspected |
 | 31 | `apply-patch/src/invocation.rs:378` | Pin heredoc parsing: unquoted `<<EOF` keeps `$HOME` literal, `<<-'EOF'` with tabs fails, and a CRLF script is accepted where bash would not end the heredoc. | U | The applied patch differs from what the shell would run | Confirmed behaviours |
-| 32 | `chat.rs:394-426` | Keepalive comments 600 ms apart with a 1 s idle limit. Today this times out on both wires. Decide and pin the behaviour. | U | Hosted proxies that send keepalives fail | Confirmed, design choice |
+| 32 | `codex-api/src/sse/mod.rs` (`Wait`) | Keepalive comments 600 ms apart with a 1 s idle limit. This timed out on both wires. | U | Hosted proxies that send keepalives fail | Fixed and tested: any bytes count, and comments alone end after six limits (`sse/chat_tests.rs`, `sse/responses_idle_tests.rs`) |
 | 33 | `apply-patch/src/streaming_parser.rs` | Property test: the streaming and one-shot parsers agree at every split point. | U | Guards a path that works today | Confirmed OK |
 
 ## Known audit findings
@@ -386,8 +388,8 @@ gaps have a probe showing that no test catches the behaviour.
   ([history/src/tool_journal.rs:15-25](../../codex-rs/history/src/tool_journal.rs#L15))
   carries no result digest. `into_outcome` checks only the call ID, and the
   checkpoint step hash covers intents alone. See test idea 18.
-- **Finding 10** is still open. `(None, _) => true` remains at
-  [skel/src/chatgpt.rs:520](../../codex-rs/skel/src/chatgpt.rs#L520).
+- **Finding 10** was fixed on 27 December. Sign-out says when it had no
+  refresh token to revoke.
 
 ## Fail-closed compatibility rejections
 
@@ -395,17 +397,17 @@ These Chat inputs end in `ResponseIncomplete`. They are availability
 problems, not safety bugs, and are worth pinning so a relaxed parser stays
 deliberate:
 
-- Azure's first chunk with `choices: []` and `prompt_filter_results`
-- `annotations` in a delta, because `Delta` denies unknown fields
 - a leading UTF-8 BOM
-- an empty `data:` event
 - a tool name split across deltas
 - `arguments: ""` for a tool with no arguments
 - a lone surrogate escape
-- usage on a chunk whose `choices` is not empty
+
+Since 27 December 2026 the decoder accepts four more that stood here: Azure's
+first chunk with `choices: []`, unknown delta fields such as `annotations`, an
+empty `data:` event and usage on a chunk with a choice.
 
 Responses has no per-event or per-stream byte limit in the `eventsource`
-path, unlike Chat's 1 MiB and 16 MiB limits.
+path, unlike Chat's 1 MiB and 64 MiB limits.
 
 ## Checked and fine
 

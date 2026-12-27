@@ -116,7 +116,9 @@ def offline(binary, server, root, case):
         ANTHROPIC_API_KEY=OTHER,
         CLAUDE_CODE_OAUTH_TOKEN=OTHER,
     )
-    profile = home / "chatgpt.config.toml"
+    # Any name will do: the provider says what it is. The renewal after a 401 has it too.
+    name = "plan" if case in (401, 429) else "chatgpt"
+    profile = home / f"{name}.config.toml"
     profile.write_text(settings(False, cwd))
     folder = home / "chatgpt-auth"
     folder.mkdir(mode=0o700)
@@ -148,7 +150,14 @@ def offline(binary, server, root, case):
 
     server.case = case
     server.requests, server.attempts = [], []
-    base = [binary, "--profile", "chatgpt", FLAG, "default"]
+    base = [binary, "--profile", name, FLAG, "default"]
+    # Without the person's word nothing is asked of anyone.
+    invoke([*base[:3], "exec", PROMPT], cwd, env, False)
+    require(
+        not server.attempts and not (home / "sessions").exists(),
+        case,
+        "started without a confirmation",
+    )
     if case == "repair":
         invoke([*base, "exec", PROMPT], cwd, env, False)
         save()

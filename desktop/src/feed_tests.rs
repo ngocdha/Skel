@@ -1,5 +1,7 @@
 use opencode_kit::model::ToolStatus;
 
+use skel_events::Retry;
+
 use super::*;
 
 /// The transcript, a line for each thing in it.
@@ -152,7 +154,7 @@ fn a_response_of_several_answers_is_told_once() {
     assert_eq!(told_by(&fed(events)), whole);
     // Broken off and sent again, nothing of the first is left.
     let mut events = preview.to_vec();
-    events.push(Event::Retrying("reset".into()));
+    events.push(Event::Retrying(Retry::default()));
     events.extend(preview.clone());
     events.extend([
         thinks("one"),
@@ -232,7 +234,7 @@ fn a_request_that_is_sent_again_leaves_nothing_of_the_first() {
         Event::Preview(Piece::Sent),
         coming_thought("wrong"),
         coming("Wrong"),
-        Event::Retrying("reset".into()),
+        Event::Retrying(Retry::default()),
         Event::Preview(Piece::Sent),
         coming_thought("right"),
         coming("Right"),

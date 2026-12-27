@@ -7,6 +7,7 @@ mod linux_pid_namespace;
 mod linux_policy;
 mod manager;
 pub mod policy_transforms;
+mod private;
 mod sandbox_integrity;
 #[cfg(target_os = "macos")]
 pub mod seatbelt;
@@ -46,6 +47,10 @@ pub use manager::SandboxablePreference;
 pub use manager::get_platform_sandbox;
 pub use manager::launch::WrappedSandboxCommand;
 pub use manager::with_managed_mitm_ca_readable_root;
+pub use private::deny_private;
+pub use private::is_private;
+pub use private::keep_private;
+pub use private::private_paths;
 pub use sandbox_integrity::FileContentsChecker;
 pub use sandbox_integrity::IntegrityFinding;
 pub use sandbox_integrity::IntegrityFindingDetails;

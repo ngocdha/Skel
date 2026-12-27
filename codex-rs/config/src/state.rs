@@ -64,6 +64,9 @@ pub struct LoaderOverrides {
     /// Fail on project attempts to replace this provider, even when ordinary
     /// project sanitization would discard the override with a warning.
     pub pinned_model_provider: Option<String>,
+    /// More top-level settings to leave out of a project's file, with the same
+    /// warning as those that project sanitization always leaves out.
+    pub ignored_project_keys: &'static [&'static str],
     pub ignore_user_and_project_exec_policy_rules: bool,
     //TODO(gt): Add a macos_ prefix to this field and remove the target_os check.
     #[cfg(target_os = "macos")]
@@ -90,6 +93,7 @@ impl LoaderOverrides {
             ignore_user_config: false,
             ignore_project_config: false,
             pinned_model_provider: None,
+            ignored_project_keys: &[],
             ignore_user_and_project_exec_policy_rules: false,
             #[cfg(target_os = "macos")]
             managed_preferences_base64: Some(String::new()),

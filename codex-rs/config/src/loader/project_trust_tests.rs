@@ -130,6 +130,64 @@ profile = "ignored"
 }
 
 #[tokio::test]
+async fn overrides_ignore_more_project_keys() -> std::io::Result<()> {
+    let tmp = tempdir()?;
+    let project_root = tmp.path().join("project");
+    let dot_codex = project_root.join(".codex");
+    tokio::fs::create_dir_all(&dot_codex).await?;
+    let project =
+        "model = \"project\"\nmodel_instructions_file = \"project.md\"\nnotify = [\"x\"]\n";
+    tokio::fs::write(dot_codex.join(CONFIG_TOML_FILE), project).await?;
+    let codex_home = tmp.path().join("home");
+    tokio::fs::create_dir_all(&codex_home).await?;
+    write_project_config(
+        &codex_home,
+        &project_root,
+        TrustLevel::Trusted,
+        /*project_root_markers*/ None,
+    )
+    .await?;
+    let user = codex_home.join(CONFIG_TOML_FILE);
+    let trust = tokio::fs::read_to_string(&user).await?;
+    tokio::fs::write(
+        &user,
+        format!("model_instructions_file = \"user.md\"\n{trust}"),
+    )
+    .await?;
+
+    let layers = load_layers(
+        &codex_home,
+        AbsolutePathBuf::from_absolute_path(&project_root)?,
+        LoaderOverrides {
+            ignored_project_keys: &["model_instructions_file"],
+            ..LoaderOverrides::without_managed_config_for_tests()
+        },
+    )
+    .await?;
+
+    let effective = layers.effective_config();
+    assert_eq!(
+        effective.get("model_instructions_file"),
+        Some(&TomlValue::String(
+            codex_home.join("user.md").to_string_lossy().to_string()
+        ))
+    );
+    assert_eq!(
+        effective.get("model"),
+        Some(&TomlValue::String("project".to_string()))
+    );
+    let [warning] = layers.startup_warnings().unwrap_or_default() else {
+        panic!("{:?}", layers.startup_warnings());
+    };
+    assert!(
+        warning.contains(": notify, model_instructions_file."),
+        "{warning}"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn project_layer_ignores_unsupported_config_keys() -> std::io::Result<()> {
     let tmp = tempdir()?;
     let project_root = tmp.path().join("project");

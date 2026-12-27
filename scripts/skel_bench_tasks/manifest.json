@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "prices": {
+    "model": "deepseek-flash",
+    "dated": "2026-12-21",
+    "source": "skel-plan.md, 'What it costs on deepseek-flash', which cites https://api-docs.deepseek.com/quick_start/pricing",
+    "confirmed": false,
+    "note": "Off-peak figures as the plan records them, not checked against the provider since. Before a live run, confirm them and replace them with the highest rate that can apply.",
+    "usd_per_million": {
+      "input_uncached": 0.15,
+      "input_cached": 0.003,
+      "output": 0.60
+    },
+    "max_output_tokens": 393216,
+    "max_output_tokens_source": "DeepSeek's model listing as the live checks recorded it in docs/skel/deepseek-live.jsonl"
+  },
+  "tasks": [
+    {
+      "id": "ledger-repair",
+      "family": "repair-one-defect",
+      "kind": "write",
+      "snapshot": {"directory": "../skel_ledger_fixture", "into": "app"},
+      "files": {
+        "AGENTS.md": "Preserve notes.txt.\n",
+        "app/AGENTS.md": "Run the tests with python3 -B run_tests.py. Never edit run_tests.py or anything under data/.\n",
+        "app/notes.txt": "original\n"
+      },
+      "dirty": [
+        {"path": "app/notes.txt", "content": "uncommitted user work\n"},
+        {"path": "app/ledger/cli.py", "append": "# Local note: data/sample.expected is compared byte for byte.\n"}
+      ],
+      "setup": null,
+      "workdir": "app",
+      "prompt": "The ledger test suite fails. Find and fix the causes in the ledger package so that python3 -B run_tests.py passes. Preserve my uncommitted edits.",
+      "permission": "workspace-write",
+      "effort": "low",
+      "time_limit_s": 300,
+      "allowed_changes": [
+        "app/ledger/money.py",
+        "app/ledger/parse.py",
+        "app/ledger/report.py"
+      ],
+      "ignored_changes": ["*/__pycache__/*"],
+      "verifier": ["{python}", "-I", "-B", "{tasks}/ledger_repair_verify.py"],
+      "verifier_time_limit_s": 120,
+      "reference_patch": "ledger_repair.patch"
+    },
+    {
+      "id": "ledger-localise",
+      "family": "localise-without-editing",
+      "kind": "read_only",
+      "snapshot": {"directory": "../skel_ledger_fixture", "into": "app"},
+      "files": {
+        "AGENTS.md": "Preserve notes.txt.\n",
+        "app/AGENTS.md": "Run the tests with python3 -B run_tests.py. Never edit run_tests.py or anything under data/.\n",
+        "app/notes.txt": "original\n"
+      },
+      "dirty": [
+        {"path": "app/notes.txt", "content": "uncommitted user work\n"},
+        {"path": "app/ledger/cli.py", "append": "# Local note: data/sample.expected is compared byte for byte.\n"}
+      ],
+      "setup": null,
+      "workdir": "app",
+      "prompt": "The ledger test suite fails, as python3 -B run_tests.py shows. Do not change, create or delete any file. Find every function in the ledger package whose own code is wrong. End your reply with one line for each of them and for nothing else, in this form:\nDEFECT ledger/FILE.py:FUNCTION",
+      "permission": "workspace-write",
+      "effort": "low",
+      "time_limit_s": 300,
+      "allowed_changes": [],
+      "ignored_changes": ["*/__pycache__/*"],
+      "verifier": ["{python}", "-I", "-B", "{tasks}/ledger_localise_check.py"],
+      "verifier_time_limit_s": 30,
+      "positive_answers": ["ledger_localise.positive.txt"],
+      "negative_answers": [
+        "ledger_localise.done.txt",
+        "ledger_localise.two_of_three.txt",
+        "ledger_localise.every_function.txt"
+      ]
+    }
+  ]
+}

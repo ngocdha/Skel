@@ -1385,7 +1385,18 @@ fn construct_model_info(
     });
     let mut metadata = Arc::unwrap_or_clone(resolved.model);
     metadata.slug = model.to_owned();
-    resolved.model = model_info::with_config_overrides(metadata, config).into();
+    // Skel: tool output follows a window that is known. A guessed window is not, unless the
+    // profile states it. A catalog that the user selects is complete as it stands.
+    let window_known = match resolved.origin {
+        ModelOrigin::Bundled | ModelOrigin::Provider => true,
+        ModelOrigin::Synthetic => config.model_context_window.is_some(),
+        ModelOrigin::ExplicitConfig => false,
+    };
+    let mut metadata = model_info::with_config_overrides(metadata, config);
+    if window_known && config.tool_output_token_limit.is_none() {
+        model_info::follow_window(&mut metadata);
+    }
+    resolved.model = metadata.into();
     resolved
 }
 

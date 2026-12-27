@@ -1,7 +1,6 @@
 //! The keys outside the text being typed: sending, now or for after the turn; stopping and
 //! leaving; what is folded; and what `/` and `@` offer.
 
-use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -19,7 +18,6 @@ use crate::live;
 use crate::panel::List;
 use crate::screen::Block;
 use crate::status;
-use crate::text::Line;
 
 /// How long a notice stays at the least; then it goes with the next key.
 const NOTICE: Duration = Duration::from_secs(4);
@@ -39,7 +37,10 @@ pub(crate) const COMMANDS: [(&str, &str); 10] = [
         "commands in the background: see their output, or stop one",
     ),
     ("open", "show long output, thoughts and changes whole"),
-    ("copy", "copy the last answer"),
+    (
+        "copy",
+        "copy the last answer; /copy FILE writes it to a file",
+    ),
     (
         "compact",
         "make room: a summary replaces the older conversation",
@@ -48,6 +49,9 @@ pub(crate) const COMMANDS: [(&str, &str); 10] = [
     ("detach", "leave, and what runs goes on"),
     ("quit", "leave; the session can be resumed"),
 ];
+
+/// How the terminal's side begins what it says of a file that it did not write.
+pub(crate) const UNWRITTEN: &str = "not written: ";
 
 /// What people look for because other tools have it, and what to say of it.
 const ELSEWHERE: [(&[&str], &str); 8] = [
@@ -330,6 +334,7 @@ impl App {
                     }
                     return None;
                 }
+                (true, file) if name == "copy" => return self.write(file, &text, now),
                 // Meant for Skel, so the model must not get it as a message.
                 (true, _) => {
                     self.composer.set(&text);
@@ -356,17 +361,40 @@ impl App {
         None
     }
 
+    /// `/copy FILE`: the last answer is for the file that the person `named`. What they `typed`
+    /// stays where nothing comes of it.
+    fn write(&mut self, named: &str, typed: &str, now: Instant) -> Option<Action> {
+        // As a shell is told a name with a space in it, which here needs none.
+        let quoted = ['"', '\''].into_iter().find_map(|quote| {
+            let inner = named.strip_prefix(quote)?.strip_suffix(quote)?;
+            (!inner.contains(quote)).then_some(inner)
+        });
+        let to = quoted.unwrap_or(named);
+        let why = match self.last_answer() {
+            _ if to.is_empty() => "/copy FILE takes the name of a file",
+            // Nobody could tell it from another name.
+            _ if to.chars().any(crate::printable::unprintable) => {
+                "that name has a character that does not show"
+            }
+            None => "no answer to write yet",
+            Some(answer) => {
+                let text = answer.to_string();
+                self.to_file.push_back(typed.to_string());
+                return Some(Action::Write {
+                    text,
+                    to: to.to_string(),
+                });
+            }
+        };
+        self.composer.set(typed);
+        self.refuse(why.into(), now);
+        None
+    }
+
     fn command(&mut self, name: &str, now: Instant) -> Option<Action> {
         self.offered = 0;
         match name {
-            "help" => {
-                let session = Arc::clone(&self.session);
-                self.push(Block::new(move |width| {
-                    let mut rows = vec![cells::command("help"), Line::default()];
-                    rows.extend(help::whole(&session, width));
-                    rows
-                }));
-            }
+            "help" => self.push(self.help()),
             "status" => {
                 let parts = self.status(now);
                 self.push(Block::new(move |width| {
@@ -460,6 +488,25 @@ impl App {
     /// The same, that it was not, and why.
     pub(crate) fn refuse(&mut self, text: String, now: Instant) {
         self.tell(Tone::Refused, text, now);
+    }
+
+    /// What the terminal's side says came of a copy or of a file. A file that was not written
+    /// leaves its command to be changed, unless something else is typed by now.
+    pub(crate) fn copied(&mut self, told: String, now: Instant) {
+        if told.starts_with("wrote ") || told.starts_with(UNWRITTEN) {
+            let typed = self
+                .to_file
+                .pop_front()
+                .filter(|_| self.composer.is_empty());
+            if let Some(typed) = typed.filter(|_| told.starts_with(UNWRITTEN)) {
+                self.composer.set(&typed);
+            }
+        }
+        match told.split(' ').next() {
+            Some("copied" | "wrote") => self.done(told, now),
+            Some("sent") => self.notice(told, now),
+            _ => self.refuse(told, now),
+        }
     }
 
     pub(crate) fn paste(&mut self, text: &str, now: Instant) {

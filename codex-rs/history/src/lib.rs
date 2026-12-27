@@ -3,6 +3,7 @@
 mod tool_journal;
 pub use tool_journal::ToolJournalEntry;
 pub use tool_journal::ToolJournalScan;
+pub use tool_journal::tool_call_digest;
 
 mod heartbeat;
 pub use heartbeat::HEARTBEAT_CONTENT_KIND;

@@ -5,12 +5,13 @@ from this repository reaches DeepSeek. Stage one fixes three planted bugs
 until a slow, noisy suite passes. Stage two resumes the thread in a new
 process and adds a command option, then must recall a ticket from stage one.
 
-The suite takes about 35 s and prints about 85 KB, beyond the 10 s yield and
-the 20,000-byte output budget, so `wait_command` and a cut output are
-expected. Stage three resumes again and asks for two errors on purpose: a
-`read` call with an argument it does not take, and a patch made against an
-older copy whose context no longer matches. It checks that each error
-reached the model and that the model then made the intended change.
+The suite takes about 35 s and prints about 85 KB, beyond the 10 s yield, so
+`wait_command` is expected. An output is cut only when one wait covers more
+than 40,000 bytes, about 17 s of the suite. Stage three resumes again and asks
+for two errors on purpose: a `read` call with an argument it does not take, and
+a patch made against an older copy whose context no longer matches. It checks
+that each error reached the model and that the model then made the intended
+change.
 Whether the model calls `read`, `wait_command` and gets a cut output is
 reported apart from the verdict on the work.
 
@@ -28,9 +29,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
+from bench_skel import run_stage
 from probe_agent_profile import fixture_env
 from qualify_skel_deepseek import ENDPOINT, KEY_NAME, MODEL, WINDOW, listing, profile
 from qualify_skel_device import calls_in, context, sha
@@ -275,18 +276,10 @@ def edit(path, old, new):
 def turn(binary, cwd, env, thread, prompt):
     cmd = [binary, "--profile", "trial", "--json"]
     cmd += ["resume", thread, prompt] if thread else ["exec", prompt]
-    start = time.monotonic()
-    result = subprocess.run(
-        cmd,
-        cwd=cwd,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=STAGE_TIMEOUT,
-        check=False,
-    )
-    return result, round(time.monotonic() - start, 2)
+    # A stage out of time is interrupted, not killed, so that Skel still
+    # writes what the stage spent. run_stage prints that before it raises.
+    result = run_stage(cmd, cwd, env, STAGE_TIMEOUT)
+    return result, round(result.elapsed, 2)
 
 
 def live(binary, root, key, effort):

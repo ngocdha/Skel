@@ -76,23 +76,7 @@ pub(crate) trait SqliteWriteQueryExt<'q>: Execute<'q, Sqlite> + 'q {
     }
 
     /// Reserve the writer slot for a RETURNING write; expose its row only after commit.
-    fn fetch_one_write<'e>(
-        self,
-        pool: &'e SqlitePool,
-    ) -> impl Future<Output = Result<Self::Output, sqlx::Error>> + Send + 'e
-    where
-        'q: 'e,
-    {
-        async move {
-            let mut tx = pool.begin_immediate().await?;
-            let row = (&mut *tx).fetch_one(self).await?;
-            let output = Self::decode_returning_row(row)?;
-            tx.commit().await?;
-            Ok(output)
-        }
-    }
-
-    /// As with fetch_one_write, but commit a write that returns no row too.
+    /// A write that returns no row commits too.
     fn fetch_optional_write<'e>(
         self,
         pool: &'e SqlitePool,

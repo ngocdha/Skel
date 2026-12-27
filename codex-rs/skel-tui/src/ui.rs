@@ -29,6 +29,7 @@ use crate::app::App;
 use crate::attention;
 use crate::git;
 use crate::git::Git;
+use crate::keys::UNWRITTEN;
 use crate::live;
 use crate::mention::Files;
 use crate::relay;
@@ -352,7 +353,7 @@ fn own(mut ui: Ui, taken: relay::Taken) -> io::Result<Ui> {
         .spawn(move || terminal::read_keys(taken.late, keys))?;
     let shown = std::thread::Builder::new()
         .name("skel-terminal".into())
-        .spawn(move || match relay::show(downs.into_iter(), &up) {
+        .spawn(move || match relay::show(downs.into_iter(), &up, None) {
             Some(Down::Leave { farewell }) => farewell,
             _ => None,
         })?;
@@ -418,7 +419,9 @@ impl Port {
         Self {
             number,
             down,
-            screen: Screen::new(vec![], look.paint).linked(look.links),
+            screen: Screen::new(vec![], look.paint)
+                .linked(look.links)
+                .joining(look.joins),
             look,
             shown: None,
             titled: String::new(),
@@ -684,6 +687,15 @@ fn run(
                     break;
                 }
                 Some(Action::Copy(text)) => own.send(Down::Copy(text)),
+                // One from before files would end at a message that it does not know.
+                Some(Action::Write { .. }) if !own.look.files => app.copied(
+                    format!(
+                        "{UNWRITTEN}the Skel in this terminal is from before /copy FILE · come \
+                         back with a newer one"
+                    ),
+                    now,
+                ),
+                Some(Action::Write { text, to }) => own.send(Down::Write { text, to }),
                 Some(Action::Editor) => {
                     let text = app.lend();
                     own.hand_over(&mut app, Down::Editor(text));
@@ -740,11 +752,7 @@ fn told(app: &mut App, port: &mut Port, up: Up, now: Instant) -> Option<Action> 
                 app.card_drawn(port.card, now);
             }
         }
-        Up::Copied(notice) => match notice.split(' ').next() {
-            Some("copied") => app.done(notice, now),
-            Some("sent") => app.notice(notice, now),
-            _ => app.refuse(notice, now),
-        },
+        Up::Copied(told) => app.copied(told, now),
         Up::Edited { text, size } => {
             app.edited(&text);
             port.came_back(app, size);

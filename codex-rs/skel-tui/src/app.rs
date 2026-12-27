@@ -18,6 +18,7 @@ use crate::Event;
 use crate::Finish;
 use crate::Piece;
 use crate::Request;
+use crate::Retry;
 use crate::Said;
 use crate::Session;
 use crate::Subject;
@@ -34,6 +35,7 @@ use crate::composer::Composer;
 use crate::failure;
 use crate::git::Git;
 use crate::header;
+use crate::help;
 use crate::keys::STAYS;
 use crate::keys::Tone;
 use crate::logo;
@@ -45,6 +47,7 @@ use crate::panel::Panel;
 use crate::preview;
 use crate::preview::Preview;
 use crate::screen::Block;
+use crate::text::Line;
 use crate::thought;
 use crate::thought::Thought;
 use crate::tool;
@@ -61,6 +64,11 @@ const TALL: usize = 18;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Copy(String),
+    /// The text goes into the file of this name, on the terminal's side.
+    Write {
+        text: String,
+        to: String,
+    },
     Editor,
     Suspend,
     /// The turn's blocks are drawn again on an empty screen.
@@ -100,6 +108,8 @@ pub(crate) struct App {
     /// logo: read by the blocks as they are drawn, since another terminal can draw them again.
     panels: Arc<AtomicBool>,
     tall: Arc<AtomicBool>,
+    /// Whether the terminal tells Shift+Enter from Enter: read by the help as it is drawn.
+    shift_enter: Arc<AtomicBool>,
     pub(crate) began: Instant,
     /// The header is in the transcript.
     pub(crate) greeted: bool,
@@ -158,7 +168,8 @@ pub(crate) struct App {
     thought_took: Option<Duration>,
     pub(crate) thought: Option<Thought>,
     pub(crate) answer: Option<Answer>,
-    pub(crate) retrying: Option<String>,
+    /// The request is sent again, and at that time where the engine says when.
+    pub(crate) retrying: Option<(Retry, Option<Instant>)>,
     pub(crate) compacting: bool,
     /// Said to the turn running, and not read by it yet; and kept for after it.
     /// How long cards have waited for the person in all, and since when one waits now.
@@ -179,6 +190,8 @@ pub(crate) struct App {
     unseen: Option<Attention>,
     pub(crate) watch: Watch,
     last_answer: Option<String>,
+    /// Each `/copy FILE` as it was typed, until the terminal's side says what came of it.
+    pub(crate) to_file: VecDeque<String>,
     /// When a key that leaves was pressed first, and which one.
     pub(crate) quitting: Option<(Instant, &'static str)>,
     /// Another session is to begin once this one is over.
@@ -200,6 +213,7 @@ impl App {
             height: usize::from(height).max(1),
             panels: Arc::new(AtomicBool::new(panels)),
             tall: Arc::new(AtomicBool::new(usize::from(height) >= TALL)),
+            shift_enter: Arc::default(),
             began: now,
             greeted: false,
             held: vec![],
@@ -246,6 +260,7 @@ impl App {
             unseen: None,
             watch: Watch::new(session.alerts),
             last_answer: None,
+            to_file: VecDeque::new(),
             quitting: None,
             anew: false,
             notice: None,
@@ -305,6 +320,12 @@ impl App {
         self.tall.load(Ordering::Relaxed)
     }
 
+    /// Whether Shift+Enter starts a new line in this terminal. Where it does not say so, it may
+    /// send what is written, so other keys are named.
+    pub(crate) fn shift_enter(&self) -> bool {
+        self.shift_enter.load(Ordering::Relaxed)
+    }
+
     /// Whether what is folded in the last turn shows.
     pub(crate) fn opened(&self) -> bool {
         self.open.load(Ordering::Relaxed)
@@ -320,6 +341,17 @@ impl App {
         for note in std::mem::take(&mut self.held) {
             self.warned(note);
         }
+    }
+
+    /// What `/help` prints.
+    pub(crate) fn help(&self) -> Block {
+        let (session, shift_enter) = (Arc::clone(&self.session), Arc::clone(&self.shift_enter));
+        Block::new(move |width| {
+            let mut rows = vec![cells::command("help"), Line::default()];
+            let shift_enter = shift_enter.load(Ordering::Relaxed);
+            rows.extend(help::whole(&session, shift_enter, width));
+            rows
+        })
     }
 
     fn header(&self) -> Block {
@@ -696,11 +728,13 @@ impl App {
                 self.compacting = false;
                 self.push_compacted(how, summary);
             }
-            Event::Retrying(why) => {
+            Event::Retrying(retry) => {
                 // It is written again from its start.
                 self.preview = None;
                 self.tell_answered();
-                self.retrying = Some(why);
+                let wait = retry.wait_ms.map(Duration::from_millis);
+                let until = wait.and_then(|wait| now.checked_add(wait));
+                self.retrying = Some((retry, until));
                 if let Some(turn) = &mut self.turn {
                     turn.retries += 1;
                 }
@@ -709,7 +743,9 @@ impl App {
                 self.words_over();
                 // The card says there what its keys do.
                 self.notice = None;
-                self.approvals.push_back(Approval::new(ask));
+                let mut card = Approval::new(ask);
+                card.joining(self.composer.joins);
+                self.approvals.push_back(card);
             }
             Event::Withdrawn { id } => {
                 let unsent = self.unsent(|ask| ask.id == id);
@@ -1142,6 +1178,11 @@ impl App {
     pub(crate) fn shown_on(&mut self, look: &Look, now: Instant) {
         self.resized(look.size);
         self.panels.store(look.paint.panels(), Ordering::Relaxed);
+        self.shift_enter.store(look.shift_enter, Ordering::Relaxed);
+        self.composer.joins = look.joins;
+        for card in &mut self.approvals {
+            card.joining(look.joins);
+        }
         self.watch.focused = None;
         self.away = false;
         if self.approvals.is_empty() && !look.typed.is_empty() {
@@ -1207,6 +1248,8 @@ impl App {
         self.watch.focused = Some(false);
         self.quitting = None;
         self.notice = None;
+        // That terminal is not heard any more.
+        self.to_file.clear();
         for card in &mut self.approvals {
             card.unseen();
         }

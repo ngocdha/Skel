@@ -15,9 +15,11 @@ use codex_core_api::StartIfIdleSubmission;
 use codex_core_api::ThreadId;
 use codex_core_api::TurnInputRequest;
 use codex_core_api::UserInput;
+use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::ExecCommandStatus;
 use codex_protocol::protocol::PatchApplyStatus;
 use codex_protocol::protocol::ReviewDecision;
+use codex_protocol::protocol::StreamErrorEvent;
 use codex_protocol::protocol::TruncationPolicy;
 use codex_protocol::request_permissions::PermissionGrantScope;
 use codex_protocol::request_permissions::RequestPermissionsResponse;
@@ -47,15 +49,59 @@ impl std::error::Error for Outcome {}
 /// good or the context is full. The thread is intact, so someone at the prompt
 /// can go on.
 #[derive(Debug)]
-struct RequestFailed(String);
+struct RequestFailed(ErrorEvent);
 
 impl fmt::Display for RequestFailed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.0.message)
     }
 }
 
 impl std::error::Error for RequestFailed {}
+
+/// How long a turn whose request failed gets to end by itself, before it is interrupted.
+const SETTLES: Duration = Duration::from_secs(3);
+
+/// The data of the record that ends a turn without an answer. A failed request also names its
+/// kind, and the time the server gave to try again.
+fn ending(err: &anyhow::Error, denied: bool, counters: Value) -> Value {
+    let mut data = json!({"message": err.to_string(), "denied": denied, "counters": counters});
+    if let Some(RequestFailed(error)) = err.downcast_ref() {
+        data["cause"] = json!(crate::failure::cause(error.codex_error_info.as_ref()));
+        if let Some(retry_at) = error.retry_at {
+            data["retry_at"] = json!(retry_at);
+        }
+    }
+    data
+}
+
+/// The data of `request.retrying`, and the line at the plain prompt.
+fn retrying(e: StreamErrorEvent) -> (Value, String) {
+    let mut message = e.message.clone();
+    if let Some(details) = &e.additional_details {
+        message = format!("{message}: {details}");
+    }
+    let mut data = json!({"message": message});
+    let retry = crate::failure::retry(e);
+    for (name, value) in [
+        ("wait_ms", retry.wait_ms),
+        ("attempt", retry.attempt),
+        ("limit", retry.limit),
+    ] {
+        if let Some(value) = value {
+            data[name] = json!(value);
+        }
+    }
+    let line = match retry.wait_ms {
+        Some(wait) => format!(
+            "{} · {}",
+            retry.why,
+            retry.when(Some(Duration::from_millis(wait)))
+        ),
+        None => message,
+    };
+    (data, line)
+}
 
 /// What stopped the run from outside: Ctrl-C, or SIGTERM or SIGHUP by name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,16 +329,19 @@ impl Terminal {
         thread: &Arc<CodexThread>,
         id: ThreadId,
         mut prompt: String,
+        profile: &str,
         temperature: Option<f64>,
+        // Where the model's server is, when that is another machine of the person's network.
+        server: Option<&str>,
         truncation: TruncationPolicy,
         skel_tools: bool,
+        sandbox_available: Option<bool>,
         signals: &mut Signals,
     ) -> anyhow::Result<()> {
-        let mut data = json!({"thread_id": id});
-        if let Some(value) = temperature {
-            data["temperature"] = json!(value);
-        }
-        self.emit("thread.started", data)?;
+        self.emit(
+            "thread.started",
+            started(&id, profile, temperature, server, sandbox_available),
+        )?;
         if !self.batch {
             eprintln!("Thread {id}");
         }
@@ -332,10 +381,7 @@ impl Terminal {
                     Some(Outcome::Cancelled) => "turn.cancelled",
                     None => "turn.failed",
                 };
-                self.emit(
-                    kind,
-                    json!({"message":err.to_string(),"denied":denied,"counters":counters.to_json(kind)}),
-                )?;
+                self.emit(kind, ending(&err, denied, counters.to_json(kind)))?;
                 // A caller must not retry a declined request because the turn
                 // failed later. Keep the failure as the cause of the denial.
                 return Err(if denied && kind == "turn.failed" {
@@ -473,19 +519,23 @@ impl Terminal {
                 EventMsg::PermissionReplyError { message } => bail!("{message}"),
                 EventMsg::TurnAborted(_) => return Err(Outcome::Cancelled.into()),
                 EventMsg::StreamError(e) => {
-                    let mut message = e.message;
-                    if let Some(details) = e.additional_details {
-                        message = format!("{message}: {details}");
-                    }
+                    let (data, line) = retrying(e);
                     if !self.batch {
-                        eprintln!("{}", printable(&message));
+                        eprintln!("{}", printable(&line));
                     }
-                    self.emit("request.retrying", json!({"message":message}))?;
+                    self.emit("request.retrying", data)?;
                 }
-                EventMsg::Error(e) => return Err(RequestFailed(e.message).into()),
+                EventMsg::Error(e) => {
+                    // The turn is about to end by itself. Interrupted before that, it would tell
+                    // the model that the person stopped it on purpose.
+                    if settled(thread, counters).await {
+                        *running = false;
+                    }
+                    return Err(RequestFailed(e).into());
+                }
                 EventMsg::TurnComplete(e) => {
                     if let Some(error) = e.error {
-                        return Err(RequestFailed(error.message).into());
+                        return Err(RequestFailed(error).into());
                     }
                     let answer = e.last_agent_message.filter(|m| !m.trim().is_empty());
                     if let Some(message) = &answer {
@@ -515,10 +565,51 @@ impl Terminal {
     }
 }
 
+/// The data of `thread.started`. A script cannot read the warning on stderr,
+/// and without `sandbox` a machine where no command can run looks like a
+/// model whose commands all fail. It is left out when commands run on another
+/// machine, which this one has not checked.
+fn started(
+    id: &ThreadId,
+    profile: &str,
+    temperature: Option<f64>,
+    server: Option<&str>,
+    sandbox_available: Option<bool>,
+) -> Value {
+    let mut data = json!({"thread_id": id, "profile": profile});
+    if let Some(available) = sandbox_available {
+        data["sandbox"] = json!(if available { "ok" } else { "unavailable" });
+    }
+    if let Some(value) = temperature {
+        data["temperature"] = json!(value);
+    }
+    if let Some(server) = server {
+        data["server"] = json!(server);
+    }
+    data
+}
+
 /// Say `text` on stderr. The terminal may be gone, and `eprintln!` would then
 /// panic in the middle of an orderly shutdown.
 pub fn complain(text: &str) {
     let _ = writeln!(std::io::stderr(), "{}", printable(text));
+}
+
+/// Read on until a turn whose request failed has ended, and say whether it has.
+async fn settled(thread: &CodexThread, counters: &mut Counters) -> bool {
+    let end = async {
+        while let Ok(event) = thread.next_event().await {
+            counters.observe(&event.msg);
+            if matches!(
+                event.msg,
+                EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_)
+            ) {
+                return true;
+            }
+        }
+        false
+    };
+    timeout(SETTLES, end).await.unwrap_or(false)
 }
 
 /// Stop the turn if it is `running`. Unless `keep_background` is set, also
@@ -565,6 +656,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn thread_started_says_whether_commands_can_run_in_their_sandbox() {
+        let id = ThreadId::new();
+        assert_eq!(
+            started(&id, "own", None, None, Some(true)),
+            json!({"thread_id": id, "profile": "own", "sandbox": "ok"})
+        );
+        assert_eq!(
+            started(&id, "own", Some(0.5), None, Some(false)),
+            json!({"thread_id": id, "profile": "own", "sandbox": "unavailable", "temperature": 0.5})
+        );
+        // Nor does it say where the model's server is, but for one on the person's network.
+        assert_eq!(
+            started(&id, "own", None, None, None),
+            json!({"thread_id": id, "profile": "own"})
+        );
+        assert_eq!(
+            started(&id, "own", None, Some("another machine"), None),
+            json!({"thread_id": id, "profile": "own", "server": "another machine"})
+        );
+    }
+
+    #[test]
     fn a_failure_shows_the_last_line_without_control_characters() {
         assert_eq!(failure(2, " \n"), "Failed with exit code 2");
         assert_eq!(
@@ -591,6 +704,51 @@ mod tests {
             printable("👩\u{200d}💻 می\u{200c}خواهم"),
             "👩\u{200d}💻 می\u{200c}خواهم"
         );
+    }
+
+    #[test]
+    fn a_failed_request_names_its_kind_and_when_to_try_again() {
+        let failed = |value| -> anyhow::Error {
+            RequestFailed(serde_json::from_value(value).unwrap()).into()
+        };
+        let busy = failed(json!({
+            "message": "busy",
+            "codex_error_info": {"response_too_many_failed_attempts": {"http_status_code": 429}},
+            "retry_at": 1_798_300_000,
+        }));
+        let whole = json!({
+            "message": "busy", "denied": false, "counters": {},
+            "cause": "busy", "retry_at": 1_798_300_000,
+        });
+        assert_eq!(ending(&busy, false, json!({})), whole);
+        let key = failed(json!({"message": "no", "codex_error_info": "unauthorized"}));
+        let whole = json!({"message": "no", "denied": true, "counters": {}, "cause": "key"});
+        assert_eq!(ending(&key, true, json!({})), whole);
+        // What is not the server's doing has no such cause.
+        let other = anyhow::anyhow!("the model returned an empty answer");
+        let said = ending(&other, false, json!({}));
+        assert!(said.get("cause").is_none() && said.get("retry_at").is_none());
+    }
+
+    #[test]
+    fn a_retry_says_how_long_it_waits() {
+        let event = |value| serde_json::from_value::<StreamErrorEvent>(value).unwrap();
+        let (data, line) = retrying(event(json!({
+            "message": "Reconnecting... 1/4", "additional_details": "the server answered 429",
+            "retry_delay_ms": 27_400, "retry_attempt": 1, "retry_limit": 4,
+        })));
+        assert_eq!(
+            data,
+            json!({
+                "message": "Reconnecting... 1/4: the server answered 429",
+                "wait_ms": 27_400, "attempt": 1, "limit": 4,
+            })
+        );
+        assert_eq!(line, "the server answered 429 · trying again in 28s (1/4)");
+        let old = json!({"message": "Reconnecting... 1/4", "additional_details": "reset"});
+        let (data, line) = retrying(event(old));
+        assert_eq!(data, json!({"message": "Reconnecting... 1/4: reset"}));
+        assert_eq!(line, "Reconnecting... 1/4: reset");
     }
 
     #[test]

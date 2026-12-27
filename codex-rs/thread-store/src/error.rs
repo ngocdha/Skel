@@ -29,8 +29,9 @@ pub enum ThreadStoreError {
         thread_id: ThreadId,
     },
 
-    /// The caller supplied invalid request data.
-    #[error("invalid thread-store request: {message}")]
+    /// The caller supplied invalid request data. Skel shows these words to the person as they are,
+    /// such as why a session cannot be resumed, so no kind of error is put before them.
+    #[error("{message}")]
     InvalidRequest {
         /// User-facing explanation of the invalid request.
         message: String,

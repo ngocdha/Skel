@@ -45,11 +45,12 @@ use crate::protocol::InitializeResponse;
 use crate::protocol::WireFsGetMetadataParams;
 use crate::protocol::WireFsReadFileParams;
 
-/// Foreign paths retain read restrictions; unrestricted reads stay compatible with old executors.
+/// Foreign paths retain read restrictions. A caller that may read everything but not write it is
+/// named too, since the executor keeps its own private files from it. The whole disk is not.
 #[tokio::test]
 async fn remote_file_system_sends_path_and_sandbox_cwd_uris_without_native_conversion() {
     let (websocket_url, captured_params, server) =
-        record_read_file_params(/*expected_requests*/ 4).await;
+        record_read_file_params(/*expected_requests*/ 5).await;
     let file_system = RemoteFileSystem::new(LazyRemoteExecServerClient::new(
         ExecServerTransportParams::websocket_url(
             websocket_url,
@@ -87,10 +88,13 @@ async fn remote_file_system_sends_path_and_sandbox_cwd_uris_without_native_conve
         );
     }
 
+    let mut full_reads = Vec::new();
     for permission_profile in [
         PermissionProfile::read_only(),
         PermissionProfile::workspace_write(),
+        PermissionProfile::Disabled,
     ] {
+        let whole_disk = permission_profile == PermissionProfile::Disabled;
         let read_access = FileSystemSandboxContext::from_permission_profile(
             permission_profile,
             sandbox.cwd.clone(),
@@ -99,6 +103,7 @@ async fn remote_file_system_sends_path_and_sandbox_cwd_uris_without_native_conve
             .read_file(&paths[0], Default::default(), Some(&read_access))
             .await
             .expect("unrestricted reads should succeed");
+        full_reads.push((!whole_disk).then_some(read_access));
     }
 
     let captured_params = captured_params.await.expect("captured params");
@@ -111,14 +116,11 @@ async fn remote_file_system_sends_path_and_sandbox_cwd_uris_without_native_conve
             sandbox: Some(sandbox.clone()),
         })
         .collect::<Vec<_>>();
-    expected_params.extend(vec![
-        FsReadFileParams {
-            path: paths[0].clone(),
-            follow_symlinks: None,
-            sandbox: None,
-        };
-        2
-    ]);
+    expected_params.extend(full_reads.into_iter().map(|sandbox| FsReadFileParams {
+        path: paths[0].clone(),
+        follow_symlinks: None,
+        sandbox,
+    }));
     assert_eq!(
         captured_params
             .iter()
@@ -154,7 +156,13 @@ async fn remote_full_disk_reads_preserve_executor_permission_path_validation() {
         ("file:///C:/workspace", "file:///C:/allowed%5Csecret", true),
         ("file:///workspace", "file:///%00/bad/path/YQ", true),
     ];
-    let (websocket_url, captured_params, server) = record_read_file_params(cases.len()).await;
+    let (websocket_url, captured_params, server) = record_metadata_params(
+        cases
+            .iter()
+            .map(|_| MetadataResponse::Immediate(Ok(metadata_response(/*size*/ 42))))
+            .collect(),
+    )
+    .await;
     let file_system = RemoteFileSystem::new(LazyRemoteExecServerClient::new(
         ExecServerTransportParams::websocket_url(
             websocket_url,
@@ -186,22 +194,17 @@ async fn remote_full_disk_reads_preserve_executor_permission_path_validation() {
             PathUri::parse(permission_path).expect("deliberately mismatched policy cwd"),
         );
         file_system
-            .read_file(&path, Default::default(), Some(&sandbox))
+            .get_metadata(&path, Default::default(), Some(&sandbox))
             .await
-            .expect("remote read");
-        expected_params.push(FsReadFileParams {
+            .expect("remote metadata");
+        expected_params.push(FsGetMetadataParams {
             path,
             follow_symlinks: None,
             sandbox: retain_sandbox.then_some(sandbox),
         });
     }
     assert_eq!(
-        captured_params
-            .await
-            .expect("captured params")
-            .into_iter()
-            .map(|(params, _)| params)
-            .collect::<Vec<_>>(),
+        captured_params.await.expect("captured params"),
         expected_params,
     );
     server.await.expect("recording server");

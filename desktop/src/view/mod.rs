@@ -5,12 +5,14 @@ pub mod card;
 mod dialog;
 pub mod footer;
 mod home;
+mod keys;
 pub mod parts;
 mod side;
 
 use std::rc::Rc;
 
 use opencode_code_view::diff::DiffViewer;
+use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use opencode_ui::palette::kit;
 use opencode_ui::palette::pal;
@@ -29,10 +31,12 @@ use rune_kit::SegmentedControl;
 use rune_kit::diff::DiffMode;
 
 use crate::app::App;
+use crate::app::LINES;
 use crate::app::SIDE;
 use crate::app::Stage;
 use crate::app::title;
-use crate::keys;
+use crate::keys::ALL;
+use crate::keys::CHANGES as CHANGES_KEY;
 use crate::notes::Beside;
 use crate::theme;
 use crate::words;
@@ -56,10 +60,12 @@ pub fn middle(app: &App) -> f32 {
 }
 
 pub fn root(app: &App, cx: &mut Cx<App>) -> El {
-    cx.zoom(1.0);
+    // The window's size is in the points that are left at the size it is drawn at, here and below.
+    let scale = cx.env().scale;
+    let system = cx.system_text_scale();
+    cx.zoom(app.fit.at(app.prefs.zoom, system, cx.window_size(), scale));
     // Enter presses the button that has the focus, and nothing else.
     cx.press_on_return();
-    let scale = cx.env().scale;
     opencode_ui::scroller::set_device_scale(scale);
     opencode_ui::keycap::set_scale(scale);
     opencode_ui::themes::set_active(theme::SKEL);
@@ -83,14 +89,22 @@ pub fn root(app: &App, cx: &mut Cx<App>) -> El {
         let width = app.width.get() - if app.side_open() { SIDE } else { 0.0 };
         across = across.child(changes(app, p).w(width * CHANGES));
     }
+    if over && (app.changes || app.side_open()) {
+        // No key goes to what is covered.
+        across = across.inert();
+    }
     let mut all = col()
         .key("zoom")
         .w_full()
         .h_full()
         .fill(p.bg_base)
+        .on_layout_tx(|app: &mut App, _, tx| app.laid_out(tx))
         .child(across);
     if over && app.changes {
-        let whole = changes(app, p).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+        let mut whole = changes(app, p).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+        if app.side_open() {
+            whole = whole.inert();
+        }
         all = all.child(whole.paint_order(2).on_escape(App::toggle_changes));
     }
     if over && app.side_open() {
@@ -122,7 +136,11 @@ fn session(app: &App, p: &Pal, cx: &mut Cx<App>) -> El {
     };
     let width = session_view::style::dock_w();
     let mut foot = col().key("foot").w_full().max_w(width).px(12.0).gap(6.0);
+    foot = foot.children(footer::retrying(app, p, talk));
     foot = foot.children(footer::waiting(app, p, talk));
+    if app.shows_keys() && app.stage == Stage::Live {
+        foot = foot.child(keys::over_the_box(p, width, cx));
+    }
     foot = match (&app.stage, talk.cards.front()) {
         (Stage::Live, _) if app.is_leaving() => {
             let words = "Saving the session and stopping what it runs";
@@ -175,7 +193,7 @@ fn header(app: &App, p: &Pal, talk: &crate::talk::Talk) -> El {
             .build(k)
             .key("changes-button")
             .help("Changes")
-            .help_keys(keys::ALL[keys::CHANGES].caps());
+            .help_keys(ALL[CHANGES_KEY].caps());
         bar = bar.child(own);
     }
     bar.child(footer::more(p))
@@ -225,7 +243,7 @@ fn changes(app: &App, p: &Pal) -> El {
                 .color(p.muted)
                 .wrap(),
         ),
-        false => col().grow(1.0).min_h(0.0).w_full().child(
+        false => lines(app, p).child(
             DiffViewer::new(
                 "changes-view",
                 |app: &App| &app.changes_shown,
@@ -245,7 +263,40 @@ fn changes(app: &App, p: &Pal) -> El {
         .border_sides([0.0, 0.0, 0.0, 1.0], p.border_muted)
         .child(bar)
         .child(body)
+        .children((app.lines_have_keys && !empty).then(|| hint(p)))
         .children(comments(app, p))
+}
+
+/// Around the lines of the changes: the place that the keys are in, for all of them.
+fn lines(app: &App, p: &Pal) -> El {
+    let own = col()
+        .key(LINES)
+        .role("document")
+        .label("Changed lines")
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .focusable(true)
+        .keyboard_focus_only()
+        .focus_inset(p)
+        .on_key(App::changes_key)
+        .on_focus_within_change(App::lines_have);
+    match app.changes_shown.state.cursor_key() {
+        Some(line) => own.active_descendant(line),
+        None => own,
+    }
+}
+
+/// What the keys do in the changes.
+fn hint(p: &Pal) -> El {
+    let words = "↑ ↓ line · [ ] file · shift+↑ ↓ several · enter comments";
+    let words = text(words).font(style::UI_SMALL).color(p.muted).truncate();
+    row()
+        .key("changes-hint")
+        .w_full()
+        .px(12.0)
+        .py(6.0)
+        .child(words)
 }
 
 /// What becomes of the comments on the changes, while there are any.

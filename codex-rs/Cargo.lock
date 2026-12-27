@@ -3799,7 +3799,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "uuid",
 ]
 
@@ -4019,7 +4018,6 @@ dependencies = [
 name = "codex-utils-cargo-bin"
 version = "0.0.0"
 dependencies = [
- "runfiles",
  "thiserror 2.0.18",
 ]
 
@@ -10803,11 +10801,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "runfiles"
-version = "0.1.0"
-source = "git+https://github.com/dzbarsky/rules_rust?rev=b56cbaa8465e74127f1ea216f813cd377295ad81#b56cbaa8465e74127f1ea216f813cd377295ad81"
-
-[[package]]
 name = "rust-embed"
 version = "8.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11790,6 +11783,7 @@ dependencies = [
  "skel-draw",
  "skel-events",
  "tempfile",
+ "unicode-segmentation",
  "unicode-width 0.2.3",
  "vt100",
 ]

@@ -60,7 +60,8 @@ const FIND: &str = r#"trap "exit 130" INT; for skel in "$(command -v skel)" "$HO
 #[derive(Clone, Debug, Default)]
 pub struct Remote {
     pub host: String,
-    pub profile: String,
+    /// Without one the Skel there takes a profile by its own rules.
+    pub profile: Option<String>,
     pub cd: Option<PathBuf>,
     pub worktree: Option<String>,
     pub codex_defaults: bool,
@@ -131,13 +132,15 @@ impl Remote {
         visitor: Uuid,
         visit: u32,
     ) -> anyhow::Result<Vec<String>> {
-        let mut out = vec![
-            "--detachable".to_string(),
-            format!("--profile={}", self.profile),
+        let mut out = vec!["--detachable".to_string()];
+        if let Some(profile) = &self.profile {
+            out.push(format!("--profile={profile}"));
+        }
+        out.extend([
             format!("--visitor={visitor}"),
             format!("--visit={visit}"),
             format!("--via={}", self.host),
-        ];
+        ]);
         if let Some(cd) = &self.cd {
             let cd = cd.to_str().context("--cd is not UTF-8")?;
             out.push(format!("--cd={cd}"));
@@ -182,11 +185,10 @@ impl Remote {
 
     /// How the person comes back by hand.
     fn again(&self, thread: ThreadId) -> String {
-        let mut out = format!(
-            "skel --ssh {} {}",
-            skel_tui::quoted(&self.host),
-            skel_tui::named(&self.profile.to_string())
-        );
+        let mut out = format!("skel --ssh {}", skel_tui::quoted(&self.host));
+        if let Some(profile) = &self.profile {
+            out.push_str(&format!(" {}", skel_tui::named(profile)));
+        }
         let confirms = crate::confirms(self.team_credits_disabled, self.chatgpt_account.as_deref());
         if let Some(confirms) = confirms {
             out.push_str(&format!(" {confirms}"));
@@ -608,14 +610,30 @@ pub async fn stop(host: &str, thread: Option<ThreadId>, cd: Option<PathBuf>) -> 
     there(host, words, "nothing was stopped").await
 }
 
-/// Lists the sessions on `host`: `skel sessions` there.
+/// Lists the sessions on `host`: `skel sessions` there. With `find`, those that say it.
 pub async fn sessions(
     host: &str,
     all: bool,
     most: usize,
+    find: Option<String>,
     profile: Option<String>,
     cd: Option<PathBuf>,
 ) -> anyhow::Result<()> {
+    let looks = find.is_some();
+    let words = listing(host, all, most, find, profile, cd)?;
+    let done = there(host, words, "nothing was listed").await;
+    done.map_err(|err| older(host, looks, err))
+}
+
+/// The arguments of `skel sessions` there.
+fn listing(
+    host: &str,
+    all: bool,
+    most: usize,
+    find: Option<String>,
+    profile: Option<String>,
+    cd: Option<PathBuf>,
+) -> anyhow::Result<Vec<String>> {
     // Without a folder it would list those of the home folder there.
     let all = all || cd.is_none();
     let mut words: Vec<String> = folder(cd)?.into_iter().collect();
@@ -627,7 +645,25 @@ pub async fn sessions(
     if all {
         words.push("--all".into());
     }
-    there(host, words, "nothing was listed").await
+    words.extend(find.map(|find| format!("--find={find}")));
+    Ok(words)
+}
+
+/// What the Skel there ends with when it does not know an option, and with nothing else.
+const UNKNOWN: u8 = 2;
+
+/// A Skel from before `--find` refuses it in words that do not say why.
+fn older(host: &str, looks: bool, err: anyhow::Error) -> anyhow::Error {
+    match err.downcast_ref::<Exit>() {
+        Some(Exit { code: UNKNOWN, .. }) if looks => Exit {
+            code: UNKNOWN,
+            error: Some(format!(
+                "the Skel on {host} did not take --find: it may be older than this one"
+            )),
+        }
+        .into(),
+        _ => err,
+    }
 }
 
 /// Which session the visitor came for when it named none, so that it finds the same one again.

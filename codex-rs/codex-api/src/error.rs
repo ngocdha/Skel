@@ -1,3 +1,4 @@
+use crate::api_bridge::says_spent_balance;
 use crate::rate_limits::RateLimitError;
 use codex_client::TransportError;
 use codex_http_client::RetryAfter;
@@ -131,6 +132,80 @@ fn audio_input_error_kind(code: &str, message: Option<&str>) -> AudioInputErrorK
     AudioInputErrorKind::UnknownSizeLimit
 }
 
+/// Parts of the messages that servers without OpenAI's code send when a request
+/// no longer fits the model's context, in lowercase. docs/skel/context.md names
+/// the server behind each one.
+const FULL_CONTEXT_WORDINGS: &[&str] = &[
+    // OpenAI's older message, which DeepSeek, vLLM, OpenRouter, Mistral and
+    // LiteLLM still use in their own variants.
+    "maximum context length",
+    // OpenAI's current message, for a server that copies it without the code.
+    "exceeds the context window",
+    // llama.cpp behind a proxy that drops the error type.
+    "exceeds the available context size",
+    // Together.
+    "longer than the model's context length",
+    // LM Studio, older and newer.
+    "greater than the context length",
+    "context length of only",
+    // Ollama.
+    "exceeded max context length",
+    // xAI.
+    "maximum prompt length",
+    // Gemini's OpenAI-compatible endpoint.
+    "exceeds the maximum number of tokens allowed",
+];
+
+/// A longer message is not one of these. Older vLLM repeats the whole request in
+/// a validation error, and the conversation in it can hold any wording.
+const MAX_FULL_CONTEXT_MESSAGE_BYTES: usize = 2_000;
+
+/// Whether a provider's error says that the request no longer fits the model's
+/// context. `error` is the error object, its plain text, or a body that holds
+/// the error's fields itself. A status of `None` is an error inside a stream.
+pub(crate) fn reports_full_context(error: &Value, status: Option<StatusCode>) -> bool {
+    if !matches!(
+        status,
+        None | Some(
+            StatusCode::BAD_REQUEST
+                | StatusCode::PAYLOAD_TOO_LARGE
+                | StatusCode::UNPROCESSABLE_ENTITY
+        )
+    ) {
+        return false;
+    }
+    // OpenRouter keeps its own numeric code and names the kind of error here.
+    if [Some(error), error.get("metadata")]
+        .into_iter()
+        .flatten()
+        .any(|holder| holder.get("error_type") == Some(&Value::from("context_length_exceeded")))
+    {
+        return true;
+    }
+    // A limit per minute can be worded in tokens too. Waiting helps there.
+    if error
+        .get("code")
+        .and_then(Value::as_str)
+        .is_some_and(|code| code.contains("rate_limit") || code.contains("quota"))
+    {
+        return false;
+    }
+    let Some(message) = error
+        .as_str()
+        .or_else(|| error.get("message").and_then(Value::as_str))
+        .filter(|message| message.len() <= MAX_FULL_CONTEXT_MESSAGE_BYTES)
+    else {
+        return false;
+    };
+    let message = message.to_ascii_lowercase();
+    FULL_CONTEXT_WORDINGS
+        .iter()
+        .any(|wording| message.contains(wording))
+        // Anthropic behind an OpenAI-compatible proxy: "prompt is too long:
+        // 213462 tokens > 200000 maximum".
+        || (message.contains("prompt is too long") && message.contains("tokens"))
+}
+
 pub(crate) fn parse_terminal_provider_error(
     error: Option<&Value>,
     status: Option<StatusCode>,
@@ -142,7 +217,17 @@ pub(crate) fn parse_terminal_provider_error(
     {
         return Some(ApiError::ContextWindowExceeded);
     }
-    let code = error.get("code")?.as_str()?;
+    // Most other servers say it only in the message, under a generic code, a
+    // number or none.
+    if reports_full_context(error, status) {
+        return Some(ApiError::ContextWindowExceeded);
+    }
+    // In a stream there is no status to go by. A code of its own, below, comes first.
+    let spent_balance =
+        || (status.is_none() && says_spent_balance(error)).then_some(ApiError::QuotaExceeded);
+    let Some(code) = error.get("code").and_then(Value::as_str) else {
+        return spent_balance();
+    };
     let message = error
         .get("message")
         .and_then(Value::as_str)
@@ -248,7 +333,7 @@ pub(crate) fn parse_terminal_provider_error(
                 _ => None,
             },
         }),
-        _ => None,
+        _ => spent_balance(),
     }
 }
 

@@ -5,17 +5,25 @@ a notifier, analytics and skills. Skel must run the session with none of them.
 The user's own alert command is for the terminal interface alone:
 every connection goes through the proxy to the route's own endpoint, the model
 is offered only Skel's tools, nothing the settings name is started, and the
-home gains only the files Skel uses. A setting that managed policy would make
-mandatory is refused before anything is contacted.
+home gains only the files Skel uses, with one database among them. A setting
+that managed policy would make mandatory is refused before anything is contacted.
+A fault in a database Skel does not use leaves the session and its index alone,
+and a healthy one that an older version left keeps every byte.
+
+A run that names no profile takes the session's own, the home's
+`default_profile` or the only one there is, says which, and is refused where
+there is a choice. A hosted service is never taken for being the only one.
 """
 
 import argparse
 import fnmatch
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 from probe_agent_profile import fixture_env, reply
@@ -25,7 +33,7 @@ from verify_skel_chat import ChatFixture, fixture_tls
 
 TOKEN = "synthetic-deepseek-only"
 HOST = "api.deepseek.com"
-# What `hosted_responses` offers with its defaults. `request_permissions` is
+# What a hosted Responses route offers with its defaults. `request_permissions` is
 # optional and off here.
 TOOLS = {"exec_command", "wait_command", "apply_patch", "read", "checkpoint"}
 # Names that must not reach the model or the disk.
@@ -40,15 +48,25 @@ HOME = [
     "hooks.json",
     "installation_id",
     ".sandbox_migration",
-    "*_[0-9]*.sqlite",
-    "*_[0-9]*.sqlite-wal",
-    "*_[0-9]*.sqlite-shm",
+    "state_5.sqlite",
+    "state_5.sqlite-wal",
+    "state_5.sqlite-shm",
     "sessions",
     "shell_snapshots",
     "skel-output",
     "skills",
     "thread-writer-locks",
     "tmp",
+]
+
+
+# Databases that stock Codex and older versions of Skel keep in their home.
+UNUSED = [
+    "logs_2.sqlite",
+    "goals_1.sqlite",
+    "memories_1.sqlite",
+    "memories_v2_1.sqlite",
+    "queue_1.sqlite",
 ]
 
 
@@ -147,7 +165,7 @@ def prepare(root, server, extra):
         HTTP_PROXY=f"http://127.0.0.1:{server.server_port}",
         ALL_PROXY=f"http://127.0.0.1:{server.server_port}",
         CODEX_CA_CERTIFICATE=str(server.ca),
-        HOSTED_RESPONSES_API_KEY=TOKEN,
+        DEEPSEEK_API_KEY=TOKEN,
         **connect_log_env(root),
     )
     # Loopback must go through the proxy too, so that it is recorded.
@@ -180,9 +198,10 @@ def prepare(root, server, extra):
     return env, home, cwd, sentinels
 
 
-def run(binary, env, cwd, *args):
+def run(binary, env, cwd, *args, profile="deepseek"):
+    named = ["--profile", profile] if profile else []
     proc = subprocess.run(
-        [binary, "--profile", "deepseek", "--json", *args],
+        [binary, *named, "--json", *args],
         env=env,
         cwd=cwd,
         stdin=subprocess.DEVNULL,
@@ -200,16 +219,33 @@ def connections(root):
     return log.read_text().splitlines() if log.exists() else []
 
 
+def check_home(home, case):
+    unexpected = sorted(
+        path.name
+        for path in home.iterdir()
+        if not any(fnmatch.fnmatchcase(path.name, pattern) for pattern in HOME)
+    )
+    require(not unexpected, case, unexpected)
+
+
 def check_inherited(binary, server, root):
     env, home, cwd, sentinels = prepare(root, server, inherited)
     proc = run(binary, env, cwd, "exec", "Write started.txt.")
     require(proc.returncode == 0, "inherited", (proc.stdout + proc.stderr)[-900:])
+    # They do nothing, and the start says so once.
+    told = [line for line in proc.stderr.splitlines() if "do nothing in Skel" in line]
+    require(
+        len(told) == 1 and f"mcp_servers.{SERVER}" in told[0] and "notify" in told[0],
+        "inherited",
+        proc.stderr[-900:],
+    )
     thread = json.loads(proc.stdout.splitlines()[0])["data"]["thread_id"]
     require(
         (cwd / "started.txt").read_text() == "started",
         "inherited",
         "the command did not run",
     )
+    check_home(home, "home after a new session")
     proc = run(binary, env, cwd, "resume", thread, "Confirm.")
     require(proc.returncode == 0, "inherited resume", proc.stderr[-900:])
     require(len(server.requests) == 3, "inherited", len(server.requests))
@@ -247,12 +283,7 @@ def check_inherited(binary, server, root):
     # Nothing the settings name was started, and the home holds only Skel's files.
     started = sorted(path.name for path in sentinels.iterdir())
     require(not started, "started", started)
-    unexpected = sorted(
-        path.name
-        for path in home.iterdir()
-        if not any(fnmatch.fnmatchcase(path.name, pattern) for pattern in HOME)
-    )
-    require(not unexpected, "home", unexpected)
+    check_home(home, "home after a resumed session")
     require(
         sorted(path.name for path in (home / "skills").iterdir()) == [SKILL],
         "home",
@@ -263,6 +294,62 @@ def check_inherited(binary, server, root):
         f"{len(sockets)} connections, all to the proxy)",
         flush=True,
     )
+
+
+def check_broken_databases(binary, server, root):
+    """A fault in a database Skel never uses must not cost the session index."""
+    case = "broken unused databases"
+    env, home, cwd, _ = prepare(root, server, lambda _: "")
+    for name in UNUSED:
+        (home / name).mkdir()
+    proc = run(binary, env, cwd, "exec", "Write started.txt.")
+    require(proc.returncode == 0, case, (proc.stdout + proc.stderr)[-900:])
+    thread = json.loads(proc.stdout.splitlines()[0])["data"]["thread_id"]
+    resumed = run(binary, env, cwd, "resume", thread, "Confirm.")
+    require(resumed.returncode == 0, case, resumed.stderr[-900:])
+    for stderr in (proc.stderr, resumed.stderr):
+        require(
+            not any(word in stderr for word in ("sqlite", "database", "state runtime")),
+            case,
+            stderr[-900:],
+        )
+    require((home / "state_5.sqlite").is_file(), case, "no state database")
+    with closing(sqlite3.connect(home / "state_5.sqlite")) as db:
+        indexed = [row[0] for row in db.execute("SELECT id FROM threads")]
+    require(indexed == [thread], case, indexed)
+    print(f"startup {case} passed", flush=True)
+
+
+def check_old_databases(binary, server, root, options, seeded):
+    """Databases from an older version stay as they are, and a new home gets none."""
+    case = " ".join(["old databases" if seeded else "new home", *options])
+    env, home, cwd, _ = prepare(root, server, lambda _: "")
+    for name in UNUSED if seeded else []:
+        with closing(sqlite3.connect(home / name)) as db:
+            db.executescript("CREATE TABLE old (body); INSERT INTO old VALUES ('kept');")
+
+    def found():
+        return {
+            path.name: path.read_bytes()
+            for path in home.iterdir()
+            if any(path.name.startswith(name) for name in UNUSED)
+        }
+
+    before = found()
+    require(len(before) == (len(UNUSED) if seeded else 0), case, sorted(before))
+    proc = run(binary, env, cwd, "exec", *options, "Write started.txt.")
+    require(proc.returncode == 0, case, (proc.stdout + proc.stderr)[-900:])
+    thread = json.loads(proc.stdout.splitlines()[0])["data"]["thread_id"]
+    proc = run(binary, env, cwd, "resume", *options, thread, "Confirm.")
+    require(proc.returncode == 0, case, proc.stderr[-900:])
+    listed = subprocess.run(
+        [binary, "sessions"], env=env, cwd=cwd, capture_output=True, text=True
+    )
+    require(thread in listed.stdout, case, (listed.stdout + listed.stderr)[-900:])
+    after = found()
+    changed = [name for name in before | after if before.get(name) != after.get(name)]
+    require(not changed, case, sorted(changed))
+    print(f"startup {case} passed", flush=True)
 
 
 def check_refused(binary, server, root, case, settings, reason):
@@ -283,6 +370,120 @@ def check_refused(binary, server, root, case, settings, reason):
         "contacted or started something before refusing",
     )
     print(f"startup {case} passed", flush=True)
+
+
+def check_unnamed(binary, server, root):
+    """Which profile a run has that names none, and that it says so."""
+    env, home, cwd, _ = prepare(root, server, lambda _: "")
+    # Trust is part of what a session keeps, so the project has it from the start.
+    trust = f'[projects.{json.dumps(str(cwd))}]\ntrust_level = "trusted"\n'
+    (home / "config.toml").write_text(trust)
+
+    def unnamed(*args, code=0, cwd=cwd):
+        posts = len(server.requests)
+        proc = run(binary, env, cwd, *args, profile=None)
+        require(proc.returncode == code, args, (proc.stdout + proc.stderr)[-900:])
+        if code:
+            require(
+                not proc.stdout and len(server.requests) == posts,
+                args,
+                "a refused start sent something",
+            )
+            return proc.stderr
+        started = json.loads(proc.stdout.splitlines()[0])["data"]
+        return proc.stderr, started["profile"], started["thread_id"]
+
+    # The only profile is a hosted service, which has to be named.
+    hosted = (
+        f"--profile deepseek is required. The only profile in {home} is for a hosted "
+        "service, which has to be named. To go without the option, set default_profile "
+        f'= "deepseek" under [skel] in {home / "config.toml"}'
+    )
+
+    def only_hosted(case):
+        said = unnamed("exec", "Unused.", code=1)
+        require(hosted in said, case, said[-600:])
+        require(not server.attempts, case, "a refused start contacted something")
+
+    only_hosted("only a hosted profile")
+    # A device profile is taken when it is alone. Set aside, it leaves none to take.
+    device, paid = home / "local.config.toml", home / "deepseek.config.toml"
+    device.write_text(
+        'model = "fixture-model"\nmodel_provider = "fixture"\n'
+        'sandbox_mode = "workspace-write"\napproval_policy = "never"\n'
+        'check_for_update_on_startup = false\n[model_providers.fixture]\nname = "fixture"\n'
+        f'base_url = "http://127.0.0.1:{server.server_port}/v1"\nwire_api = "responses"\n'
+    )
+    said = unnamed("exec", "Unused.", code=1)
+    require("There are: deepseek, local." in said, "one of each", said[-600:])
+    aside = device.rename(home / "local.config.toml.bak")
+    only_hosted("a device profile set aside")
+    aside.rename(device)
+    aside = paid.rename(home / "deepseek.config.toml.bak")
+    said, profile, _ = unnamed("exec", "Write started.txt.")
+    require(
+        f"Profile local: the only one in {home}\n" in said and profile == "local",
+        "only a device profile",
+        said[-600:],
+    )
+    aside.rename(paid)
+    device.unlink()
+
+    # A session of a hosted profile was begun by name, and goes on without it.
+    proc = run(binary, env, cwd, "exec", "Begin.")
+    require(proc.returncode == 0, "begin", (proc.stdout + proc.stderr)[-900:])
+    thread = json.loads(proc.stdout.splitlines()[0])["data"]["thread_id"]
+    began = f"Profile deepseek: session {thread} began with it\n"
+    said, profile, again = unnamed("resume", thread, "Confirm.")
+    require(began in said and (profile, again) == ("deepseek", thread), "resume", said)
+
+    # With two there is a choice, which nothing but the person makes.
+    own = (home / "deepseek.config.toml").read_text()
+    (home / "second.config.toml").write_text(own)
+    choice = (
+        "--profile NAME is required. There are: deepseek, second. To go without "
+        f"the option, set default_profile under [skel] in {home / 'config.toml'}"
+    )
+    require(choice in unnamed("exec", "Unused.", code=1), "two profiles", choice)
+    project = cwd / ".codex"
+    project.mkdir()
+    (project / "config.toml").write_text('[skel]\ndefault_profile = "second"\n')
+    said = unnamed("exec", "Unused.", code=1)
+    require(choice in said, "a project named the default", said[-600:])
+    (project / "config.toml").unlink()
+    project.rmdir()
+    # A saved session has made it already, and the folder it belongs to is named.
+    said, profile, _ = unnamed("resume", thread, "Again.")
+    require(began in said and profile == "deepseek", "resume of two", said[-600:])
+    # What sends an old session somewhere new is said of a profile by name.
+    legacy = ("resume", "--confirm-legacy-route", thread, "Unused.")
+    said = unnamed(*legacy, code=1)
+    require("--confirm-legacy-route needs --profile NAME" in said, "legacy", said)
+    elsewhere = root / "elsewhere"
+    elsewhere.mkdir()
+    said = unnamed("resume", thread, "Unused.", code=1, cwd=elsewhere)
+    belongs = f"session {thread} belongs to {cwd}: resume it from there, or add --cd"
+    require(belongs in said, "another folder", said[-600:])
+
+    # The home's own file names the default, and --profile still comes first.
+    (home / "config.toml").write_text('[skel]\ndefault_profile = "second"\n' + trust)
+    said, profile, _ = unnamed("exec", "Unused.")
+    told = f"Profile second: default_profile in {home / 'config.toml'}\n"
+    require(told in said and profile == "second", "default profile", said[-600:])
+    proc = run(binary, env, cwd, "exec", "Unused.")
+    started = json.loads(proc.stdout.splitlines()[0])["data"]
+    require(
+        proc.returncode == 0
+        and started["profile"] == "deepseek"
+        and "Profile " not in proc.stderr,
+        "named profile",
+        proc.stderr[-600:],
+    )
+    (home / "config.toml").write_text('[skel]\ndefault_profile = "gone"\n' + trust)
+    said = unnamed("exec", "Unused.", code=1)
+    gone = "names gone, which has no file. There are: deepseek, second"
+    require(gone in said, "a default that is not there", said[-600:])
+    print("startup unnamed profile passed", flush=True)
 
 
 REFUSED = [
@@ -321,6 +522,15 @@ if __name__ == "__main__":
         server.ca = Path(certs) / "ca.pem"
         with tempfile.TemporaryDirectory() as temp:
             check_inherited(binary, server, Path(temp).resolve())
+        with tempfile.TemporaryDirectory() as temp:
+            check_unnamed(binary, server, Path(temp).resolve())
+        with tempfile.TemporaryDirectory() as temp:
+            check_broken_databases(binary, server, Path(temp).resolve())
+        for options in ([], ["--codex-defaults"]):
+            for seeded in (False, True):
+                with tempfile.TemporaryDirectory() as temp:
+                    root = Path(temp).resolve()
+                    check_old_databases(binary, server, root, options, seeded)
         for case, settings, reason in REFUSED:
             with tempfile.TemporaryDirectory() as temp:
                 check_refused(

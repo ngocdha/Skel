@@ -1350,6 +1350,182 @@ async fn file_system_sandboxed_write_preserves_existing_hard_link(
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+#[test_case(FileSystemImplementation::Local ; "local")]
+#[test_case(FileSystemImplementation::Remote ; "remote")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn file_system_sandboxed_write_replaces_a_file_as_a_whole(
+    implementation: FileSystemImplementation,
+) -> Result<()> {
+    let context = create_file_system_context(implementation).await?;
+    let file_system = context.file_system;
+
+    let tmp = TempDir::new()?;
+    let allowed_dir = tmp.path().join("allowed");
+    std::fs::create_dir_all(&allowed_dir)?;
+    let path = allowed_dir.join("file.txt");
+    std::fs::write(&path, "old\n")?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640))?;
+    let before = std::fs::metadata(&path)?;
+    let names = || -> Result<Vec<_>> {
+        let names = std::fs::read_dir(&allowed_dir)?
+            .map(|entry| Ok(entry?.file_name()))
+            .collect::<Result<_>>()?;
+        Ok(names)
+    };
+    let uri = PathUri::from_host_native_path(&path)?;
+    let sandbox = workspace_write_sandbox(allowed_dir.clone());
+
+    file_system
+        .write_file(&uri, b"new\n".to_vec(), Default::default(), Some(&sandbox))
+        .await
+        .with_context(|| format!("mode={implementation}"))?;
+
+    // A new file took the name, so the old one was never half written. Nothing else is left.
+    let after = std::fs::metadata(&path)?;
+    assert_eq!(std::fs::read_to_string(&path)?, "new\n");
+    assert_ne!(after.ino(), before.ino());
+    assert_eq!(after.mode(), before.mode());
+    assert_eq!(names()?, ["file.txt"]);
+
+    // A file that may not be written is refused, not replaced.
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444))?;
+    let refused = file_system
+        .write_file(
+            &uri,
+            b"never\n".to_vec(),
+            Default::default(),
+            Some(&sandbox),
+        )
+        .await;
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        assert!(refused.is_err());
+        assert_eq!(std::fs::read_to_string(&path)?, "new\n");
+        assert_eq!(std::fs::metadata(&path)?.ino(), after.ino());
+    }
+    assert_eq!(names()?, ["file.txt"]);
+
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test_case(FileSystemImplementation::Local ; "local")]
+#[test_case(FileSystemImplementation::Remote ; "remote")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn file_system_sandboxed_write_cannot_replace_a_read_only_file_in_a_writable_root(
+    implementation: FileSystemImplementation,
+) -> Result<()> {
+    let context = create_file_system_context(implementation).await?;
+    let file_system = context.file_system;
+
+    let tmp = TempDir::new()?;
+    let allowed_dir = tmp.path().join("allowed");
+    std::fs::create_dir_all(&allowed_dir)?;
+    let protected = allowed_dir.join("protected.txt");
+    std::fs::write(&protected, "protected\n")?;
+    let before = std::fs::metadata(&protected)?;
+    // The directory may be written, so a rename into it would succeed; the file may not.
+    let root = support::absolute_path(allowed_dir.clone());
+    let entries = vec![
+        FileSystemSandboxEntry::new(root.clone().into(), FileSystemAccessMode::Write),
+        FileSystemSandboxEntry::new(
+            support::absolute_path(protected.clone()).into(),
+            FileSystemAccessMode::Read,
+        ),
+    ];
+    let sandbox = FileSystemSandboxContext::from_permission_profile(
+        PermissionProfile::from_runtime_permissions(
+            &FileSystemSandboxPolicy::restricted(entries),
+            NetworkSandboxPolicy::Restricted,
+        ),
+        PathUri::from_abs_path(&root),
+    );
+
+    for follow_symlinks in [true, false] {
+        let error = file_system
+            .write_file(
+                &PathUri::from_host_native_path(&protected)?,
+                b"replaced\n".to_vec(),
+                WriteFileOptions { follow_symlinks },
+                Some(&sandbox),
+            )
+            .await
+            .expect_err("a read-only file must not be replaced");
+        assert_sandbox_denied(&error);
+        assert_eq!(std::fs::read_to_string(&protected)?, "protected\n");
+        assert_eq!(std::fs::metadata(&protected)?.ino(), before.ino());
+    }
+    // The rest of the directory is written as a whole, and no temporary file is left.
+    let sibling = allowed_dir.join("sibling.txt");
+    file_system
+        .write_file(
+            &PathUri::from_host_native_path(&sibling)?,
+            b"sibling\n".to_vec(),
+            Default::default(),
+            Some(&sandbox),
+        )
+        .await?;
+    let mut names = std::fs::read_dir(&allowed_dir)?
+        .map(|entry| Ok(entry?.file_name()))
+        .collect::<Result<Vec<_>>>()?;
+    names.sort();
+    assert_eq!(names, ["protected.txt", "sibling.txt"]);
+
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test_case(FileSystemImplementation::Local ; "local")]
+#[test_case(FileSystemImplementation::Remote ; "remote")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn file_system_sandboxed_write_keeps_a_group_the_sandbox_cannot_name(
+    implementation: FileSystemImplementation,
+) -> Result<()> {
+    // The sandbox knows the main group only. Every other group looks the same from inside it.
+    let mut groups = [0; 64];
+    // SAFETY: the buffer holds as many entries as the length that is passed.
+    let count = unsafe { libc::getgroups(groups.len() as libc::c_int, groups.as_mut_ptr()) };
+    // SAFETY: getegid has no preconditions.
+    let main_group = unsafe { libc::getegid() };
+    let others: Vec<_> = groups[..usize::try_from(count).unwrap_or(0)]
+        .iter()
+        .copied()
+        .filter(|group| *group != main_group)
+        .collect();
+    let [directory_group, file_group, ..] = others[..] else {
+        return Ok(());
+    };
+    let context = create_file_system_context(implementation).await?;
+    let file_system = context.file_system;
+
+    // A new file in this directory gets the directory's group, not the old file's.
+    let tmp = TempDir::new()?;
+    let allowed_dir = tmp.path().join("allowed");
+    std::fs::create_dir_all(&allowed_dir)?;
+    std::os::unix::fs::chown(&allowed_dir, None, Some(directory_group))?;
+    std::fs::set_permissions(&allowed_dir, std::fs::Permissions::from_mode(0o2775))?;
+    let path = allowed_dir.join("file.txt");
+    std::fs::write(&path, "old\n")?;
+    std::os::unix::fs::chown(&path, None, Some(file_group))?;
+
+    let sandbox = workspace_write_sandbox(allowed_dir);
+    file_system
+        .write_file(
+            &PathUri::from_host_native_path(&path)?,
+            b"new\n".to_vec(),
+            Default::default(),
+            Some(&sandbox),
+        )
+        .await
+        .with_context(|| format!("mode={implementation}"))?;
+
+    assert_eq!(std::fs::read_to_string(&path)?, "new\n");
+    assert_eq!(std::fs::metadata(&path)?.gid(), file_group);
+
+    Ok(())
+}
+
 #[test_case(FileSystemImplementation::Local ; "local")]
 #[test_case(FileSystemImplementation::Remote ; "remote")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

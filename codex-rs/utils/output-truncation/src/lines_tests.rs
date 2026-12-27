@@ -121,10 +121,46 @@ fn marker_names_saved_output_when_given() {
     let cut = truncate_lines_head_tail(&text, 200, Some("/tmp/out.txt"));
     assert!(cut.len() <= 200);
     let (first, last, total) = marker_range(&cut);
+    let count = last - first + 1;
     assert!(cut.contains(&format!(
         "[… lines {first}-{last} of {total} omitted; full output: /tmp/out.txt. \
-         Read it from offset={first} or search it with rg -n …]\n"
+         Read it with offset={first} limit={count} or search it with rg -n …]\n"
     )));
+}
+
+/// `read` with these arguments returns the omitted lines and stops before the
+/// tail, which the model already has.
+#[test]
+fn the_marker_gives_the_range_of_the_omitted_lines() {
+    let full: String = (1..=1000).map(|line| format!("{line:04}\n")).collect();
+    // The widest marker and its newline, then 40 lines of five bytes.
+    let marker = "[… lines 1000-1000 of 1000 omitted; full output: /tmp/out.txt. \
+                  Read it with offset=1000 limit=1000 or search it with rg -n …]\n";
+    let budget = marker.len() + 40 * 5;
+    let cut = truncate_lines_head_tail(&full, budget, Some("/tmp/out.txt"));
+    assert!(cut.len() <= budget, "{} > {budget}", cut.len());
+    assert!(
+        cut.contains(
+            "\n0013\n[… lines 14-973 of 1000 omitted; full output: /tmp/out.txt. \
+             Read it with offset=14 limit=960 or search it with rg -n …]\n0974\n"
+        ),
+        "{cut}"
+    );
+    let omitted: Vec<&str> = full.lines().skip(14 - 1).take(960).collect();
+    assert_eq!(omitted.first(), Some(&"0014"));
+    assert_eq!(omitted.last(), Some(&"0973"));
+    assert!(
+        omitted
+            .iter()
+            .all(|line| !cut.contains(&format!("{line}\n")))
+    );
+
+    // The widest marker fits the room kept for it, down to a range of one line.
+    for (budget, lines) in [(marker.len() + 5, 100_000), (marker.len() + 2, 99_999)] {
+        let full: String = (1..=lines).map(|line| format!("{line:05}\n")).collect();
+        let cut = truncate_lines_head_tail(&full, budget, Some("/tmp/out.txt"));
+        assert!(cut.len() <= budget, "{} > {budget}", cut.len());
+    }
 }
 
 #[test]
@@ -153,9 +189,10 @@ fn a_second_cut_keeps_the_file_and_the_line_numbers_of_the_full_output() {
                 lines.iter().filter(|line| line.starts_with("[… ")).count(),
                 1
             );
+            let count = last - first + 1;
             assert_eq!(
                 lines[marker].contains(&format!(
-                    "full output: /tmp/out.txt. Read it from offset={first} "
+                    "full output: /tmp/out.txt. Read it with offset={first} limit={count} or "
                 )),
                 path.is_some()
             );
@@ -168,6 +205,45 @@ fn a_second_cut_keeps_the_file_and_the_line_numbers_of_the_full_output() {
         recut_lines_head_tail(&text, 200),
         truncate_lines_head_tail(&text, 200, None)
     );
+}
+
+/// Sessions saved before 27 December 2026 hold markers without `limit`.
+#[test]
+fn a_second_cut_reads_the_marker_of_an_older_session() {
+    let full = numbered_lines(3000);
+    let now = truncate_lines_head_tail(&full, 4000, Some("/tmp/out.txt"));
+    let (first, last, _) = marker_range(&now);
+    let count = last - first + 1;
+    let hint = format!("Read it with offset={first} limit={count} or search");
+    assert!(now.contains(&hint), "{now}");
+    let before = now.replace(&hint, &format!("Read it from offset={first} or search"));
+    assert_ne!(before, now);
+
+    let header = "Process exited with code 0\nOutput:\n";
+    let recut = |cut: &str| recut_lines_head_tail(&format!("{header}{cut}"), 1500);
+    // Both give the same cut, with the file and the counts of the full output.
+    assert_eq!(recut(&before), recut(&now));
+    let text = recut(&before);
+    assert!(text.len() <= 1500, "{}", text.len());
+    let (first, last, total) = marker_range(&text);
+    assert_eq!(total, 3000);
+    let count = last - first + 1;
+    assert!(
+        text.contains(&format!(
+            "[… lines {first}-{last} of 3000 omitted; full output: /tmp/out.txt. \
+             Read it with offset={first} limit={count} or search it with rg -n …]\n"
+        )),
+        "{text}"
+    );
+    assert_eq!(text.matches("[… lines ").count(), 1);
+    let lines: Vec<&str> = text.lines().collect();
+    let marker = lines
+        .iter()
+        .position(|line| line.starts_with("[… "))
+        .unwrap();
+    let full_lines: Vec<&str> = full.lines().collect();
+    assert_eq!(lines[marker - 1], full_lines[first - 2]);
+    assert_eq!(lines[marker + 1], full_lines[last]);
 }
 
 #[test]

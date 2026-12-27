@@ -771,6 +771,7 @@ pub(crate) async fn run_legacy_after_agent_hook(
         misalignment: None,
         message,
         codex_error_info: Some(CodexErrorInfo::Other),
+        retry_at: None,
     });
     sess.send_event(turn_context, event).await;
     true

@@ -217,9 +217,14 @@ async fn an_account_is_told_only_of_its_own_profile() {
         text: text.into(),
         cause: skel_events::Cause::Other,
     };
-    for (profile, tells) in [("claude", true), ("hosted", false)] {
+    for (profile, provider, tells) in [
+        ("claude", "claude_code", true),
+        ("opus", "claude_code", true),
+        ("claude", "hosted_chat", false),
+    ] {
         let (downs, mut said) = mpsc::unbounded_channel();
-        let front = Front::new(window([]).1, Downs(downs), profile);
+        let mut front = Front::new(window([]).1, Downs(downs), profile);
+        front.uses(provider);
         front.send(error.clone());
         drop(front);
         assert_eq!(said.recv().await, Some(Down::Event(error.clone())));
@@ -230,7 +235,7 @@ async fn an_account_is_told_only_of_its_own_profile() {
                 ..
             })
         );
-        assert_eq!(standing, tells, "{profile}");
+        assert_eq!(standing, tells, "{profile} {provider}");
     }
 }
 
@@ -244,7 +249,12 @@ async fn a_look_lists_profiles_and_what_is_wrong_with_them() -> anyhow::Result<(
         "model = \"m\"\nmodel_provider = \"own\"\n[model_providers.own]\nname = \"own\"\n\
          base_url = \"http://127.0.0.1:1/v1\"\nenv_key = \"SKEL_TEST_NO_SUCH_KEY\"\n",
     )?;
+    // The provider says what is to be confirmed, and the name does not.
     write("claude.config.toml", "model = \"m\"\n")?;
+    let claude = include_str!("../../../docs/skel/claude.config.toml");
+    write("opus.config.toml", claude)?;
+    let chatgpt = include_str!("../../../docs/skel/chatgpt.config.toml");
+    write("plan.config.toml", chatgpt)?;
     write("broken.config.toml", "model = [")?;
     write("not a name.config.toml", "")?;
     write("notes.toml", "")?;
@@ -256,8 +266,10 @@ async fn a_look_lists_profiles_and_what_is_wrong_with_them() -> anyhow::Result<(
         found.profiles.iter().map(told).collect::<Vec<_>>(),
         [
             ("broken".into(), Confirms::Nothing, true),
-            ("claude".into(), Confirms::TeamCredits, false),
+            ("claude".into(), Confirms::Nothing, false),
             ("keyed".into(), Confirms::Nothing, false),
+            ("opus".into(), Confirms::TeamCredits, false),
+            ("plan".into(), Confirms::ChatgptAccount, false),
         ]
     );
     assert_eq!(found.profiles[2].provider.as_deref(), Some("own"));
@@ -277,7 +289,7 @@ async fn a_look_lists_profiles_and_what_is_wrong_with_them() -> anyhow::Result<(
         );
     }
     // No login was ever made, and to ask makes none.
-    let own = standing(&home, "chatgpt", gone).await;
+    let own = standing(&home, "plan", gone).await;
     assert!(matches!(own, Standing::SignedOut { .. }), "{own:?}");
     assert!(!folder.path().join("chatgpt-auth").exists());
     Ok(())

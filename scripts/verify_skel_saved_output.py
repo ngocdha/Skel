@@ -2,7 +2,10 @@
 
 Runs Skel with `skel_tools` against the local TLS stand-in for DeepSeek, so
 nothing leaves the machine. The scripted model runs a command that prints
-3,000 lines, then counts the lines of the saved file from the shell.
+30,000 lines, then counts the lines of the saved file from the shell. That is
+about 290 KB: a shell result stops at 40 KB by default, and the model's own
+limit, which follows its window, is 100 KB at most. A model whose window is a
+guess gets 20 KB.
 """
 
 import argparse
@@ -19,11 +22,11 @@ from verify_agent_routes import listener
 from verify_skel import require
 from verify_skel_chat import fixture_tls
 
-LONG = "i=1; while [ $i -le 3000 ]; do echo row-$i; i=$((i+1)); done"
+LONG = "i=1; while [ $i -le 30000 ]; do echo row-$i; i=$((i+1)); done"
 COUNT = 'wc -l < "$(ls "${CODEX_HOME:-$HOME/home}"/skel-output/*/call_1-*.txt)"; echo saved-check-done'
 MARKER = (
-    r"\[… lines (\d+)-(\d+) of 3000 omitted; full output: (\S+\.txt)\. "
-    r"Read it from offset=(\d+) or search it with rg -n …\]"
+    r"\[… lines (\d+)-(\d+) of 30000 omitted; full output: (\S+\.txt)\. "
+    r"Read it with offset=(\d+) limit=(\d+) or search it with rg -n …\]"
 )
 SANDBOXES = {
     # The standard workspace sandbox can read CODEX_HOME, so the file is named.
@@ -36,7 +39,7 @@ SANDBOXES = {
 }
 
 
-def run(binary, server, case):
+def run(binary, server, case, model=fixture.MODEL):
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp).resolve()
         env = fixture_env(root)
@@ -51,11 +54,11 @@ def run(binary, server, case):
             HOSTED_RESPONSES_API_KEY=fixture.TOKEN,
         )
         (home / "trial.config.toml").write_text(
-            f"""model = "{fixture.MODEL}"
+            f"""model = "{model}"
 model_provider = "hosted_responses"
 approval_policy = "never"
 check_for_update_on_startup = false
-{SANDBOXES[case]}
+{SANDBOXES.get(case, SANDBOXES["workspace-write"])}
 [model_providers.hosted_responses]
 name = "DeepSeek"
 base_url = "https://api.deepseek.com"
@@ -96,7 +99,13 @@ skel_checkpoint = false
                 case,
                 f"saved output left after exit in {saved}: {len(left)} files",
             )
-        return outputs
+        page = next(
+            int(size[1])
+            for tool in server.requests[0]["tools"]
+            if tool.get("name") == "read"
+            and (size := re.search(r"up to (\d+) bytes", tool["description"]))
+        )
+        return outputs, page
 
 
 def main():
@@ -111,13 +120,25 @@ def main():
         server.tls = fixture_tls(Path(certs), host=fixture.DeepSeek.host)
         server.ca = Path(certs) / "ca.pem"
 
-        outputs = run(binary, server, "workspace-write")
+        outputs, page = run(binary, server, "workspace-write")
+        require(
+            page == 100_000,
+            "workspace-write",
+            f"a listed million-token model reads {page}-byte pages",
+        )
         match = re.search(MARKER, outputs["call_1"])
         require(match, "workspace-write", "marker does not name the saved file")
+        first, last, offset, limit = (int(match[n]) for n in (1, 2, 4, 5))
         require(
-            match[4] == match[1],
+            offset == first and limit == last - first + 1,
             "workspace-write",
-            "offset is not the first omitted line",
+            "offset and limit are not the range of the omitted lines",
+        )
+        shown = outputs["call_1"].split("Output:\n", 1)[1]
+        require(
+            30_000 < len(shown) <= 40_000,
+            "workspace-write",
+            f"a shell result of {len(shown)} bytes is not the default 40 KB",
         )
         require(
             re.search(r"/home/skel-output/[^/]+/call_1-[0-9a-f]{16}\.txt$", match[3]),
@@ -125,19 +146,29 @@ def main():
             "unexpected saved path",
         )
         require(
-            "3000\nsaved-check-done" in outputs["call_2"],
+            "30000\nsaved-check-done" in outputs["call_2"],
             "workspace-write",
-            "the shell could not read all 3,000 lines from the saved file",
+            "the shell could not read all 30,000 lines from the saved file",
         )
         print("saved-output workspace-write passed", flush=True)
 
-        outputs = run(binary, server, "restricted")
+        outputs, _ = run(binary, server, "restricted")
         require(
-            re.search(r"\[… lines \d+-\d+ of 3000 omitted …\]", outputs["call_1"]),
+            re.search(r"\[… lines \d+-\d+ of 30000 omitted …\]", outputs["call_1"]),
             "restricted",
             "marker names a file the sandbox hides",
         )
         print("saved-output restricted passed", flush=True)
+
+        # Skel assumes 272,000 tokens for this one. That must not read as a known window.
+        outputs, page = run(binary, server, "guessed-window", "unlisted-model")
+        shown = outputs["call_1"].split("Output:\n", 1)[1]
+        require(
+            page == 20_000 and 15_000 < len(shown) <= 20_000,
+            "guessed-window",
+            f"a page of {page} and a shell result of {len(shown)} bytes, not 20 KB",
+        )
+        print("saved-output guessed-window passed", flush=True)
 
 
 if __name__ == "__main__":

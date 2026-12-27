@@ -392,11 +392,7 @@ pub struct ConfigToml {
     /// Defaults to `$CODEX_SQLITE_HOME` when set. Otherwise uses `$CODEX_HOME`.
     pub sqlite_home: Option<AbsolutePathBuf>,
 
-    /// Directory for log files. Setting this value explicitly also routes the
-    /// SQLite logs database here and enables the TUI text log in this directory.
-    /// When unset, log files use `$CODEX_HOME/log` and SQLite logs use `sqlite_home`.
-    /// Existing SQLite logs in `sqlite_home` are not migrated automatically.
-    /// A managed `sqlite_home` requirement keeps SQLite logs in that required directory.
+    /// Directory for log files. When unset, log files use `$CODEX_HOME/log`.
     pub log_dir: Option<AbsolutePathBuf>,
 
     /// Optional URI-based file opener. If set, citations to files in the model
@@ -756,6 +752,8 @@ pub struct SkelToml {
     /// Let sandboxed commands use Unix sockets. They can then reach programs outside the sandbox,
     /// and some of those start others for whoever asks. Defaults to false.
     pub allow_unix_sockets: Option<bool>,
+    /// The profile of a run that names none. Read from `config.toml` in Skel's home alone.
+    pub default_profile: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]

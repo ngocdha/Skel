@@ -31,6 +31,11 @@ pub fn is_model(model: &str) -> bool {
 pub const EFFORTS: [&str; 3] = ["low", "medium", "high"];
 pub const EFFORT: &str = "medium";
 
+/// The most characters of a tool result that Claude Code hands to the model
+/// as they are. It moves a longer one to a file of its own, which Skel's tools
+/// do not serve. Claude Code takes no larger figure than this.
+pub const MAX_RESULT_CHARS: usize = 500_000;
+
 /// The tokens of a conversation that Claude Code 2.1.355 takes before it refuses
 /// the next prompt as too long: the model's window less the 24,000 it keeps back
 /// for the answer. Measured with the real CLI against a model server on the same

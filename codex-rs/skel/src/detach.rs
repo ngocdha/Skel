@@ -43,6 +43,8 @@ use skel_tui::WIRE;
 use tokio::sync::mpsc;
 
 use crate::Exit;
+use crate::config;
+use crate::config::Confirmed;
 use crate::terminal::Signals;
 use crate::terminal::Stop;
 
@@ -130,6 +132,13 @@ pub struct Visit {
     pub visitor: Option<Visitor>,
     /// Said for the person as they come in.
     pub prompt: Option<String>,
+    /// What they confirmed of their account. An earlier Skel does not say, which counts as nothing.
+    #[serde(default)]
+    pub confirmed: Confirmed,
+    /// What the person calls this machine when they come over SSH. Only their terminal's side needs
+    /// it.
+    #[serde(skip)]
+    pub via: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -145,7 +154,22 @@ struct Reply {
     attached: bool,
     #[serde(default)]
     used: u64,
+    #[serde(default)]
+    provider: Option<String>,
     answer: Answer,
+}
+
+impl Reply {
+    /// The provider of the session that runs, whatever its profile says by now. An earlier Skel
+    /// does not tell it, but took Claude and ChatGPT only from profiles of these names.
+    fn provider(&self) -> &str {
+        match (&self.provider, self.profile.as_str()) {
+            (Some(own), _) => own,
+            (None, "claude") => config::CLAUDE,
+            (None, "chatgpt") => config::CHATGPT,
+            (None, _) => "",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,6 +303,35 @@ impl Sockets {
         let _ = stream.set_read_timeout(None);
         Ok(Some((stream, reply)))
     }
+
+    /// Asks to be shown the session. The answer says whether it is; `None` when it does not run.
+    fn join(&self, thread: &ThreadId, visit: Visit) -> anyhow::Result<Option<(UnixStream, Reply)>> {
+        // Another terminal could lose the session to a visit that is refused here. One that starts
+        // only after this look was not looked at, so it is not joined either.
+        let Some((stream, own)) = self.ask(thread, Want::Status)? else {
+            return Ok(None);
+        };
+        // What it would only say to the visit. With another profile a confirmation would not help,
+        // so nobody is asked for one.
+        let refusal = match &own {
+            own if own.wire != WIRE => Some(Answer::OtherWire),
+            own if own.profile != visit.profile => Some(Answer::OtherProfile),
+            _ => None,
+        };
+        if let Some(answer) = refusal {
+            return Ok(Some((stream, Reply { answer, ..own })));
+        }
+        // The session's process checks it too. Here the person is told what is missing.
+        visit.confirmed.fits(own.provider())?;
+        let Some((stream, reply)) = self.ask(thread, Want::Attach(visit))? else {
+            return Ok(None);
+        };
+        if reply.answer == Answer::Ending {
+            ended(thread, stream)?;
+            return Ok(None);
+        }
+        Ok(Some((stream, reply)))
+    }
 }
 
 /// Whether the session runs in a process of its own.
@@ -304,6 +357,7 @@ pub async fn runs(home: &Path, thread: ThreadId) -> anyhow::Result<bool> {
 pub struct Runs {
     pub thread: ThreadId,
     pub profile: String,
+    pub provider: String,
     pub cwd: PathBuf,
     /// Whether a terminal shows it, and when one last came or went, in seconds since 1970.
     pub attached: bool,
@@ -330,6 +384,7 @@ pub async fn running(home: &Path) -> anyhow::Result<(Vec<Runs>, Vec<ThreadId>)> 
             match reply {
                 Some(Ok(Some((_, reply)))) if reply.answer == Answer::Runs => runs.push(Runs {
                     thread,
+                    provider: reply.provider().to_string(),
                     profile: reply.profile,
                     cwd: reply.cwd,
                     attached: reply.attached,
@@ -388,16 +443,8 @@ pub async fn attach(home: &Path, thread: ThreadId, visit: Visit) -> anyhow::Resu
         return Ok(false);
     };
     let profile = visit.profile.clone();
-    let asked = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-        let Some((stream, reply)) = sockets.ask(&thread, Want::Attach(visit))? else {
-            return Ok(None);
-        };
-        if reply.answer == Answer::Ending {
-            ended(&thread, stream)?;
-            return Ok(None);
-        }
-        Ok(Some((stream, reply)))
-    });
+    let via = visit.via.clone();
+    let asked = tokio::task::spawn_blocking(move || sockets.join(&thread, visit));
     let Some((stream, reply)) = asked.await?? else {
         return Ok(false);
     };
@@ -417,18 +464,23 @@ pub async fn attach(home: &Path, thread: ThreadId, visit: Visit) -> anyhow::Resu
             env!("CARGO_PKG_VERSION")
         ),
     }
-    show(home, &thread, stream).await?;
+    show(home, &thread, stream, via).await?;
     Ok(true)
 }
 
 /// Gives this process's terminal to the session at the other end of `stream`.
-async fn show(home: &Path, thread: &ThreadId, stream: UnixStream) -> anyhow::Result<()> {
+async fn show(
+    home: &Path,
+    thread: &ThreadId,
+    stream: UnixStream,
+    via: Option<String>,
+) -> anyhow::Result<()> {
     let mut signals = Signals::new()?;
     let (done, ended) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("skel-terminal".into())
         .spawn(move || {
-            let _ = done.send(skel_tui::attach(stream));
+            let _ = done.send(skel_tui::attach(stream, via.as_deref()));
         })?;
     let left = tokio::select! {
         left = ended => left.context("the terminal's thread ended")?,
@@ -500,12 +552,19 @@ fn here(sockets: &Sockets, folder: &Path) -> anyhow::Result<ThreadId> {
     }
 }
 
-/// Starts the session's own process with this one's arguments, and shows it here.
-pub async fn launch(home: &Path, exe: Option<PathBuf>, visit: Visit) -> anyhow::Result<()> {
+/// Starts the session's own process with this one's arguments, and shows it here. `settled` are
+/// those that the command line did not have.
+pub async fn launch(
+    home: &Path,
+    exe: Option<PathBuf>,
+    visit: Visit,
+    settled: &[String],
+) -> anyhow::Result<()> {
     let exe = exe.context("cannot tell where this Skel is")?;
     let (mut mine, theirs) = UnixStream::pair()?;
     let mut host = std::process::Command::new(exe);
     host.arg(HOST)
+        .args(settled)
         .args(std::env::args_os().skip(1))
         .stdin(OwnedFd::from(theirs))
         .stdout(std::process::Stdio::null());
@@ -546,7 +605,7 @@ pub async fn launch(home: &Path, exe: Option<PathBuf>, visit: Visit) -> anyhow::
     match ready {
         Ready::Started(thread) => {
             let thread = ThreadId::from_string(&thread)?;
-            show(home, &thread, stream).await
+            show(home, &thread, stream, visit.via).await
         }
         Ready::Elsewhere(thread) => {
             let thread = ThreadId::from_string(&thread)?;
@@ -617,6 +676,7 @@ fn new_log(path: &Path) -> anyhow::Result<std::fs::File> {
 /// A session's own process, as the others see it.
 pub struct Host {
     first: Option<UnixStream>,
+    provider: String,
     log: PathBuf,
     /// Where the error output goes once the session runs.
     file: std::fs::File,
@@ -643,7 +703,7 @@ impl Drop for Socket {
 }
 
 impl Host {
-    pub fn new(home: &Path, thread: &ThreadId) -> anyhow::Result<Self> {
+    pub fn new(home: &Path, thread: &ThreadId, provider: String) -> anyhow::Result<Self> {
         let first = lock(&FIRST).take().context("no terminal waits")?;
         let log = log(home, thread);
         std::fs::create_dir_all(home.join("detached"))?;
@@ -651,6 +711,7 @@ impl Host {
         let (stopped, stops) = mpsc::unbounded_channel();
         Ok(Self {
             first: Some(first),
+            provider,
             log,
             file,
             entrance: None,
@@ -669,6 +730,7 @@ impl Host {
         visitor: Option<Visitor>,
         entrance: Entrance,
     ) -> anyhow::Result<()> {
+        let provider = self.provider.clone();
         let mut first = self.first.take().context("no terminal waits")?;
         // Before anyone else can come.
         let name = visitor.as_ref().map(|visitor| visitor.name.clone());
@@ -700,6 +762,7 @@ impl Host {
                 cwd: session.cwd.clone(),
                 attached: false,
                 used: 0,
+                provider: Some(provider),
                 answer: Answer::Runs,
             },
             entrance: entrance.clone(),
@@ -832,6 +895,14 @@ impl Porter {
         if visit.profile != self.reply.profile {
             return say(&mut stream, &answer(Answer::OtherProfile));
         }
+        // Whoever asks can be an earlier Skel, which does not know that this session needs it. That
+        // one shows no more of this answer than the version.
+        if visit.confirmed.fits(self.reply.provider()).is_err() {
+            let mut refusal = answer(Answer::OtherWire);
+            refusal.version += " (newer than this one: the session needs its --verified option, \
+                                which this one does not pass on)";
+            return say(&mut stream, &refusal);
+        }
         let name = visit.visitor.as_ref().map(|visitor| visitor.name.clone());
         // An earlier process of the session may have let them in already.
         let again = |name: &String| crate::ssh::was_let_in(&self.home, name);
@@ -894,6 +965,200 @@ fn trusted(stream: &tokio::net::UnixStream) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_running_session_tells_its_provider_and_an_earlier_one_by_its_name() {
+        let reply = |profile: &str, provider: Option<&str>| {
+            let mut own = serde_json::json!({
+                "wire": WIRE, "version": "1", "thread": "t", "profile": profile, "cwd": "/",
+                "answer": "runs",
+            });
+            if let Some(provider) = provider {
+                own["provider"] = provider.into();
+            }
+            serde_json::from_value::<Reply>(own).unwrap()
+        };
+        let credits = Confirmed {
+            credits: true,
+            account: false,
+        };
+        for (profile, provider, needs) in [
+            ("opus", Some("claude_code"), true),
+            ("claude", None, true),
+            // The name of a profile that names something else.
+            ("claude", Some("llama"), false),
+            ("opus", None, false),
+        ] {
+            let own = reply(profile, provider);
+            assert_eq!(credits.fits(own.provider()).is_ok(), needs, "{own:?}");
+            let nothing = Confirmed::default().fits(own.provider());
+            assert_eq!(nothing.is_ok(), !needs, "{own:?}");
+        }
+        assert_eq!(reply("chatgpt", None).provider(), config::CHATGPT);
+    }
+
+    /// A session that runs, with its socket in a folder of its own.
+    struct Running {
+        ui: skel_tui::Ui,
+        porter: Porter,
+        sockets: Sockets,
+        thread: ThreadId,
+        _folder: tempfile::TempDir,
+    }
+
+    impl Running {
+        fn new(profile: &str, provider: &str) -> Self {
+            let folder = tempfile::tempdir().unwrap();
+            let thread = ThreadId::new();
+            let session = skel_tui::Session {
+                cwd: folder.path().into(),
+                ..Default::default()
+            };
+            let ui = skel_tui::host(session, |_| {}).unwrap();
+            let porter = Porter {
+                reply: Reply {
+                    wire: WIRE,
+                    version: "2".into(),
+                    thread: thread.to_string(),
+                    profile: profile.into(),
+                    cwd: folder.path().into(),
+                    attached: false,
+                    used: 0,
+                    provider: Some(provider.into()),
+                    answer: Answer::Runs,
+                },
+                entrance: ui.entrance(),
+                home: folder.path().into(),
+                stopped: mpsc::unbounded_channel().0,
+            };
+            // A name without a prefix: macOS takes 103 bytes for the whole path, and its folder for
+            // temporary files is long.
+            let sockets = Sockets {
+                folder: folder.path().into(),
+                prefix: String::new(),
+            };
+            Self {
+                ui,
+                porter,
+                sockets,
+                thread,
+                _folder: folder,
+            }
+        }
+
+        /// The session's answer to this first word, whatever a terminal's side checks itself.
+        fn hears(&self, want: serde_json::Value) -> (UnixStream, Reply) {
+            let (mut mine, theirs) = UnixStream::pair().unwrap();
+            let hello = serde_json::json!({"wire": WIRE, "version": "1", "want": want});
+            say(&mut mine, &hello).unwrap();
+            self.porter.clone().greet(theirs, true).unwrap();
+            let reply = hear(&mut mine).unwrap();
+            (mine, reply)
+        }
+
+        /// Lets this many come to its socket, one after the other.
+        fn opens(&self, visits: usize) -> std::thread::JoinHandle<()> {
+            let listener =
+                std::os::unix::net::UnixListener::bind(self.sockets.of(&self.thread)).unwrap();
+            let porter = self.porter.clone();
+            std::thread::spawn(move || {
+                for _ in 0..visits {
+                    let (stream, _) = listener.accept().unwrap();
+                    porter.clone().greet(stream, true).unwrap();
+                }
+            })
+        }
+    }
+
+    const NEITHER: Confirmed = Confirmed {
+        credits: false,
+        account: false,
+    };
+    const CREDITS: Confirmed = Confirmed {
+        credits: true,
+        account: false,
+    };
+    const ACCOUNT: Confirmed = Confirmed {
+        credits: false,
+        account: true,
+    };
+
+    #[test]
+    fn a_session_itself_refuses_a_terminal_without_its_confirmation() {
+        // As an earlier Skel says it.
+        let earlier = serde_json::json!({
+            "want": "attach", "profile": "own", "take_over": true, "visitor": null, "prompt": null,
+        });
+        let says = |confirmed| {
+            serde_json::to_value(Want::Attach(Visit {
+                profile: "own".into(),
+                take_over: true,
+                confirmed,
+                ..Default::default()
+            }))
+            .unwrap()
+        };
+        for (provider, needs) in [(config::CLAUDE, CREDITS), (config::CHATGPT, ACCOUNT)] {
+            let session = Running::new("own", provider);
+            let entrance = session.ui.entrance();
+            let other = if needs == CREDITS { ACCOUNT } else { CREDITS };
+            for want in [earlier.clone(), says(NEITHER), says(other)] {
+                let (_stream, reply) = session.hears(want);
+                assert_eq!(reply.answer, Answer::OtherWire, "{provider}");
+                assert!(reply.version.contains("--verified"), "{}", reply.version);
+                assert!(!entrance.attached(), "it has the session");
+            }
+            let (_stream, reply) = session.hears(says(needs));
+            assert_eq!(reply.answer, Answer::Welcome, "{provider}");
+            assert!(entrance.attached());
+        }
+        // No other session needs one, so an earlier Skel comes in as ever.
+        let session = Running::new("own", "llama");
+        let (_stream, reply) = session.hears(earlier);
+        assert_eq!(reply.answer, Answer::Welcome);
+    }
+
+    #[test]
+    fn a_terminal_joins_with_what_the_session_needs() {
+        for (provider, confirmed) in [
+            (config::CLAUDE, CREDITS),
+            (config::CHATGPT, ACCOUNT),
+            ("llama", NEITHER),
+        ] {
+            let session = Running::new("own", provider);
+            let visits = session.opens(2);
+            let visit = Visit {
+                profile: "own".into(),
+                confirmed,
+                ..Default::default()
+            };
+            let joined = session.sockets.join(&session.thread, visit).unwrap();
+            let (_stream, reply) = joined.expect("it runs");
+            assert_eq!(reply.answer, Answer::Welcome, "{provider}");
+            visits.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_terminal_does_not_join_a_session_that_it_could_not_look_at() {
+        let session = Running::new("own", "llama");
+        let path = session.sockets.of(&session.thread);
+        let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+        // It was not there for the first look, and is for whatever comes next.
+        let first = std::thread::spawn(move || {
+            drop(listener.accept().unwrap());
+            listener
+        });
+        let visit = Visit {
+            profile: "own".into(),
+            ..Default::default()
+        };
+        let joined = session.sockets.join(&session.thread, visit).unwrap();
+        assert!(joined.is_none(), "it joined");
+        let listener = first.join().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err(), "it came a second time");
+    }
 
     #[test]
     fn a_process_removes_only_its_own_log() {

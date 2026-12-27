@@ -270,7 +270,7 @@ mod guardian_checkpoint;
 mod handlers;
 pub(crate) mod inject;
 mod reasoning_effort;
-mod repeat_guard;
+pub(crate) mod repeat_guard;
 pub(crate) mod submission;
 pub(crate) use reasoning_effort::RequestEffortUsage;
 pub(crate) use submission::Submission;
@@ -6587,6 +6587,9 @@ impl Session {
             message: message.into(),
             codex_error_info: Some(codex_error_info),
             additional_details: Some(additional_details),
+            retry_delay_ms: None,
+            retry_attempt: None,
+            retry_limit: None,
         });
         self.send_event(turn_context, event).await;
     }

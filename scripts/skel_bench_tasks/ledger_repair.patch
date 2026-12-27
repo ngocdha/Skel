@@ -1,0 +1,43 @@
+diff --git a/app/ledger/money.py b/app/ledger/money.py
+index a5e9d68..d9112cc 100644
+--- a/app/ledger/money.py
++++ b/app/ledger/money.py
+@@ -1,9 +1,11 @@
+ """Amounts are kept as whole cents so that totals never drift."""
+ 
++from decimal import Decimal
++
+ 
+ def to_cents(text):
+     """Parse a plain decimal amount such as "12.5" or "-0.29" into cents."""
+-    return int(float(text) * 100)
++    return int(Decimal(text) * 100)
+ 
+ 
+ def format_cents(cents):
+diff --git a/app/ledger/parse.py b/app/ledger/parse.py
+index a61a9f2..d718950 100644
+--- a/app/ledger/parse.py
++++ b/app/ledger/parse.py
+@@ -23,7 +23,7 @@ class Entry:
+ def parse_amount(text):
+     text = text.strip().replace(",", "")
+     if text.startswith("(") and text.endswith(")"):
+-        text = text[1:-1]
++        return -to_cents(text[1:-1])
+     return to_cents(text)
+ 
+ 
+diff --git a/app/ledger/report.py b/app/ledger/report.py
+index 4ad143e..70389da 100644
+--- a/app/ledger/report.py
++++ b/app/ledger/report.py
+@@ -367,7 +367,7 @@ def monthly_totals(entries):
+     """
+     totals = {}
+     for entry in entries:
+-        month = entry.date[:6]
++        month = entry.date[:7]
+         totals[month] = totals.get(month, 0) + entry.cents
+     return OrderedDict(sorted(totals.items()))
+ 

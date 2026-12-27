@@ -18,6 +18,8 @@ pub struct Visit {
     pub take_over: bool,
     pub visitor: Option<Visitor>,
     pub prompt: Option<String>,
+    pub confirmed: crate::config::Confirmed,
+    pub via: Option<String>,
 }
 
 pub fn prepare() -> anyhow::Result<()> {
@@ -38,8 +40,10 @@ pub async fn runs(_home: &Path, _thread: ThreadId) -> anyhow::Result<bool> {
 pub struct Runs {
     pub thread: ThreadId,
     pub profile: String,
+    pub provider: String,
     pub cwd: PathBuf,
     pub attached: bool,
+    pub used: u64,
 }
 
 pub async fn running(_home: &Path) -> anyhow::Result<(Vec<Runs>, Vec<ThreadId>)> {
@@ -62,7 +66,12 @@ pub async fn stop(_home: &Path, _thread: Option<ThreadId>, _folder: &Path) -> an
     bail!("sessions do not run in the background on this system")
 }
 
-pub async fn launch(_home: &Path, _exe: Option<PathBuf>, _visit: Visit) -> anyhow::Result<()> {
+pub async fn launch(
+    _home: &Path,
+    _exe: Option<PathBuf>,
+    _visit: Visit,
+    _settled: &[String],
+) -> anyhow::Result<()> {
     bail!("--detachable is not supported on this system")
 }
 
@@ -75,7 +84,7 @@ pub struct Host {
 }
 
 impl Host {
-    pub fn new(_home: &Path, _thread: &ThreadId) -> anyhow::Result<Self> {
+    pub fn new(_home: &Path, _thread: &ThreadId, _provider: String) -> anyhow::Result<Self> {
         bail!("--detachable is not supported on this system")
     }
 

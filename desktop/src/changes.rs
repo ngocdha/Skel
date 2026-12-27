@@ -3,8 +3,12 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use rune_kit::diff::DiffLine;
+use rune_kit::diff::DiffState;
 use rune_kit::diff::FileDiff;
 use rune_kit::diff::FileStatus;
+use rune_kit::diff::LineRef;
+use rune_kit::diff::Side;
 use skel_events::Change;
 use skel_events::Edit;
 use skel_events::printable;
@@ -38,6 +42,29 @@ pub fn path(name: &str) -> &str {
         Some((path, time)) if time.parse::<usize>().is_ok() => path,
         _ => name,
     }
+}
+
+/// Marks a line for the keys, unless one is marked: the one that had them `last`, or else the first.
+/// Whether there is any.
+pub fn mark(shown: &mut DiffState, last: Option<DiffLine>) -> bool {
+    if shown.cursor().is_none() {
+        shown.set_cursor(last);
+    }
+    if shown.cursor().is_none() {
+        let rows = (0..shown.row_count()).filter_map(|at| shown.row_meta(at));
+        let mut lines = rows.filter_map(|row| {
+            let at = match (row.new_line, row.old_line) {
+                (Some(line), _) => LineRef::new(Side::New, line),
+                (None, Some(line)) => LineRef::new(Side::Old, line),
+                (None, None) => return None,
+            };
+            Some(DiffLine { file: row.file, at })
+        });
+        let first = lines.next();
+        drop(lines);
+        shown.set_cursor(first);
+    }
+    shown.cursor().is_some()
 }
 
 pub fn file(change: &Change, cwd: &Path) -> FileDiff {

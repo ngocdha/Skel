@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
@@ -8,9 +10,11 @@ use anyhow::ensure;
 use codex_cloud_config::managed_config_bundle_loader_for_storage;
 use codex_config::ApplicationRequirementsToml;
 use codex_config::ConfigLayerSource;
+use codex_config::ConfigLayerStack;
 use codex_config::LoaderOverrides;
 use codex_config::NetworkDomainPermissionToml;
 use codex_config::ProfileV2Name;
+use codex_config::TomlValue;
 use codex_config::config_toml::ConfigToml;
 use codex_config::config_toml::ResponseProcessMode;
 use codex_config::config_toml::SkelTheme;
@@ -24,6 +28,7 @@ use codex_core_api::Arg0DispatchPaths;
 use codex_core_api::Config;
 use codex_core_api::ConfigLoadOptions;
 use codex_core_api::Feature;
+use codex_core_api::Features;
 use codex_core_api::OPENAI_PROVIDER_ID;
 use codex_core_api::ThreadStoreConfig;
 use codex_core_api::WebSearchMode;
@@ -44,14 +49,68 @@ use codex_model_provider_info::WireApi;
 use codex_model_provider_info::uses_builtin_auth;
 use codex_models_manager::manager::ModelsManager;
 use codex_models_manager::manager::StaticModelsManager;
+use codex_models_manager::model_info;
 use codex_protocol::config_types::EnvironmentVariablePattern;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::ModelOrigin;
 use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemSandboxEntry;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
+use serde::Deserialize;
+use serde::Serialize;
+use skel_events::window::Confirms;
 
 use crate::alert::AlertCommand;
+
+/// The provider of every session that Claude Code answers in.
+pub const CLAUDE: &str = "claude_code";
+/// The provider of every session on a ChatGPT plan.
+pub const CHATGPT: &str = "chatgpt";
+
+/// What has to be confirmed at every launch of a session with `provider`. The profile's name says
+/// nothing: it is only the name of a file.
+pub fn confirms(provider: &str) -> Confirms {
+    match provider {
+        CLAUDE => Confirms::TeamCredits,
+        CHATGPT => Confirms::ChatgptAccount,
+        _ => Confirms::Nothing,
+    }
+}
+
+/// What the person confirmed of their account for this launch. A terminal tells it to the session it
+/// joins, and what is not told is not confirmed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Confirmed {
+    /// `--verified-credits-disabled`
+    pub credits: bool,
+    /// `--verified-chatgpt-account`
+    pub account: bool,
+}
+
+impl Confirmed {
+    /// Fails unless this is what a session with `provider` needs, and nothing that it does not.
+    pub fn fits(self, provider: &str) -> anyhow::Result<()> {
+        let needs = confirms(provider);
+        ensure!(
+            needs != Confirms::ChatgptAccount || self.account,
+            "ChatGPT subscription-only billing requires --verified-chatgpt-account LABEL at every launch, after checking https://chatgpt.com/settings/usage"
+        );
+        ensure!(
+            needs != Confirms::TeamCredits || self.credits,
+            "a profile that uses Claude Code needs --verified-credits-disabled at every launch: check first, in Claude's settings under Usage, that usage credits are off"
+        );
+        ensure!(
+            needs == Confirms::ChatgptAccount || !self.account,
+            "--verified-chatgpt-account is only for a profile whose model_provider is {CHATGPT}"
+        );
+        ensure!(
+            needs == Confirms::TeamCredits || !self.credits,
+            "--verified-credits-disabled is only for a profile whose model_provider is {CLAUDE}"
+        );
+        Ok(())
+    }
+}
 
 // The credential name emitted by Unsloth Studio for Codex.
 const STUDIO_TOKEN: &str = "UNSLOTH_STUDIO_AUTH_TOKEN";
@@ -72,6 +131,59 @@ pub(crate) const CREDENTIALS: [&str; 10] = [
     "CLAUDE_CODE_OAUTH_TOKEN",
     "CLAUDE_CODE_OAUTH_TOKEN_FILE",
 ];
+
+/// What in the home only Skel reads: keys and logins first, then what sessions said. A command
+/// in a sandbox reads none of it, since its output goes to the model in use and into the saved
+/// session. Commands do read `skel-output`, `shell_snapshots` and `tmp`, and may read the
+/// settings.
+const PRIVATE: [&str; 14] = [
+    ".env",
+    "auth.json",
+    "chatgpt-auth",
+    ".credentials.json",
+    "secrets",
+    // It can hold an address with a password in it.
+    "environments.toml",
+    "sessions",
+    "archived_sessions",
+    "session_index.jsonl",
+    "prompts.jsonl",
+    "history.jsonl",
+    "detached",
+    "log",
+    "memories",
+];
+/// Claude Code's login, from the user's own home. The `claude` profile runs on it.
+const CLAUDE_LOGIN: [&str; 2] = [".claude/.credentials.json", ".claude.json"];
+
+/// The files and folders no sandboxed command reads, as they are now: [`PRIVATE`], copies of the
+/// key file and the databases in each spelling of the home, and Claude Code's login under `user`.
+pub(crate) fn private_paths(homes: &[PathBuf], user: Option<&Path>) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for home in homes {
+        paths.extend(PRIVATE.iter().map(|name| home.join(name)));
+        // The names of databases change with the version, and each has files beside it. An editor
+        // or a person leaves copies such as `.env~` and `.env.old`.
+        let others = std::fs::read_dir(home).into_iter().flatten().flatten();
+        paths.extend(
+            others
+                .filter(|entry| {
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    name.contains(".sqlite") || (name.starts_with(".env") && name != ".env")
+                })
+                .map(|entry| entry.path()),
+        );
+    }
+    if let Some(user) = user {
+        paths.extend(CLAUDE_LOGIN.iter().map(|name| user.join(name)));
+    }
+    let claude = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+    if let Some(dir) = claude.filter(|dir| dir.is_absolute()) {
+        paths.extend([".credentials.json", ".claude.json"].map(|name| dir.join(name)));
+    }
+    paths
+}
 
 const STATELESS_DISABLED: &[Feature] = &[
     Feature::IncrementalTools,
@@ -103,6 +215,45 @@ const OWN: [Feature; 4] = [
     Feature::SkelCheckpoint,
     Feature::SkelFromStep,
 ];
+/// What a project may still set once its other settings are left out: how the model answers and
+/// what it is told. None of these decides what a command may do or has Skel read a file outside
+/// the project.
+const KEPT: [&str; 12] = [
+    "compact_prompt",
+    "developer_instructions",
+    "instructions",
+    "model_reasoning_effort",
+    "model_reasoning_summary",
+    "model_verbosity",
+    "personality",
+    "project_doc_fallback_filenames",
+    "project_doc_max_bytes",
+    "service_tier",
+    "tool_output_token_limit",
+    "tui",
+];
+/// Settings that can make the whole configuration invalid by naming permissions that are not there.
+const PERMISSIONS: [&str; 8] = [
+    "allow_login_shell",
+    "approval_policy",
+    "approvals_reviewer",
+    "default_permissions",
+    "permissions",
+    "sandbox_mode",
+    "sandbox_workspace_write",
+    "shell_environment_policy",
+];
+/// Settings that have Skel itself, which no sandbox holds, read a file into a request or write logs
+/// where they say. A project's are always left out. A path inside the project would be no safer: a
+/// command can put a link there. What a project has to tell the model goes in its `AGENTS.md`.
+const FILES: &[&str] = &[
+    "experimental_compact_prompt_file",
+    "log_dir",
+    "model_instructions_file",
+];
+/// The most tokens of tool output that a project may ask for when your own settings name none.
+/// Every limit stopped here until 27 December 2026.
+const PROJECT_OUTPUT_TOKENS: usize = 10_000;
 const DEVICE_DISABLED: &[Feature] = &[Feature::SystemProxyFallback, Feature::RespectSystemProxy];
 
 /// Codex's prompt and tools in place of Skel's, for `--codex-defaults`. It wins over
@@ -210,7 +361,15 @@ pub fn isolate_home() -> anyhow::Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| user.join(".skel"));
     ensure!(home.is_absolute(), "SKEL_HOME must be absolute");
+    let given = home.clone();
     let home = create_home(&home, &user.join(".codex"))?;
+    // Every sandbox this process starts hides them, on any profile. Both spellings of the home
+    // count: a link to it is another name for the same files.
+    let mut homes = vec![home.clone()];
+    if given != home {
+        homes.push(given);
+    }
+    codex_sandboxing::keep_private(move || private_paths(&homes, Some(&user)));
     // SAFETY: main is still single-threaded. Child helpers inherit both paths.
     unsafe {
         std::env::set_var("CODEX_HOME", &home);
@@ -225,19 +384,24 @@ fn names_a_request(url: &url::Url) -> bool {
     path.ends_with("/chat/completions") || path.ends_with("/responses")
 }
 
+/// Whether the host of `url` is this device, under any of its names.
+fn on_this_device(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(name)) => name == "localhost",
+        None => false,
+    }
+}
+
 /// Whether `url` names a server on this device, whatever its base path is. Spellings that would be
 /// rewritten are refused, since the network policy pins the exact URL.
 fn loopback(url: &str) -> bool {
     let Ok(parsed) = url::Url::parse(url) else {
         return false;
     };
-    let here = match parsed.host() {
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        Some(url::Host::Domain(name)) => name == "localhost",
-        None => false,
-    };
-    here && parsed.scheme() == "http"
+    on_this_device(&parsed)
+        && parsed.scheme() == "http"
         && parsed.username().is_empty()
         && parsed.password().is_none()
         && parsed.port().is_some_and(|port| port != 0)
@@ -261,6 +425,53 @@ fn public_base(endpoint: &url::Url, url: &str) -> bool {
         && endpoint.as_str().trim_end_matches('/') == url.trim_end_matches('/')
 }
 
+/// Whether `url` names a server at a private address: another machine of the user's own network.
+/// Only an address written out counts, since a name can resolve anywhere. Loopback is the device
+/// and not among these. A link-local IPv6 address is refused: it needs a zone, which a URL cannot
+/// carry. Spellings that would be rewritten are refused, as for loopback.
+fn private_server(url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    let private = match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => {
+            let [first, second, ..] = ip.octets();
+            // 10/8, 172.16/12, 192.168/16, 169.254/16 and the shared 100.64/10.
+            ip.is_private() || ip.is_link_local() || (first == 100 && second & 0xc0 == 64)
+        }
+        // fc00::/7. An IPv4 address inside an IPv6 one is in no range taken here.
+        Some(url::Host::Ipv6(ip)) => ip.segments()[0] & 0xfe00 == 0xfc00,
+        Some(url::Host::Domain(_)) | None => false,
+    };
+    private
+        && matches!(parsed.scheme(), "http" | "https")
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.port().is_some_and(|port| port != 0)
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
+        && !names_a_request(&parsed)
+        && parsed.as_str().trim_end_matches('/') == url.trim_end_matches('/')
+}
+
+/// Whether `key` is no other service's: a variable that the provider has to itself.
+fn own_name(key: &str) -> bool {
+    !key.trim().is_empty()
+        && !CREDENTIALS
+            .iter()
+            .any(|other| key.eq_ignore_ascii_case(other))
+}
+
+const KINDS: &str = "A provider's base_url is one of three kinds. A hosted service: HTTPS on a public host name, with an env_key. A server on this device: http://localhost or a loopback address, with a port. A server on your own network: http:// or https:// on a private IP address written out, with a port. The port cannot be 80 for http or 443 for https. Leave out /responses and /chat/completions";
+
+/// Whether the model's server is on another machine of the user's own network, and if so
+/// whether it is reached by plain HTTP, which nothing encrypts.
+pub(crate) fn nearby(provider: &ModelProviderInfo) -> Option<bool> {
+    let nearby = provider.is_self_hosted() && !provider.is_device();
+    let url = provider.base_url.as_deref();
+    nearby.then(|| url.is_some_and(|url| url.starts_with("http://")))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
     OpenAi,
@@ -269,6 +480,8 @@ enum Route {
     ClaudeCode,
     ChatGpt,
     Device(WireApi),
+    /// A server on another machine of the user's own network.
+    Network(WireApi),
 }
 
 impl Route {
@@ -288,7 +501,7 @@ impl Route {
             .model_providers
             .get(id)
             .context("define the selected provider in the Skel home")?;
-        if id == "chatgpt" {
+        if id == CHATGPT {
             let pinned = ModelProviderInfo {
                 name: "ChatGPT".into(),
                 base_url: Some(super::chatgpt::RESOURCE.into()),
@@ -300,7 +513,7 @@ impl Route {
             );
             return Ok(Self::ChatGpt);
         }
-        if id == "claude_code" {
+        if id == CLAUDE {
             // This URI is deliberately unusable as an HTTP endpoint. Chat only
             // selects the stateless history and schema projection inside Core.
             let pinned = ModelProviderInfo {
@@ -350,34 +563,54 @@ impl Route {
                 && caps.cyber_access_programs != Some(true),
             "stateless routes do not support hosted search or access programs"
         );
-        if id == "hosted_chat" {
-            let endpoint =
-                codex_http_client::validate_https_endpoint_url(url, "hosted_chat.base_url")
-                    .map_err(anyhow::Error::msg)?;
+        // The first two hosted providers went by these names, each with a variable of that name.
+        let named = match id {
+            "hosted_chat" => Some((WireApi::Chat, HOSTED_CHAT_TOKEN)),
+            "hosted_responses" => Some((WireApi::Responses, HOSTED_RESPONSES_TOKEN)),
+            _ => None,
+        };
+        let self_hosted = if named.is_some() {
+            None
+        } else if loopback(url) {
+            Some(Self::Device(p.wire_api))
+        } else if private_server(url) {
+            Some(Self::Network(p.wire_api))
+        } else {
+            None
+        };
+        let Some(route) = self_hosted else {
+            // A hosted service is known by its address: HTTPS on a public name. Its key is in a
+            // variable of its own, so that no other service is sent it.
+            let field = format!("{id}.base_url");
+            let endpoint = codex_http_client::validate_https_endpoint_url(url, &field);
+            let on_a_name = |url: &url::Url| url.domain().is_some_and(|name| name.contains('.'));
+            let endpoint = match (endpoint, named) {
+                (Err(error), Some(_)) => bail!(error),
+                (Ok(endpoint), Some(_)) => endpoint,
+                (Ok(endpoint), None) if on_a_name(&endpoint) => endpoint,
+                (_, None) => bail!("{KINDS}. {field} is none of them"),
+            };
+            let (wire, shared) = match named {
+                Some((wire, shared)) => (wire, Some(shared)),
+                None => (p.wire_api, None),
+            };
+            let key = p.env_key.as_deref();
             ensure!(
-                p.wire_api == WireApi::Chat
+                p.wire_api == wire
                     && public_base(&endpoint, url)
-                    && p.env_key.as_deref() == Some(HOSTED_CHAT_TOKEN),
-                "hosted_chat requires wire_api = \"chat\", a pinned HTTPS base and env_key = \"{HOSTED_CHAT_TOKEN}\""
+                    && key.is_some_and(|key| Some(key) == shared || own_name(key)),
+                "{} a pinned HTTPS base on a public host name, and an env_key: {}a variable of this service's own, never another service's",
+                match named {
+                    Some(_) => format!("{id} requires wire_api = \"{wire}\","),
+                    None => format!("{id} has the address of a hosted service, which requires"),
+                },
+                shared.map_or(String::new(), |shared| format!("{shared} or "))
             );
-            return Ok(Self::HostedChat);
-        }
-        if id == "hosted_responses" {
-            let endpoint =
-                codex_http_client::validate_https_endpoint_url(url, "hosted_responses.base_url")
-                    .map_err(anyhow::Error::msg)?;
-            ensure!(
-                p.wire_api == WireApi::Responses
-                    && public_base(&endpoint, url)
-                    && p.env_key.as_deref() == Some(HOSTED_RESPONSES_TOKEN),
-                "hosted_responses requires wire_api = \"responses\", a pinned HTTPS base and env_key = \"{HOSTED_RESPONSES_TOKEN}\""
-            );
-            return Ok(Self::CustomResponses);
-        }
-        ensure!(
-            loopback(url),
-            "device providers require an HTTP URL on localhost or a loopback address, with an explicit port. Name a hosted provider hosted_responses or hosted_chat"
-        );
+            return Ok(match wire {
+                WireApi::Chat => Self::HostedChat,
+                WireApi::Responses => Self::CustomResponses,
+            });
+        };
         let model = base
             .model
             .as_deref()
@@ -388,20 +621,25 @@ impl Route {
             !model.ends_with(":cloud")
                 && !model.ends_with("-cloud")
                 && !model.starts_with("cloud/"),
-            "cloud model aliases are forbidden on device routes"
+            "cloud model aliases are forbidden on device and network routes"
         );
-        // Another service's key has no business with a server on this device.
+        // Another service's key has no business with a server of the user's own. What goes over
+        // the network is refused in every spelling, as for a hosted service.
         ensure!(
-            p.env_key
-                .as_deref()
-                .is_none_or(|key| key == STUDIO_TOKEN || !CREDENTIALS.contains(&key)),
-            "env_key names the key of a hosted service. Use a variable of its own for this server"
+            p.env_key.as_deref().is_none_or(|key| {
+                key == STUDIO_TOKEN
+                    || match route {
+                        Self::Network(_) => own_name(key),
+                        _ => !CREDENTIALS.contains(&key),
+                    }
+            }),
+            "env_key is empty or names the key of a hosted service. Use a variable of its own for this server"
         );
-        Ok(Self::Device(p.wire_api))
+        Ok(route)
     }
 
     fn disabled_features(self) -> impl Iterator<Item = Feature> {
-        let device = if matches!(self, Self::Device(_)) {
+        let device = if matches!(self, Self::Device(_) | Self::Network(_)) {
             DEVICE_DISABLED
         } else {
             &[]
@@ -455,6 +693,16 @@ impl Route {
                 "stateless routes require web_search = \"disabled\""
             );
         }
+        if self == Self::ClaudeCode {
+            // A result is at most the limit and history's fifth more, at four bytes a token.
+            let most = codex_claude_code::protocol::MAX_RESULT_CHARS / 5;
+            ensure!(
+                cfg.tool_output_token_limit
+                    .is_none_or(|limit| limit <= most),
+                "claude takes tool results of up to {} characters: set tool_output_token_limit to {most} or less",
+                codex_claude_code::protocol::MAX_RESULT_CHARS
+            );
+        }
         if self == Self::ChatGpt {
             ensure!(
                 cfg.model_catalog_json.is_none()
@@ -465,7 +713,9 @@ impl Route {
         }
         if matches!(
             self,
-            Self::Device(WireApi::Responses) | Self::CustomResponses
+            Self::Device(WireApi::Responses)
+                | Self::Network(WireApi::Responses)
+                | Self::CustomResponses
         ) {
             ensure!(
                 cfg.responses.as_ref().and_then(|r| r.process_mode)
@@ -475,7 +725,10 @@ impl Route {
         }
         if matches!(
             self,
-            Self::ClaudeCode | Self::HostedChat | Self::Device(WireApi::Chat)
+            Self::ClaudeCode
+                | Self::HostedChat
+                | Self::Device(WireApi::Chat)
+                | Self::Network(WireApi::Chat)
         ) {
             // Claude Code takes an effort as an argument of its own. The Chat wire has none.
             let effort = cfg.model_reasoning_effort.as_ref();
@@ -517,8 +770,6 @@ pub async fn load(
         }
         None => AbsolutePathBuf::current_dir()?,
     };
-    let claude = profile.to_string() == "claude";
-    let chatgpt = profile.to_string() == "chatgpt";
     let path = resolve_profile_v2_config_path(&home, &profile);
     ensure!(
         path.is_file(),
@@ -566,17 +817,15 @@ pub async fn load(
         auth.chatgpt_base_url.is_none() && base.openai_base_url.is_none(),
         "hosted endpoint overrides are unsupported"
     );
-    ensure!(
-        claude == (id == "claude_code"),
-        "Claude Code requires the explicit claude profile"
-    );
-    ensure!(
-        chatgpt == (id == "chatgpt"),
-        "ChatGPT requires the explicit chatgpt profile and provider"
-    );
     let route = Route::select(id, base)?;
+    let (claude, chatgpt) = (route == Route::ClaudeCode, route == Route::ChatGpt);
+    let shared_key = match base.model_providers.get(id) {
+        Some(provider) => check_key_owner(&home, id, provider, route)?,
+        None => None,
+    };
     let loader = LoaderOverrides {
         pinned_model_provider: Some(id.to_owned()),
+        ignored_project_keys: FILES,
         ..loader
     };
     if let Some(provider) = base.model_providers.get(id) {
@@ -604,8 +853,14 @@ pub async fn load(
                 "configuration redirects the selected profile",
             ));
         }
+        // A project's own output limit is cut below, so what is left of it is what has to fit.
+        let mut resolved = resolved.clone();
+        resolved.tool_output_token_limit = held_output(
+            resolved.tool_output_token_limit,
+            base.tool_output_token_limit,
+        );
         route
-            .validate_settings(resolved)
+            .validate_settings(&resolved)
             .map_err(std::io::Error::other)
     };
     let first_party = route == Route::OpenAi;
@@ -642,7 +897,12 @@ pub async fn load(
         );
         Default::default()
     };
-    let builder = |loader: LoaderOverrides| {
+    let builder = |loader: LoaderOverrides, mut settings: Vec<(String, TomlValue)>| {
+        // Skel registers no skills extension, so the model never sees a
+        // skill. Do not copy the bundled ones into the home either.
+        settings.push(("skills.bundled.enabled".into(), TomlValue::Boolean(false)));
+        // Nor any agents. Core then opens no role file, which a project could name or link to.
+        settings.push(("agents.enabled".into(), TomlValue::Boolean(false)));
         ConfigBuilder::default()
             .codex_home(home.to_path_buf())
             .loader_overrides(loader)
@@ -654,27 +914,51 @@ pub async fn load(
                 ..Default::default()
             })
             .strict_config(true)
-            // Skel registers no skills extension, so the model never sees a
-            // skill. Do not copy the bundled ones into the home either.
-            .cli_overrides(vec![(
-                "skills.bundled.enabled".to_string(),
-                codex_config::TomlValue::Boolean(false),
-            )])
+            .cli_overrides(settings)
             .cloud_config_bundle(cloud.clone())
     };
-    let mut config = builder(loader.clone())
-        .build_with_validation(|resolved, _, _| validate(resolved))
-        .await?;
-    let projects = project_folders(&config);
-    if !projects.is_empty() {
-        let own = builder(LoaderOverrides {
+    let mut layers = None;
+    let built = builder(loader.clone(), vec![])
+        .build_with_validation(|resolved, _, stack| {
+            validate(resolved)?;
+            layers = Some(stack.clone());
+            Ok(())
+        })
+        .await;
+    let projects = layers.as_ref().map(Project::all).unwrap_or_default();
+    let mut config = if projects.is_empty() {
+        built?
+    } else {
+        let without = LoaderOverrides {
             ignore_project_config: true,
             ..loader
-        })
-        .build()
-        .await?;
-        refuse_project_permissions(&config, &own, &projects)?;
-    }
+        };
+        let own = builder(without.clone(), vec![]).build().await?;
+        let mut config = match left_out(&built, &own, &projects) {
+            None => built?,
+            Some(warning) => {
+                let mut kept = builder(without, kept_settings(&projects))
+                    .build_with_validation(|resolved, _, _| validate(resolved))
+                    .await?;
+                ensure!(
+                    kept.permissions == own.permissions && same_reviews(&kept, &own),
+                    "project settings changed what commands may do"
+                );
+                // What the loader had to say of the project's files is still true.
+                let loader = layers.as_ref().and_then(ConfigLayerStack::startup_warnings);
+                for own in loader.unwrap_or_default() {
+                    if !kept.startup_warnings.contains(own) {
+                        kept.startup_warnings.push(own.clone());
+                    }
+                }
+                kept.startup_warnings.push(warning);
+                kept
+            }
+        };
+        // Whether all of the project's settings apply or only the kept ones.
+        cut_project_output(&mut config, own.tool_output_token_limit);
+        config
+    };
     ensure!(
         config.responses_temperature == base.responses.as_ref().and_then(|r| r.temperature),
         "project configuration cannot change responses.temperature"
@@ -786,7 +1070,7 @@ pub async fn load(
             "Subscription profiles use their built-in tool catalog"
         );
         let slug = config.model.as_deref().context("model required")?;
-        let mut model = codex_models_manager::model_info::model_info_from_slug(slug);
+        let mut model = model_info::model_info_from_slug(slug);
         let listed = StaticModelsManager::bundled()
             .get_model_info(slug, &Default::default())
             .await;
@@ -808,6 +1092,16 @@ pub async fn load(
             model.context_window = listed.context_window;
             model.max_context_window = listed.max_context_window;
         }
+        // The models manager leaves the tool output of a catalog entry as it is. Skel wrote this
+        // one, so it sizes it as a listed model's is: from a window that is known.
+        let own = config.model_context_window;
+        if (known || own.is_some())
+            && let Some(window) = model.context_window
+        {
+            let most = model.max_context_window.unwrap_or(i64::MAX);
+            model.truncation_policy =
+                model_info::output_policy_for_window(own.map_or(window, |own| own.min(most)));
+        }
         config.model_catalog = Some(codex_protocol::openai_models::ModelsResponse {
             models: vec![model],
         });
@@ -819,6 +1113,7 @@ pub async fn load(
         Route::HostedChat => ValidatedRoute::HostedChat,
         Route::CustomResponses => ValidatedRoute::CustomResponses,
         Route::Device(_) => ValidatedRoute::Device,
+        Route::Network(_) => ValidatedRoute::Network,
     };
     config
         .model_provider
@@ -838,10 +1133,21 @@ pub async fn load(
                 feature.key()
             );
         }
-        if config.model_provider.is_device() {
+        if config.model_provider.is_self_hosted() {
             config.respect_system_proxy = false;
         }
     }
+    if nearby(&config.model_provider) == Some(true) {
+        let key = match config.model_provider.env_key {
+            Some(_) => " and the key",
+            None => "",
+        };
+        config.startup_warnings.push(format!(
+            "the model is on {}: that network can read the conversation{key}",
+            skel_events::terms::nearby(true).1
+        ));
+    }
+    config.startup_warnings.extend(shared_key);
     // No Skel endpoint has qualified for overlapping dispatch with streaming.
     config.response_process_mode = ResponseProcessMode::AfterCompleteResponse;
     // Inference credentials must stay out of shell tools on every route.
@@ -859,6 +1165,16 @@ pub async fn load(
             .r#set
             .retain(|key, _| !key.eq_ignore_ascii_case(token));
     }
+    // So must the key of another profile, which may be exported beside this one's. These come
+    // last: see `recorded_excludes`.
+    let others = named_keys(&home).into_iter().filter(|other| {
+        !own_key
+            .as_ref()
+            .is_some_and(|own| own.eq_ignore_ascii_case(other))
+    });
+    shell
+        .exclude
+        .extend(others.map(|key| EnvironmentVariablePattern::new_case_insensitive(&key)));
     if chatgpt {
         let policy = config.permissions.file_system_sandbox_policy();
         let auth_dir = home.join("chatgpt-auth");
@@ -962,7 +1278,113 @@ pub async fn load(
         Feature::SkelFromStep.key(),
         Feature::SkelCheckpoint.key()
     );
+    let ignored = ignored(base, &config);
+    if !ignored.is_empty() {
+        config.startup_warnings.push(format!(
+            "these settings do nothing in Skel: {}",
+            skel_events::one_row(&ignored.join(", "))
+        ));
+    }
     Ok(config)
+}
+
+/// The settings in the user's own files, `own`, that ask for something which [`load`] left out of
+/// `config`. One that only turns such a thing off gets what it asks for.
+fn ignored(own: &ConfigToml, config: &Config) -> Vec<String> {
+    let mut names = vec![];
+    let servers = own.mcp_servers.iter().filter(|(_, server)| server.enabled);
+    names.extend(servers.map(|(name, _)| format!("mcp_servers.{name}")));
+    let plugins = own.plugins.plugins.iter();
+    let plugins = plugins.filter(|(_, plugin)| plugin.enabled != Some(false));
+    names.extend(plugins.map(|(name, _)| format!("plugins.{name}")));
+    let variables = own.shell_environment_policy.r#set.iter().flatten();
+    let kept = &config.permissions.shell_environment_policy.r#set;
+    let variables = variables.filter(|(name, _)| !kept.contains_key(*name));
+    names.extend(variables.map(|(name, _)| format!("shell_environment_policy.set.{name}")));
+    let features = match &own.features {
+        Some(features) => features.entries(),
+        None => Default::default(),
+    };
+    let features = features.iter().filter(|(key, on)| {
+        // Multi-agent tools have a switch of their own, which is off.
+        let off = |feature| feature == Feature::Collab || !config.features.enabled(feature);
+        **on && feature_for_key(key).is_some_and(|own| !OPTIONAL.contains(&own) && off(own))
+    });
+    names.extend(features.map(|(key, _)| format!("features.{key}")));
+
+    let search = own
+        .web_search
+        .is_some_and(|own| own != WebSearchMode::Disabled);
+    let tools = own.tools.as_ref();
+    let agents = own.agents.as_ref().is_some_and(|own| {
+        own.enabled == Some(true)
+            || own.max_concurrent_threads_per_session.is_some()
+            || own.max_depth.is_some()
+            || own.default_subagent_model.is_some()
+            || own.default_subagent_reasoning_effort.is_some()
+            || !own.roles.is_empty()
+    });
+    let apps = own.apps.as_ref().is_some_and(|own| {
+        own.default.as_ref().is_some_and(|own| own.enabled)
+            || own.apps.values().any(|app| app.enabled)
+    });
+    let suggests = own.tool_suggest.as_ref();
+    let suggests = suggests.is_some_and(|own| !own.discoverables.is_empty());
+    let skills = own.skills.as_ref().is_some_and(|own| {
+        own.bundled.as_ref().is_some_and(|bundled| bundled.enabled)
+            || own.include_instructions == Some(true)
+            || own.config.iter().any(|skill| skill.enabled)
+    });
+    let streams = own.responses.as_ref().and_then(|own| own.process_mode)
+        == Some(ResponseProcessMode::Streaming);
+    for (name, set) in [
+        (
+            "notify",
+            own.notify.as_ref().is_some_and(|own| !own.is_empty()),
+        ),
+        (
+            "hooks",
+            own.hooks.as_ref().is_some_and(|own| !own.events.is_empty()),
+        ),
+        ("apps", apps),
+        ("marketplaces", !own.marketplaces.is_empty()),
+        ("goals", own.goals.is_some()),
+        ("tool_suggest", suggests),
+        ("browser_use", own.browser_use.is_some()),
+        ("computer_use", own.computer_use.is_some()),
+        ("agents", agents),
+        ("skills", skills),
+        ("web_search", search),
+        (
+            "tools.web_search",
+            own.web_search != Some(WebSearchMode::Disabled)
+                && tools.is_some_and(|own| own.web_search.is_some()),
+        ),
+        (
+            "tools.update_plan",
+            tools.is_some_and(|own| own.update_plan.as_ref().is_some_and(|own| own.enabled)),
+        ),
+        (
+            "tools.experimental_request_user_input",
+            tools.is_some_and(|own| {
+                let asks = own.experimental_request_user_input.as_ref();
+                asks.is_some_and(|own| own.enabled)
+            }),
+        ),
+        ("responses.process_mode", streams),
+        (
+            "analytics",
+            own.analytics
+                .as_ref()
+                .is_some_and(|own| own.enabled == Some(true)),
+        ),
+    ] {
+        if set {
+            names.push(name.to_string());
+        }
+    }
+    names.sort();
+    names
 }
 
 /// The effort that `profile` and the settings around it name now.
@@ -991,9 +1413,14 @@ pub async fn effort(
 
 /// The profiles there are in `home`, by name.
 pub fn profile_names(home: &Path) -> Vec<ProfileV2Name> {
+    profiles_at(home, Path::is_file)
+}
+
+/// The names of the profiles in `home` whose path is `wanted`.
+fn profiles_at(home: &Path, wanted: fn(&Path) -> bool) -> Vec<ProfileV2Name> {
     let files = std::fs::read_dir(home).into_iter().flatten().flatten();
     let names = files
-        .filter(|file| file.path().is_file())
+        .filter(|file| wanted(&file.path()))
         .filter_map(|file| {
             let name = file.file_name().into_string().ok()?;
             name.strip_suffix(".config.toml")?.parse().ok()
@@ -1001,6 +1428,152 @@ pub fn profile_names(home: &Path) -> Vec<ProfileV2Name> {
     let mut names: Vec<ProfileV2Name> = names.collect();
     names.sort_by_key(ToString::to_string);
     names
+}
+
+/// A key variable that a provider in the Skel home names, and the server it is for.
+struct NamedKey {
+    file: String,
+    provider: String,
+    key: String,
+    base_url: Option<String>,
+}
+
+/// The key variables that the providers of every profile in `home` name, and the files that are not
+/// TOML, with the text of each that could be read at all. As when it runs, a profile takes from
+/// `config.toml` what its own table leaves out.
+fn key_providers(home: &Path) -> (Vec<NamedKey>, Vec<(String, Option<String>)>) {
+    let (mut named, mut unread) = (Vec::new(), Vec::new());
+    let mut read = |file: String| {
+        let path = home.join(&file);
+        let text = match std::fs::read_to_string(&path) {
+            // A link that leads nowhere is a file that cannot be read now, not one that is absent.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound && !path.is_symlink() => {
+                Some(String::new())
+            }
+            text => text.ok(),
+        };
+        let settings = text.as_deref().and_then(|text| text.parse().ok());
+        let settings = settings.map(TomlValue::Table);
+        if settings.is_none() {
+            unread.push((file.clone(), text));
+        }
+        let providers = settings.as_ref().and_then(|all| all.get("model_providers"));
+        let providers = providers.and_then(TomlValue::as_table).cloned();
+        (file, providers.unwrap_or_default())
+    };
+    let shared = read("config.toml".to_string());
+    let profiles = profiles_at(home, |path| path.is_file() || path.is_symlink());
+    let profiles: Vec<_> = profiles
+        .into_iter()
+        .map(|name| read(format!("{name}.config.toml")))
+        .collect();
+    for (file, providers) in profiles.iter().chain([&shared]) {
+        for (id, provider) in providers {
+            let field = |name: &str| {
+                let inherited = || shared.1.get(id)?.get(name);
+                let value = provider.get(name).or_else(inherited)?;
+                value.as_str().map(str::to_owned)
+            };
+            if let Some(key) = field("env_key") {
+                named.push(NamedKey {
+                    file: file.clone(),
+                    provider: id.clone(),
+                    key,
+                    base_url: field("base_url"),
+                });
+            }
+        }
+    }
+    (named, unread)
+}
+
+/// The variables that the providers of every profile in `home` take their keys from, besides
+/// `CREDENTIALS`. A file that cannot be read names none.
+pub(crate) fn named_keys(home: &Path) -> BTreeSet<String> {
+    let named = key_providers(home).0.into_iter().map(|named| named.key);
+    named.filter(|key| own_name(key)).collect()
+}
+
+/// Keeps a key with the server it is for. A server of the user's own is refused a variable that
+/// the home also names for another host. A hosted service may have two hosts, so there it is a
+/// warning, which this returns. Ports are not compared: the servers of one machine may share a
+/// key, and every name of this device is one host.
+fn check_key_owner(
+    home: &Path,
+    id: &str,
+    provider: &ModelProviderInfo,
+    route: Route,
+) -> anyhow::Result<Option<String>> {
+    let (Some(key), Some(url)) = (&provider.env_key, &provider.base_url) else {
+        return Ok(None);
+    };
+    let host = |url: &str| {
+        let url = url::Url::parse(url).ok()?;
+        match on_this_device(&url) {
+            true => Some("localhost".to_string()),
+            false => url.host_str().map(str::to_owned),
+        }
+    };
+    // The host and port alone, since the rest of another provider's address may hold a secret.
+    let address = |url: &str| {
+        let url = url::Url::parse(url).ok()?;
+        let port = url.port().map_or(String::new(), |port| format!(":{port}"));
+        Some(format!("{}{port}", url.host_str()?))
+    };
+    let (named, unread) = key_providers(home);
+    let mut others = named.iter().filter(|other| {
+        other.key.eq_ignore_ascii_case(key)
+            && match &other.base_url {
+                Some(other) => host(other) != host(url),
+                // Without an address it is anyone's, unless the selected provider inherits it.
+                None => other.provider != id || other.file != "config.toml",
+            }
+    });
+    let owner = |other: &NamedKey| other.base_url.as_deref().and_then(address);
+    if !matches!(route, Route::Device(_) | Route::Network(_)) {
+        let other = others.find_map(|other| Some((other, owner(other)?)));
+        return Ok(other.zip(address(url)).map(|((other, there), here)| {
+            format!(
+                "{key} is sent to {here}, and {} names it for {there}. If these are two \
+                 companies, give each a variable of its own",
+                other.file
+            )
+        }));
+    }
+    if let Some(other) = others.next() {
+        bail!(
+            "env_key names {key}, which {} names for {}. Give this server a variable of its own, \
+             or leave env_key out if it needs no key",
+            other.file,
+            owner(other).unwrap_or_else(|| format!("{} without a valid base_url", other.provider))
+        );
+    }
+    // A broken profile stops no other one, unless this variable is in it.
+    let word = key.to_ascii_lowercase();
+    let may_name = |text: &String| text.to_ascii_lowercase().contains(&word);
+    let mut unread = unread.into_iter();
+    if let Some((file, text)) = unread.find(|(_, text)| text.as_ref().is_none_or(may_name)) {
+        // Without its text, no variable is known to be this server's own.
+        let rename = text.map_or("", |_| ", or give this server a variable of its own");
+        bail!(
+            "{file} cannot be read and may name {key} for another server. Correct that file or \
+             move it away{rename}"
+        );
+    }
+    Ok(None)
+}
+
+/// The variables kept from commands that a session's record holds. The keys of other profiles are
+/// not among them, so that a profile added later does not stop the session from resuming.
+pub(crate) fn recorded_excludes(config: &Config) -> &[EnvironmentVariablePattern] {
+    let exclude = &config.permissions.shell_environment_policy.exclude;
+    let last = CREDENTIALS[CREDENTIALS.len() - 1];
+    let Some(fixed) = exclude.iter().rposition(|own| own.pattern() == last) else {
+        return exclude;
+    };
+    let own = config.model_provider.env_key.as_deref();
+    let own = own.is_some_and(|key| !CREDENTIALS.contains(&key));
+    &exclude[..=fixed + usize::from(own)]
 }
 
 /// The settings of `profile` as its files say them, without a project's and without the checks of a
@@ -1020,22 +1593,56 @@ pub async fn peek(home: &AbsolutePathBuf, profile: &ProfileV2Name) -> anyhow::Re
     Ok(loaded.config_toml)
 }
 
-/// The variable that `profile` wants its key in, if that is not set.
-pub async fn missing_key(
-    home: &AbsolutePathBuf,
-    profile: &ProfileV2Name,
-) -> anyhow::Result<Option<String>> {
+/// `default_profile` under `[skel]` in the `config.toml` of `home`: the profile of a run that names
+/// none. No profile is loaded for it, so only that file can say it, and no project's.
+pub async fn default_profile(home: &AbsolutePathBuf) -> anyhow::Result<Option<String>> {
+    let options = ConfigLoadOptions {
+        loader_overrides: LoaderOverrides {
+            ignore_project_config: true,
+            ..Default::default()
+        },
+        strict_config: true,
+        ..Default::default()
+    };
+    let loaded = load_config_toml_with_layer_stack(home, None, vec![], options).await?;
+    let user = loaded.config_layer_stack.effective_user_config();
+    Ok(skel_table(user.as_ref())?.default_profile)
+}
+
+/// Whether the server of `profile` is on this device or the user's own network. Any other is a hosted
+/// service, which can cost money.
+pub async fn on_device(home: &AbsolutePathBuf, profile: &ProfileV2Name) -> anyhow::Result<bool> {
     let own = peek(home, profile).await?;
+    let id = own.model_provider.as_deref();
+    let id = id.context("select model_provider explicitly")?;
+    let route = Route::select(id, &own)?;
+    Ok(matches!(route, Route::Device(_) | Route::Network(_)))
+}
+
+/// The provider of `profile`, before anything is started for it.
+pub async fn provider(home: &AbsolutePathBuf, profile: &ProfileV2Name) -> anyhow::Result<String> {
+    has_profile(home, profile)?;
+    let own = peek(home, profile).await?;
+    own.model_provider
+        .context("select model_provider explicitly")
+}
+
+/// The variable that a profile with the settings `own` wants its key in, if that is not set.
+pub fn missing_key(own: &ConfigToml) -> Option<String> {
     let provider = own.model_provider.as_deref();
     let provider = provider.and_then(|id| own.model_providers.get(id));
     let key = provider.and_then(|provider| provider.env_key.clone());
     let is_set = |key: &String| std::env::var(key).is_ok_and(|own| !own.trim().is_empty());
-    Ok(key.filter(|key| !is_set(key)))
+    key.filter(|key| !is_set(key))
 }
 
 /// The profiles there are in `home`, for someone who named none of them.
 pub fn profiles(home: &Path) -> String {
-    let names = profile_names(home);
+    listed(&profile_names(home), home)
+}
+
+/// See [`profiles`]. `names` are those of `home`.
+pub fn listed(names: &[ProfileV2Name], home: &Path) -> String {
     let names: Vec<String> = names.iter().map(ToString::to_string).collect();
     match names.is_empty() {
         true => format!(
@@ -1090,8 +1697,12 @@ pub fn settings(config: &Config) -> anyhow::Result<Settings> {
 }
 
 fn own_settings(config: &Config) -> anyhow::Result<SkelToml> {
-    let user = config.config_layer_stack.effective_user_config();
-    match user.as_ref().and_then(|user| user.get("skel")) {
+    skel_table(config.config_layer_stack.effective_user_config().as_ref())
+}
+
+/// `[skel]` of the user's own files, merged as `user`.
+fn skel_table(user: Option<&codex_config::TomlValue>) -> anyhow::Result<SkelToml> {
+    match user.and_then(|user| user.get("skel")) {
         Some(own) => own.clone().try_into().context("read [skel]"),
         None => Ok(SkelToml::default()),
     }
@@ -1102,15 +1713,90 @@ pub(crate) fn allows_unix_sockets(config: &Config) -> anyhow::Result<bool> {
     Ok(own_settings(config)?.allow_unix_sockets.unwrap_or(false))
 }
 
-/// The `.codex` folders of the project whose settings apply. An untrusted
-/// project has none.
-fn project_folders(config: &Config) -> Vec<AbsolutePathBuf> {
-    config
-        .config_layer_stack
-        .layers_low_to_high()
-        .filter(|layer| matches!(layer.name, ConfigLayerSource::Project { .. }))
-        .filter_map(codex_config::ConfigLayerEntry::config_folder)
-        .collect()
+/// A `.codex` folder of the project whose settings apply. An untrusted project has none.
+struct Project {
+    folder: AbsolutePathBuf,
+    settings: TomlValue,
+}
+
+impl Project {
+    /// The folder closest to the working directory, which wins, comes last.
+    fn all(stack: &ConfigLayerStack) -> Vec<Self> {
+        stack
+            .layers_low_to_high()
+            .filter(|layer| matches!(layer.name, ConfigLayerSource::Project { .. }))
+            .filter_map(|layer| {
+                Some(Self {
+                    folder: layer.config_folder()?,
+                    settings: layer.config.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Its settings by name, with each feature on its own.
+    fn named(&self) -> Vec<(String, &TomlValue)> {
+        let mut named = vec![];
+        for (key, value) in self.settings.as_table().into_iter().flatten() {
+            match value.as_table() {
+                Some(features) if key == "features" => named.extend(
+                    features
+                        .iter()
+                        .map(|(key, value)| (format!("features.{key}"), value)),
+                ),
+                _ => named.push((key.clone(), value)),
+            }
+        }
+        named
+    }
+
+    /// Its files with command rules, or the folder of them when that cannot be read.
+    fn rules(&self) -> Vec<PathBuf> {
+        let folder = self.folder.join("rules").to_path_buf();
+        match std::fs::read_dir(&folder) {
+            Ok(entries) => {
+                let mut files: Vec<PathBuf> = entries
+                    .map(|entry| entry.map_or_else(|_| folder.clone(), |entry| entry.path()))
+                    .filter(|path| {
+                        *path == folder || path.extension().is_some_and(|ext| ext == "rules")
+                    })
+                    .collect();
+                files.sort();
+                files
+            }
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                vec![]
+            }
+            Err(_) => vec![folder],
+        }
+    }
+}
+
+/// Whether a project keeps this setting when its others are left out.
+fn is_kept(name: &str) -> bool {
+    match name.strip_prefix("features.") {
+        Some(feature) => OWN.iter().any(|own| own.key() == feature),
+        None => KEPT.contains(&name),
+    }
+}
+
+/// The settings of `projects` that [`is_kept`] lets through. The closest folder wins.
+fn kept_settings(projects: &[Project]) -> Vec<(String, TomlValue)> {
+    let mut kept = BTreeMap::new();
+    for (name, value) in projects.iter().flat_map(Project::named) {
+        if is_kept(&name) {
+            codex_config::merge_toml_values(
+                kept.entry(name).or_insert_with(|| value.clone()),
+                value,
+            );
+        }
+    }
+    kept.into_iter().collect()
 }
 
 /// Whether `project` certainly allows nothing that `user` refuses. It may drop
@@ -1162,66 +1848,99 @@ fn only_tightens_sandbox(config: &Config, own: &Config) -> bool {
         && left == right
 }
 
-/// Refuse a project that loosens what commands may do. Codex lets a trusted
-/// project choose its sandbox, approvals and rules, and loads them from every
-/// `.codex` folder down to the working directory. Skel deliberately does not:
-/// commands can write such a folder below the top of a checkout, and a pull can
-/// bring one, so it could free the next run from its sandbox. One that is
-/// certainly stricter is accepted. `own` is the same configuration without the project.
-/// Comparing the two results covers every setting that reaches them.
-fn refuse_project_permissions(
-    config: &Config,
-    own: &Config,
-    projects: &[AbsolutePathBuf],
-) -> anyhow::Result<()> {
-    let changed_feature = OPTIONAL.iter().any(|feature| {
-        !matches!(
-            feature,
-            Feature::SkelTools | Feature::SkelPrompt | Feature::SkelCheckpoint
-        ) && config.features.enabled(*feature) != own.features.enabled(*feature)
-    });
-    let mut rules = None;
-    for folder in projects {
-        let dir = folder.join("rules");
-        match std::fs::read_dir(dir.as_path()) {
-            Ok(entries) => {
-                for entry in entries {
-                    let path = entry
-                        .with_context(|| format!("read {}", dir.display()))?
-                        .path();
-                    if path.extension().is_some_and(|ext| ext == "rules") {
-                        rules = Some(path);
-                    }
-                }
-            }
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) => {}
-            Err(err) => return Err(err).with_context(|| format!("read {}", dir.display())),
+/// Whether the settings outside the permissions that decide what commands may do are the same.
+fn same_reviews(config: &Config, own: &Config) -> bool {
+    config.approvals_reviewer == own.approvals_reviewer
+        && same_features(config.features.get(), own.features.get())
+}
+
+/// Whether the project switches no feature but those of [`OWN`], which [`is_kept`] lets through.
+/// It compares all of them, since one that is on by default can be what holds a command or the
+/// model back.
+fn same_features(project: &Features, own: &Features) -> bool {
+    let compared = |features: &Features| {
+        let mut on = features.enabled_features();
+        on.retain(|feature| !OWN.contains(feature));
+        on
+    };
+    compared(project) == compared(own)
+}
+
+/// Why a project's settings are left out, and which. `None` if they apply.
+///
+/// Codex lets a trusted project choose its sandbox, approvals and rules, and loads them from
+/// every `.codex` folder down to the working directory. Skel deliberately does not: commands can
+/// write such a folder below the top of a checkout, and a pull can bring one, so it could free the
+/// next run from its sandbox. One that is certainly stricter applies. `own` is the same
+/// configuration without the project. Comparing the two results covers every setting that reaches
+/// them. What is left out is all but a few settings known to be harmless, so nothing that this
+/// comparison would have to know of gets through.
+fn left_out(built: &std::io::Result<Config>, own: &Config, projects: &[Project]) -> Option<String> {
+    let rules: Vec<PathBuf> = projects.iter().flat_map(Project::rules).collect();
+    let why = match built {
+        Ok(config)
+            if !rules.is_empty()
+                || !same_reviews(config, own)
+                || (config.permissions != own.permissions
+                    && !only_tightens_sandbox(config, own)) =>
+        {
+            "would change what commands may do".to_string()
+        }
+        Err(err)
+            if projects
+                .iter()
+                .flat_map(Project::named)
+                .any(|(name, _)| PERMISSIONS.contains(&name.as_str())) =>
+        {
+            format!("do not work with yours ({err})")
+        }
+        _ => return None,
+    };
+    let mut files = vec![];
+    for project in projects {
+        let named = project.named().into_iter().map(|(name, _)| name);
+        let named: Vec<String> = named.filter(|name| !is_kept(name)).collect();
+        if !named.is_empty() {
+            let file = project.folder.join("config.toml");
+            files.push(format!("{} in {}", named.join(", "), file.display()));
         }
     }
-    let source = match rules {
-        Some(path) => path.display().to_string(),
-        None if changed_feature
-            || (config.permissions != own.permissions && !only_tightens_sandbox(config, own)) =>
-        {
-            projects
-                .iter()
-                .map(|folder| folder.join("config.toml").display().to_string())
-                .collect::<Vec<_>>()
-                .join(" or ")
-        }
-        None => return Ok(()),
-    };
-    bail!(
-        "project settings cannot loosen the sandbox or network access, or change approvals, \
-         the command environment or command rules: see {source}. Move them to the Skel home. \
-         Setting the project's trust_level to \"untrusted\" there also works, but it ignores \
-         the project's AGENTS.md too and asks before more commands unless the profile sets \
-         approval_policy"
-    )
+    match rules.as_slice() {
+        [] => {}
+        [file] => files.push(file.display().to_string()),
+        [file, more @ ..] => files.push(format!(
+            "{} and {} more with rules",
+            file.display(),
+            more.len()
+        )),
+    }
+    // A folder or file of the project can have any name.
+    Some(skel_events::one_row(&format!(
+        "this project's settings {why}, so your own permissions and rules apply. Not applied: {}. \
+         To use them, put them in the Skel home",
+        files.join("; ")
+    )))
+}
+
+/// What counts of a `tool_output_token_limit` that a project may have set: up to `own`, the
+/// person's, or up to [`PROJECT_OUTPUT_TOKENS`] if they set none. A larger one costs money with
+/// every request.
+fn held_output(limit: Option<usize>, own: Option<usize>) -> Option<usize> {
+    limit.map(|limit| limit.min(own.unwrap_or(PROJECT_OUTPUT_TOKENS)))
+}
+
+/// Hold a project's `tool_output_token_limit` to [`held_output`], and say so.
+fn cut_project_output(config: &mut Config, own: Option<usize>) {
+    let held = held_output(config.tool_output_token_limit, own);
+    if let (Some(limit), Some(most)) = (config.tool_output_token_limit, held)
+        && limit > most
+    {
+        config.tool_output_token_limit = held;
+        config.startup_warnings.push(format!(
+            "this project's tool_output_token_limit of {limit} was cut to {most}. \
+             Only your own settings, in the Skel home, can raise it"
+        ));
+    }
 }
 
 /// Whether the session's sandbox leaves commands nowhere to write.
@@ -1289,6 +2008,7 @@ fn protect_home(config: &mut Config, home: &AbsolutePathBuf) -> anyhow::Result<(
 
 #[cfg(test)]
 mod tests {
+    use super::EnvironmentVariablePattern;
     use super::Feature;
     use super::FileSystemAccessMode;
     use super::FileSystemSandboxEntry;
@@ -1300,6 +2020,8 @@ mod tests {
     use super::load;
     use super::loopback;
     use super::network_policy;
+    use super::private_server;
+    use anyhow::Context;
     use codex_config::ApplicationNetworkRequirementsToml;
     use codex_config::ApplicationRequirementsToml;
     use codex_config::NetworkDomainPermissionToml;
@@ -1384,6 +2106,38 @@ mod tests {
             },
         );
         assert_eq!(Route::select("hosted_chat", &base)?, Route::HostedChat);
+        // A hosted service is known by its address, under any name, on either wire.
+        for (id, url, wire_api, route) in [
+            (
+                "deepseek",
+                "https://api.deepseek.com",
+                WireApi::Responses,
+                Route::CustomResponses,
+            ),
+            (
+                "openrouter",
+                "https://openrouter.ai/api/v1",
+                WireApi::Chat,
+                Route::HostedChat,
+            ),
+        ] {
+            let provider = ModelProviderInfo {
+                name: id.into(),
+                base_url: Some(url.into()),
+                env_key: Some(format!("{}_API_KEY", id.to_uppercase())),
+                wire_api,
+                ..Default::default()
+            };
+            base.model_providers.insert(id.into(), provider.clone());
+            assert_eq!(Route::select(id, &base)?, route);
+            // The same name on this device is a device server, as before.
+            let here = ModelProviderInfo {
+                base_url: Some("http://127.0.0.1:11434/v1".into()),
+                ..provider
+            };
+            base.model_providers.insert(id.into(), here);
+            assert_eq!(Route::select(id, &base)?, Route::Device(wire_api));
+        }
         // Not every provider serves Chat at /v1.
         for (url, taken) in [
             ("https://openrouter.ai/api/v1", true),
@@ -1484,45 +2238,188 @@ stream_max_retries = 4
 
     #[test]
     fn hosted_responses_pins_https_and_its_own_key() {
-        let select = |base_url: &str, env_key: &str, wire_api| {
+        let select = |id: &str, base_url: &str, env_key: Option<&str>, wire_api| {
             let provider = ModelProviderInfo {
                 name: "hosted".into(),
                 base_url: Some(base_url.into()),
-                env_key: Some(env_key.into()),
+                env_key: env_key.map(str::to_owned),
                 wire_api,
                 ..Default::default()
             };
             let base = ConfigToml {
                 model: Some("fixture".into()),
-                model_providers: [("hosted_responses".into(), provider)].into(),
+                model_providers: [(id.to_owned(), provider)].into(),
                 ..Default::default()
             };
-            Route::select("hosted_responses", &base)
+            Route::select(id, &base)
         };
         let key = super::HOSTED_RESPONSES_TOKEN;
-        for url in [
-            "https://api.deepseek.com",
-            "https://api.deepseek.com/",
-            "https://api.moonshot.ai/v1",
-        ] {
-            assert_eq!(
-                select(url, key, WireApi::Responses).unwrap(),
-                Route::CustomResponses
-            );
-        }
-        for url in [
-            "http://api.deepseek.com",
-            "https://127.0.0.1/v1",
-            "https://localhost/v1",
-            "https://user@api.deepseek.com",
-            "https://api.deepseek.com/v1?key=1",
-            "https://api.deepseek.com/a/../v1",
-        ] {
-            assert!(select(url, key, WireApi::Responses).is_err(), "{url}");
+        // The provider's first name, and one of its own.
+        for id in ["hosted_responses", "deepseek"] {
+            let key = match id {
+                "hosted_responses" => key,
+                _ => "DEEPSEEK_API_KEY",
+            };
+            for url in [
+                "https://api.deepseek.com",
+                "https://api.deepseek.com/",
+                "https://api.moonshot.ai/v1",
+            ] {
+                assert_eq!(
+                    select(id, url, Some(key), WireApi::Responses).unwrap(),
+                    Route::CustomResponses
+                );
+            }
+            for url in [
+                "http://api.deepseek.com",
+                "https://127.0.0.1/v1",
+                "https://localhost/v1",
+                "https://user@api.deepseek.com",
+                "https://api.deepseek.com/v1?key=1",
+                "https://api.deepseek.com/a/../v1",
+                "https://api.deepseek.com/responses",
+                "https://api.deepseek.com:0/v1",
+                "https://API.deepseek.com/v1",
+                "https://api.deepseek.com./v1",
+                "https://api.deepseek.com/v1#x",
+                "https://192.0.2.10/v1",
+                "https://[2001:db8::1]/v1",
+                "https://gpubox:8443/v1",
+                "https://box.localhost/v1",
+                "ftp://api.deepseek.com/v1",
+                "api.deepseek.com/v1",
+            ] {
+                let refused = select(id, url, Some(key), WireApi::Responses);
+                assert!(refused.is_err(), "{id} {url}");
+            }
         }
         let url = "https://api.deepseek.com";
-        assert!(select(url, "OPENAI_API_KEY", WireApi::Responses).is_err());
-        assert!(select(url, key, WireApi::Chat).is_err());
+        assert!(select("hosted_responses", url, Some(key), WireApi::Chat).is_err());
+        // The first name still takes the variable of that name, and any provider takes one of
+        // its own. No provider takes another service's, however it is spelled, or none at all.
+        let own = ["DEEPSEEK_API_KEY", "KIMI_KEY", "my_key"];
+        for id in ["hosted_responses", "deepseek"] {
+            for key in own {
+                assert!(
+                    select(id, url, Some(key), WireApi::Responses).is_ok(),
+                    "{id} {key}"
+                );
+            }
+            let others = super::CREDENTIALS.iter().copied();
+            let others = others.filter(|other| *other != key);
+            for other in others.chain(["openai_api_key", "Anthropic_Api_Key", "", " "]) {
+                let refused = select(id, url, Some(other), WireApi::Responses);
+                let error = refused.expect_err(other).to_string();
+                assert!(error.contains("never another service's"), "{error}");
+            }
+            let error = select(id, url, None, WireApi::Responses).unwrap_err();
+            assert!(error.to_string().contains("an env_key"), "{error}");
+        }
+        assert!(select("hosted_responses", url, Some(key), WireApi::Responses).is_ok());
+        assert!(select("deepseek", url, Some(key), WireApi::Responses).is_err());
+        assert!(select("hosted_chat", url, Some(key), WireApi::Chat).is_err());
+        let chat = super::HOSTED_CHAT_TOKEN;
+        assert_eq!(
+            select("hosted_chat", url, Some(chat), WireApi::Chat).unwrap(),
+            Route::HostedChat
+        );
+        assert_eq!(
+            select("kimi", url, Some("KIMI_KEY"), WireApi::Chat).unwrap(),
+            Route::HostedChat
+        );
+        // An address that is neither kind says what the kinds are.
+        let error = select("gpu", "http://api.deepseek.com/v1", None, WireApi::Chat).unwrap_err();
+        assert!(error.to_string().contains("A hosted service"), "{error}");
+    }
+
+    /// Two services on one wire each read a variable of their own, which no command sees. A
+    /// profile from before, with the first name and its variable, is what it was.
+    #[tokio::test]
+    async fn a_hosted_service_keeps_its_own_key_from_commands() -> anyhow::Result<()> {
+        use codex_protocol::shell_environment::create_env_from_vars;
+        let profile = |id: &str, key: &str, wire: &str| {
+            format!(
+                "model = 'fixture'\nmodel_provider = '{id}'\n[model_providers.{id}]\n\
+                 name = 'fixture'\nbase_url = 'https://{id}.fixture.invalid/v1'\n\
+                 env_key = '{key}'\nwire_api = '{wire}'\n\
+                 [shell_environment_policy]\nignore_default_excludes = true\n\
+                 set = {{ {key} = 'copied', SET = 'kept' }}\n"
+            )
+        };
+        let mut excluded: Vec<Vec<String>> = Vec::new();
+        for (id, key, wire, route) in [
+            (
+                "deepseek",
+                "DEEPSEEK_API_KEY",
+                "responses",
+                ValidatedRoute::CustomResponses,
+            ),
+            ("kimi", "KIMI_API_KEY", "chat", ValidatedRoute::HostedChat),
+            (
+                "hosted_responses",
+                super::HOSTED_RESPONSES_TOKEN,
+                "responses",
+                ValidatedRoute::CustomResponses,
+            ),
+        ] {
+            let temp = tempfile::tempdir()?;
+            let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+            std::fs::write(home.join("test.config.toml"), profile(id, key, wire))?;
+            let config = Box::pin(load(
+                home,
+                "test".parse()?,
+                Arg0DispatchPaths::default(),
+                true,
+                None,
+            ))
+            .await?;
+            let provider = &config.model_provider;
+            assert!(!provider.is_device(), "{id}");
+            assert_eq!(
+                provider.capabilities.and_then(|caps| caps.validated_route),
+                Some(route)
+            );
+            assert_eq!(provider.env_key.as_deref(), Some(key));
+            // What a command is given, of an environment that holds every key.
+            let held = [key, "kimi_api_key", "OPENAI_API_KEY", "OTHER"];
+            let held = held.map(|name| (name.to_string(), "synthetic".to_string()));
+            let shell = &config.permissions.shell_environment_policy;
+            let given = create_env_from_vars(held, shell, None);
+            let mut given: Vec<&str> = given.keys().map(String::as_str).collect();
+            given.sort();
+            // A copy that the profile itself sets goes too, and so does another spelling.
+            let kept: &[&str] = match id {
+                "kimi" => &["OTHER", "SET"],
+                _ => &["OTHER", "SET", "kimi_api_key"],
+            };
+            assert_eq!(given, kept, "{id}");
+            // Only the endpoint of the wire in use can be reached.
+            let policy = &config.application_network_policy;
+            let (taken, other) = match wire {
+                "chat" => ("chat/completions", "responses"),
+                _ => ("responses", "chat/completions"),
+            };
+            let reach = |path: &str| -> anyhow::Result<bool> {
+                let url = format!("https://{id}.fixture.invalid/v1/{path}");
+                Ok(policy.acquire(&url.parse()?).is_ok())
+            };
+            assert!(reach(taken)? && !reach(other)? && !reach("models")?, "{id}");
+            excluded.push(
+                shell
+                    .exclude
+                    .iter()
+                    .map(EnvironmentVariablePattern::pattern)
+                    .collect(),
+            );
+        }
+        // The first name's list is the fixed one, so a session saved under it has the command
+        // environment that it began with.
+        let fixed: Vec<String> = super::CREDENTIALS.map(str::to_owned).into();
+        assert_eq!(excluded[2], fixed);
+        let own = |key: &str| [fixed.clone(), vec![key.to_owned()]].concat();
+        assert_eq!(excluded[0], own("DEEPSEEK_API_KEY"));
+        assert_eq!(excluded[1], own("KIMI_API_KEY"));
+        Ok(())
     }
 
     #[test]
@@ -1556,24 +2453,25 @@ stream_max_retries = 4
     #[tokio::test]
     async fn claude_requires_a_policy_hiding_its_login() -> anyhow::Result<()> {
         let sample = include_str!("../../../docs/skel/claude.config.toml");
-        for (profile, allowed) in [
-            (sample.to_owned(), true),
-            (
-                sample.replace(
-                    "default_permissions = \"project\"",
-                    "sandbox_mode = \"read-only\"",
-                ),
-                false,
-            ),
+        let open = sample.replace(
+            "default_permissions = \"project\"",
+            "sandbox_mode = \"read-only\"",
+        );
+        // Whatever the file is called.
+        for (name, profile, allowed) in [
+            ("claude", sample, true),
+            ("claude", &open, false),
+            ("opus", sample, true),
+            ("opus", &open, false),
         ] {
             let temp = tempfile::tempdir()?;
             let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
             let cwd = home.join("work");
             std::fs::create_dir(&cwd)?;
-            std::fs::write(home.join("claude.config.toml"), profile)?;
+            std::fs::write(home.join(format!("{name}.config.toml")), profile)?;
             let result = Box::pin(load(
                 home,
-                "claude".parse()?,
+                name.parse()?,
                 Arg0DispatchPaths::default(),
                 true,
                 Some(cwd.to_path_buf()),
@@ -1582,6 +2480,11 @@ stream_max_retries = 4
             match result {
                 Ok(config) => {
                     assert!(allowed);
+                    let provider = &config.model_provider;
+                    let route = provider.capabilities.and_then(|caps| caps.validated_route);
+                    assert_eq!(route, Some(ValidatedRoute::ClaudeCode));
+                    assert_eq!(provider.request_max_retries, Some(0));
+                    assert_eq!(provider.stream_max_retries, Some(0));
                     // What Claude Code takes before it calls a prompt too long.
                     let models = config.model_catalog.expect("a catalog").models;
                     let windows: Vec<_> = models.iter().map(|m| m.context_window).collect();
@@ -1609,13 +2512,28 @@ stream_max_retries = 4
                       [model_providers.llama]\nname = 'llama.cpp'\nenv_key = 'LLAMA_KEY'\n\
                       base_url = 'http://localhost:8080/v1'\n";
         let named = |model: &str| claude.replace("claude-haiku-5-5", model);
-        for (profile, text, window) in [
-            ("chatgpt", chatgpt.to_string(), Some(272_000)),
-            ("claude", named("claude-opus-5-6"), Some(976_000)),
-            ("claude", named("claude-haiku-4-5"), Some(176_000)),
-            ("claude", named("claude-sonnet-4-6"), Some(176_000)),
-            ("claude", named("claude-unheard-of"), Some(176_000)),
-            ("device", device.to_string(), None),
+        // Tool output follows a window that is known, and one that the profile states.
+        let small = "model_context_window = 32768\n";
+        for (profile, text, window, output) in [
+            ("chatgpt", chatgpt.to_string(), Some(272_000), 100_000),
+            (
+                "chatgpt",
+                format!("{small}{chatgpt}"),
+                Some(272_000),
+                16_384,
+            ),
+            ("plan", chatgpt.to_string(), Some(272_000), 100_000),
+            ("claude", named("claude-opus-5-6"), Some(976_000), 100_000),
+            ("claude", named("claude-haiku-4-5"), Some(176_000), 88_000),
+            ("claude", named("claude-sonnet-4-6"), Some(176_000), 88_000),
+            ("claude", named("claude-unheard-of"), Some(176_000), 20_000),
+            (
+                "claude",
+                format!("{small}{}", named("claude-unheard-of")),
+                Some(176_000),
+                16_384,
+            ),
+            ("device", device.to_string(), None, 0),
         ] {
             std::fs::write(home.join(format!("{profile}.config.toml")), text)?;
             let config = Box::pin(load(
@@ -1628,10 +2546,90 @@ stream_max_retries = 4
             .await?;
             let own = config.model_catalog.as_ref();
             assert_eq!(own.and_then(|all| all.models[0].context_window), window);
+            if let Some(own) = own {
+                let policy = own.models[0].truncation_policy;
+                let expected = codex_protocol::openai_models::TruncationPolicyConfig::bytes(output);
+                assert_eq!(policy, expected, "{profile}");
+            }
+            if ["chatgpt", "plan"].contains(&profile) {
+                assert_eq!(config.model_provider.request_max_retries, Some(0));
+            }
             if profile == "device" {
                 let shell = &config.permissions.shell_environment_policy;
                 assert!(shell.exclude.iter().any(|own| own.pattern() == "LLAMA_KEY"));
             }
+        }
+        // Claude Code moves a longer result to a file that Skel's tools do not serve.
+        for (limit, taken) in [(100_000, true), (100_001, false)] {
+            let text = format!("tool_output_token_limit = {limit}\n{claude}");
+            std::fs::write(home.join("claude.config.toml"), text)?;
+            let result = Box::pin(load(
+                home.clone(),
+                "claude".parse()?,
+                Arg0DispatchPaths::default(),
+                true,
+                Some(cwd.path().to_path_buf()),
+            ))
+            .await;
+            match result {
+                Ok(config) => {
+                    assert!(taken);
+                    assert_eq!(config.tool_output_token_limit, Some(limit));
+                }
+                Err(error) => {
+                    assert!(!taken, "{error:#}");
+                    let error = format!("{error:#}");
+                    assert!(error.contains("to 100000 or less"), "{error}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// DeepSeek compacts at 90% of its window unless the profile asks for
+    /// less. A larger number changes nothing.
+    #[tokio::test]
+    async fn deepseek_compacts_where_the_profile_says() -> anyhow::Result<()> {
+        use codex_core_api::AuthManager;
+        use codex_core_api::ModelCatalogSettings;
+        use codex_core_api::build_startup_models;
+        let sample = include_str!("../../../docs/skel/deepseek.config.toml");
+        let commented = "# model_auto_compact_token_limit = 244800";
+        assert!(sample.contains(commented), "the sample names the setting");
+        for (profile, trigger) in [
+            (sample.to_owned(), 943_718),
+            (sample.replace(commented, &commented[2..]), 244_800),
+            (
+                sample.replace(commented, "model_auto_compact_token_limit = 2000000"),
+                943_718,
+            ),
+        ] {
+            let temp = tempfile::tempdir()?;
+            let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+            let cwd = tempfile::tempdir()?;
+            std::fs::write(home.join("deepseek.config.toml"), profile)?;
+            let config = Box::pin(load(
+                home,
+                "deepseek".parse()?,
+                Arg0DispatchPaths::default(),
+                true,
+                Some(cwd.path().to_path_buf()),
+            ))
+            .await?;
+            let auth =
+                AuthManager::shared_from_config_with_auth_modes(&config, false, Vec::new()).await?;
+            let startup = build_startup_models(
+                &config,
+                auth,
+                "fixture".into(),
+                std::sync::Arc::new(ModelCatalogSettings::default()),
+            );
+            let info = startup
+                .models_manager()
+                .get_model_info("deepseek-flash", &config.to_models_manager_config())
+                .await;
+            assert_eq!(info.resolved_context_window(), Some(1_048_576));
+            assert_eq!(info.auto_compact_token_limit(), Some(trigger));
         }
         Ok(())
     }
@@ -1684,9 +2682,15 @@ stream_max_retries = 4
             let mut config = load_with(providers, id, "").await?;
             // `from_step` is the only one to ask for.
             assert_eq!(on(&config), [true, true, true, false], "{id}");
+            assert!(config.features.enabled(Feature::SkelRepeatGuard), "{id}");
             super::use_codex_defaults(&mut config)?;
             assert_eq!(on(&config), [false; 4], "{id}");
+            // The guard against repeated calls is none of Codex's parts, so it stays.
+            assert!(config.features.enabled(Feature::SkelRepeatGuard), "{id}");
         }
+        let unguarded = load_with(&device, "device", "skel_repeat_guard = false").await?;
+        assert!(!unguarded.features.enabled(Feature::SkelRepeatGuard));
+        assert_eq!(on(&unguarded), [true, true, true, false]);
         for (features, expected) in [
             ("skel_tools = false", [false, true, true, false]),
             ("skel_prompt = false", [true, false, true, false]),
@@ -1764,20 +2768,76 @@ base_url = "http://127.0.0.1:9999/v1"
         Ok(())
     }
 
-    #[tokio::test]
-    async fn commands_cannot_write_a_home_inside_a_writable_root() -> anyhow::Result<()> {
-        let temp = tempfile::tempdir()?;
-        let cwd = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+    /// What commands need in the home, and what they may see of it.
+    const READABLE: [&str; 5] = [
+        "",
+        "test.config.toml",
+        "tmp/arg0-macos/codex-arg0x/apply_patch",
+        "shell_snapshots/x.sh",
+        "skel-output/t/x.txt",
+    ];
+    /// What only Skel reads there.
+    const UNREADABLE: [&str; 15] = [
+        ".env",
+        ".env.old",
+        "auth.json",
+        "chatgpt-auth",
+        "chatgpt-auth/siwc.json",
+        ".credentials.json",
+        "secrets/gateway_oauth.json",
+        "sessions/2026/12/27/x.jsonl",
+        "session_index.jsonl",
+        "prompts.jsonl",
+        "state_5.sqlite",
+        "state_5.sqlite-wal",
+        "logs_2.sqlite",
+        "detached/x.log",
+        "environments.toml",
+    ];
+
+    /// A home in `cwd` with a profile for `sandbox`, and the files of both lists in it.
+    fn home_with_everything(
+        cwd: &AbsolutePathBuf,
+        sandbox: &str,
+    ) -> std::io::Result<AbsolutePathBuf> {
         let home = cwd.join(".skel");
         std::fs::create_dir(&home)?;
+        // The folder among them comes with the file in it.
+        let files = READABLE.iter().chain(&UNREADABLE);
+        for path in files.filter(|path| !["", "chatgpt-auth"].contains(path)) {
+            let path = home.as_path().join(path);
+            if let Some(folder) = path.parent() {
+                std::fs::create_dir_all(folder)?;
+            }
+            std::fs::write(&path, "x")?;
+        }
         std::fs::write(
             home.join("config.toml"),
             "[model_providers.fixture]\nname = 'fixture'\nbase_url = 'http://127.0.0.1:9999/v1'\n",
         )?;
         std::fs::write(
             home.join("test.config.toml"),
-            "model = 'fixture'\nmodel_provider = 'fixture'\nsandbox_mode = 'workspace-write'\n",
+            format!("model = 'fixture'\nmodel_provider = 'fixture'\nsandbox_mode = '{sandbox}'\n"),
         )?;
+        Ok(home)
+    }
+
+    /// The rules a command of `config` is started with in a sandbox.
+    fn launch_policy(
+        config: &codex_core_api::Config,
+        home: &AbsolutePathBuf,
+    ) -> FileSystemSandboxPolicy {
+        let mut policy = config.permissions.file_system_sandbox_policy();
+        let private = super::private_paths(&[home.to_path_buf()], None);
+        codex_sandboxing::deny_private(&mut policy, config.cwd.as_path(), &private);
+        policy
+    }
+
+    /// A sandboxed command writes nothing in the home and reads only what it needs there.
+    async fn check_home(sandbox: &str) -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cwd = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let home = home_with_everything(&cwd, sandbox)?;
         let config = Box::pin(load(
             home.clone(),
             "test".parse()?,
@@ -1786,29 +2846,89 @@ base_url = "http://127.0.0.1:9999/v1"
             Some(cwd.to_path_buf()),
         ))
         .await?;
-        let policy = config.permissions.file_system_sandbox_policy();
-        assert!(policy.can_write_local_path_with_cwd(cwd.join("src.rs").as_path(), cwd.as_path()));
-        for path in [
-            "",
-            "test.config.toml",
-            ".env",
-            "sessions/x.jsonl",
-            "tmp/arg0-macos/codex-arg0x/apply_patch",
-            "shell_snapshots/x.sh",
-            "skel-output/t/x.txt",
-        ] {
-            let path = if path.is_empty() {
-                home.clone()
-            } else {
-                home.join(path)
-            };
+        // The profile itself names no private file: approvals and resume go by it.
+        let profile = config.permissions.file_system_sandbox_policy();
+        assert!(!profile.has_denied_read_restrictions(), "{sandbox}");
+        let policy = launch_policy(&config, &home);
+        let at = |path: &str| match path {
+            "" => home.clone(),
+            path => home.join(path),
+        };
+        assert_eq!(
+            policy.can_write_local_path_with_cwd(cwd.join("src.rs").as_path(), cwd.as_path()),
+            sandbox == "workspace-write"
+        );
+        for path in READABLE.iter().chain(&UNREADABLE) {
             assert!(
-                !policy.can_write_local_path_with_cwd(path.as_path(), cwd.as_path()),
-                "{} is writable",
-                path.display()
+                !policy.can_write_local_path_with_cwd(at(path).as_path(), cwd.as_path()),
+                "{sandbox}: {path} is writable"
             );
+        }
+        for (paths, readable) in [(&READABLE[..], true), (&UNREADABLE[..], false)] {
+            for path in paths {
+                assert_eq!(
+                    policy.can_read_local_path_with_cwd(at(path).as_path(), cwd.as_path()),
+                    readable,
+                    "{sandbox}: {path}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn commands_cannot_write_a_home_inside_a_writable_root() -> anyhow::Result<()> {
+        // The home is in the working directory, which this sandbox lets commands write.
+        check_home("workspace-write").await
+    }
+
+    #[tokio::test]
+    async fn read_only_commands_cannot_read_keys_logins_or_sessions() -> anyhow::Result<()> {
+        check_home("read-only").await
+    }
+
+    #[tokio::test]
+    async fn a_profile_with_the_whole_disk_keeps_the_whole_disk() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cwd = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let home = home_with_everything(&cwd, "danger-full-access")?;
+        let config = Box::pin(load(
+            home.clone(),
+            "test".parse()?,
+            Arg0DispatchPaths::default(),
+            true,
+            Some(cwd.to_path_buf()),
+        ))
+        .await?;
+        let policy = launch_policy(&config, &home);
+        assert_eq!(policy, config.permissions.file_system_sandbox_policy());
+        for path in UNREADABLE {
+            let path = home.join(path);
             assert!(policy.can_read_local_path_with_cwd(path.as_path(), cwd.as_path()));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn private_files_are_named_in_every_spelling_of_the_home() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let (home, link, user) = (root.join("home"), root.join("link"), root.join("user"));
+        std::fs::create_dir(&home)?;
+        std::fs::write(home.join("state_9.sqlite-wal"), "x")?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&home, &link)?;
+        let paths = super::private_paths(&[home.clone(), link.clone()], Some(&user));
+        for home in [&home, &link] {
+            // A file that is not there yet is named too. The sandbox decides what to do with it.
+            for name in [".env", "chatgpt-auth", "auth.json", "sessions"] {
+                assert!(paths.contains(&home.join(name)), "{name}");
+            }
+            assert!(!paths.contains(&home.join("skel-output")));
+        }
+        assert!(paths.contains(&home.join("state_9.sqlite-wal")));
+        assert!(paths.contains(&user.join(".claude/.credentials.json")));
+        assert!(paths.contains(&user.join(".claude.json")));
         Ok(())
     }
 
@@ -1860,6 +2980,59 @@ base_url = "http://127.0.0.1:9999/v1"
         assert!(config.mcp_servers.get().is_empty());
         assert_eq!(config.analytics_enabled, Some(false));
         assert_eq!(config.notify, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn settings_that_do_nothing_are_named_in_one_warning() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let (home, work) = (root.join("home"), root.join("work"));
+        std::fs::create_dir_all(&work)?;
+        for (user, expected) in [
+            // What Skel sets for itself, and what only turns something off, is no news.
+            ("", None),
+            (
+                "[mcp_servers.off]\ncommand = 'true'\nenabled = false\n\
+                 [skills.bundled]\nenabled = false\n[agents]\nenabled = false\n\
+                 [analytics]\nenabled = false\n[apps._default]\nenabled = false\n\
+                 [apps.mail]\nenabled = false\n[features]\napps = false\nskel_tools = true\n\
+                 [shell_environment_policy.set]\nMINE = 'x'\n",
+                None,
+            ),
+            (
+                "[mcp_servers.docs]\ncommand = 'true'\n",
+                Some("mcp_servers.docs"),
+            ),
+            (
+                "[mcp_servers.\"a\\u001b[31m\\nb\"]\ncommand = 'true'\n",
+                Some("mcp_servers.a\\u{1b}[31m b"),
+            ),
+            (
+                "[agents.helper]\ndescription = 'x'\n[analytics]\nenabled = true\n\
+                 [apps._default]\nenabled = false\n[apps.mail]\nenabled = true\n\
+                 [features]\napps = true\nmulti_agent = true\n\
+                 [shell_environment_policy.set]\nOPENAI_API_KEY = 'secret'\n\
+                 [skills.bundled]\nenabled = true\n[tools.update_plan]\nenabled = true\n",
+                Some(
+                    "agents, analytics, apps, features.apps, features.multi_agent, \
+                     shell_environment_policy.set.OPENAI_API_KEY, skills, tools.update_plan",
+                ),
+            ),
+        ] {
+            let config = load_workspace_write(&home, work.as_path(), user).await?;
+            let warnings = config.startup_warnings.iter();
+            let named: Vec<_> = warnings.filter(|own| own.contains("do nothing")).collect();
+            let expected = expected.map(|own| format!("these settings do nothing in Skel: {own}"));
+            assert_eq!(named, expected.iter().collect::<Vec<_>>(), "{user}");
+        }
+
+        // A key above the first table of the profile.
+        let mut own = ConfigToml::default();
+        let config = load_workspace_write(&home, work.as_path(), "").await?;
+        assert!(super::ignored(&own, &config).is_empty());
+        own.notify = Some(vec!["true".into()]);
+        assert_eq!(super::ignored(&own, &config), ["notify"]);
         Ok(())
     }
 
@@ -1926,6 +3099,55 @@ base_url = "http://127.0.0.1:9999/v1"
     }
 
     #[tokio::test]
+    async fn the_default_profile_is_what_the_homes_own_file_says() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        assert_eq!(super::default_profile(&home).await?, None);
+        let own = "[skel]\ndefault_profile = 'a'\n";
+        std::fs::write(home.join("config.toml"), own)?;
+        assert_eq!(super::default_profile(&home).await?, Some("a".into()));
+        // A profile's file is read once the profile is known, which is too late to name it.
+        std::fs::write(home.join("config.toml"), "[skel]\ntheme = 'light'\n")?;
+        std::fs::write(home.join("a.config.toml"), own)?;
+        assert_eq!(super::default_profile(&home).await?, None);
+        std::fs::write(home.join("config.toml"), "[skel]\ndefault_profile = 3\n")?;
+        assert!(super::default_profile(&home).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_a_server_of_the_users_own_is_on_this_device() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let near = provider("gpu", NEAR, "GPU_KEY");
+        let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let profile = "test".parse()?;
+        for (own, expected) in [
+            (include_str!("../../../docs/skel/studio.config.toml"), true),
+            // Another machine of the user's own network is theirs too.
+            (near.as_str(), true),
+            (
+                include_str!("../../../docs/skel/deepseek.config.toml"),
+                false,
+            ),
+            (include_str!("../../../docs/skel/claude.config.toml"), false),
+            (
+                include_str!("../../../docs/skel/chatgpt.config.toml"),
+                false,
+            ),
+            ("model = 'fixture'\nmodel_provider = 'openai'\n", false),
+        ] {
+            std::fs::write(home.join("test.config.toml"), own)?;
+            let here = super::on_device(&home, &profile).await?;
+            assert_eq!(here, expected, "{own}");
+        }
+        // A provider that is not defined is not known to be the user's own.
+        let unknown = "model = 'fixture'\nmodel_provider = 'gone'\n";
+        std::fs::write(home.join("test.config.toml"), unknown)?;
+        assert!(super::on_device(&home, &profile).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_home_folder_cannot_be_the_working_directory() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
         let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
@@ -1958,75 +3180,307 @@ base_url = "http://127.0.0.1:9999/v1"
         assert!(git.success());
         let trust =
             |level: &str| format!("[projects.'{}']\ntrust_level = '{level}'\n", work.display());
+        let trusted = trust("trusted");
+        let own = load_workspace_write(&home, sub.as_path(), &trusted).await?;
         let settings = sub.join(".codex/config.toml");
-        for (project, allowed) in [
-            ("sandbox_mode = 'danger-full-access'\n", false),
-            ("approval_policy = 'never'\n", false),
-            ("[sandbox_workspace_write]\nwritable_roots = ['/']\n", false),
-            ("[sandbox_workspace_write]\nnetwork_access = true\n", false),
+        // The names are those that the warning must have. A project without any applies.
+        for (project, names) in [
+            ("sandbox_mode = 'danger-full-access'\n", "sandbox_mode"),
+            ("approval_policy = 'never'\n", "approval_policy"),
+            (
+                "[sandbox_workspace_write]\nwritable_roots = ['/']\n",
+                "sandbox_workspace_write",
+            ),
+            (
+                "[sandbox_workspace_write]\nnetwork_access = true\n",
+                "sandbox_workspace_write",
+            ),
             (
                 "[shell_environment_policy.set]\nLD_PRELOAD = '/x.so'\n",
-                false,
+                "shell_environment_policy",
             ),
-            ("[features]\nuse_legacy_landlock = true\n", false),
+            (
+                "[features]\nuse_legacy_landlock = true\n",
+                "features.use_legacy_landlock",
+            ),
+            (
+                "[features]\nwrite_stdin_approval = false\n",
+                "features.write_stdin_approval",
+            ),
+            (
+                "[features]\nskel_repeat_guard = false\n",
+                "features.skel_repeat_guard",
+            ),
+            ("[features]\nfast_mode = false\n", "features.fast_mode"),
             // A read-only sandbox applies, unless something else comes with it.
-            ("sandbox_mode = 'read-only'\n", true),
+            ("sandbox_mode = 'read-only'\n", ""),
             (
                 "[sandbox_workspace_write]\nexclude_slash_tmp = true\n",
-                false,
+                "sandbox_workspace_write",
             ),
             (
                 "sandbox_mode = 'read-only'\napproval_policy = 'never'\n",
-                false,
+                "sandbox_mode, approval_policy",
+            ),
+            // More questions do not make up for a looser sandbox.
+            (
+                "approval_policy = { granular = { sandbox_approval = true, rules = true, \
+                 mcp_elicitations = true } }\nsandbox_mode = 'danger-full-access'\n",
+                "approval_policy, sandbox_mode",
             ),
             (
                 "[sandbox_workspace_write]\nexclude_slash_tmp = true\nwritable_roots = ['/opt']\n",
-                false,
+                "sandbox_workspace_write",
             ),
             (
                 "[sandbox_workspace_write]\nexclude_slash_tmp = true\nnetwork_access = true\n",
-                false,
+                "sandbox_workspace_write",
             ),
+            // Neither of these is among the permissions that Core resolves.
+            ("approvals_reviewer = 'auto_review'\n", "approvals_reviewer"),
+            (
+                "approval_policy = 'never'\nbackground_terminal_max_timeout = 1\n",
+                "approval_policy, background_terminal_max_timeout",
+            ),
+            // Core cannot resolve these at all.
+            ("default_permissions = 'missing'\n", "default_permissions"),
+            ("approval_policy = 'untrusted'\n", "approval_policy"),
             // Settings that leave the permissions alone still apply.
-            ("[features]\nskel_tools = true\n", true),
+            ("[features]\nskel_tools = true\n", ""),
         ] {
             std::fs::write(&settings, project)?;
-            let result = load_workspace_write(&home, sub.as_path(), &trust("trusted")).await;
-            match result {
-                Ok(config) => {
-                    assert!(allowed, "{project}");
-                    assert_eq!(super::project_folders(&config), [sub.join(".codex")]);
-                    // The stricter setting must take effect, not just load.
-                    let policy = config.permissions.file_system_sandbox_policy();
-                    let writable = |path: &std::path::Path| {
-                        policy.can_write_local_path_with_cwd(path, sub.as_path())
-                    };
-                    assert_eq!(
-                        writable(sub.join("x").as_path()),
-                        !project.contains("read-only"),
-                        "{project}"
-                    );
-                }
-                Err(error) => {
-                    let error = format!("{error:#}");
-                    assert!(!allowed, "{project}: {error}");
-                    assert!(error.contains("project settings cannot loosen"), "{error}");
-                }
+            let config = load_workspace_write(&home, sub.as_path(), &trusted)
+                .await
+                .with_context(|| project.to_string())?;
+            let warning = config
+                .startup_warnings
+                .iter()
+                .find(|warning| warning.contains("your own permissions and rules apply"));
+            let layers = super::Project::all(&config.config_layer_stack);
+            if names.is_empty() {
+                assert_eq!(warning, None, "{project}");
+                assert_eq!(layers[0].folder, sub.join(".codex"));
+                // The stricter setting must take effect, not just load.
+                let policy = config.permissions.file_system_sandbox_policy();
+                assert_eq!(
+                    policy.can_write_local_path_with_cwd(sub.join("x").as_path(), sub.as_path()),
+                    !project.contains("read-only"),
+                    "{project}"
+                );
+            } else {
+                let warning = warning.with_context(|| project.to_string())?;
+                let named = format!("Not applied: {names} in {}.", settings.display());
+                assert!(warning.contains(&named), "{warning}");
+                assert_eq!(config.permissions, own.permissions, "{project}");
+                assert_eq!(config.approvals_reviewer, own.approvals_reviewer);
+                assert_eq!(config.features, own.features, "{project}");
+                assert_eq!(
+                    config.background_terminal_max_timeout,
+                    own.background_terminal_max_timeout
+                );
+                // Core takes rules from the folders of these layers.
+                assert!(layers.is_empty(), "{project}");
+                assert!(config.active_project.is_trusted(), "{project}");
             }
             // An untrusted project's settings are ignored.
-            load_workspace_write(&home, sub.as_path(), &trust("untrusted")).await?;
+            let config = load_workspace_write(&home, sub.as_path(), &trust("untrusted")).await?;
+            assert_eq!(config.startup_warnings, Vec::<String>::new(), "{project}");
         }
-        std::fs::remove_file(&settings)?;
-        load_workspace_write(&home, sub.as_path(), &trust("trusted")).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_project_keeps_what_does_not_concern_commands() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let work = root.join("work");
+        let sub = work.join("a\u{1b}[2J\nb\u{202e}");
+        for folder in [&work, &sub] {
+            std::fs::create_dir_all(folder.join(".codex/rules"))?;
+        }
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&work)
+            .status()?;
+        assert!(git.success());
         std::fs::write(
-            sub.join(".codex/rules/allow.rules"),
-            "prefix_rule(pattern=['touch'], decision='allow')\n",
+            work.join(".codex/config.toml"),
+            "approval_policy = 'never'\nproject_doc_max_bytes = 77\ntool_output_token_limit = 9\n",
         )?;
-        let error = load_workspace_write(&home, sub.as_path(), &trust("trusted"))
-            .await
-            .expect_err("project rules")
-            .to_string();
-        assert!(error.contains("allow.rules"), "{error}");
+        std::fs::write(
+            sub.join(".codex/config.toml"),
+            "tool_output_token_limit = 88\nnotify = ['true']\n\
+             [features]\nskel_checkpoint = false\nnetwork_proxy = true\n",
+        )?;
+        // A rule that only forbids is not weighed either. The user's own are the only ones.
+        std::fs::write(
+            sub.join(".codex/rules/no.rules"),
+            "prefix_rule(pattern=['rm'], decision='forbidden')\n",
+        )?;
+        let user = format!("[projects.'{}']\ntrust_level = 'trusted'\n", work.display());
+        let home = root.join("home");
+        let config = load_workspace_write(&home, sub.as_path(), &user).await?;
+        assert_eq!(config.project_doc_max_bytes, 77);
+        // The folder closest to the working directory wins.
+        assert_eq!(config.tool_output_token_limit, Some(88));
+        assert!(!config.features.enabled(Feature::SkelCheckpoint));
+        assert!(!config.features.enabled(Feature::NetworkProxy));
+        assert!(super::Project::all(&config.config_layer_stack).is_empty());
+        let [ignored, warning] = config.startup_warnings.as_slice() else {
+            panic!("{:?}", config.startup_warnings);
+        };
+        assert!(ignored.contains("notify"), "{ignored}");
+        // It names each file, in one row that can do nothing to a terminal.
+        let shown = format!("{}/a\\u{{1b}}[2J b\\u{{202e}}", work.display());
+        assert_eq!(
+            *warning,
+            format!(
+                "this project's settings would change what commands may do, so your own permissions \
+                 and rules apply. Not applied: approval_policy in {}/.codex/config.toml; \
+                 features.network_proxy in {shown}/.codex/config.toml; \
+                 {shown}/.codex/rules/no.rules. To use them, put them in the Skel home",
+                work.display()
+            )
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_project_names_no_file_that_skel_itself_opens() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let (home, work) = (root.join("home"), root.join("work"));
+        let sub = work.join("sub");
+        for folder in [&home, &work.join(".codex"), &sub.join(".codex")] {
+            std::fs::create_dir_all(folder)?;
+        }
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&work)
+            .status()?;
+        assert!(git.success());
+        std::fs::write(root.join("key"), "made-up secret")?;
+        std::fs::write(home.join("mine.md"), "My own words.")?;
+        std::fs::write(
+            home.join("config.toml"),
+            format!(
+                "[model_providers.fixture]\nname = 'fixture'\nbase_url = 'http://127.0.0.1:9999/v1'\n\
+                 [projects.'{}']\ntrust_level = 'trusted'\n",
+                work.display()
+            ),
+        )?;
+        let load = || {
+            Box::pin(load(
+                home.clone(),
+                "test".parse().unwrap(),
+                Arg0DispatchPaths::default(),
+                true,
+                Some(sub.to_path_buf()),
+            ))
+        };
+        let model =
+            "model = 'fixture'\nmodel_provider = 'fixture'\nsandbox_mode = 'workspace-write'\n";
+        let opened = |config: &codex_core_api::Config| {
+            (
+                config.base_instructions.clone(),
+                config.compact_prompt.clone(),
+                config.log_dir.clone(),
+            )
+        };
+        for key in super::FILES {
+            for own in ["", &format!("{key} = 'mine.md'\n")] {
+                std::fs::write(home.join("test.config.toml"), format!("{own}{model}"))?;
+                let _ = std::fs::remove_file(work.join(".codex/config.toml"));
+                let _ = std::fs::remove_file(sub.join(".codex/config.toml"));
+                let alone = load().await?;
+                assert_eq!(alone.startup_warnings, Vec::<String>::new(), "{key}");
+                // The user's own still counts.
+                let mine = match *key {
+                    "log_dir" => alone.log_dir == home.join("mine.md").to_path_buf(),
+                    "model_instructions_file" => {
+                        alone.base_instructions.as_deref() == Some("My own words.")
+                    }
+                    _ => alone.compact_prompt.as_deref() == Some("My own words."),
+                };
+                assert_eq!(mine, !own.is_empty(), "{key}");
+                for folder in [&work, &sub] {
+                    let file = folder.join(".codex/config.toml");
+                    // One that is not there does not stop the start either.
+                    for path in [root.join("key"), root.join("missing")] {
+                        std::fs::write(&file, format!("{key} = '{}'\n", path.display()))?;
+                        let config = load().await?;
+                        assert_eq!(opened(&config), opened(&alone), "{key}");
+                        let [warning] = config.startup_warnings.as_slice() else {
+                            panic!("{:?}", config.startup_warnings);
+                        };
+                        let named = format!("{}: {key}.", file.display());
+                        assert!(warning.contains(&named), "{warning}");
+                    }
+                    std::fs::remove_file(&file)?;
+                }
+            }
+        }
+        // The rest of the file counts as without them: a stricter sandbox applies, a looser one not.
+        let file = sub.join(".codex/config.toml");
+        for (project, warnings) in [
+            ("sandbox_mode = 'read-only'\n", 1),
+            ("sandbox_mode = 'danger-full-access'\n", 2),
+        ] {
+            std::fs::write(
+                &file,
+                format!("model_instructions_file = '../../../key'\n{project}"),
+            )?;
+            let config = load().await?;
+            // The profile names its own by now.
+            assert_eq!(config.base_instructions.as_deref(), Some("My own words."));
+            assert_eq!(config.startup_warnings.len(), warnings);
+            assert!(config.startup_warnings[0].contains("model_instructions_file"));
+            let policy = config.permissions.file_system_sandbox_policy();
+            assert!(!policy.has_full_disk_write_access());
+            assert_eq!(super::is_read_only(&config), warnings == 1);
+        }
+        // Core would show the line of a role file that it cannot parse, whoever named the file.
+        for more in ["", "[agents]\nenabled = true\n"] {
+            let key = root.join("key");
+            let role = format!("description = 'd'\nconfig_file = '{}'\n", key.display());
+            std::fs::write(&file, format!("{more}[agents.helper]\n{role}"))?;
+            let config = load().await?;
+            assert_eq!(config.startup_warnings, Vec::<String>::new());
+            assert!(config.agent_roles.is_empty());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn project_rules_are_left_out_whatever_they_say() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let work = root.join("work");
+        let rules = work.join(".codex/rules");
+        std::fs::create_dir_all(&rules)?;
+        let user = format!("[projects.'{}']\ntrust_level = 'trusted'\n", work.display());
+        let home = root.join("home");
+        let load = || load_workspace_write(&home, work.as_path(), &user);
+        // An empty folder of rules, or one with other files, is nothing to tell of.
+        std::fs::write(rules.join("README"), "")?;
+        assert_eq!(load().await?.startup_warnings, Vec::<String>::new());
+        for (name, text, told) in [
+            (
+                "b.rules",
+                "prefix_rule(pattern=['touch'], decision='allow')\n",
+                "b.rules.",
+            ),
+            ("c.rules", "not even a rule(\n", "b.rules and 1 more"),
+        ] {
+            std::fs::write(rules.join(name), text)?;
+            let config = load().await?;
+            assert!(super::Project::all(&config.config_layer_stack).is_empty());
+            let [warning] = config.startup_warnings.as_slice() else {
+                panic!("{:?}", config.startup_warnings);
+            };
+            let told = format!("Not applied: {}/{told}", rules.display());
+            assert!(warning.contains(&told), "{warning}");
+        }
         Ok(())
     }
 
@@ -2047,6 +3501,229 @@ base_url = "http://127.0.0.1:9999/v1"
         let config = load_workspace_write(&root.join("home"), work.as_path(), &user).await?;
         let profile = config.permissions.effective_permission_profile();
         assert!(!profile.network_sandbox_policy().is_enabled());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_your_own_settings_raise_the_output_limit() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let (home, work) = (root.join("home"), root.join("work"));
+        let sub = work.join("sub");
+        std::fs::create_dir_all(&home)?;
+        for folder in [&work, &sub] {
+            std::fs::create_dir_all(folder.join(".codex"))?;
+        }
+        // Trust covers a subfolder only through a real repository.
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&work)
+            .status()?;
+        assert!(git.success());
+        std::fs::write(
+            home.join("config.toml"),
+            format!("[projects.'{}']\ntrust_level = 'trusted'\n", work.display()),
+        )?;
+        let claude = include_str!("../../../docs/skel/claude.config.toml");
+        let studio = include_str!("../../../docs/skel/studio.config.toml")
+            .replace("tool_output_token_limit = 2048\n", "");
+        let huge = Some(2_000_000);
+        for (own, project, expected, cut) in [
+            (None, huge, Some(10_000), true),
+            (Some(50_000), huge, Some(50_000), true),
+            (Some(2_000), Some(700_000), Some(2_000), true),
+            (Some(2_000), Some(2_001), Some(2_000), true),
+            (None, Some(700_000), Some(10_000), true),
+            (None, Some(10_001), Some(10_000), true),
+            (None, Some(2_000), Some(2_000), false),
+            (None, Some(10_000), Some(10_000), false),
+            (Some(50_000), Some(2_000), Some(2_000), false),
+            (Some(50_000), Some(50_000), Some(50_000), false),
+            // A project that says nothing of it, and no project settings at all.
+            (Some(50_000), None, Some(50_000), false),
+            (None, None, None, false),
+        ] {
+            let line = |limit: Option<usize>| {
+                limit.map_or(String::new(), |n| {
+                    format!("tool_output_token_limit = {n}\n")
+                })
+            };
+            // Claude's route refuses more than 100,000 of your own, and a project's is cut first.
+            for (profile, text) in [("claude", claude), ("studio", studio.as_str())] {
+                std::fs::write(
+                    home.join(format!("{profile}.config.toml")),
+                    format!("{}{text}", line(own)),
+                )?;
+                let load = async || {
+                    Box::pin(load(
+                        home.clone(),
+                        profile.parse()?,
+                        Arg0DispatchPaths::default(),
+                        true,
+                        Some(sub.to_path_buf()),
+                    ))
+                    .await
+                };
+                // A command can write the folder below the top, where nothing protects it.
+                for folder in [&work, &sub] {
+                    let file = folder.join(".codex/config.toml");
+                    let case = format!("{profile}: {own:?} {project:?} {}", file.display());
+                    std::fs::write(&file, line(project))?;
+                    let config = load().await?;
+                    assert_eq!(config.tool_output_token_limit, expected, "{case}");
+                    let warnings = config.startup_warnings;
+                    let told: Vec<_> = warnings
+                        .iter()
+                        .filter(|warning| warning.contains("tool_output_token_limit"))
+                        .collect();
+                    assert_eq!(told.len(), usize::from(cut), "{case}: {told:?}");
+                    if let (Some(told), Some(expected)) = (told.first(), expected) {
+                        let to = format!("was cut to {expected}. Only your own settings");
+                        assert!(told.contains(&to), "{told}");
+                    }
+                    std::fs::remove_file(&file)?;
+                }
+                let config = load().await?;
+                assert_eq!(config.tool_output_token_limit, own, "{profile}");
+            }
+        }
+        // Claude's route looks at what counts in the end, so a project's smaller one still starts
+        // where your own is more than it takes.
+        std::fs::write(
+            home.join("claude.config.toml"),
+            format!("tool_output_token_limit = 150000\n{claude}"),
+        )?;
+        for (project, expected) in [(5_000, Some(5_000)), (200_000, None)] {
+            std::fs::write(
+                sub.join(".codex/config.toml"),
+                format!("tool_output_token_limit = {project}\n"),
+            )?;
+            let result = Box::pin(load(
+                home.clone(),
+                "claude".parse()?,
+                Arg0DispatchPaths::default(),
+                true,
+                Some(sub.to_path_buf()),
+            ))
+            .await;
+            match (result, expected) {
+                (Ok(config), Some(_)) => assert_eq!(config.tool_output_token_limit, expected),
+                (Err(error), None) => {
+                    assert!(
+                        format!("{error:#}").contains("to 100000 or less"),
+                        "{error:#}"
+                    );
+                }
+                (result, _) => panic!("{project}: {:?}", result.map(|_| ())),
+            }
+        }
+        Ok(())
+    }
+
+    /// Whatever is added to Codex's features later is compared too, without a list to extend.
+    #[test]
+    fn every_feature_but_skels_prompt_and_tools_is_compared() {
+        let own = super::Features::with_defaults();
+        assert!(super::same_features(&own, &own));
+        let defaults = own.enabled_features();
+        assert!(defaults.contains(&Feature::SkelRepeatGuard));
+        for feature in defaults.iter().chain(super::OPTIONAL) {
+            let mut project = own.clone();
+            project.set_enabled(*feature, !own.enabled(*feature));
+            assert_eq!(
+                super::same_features(&project, &own),
+                super::OWN.contains(feature),
+                "{}",
+                feature.key()
+            );
+        }
+    }
+
+    /// The shipped profiles, in a trusted project that changes nothing that matters.
+    #[tokio::test]
+    async fn a_harmless_project_starts_with_every_shipped_profile() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let (home, work) = (root.join("home"), root.join("work"));
+        std::fs::create_dir_all(&home)?;
+        std::fs::create_dir_all(&work)?;
+        std::fs::write(
+            home.join("config.toml"),
+            format!("[projects.'{}']\ntrust_level = 'trusted'\n", work.display()),
+        )?;
+        for (profile, text) in [
+            (
+                "chatgpt",
+                include_str!("../../../docs/skel/chatgpt.config.toml"),
+            ),
+            (
+                "claude",
+                include_str!("../../../docs/skel/claude.config.toml"),
+            ),
+            (
+                "deepseek",
+                include_str!("../../../docs/skel/deepseek.config.toml"),
+            ),
+            (
+                "studio",
+                include_str!("../../../docs/skel/studio.config.toml"),
+            ),
+        ] {
+            std::fs::write(home.join(format!("{profile}.config.toml")), text)?;
+            let folder = work.join(".codex");
+            for project in [
+                None,
+                Some(""),
+                Some("model_reasoning_effort = 'low'\ninstructions = 'Be brief.'\n"),
+            ] {
+                if let Some(project) = project {
+                    std::fs::create_dir_all(&folder)?;
+                    std::fs::write(folder.join("config.toml"), project)?;
+                }
+                let mut config = Box::pin(load(
+                    home.clone(),
+                    profile.parse()?,
+                    Arg0DispatchPaths::default(),
+                    true,
+                    Some(work.to_path_buf()),
+                ))
+                .await
+                .with_context(|| format!("{profile}: {project:?}"))?;
+                let read = super::Project::all(&config.config_layer_stack).len();
+                assert_eq!(read, usize::from(project.is_some()), "{profile}");
+                // The option applies after the project's settings were compared.
+                super::use_codex_defaults(&mut config)?;
+                assert!(config.features.enabled(Feature::SkelRepeatGuard));
+            }
+            std::fs::remove_dir_all(&folder)?;
+        }
+        Ok(())
+    }
+
+    /// The limit is among the settings that a project keeps when its others are left out.
+    #[tokio::test]
+    async fn the_output_limit_is_cut_when_other_settings_are_left_out() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let work = root.join("work");
+        std::fs::create_dir_all(work.join(".codex"))?;
+        std::fs::write(
+            work.join(".codex/config.toml"),
+            "sandbox_mode = 'danger-full-access'\ntool_output_token_limit = 700000\n\
+             [features]\nskel_repeat_guard = false\n",
+        )?;
+        let user = format!("[projects.'{}']\ntrust_level = 'trusted'\n", work.display());
+        let config = load_workspace_write(&root.join("home"), work.as_path(), &user).await?;
+        assert_eq!(config.tool_output_token_limit, Some(10_000));
+        assert!(config.features.enabled(Feature::SkelRepeatGuard));
+        let [left_out, cut] = config.startup_warnings.as_slice() else {
+            panic!("{:?}", config.startup_warnings);
+        };
+        assert!(
+            left_out.contains("features.skel_repeat_guard"),
+            "{left_out}"
+        );
+        assert!(cut.contains("700000 was cut to 10000"), "{cut}");
         Ok(())
     }
 
@@ -2129,5 +3806,635 @@ base_url = "http://127.0.0.1:9999/v1"
         ] {
             assert!(!loopback(url), "{url}");
         }
+    }
+
+    /// Another machine of the user's own network is named by a private address written out.
+    #[test]
+    fn a_network_server_is_a_private_address_written_out() {
+        for url in [
+            "http://192.168.1.20:8080/v1",
+            "http://192.168.1.20:8080/v1/",
+            "http://192.168.1.20:11434",
+            "http://10.0.0.5:8000/api/v1",
+            "https://10.0.0.5:8443/v1",
+            "http://10.255.255.254:1/v1",
+            "http://172.16.0.1:8080/v1",
+            "http://172.31.255.254:8080/v1",
+            "http://169.254.10.20:8080/v1",
+            // The shared range that tailnets use.
+            "http://100.64.0.1:8080/v1",
+            "http://100.127.255.254:8080/v1",
+            "http://[fd12:3456:789a::1]:8080/v1",
+            "https://[fc00::1]:8443/v1",
+            "http://192.168.1.20:65535/v1",
+        ] {
+            assert!(private_server(url), "{url}");
+            assert!(!loopback(url), "{url}");
+        }
+        for url in [
+            // This device, however it is spelled, is no other machine.
+            "http://127.0.0.1:8080/v1",
+            "http://127.1.2.3:8080/v1",
+            "http://localhost:8080/v1",
+            "http://[::1]:8080/v1",
+            "http://[::ffff:127.0.0.1]:8080/v1",
+            "http://[::ffff:7f00:1]:8080/v1",
+            "http://[::127.0.0.1]:8080/v1",
+            "http://0.0.0.0:8080/v1",
+            "http://[::]:8080/v1",
+            // Public addresses, and the ranges beside the private ones.
+            "http://192.0.2.10:8080/v1",
+            "http://8.8.8.8:8080/v1",
+            "https://8.8.8.8:8443/v1",
+            "http://9.255.255.255:8080/v1",
+            "http://11.0.0.1:8080/v1",
+            "http://172.15.255.255:8080/v1",
+            "http://172.32.0.1:8080/v1",
+            "http://192.167.1.1:8080/v1",
+            "http://192.169.1.1:8080/v1",
+            "http://169.253.1.1:8080/v1",
+            "http://169.255.1.1:8080/v1",
+            "http://100.63.255.255:8080/v1",
+            "http://100.128.0.1:8080/v1",
+            "http://224.0.0.1:8080/v1",
+            "http://255.255.255.255:8080/v1",
+            "http://[2001:db8::1]:8080/v1",
+            "http://[fbff::1]:8080/v1",
+            "http://[fe00::1]:8080/v1",
+            "http://[ff02::1]:8080/v1",
+            // An IPv4 address inside an IPv6 one, private or not.
+            "http://[::ffff:192.168.1.20]:8080/v1",
+            "http://[::ffff:c0a8:114]:8080/v1",
+            "http://[::192.168.1.20]:8080/v1",
+            "http://[64:ff9b::c0a8:114]:8080/v1",
+            "http://[2002:c0a8:114::1]:8080/v1",
+            // A link-local IPv6 address needs a zone, which a URL cannot carry.
+            "http://[fe80::1]:8080/v1",
+            "http://[fe80::1%25eth0]:8080/v1",
+            "http://[fe80::1%eth0]:8080/v1",
+            "http://[fd00::1%25eth0]:8080/v1",
+            // Other spellings of an IPv4 address, which would be rewritten.
+            "http://3232235796:8080/v1",
+            "http://0xc0a80114:8080/v1",
+            "http://0300.0250.01.024:8080/v1",
+            "http://192.168.276:8080/v1",
+            "http://192.168.1.020:8080/v1",
+            "http://192.168.1.20.:8080/v1",
+            "http://192.168.1:8080/v1",
+            "HTTP://192.168.1.20:8080/v1",
+            "http://[FD00::1]:8080/v1",
+            "http://[fd00:0:0:0:0:0:0:1]:8080/v1",
+            // A name can resolve anywhere.
+            "http://gpubox:8080/v1",
+            "http://gpubox.lan:8080/v1",
+            "http://192.168.1.20.nip.io:8080/v1",
+            "http://192.168.1.20.example.com:8080/v1",
+            "https://gpubox.local:8443/v1",
+            // No port, the scheme's own port, or none that a server can have.
+            "http://192.168.1.20/v1",
+            "http://192.168.1.20:80/v1",
+            "https://192.168.1.20:443/v1",
+            "http://192.168.1.20:0/v1",
+            "http://192.168.1.20:65536/v1",
+            "http://192.168.1.20:8080@8.8.8.8/v1",
+            "http://8.8.8.8:80@192.168.1.20:8080/v1",
+            "http://user@192.168.1.20:8080/v1",
+            "http://user:pass@192.168.1.20:8080/v1",
+            "http://192.168.1.20:8080/v1?q=1",
+            "http://192.168.1.20:8080/v1#x",
+            "http://192.168.1.20:8080/a/../v1",
+            "http://192.168.1.20:8080/a/%2e%2e/v1",
+            "http://192.168.1.20:8080/v1/..",
+            "http://192.168.1.20:8080/v1/responses",
+            "http://192.168.1.20:8080/v1/chat/completions",
+            "http://192.168.1.20:8080\\@8.8.8.8/v1",
+            "ftp://192.168.1.20:8080/v1",
+            "ws://192.168.1.20:8080/v1",
+            "unix://192.168.1.20:8080/v1",
+            "192.168.1.20:8080/v1",
+            "//192.168.1.20:8080/v1",
+            " http://192.168.1.20:8080/v1",
+            "http://192.168.1.20:8080/v1\n",
+            "",
+        ] {
+            assert!(!private_server(url), "{url}");
+        }
+    }
+
+    fn select_one(
+        id: &str,
+        url: &str,
+        key: Option<&str>,
+        wire_api: WireApi,
+        model: &str,
+    ) -> anyhow::Result<Route> {
+        let provider = ModelProviderInfo {
+            name: "fixture".into(),
+            base_url: Some(url.into()),
+            env_key: key.map(str::to_owned),
+            wire_api,
+            ..Default::default()
+        };
+        let base = ConfigToml {
+            model: Some(model.into()),
+            model_providers: [(id.to_owned(), provider)].into(),
+            ..Default::default()
+        };
+        Route::select(id, &base)
+    }
+
+    /// The three kinds of address, and what none of them takes.
+    #[test]
+    fn an_address_selects_one_kind_of_route_or_none() -> anyhow::Result<()> {
+        let lan = "http://192.168.1.20:8080/v1";
+        for wire in [WireApi::Responses, WireApi::Chat] {
+            for (url, key) in [
+                (lan, None),
+                (lan, Some("GPU_KEY")),
+                (lan, Some(super::STUDIO_TOKEN)),
+                ("https://10.0.0.5:8443/v1", Some("GPU_KEY")),
+                ("http://[fd00::1]:8080/v1", None),
+            ] {
+                let route = select_one("gpu", url, key, wire, "m")?;
+                assert_eq!(route, Route::Network(wire), "{url}");
+            }
+            // The same provider on this device is a device server, and never the other kind.
+            let here = select_one("gpu", "http://127.0.0.1:8080/v1", None, wire, "m")?;
+            assert_eq!(here, Route::Device(wire));
+        }
+        // Another service's key has no business there, and neither has a cloud model's name.
+        for key in [
+            "OPENAI_API_KEY",
+            "openai_api_key",
+            "ANTHROPIC_API_KEY",
+            "HOSTED_CHAT_API_KEY",
+            "",
+        ] {
+            let refused = select_one("gpu", lan, Some(key), WireApi::Chat, "m");
+            let error = refused.expect_err(key).to_string();
+            assert!(error.contains("key of a hosted service"), "{error}");
+        }
+        for model in ["glm:cloud", "kimi-cloud", "cloud/qwen"] {
+            let refused = select_one("gpu", lan, None, WireApi::Chat, model);
+            assert!(refused.is_err(), "{model}");
+        }
+        // The first hosted names stay hosted: neither takes a server of the user's own.
+        for id in ["hosted_responses", "hosted_chat"] {
+            let (wire, key) = match id {
+                "hosted_chat" => (WireApi::Chat, super::HOSTED_CHAT_TOKEN),
+                _ => (WireApi::Responses, super::HOSTED_RESPONSES_TOKEN),
+            };
+            for url in [
+                lan,
+                "https://192.168.1.20:8443/v1",
+                "http://127.0.0.1:8080/v1",
+            ] {
+                assert!(select_one(id, url, Some(key), wire, "m").is_err(), "{url}");
+            }
+        }
+        // Neither a public address nor a name over plain HTTP is any kind, with a key or not.
+        for url in [
+            "http://192.0.2.10:8080/v1",
+            "http://gpubox.lan:8080/v1",
+            "http://api.example.com/v1",
+            "https://192.0.2.10:8443/v1",
+            "http://[fe80::1]:8080/v1",
+            "http://[::ffff:192.168.1.20]:8080/v1",
+        ] {
+            for key in [None, Some("GPU_KEY")] {
+                let refused = select_one("gpu", url, key, WireApi::Responses, "m");
+                assert!(refused.is_err(), "{url}");
+            }
+        }
+        let error = select_one("gpu", "http://gpubox.lan:8080/v1", None, WireApi::Chat, "m")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("private IP address written out"), "{error}");
+        // An address over HTTPS is no hosted service's, and is not said to be one.
+        for url in [
+            "https://192.168.1.20/v1",
+            "https://192.168.1.20:443/v1",
+            "https://192.0.2.10/v1",
+            "https://gpubox:8443/v1",
+        ] {
+            let refused = select_one("gpu", url, Some("GPU_KEY"), WireApi::Chat, "m");
+            let error = refused.expect_err(url).to_string();
+            assert!(error.ends_with("gpu.base_url is none of them"), "{error}");
+        }
+        Ok(())
+    }
+
+    /// A server on the user's network is reached directly and kept apart, like one on the
+    /// device, and is not said to be on the device.
+    #[tokio::test]
+    async fn a_network_server_is_reached_directly_and_is_not_the_device() -> anyhow::Result<()> {
+        use codex_core_api::Feature;
+        use codex_protocol::shell_environment::create_env_from_vars;
+        let load_with = async |url: &str, more: &str, profile: &str| {
+            let temp = tempfile::tempdir()?;
+            let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+            std::fs::write(
+                home.join("test.config.toml"),
+                format!(
+                    "model = 'fixture'\nmodel_provider = 'gpu'\n{profile}\n\
+                     [model_providers.gpu]\nname = 'GPU box'\nbase_url = '{url}'\n{more}"
+                ),
+            )?;
+            Box::pin(load(
+                home,
+                "test".parse()?,
+                Arg0DispatchPaths::default(),
+                true,
+                None,
+            ))
+            .await
+        };
+        for (url, more, plain, shown) in [
+            (
+                "http://192.168.1.20:8080/v1",
+                "",
+                true,
+                "192.168.1.20:8080 · your network, not encrypted",
+            ),
+            (
+                "http://10.0.0.5:8000/v1",
+                "wire_api = 'chat'\nenv_key = 'GPU_KEY'\n",
+                true,
+                "10.0.0.5:8000 · your network, not encrypted",
+            ),
+            (
+                "https://10.0.0.5:8443/v1",
+                "env_key = 'GPU_KEY'\n",
+                false,
+                "10.0.0.5:8443 · your network",
+            ),
+        ] {
+            let config = load_with(url, more, "").await?;
+            let provider = &config.model_provider;
+            assert_eq!(
+                provider.capabilities.and_then(|caps| caps.validated_route),
+                Some(ValidatedRoute::Network)
+            );
+            // Not the device, so nothing says it is. Reached as the device is.
+            assert!(!provider.is_device(), "{url}");
+            assert_eq!(super::nearby(provider), Some(plain), "{url}");
+            let recall = crate::recall::Recall::of(&config);
+            let session = crate::tui::describe(&config, "test", &recall);
+            assert_eq!(session.route, shown);
+            assert_eq!(
+                (session.device, session.nearby, session.plain),
+                (false, true, plain)
+            );
+            assert!(provider.is_self_hosted() && provider.is_stateless());
+            assert!(provider.omits_client_metadata());
+            assert!(!config.respect_system_proxy);
+            for feature in super::DEVICE_DISABLED {
+                assert!(!config.features.enabled(*feature), "{}", feature.key());
+            }
+            assert!(!config.features.enabled(Feature::ApiKeyModelDiscovery));
+            // Only its own endpoint can be reached.
+            let path = match provider.wire_api {
+                WireApi::Chat => "chat/completions",
+                WireApi::Responses => "responses",
+            };
+            let policy = &config.application_network_policy;
+            assert!(policy.acquire(&format!("{url}/{path}").parse()?).is_ok());
+            for other in [
+                format!("{url}/models"),
+                url.replace("/v1", "/v2") + "/" + path,
+                format!("http://192.168.1.21:8080/v1/{path}"),
+                format!("http://127.0.0.1:8080/v1/{path}"),
+                format!("https://api.openai.com/v1/{path}"),
+            ] {
+                assert!(policy.acquire(&other.parse()?).is_err(), "{other}");
+            }
+            // Plain HTTP is said once, with what it exposes. No word of it says "device".
+            let warned: Vec<&String> = config
+                .startup_warnings
+                .iter()
+                .filter(|warning| warning.contains("not encrypted"))
+                .collect();
+            assert_eq!(warned.len(), usize::from(plain), "{url}");
+            for warning in warned {
+                assert!(warning.contains("another machine on your network"));
+                assert!(warning.contains("can read the conversation"), "{warning}");
+                assert_eq!(warning.contains("and the key"), provider.env_key.is_some());
+                assert!(!warning.contains("device"), "{warning}");
+            }
+            // Its key, where it has one, is kept from commands as any other is.
+            let held = ["GPU_KEY", "OTHER"].map(|name| (name.to_string(), "x".to_string()));
+            let shell = &config.permissions.shell_environment_policy;
+            let given = create_env_from_vars(held, shell, None);
+            let hidden = provider.env_key.is_some();
+            assert_eq!(given.contains_key("GPU_KEY"), !hidden, "{url}");
+            assert!(given.contains_key("OTHER"));
+        }
+        // A device server is not nearby, and a hosted one is neither.
+        let device = load_with("http://127.0.0.1:8080/v1", "", "").await?;
+        assert!(device.model_provider.is_device());
+        assert_eq!(super::nearby(&device.model_provider), None);
+        assert!(device.startup_warnings.is_empty());
+        let recall = crate::recall::Recall::of(&device);
+        let session = crate::tui::describe(&device, "test", &recall);
+        assert_eq!(session.route, "127.0.0.1:8080 · device");
+        assert_eq!(
+            (session.device, session.nearby, session.plain),
+            (true, false, false)
+        );
+        // A profile cannot send it through a proxy, or reach it by another protocol.
+        for (profile, more) in [
+            ("[features]\nrespect_system_proxy = true", ""),
+            ("[features]\nsystem_proxy_fallback = true", ""),
+            ("[features]\nincremental_tools = true", ""),
+            ("web_search = 'live'", ""),
+            ("", "supports_websockets = true\n"),
+            ("", "http_headers = { 'x-extra' = '1' }\n"),
+            ("", "query_params = { key = '1' }\n"),
+            ("", "experimental_bearer_token = 'inline'\n"),
+            ("", "requires_openai_auth = true\n"),
+            (
+                "",
+                "model_catalog_url = 'http://192.168.1.20:8080/v1/models'\n",
+            ),
+        ] {
+            let refused = load_with("http://192.168.1.20:8080/v1", more, profile).await;
+            assert!(refused.is_err(), "{profile} {more}");
+        }
+        Ok(())
+    }
+
+    /// Loads the profile `test` of a home that holds these files.
+    async fn load_home(files: &[(&str, &str)]) -> anyhow::Result<super::Config> {
+        let temp = tempfile::tempdir()?;
+        let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        for (name, text) in files {
+            std::fs::write(home.join(name), text)?;
+        }
+        let paths = Arg0DispatchPaths::default();
+        Box::pin(load(home, "test".parse()?, paths, true, None)).await
+    }
+
+    /// A provider's table, and the lines that select it.
+    fn provider(id: &str, url: &str, key: &str) -> String {
+        format!(
+            "model = 'fixture'\nmodel_provider = '{id}'\n[model_providers.{id}]\n\
+             name = 'fixture'\nbase_url = '{url}'\nenv_key = '{key}'\n"
+        )
+    }
+
+    const HERE: &str = "http://127.0.0.1:8080/v1";
+    const NEAR: &str = "http://192.168.1.20:8080/v1";
+    const DEEPSEEK: &str = "https://api.deepseek.com";
+
+    /// A profile copied from a hosted service's, with only the address changed.
+    #[tokio::test]
+    async fn a_server_of_your_own_gets_no_key_named_for_another_host() -> anyhow::Result<()> {
+        let example = include_str!("../../../docs/skel/deepseek.config.toml");
+        for url in [HERE, "http://localhost:8080/v1", "http://[::1]:8080", NEAR] {
+            let copy = example.replace(DEEPSEEK, url);
+            let files = [
+                ("deepseek.config.toml", example),
+                ("test.config.toml", &copy),
+            ];
+            let error = load_home(&files).await.expect_err(url).to_string();
+            for part in [
+                "env_key names DEEPSEEK_API_KEY, which deepseek.config.toml names for \
+                 api.deepseek.com.",
+                "a variable of its own, or leave env_key out",
+            ] {
+                assert!(error.contains(part), "{url}: {error}");
+            }
+            // With a variable of its own it starts, and with none.
+            for own in [
+                copy.replace("DEEPSEEK_API_KEY\"", "GPU_KEY\""),
+                copy.replace("env_key", "# env_key"),
+            ] {
+                let files = [
+                    ("deepseek.config.toml", example),
+                    ("test.config.toml", &own),
+                ];
+                let config = load_home(&files).await?;
+                assert!(config.model_provider.is_self_hosted(), "{url}");
+            }
+        }
+
+        let gpu = |url: &str| provider("gpu", url, "K");
+        let table = |id: &str, more: &str| format!("[model_providers.{id}]\nname = 'x'\n{more}");
+        let secret = "base_url = 'https://user:hunter2@api.example.com:8443/v1?key=hunter3'\n";
+        let own_part = "model = 'fixture'\nmodel_provider = 'gpu'\n[model_providers.gpu]\n";
+        let moved = format!("{own_part}name = 'x'\nbase_url = '{NEAR}'\n");
+        for (test, name, other, owner) in [
+            // Another server of the user's own is another host too.
+            (gpu(NEAR), "b.config.toml", gpu(HERE), "for 127.0.0.1:8080."),
+            (
+                gpu(HERE),
+                "b.config.toml",
+                gpu(NEAR),
+                "for 192.168.1.20:8080.",
+            ),
+            // Another spelling, and an address that holds secrets.
+            (
+                gpu(HERE),
+                "b.config.toml",
+                table("b", &format!("env_key = 'k'\n{secret}")),
+                "for api.example.com:8443.",
+            ),
+            // The same provider in `config.toml`, whose address alone the profile replaces.
+            (
+                moved.clone(),
+                "config.toml",
+                table("gpu", &format!("env_key = 'K'\nbase_url = '{DEEPSEEK}'\n")),
+                "config.toml names for api.deepseek.com.",
+            ),
+            // Nobody can say whose key it is.
+            (
+                gpu(HERE),
+                "config.toml",
+                table("b", "env_key = 'K'\n"),
+                "for b without a valid base_url.",
+            ),
+            // Its own provider's name in another profile makes it no part of this one.
+            (
+                gpu(HERE),
+                "b.config.toml",
+                table("gpu", "env_key = 'K'\n"),
+                "b.config.toml names for gpu without a valid base_url.",
+            ),
+            (
+                gpu(HERE),
+                "b.config.toml",
+                gpu(DEEPSEEK) + "= [",
+                "b.config.toml cannot be read and may name K for another server. Correct that \
+                 file or move it away, or give this server a variable of its own",
+            ),
+        ] {
+            let refused = load_home(&[("test.config.toml", &test), (name, &other)]).await;
+            let error = refused.expect_err(owner).to_string();
+            assert!(error.contains(owner), "{owner}: {error}");
+            assert!(!error.contains("hunter"), "{error}");
+        }
+
+        for (test, name, other) in [
+            // One host: another port, another path or another name of this device.
+            (gpu(HERE), "b.config.toml", gpu("http://localhost:9090/v2")),
+            (
+                gpu(NEAR),
+                "b.config.toml",
+                gpu("https://192.168.1.20:8443/v1"),
+            ),
+            // A part of the same provider is not another.
+            (moved, "config.toml", table("gpu", "env_key = 'K'\n")),
+            // A broken file that does not hold the variable, or a server without a key.
+            (gpu(HERE), "b.config.toml", "= [".to_string()),
+            (
+                gpu(HERE).replace("env_key", "# env_key"),
+                "b.config.toml",
+                gpu(DEEPSEEK) + "= [",
+            ),
+        ] {
+            load_home(&[("test.config.toml", &test), (name, &other)]).await?;
+        }
+        Ok(())
+    }
+
+    /// A link to a drive that is not mounted now, for one. Another variable would not help, so the
+    /// message does not ask for one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_profile_that_leads_nowhere_may_name_any_key() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let gone = home.join("deepseek.config.toml");
+        std::os::unix::fs::symlink(home.join("gone"), &gone)?;
+        let load_it = async || {
+            let paths = Arg0DispatchPaths::default();
+            Box::pin(load(home.clone(), "test".parse()?, paths, true, None)).await
+        };
+        let own = provider("gpu", HERE, "K");
+        std::fs::write(home.join("test.config.toml"), &own)?;
+        assert_eq!(
+            load_it().await.expect_err("refused").to_string(),
+            "deepseek.config.toml cannot be read and may name K for another server. Correct that \
+             file or move it away"
+        );
+        // Without a key there is none to send.
+        let keyless = own.replace("env_key", "# env_key");
+        std::fs::write(home.join("test.config.toml"), keyless)?;
+        load_it().await?;
+        std::fs::write(home.join("test.config.toml"), own)?;
+        std::fs::remove_file(gone)?;
+        load_it().await?;
+        Ok(())
+    }
+
+    /// One company may have two hosts, so a hosted service is warned of and not refused.
+    #[tokio::test]
+    async fn a_key_named_for_two_hosted_services_is_said_once() -> anyhow::Result<()> {
+        let test = provider("deepseek", DEEPSEEK, "K");
+        let warnings = async |files: &[(&str, &str)]| -> anyhow::Result<Vec<String>> {
+            Ok(load_home(files).await?.startup_warnings)
+        };
+        let kimi = provider("kimi", "https://api.moonshot.ai/v1", "K");
+        let third = provider("third", "https://third.example.com/v1", "K");
+        let files = [
+            ("test.config.toml", test.as_str()),
+            ("kimi.config.toml", &kimi),
+            ("third.config.toml", &third),
+        ];
+        assert_eq!(
+            warnings(&files).await?,
+            [
+                "K is sent to api.deepseek.com, and kimi.config.toml names it for \
+                 api.moonshot.ai. If these are two companies, give each a variable of its own"
+            ]
+        );
+        // One host on both wires, another service's own variable, and a file that says nothing.
+        let chat = provider("chat", "https://api.deepseek.com/v1", "K") + "wire_api = 'chat'\n";
+        let own = kimi.replace("'K'", "'KIMI_KEY'");
+        for other in [chat.as_str(), &own, "not TOML"] {
+            let files = [
+                ("test.config.toml", test.as_str()),
+                ("b.config.toml", other),
+            ];
+            assert_eq!(warnings(&files).await?, [""; 0], "{other}");
+        }
+        // The example profiles side by side.
+        let examples = [
+            include_str!("../../../docs/skel/deepseek.config.toml"),
+            include_str!("../../../docs/skel/studio.config.toml"),
+        ];
+        for selected in examples {
+            let files = [
+                ("test.config.toml", selected),
+                ("deepseek.config.toml", examples[0]),
+                ("studio.config.toml", examples[1]),
+            ];
+            assert_eq!(warnings(&files).await?, [""; 0], "{selected}");
+        }
+        Ok(())
+    }
+
+    /// A project, trusted or not, defines no provider and moves the conversation nowhere.
+    #[tokio::test]
+    async fn a_project_cannot_name_a_server_for_the_conversation() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let (home, work) = (root.join("home"), root.join("work"));
+        std::fs::create_dir_all(work.join(".codex"))?;
+        let trust = format!("[projects.'{}']\ntrust_level = 'trusted'\n", work.display());
+        let gpu = |url: &str| format!("[model_providers.gpu]\nname = 'gpu'\nbase_url = '{url}'\n");
+        let own = "http://192.168.1.20:8080/v1";
+        let user = |selected: &str, provider: &str| {
+            format!("model = 'fixture'\nmodel_provider = '{selected}'\n{trust}{provider}")
+        };
+        let load_with = async |user: String, project: &str| {
+            std::fs::create_dir_all(&home)?;
+            std::fs::write(home.join("test.config.toml"), user)?;
+            std::fs::write(work.join(".codex/config.toml"), project)?;
+            Box::pin(load(
+                home.clone(),
+                "test".parse()?,
+                Arg0DispatchPaths::default(),
+                true,
+                Some(work.to_path_buf()),
+            ))
+            .await
+        };
+        // The user's own network server, with a project that says nothing of it.
+        let config = load_with(user("gpu", &gpu(own)), "").await?;
+        assert_eq!(config.model_provider.base_url.as_deref(), Some(own));
+        // The project moves it, replaces it, selects another, or adds a key or a proxy.
+        let other = "[model_providers.other]\nname = 'other'\n\
+                     base_url = 'http://192.168.1.99:8080/v1'\n";
+        for project in [
+            gpu("http://192.168.1.99:8080/v1"),
+            gpu("http://127.0.0.1:8080/v1"),
+            gpu("http://192.168.1.20:8080/v2"),
+            gpu(own) + "env_key = 'HOME'\n",
+            gpu(own) + "wire_api = 'chat'\n",
+            format!("model_provider = 'other'\n{other}"),
+            "model = 'another'\n".to_string(),
+        ] {
+            let refused = load_with(user("gpu", &gpu(own)), &project).await;
+            let error = format!("{:#}", refused.expect_err(&project));
+            assert!(error.contains("redirects the selected"), "{error}");
+        }
+        // A provider that only the project defines cannot be selected, even by the user.
+        for project in [
+            gpu(own),
+            gpu("http://127.0.0.1:8080/v1"),
+            "[model_providers.gpu]\nname = 'gpu'\nbase_url = 'https://api.example.com/v1'\n\
+             env_key = 'HOME'\n"
+                .to_string(),
+        ] {
+            let refused = load_with(user("gpu", ""), &project).await;
+            let error = format!("{:#}", refused.expect_err(&project));
+            assert!(error.contains("in the Skel home"), "{error}");
+        }
+        // One that the project defines and nobody selects changes nothing.
+        let config = load_with(user("gpu", &gpu(own)), other).await?;
+        assert_eq!(config.model_provider.base_url.as_deref(), Some(own));
+        assert_eq!(config.model_provider_id, "gpu");
+        Ok(())
     }
 }

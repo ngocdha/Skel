@@ -287,6 +287,7 @@ async fn run_remote_compact_task_inner(
             // Pre-turn failures are reported by run_turn after preserving the incoming prompt.
             if !matches!(phase, CompactionPhase::PreTurn) {
                 let event = EventMsg::Error(terminal_error_event(
+                    turn_context,
                     &err,
                     Some("Error running remote compact task".to_string()),
                 ));
@@ -335,6 +336,7 @@ async fn run_remote_compaction_request_v2(
                     reasoning_effort: effort,
                     reasoning_summary: settings.reasoning_summary,
                     service_tier: settings.service_tier.clone(),
+                    group_checked: false,
                 },
                 responses_metadata,
                 &trace,
@@ -374,6 +376,7 @@ async fn run_remote_compaction_request_v2(
                     .await,
                 reasoning_summary: settings.reasoning_summary,
                 service_tier: step_context.settings.service_tier.clone(),
+                group_checked: false,
             },
             responses_metadata,
             &trace,

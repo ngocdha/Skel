@@ -32,7 +32,7 @@ themselves. Add `--offline` to any command once the crates are downloaded.
 - **Git.**
 - **For the suite and the scripts:** Python 3.11 or later, a POSIX shell and
   the OpenSSL command line tool.
-  [Verify without a model](README.md#verify-without-a-model) lists what each
+  [Verify without a model](testing.md#verify-without-a-model) lists what each
   fixture uses.
 - **To run Skel on Linux:** bubblewrap with unprivileged user namespaces
   allowed. CI also installs `ripgrep` and `zsh` for the suite.
@@ -42,8 +42,8 @@ themselves. Add `--offline` to any command once the crates are downloaded.
 | Target | Status |
 | --- | --- |
 | `aarch64-apple-darwin` | Built and tested on an M4 Mac, including live repairs. |
-| `x86_64-unknown-linux-gnu` | Built and tested by [CI](README.md#linux-ci) on Ubuntu 24.04 with glibc, dynamically linked. |
-| `aarch64-unknown-linux-gnu` | The suite [passed once](README.md#phase-4-qualification) in an Ubuntu 24.04 container. No CI and no live trial. |
+| `x86_64-unknown-linux-gnu` | Built and tested by [CI](testing.md#linux-ci) on Ubuntu 24.04 with glibc, dynamically linked. |
+| `aarch64-unknown-linux-gnu` | The suite [passed once](phase-4.md#phase-4-qualification) in an Ubuntu 24.04 container. No CI and no live trial. |
 | Windows, musl | Not built or tested. |
 
 Each command builds for the host only. Nothing here cross-compiles.
@@ -98,7 +98,7 @@ reports them. It lists licenses and does not copy their texts.
 - `--binary PATH` packs an existing build of the same commit and skips the
   build. CI uses it to pack the binary it has just tested.
 
-Starting the [release workflow](README.md#linux-ci) by hand builds the release
+Starting the [release workflow](testing.md#linux-ci) by hand builds the release
 binary, packs it and attaches the archive to the run as `skel-linux-x86_64`.
 
 ## Install
@@ -150,7 +150,7 @@ python3 scripts/report_skel_build.py --rebuild --binary codex-rs/target/release/
   adds an archive's size.
 - `--out FILE` keeps the numbers as JSON and adds to a file that exists.
 
-The [Linux workflow](README.md#linux-ci) puts the report in each run's
+The [Linux workflow](testing.md#linux-ci) puts the report in each run's
 summary. Runs on pull requests measure the suite's unoptimized build. The
 release workflow measures the release binary and attaches the numbers as
 `skel-linux-x86_64-build-report`.
@@ -195,3 +195,11 @@ Nothing below needs this repository's CI or its maintainer.
   `(cherry picked from commit ...)`, so `git log --grep 'cherry picked'`
   lists those. A fix ported in part or by hand names its upstream commit in
   the message instead.
+
+  Fixes to MCP can be skipped while Skel clears every MCP server
+  (`codex-rs/skel/src/config.rs`). Port them first if that changes.
+
+  Skel has removed some upstream files, such as the stores for goals, logs, memories and
+  the message queue in `codex-rs/state`. A cherry-pick that changes one stops with
+  "deleted by us": keep it deleted with `git rm FILE` and port the rest. If the fix is
+  also needed in code that stayed, port that part by hand.

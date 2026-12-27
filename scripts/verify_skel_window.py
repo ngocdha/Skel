@@ -16,13 +16,14 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 
 import verify_skel_tui as tui
 from verify_skel_tui import ESCALATED, alive, call, require, run
 
-HELLO = {"hello": {"window": 1, "version": "test"}}
+HELLO = {"hello": {"window": 2, "version": "test"}}
 # The window takes these on a thread of its own, and what it starts inherits that they are blocked.
 BLOCKED = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
 WAIT = "echo $$ > {0}.pid; echo ticking; exec sleep 60"
@@ -160,7 +161,7 @@ def made(engine, name):
 
 def said_hello(start):
     e = start(["Hi."], hello=None)
-    e.say({"hello": {"window": 2, "version": "9"}})
+    e.say({"hello": {"window": 1, "version": "9"}})
     over = e.until("over")
     require("not of the same version" in over["error"], over)
     e.ends(1)
@@ -183,16 +184,23 @@ def looks(start):
         'model = "m"\nmodel_provider = "own"\n[model_providers.own]\nname = "own"\n'
         'base_url = "http://127.0.0.1:1/v1"\nwire_api = "responses"\nenv_key = "NO_SUCH_KEY"\n'
     )
-    (home / "claude.config.toml").write_text('model = "m"\n')
+    # The provider says what is to be confirmed, and the file's name does not.
+    (home / "claude.config.toml").write_text((home / "freehand.config.toml").read_text())
+    guide = Path(__file__).resolve().parents[1] / "docs/skel"
+    for name, source in (("opus", "claude"), ("plan", "chatgpt")):
+        text = (guide / f"{source}.config.toml").read_text()
+        (home / f"{name}.config.toml").write_text(text)
     (home / "folder.config.toml").mkdir()
     e.say({"look": {"folder": None, "most": 5}})
     own = e.until("home")
     names = [profile["name"] for profile in own["profiles"]]
-    require(names == ["broken", "claude", "freehand", "keyed"], names)
-    broken, claude, freehand, _ = own["profiles"]
+    require(names == ["broken", "claude", "freehand", "keyed", "opus", "plan"], names)
+    broken, claude, freehand, _, opus, plan = own["profiles"]
     require(broken["fault"] and not freehand["fault"], own)
     require(freehand["model"] == "fixture-model", freehand)
-    require(claude["confirms"] == "team_credits", claude)
+    require(claude["confirms"] == "nothing", claude)
+    require(opus["confirms"] == "team_credits", opus)
+    require(plan["confirms"] == "chatgpt_account", plan)
     require(own["sessions"] == [] and not own["more"], own)
     e.say({"check": {"profile": "keyed"}})
     e.say({"check": {"profile": "freehand"}})
@@ -221,6 +229,25 @@ def looks(start):
     require(third.until("home")["sessions"] == [], "a session of another folder")
     third.say({"look": {"folder": None, "most": 5}})
     require(not third.until("home")["sessions"][0]["busy"], "it is over")
+
+
+def project(start):
+    """The window gets the warning of the start, and the session keeps the user's permissions."""
+    e = start(["Done."])
+    (e.cwd / ".codex").mkdir()
+    settings = 'approval_policy = "never"\nmodel_instructions_file = "/nowhere"\n'
+    (e.cwd / ".codex/config.toml").write_text(settings)
+    session = e.open()
+    told = [note for note in session["notes"] if "Not applied: approval_policy" in note]
+    require(len(told) == 1 and session["approvals"] == "on-request", session)
+    ignored = [note for note in session["notes"] if ": model_instructions_file." in note]
+    require(len(ignored) == 1, session)
+    e.do({"say": "hello"})
+    e.until("turn_ended")
+    require(not e.sent("warning"), "told twice")
+    e.do("quit")
+    e.until("over")
+    e.ends(0)
 
 
 def turn(start):
@@ -417,6 +444,7 @@ def killed(start):
 CASES = {
     "hello": said_hello,
     "looks": looks,
+    "project": project,
     "turn": turn,
     "approvals": approvals,
     "stops": stops,
@@ -441,38 +469,50 @@ STANDINGS = {
 def accounts(binary):
     from verify_skel_claude import configure
 
-    for case, (kind, words) in STANDINGS.items():
+    # One profile is called after the program and one is not. The provider is the same.
+    for (case, (kind, words)), name in product(STANDINGS.items(), ("claude", "work")):
         with tui.tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             root = Path(tmp).resolve()
             cwd, env = configure(root, False)
+            (root / "home/claude.config.toml").rename(root / f"home/{name}.config.toml")
             env["SKEL_FIXTURE_CASE"] = case
             (root / "env.json").write_text(json.dumps(env))
             e = Engine(binary, root, SimpleNamespace(requests=[]), cwd=cwd)
-            e.say({"check": {"profile": "claude"}})
+            e.say({"look": {"folder": None, "most": 1}})
+            [profile] = e.until("home")["profiles"]
+            require((profile["name"], profile["confirms"]) == (name, "team_credits"), profile)
+            e.say({"check": {"profile": name}})
             own = e.until("standing", timeout=60)["standing"]
             require(kind in own and words in json.dumps(own), (case, own))
             require("example.invalid" not in json.dumps(own), "it names the account")
             # Without the person's word there is no session, whatever the account is.
-            e.say({"open": {"profile": "claude", "folder": str(cwd), "resume": None,
+            starts = (root / "tmp/fixture-starts").read_text()
+            e.say({"open": {"profile": name, "folder": str(cwd), "resume": None,
                             "team_credits_disabled": False, "chatgpt_account": None}})
             error = e.until("over")["error"]
             require("--verified-credits-disabled" in error, (case, error))
+            require((root / "tmp/fixture-starts").read_text() == starts, "it started one")
+            require(not (root / "home/sessions").exists(), "it began a session")
             e.close()
-            print(json.dumps({"account": case, "told": kind}), flush=True)
-    for case, kind in (("credits_on", "credits_on"), ("no_plan", "wrong_account")):
+            told = {"account": case, "profile": name, "told": kind}
+            print(json.dumps(told), flush=True)
+    first = (("credits_on", "credits_on"), ("no_plan", "wrong_account"))
+    for (case, kind), name in product(first, ("claude", "work")):
         with tui.tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             root = Path(tmp).resolve()
             cwd, env = configure(root, False)
+            (root / "home/claude.config.toml").rename(root / f"home/{name}.config.toml")
             env["SKEL_FIXTURE_CASE"] = case
             (root / "env.json").write_text(json.dumps(env))
             e = Engine(binary, root, SimpleNamespace(requests=[]), cwd=cwd)
-            e.open(profile="claude", team_credits_disabled=True)
+            e.open(profile=name, team_credits_disabled=True)
             e.do({"say": "hi"})
-            own = e.until("standing", timeout=60)["standing"]
-            require(kind in own, (case, own))
+            told = e.until("standing", timeout=60)
+            require(told["profile"] == name and kind in told["standing"], (case, told))
             require(not (root / "tmp/fixture-requests").exists(), "it asked a model")
             e.close()
-            print(json.dumps({"account": case, "told": kind, "at": "the first message"}), flush=True)
+            told = {"account": case, "profile": name, "told": kind, "at": "the first message"}
+            print(json.dumps(told), flush=True)
 
 
 def main():

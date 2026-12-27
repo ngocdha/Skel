@@ -27,6 +27,26 @@ use crate::app::Stage;
 use crate::talk::Talk;
 use crate::words;
 
+/// Why a request is sent again and when, in the words of the terminal.
+pub fn retrying(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
+    let (retry, left) = talk.retry(app.now_ms)?;
+    // Only the reason is read out: the seconds would be read again and again.
+    let what = text(retry.what(&talk.session.route))
+        .key("retry-why")
+        .role("status")
+        .font(style::UI)
+        .color(p.text)
+        .truncate()
+        .shrink()
+        .min_w(0.0);
+    let when = text(format!("· {} · esc stops it", retry.when(left)))
+        .key("retry-when")
+        .font(style::UI)
+        .color(p.muted);
+    let line = row().key("retrying").w_full().px(4.0).gap(4.0).center_y();
+    Some(line.child(what).child(when))
+}
+
 /// What was said and is not read yet, and what cannot be said.
 pub fn waiting(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
     if app.too_long {
@@ -237,16 +257,21 @@ pub fn more(p: &Pal) -> El {
     .menu_button("more-button", |app: &mut App, tx: &mut Tx| {
         let live = app.stage == Stage::Live;
         let idle = live && app.talk.as_ref().is_some_and(|talk| !talk.running());
+        let answered = app.talk.as_ref().is_some_and(|talk| talk.answer.is_some());
         let menu = Menu::new("Session")
             .item(Item::new("changes", "Changes"))
             .item(Item::new("compact", "Make room in the context").enabled(idle))
             .separator()
+            .item(Item::new("answer", "Copy the last answer").enabled(answered))
             .item(Item::new("copy", "Copy the command that resumes it"))
+            .item(Item::new("keys", "Keys"))
             .item(Item::new("leave", "Leave the session").enabled(live));
         popup::open(app, menu, "more-button", tx, |app: &mut App, id, tx| {
             match id {
                 Some("changes") => app.toggle_changes(tx),
                 Some("compact") => app.compact(tx),
+                Some("answer") => app.copy_answer(tx),
+                Some("keys") => app.ask_keys(tx),
                 Some("copy") => {
                     if let Some(talk) = &app.talk {
                         tx.copy(talk.session.resume());

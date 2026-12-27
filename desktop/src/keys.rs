@@ -34,7 +34,25 @@ pub const NEW: usize = 0;
 pub const SIDE: usize = 1;
 pub const CHANGES: usize = 2;
 
-pub static ALL: [Shortcut; 5] = [
+/// What the keys do, for whoever asks. The words are those of the terminal where it has the key too.
+pub const TOLD: [(&str, &str); 14] = [
+    ("enter", "send, or tell Skel now"),
+    ("shift+enter", "new line"),
+    ("esc", "stop, close, or say no"),
+    ("↑ ↓", "earlier messages"),
+    ("1 to 4", "answer a question"),
+    ("tab", "go to the next part of the window"),
+    ("ctrl+l", "write a message"),
+    ("ctrl+o", "show thoughts, or fold them"),
+    ("ctrl+d", "changes: ↑ ↓ line, [ ] file, enter comments"),
+    ("ctrl+b", "list of sessions"),
+    ("ctrl+n", "new session"),
+    ("ctrl+= ctrl+-", "larger, smaller"),
+    ("ctrl+0", "normal size"),
+    ("ctrl+q", "quit"),
+];
+
+pub static ALL: [Shortcut; 9] = [
     Shortcut {
         name: "New session",
         keys: LazyLock::new(|| Keybind::new("mod+n")),
@@ -53,18 +71,50 @@ pub static ALL: [Shortcut; 5] = [
     Shortcut {
         name: "Write",
         keys: LazyLock::new(|| Keybind::new("mod+l")),
-        does: App::write,
+        does: App::go_write,
+    },
+    Shortcut {
+        name: "Thoughts",
+        keys: LazyLock::new(|| Keybind::new("mod+o")),
+        does: App::unfold,
     },
     Shortcut {
         name: "Quit",
         keys: LazyLock::new(|| Keybind::new("mod+q")),
         does: |app, tx| app.go(Next::Quit, tx),
     },
+    // The plus is on the key of the equals sign, with shift or without.
+    Shortcut {
+        name: "Larger",
+        keys: LazyLock::new(|| Keybind::new("mod+=, mod+plus, mod+shift+=, mod+shift+plus")),
+        does: |app, tx| app.zoom(Some(true), tx),
+    },
+    Shortcut {
+        name: "Smaller",
+        keys: LazyLock::new(|| Keybind::new("mod+-, mod+shift+-, mod+_")),
+        does: |app, tx| app.zoom(Some(false), tx),
+    },
+    Shortcut {
+        name: "Normal size",
+        keys: LazyLock::new(|| Keybind::new("mod+0")),
+        does: |app, tx| app.zoom(None, tx),
+    },
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_shortcut_is_told() {
+        for own in &ALL {
+            let caps = own.caps().join("+").to_lowercase();
+            let told = TOLD
+                .iter()
+                .any(|(keys, _)| keys.split(' ').any(|key| key == caps));
+            assert!(told, "{} is on {caps}", own.name);
+        }
+    }
 
     #[test]
     fn every_name_stands_for_its_own_keys() {

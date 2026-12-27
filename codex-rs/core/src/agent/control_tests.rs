@@ -637,6 +637,7 @@ async fn on_event_updates_status_from_task_complete() {
                 misalignment: None,
                 message: "denied".to_string(),
                 codex_error_info: None,
+                retry_at: None,
             }),
             AgentStatus::Errored("denied".to_string()),
         ),
@@ -662,6 +663,7 @@ async fn on_event_updates_status_from_error() {
         misalignment: None,
         message: "boom".to_string(),
         codex_error_info: None,
+        retry_at: None,
     }));
 
     let expected = AgentStatus::Errored("boom".to_string());

@@ -236,6 +236,9 @@ pub enum Feature {
     /// Skel's `from_step` argument of `checkpoint`, with a step number on the
     /// context meter. It needs `SkelCheckpoint`. Only Skel turns it on.
     SkelFromStep,
+    /// Skel's guard against a model that keeps making the same calls and gets the same
+    /// results. It warns, then refuses the call, then ends the turn.
+    SkelRepeatGuard,
     /// Experimental shell snapshotting.
     ShellSnapshot,
     /// Restore bundled tools to PATH after Codex's login shell starts.
@@ -1795,6 +1798,12 @@ pub const FEATURES: &[FeatureSpec] = &[
         key: "skel_from_step",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::SkelRepeatGuard,
+        key: "skel_repeat_guard",
+        stage: Stage::Stable,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::RequestRule,

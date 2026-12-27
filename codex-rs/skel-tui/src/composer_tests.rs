@@ -468,3 +468,182 @@ fn words_searched_for_are_no_earlier_entry() {
     composer.key(key(KeyCode::Up));
     assert_eq!(composer.text(), "fix the page");
 }
+
+/// `ệ` as macOS file names and some pages have it: the letter, then its two marks.
+const LETTER: &str = "e\u{323}\u{302}";
+const FAMILY: &str = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+const FLAG: &str = "\u{1f1fb}\u{1f1f3}";
+/// Each is seen as one character: letters with marks, emoji of several parts, and as a control a wide
+/// character that is only one.
+const SEEN_AS_ONE: [&str; 9] = [
+    LETTER,
+    "u\u{31b}\u{301}",
+    FAMILY,
+    FLAG,
+    "\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}",
+    "\u{1f44d}\u{1f3fd}",
+    "\u{26a0}\u{fe0f}",
+    "1\u{fe0f}\u{20e3}",
+    "\u{65e5}",
+];
+
+#[test]
+fn the_keys_go_over_a_character_as_it_is_seen() {
+    let shift = |code| with(code, KeyModifiers::SHIFT);
+    for one in SEEN_AS_ONE {
+        let after = |keys: &[KeyEvent]| {
+            let mut composer = Composer::default();
+            composer.paste(&format!("a{one}b"));
+            for key in keys {
+                composer.key(*key);
+            }
+            composer.text()
+        };
+        let (left, right) = (key(KeyCode::Left), key(KeyCode::Right));
+        let (home, x) = (key(KeyCode::Home), key(KeyCode::Char('X')));
+        let delete = key(KeyCode::Delete);
+        assert_eq!(after(&[left, left, x]), format!("aX{one}b"));
+        assert_eq!(after(&[home, right, right, x]), format!("a{one}Xb"));
+        assert_eq!(after(&[home, right, delete]), "ab", "{one}");
+        assert_eq!(after(&[left, shift(KeyCode::Left), x]), "aXb", "{one}");
+        assert_eq!(
+            after(&[home, right, shift(KeyCode::Right), delete]),
+            "ab",
+            "{one}"
+        );
+    }
+}
+
+#[test]
+fn backspace_takes_a_mark_off_a_letter_and_an_emoji_whole() {
+    let rubbed = |text: &str| {
+        let mut composer = Composer::default();
+        composer.paste(&format!("a{text}"));
+        composer.key(key(KeyCode::Backspace));
+        composer.text()
+    };
+    assert_eq!(rubbed(LETTER), "ae\u{323}");
+    assert_eq!(rubbed("e\u{323}"), "ae");
+    // Letters that a joiner shapes, and Korean as macOS writes it, are spelled a part at a time.
+    assert_eq!(
+        rubbed("\u{915}\u{94d}\u{200d}\u{937}"),
+        "a\u{915}\u{94d}\u{200d}"
+    );
+    assert_eq!(rubbed("\u{1112}\u{1161}\u{11ab}"), "a\u{1112}\u{1161}");
+    for one in &SEEN_AS_ONE[2..] {
+        assert_eq!(rubbed(one), "a", "{one}");
+    }
+    assert_eq!(rubbed(&format!("{FLAG}{FLAG}")), format!("a{FLAG}"));
+}
+
+#[test]
+fn up_and_down_never_stop_inside_a_character() {
+    // The family is six columns here, and the row above is left at the third: inside it.
+    let family = (
+        format!("X{FAMILY}b\nabc\n{FAMILY}"),
+        format!("{FAMILY}b\nabc\nX{FAMILY}"),
+    );
+    let letter = (
+        format!("{LETTER}Xb\nabc\n{LETTER}"),
+        format!("{LETTER}b\nabc\n{LETTER}X"),
+    );
+    for (one, (up, down)) in [(FAMILY, family), (LETTER, letter)] {
+        let mut composer = Composer::default();
+        composer.drawn_at(40);
+        composer.paste(&format!("{one}b\nabc\n{one}"));
+        composer.key(key(KeyCode::Up));
+        composer.key(key(KeyCode::Up));
+        composer.key(key(KeyCode::Char('X')));
+        assert_eq!(composer.text(), up);
+        composer.key(key(KeyCode::Backspace));
+        composer.key(key(KeyCode::Down));
+        composer.key(key(KeyCode::Down));
+        composer.key(key(KeyCode::Char('X')));
+        assert_eq!(composer.text(), down);
+    }
+    // One that is wider than the window takes rows of its own, which have no place to stop.
+    let mut composer = Composer::default();
+    composer.drawn_at(5);
+    composer.paste(&format!("ab\n{FAMILY}\nc"));
+    for code in [KeyCode::Up, KeyCode::Up, KeyCode::Up, KeyCode::Down] {
+        composer.key(key(code));
+        let stops = composer.stops();
+        assert!(stops.contains(&composer.at), "{} of {stops:?}", composer.at);
+    }
+}
+
+#[test]
+fn a_word_begins_with_the_space_that_has_a_mark_on_it() {
+    let mut composer = Composer::default();
+    composer.paste("one \u{301}two");
+    composer.key(with(KeyCode::Char('w'), KeyModifiers::CONTROL));
+    assert_eq!(composer.text(), "one");
+}
+
+#[test]
+fn a_character_does_not_reach_into_the_mark_of_a_paste() {
+    let mut c = Composer::default();
+    c.paste_marked("one\ntwo");
+    c.key(key(KeyCode::Backspace));
+    // A mark of a letter right behind it, alone there.
+    c.paste("\u{301}x");
+    let mark = "[Paste: 2 lines]";
+    assert_eq!(c.text(), format!("{mark}\u{301}x"));
+    c.key(key(KeyCode::Left));
+    c.key(key(KeyCode::Left));
+    assert_eq!(c.at, mark.len(), "between the two");
+    c.key(key(KeyCode::Left));
+    assert_eq!(c.at, 0, "over the paste");
+    c.key(key(KeyCode::Right));
+    assert_eq!(c.at, mark.len());
+    c.key(key(KeyCode::Backspace));
+    assert_eq!(c.text(), "\u{301}x", "the paste goes whole");
+}
+
+#[test]
+fn recall_undo_and_files_keep_characters_whole() {
+    let mut composer = Composer::default();
+    composer.paste(&format!("vi{LETTER}t {FAMILY}"));
+    let sent = composer.key(key(KeyCode::Enter)).expect("sent text");
+    composer.key(key(KeyCode::Up));
+    assert_eq!(composer.text(), sent);
+    composer.key(key(KeyCode::Backspace));
+    composer.key(with(KeyCode::Char('_'), KeyModifiers::CONTROL));
+    assert_eq!(composer.text(), sent, "undone whole");
+    // A file as macOS names it.
+    composer.set(&format!("see @vi{LETTER}"));
+    let (from, word) = composer.mention().expect("a file");
+    assert_eq!(word, format!("vi{LETTER}"));
+    composer.replace(from, &format!("@vi{LETTER}t.md"));
+    composer.key(key(KeyCode::Left));
+    composer.key(key(KeyCode::Left));
+    composer.key(key(KeyCode::Left));
+    composer.key(key(KeyCode::Left));
+    composer.key(key(KeyCode::Delete));
+    assert_eq!(composer.text(), format!("see @vi{LETTER}.md"));
+}
+
+#[test]
+fn the_cursor_is_after_a_joined_emoji_as_the_terminal_draws_it() {
+    let column = |text: &str, joins, width| {
+        let mut composer = Composer {
+            joins,
+            ..Composer::default()
+        };
+        composer.paste(text);
+        shown(&composer, width).1
+    };
+    for (text, apart, joined) in [
+        (FAMILY, 8, 4),
+        ("\u{1f44d}\u{1f3fd}", 6, 4),
+        (FLAG, 4, 4),
+        (LETTER, 3, 3),
+        ("\u{65e5}\u{672c}", 6, 6),
+    ] {
+        assert_eq!(column(text, false, 20), (0, apart), "{text}");
+        assert_eq!(column(text, true, 20), (0, joined), "{text}");
+    }
+    // Three of them are six columns in a row of eight, and four fill it.
+    assert_eq!(column(&FAMILY.repeat(3), true, 10), (0, 8));
+    assert_eq!(column(&FAMILY.repeat(4), true, 10), (1, 2));
+}

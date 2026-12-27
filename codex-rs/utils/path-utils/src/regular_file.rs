@@ -94,7 +94,10 @@ impl Replaceable for File {
 /// What goes past the old end is written first, so the space is there before an old byte is lost.
 /// The rest takes the place of old bytes, which can still fail where a file system writes them
 /// elsewhere. The old bytes then go back, which needs a `file` that is open for reading too.
-/// This guards against a failed write, not against a crash in the middle of one.
+/// This guards against a failed write, not against a crash in the middle of one. On Linux the
+/// file system of `codex-exec-server` guards against that by replacing the file as a whole, and
+/// uses this for the files it cannot replace, such as one with hard links. On macOS and Windows
+/// this is still the only write.
 pub fn replace_contents(file: &mut impl Replaceable, contents: &[u8]) -> io::Result<()> {
     let old_len = file.seek(SeekFrom::End(0))?;
     let shared = usize::try_from(old_len).map_or(contents.len(), |len| len.min(contents.len()));

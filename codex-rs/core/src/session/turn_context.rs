@@ -1279,6 +1279,7 @@ impl Session {
                         misalignment: None,
                         message: message.clone(),
                         codex_error_info: Some(CodexErrorInfo::BadRequest),
+                        retry_at: None,
                     }),
                 })
                 .await;

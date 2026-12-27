@@ -4,14 +4,14 @@ use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
 use super::inject::JournalError;
 use super::repeat_guard;
-use super::repeat_guard::RepeatGuard;
+use super::repeat_guard::TurnGuard;
+use super::repeat_guard::Watched;
 use crate::client::ModelClientSession;
 use crate::client::SamplingOptions;
 use crate::client_common::Prompt;
@@ -104,6 +104,7 @@ use codex_file_system::find_nearest_ancestor_with_markers;
 use codex_history::ResponseItemEnvelope;
 use codex_hooks::SamplingKind;
 use codex_model_provider::RemoteCompactionSupport;
+use codex_model_provider_info::WireApi;
 use codex_protocol::config_types::AutoCompactTokenLimitScope;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::ServiceTier;
@@ -338,7 +339,11 @@ pub(crate) async fn run_turn(
         };
         sess.send_event(
             turn_context.as_ref(),
-            EventMsg::Error(terminal_error_event(&err, message_prefix)),
+            EventMsg::Error(terminal_error_event(
+                turn_context.as_ref(),
+                &err,
+                message_prefix,
+            )),
         )
         .await;
         error!("Failed to run pre-sampling compact");
@@ -1154,6 +1159,7 @@ pub(crate) async fn run_turn(
                     message: "Invalid image in your last message. Please remove it and try again."
                         .to_string(),
                     codex_error_info: Some(error),
+                    retry_at: None,
                 });
                 sess.send_event(&turn_context, event).await;
                 break;
@@ -1175,7 +1181,8 @@ pub(crate) async fn run_turn(
                 sess.emit_turn_error_lifecycle(turn_context.as_ref(), error.clone(), e.details())
                     .await;
                 sess.track_turn_codex_error(turn_context.as_ref(), &e);
-                let mut error_event = terminal_error_event(&e, /*message_prefix*/ None);
+                let mut error_event =
+                    terminal_error_event(&turn_context, &e, /*message_prefix*/ None);
                 if crate::compact_audio::combined_limit(e.details()) {
                     error_event.message.push_str(
                         " Please shorten the recordings or send fewer recordings together.",
@@ -3271,6 +3278,7 @@ async fn run_journaled_group(
             return Err(err);
         }
     };
+    let wrong = refusals.is_some();
     // Under `skel_from_step` the step has a number, on each of its records.
     let number = crate::checkpoint::next_step_number(sess, step).await;
     // Write the whole step in model order. Text can explain the call before it.
@@ -3314,12 +3322,8 @@ async fn run_journaled_group(
     // are still recorded one by one, in the order of the calls.
     let mut entries = entries.into_iter();
     let mut refusals = refusals.map(Vec::into_iter);
-    let guard = step
-        .turn
-        .extension_data
-        .get_or_init(std::sync::Mutex::<RepeatGuard>::default);
-    let guard = || guard.lock().unwrap_or_else(PoisonError::into_inner);
-    let (mut watched, mut repeated) = (0, 0);
+    let guard = TurnGuard::of(&step.turn);
+    let mut ran = false;
     let mut calls_left = items.iter().filter(|item| is_deferred_call(item)).count();
     let mut items = items.into_iter().peekable();
     let mut running = VecDeque::new();
@@ -3348,19 +3352,16 @@ async fn run_journaled_group(
                 && call.tool_name.name == crate::checkpoint::CHECKPOINT_TOOL_NAME;
             let refusal = refusals.as_mut().and_then(Iterator::next);
             // What was held back for another reason than the call itself is no sign of a loop.
-            let watch = !nothing_ran && !is_checkpoint && !repeat_guard::waits_for_something(&call);
-            let repeats = match watch {
-                true => guard().refuse(entry.digest()),
-                false => None,
+            let asked = match nothing_ran || (is_checkpoint && refusal.is_none()) {
+                true => Ok(None),
+                false => guard.asked(&call, entry.digest()),
             };
-            watched += usize::from(watch);
-            repeated += usize::from(repeats.is_some());
-            let watch = (watch && repeats.is_none()).then(|| Watched {
-                call: entry.digest().to_owned(),
-                patches: call.tool_name.name == "apply_patch",
-            });
-            let refusal = repeats.or(refusal);
+            let (watch, refusal) = match asked {
+                Ok(watch) => (watch, refusal),
+                Err(repeats) => (None, Some(repeats)),
+            };
             let not_run = refusal.is_some();
+            ran |= !not_run;
             let future =
                 crate::stream_events_utils::dispatch_journaled_call(&ctx, &item, call, refusal)
                     .await;
@@ -3376,9 +3377,7 @@ async fn run_journaled_group(
             .await
             .map_err(|err| fatal(&format!("tool outcome uncertain: {err}")))?;
         calls_left -= 1;
-        if let Some(watch) = watch
-            && let Some(warning) = watch.answered(&mut guard(), &envelope.item, not_run)
-        {
+        if let Some(warning) = guard.answered(watch, &envelope.item) {
             envelope.item = crate::checkpoint::with_trailing_line(envelope.item, &warning);
         }
         // The meter is the last line of the step's last result. An accepted
@@ -3416,36 +3415,18 @@ async fn run_journaled_group(
         return Err(err.into());
     }
     // Every call has its answer, so the session can go on with another turn.
-    match watched > 0 && guard().step(watched, repeated) {
-        true => Err(CodexErr::InvalidRequest(repeat_guard::STOPPED.to_owned())),
-        false => Ok(()),
+    if ran {
+        guard.went_on();
     }
-}
-
-/// A call that the guard against loops is told the answer of.
-struct Watched {
-    call: String,
-    patches: bool,
-}
-
-impl Watched {
-    fn answered(
-        self,
-        guard: &mut RepeatGuard,
-        item: &ResponseItem,
-        not_run: bool,
-    ) -> Option<String> {
-        let failed = match item {
-            ResponseItem::FunctionCallOutput { output, .. }
-            | ResponseItem::CustomToolCallOutput { output, .. } => output.success == Some(false),
-            _ => true,
-        };
-        if self.patches && !failed && !not_run {
-            guard.changed();
-            return None;
-        }
-        guard.note(self.call, item)
-    }
+    let keeps_failing = wrong && guard.wrong_step();
+    let stopped = match guard.step_ended() {
+        true => repeat_guard::STOPPED,
+        false if keeps_failing => repeat_guard::STOPPED_WRONG,
+        false => return Ok(()),
+    };
+    // The answer was billed even though it ends the turn.
+    sess.send_token_count_event(&step.turn).await;
+    Err(CodexErr::InvalidRequest(stopped.to_owned()))
 }
 
 /// What the model is told of a call that was held back because it could not be saved first.
@@ -3549,6 +3530,8 @@ fn group_refusals<'a>(
     step: &StepContext,
     calls: impl Iterator<Item = &'a crate::tools::router::ToolCall>,
 ) -> CodexResult<Option<Vec<String>>> {
+    let chat = step.turn.provider.info().wire_api == WireApi::Chat;
+    let offered = step.tool_router.model_visible_specs();
     let mut invalid = false;
     let mut has_checkpoint = false;
     let mut reasons = Vec::new();
@@ -3558,7 +3541,11 @@ fn group_refusals<'a>(
         has_checkpoint |= call.tool_name.is_default_namespace()
             && call.tool_name.name == crate::checkpoint::CHECKPOINT_TOOL_NAME
             && step.turn.config.features.enabled(Feature::SkelCheckpoint);
-        reasons.push(match step.tool_router.check_call(sess, step, call) {
+        let mut checked = step.tool_router.check_call(sess, step, call);
+        if chat {
+            checked = crate::client::check_chat_call(&offered, call, checked);
+        }
+        reasons.push(match checked {
             Ok(()) => "not run because another call in this group is invalid".to_owned(),
             Err(FunctionCallError::Fatal(message)) => return Err(CodexErr::Fatal(message)),
             Err(error) => {
@@ -3583,19 +3570,30 @@ fn group_refusals<'a>(
     Ok(Some(reasons))
 }
 
+/// A call that runs without a journal: what the guard against loops takes with its answer,
+/// and the answer.
+type InFlight = (Option<Watched>, CodexResult<ResponseItemEnvelope>);
+
+/// Records the answers in the order of their calls. Whether the model kept repeating itself,
+/// so that the turn has to stop.
 #[instrument(level = "trace", skip_all)]
 async fn drain_in_flight(
-    in_flight: &mut (impl Stream<Item = CodexResult<ResponseItemEnvelope>> + Unpin),
+    in_flight: &mut (impl Stream<Item = InFlight> + Unpin),
     mut results_left: usize,
     sess: Arc<Session>,
     step_context: &StepContext,
     tool_cancellation: &CancellationToken,
-) {
+) -> bool {
     let turn_context = &step_context.turn;
-    while let Some(res) = in_flight.next().await {
+    let guard = TurnGuard::of(turn_context);
+    while let Some((watched, res)) = in_flight.next().await {
         results_left = results_left.saturating_sub(1);
         match res {
             Ok(mut envelope) => {
+                // The warning comes before the meter, as it does with a journal.
+                if let Some(warning) = guard.answered(watched, &envelope.item) {
+                    envelope.item = crate::checkpoint::with_trailing_line(envelope.item, &warning);
+                }
                 // Under Skel's `skel_checkpoint` setting the step's last
                 // result carries the meter.
                 if results_left == 0 {
@@ -3626,6 +3624,7 @@ async fn drain_in_flight(
             }
         }
     }
+    guard.step_ended()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3728,6 +3727,8 @@ async fn try_run_sampling_request(
     let mut resampling = crate::guardian::ResponseResampling::new(&sess, &prompt);
     let interrupt_at_boundary = SamplingInterrupt::enabled(&turn_context);
     let wait_for_output = audio_recovery.wait_for_output();
+    // Without a journal each call starts as it comes, before the next one is read.
+    let group_checked = journal.is_some();
     let mut stream_request = async |prompt: Arc<Prompt>| {
         let send = client_session
             .open_model_response(
@@ -3738,6 +3739,7 @@ async fn try_run_sampling_request(
                     reasoning_effort: effort.clone(),
                     reasoning_summary: step_context.settings.reasoning_summary,
                     service_tier: step_context.settings.service_tier.clone(),
+                    group_checked,
                 },
                 responses_metadata,
                 &inference_trace,
@@ -4121,7 +4123,9 @@ async fn try_run_sampling_request(
                     }
                 }
                 if let Some(tool) = output_result.tool_future {
-                    in_flight.push_back(tool);
+                    // Each answer stays with what the guard against loops knows of its call.
+                    let watched = output_result.watched;
+                    in_flight.push_back(async move { (watched, tool.await) });
                 }
                 if let Some(agent_message) = output_result.last_agent_message {
                     last_agent_message.record(agent_message);
@@ -4609,7 +4613,12 @@ async fn try_run_sampling_request(
         if recorded && usage_covers_output {
             mark_output_counted(&sess).await;
         }
+        let answered = |own: &SamplingRequestResult| own.last_agent_message.final_answer.is_some();
+        if response_completed && outcome.as_ref().is_ok_and(answered) {
+            TurnGuard::of(&turn_context).went_on();
+        }
     }
+    let mut repeats = false;
     if !in_flight.is_empty() || !completed_tools.is_empty() {
         let _tool_blocking_timing_guard = turn_context
             .turn_timing_state
@@ -4622,7 +4631,7 @@ async fn try_run_sampling_request(
         );
         let results = completed_tools.len() + in_flight.len();
         let mut outputs = futures::stream::iter(completed_tools).chain(in_flight);
-        drain_in_flight(
+        repeats = drain_in_flight(
             &mut outputs,
             results,
             Arc::clone(&sess),
@@ -4642,6 +4651,10 @@ async fn try_run_sampling_request(
 
     if cancellation_token.is_cancelled() {
         return Err(CodexErr::TurnAborted);
+    }
+    // Every call has its answer, so the session can go on with another turn.
+    if repeats {
+        return Err(CodexErr::InvalidRequest(repeat_guard::STOPPED.to_owned()));
     }
 
     response_work.finish(&sess.services.budget_policy)?;

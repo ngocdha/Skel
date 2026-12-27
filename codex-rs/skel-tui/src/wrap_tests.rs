@@ -79,3 +79,33 @@ fn a_flag_stays_whole_and_nothing_is_lost() {
         }
     }
 }
+
+#[test]
+fn a_joined_emoji_is_two_columns_only_where_the_terminal_joins() {
+    let columns = |text: &str| [false, true].map(|joins| cells(text, joins).iter().sum::<usize>());
+    // A family, a skin tone, the rainbow flag and an eye in a bubble.
+    assert_eq!(
+        columns("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}"),
+        [6, 2]
+    );
+    assert_eq!(columns("\u{1f44d}\u{1f3fd}"), [4, 2]);
+    assert_eq!(columns("\u{1f3f3}\u{fe0f}\u{200d}\u{1f308}"), [4, 2]);
+    assert_eq!(
+        columns("\u{1f441}\u{fe0f}\u{200d}\u{1f5e8}\u{fe0f}"),
+        [4, 2]
+    );
+    // The rest is as wide as it was: letters with marks, a flag, a sign made an emoji, a wide
+    // character, a skin tone on what takes none, letters shaped by a joiner, and two emoji.
+    for (text, wide) in [
+        ("e\u{323}\u{302}", 1),
+        ("\u{1f1fb}\u{1f1f3}", 2),
+        ("\u{26a0}\u{fe0f}", 2),
+        ("\u{65e5}", 2),
+        ("\u{1f600}\u{1f3fd}", 4),
+        ("\u{915}\u{94d}\u{200d}\u{937}", 2),
+        ("\u{1f468}\u{1f469}", 4),
+    ] {
+        assert_eq!(columns(text), [wide, wide], "{}", text.escape_unicode());
+    }
+    assert_eq!(cells("a\u{1f44d}\u{1f3fd}b", true), [1, 2, 0, 1]);
+}

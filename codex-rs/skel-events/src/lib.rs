@@ -28,7 +28,8 @@ pub struct Session {
     /// The efforts that the person can choose from while the session runs, the least first, each
     /// with what the model's catalog says of it.
     pub efforts: Vec<(String, String)>,
-    /// Where requests go: `api.deepseek.com`, `this device · 127.0.0.1:8001`.
+    /// Where requests go: `api.deepseek.com`, `127.0.0.1:8001 · device`,
+    /// `192.168.1.20:8080 · your network, not encrypted`.
     pub route: String,
     pub sandbox: String,
     pub approvals: String,
@@ -59,6 +60,12 @@ pub struct Session {
     pub account: Option<String>,
     /// The server is on this machine.
     pub device: bool,
+    /// The server is the person's own, on another machine of their network.
+    #[serde(default)]
+    pub nearby: bool,
+    /// What is sent to that machine is not encrypted.
+    #[serde(default)]
+    pub plain: bool,
     /// Whether the model can be shown images by naming a file, where that is known.
     pub images: Option<bool>,
     /// The file that the session is saved in.
@@ -309,7 +316,7 @@ pub enum Event {
         summary: Option<String>,
     },
     /// The request failed and is sent again.
-    Retrying(String),
+    Retrying(Retry),
     Ask(Ask),
     /// The approval no longer waits for an answer.
     Withdrawn {
@@ -376,6 +383,71 @@ pub enum Cause {
     /// Its own words say all there is.
     #[default]
     Other,
+}
+
+/// A request that failed and is sent again: what is waited for, for how long, and which try it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Retry {
+    pub cause: Cause,
+    /// The server's own words for what failed, or the engine's.
+    pub why: String,
+    /// How long until the request is sent again, in milliseconds, where the engine says.
+    pub wait_ms: Option<u64>,
+    /// Which retry of the step this is, counted from one, and how many it may have.
+    pub attempt: Option<u64>,
+    pub limit: Option<u64>,
+}
+
+impl Retry {
+    /// What the session does meanwhile, in a word or two.
+    pub fn doing(left: Option<std::time::Duration>) -> &'static str {
+        match left {
+            Some(left) if !left.is_zero() => "Waiting",
+            _ => "Trying again",
+        }
+    }
+
+    /// What is waited for, as "api.deepseek.com is busy". `route` is [`Session::route`], which
+    /// begins with the host.
+    pub fn what(&self, route: &str) -> String {
+        let host = one_row(route.split(" · ").next().unwrap_or_default());
+        match self.cause {
+            Cause::Busy => format!("{host} is busy"),
+            Cause::NoAnswer => format!("No answer from {host}"),
+            Cause::Broke => format!("{host} failed while it answered"),
+            _ => match one_row(self.why.trim()) {
+                why if why.is_empty() => format!("The request to {host} failed"),
+                why => why,
+            },
+        }
+    }
+
+    /// When it is sent again and which try that is, as "trying again in 28s (1/4)". `left` is
+    /// what remains of the wait: none once it is over, or where the engine did not say.
+    pub fn when(&self, left: Option<std::time::Duration>) -> String {
+        // A second that has begun is still to wait.
+        let seconds = left.map_or(0, |left| left.as_millis().div_ceil(1000) as u64);
+        let mut when = match seconds {
+            0 => "trying again".to_string(),
+            seconds => format!("trying again in {}", clock(seconds)),
+        };
+        match (self.attempt, self.limit) {
+            (Some(attempt), Some(limit)) => when.push_str(&format!(" ({attempt}/{limit})")),
+            (Some(attempt), None) => when.push_str(&format!(" ({attempt})")),
+            (None, _) => {}
+        }
+        when
+    }
+}
+
+/// A span of time as it is read: `42s`, `3m 07s`, `1h 02m`.
+pub fn clock(seconds: u64) -> String {
+    match seconds {
+        0..60 => format!("{seconds}s"),
+        60..3_600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
+        _ => format!("{}h {:02}m", seconds / 3_600, seconds / 60 % 60),
+    }
 }
 
 /// How older context was replaced.
@@ -534,6 +606,84 @@ pub enum Request {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_retry_says_what_is_waited_for_and_for_how_long() {
+        use std::time::Duration;
+        let busy = Retry {
+            cause: Cause::Busy,
+            why: "unexpected status 503 Service Unavailable".into(),
+            wait_ms: Some(28_000),
+            attempt: Some(1),
+            limit: Some(4),
+        };
+        let left = |millis| Some(Duration::from_millis(millis));
+        assert_eq!(busy.what("api.deepseek.com"), "api.deepseek.com is busy");
+        assert_eq!(busy.what("127.0.0.1:1 · device"), "127.0.0.1:1 is busy");
+        assert_eq!(busy.when(left(28_000)), "trying again in 28s (1/4)");
+        // A second that has begun still counts, and minutes are read as minutes.
+        assert_eq!(busy.when(left(27_001)), "trying again in 28s (1/4)");
+        assert_eq!(busy.when(left(1)), "trying again in 1s (1/4)");
+        assert_eq!(busy.when(left(300_000)), "trying again in 5m 00s (1/4)");
+        // The wait is over, or nobody said how long it is.
+        assert_eq!(busy.when(left(0)), "trying again (1/4)");
+        assert_eq!(busy.when(None), "trying again (1/4)");
+        assert_eq!(Retry::doing(left(1)), "Waiting");
+        assert_eq!(Retry::doing(left(0)), "Trying again");
+        assert_eq!(Retry::doing(None), "Trying again");
+        let bare = Retry::default();
+        assert_eq!(bare.when(None), "trying again");
+        assert_eq!(bare.what("h"), "The request to h failed");
+        let own = |cause, why: &str| {
+            let why = why.into();
+            Retry {
+                cause,
+                why,
+                ..bare.clone()
+            }
+            .what("127.0.0.1:8080")
+        };
+        assert_eq!(
+            own(Cause::NoAnswer, "refused"),
+            "No answer from 127.0.0.1:8080"
+        );
+        assert_eq!(
+            own(Cause::Broke, "500"),
+            "127.0.0.1:8080 failed while it answered"
+        );
+        // Whatever else broke has only the server's words, on one row and without controls.
+        assert_eq!(
+            own(Cause::Other, " stream closed\n\u{1b}[2Jearly "),
+            "stream closed \\u{1b}[2Jearly"
+        );
+        assert_eq!(clock(59), "59s");
+        assert_eq!(clock(61), "1m 01s");
+        assert_eq!(clock(3_725), "1h 02m");
+    }
+
+    #[test]
+    fn a_retry_without_its_newer_fields_still_reads() {
+        let read: Retry = serde_json::from_str(r#"{"why":"reset"}"#).unwrap();
+        let why = "reset".into();
+        assert_eq!(
+            read,
+            Retry {
+                why,
+                ..Retry::default()
+            }
+        );
+        let said = serde_json::to_string(&Event::Retrying(Retry {
+            cause: Cause::Busy,
+            wait_ms: Some(1500),
+            attempt: Some(1),
+            limit: Some(4),
+            ..read
+        }));
+        assert_eq!(
+            said.unwrap(),
+            r#"{"retrying":{"cause":"busy","why":"reset","wait_ms":1500,"attempt":1,"limit":4}}"#
+        );
+    }
 
     #[test]
     fn a_command_brings_back_the_same_session() {
@@ -700,7 +850,14 @@ mod tests {
                 context: 5,
             }),
             Event::Compacting,
-            Event::Retrying("r".into()),
+            Event::Retrying(Retry {
+                cause: Cause::Busy,
+                why: "r".into(),
+                wait_ms: Some(1500),
+                attempt: Some(1),
+                limit: Some(4),
+            }),
+            Event::Retrying(Retry::default()),
             ask(Subject::Command("ls".into()), Some("this same command")),
             ask(Subject::Changes(changes()), None),
             ask(Subject::Facts, None),

@@ -9,7 +9,10 @@ use rune::Mods;
 use rune::Runtime;
 use rune_kit::diff::Side;
 use skel_events::Ask;
+use skel_events::Cause;
+use skel_events::End;
 use skel_events::Event;
+use skel_events::Retry;
 use skel_events::Session;
 use skel_events::Subject;
 
@@ -48,8 +51,9 @@ fn session() -> Session {
 fn runtime(size: (f32, f32)) -> Runtime<App> {
     crate::theme::register();
     let mut state = App::new(Err("no engine here".into()), Some("/".into()));
-    // Nothing of these tests is remembered.
+    // Nothing of these tests is remembered, and nothing of the person who runs them counts.
     state.prefs_file = None;
+    state.prefs = Prefs::default();
     state.drafts = Drafts::default();
     state.known = Known::Is(Home {
         profiles: vec![
@@ -534,6 +538,41 @@ fn escape_closes_what_lies_on_top_and_stops_nothing() {
 }
 
 #[test]
+fn a_wait_for_the_server_is_shown_and_escape_ends_it() {
+    let mut w = Window::live();
+    assert!(!w.has("retrying"));
+    let retry = |wait| {
+        Event::Retrying(Retry {
+            cause: Cause::Busy,
+            wait_ms: Some(wait),
+            attempt: Some(1),
+            limit: Some(4),
+            ..Retry::default()
+        })
+    };
+    w.happens(retry(28_000));
+    assert!(w.has("retry-why") && w.has("retry-when"));
+    let shown = w.rt.state.counted;
+    assert!(
+        shown.is_some_and(|left| (20..=28).contains(&left)),
+        "{shown:?}"
+    );
+    // The seconds go on without anything else that happens.
+    std::thread::sleep(Duration::from_millis(1_100));
+    w.waits(0.1);
+    assert!(w.rt.state.counted < shown);
+    // Also with something in the box.
+    w.types("x");
+    w.key(Key::Escape);
+    assert_eq!(w.told(), [Request::Interrupt]);
+    w.happens(Event::TurnEnded {
+        end: End::Stopped,
+        unread: vec![],
+    });
+    assert!(!w.has("retrying") && w.rt.state.counted.is_none());
+}
+
+#[test]
 fn a_link_opens_only_after_its_address_was_shown() {
     let mut w = Window::live();
     w.rt.update(|app, tx| session_view::TimelineHost::open_link(app, "https://evil.example/x", tx));
@@ -748,6 +787,18 @@ fn a_confirmation_does_not_go_over_to_another_profile() {
         app.choose("claude");
         app.toggle_confirmed();
         assert!(app.wanted().is_ok());
+        // Nor to one with the same plan and another name.
+        if let Known::Is(home) = &mut app.known {
+            home.profiles.push(profile("opus", Confirms::TeamCredits));
+        }
+        app.standings.insert("opus".into(), ready());
+        app.choose("opus");
+        assert_eq!(app.wanted(), Err("Confirm the box above first"));
+        app.toggle_confirmed();
+        assert!(app.wanted().is_ok_and(|open| open.team_credits_disabled));
+        app.choose("claude");
+        assert!(app.wanted().is_err());
+        app.toggle_confirmed();
         // Its file is gone when the answer to an earlier look comes.
         let home = Home {
             profiles: vec![profile("chatgpt", Confirms::ChatgptAccount)],
@@ -1189,4 +1240,1122 @@ fn comments_that_were_not_sent_are_a_draft() {
     w.goes_to(saved("a"));
     let draft = "My comments on your changes:\n\na.rs, line 2:\n> TWO\nSmaller.\n\nAnd this.";
     assert_eq!(w.written(), draft);
+}
+
+/// A character with Ctrl, as a keyboard sends it.
+fn chord(key: char, shift: bool) -> KeyEvent {
+    let mods = Mods {
+        ctrl: true,
+        cmd: true,
+        shift,
+        ..Mods::NONE
+    };
+    KeyEvent {
+        key: Key::Command(key),
+        mods,
+    }
+}
+
+impl Window {
+    fn chord(&mut self, key: char, shift: bool) {
+        self.rt.key(chord(key, shift));
+        self.waits(0.05);
+    }
+
+    /// How large it is drawn, and how many points across that leaves.
+    fn drawn(&self) -> (f32, f32) {
+        (self.rt.zoom(), self.rt.viewport().0.round())
+    }
+}
+
+#[test]
+fn the_keys_draw_the_window_larger_and_smaller_and_that_is_kept() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("skel-desktop.json");
+    let mut w = Window::live();
+    let kept = file.clone();
+    w.rt.update(move |app, _| app.prefs_file = Some(kept));
+    assert_eq!(w.drawn(), (1.0, 1100.0));
+    // Every way to write a plus and a minus, from the message box.
+    assert!(w.rt.state.edit.focused);
+    for (key, shift, zoom, across) in [
+        ('=', false, 1.1, 1000.0),
+        ('+', true, 1.25, 880.0),
+        ('+', false, 1.5, 733.0),
+        ('=', true, 1.75, 629.0),
+        ('=', false, 2.0, 550.0),
+        ('=', false, 2.0, 550.0),
+        ('-', false, 1.75, 629.0),
+        ('_', true, 1.5, 733.0),
+        ('-', true, 1.25, 880.0),
+        ('0', false, 1.0, 1100.0),
+        ('-', false, 0.9, 1222.0),
+        ('-', false, 0.8, 1375.0),
+        ('-', false, 0.8, 1375.0),
+    ] {
+        w.chord(key, shift);
+        assert_eq!(w.drawn(), (zoom, across), "{key} {shift}");
+        let percent = (zoom * 100.0_f32).round() as u16;
+        assert_eq!(Prefs::load(Some(&file)).zoom, percent, "{key} {shift}");
+    }
+    // Nothing of it was typed, and the next window is drawn as this one was left.
+    assert_eq!(w.written(), "");
+    assert_eq!(w.told(), []);
+    w.chord('=', false);
+    w.chord('=', false);
+    assert_eq!(w.drawn(), (1.0, 1100.0));
+    w.chord('=', false);
+    let prefs = Prefs::load(Some(&file));
+    assert_eq!(prefs.zoom, 110);
+}
+
+#[test]
+fn the_keys_for_the_size_work_wherever_the_keys_are() {
+    // In a field of the form, and with nothing chosen at all.
+    let mut rt = runtime((1100.0, 760.0));
+    rt.frame(0.0);
+    rt.click("folder");
+    rt.frame(0.1);
+    assert!(rt.state.form.folder.focused);
+    rt.key(chord('=', false));
+    rt.frame(0.2);
+    assert_eq!(rt.zoom(), 1.1);
+    assert_eq!(rt.state.form.folder.text, "/");
+    // While a question waits, and it answers nothing.
+    let mut w = Window::live();
+    w.is_asked(1, &[]);
+    w.chord('=', false);
+    w.chord('0', false);
+    w.chord('-', false);
+    assert_eq!(w.drawn(), (0.9, 1222.0));
+    assert_eq!(w.told(), []);
+}
+
+#[test]
+fn a_window_that_is_drawn_larger_has_room_for_less() {
+    // The list of sessions stands beside the session while there are points enough for both.
+    let mut w = Window::live();
+    assert!(w.rt.state.wide() && w.has("side") && !w.has("side-over"));
+    for _ in 0..2 {
+        w.chord('=', false);
+    }
+    assert_eq!(w.drawn(), (1.25, 880.0));
+    assert!(w.rt.state.wide() && w.has("side"));
+    w.chord('=', false);
+    assert_eq!(w.drawn(), (1.5, 733.0));
+    assert!(!w.rt.state.wide() && !w.has("side"));
+    // Then it lies over the session, as in a narrow window.
+    w.rt.update(App::toggle_side);
+    w.waits(0.2);
+    assert!(w.has("side-over") && w.rt.state.covered());
+    w.rt.update(|app, _| app.side = None);
+    w.chord('0', false);
+    assert!(w.rt.state.wide() && w.has("side") && !w.has("side-over"));
+    // A question is not left under what lay beside the session a moment ago.
+    w.rt.update(App::toggle_changes);
+    w.waits(0.2);
+    assert!(!w.rt.state.covered());
+    for _ in 0..5 {
+        w.chord('=', false);
+    }
+    assert!(w.rt.state.covered());
+    w.happens(ask(1, "ls", &[]));
+    assert!(!w.rt.state.covered() && w.has("answer-1"));
+}
+
+#[test]
+fn the_text_size_of_the_system_is_followed() {
+    let mut w = Window::sized((2200.0, 1520.0));
+    w.rt.set_system_text_scale(1.5);
+    w.waits(0.1);
+    assert_eq!(w.drawn(), (1.5, 1467.0));
+    // The person's own size is on top of it, and is the only one that is kept.
+    w.chord('=', false);
+    assert_eq!(w.drawn().0, 1.1 * 1.5);
+    assert_eq!(w.rt.state.prefs.zoom, 110);
+    for _ in 0..9 {
+        w.chord('=', false);
+    }
+    assert_eq!(w.drawn(), (3.0, 733.0));
+    w.rt.set_system_text_scale(5.0);
+    w.waits(0.1);
+    assert_eq!(w.drawn().0, 3.0);
+    w.rt.set_system_text_scale(1.0);
+    w.chord('0', false);
+    assert_eq!(w.drawn(), (1.0, 2200.0));
+    // A window of the usual size has the room for twice its points, and is drawn no larger.
+    let mut w = Window::live();
+    w.rt.set_system_text_scale(1.5);
+    w.waits(0.1);
+    assert_eq!(w.drawn(), (1.5, 733.0));
+    assert!(!w.rt.state.wide());
+    for _ in 0..9 {
+        w.chord('=', false);
+    }
+    assert_eq!(w.drawn(), (2.0, 550.0));
+    // The keys stop where nothing more would show, and go back from what is seen.
+    assert_eq!(w.rt.state.prefs.zoom, 150);
+    w.chord('-', false);
+    assert_eq!(w.drawn().0, 1.25 * 1.5);
+    assert_eq!(w.rt.state.prefs.zoom, 125);
+}
+
+#[test]
+fn every_page_holds_at_the_largest_size() {
+    // The usual window, a narrow one and the smallest there is, at more than the keys go to.
+    let sizes = [
+        ((1100.0, 760.0), 2.0),
+        ((480.0, 760.0), 1.5),
+        ((420.0, 400.0), 400.0 / 380.0),
+    ];
+    for (size, zoom) in sizes {
+        let mut rt = runtime(size);
+        rt.set_system_text_scale(3.0);
+        rt.update(|app, _| app.prefs.zoom = 200);
+        for step in 0..30 {
+            rt.frame(f64::from(step) / 60.0);
+        }
+        assert_eq!(rt.zoom(), zoom, "{size:?}");
+        let found = rt.a11y_audit();
+        assert!(found.is_empty(), "{size:?}: {found:#?}");
+        let mut w = Window::sized(size);
+        w.rt.set_system_text_scale(3.0);
+        w.rt.update(|app, _| app.prefs.zoom = 200);
+        w.is_asked(1, &[("reason", "x")]);
+        assert_eq!(w.rt.zoom(), zoom, "{size:?}");
+        let found = w.rt.a11y_audit();
+        assert!(found.is_empty(), "{size:?}: {found:#?}");
+        for key in ["prompt", "answer-1", "answer-3", "more-button"] {
+            assert!(w.has(key), "{key} at {size:?}");
+        }
+        // The list of sessions lies over it all, and the button that closes it is in the window.
+        w.rt.update(|app, tx| {
+            app.side = Some(true);
+            tx.instant();
+        });
+        w.waits(0.3);
+        let across = w.rt.viewport().0;
+        let (x, _) = w.rt.find("side/side-button").expect("the button");
+        assert!(x + 14.0 <= across, "{x} of {across} at {size:?}");
+        let found = w.rt.a11y_audit();
+        assert!(found.is_empty(), "{size:?}: {found:#?}");
+    }
+}
+
+/// Saved sessions as the engine lists them: what was asked first, the folder and the profile.
+const SAVED: [(&str, &str, Option<&str>); 10] = [
+    (
+        "Fix the failing test in the parser",
+        "/home/you/work/parser",
+        Some("p"),
+    ),
+    (
+        "Why does the build take four minutes?",
+        "/home/you/work/website",
+        Some("p"),
+    ),
+    (
+        "Rename the config module",
+        "/home/you/work/parser",
+        Some("flash"),
+    ),
+    ("Draw the logo", "/srv/art", Some("p")),
+    ("Parser of dates", "/srv/art", None),
+    ("", "/home/you/notes", Some("flash")),
+    ("Write the changelog", "/home/you/work/website", Some("p")),
+    ("Count 1 and 2", "/home/you", Some("p")),
+    ("Move the tests", "/tmp/x", Some("p")),
+    ("Update the lock file", "/tmp/x", Some("claude")),
+];
+
+/// Lists the first `count` of them, as if the engine had.
+fn lists(rt: &mut Runtime<App>, count: usize, more: bool) {
+    let saved = |(at, (asked, folder, profile)): (usize, &(&str, &str, Option<&str>))| Listed {
+        id: at.to_string(),
+        asked: (*asked).into(),
+        profile: profile.map(Into::into),
+        folder: folder.into(),
+        used: 0,
+        busy: false,
+    };
+    let sessions: Vec<Listed> = SAVED.iter().take(count).enumerate().map(saved).collect();
+    rt.update(move |app, tx| {
+        app.home_folder = Some("/home/you".into());
+        let profiles = app.profiles().to_vec();
+        app.known = Known::Is(Home {
+            profiles,
+            sessions,
+            more,
+        });
+        tx.instant();
+    });
+    rt.frame(1.0 / 60.0);
+}
+
+impl Window {
+    /// What has the keys.
+    fn focused(&mut self) -> String {
+        let (says, hears) = mpsc::channel();
+        self.rt.update(move |_, tx| {
+            let _ = says.send(tx.focused().unwrap_or_default().to_owned());
+        });
+        hears.try_recv().unwrap_or_default()
+    }
+}
+
+/// The sessions that the list shows, by their place in `SAVED`.
+fn listed(rt: &Runtime<App>) -> Vec<usize> {
+    let all = 0..SAVED.len();
+    all.filter(|at| rt.find(&format!("saved-{at}")).is_some())
+        .collect()
+}
+
+#[test]
+fn a_long_list_of_sessions_can_be_narrowed() {
+    let mut w = Window::live();
+    lists(&mut w.rt, 8, false);
+    assert!(!w.has("filter"), "a few sessions need no filter");
+    lists(&mut w.rt, 10, true);
+    assert!(w.has("filter"));
+    assert_eq!(listed(&w.rt), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    let found = w.rt.a11y_audit();
+    assert!(found.is_empty(), "{found:#?}");
+    w.click("filter");
+    assert!(w.rt.state.filter.focused && !w.rt.state.edit.focused);
+    // What was asked first or the folder, in capitals or not.
+    w.types("PARSER");
+    assert_eq!(listed(&w.rt), [0, 2, 4]);
+    // Every word counts, and the folder is as it is shown, from the home folder.
+    w.types(" ~/work");
+    assert_eq!(listed(&w.rt), [0, 2]);
+    w.types(" fail");
+    assert_eq!(listed(&w.rt), [0]);
+    w.key(Key::Escape);
+    assert_eq!(w.rt.state.filter.text, "");
+    assert!(w.rt.state.filter.focused, "the keys left the filter");
+    assert_eq!(listed(&w.rt).len(), 10);
+    // The folder alone, the profile alone, and one that has no name.
+    for (words, found) in [
+        ("~/work/web", vec![1, 6]),
+        ("/srv", vec![3, 4]),
+        ("flash", vec![2, 5]),
+        ("claude lock", vec![9]),
+        ("untitled", vec![5]),
+        ("the tests", vec![8]),
+        ("  ", (0..10).collect()),
+    ] {
+        w.types(words);
+        assert_eq!(listed(&w.rt), found, "{words}");
+        w.key(Key::Escape);
+    }
+    // Nothing of it went to the session.
+    assert_eq!((w.written(), w.told()), ("", vec![]));
+    // What matches nothing says so, and the field stays to be emptied. Its button does that, and
+    // leaves the keys there.
+    w.types("nowhere");
+    assert!(listed(&w.rt).is_empty());
+    assert!(w.has("filter-none") && w.has("filter"));
+    let found = w.rt.a11y_audit();
+    assert!(found.is_empty(), "{found:#?}");
+    w.click("filter/action");
+    w.waits(0.1);
+    assert_eq!(listed(&w.rt).len(), 10);
+    w.types("logo");
+    assert_eq!(
+        (w.rt.state.filter.text.as_str(), listed(&w.rt)),
+        ("logo", vec![3])
+    );
+    w.types(" nowhere");
+    // The list becomes short while it is narrowed: the filter is still there.
+    lists(&mut w.rt, 3, false);
+    assert!(w.has("filter") && w.has("filter-none"));
+    w.click("filter/action");
+    assert_eq!(w.rt.state.filter.text, "");
+    assert_eq!(listed(&w.rt), [0, 1, 2]);
+    // It goes once nobody writes there.
+    assert!(w.has("filter") && !w.has("filter-none"));
+    w.key(Key::Escape);
+    assert!(!w.has("filter") && w.rt.state.edit.focused);
+}
+
+#[test]
+fn the_filter_is_between_the_new_session_and_the_list() {
+    let mut w = Window::opened((1100.0, 760.0), session());
+    lists(&mut w.rt, 10, false);
+    w.rt.update(|_, tx| tx.focus("new-session", true));
+    w.waits(0.1);
+    let mut order = vec![];
+    // The list is one stop, however long it is, and the arrows go through it.
+    for key in [Key::Tab, Key::Tab, Key::Down, Key::Down, Key::Up, Key::End] {
+        w.key(key);
+        order.push(w.focused());
+    }
+    let list = ["saved-0", "saved-1", "saved-2", "saved-1", "saved-9"];
+    assert_eq!(
+        (order[0].as_str(), &order[1..]),
+        ("input", &list.map(String::from)[..])
+    );
+    w.key(Key::Tab);
+    assert_eq!(w.focused(), "look-button");
+    assert!(!w.rt.state.filter.focused);
+    // The keys of the window work from it, and write nothing into it.
+    w.click("filter");
+    w.types("p");
+    w.chord('=', false);
+    assert_eq!((w.rt.zoom(), w.rt.state.filter.text.as_str()), (1.1, "p"));
+    w.chord('0', false);
+    // Escape empties it, and then gives the keys back to the message.
+    w.key(Key::Escape);
+    assert!(w.rt.state.filter.focused && w.rt.state.filter.text.is_empty());
+    w.key(Key::Escape);
+    w.waits(0.1);
+    assert!(!w.rt.state.filter.focused && w.rt.state.edit.focused);
+    assert_eq!(w.told(), [], "it stopped a turn that does not run");
+}
+
+#[test]
+fn what_is_written_into_the_filter_answers_no_question() {
+    let mut w = Window::live();
+    lists(&mut w.rt, 10, false);
+    w.click("filter");
+    w.types("1");
+    // A question comes while the person writes a number there.
+    w.is_asked(1, &[]);
+    assert!(w.rt.state.filter.focused && !w.rt.state.card_has_keys);
+    w.types("1");
+    w.key(Key::Enter);
+    assert_eq!(w.rt.state.filter.text, "11");
+    assert_eq!(w.told(), []);
+    // Escape empties the filter, then leaves it for the question, and only then says no.
+    w.key(Key::Escape);
+    assert_eq!((w.rt.state.filter.text.as_str(), w.told()), ("", vec![]));
+    w.key(Key::Escape);
+    w.waits(0.1);
+    assert!(!w.rt.state.filter.focused && w.rt.state.card_has_keys);
+    assert_eq!(w.told(), []);
+    w.key(Key::Escape);
+    assert_eq!(w.told(), answers(1, false));
+}
+
+#[test]
+fn the_filter_works_in_the_list_that_lies_over_the_session() {
+    let mut w = Window::sized((500.0, 600.0));
+    lists(&mut w.rt, 10, false);
+    w.rt.update(App::toggle_side);
+    w.waits(0.3);
+    assert!(w.has("side-over") && w.has("filter"));
+    w.click("filter");
+    w.types("logo");
+    assert_eq!(listed(&w.rt), [3]);
+    // The first Escape is for the filter, the next one for the list.
+    w.key(Key::Escape);
+    assert!(w.has("side-over") && listed(&w.rt).len() == 10);
+    w.key(Key::Escape);
+    w.waits(0.3);
+    assert!(!w.has("side-over") && !w.rt.state.filter.focused);
+    assert_eq!(w.told(), [], "it stopped the turn");
+    // A question closes the list, and gets the keys although the filter had them.
+    w.rt.update(App::toggle_side);
+    w.waits(0.3);
+    w.click("filter");
+    w.types("7");
+    w.is_asked(1, &[]);
+    assert!(!w.has("side-over") && !w.rt.state.filter.focused);
+    assert!(w.rt.state.card_has_keys);
+}
+
+#[test]
+fn words_for_the_filter_never_become_a_message() {
+    let gone: [fn(&mut Window); 3] = [
+        |w| w.happens(Event::Withdrawn { id: 1 }),
+        |w| lists(&mut w.rt, 3, false),
+        // The sessions are looked for again then, which fails here, without an engine.
+        |w| {
+            w.happens(Event::TurnEnded {
+                end: skel_events::End::Done,
+                unread: vec![],
+            })
+        },
+    ];
+    for goes in gone {
+        let mut w = Window::live();
+        lists(&mut w.rt, 10, false);
+        w.is_asked(1, &[]);
+        w.click("filter");
+        w.types("par");
+        // The question, or what made the list long, goes away while they write there.
+        goes(&mut w);
+        w.types("ser");
+        w.key(Key::Enter);
+        assert_eq!(w.rt.state.filter.text, "parser");
+        assert_eq!((w.written(), w.told()), ("", vec![]));
+    }
+}
+
+#[test]
+fn a_filter_that_goes_away_gives_the_keys_back() {
+    let goes: [fn(&mut Window); 2] = [
+        |w| w.chord('b', false),
+        // The window has no room for the list any more.
+        |w| (0..3).for_each(|_| w.chord('=', false)),
+    ];
+    for (at, goes) in goes.into_iter().enumerate() {
+        for asks in [false, true] {
+            let mut w = Window::live();
+            lists(&mut w.rt, 10, false);
+            if asks {
+                w.is_asked(1, &[]);
+            }
+            w.click("filter");
+            assert!(w.rt.state.filter.focused);
+            goes(&mut w);
+            w.waits(0.2);
+            assert!(!w.has("filter") && !w.rt.state.filter.focused, "{at}");
+            assert_eq!(w.rt.state.card_has_keys, asks, "{at}");
+            assert_eq!(w.rt.state.edit.focused, !asks, "{at}");
+            assert_eq!(w.told(), [], "{at}");
+        }
+    }
+}
+
+#[test]
+fn a_long_question_shows_its_answers_and_its_hint_in_a_low_window() {
+    let long = "echo a rather long line of words that wraps in a narrow window\n";
+    // The smallest window, and what the largest size leaves of others.
+    for (size, zoom) in [
+        ((420.0, 400.0), 100),
+        ((640.0, 760.0), 200),
+        ((1100.0, 760.0), 200),
+        ((1100.0, 760.0), 100),
+    ] {
+        let mut w = Window::sized(size);
+        w.rt.update(move |app, _| app.prefs.zoom = zoom);
+        w.happens(Event::Ask(Ask {
+            id: 1,
+            title: "Run this command?".into(),
+            subject: Subject::Command(long.repeat(30)),
+            facts: vec![("runs".into(), "outside the sandbox".into())],
+            lasting: Some("echo and what begins with it, in this session".into()),
+        }));
+        w.is_shown(1);
+        w.waits(1.0);
+        let down = w.rt.viewport().1;
+        let (_, hint) = w.rt.find("ask-hint").expect("the hint");
+        assert!(w.has("answer-4"));
+        // It is said where its middle is. It has two lines, which take 32 points.
+        assert!(hint + 16.0 <= down, "{hint} of {down} at {size:?}");
+        assert!(!w.rt.state.talk.as_ref().unwrap().cards[0].is_seen());
+    }
+}
+
+impl Window {
+    /// Presses Tab until `key` has the keys.
+    fn tabs_to(&mut self, key: &str) {
+        let mut passed = vec![];
+        while self.focused() != key {
+            passed.push(self.focused());
+            assert!(passed.len() < 30, "no way to {key}: {passed:?}");
+            self.key(Key::Tab);
+        }
+    }
+
+    /// Whether it is seen that `key` has the keys.
+    fn shows(&mut self, key: &str) -> bool {
+        self.focused() == key
+            && self
+                .rt
+                .elements()
+                .iter()
+                .any(|own| own.focused && own.focus_visible)
+    }
+}
+
+#[test]
+fn the_lines_of_the_changes_are_read_and_commented_by_key() {
+    let mut w = changed();
+    w.chord('d', false);
+    assert!(!w.rt.state.changes && w.rt.state.edit.focused);
+    w.chord('d', false);
+    w.waits(0.2);
+    assert!(w.shows(LINES) && !w.rt.state.edit.focused && w.has("changes-hint"));
+    let line = |w: &Window| {
+        let own = w.rt.state.changes_shown.state.cursor()?;
+        Some((own.file, own.at.side, own.at.line))
+    };
+    assert_eq!(line(&w), Some((0, Side::New, 1)));
+    // From file to file, and a comment on two lines. What would move the mark is written there.
+    w.key(Key::Text("]".into()));
+    assert_eq!(line(&w), Some((1, Side::New, 1)));
+    w.key(Key::Down);
+    w.rt.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods {
+            shift: true,
+            ..Mods::NONE
+        },
+    });
+    w.waits(0.1);
+    w.key(Key::Enter);
+    w.waits(0.2);
+    assert_eq!(w.focused(), NOTE);
+    w.types("[c]");
+    w.key(Key::Enter);
+    w.waits(0.2);
+    assert!(w.has("note-0") && w.shows(LINES));
+    // One is left without a word, and one is removed.
+    w.key(Key::Home);
+    w.key(Key::Enter);
+    w.waits(0.2);
+    w.types("never mind");
+    w.key(Key::Escape);
+    w.waits(0.2);
+    assert!(!w.has(NOTE) && w.shows(LINES));
+    w.key(Key::Enter);
+    w.waits(0.2);
+    w.types("Gone.");
+    w.key(Key::Enter);
+    w.waits(0.2);
+    assert_eq!(w.rt.state.notes.len(), 2);
+    w.tabs_to("note-remove-1");
+    w.key(Key::Enter);
+    w.waits(0.2);
+    assert!(w.rt.state.notes.len() == 1 && w.shows(LINES));
+    // What it says of the names of files is OpenCode's own.
+    let mut found = w.rt.a11y_audit();
+    found.retain(|own| own.key.as_deref() != Some("file-header"));
+    assert!(found.is_empty(), "{found:#?}");
+    w.tabs_to("notes-send");
+    // No line looks as if it had the keys, and the same one gets them again.
+    let marked = line(&w);
+    w.key(Key::Enter);
+    w.waits(0.2);
+    let said = "My comments on your changes:\n\nb.rs, lines 2-3:\n> beta\n> gamma\n[c]";
+    assert_eq!(w.told(), [Request::Say(said.into())]);
+    assert_eq!((marked, line(&w)), (None, None));
+    assert!(w.rt.state.edit.focused);
+}
+
+#[test]
+fn escape_leaves_the_changes_and_stops_nothing_there() {
+    let mut w = changed();
+    w.happens(Event::TurnStarted);
+    w.rt.update(|app, tx| app.enter_changes(tx));
+    w.waits(0.1);
+    w.key(Key::Down);
+    w.key(Key::Escape);
+    w.waits(0.1);
+    assert!(w.rt.state.changes && w.rt.state.edit.focused);
+    assert_eq!(w.told(), []);
+    // It is still the no of a question, and nothing typed at a line is a yes.
+    w.is_asked(1, &[]);
+    w.rt.update(|app, tx| app.enter_changes(tx));
+    w.waits(0.1);
+    for key in [Key::Down, Key::Up, Key::Home] {
+        w.key(key);
+    }
+    // Nor is it for the message where there is nothing further on.
+    w.types("[kjjj]]");
+    assert!(w.shows(LINES) && w.written().is_empty());
+    assert_eq!(w.told(), []);
+    w.key(Key::Escape);
+    assert_eq!(w.told(), answers(1, false));
+}
+
+#[test]
+fn a_click_in_the_changes_marks_no_line() {
+    let mut w = changed();
+    w.click(LINES);
+    w.waits(0.1);
+    assert!(!w.rt.state.lines_have_keys && w.rt.state.changes_shown.state.cursor().is_none());
+    // Nor does opening them with the pointer take the keys from who writes.
+    w.click("changes-close");
+    w.rt.update(|app, tx| app.write(tx));
+    w.waits(0.1);
+    w.click("changes-button");
+    w.waits(0.1);
+    assert!(w.rt.state.changes && !w.rt.state.lines_have_keys);
+}
+
+#[test]
+fn the_list_has_the_keys_that_opened_it() {
+    for (size, count, first) in [
+        ((500.0, 600.0), 10, "input"),
+        ((500.0, 600.0), 3, "saved-0"),
+        ((1100.0, 760.0), 10, "input"),
+        ((500.0, 600.0), 0, "new-session"),
+    ] {
+        let mut w = Window::sized(size);
+        lists(&mut w.rt, count, false);
+        if w.rt.state.side_open() {
+            w.chord('b', false);
+        }
+        w.chord('b', false);
+        w.waits(0.3);
+        assert_eq!(w.focused(), first, "{size:?} {count}");
+        assert!(
+            w.rt.elements()
+                .iter()
+                .any(|own| own.focused && own.focus_visible)
+                || first == "input"
+        );
+        // Nothing goes to the message, which can be covered.
+        w.types("zz");
+        assert_eq!(w.written(), "", "{size:?} {count}");
+        w.chord('b', false);
+        w.waits(0.3);
+        assert!(
+            w.rt.state.edit.focused && !w.rt.state.filter.focused,
+            "{size:?} {count}"
+        );
+    }
+}
+
+#[test]
+fn no_key_goes_to_what_is_covered() {
+    let mut w = Window::sized((500.0, 600.0));
+    lists(&mut w.rt, 3, false);
+    for open in [App::toggle_side, App::toggle_changes] {
+        w.rt.update(open);
+        w.waits(0.3);
+        for _ in 0..12 {
+            w.key(Key::Tab);
+            let own = w.focused();
+            assert!(
+                !["prompt", "more-button", "timeline"].contains(&own.as_str()),
+                "{own}"
+            );
+        }
+        w.key(Key::Escape);
+        w.waits(0.3);
+        assert!(!w.rt.state.covered() && w.rt.state.edit.focused);
+    }
+    assert_eq!(w.told(), []);
+}
+
+#[test]
+fn enter_starts_a_session_in_the_window_that_just_opened() {
+    let mut rt = runtime((1100.0, 760.0));
+    rt.update(|app, _| app.form.profile = Some("p".into()));
+    for step in 0..10 {
+        rt.frame(f64::from(step) / 60.0);
+    }
+    assert!(rt.state.form.folder.focused);
+    rt.key(KeyEvent::from(Key::Enter));
+    rt.frame(1.0);
+    // There is no engine here, so it ends at once.
+    assert!(
+        matches!(rt.state.stage, Stage::Over { .. }),
+        "{:?}",
+        rt.state.stage
+    );
+}
+
+#[test]
+fn a_new_session_has_the_keys_in_its_form() {
+    let mut w = Window::opened((1100.0, 760.0), session());
+    lists(&mut w.rt, 10, false);
+    w.click("filter");
+    w.chord('n', false);
+    w.says.send(Word::Gone(None)).unwrap();
+    w.waits(0.1);
+    // No engine looks for profiles here. They are told all the same.
+    w.rt.update(|app, tx| {
+        app.known = Known::Is(Home {
+            profiles: vec![profile("p", Confirms::Nothing)],
+            ..Home::default()
+        });
+        tx.instant();
+    });
+    w.waits(0.2);
+    assert_eq!(w.rt.state.stage, Stage::Home);
+    assert!(w.rt.state.form.folder.focused && !w.rt.state.filter.focused);
+}
+
+#[test]
+fn what_enter_presses_is_seen() {
+    let mut w = Window::live();
+    // The person writes, so nothing shows a ring.
+    w.types("a word");
+    w.chord('n', false);
+    w.waits(0.3);
+    assert!(w.shows("leave-stay"));
+    w.key(Key::Enter);
+    w.waits(0.3);
+    assert!(w.rt.state.dialog.is_none() && w.rt.state.stage == Stage::Live);
+    // So is a question that takes the keys.
+    let mut w = Window::live();
+    w.types("x");
+    w.key(Key::Backspace);
+    w.is_asked(1, &[]);
+    assert!(w.shows(CARD));
+}
+
+#[test]
+fn the_keys_come_back_from_a_link() {
+    let mut w = Window::live();
+    w.rt.update(|app, tx| {
+        app.edit.focused = false;
+        tx.blur();
+        session_view::TimelineHost::open_link(app, "https://example.com", tx);
+    });
+    w.waits(0.3);
+    w.key(Key::Escape);
+    w.waits(0.3);
+    assert!(w.rt.state.dialog.is_none() && w.rt.state.edit.focused);
+}
+
+#[test]
+fn a_question_mark_alone_shows_the_keys() {
+    let mut w = Window::live();
+    w.types("?");
+    assert!(w.has("keys"));
+    // It is not sent, and Escape closes the list and stops nothing. Then it is a message.
+    w.key(Key::Enter);
+    assert_eq!((w.told(), w.written()), (vec![], "?"));
+    w.key(Key::Escape);
+    assert!(!w.has("keys"));
+    assert_eq!(w.told(), []);
+    w.key(Key::Enter);
+    assert_eq!(w.told(), [Request::Say("?".into())]);
+    // A message can begin with it.
+    w.types("?");
+    assert!(w.has("keys"));
+    w.types(" what");
+    assert!(!w.has("keys") && w.written() == "? what");
+    // Elsewhere a button shows them.
+    w.tabs_to("keys-button");
+    w.key(Key::Enter);
+    w.waits(0.3);
+    assert!(w.has("keys-close"));
+    let found = w.rt.a11y_audit();
+    assert!(found.is_empty(), "{found:#?}");
+    w.key(Key::Escape);
+    w.waits(0.3);
+    assert!(!w.has("keys-close"));
+    assert_eq!(w.told(), []);
+}
+
+#[test]
+fn thoughts_are_shown_and_the_answer_is_copied_by_key() {
+    let mut w = Window::live();
+    w.happens(Event::Thinking("A thought.".into()));
+    w.happens(Event::Answer("The *answer*.".into()));
+    w.happens(Event::Warning("An aside of Skel's.".into()));
+    w.happens(Event::TurnEnded {
+        end: skel_events::End::Done,
+        unread: vec![],
+    });
+    let thought = |w: &Window| {
+        let all = w.rt.elements();
+        all.iter().any(|own| {
+            own.text
+                .as_deref()
+                .is_some_and(|own| own.contains("A thought."))
+        })
+    };
+    assert!(!thought(&w));
+    w.chord('o', false);
+    w.waits(0.5);
+    assert!(thought(&w));
+    w.chord('o', false);
+    w.waits(0.5);
+    assert!(!thought(&w));
+    w.tabs_to("more-button");
+    w.key(Key::Enter);
+    w.waits(0.3);
+    while w.focused() != "popup-item-answer" {
+        w.key(Key::Down);
+    }
+    w.key(Key::Enter);
+    w.waits(0.1);
+    assert_eq!(w.rt.take_copy_request().as_deref(), Some("The *answer*."));
+}
+
+#[test]
+fn enter_pressed_twice_on_a_button_answers_no_question() {
+    let mut w = changed();
+    w.is_asked(1, &[]);
+    // Without a guard to take away, Enter on the question is a yes.
+    w.tabs_to("changes-close");
+    w.key(Key::Enter);
+    assert!(!w.rt.state.changes);
+    w.waits(0.1);
+    assert!(w.rt.state.card_has_keys);
+    w.key(Key::Enter);
+    assert_eq!(w.told(), []);
+    w.waits(1.0);
+    w.key(Key::Enter);
+    assert_eq!(w.told(), answers(1, true));
+}
+
+#[test]
+fn the_list_of_keys_can_be_read_to_its_end_in_a_low_window() {
+    let quits = |w: &Window| {
+        let all = w.rt.elements();
+        let own = all.iter().find(|own| own.text.as_deref() == Some("quit"));
+        own.map(|own| own.rect[1]).expect("the last key")
+    };
+    for asks in [false, true] {
+        let mut w = Window::sized((420.0, 400.0));
+        match asks {
+            true => w.rt.update(App::ask_keys),
+            false => w.types("?"),
+        }
+        w.waits(0.3);
+        let before = quits(&w);
+        w.key(Key::PageDown);
+        w.waits(0.5);
+        assert!(quits(&w) < before, "{} from {before}, {asks}", quits(&w));
+        assert_eq!(w.written(), if asks { "" } else { "?" });
+    }
+}
+
+/// A session that needs a box ticked is to go on. The person presses a key before that is there, if
+/// one `goes_on`.
+fn resumes(goes_on: bool) -> Window {
+    let mut rt = runtime(WIDE_ENOUGH);
+    let ready = Known::Is(Standing::Ready {
+        labels: vec!["you".into()],
+    });
+    let saved = Listed {
+        id: "s".into(),
+        asked: "earlier".into(),
+        profile: Some("claude".into()),
+        folder: "/".into(),
+        used: 0,
+        busy: false,
+    };
+    rt.update(move |app, tx| {
+        app.resume(saved, tx);
+        // What an engine would have told since then.
+        app.known = Known::Is(Home {
+            profiles: vec![profile("claude", Confirms::TeamCredits)],
+            ..Home::default()
+        });
+    });
+    let mut w = Window {
+        rt,
+        asked: mpsc::channel().1,
+        says: mpsc::channel().0,
+    };
+    w.waits(0.2);
+    if goes_on {
+        w.key(Key::Tab);
+    }
+    // The account was asked about, which takes a while.
+    w.rt.update(|app, tx| {
+        app.standings.insert("claude".into(), ready);
+        tx.instant();
+    });
+    w.waits(0.2);
+    w
+}
+
+#[test]
+fn a_session_that_goes_on_has_the_keys_on_what_it_needs() {
+    let mut w = resumes(false);
+    assert!(w.shows("confirm"));
+    w.key(Key::Enter);
+    assert!(w.rt.state.form.confirmed.is_some());
+    // Whoever went elsewhere meanwhile stays there, and ticks nothing by a key that was for that.
+    let mut w = resumes(true);
+    assert!(w.has("confirm") && w.focused() != "confirm");
+    w.key(Key::Enter);
+    assert_eq!(w.rt.state.form.confirmed, None);
+}
+
+#[test]
+fn a_comment_keeps_the_keys_from_a_question() {
+    for narrow in [false, true] {
+        let mut w = changed();
+        w.happens(Event::TurnStarted);
+        if narrow {
+            w.rt.set_viewport((500.0, 600.0), 1.0);
+            w.waits(0.2);
+        }
+        w.rt.update(|app, tx| app.enter_changes(tx));
+        w.waits(0.2);
+        w.key(Key::Enter);
+        w.waits(0.2);
+        w.types("Use ");
+        // They think for a while before they write the number.
+        w.is_asked(1, &[]);
+        w.types("1");
+        assert_eq!(w.told(), [], "{narrow}");
+        assert_eq!(w.rt.state.talk.as_ref().unwrap().front(), Some(1));
+        // The changes lay over the question, and are closed then.
+        assert_eq!(w.focused(), if narrow { "prompt" } else { NOTE });
+        let escapes = w.rt.elements().iter().any(|own| {
+            let text = own.text.as_deref().unwrap_or_default();
+            text.starts_with("esc says no")
+        });
+        assert_eq!(escapes, narrow, "Escape is the comment's in its box");
+        let written = if narrow { ("1", "Use ") } else { ("", "Use 1") };
+        assert_eq!((w.written(), w.rt.state.notes.edit.text.as_str()), written);
+        // It does not lose them either when the question is gone.
+        w.happens(Event::Withdrawn { id: 1 });
+        w.types("2");
+        let written = if narrow { "12" } else { "Use 12" };
+        let own = &w.rt.state;
+        let found = if narrow { &own.edit } else { &own.notes.edit };
+        assert_eq!(found.text, written);
+    }
+}
+
+#[test]
+fn what_comes_to_lie_over_the_message_box_gets_the_keys() {
+    for (open, key) in [
+        (App::toggle_changes as fn(&mut App, &mut Tx), LINES),
+        (App::toggle_side, "input"),
+    ] {
+        for asks in [false, true] {
+            let mut w = changed();
+            lists(&mut w.rt, 10, false);
+            w.rt.update(App::toggle_changes);
+            w.rt.update(|app, _| app.side = Some(false));
+            w.rt.update(open);
+            w.happens(Event::TurnStarted);
+            if asks {
+                w.is_asked(1, &[]);
+            }
+            w.chord('l', false);
+            w.types("ab");
+            assert!(w.rt.state.wide() && w.written() == "ab");
+            // Drawn larger, the window has no room beside the session.
+            (0..5).for_each(|_| w.chord('=', false));
+            w.waits(0.3);
+            assert!(w.rt.state.covered());
+            assert_eq!(w.focused(), key);
+            // Ctrl+L goes to the message wherever the keys are, and nothing answered the question.
+            w.chord('l', false);
+            w.waits(0.3);
+            w.types("c");
+            assert!(!w.rt.state.covered() && w.written() == "abc", "{key}");
+            assert_eq!(w.told(), []);
+        }
+    }
+}
+
+#[test]
+fn whoever_stays_in_a_narrow_window_has_the_keys() {
+    let mut w = Window::sized((500.0, 600.0));
+    lists(&mut w.rt, 3, false);
+    w.chord('b', false);
+    w.waits(0.3);
+    assert_eq!(w.focused(), "saved-0");
+    w.key(Key::Enter);
+    w.waits(0.3);
+    assert!(w.shows("leave-stay"));
+    w.key(Key::Enter);
+    w.waits(0.3);
+    w.types("on");
+    assert_eq!((w.written(), w.told()), ("on", vec![]));
+    // The changes lay under the list. They still cover the message box, so they have the keys.
+    w.chord('d', false);
+    w.chord('b', false);
+    w.waits(0.3);
+    assert_eq!(w.focused(), "saved-0");
+    w.key(Key::Enter);
+    w.waits(0.3);
+    w.key(Key::Enter);
+    w.waits(0.3);
+    assert!(w.rt.state.covered() && w.shows("changes-close"));
+    // What opens or closes under the list takes them from nobody.
+    w.chord('b', false);
+    for _ in 0..2 {
+        w.chord('d', false);
+        w.waits(0.3);
+        assert!(w.shows("saved-0") && !w.rt.state.edit.focused);
+    }
+}
+
+#[test]
+fn the_key_for_the_message_goes_past_a_question() {
+    let mut w = Window::sized((500.0, 600.0));
+    lists(&mut w.rt, 10, false);
+    w.is_asked(1, &[]);
+    w.chord('b', false);
+    w.waits(0.3);
+    assert!(w.rt.state.filter.focused);
+    w.chord('l', false);
+    w.waits(0.3);
+    assert!(!w.has("side-over") && w.rt.state.edit.focused && !w.rt.state.card_has_keys);
+}
+
+#[test]
+fn a_change_that_comes_takes_no_mark_away() {
+    let mut w = changed();
+    w.happens(Event::TurnStarted);
+    w.rt.update(|app, tx| app.enter_changes(tx));
+    w.waits(0.1);
+    w.key(Key::End);
+    w.rt.key(KeyEvent {
+        key: Key::Up,
+        mods: Mods {
+            shift: true,
+            ..Mods::NONE
+        },
+    });
+    w.waits(0.1);
+    let marks = |w: &Window| {
+        let shown = &w.rt.state.changes_shown.state;
+        (shown.files().len(), shown.cursor(), shown.selection())
+    };
+    let (_, line, lines) = marks(&w);
+    assert!(line.is_some() && lines.is_some());
+    let tool = skel_events::Tool::Patch {
+        changes: vec![skel_events::Change {
+            path: "/0.rs".into(),
+            moved_to: None,
+            edit: skel_events::Edit::Added("x\n".into()),
+        }],
+    };
+    let id = String::from("3");
+    w.happens(Event::Started {
+        id: id.clone(),
+        tool,
+    });
+    w.happens(Event::Finished {
+        id,
+        finish: skel_events::Finish::Patched,
+    });
+    assert_eq!(marks(&w), (3, line, lines));
+    w.key(Key::Enter);
+    w.waits(0.2);
+    w.types("Both.");
+    w.key(Key::Enter);
+    w.rt.update(|app, tx| app.send_notes(tx));
+    let said = "My comments on your changes:\n\nb.rs, lines 2-3:\n> beta\n> gamma\nBoth.";
+    assert_eq!(w.told(), [Request::Say(said.into())]);
+}
+
+#[test]
+fn whoever_goes_through_the_window_by_key_answers_no_question() {
+    for key in [LINES, "changes-close", "saved-0", "new-session"] {
+        let mut w = changed();
+        lists(&mut w.rt, 3, false);
+        w.happens(Event::TurnStarted);
+        w.rt.update(move |_, tx| tx.focus(key, true));
+        w.waits(0.2);
+        // They read for a while, and the question comes meanwhile.
+        w.is_asked(1, &[]);
+        assert!(w.shows(key), "{key}: {}", w.focused());
+        w.key(Key::Enter);
+        w.waits(0.2);
+        assert_eq!(w.told(), [], "{key}");
+        assert_eq!(w.rt.state.talk.as_ref().unwrap().front(), Some(1));
+        // Nor are they moved when it goes.
+        if key == LINES {
+            w.key(Key::Escape);
+            w.waits(0.2);
+            w.happens(Event::Withdrawn { id: 1 });
+            assert!(w.shows(LINES));
+        }
+    }
+    // A click there leaves no keys behind.
+    let mut w = changed();
+    w.click("changes-mode/segment1");
+    w.happens(Event::TurnStarted);
+    w.is_asked(1, &[]);
+    assert!(w.rt.state.card_has_keys);
 }

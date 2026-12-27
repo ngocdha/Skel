@@ -23,6 +23,7 @@ use std::time::Duration;
 use anyhow::Context;
 use anyhow::ensure;
 use codex_config::ProfileV2Name;
+use codex_config::config_toml::ConfigToml;
 use codex_core_api::AbsolutePathBuf;
 use codex_core_api::Arg0DispatchPaths;
 use codex_core_api::ThreadId;
@@ -294,14 +295,13 @@ async fn desk(ups: &mut Ups, downs: &Downs) -> anyhow::Result<Option<Open>> {
 async fn look(home: &AbsolutePathBuf, folder: Option<&Path>, most: usize) -> anyhow::Result<Home> {
     let mut profiles = vec![];
     for name in config::profile_names(home) {
-        let (model, provider, fault) = match config::peek(home, &name).await {
-            Ok(own) => (own.model, own.model_provider, None),
-            Err(err) => (None, None, Some(format!("{err:#}"))),
+        let (confirms, model, provider, fault) = match config::peek(home, &name).await {
+            Ok(own) => (confirms(&own), own.model, own.model_provider, None),
+            Err(err) => (Confirms::Nothing, None, None, Some(format!("{err:#}"))),
         };
-        let name = name.to_string();
         profiles.push(Profile {
-            confirms: confirms(&name),
-            name,
+            confirms,
+            name: name.to_string(),
             model,
             provider,
             fault,
@@ -323,21 +323,25 @@ async fn look(home: &AbsolutePathBuf, folder: Option<&Path>, most: usize) -> any
     })
 }
 
-fn confirms(profile: &str) -> Confirms {
-    match profile {
-        "claude" => Confirms::TeamCredits,
-        "chatgpt" => Confirms::ChatgptAccount,
-        _ => Confirms::Nothing,
-    }
+fn confirms(own: &ConfigToml) -> Confirms {
+    let provider = own.model_provider.as_deref();
+    provider.map_or(Confirms::Nothing, config::confirms)
 }
 
 /// How the account of `profile` stands. The session's own checks come again when it opens, and
 /// this takes the place of none.
 async fn standing(home: &AbsolutePathBuf, profile: &str, gone: Arc<AtomicBool>) -> Standing {
     let unknown = |why: String| Standing::Unknown { why };
-    let asked = match profile {
-        "claude" => tokio::task::spawn_blocking(move || claude::standing(&gone)).await,
-        "chatgpt" => {
+    let Ok(name) = profile.parse::<ProfileV2Name>() else {
+        return unknown("a profile cannot have this name".into());
+    };
+    let own = match config::peek(home, &name).await {
+        Ok(own) => own,
+        Err(err) => return unknown(format!("{err:#}")),
+    };
+    let asked = match confirms(&own) {
+        Confirms::TeamCredits => tokio::task::spawn_blocking(move || claude::standing(&gone)).await,
+        Confirms::ChatgptAccount => {
             let home = home.to_path_buf();
             tokio::task::spawn_blocking(move || {
                 chatgpt::standing(&home).unwrap_or_else(|err| Standing::Unknown {
@@ -346,14 +350,9 @@ async fn standing(home: &AbsolutePathBuf, profile: &str, gone: Arc<AtomicBool>) 
             })
             .await
         }
-        _ => {
-            let Ok(name) = profile.parse::<ProfileV2Name>() else {
-                return unknown("a profile cannot have this name".into());
-            };
-            return match config::missing_key(home, &name).await {
-                Ok(missing) => Standing::None { missing },
-                Err(err) => unknown(format!("{err:#}")),
-            };
+        Confirms::Nothing => {
+            let missing = config::missing_key(&own);
+            return Standing::None { missing };
         }
     };
     asked.unwrap_or_else(|err| unknown(format!("the check failed: {err}")))
@@ -395,6 +394,8 @@ pub struct Front {
     downs: Downs,
     run: Run,
     profile: String,
+    /// Whether Claude Code answers in it.
+    claude: bool,
 }
 
 impl Front {
@@ -404,7 +405,13 @@ impl Front {
             downs,
             run: Run(uuid::Uuid::new_v4().to_string()),
             profile: profile.into(),
+            claude: false,
         }
+    }
+
+    /// The provider that the session's settings came to.
+    pub fn uses(&mut self, provider: &str) {
+        self.claude = provider == config::CLAUDE;
     }
 
     /// Returns once the window is gone, while the session still starts. What the window asks of a
@@ -442,7 +449,7 @@ impl Front {
 
     pub fn send(&self, event: Event) {
         let account = match &event {
-            Event::Error { text, .. } if self.profile == "claude" => claude::told(text),
+            Event::Error { text, .. } if self.claude => claude::told(text),
             _ => None,
         };
         self.downs.say(Down::Event(event));

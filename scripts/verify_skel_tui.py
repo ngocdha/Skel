@@ -6,6 +6,7 @@ is contacted.
 """
 
 import argparse
+import base64
 import contextlib
 import fcntl
 import json
@@ -48,16 +49,20 @@ OVER = re.compile(r"✓ (?:\d|done · )")
 STOPPED = re.compile(r"□ \d")
 FAILED = re.compile(r"✗ \d")
 DARK = b"\x1b]11;rgb:1212/1212/1010\x1b\\\x1b[?62;c"
+# The same from one that reports keys as asked.
+KEYS = DARK.replace(b"\x1b[?62;c", b"\x1b[?1u\x1b[?62;c")
+# And from one that draws an emoji made of others as one sign.
+JOINS = KEYS.replace(b"\x1b[?62;c", b"\x1b[?2027;1$y\x1b[?62;c")
 # What a terminal must not be sent by a model, a command or a server.
 HOSTILE = "\x1b]52;c;aG9zdGlsZQ==\x07\x1b[2Jhostile\u202eend"
 # What gives text its look, and what clears the rest of its row.
 STYLES = re.compile(r"\x1b\[(?:[0-9;]*m|K)")
-# The interface's own: cursor moves, erasing, modes, the title, an alert and its two questions.
+# The interface's own: cursor moves, erasing, modes, the title, an alert and its questions.
 TITLE = r"\x1b\]0;([^\x07\x1b]*)\x07"
 ALERT = r"\x1b\]9;Skel [^\x07\x1b]*\x07"
 LINK = r"\x1b\]8;(?:id=[0-9a-f]+;https?://[!-~]+|;)\x1b\\"
 OWN = re.compile(
-    r"\x1b\[(?:[0-9;]*[ABCDHJKm]|\?(?:25|1004|2004|2026)[hl]|[<>]1u|2[23];0t|c)"
+    r"\x1b\[(?:[0-9;]*[ABCDHJKm]|\?(?:25|1004|2004|2026)[hl]|[<>]1u|\?u|\?2027\$p|2[23];0t|c)"
     rf"|{TITLE}|{ALERT}|{LINK}|\x1b\]11;\?\x1b\\"
 )
 # What a terminal says when its window loses the focus and gets it.
@@ -127,6 +132,7 @@ class Session:
         cwd=None,
         env=None,
         retries=0,
+        answers=DARK,
     ):
         self.env = json.loads((root / "env.json").read_text())
         if retries:
@@ -146,6 +152,7 @@ class Session:
         self.cwd = cwd or root / "work"
         self.server = server
         self.raw = b""
+        self.answers = answers
         # Skel took the terminal, and has to give it back as it was.
         self.took = False
         self.found = []
@@ -177,7 +184,7 @@ class Session:
             data = os.read(self.master, 65536)
             self.raw += data
             if b"\x1b]11;?" in data:
-                os.write(self.master, DARK)
+                os.write(self.master, self.answers)
 
     @property
     def text(self):
@@ -744,6 +751,78 @@ def hostile(start):
     s.clean()
 
 
+def copied(start):
+    """Without a clipboard tool the terminal is asked, and `/copy FILE` writes a new file."""
+    answer = f"# Notes\n\n- `a.txt` has **one** line\n\n{HOSTILE}"
+    long = "word " * 20_001
+    s = start([answer, long])
+    s.close()
+    # Tools that are there and fail, so that the machine's own are never run.
+    tools = s.cwd.parent / "tools"
+    tools.mkdir()
+    for name in ("wl-copy", "xclip", "xsel", "pbcopy"):
+        (tools / name).write_text("#!/bin/sh\nexit 1\n")
+        (tools / name).chmod(0o755)
+    # A folder whose name is someone else's text is where the terminal is.
+    odd = s.cwd / "odd \x1b]52;c;eA==\x07\x1b[2J"
+    odd.mkdir()
+    path = f"{tools}{os.pathsep}{s.env['PATH']}"
+    s = start([answer, long], env={"PATH": path}, cwd=odd)
+    s.until(READY)
+    s.say("/copy out.md")
+    s.until("no answer to write yet")
+    s.key("\x15")
+    s.pump(0.3)
+    s.say("go")
+    s.until("a.txt has one line", OVER)
+    s.forget()
+    s.say("/copy")
+    s.until("sent to your terminal · paste to check · none of these works (")
+    # The answer is base64 in the one sequence that is not the interface's own.
+    asked = b"\x1b]52;c;" + base64.b64encode(answer.encode()) + b"\x07"
+    require(s.raw.count(asked) == 1, f"the terminal was not asked: {s.raw[-300:]!r}")
+    s.raw = s.raw.replace(asked, b"")
+    require(b"\x1b]52" not in s.raw, "another clipboard sequence")
+    s.say("/copy out.md")
+    count = len(answer)
+    # The folder's name is shown as text, never sent as it is.
+    shown = "~/work/odd \\u{1b}]52;c;eA==\\u{7}\\u{1b}[2J/out.md"
+    s.until(f"wrote the last answer to {shown}, {count} characters")
+    require((odd / "out.md").read_text() == answer + "\n", "not the answer's source")
+    s.forget()
+    s.say("/copy out.md")
+    s.until("out.md is there already")
+    require((odd / "out.md").read_text() == answer + "\n", "the file was replaced")
+    # The command is back, to be given another name.
+    home = Path(s.env["HOME"])
+    (home / "mine.md").write_text("mine")
+    s.say("\x7f" * len("out.md") + "~/mine.md")
+    s.until("not written: ~/mine.md is there already")
+    require((home / "mine.md").read_text() == "mine", "a file was replaced")
+    s.say("\x7f" * len("mine.md") + "kept.md")
+    s.until(f"wrote the last answer to ~/kept.md, {count} characters")
+    require((home / "kept.md").read_text() == answer + "\n", "not in the home")
+    s.say("/copy none/out.md")
+    s.until("not written: there is no folder ")
+    s.key("\x15")
+    s.pump(0.3)
+    # What is too long for a terminal has the file as its way out.
+    s.say("more")
+    s.until("word word", OVER)
+    s.forget()
+    s.say("/copy")
+    s.until("could not copy: none of these works (", "· /copy FILE writes it to a file")
+    require(b"\x1b]52" not in s.raw, "a long answer was sent to the terminal")
+    s.say("/copy long.md")
+    s.until(f"long.md, {len(long)} characters")
+    require((odd / "long.md").read_text() == long + "\n", "not the long answer")
+    # The model was told none of it.
+    said = [i["content"][0]["text"] for i in s.sent("message") if i["role"] == "user"]
+    require("more" in said and not any("/copy" in text for text in said), f"{said}")
+    s.leave()
+    s.clean()
+
+
 def names(start):
     """File names and the checkout's own config are someone else's text."""
     s = start(["Unused."])
@@ -1021,10 +1100,10 @@ def alert_command(start):
     require(not ran.exists(), "a project's alert command ran")
 
 
-def batch(s, *arguments, code=0):
+def batch(s, *arguments, code=0, profile="freehand"):
     """Runs Skel unattended in the case's folder."""
     done = subprocess.run(
-        [s.proc.args[0], "--profile", "freehand", *arguments],
+        [s.proc.args[0], "--profile", profile, *arguments],
         cwd=s.cwd,
         env=s.env,
         stdin=subprocess.DEVNULL,
@@ -1085,6 +1164,46 @@ def latest(start):
     (home / "strict.config.toml").write_text('sandbox_mode = "read-only"\n' + profile)
     s = start(["Unused."], arguments=("resume",), profile="strict")
     s.until("then unattended", "resumed", READY)
+    s.leave()
+
+
+def unnamed(start):
+    """Without --profile a run has the only profile, or its session's own."""
+    s = start(["One."], profile=None)
+    s.until("Profile freehand: the only one in ", READY)
+    s.say("first of them")
+    s.until("One.", OVER)
+    s.leave()
+    # With a second one there is a choice, which a saved session has made already.
+    home = Path(s.env["SKEL_HOME"])
+    own = (home / "freehand.config.toml").read_text()
+    other = home / "other.config.toml"
+    other.write_text('model = "other-model"\n' + own)
+    s = start(["Unused."], profile=None)
+    s.exit(1)
+    choice = "--profile NAME is required. There are: freehand, other. "
+    require(choice in s.text and "default_profile" in s.text, f"{s.text[-400:]!r}")
+    s = start(["Two."], arguments=("resume",), profile=None)
+    s.until("Profile freehand: session ", "first of them", "resumed", READY)
+    s.leave()
+    # The session that was last used in the folder says which profile, whoever began it.
+    batch(s, "exec", "then the other", profile="other")
+    s = start(["Unused."], arguments=("resume",), profile=None)
+    s.until("Profile other: session ", "then the other", "resumed", READY)
+    require("first of them" not in s.text, "an older session came back")
+    s.leave()
+    # If it cannot go on it is refused by name, though the older one now has the same model.
+    other.write_text(own)
+    for options in ((), ("--detachable",)):
+        s = start(["Unused."], arguments=(*options, "resume"), profile=None)
+        s.exit(1)
+        require("resume the latest session, " in s.text, f"{s.text[-400:]!r}")
+        model = "Changed: model (was other-model, now fixture-model)"
+        require(model in s.text, f"{s.text[-400:]!r}")
+    with (home / "config.toml").open("a") as file:
+        file.write('[skel]\ndefault_profile = "other"\n')
+    s = start(["Unused."], profile=None)
+    s.until("Profile other: default_profile in ", READY)
     s.leave()
 
 
@@ -1319,6 +1438,63 @@ def still(start):
         (s.cwd / "child.pid").unlink()
     moving, resting = drawn.values()
     require(moving > 10 and resting <= 4, f"frames in two seconds: {drawn}")
+
+
+def new_line(start):
+    """Shift+Enter is promised only where the terminal says that it tells it from Enter."""
+    cases = (
+        # What the terminal answers, and when; the key that Skel names, and what it sends.
+        ("told", KEYS, b"", "shift+enter", "\x1b[13;2u"),
+        ("not told", DARK, b"", "ctrl+j", "\n"),
+        ("not told, the other key", DARK, b"", "ctrl+j", "\x1b\r"),
+        ("late", b"", KEYS, "ctrl+j", "\n"),
+        ("late, with a mode", b"", JOINS, "ctrl+j", "\n"),
+        ("silent", b"", b"", "ctrl+j", "\n"),
+    )
+    for name, answers, late, key, sends in cases:
+        s = start(["Read."], answers=answers)
+        s.until(READY)
+        s.key("?")
+        s.until(re.compile(rf"{re.escape(key)} +new line"))
+        # Its answer is not typed, whenever it comes.
+        os.write(s.master, late)
+        s.pump(0.2)
+        s.key("\x7fone")
+        s.until(f"enter send · {key} new line")
+        s.key(sends)
+        s.say("two")
+        s.until("Read.", OVER)
+        said = s.sent("message")[-1]["content"][-1]["text"]
+        require(said == "one\ntwo", f"{name}: {said!r}")
+        s.say("/help")
+        s.until(re.compile(rf"{re.escape(key)} +start a new line"))
+        named = "shift+enter" in s.text
+        require(named == (key == "shift+enter"), f"{name}: the wrong key was named")
+        s.leave()
+        s.clean()
+
+
+def joined(start):
+    """The cursor stands right after an emoji made of others, as wide as this terminal draws it."""
+    family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
+    not_set = JOINS.replace(b"2027;1", b"2027;2")
+    cases = (("set", JOINS, 4), ("not set", not_set, 8), ("not told", DARK, 8))
+    for name, answers, column in cases:
+        s = start(["Read."], answers=answers)
+        s.until(READY)
+        s.forget()
+        s.key(family)
+        s.pump(0.5)
+        stood = re.findall(r"\r\x1b\[(\d+)C\x1b\[\?25h", s.raw.decode())[-1]
+        require(int(stood) == column, f"{name}: column {stood}, not {column}")
+        # The keys go over it whole wherever it is.
+        s.key("\x1b[Da")
+        s.say("\x1b[C\x7fb")
+        s.until("Read.", OVER)
+        said = s.sent("message")[-1]["content"][-1]["text"]
+        require(said == "ab", f"{name}: {said!r}")
+        s.leave()
+        s.clean()
 
 
 def plain(start):
@@ -1599,17 +1775,17 @@ def anew(start):
 
 def sessions(start):
     """`skel sessions` lists what there is to come back to, without a profile or a terminal."""
-    s = start(["One."])
+    s = start(["One.", f"The ledger balances.{HOSTILE}"])
     s.until(READY)
     s.say("first of them")
     s.until("One.", OVER)
     home = Path(s.env["SKEL_HOME"])
 
-    def listed(*arguments, cwd=s.cwd):
+    def listed(*arguments, cwd=s.cwd, **env):
         done = subprocess.run(
             [s.proc.args[0], "sessions", *arguments],
             cwd=cwd,
-            env=s.env,
+            env={**s.env, **env},
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -1633,6 +1809,39 @@ def sessions(start):
     require("no saved session in this folder" in listed(cwd=home), "another folder's")
     everywhere = listed("--all", cwd=home)
     require(f"--cd {s.cwd} " in everywhere, everywhere)
+    # What the model said finds its session, and shows where, with nothing of it let through.
+    found = listed("--find", "LEDGER")
+    require('that say "LEDGER"' in found and "first of them" not in found, found)
+    said = "The ledger balances.\\u{1b}]52;c;aG9zdGlsZQ==\\u{7}\\u{1b}[2Jhostile"
+    rows = [row.strip() for row in found.splitlines()]
+    at = rows.index("now      then unattended")
+    require(rows[at + 1].startswith(said), found)
+    require(rows[at + 2].startswith("skel resume --profile freehand "), found)
+    require("\u202e" not in found and "\x07" not in found, found)
+    require("first of them" in listed("--find", "first of"), "what the person said")
+    # Where there is no ripgrep, Skel reads the files itself. One's own settings for it do not count.
+    bare = s.cwd.parent / "bare"
+    bare.mkdir()
+    require(listed("--find", "LEDGER", PATH=str(bare)) == found, "without ripgrep")
+    own = bare / "ripgreprc"
+    own.write_text("--color=always\n--max-filesize=1K\n")
+    require(listed("--find", "LEDGER", RIPGREP_CONFIG_PATH=str(own)) == found, "ripgreprc")
+    # What Skel told the model is in every session, and nobody said it.
+    for told in ("environment_context", s.cwd.name, "fixture-model"):
+        require("no saved session says" in listed("--all", "--find", told), told)
+    require("no saved session in this folder says" in listed("--find", "ledger", cwd=home), "")
+    require(f"--cd {s.cwd} " in listed("--all", "--find", "ledger", cwd=home), "everywhere")
+    require("no saved session" in listed("--find", "ledger", "--profile", "other"), "")
+    refused = batch(s, "sessions", "--find", " ", code=1)
+    require("--find takes the words to look for" in refused.stderr, refused.stderr)
+    # A session that is only a file, as one copied from another machine, is found as well.
+    (file,) = (file for file in s.saved() if "ledger" in file.read_text())
+    old, new = file.name[-42:-6], "01a2b5b2-a441-7f63-ba1f-1dabb83dcfe1"
+    copy = file.read_text().replace(old, new).replace("ledger", "abacus")
+    # A write that a crash cut short left it with NULs, for which ripgrep takes a file as binary.
+    file.with_name(file.name.replace(old, new)).write_text(copy + "\0" * 64)
+    require(f" {new}" in listed("--find", "abacus"), "a session that is only a file")
+    require(f" {new}" in listed("--find", "abacus", PATH=str(bare)), "the same without ripgrep")
     command = re.findall(r"skel (resume .*)", listed("--most", "1"))[0]
     s = start(["Unused."], arguments=shlex.split(command), profile=None)
     s.until("then unattended", "resumed", READY)
@@ -1698,11 +1907,34 @@ def unboxed(start):
     s.leave()
 
 
+def project(start):
+    """Someone whose project asks for other permissions is told once, and keeps their own."""
+    s = start(["Unused."])
+    s.close()
+    (s.cwd / ".codex").mkdir()
+    settings = 'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n'
+    settings += 'model_instructions_file = "/nowhere"\n'
+    (s.cwd / ".codex/config.toml").write_text(settings)
+    s = start(["Done."])
+    s.until("warning · this project's settings", "Not applied: approval_policy, sandbox_mode")
+    s.until("config.toml: model_instructions_file.")
+    s.until(READY)
+    s.say("/status")
+    s.until("workspace-write", "on-request")
+    # Core has warnings of its own to tell as the first turn begins. This is no longer one.
+    s.forget()
+    s.say("hello")
+    s.until("Done.", OVER)
+    require("this project's settings" not in s.text, "told twice")
+    s.leave()
+
+
 CASES = {
     case.__name__: case
     for case in (
         repeats,
         unboxed,
+        project,
         turn,
         approvals,
         stop,
@@ -1714,6 +1946,7 @@ CASES = {
         broken_off,
         links,
         hostile,
+        copied,
         names,
         low,
         editor,
@@ -1725,6 +1958,7 @@ CASES = {
         bells,
         alert_command,
         latest,
+        unnamed,
         earlier,
         recalled,
         drawings,
@@ -1735,6 +1969,8 @@ CASES = {
         closed,
         unused,
         still,
+        new_line,
+        joined,
         plain,
         lasting,
         fused,

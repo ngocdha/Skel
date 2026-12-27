@@ -16,6 +16,9 @@
 //!     current working directory (inclusive) and concatenate their contents in
 //!     that order.
 //! 3.  We do **not** walk past the project root.
+//! 4.  A file counts only if it really is inside the project root, with every
+//!     link followed. Skel reads these files itself, outside the sandbox, so a
+//!     link in a cloned repository could otherwise send any file to the model.
 
 use crate::config::Config;
 use crate::context::UserInstructions as ContextUserInstructions;
@@ -88,11 +91,14 @@ pub(crate) async fn load_project_instructions(
         }
 
         let filesystem = turn_environment.environment().get_filesystem();
-        let sandbox = (!turn_environment
+        let policy = turn_environment
             .permission_profile()
-            .file_system_sandbox_policy()
-            .has_full_disk_read_access())
-        .then(|| turn_environment.sandbox_context(/*additional_permissions*/ None));
+            .file_system_sandbox_policy();
+        let restricted_reads = !policy.has_full_disk_read_access();
+        // Without the whole disk to write, the reader also keeps this process's private files.
+        // A command can leave an AGENTS.md that is a link to one.
+        let sandbox = (restricted_reads || !policy.has_full_disk_write_access())
+            .then(|| turn_environment.sandbox_context(/*additional_permissions*/ None));
         let mut current_file = None;
         let load = read_agents_md(
             config,
@@ -126,11 +132,18 @@ pub(crate) async fn load_project_instructions(
                     loaded.entries.push(entry);
                 }
             }
-            Err(error) if sandbox.is_none() => {
+            Err(error) if !restricted_reads => {
                 error!(
                     environment_id = turn_environment.selection.environment_id,
                     "error trying to find AGENTS.md docs: {error:#}"
                 );
+                let file = current_file.map_or_else(String::new, |path| {
+                    format!("`{}`: ", path.inferred_native_path_string())
+                });
+                warnings.push(format!(
+                    "Skipped all project instructions in environment `{}`: {file}{error}",
+                    turn_environment.selection.environment_id
+                ));
             }
             Err(error) => {
                 return Err(io::Error::new(
@@ -160,9 +173,23 @@ async fn read_agents_md(
 ) -> io::Result<LoadedAgentsMd> {
     let environment_id = &selection.environment_id;
     let cwd = &selection.cwd;
-    let paths = agents_md_paths(config, cwd, fs, sandbox).await?;
+    let ProjectFiles {
+        root,
+        paths,
+        refused_names,
+    } = agents_md_paths(config, cwd, fs, sandbox).await?;
+    for name in refused_names {
+        warnings.push(format!(
+            "Skipped project instructions `{name}` in environment `{environment_id}`: `project_doc_fallback_filenames` takes the names of files, not paths."
+        ));
+    }
     let mut remaining = max_total;
     let mut loaded = LoadedAgentsMd::default();
+    let real_root = if paths.is_empty() {
+        Ok(root.clone())
+    } else {
+        fs.canonicalize(&root, sandbox).await
+    };
 
     for p in paths {
         if remaining == 0 {
@@ -175,10 +202,56 @@ async fn read_agents_md(
         }
 
         *current_file = Some(p.clone());
-        let mut data = match fs.read_file(&p, ReadFileOptions::default(), sandbox).await {
+        let real_path = match locate_in_project(fs, &p, &root, &real_root, sandbox).await {
+            Ok(Some(real_path)) => real_path,
+            Ok(None) => {
+                warnings.push(format!(
+                    "Skipped project instructions `{}` in environment `{environment_id}`: they lead outside the project.",
+                    p.inferred_native_path_string()
+                ));
+                continue;
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                tracing::warn!(path = %p, "cannot resolve project instructions: {err}");
+                warnings.push(format!(
+                    "Skipped project instructions `{}` in environment `{environment_id}`: Skel cannot tell whether they are inside the project.",
+                    p.inferred_native_path_string()
+                ));
+                continue;
+            }
+        };
+        let mut data = match read_real_path(fs, &real_path, sandbox).await {
             Ok(data) => data,
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(err),
+            // Another machine's refusal comes back as invalid input.
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidInput
+                ) && sandbox.is_some_and(|sandbox| !sandbox.should_read_from_sandbox()) =>
+            {
+                warnings.push(format!(
+                    "Skipped project instructions `{}` in environment `{environment_id}`: they cannot be read, or lead to a file that is kept from the model.",
+                    p.inferred_native_path_string()
+                ));
+                continue;
+            }
+            Err(err) => {
+                let now = locate_in_project(fs, &p, &root, &real_root, sandbox).await;
+                let replaced = match now {
+                    Ok(now) => now.as_ref() != Some(&real_path),
+                    Err(err) => err.kind() == io::ErrorKind::NotFound,
+                };
+                if !replaced {
+                    return Err(err);
+                }
+                warnings.push(format!(
+                    "Skipped project instructions `{}` in environment `{environment_id}`: a file or folder on their path was replaced while Skel read them.",
+                    p.inferred_native_path_string()
+                ));
+                continue;
+            }
         };
         let size = data.len();
         if size > remaining {
@@ -212,15 +285,102 @@ async fn read_agents_md(
     Ok(loaded)
 }
 
+/// Follows every link of `path`, a file found below `root`. `None` means that it leads out of the
+/// project.
+///
+/// The path is taken below the real root, not below the name of it. A link above the project that
+/// changes meanwhile then cannot make the check compare two different projects.
+async fn locate_in_project(
+    fs: &dyn ExecutorFileSystem,
+    path: &PathUri,
+    root: &PathUri,
+    real_root: &io::Result<PathUri>,
+    sandbox: Option<&FileSystemSandboxContext>,
+) -> io::Result<Option<PathUri>> {
+    // Without the root nothing can be placed inside it.
+    let real_root = real_root
+        .as_ref()
+        .map_err(|err| io::Error::other(err.to_string()))?;
+    let path = move_below(path, root, real_root)?;
+    let real_path = fs.canonicalize(&path, sandbox).await?;
+    Ok(is_in_project(&real_path, real_root).then_some(real_path))
+}
+
+/// Reads a path that has no link in it. One that is there now was put there since the check, in place
+/// of the file or of a folder above it, and the read refuses it.
+async fn read_real_path(
+    fs: &dyn ExecutorFileSystem,
+    path: &PathUri,
+    sandbox: Option<&FileSystemSandboxContext>,
+) -> io::Result<Vec<u8>> {
+    let options = ReadFileOptions {
+        follow_symlinks: false,
+    };
+    match fs.read_file(path, options, sandbox).await {
+        // Such a read opens each folder from `/` down. A policy that restricts reading can forbid
+        // that for the folders above the project and still allow the file. The rules for macOS
+        // name only the allowed folders. This second read stays in that sandbox, so it gets only
+        // what a command may read. A link is another kind of error.
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidInput
+            ) && sandbox.is_some_and(FileSystemSandboxContext::should_read_from_sandbox) =>
+        {
+            fs.read_file(path, ReadFileOptions::default(), sandbox)
+                .await
+        }
+        read => read,
+    }
+}
+
+/// Names a path below `root` by the same steps below `real_root`.
+fn move_below(path: &PathUri, root: &PathUri, real_root: &PathUri) -> io::Result<PathUri> {
+    if root == real_root {
+        return Ok(path.clone());
+    }
+    let invalid = |reason: &str| io::Error::new(io::ErrorKind::InvalidInput, reason.to_string());
+    if real_root.is_opaque() {
+        return Err(invalid("the project root has no path URI"));
+    }
+    // The text of the URIs keeps names that are not UTF-8.
+    let (path, root, real_root) = (path.to_string(), root.to_string(), real_root.to_string());
+    let without_slash = |uri: &str| uri.strip_suffix('/').unwrap_or(uri).to_string();
+    let steps = path
+        .strip_prefix(&without_slash(&root))
+        .filter(|steps| steps.starts_with('/'))
+        .ok_or_else(|| invalid("the file is not below the project root"))?;
+    PathUri::parse(&format!("{}{steps}", without_slash(&real_root)))
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))
+}
+
+/// Both paths have every link resolved. `/proc` is in no project, also when the root is `/`: it
+/// shows what Skel holds, such as the keys in its environment.
+fn is_in_project(real_path: &PathUri, real_root: &PathUri) -> bool {
+    let proc = PathUri::parse("file:///proc");
+    real_path.starts_with(real_root) && proc.is_ok_and(|proc| !real_path.starts_with(&proc))
+}
+
+/// The instruction files of a project, by the names they were found under.
+#[derive(Debug)]
+struct ProjectFiles {
+    /// The folder with the root marker, or the working directory without one.
+    root: PathUri,
+    /// From the root down to the working directory.
+    paths: Vec<PathUri>,
+    /// Configured fallback names that are paths. Nothing was looked up for them.
+    refused_names: Vec<String>,
+}
+
 /// Discovers AGENTS.md files from the project root to the current working
-/// directory, inclusive. Symlinks are allowed.
+/// directory, inclusive. Where a symlink leads is for the caller to check.
 #[tracing::instrument(name = "agents_md.discover", skip_all)]
 async fn agents_md_paths(
     config: &Config,
     cwd: &PathUri,
     fs: &dyn ExecutorFileSystem,
     sandbox: Option<&FileSystemSandboxContext>,
-) -> io::Result<Vec<PathUri>> {
+) -> io::Result<ProjectFiles> {
     let dir = cwd.clone();
 
     let mut merged = TomlValue::Table(toml::map::Map::new());
@@ -238,9 +398,15 @@ async fn agents_md_paths(
             default_project_root_markers()
         }
     };
-    let filenames = candidate_filenames(config, cwd);
+    let (filenames, refused_names) = candidate_filenames(config, cwd);
     match batched_instruction_paths(fs, cwd, &project_root_markers, &filenames, sandbox).await {
-        Ok(paths) => return Ok(paths),
+        Ok((root, paths)) => {
+            return Ok(ProjectFiles {
+                root,
+                paths,
+                refused_names,
+            });
+        }
         Err(err) if err.kind() == io::ErrorKind::Unsupported => {}
         Err(err) => return Err(err),
     }
@@ -253,6 +419,7 @@ async fn agents_md_paths(
         sandbox,
     )
     .await?;
+    let root = project_root.clone().unwrap_or_else(|| dir.clone());
     let search_dirs = if let Some(root) = project_root {
         let mut dirs = Vec::new();
         let mut cursor = dir.clone();
@@ -295,22 +462,27 @@ async fn agents_md_paths(
             found.push(candidate);
         }
     }
-    Ok(found)
+    Ok(ProjectFiles {
+        root,
+        paths: found,
+        refused_names,
+    })
 }
 
 /// Start with the working directory, which is always in scope. The first batch
 /// also checks root markers to find any other directories to include. Each round
-/// checks just the next filename in each unresolved directory.
+/// checks just the next filename in each unresolved directory. Returns the root too.
 async fn batched_instruction_paths(
     fs: &dyn ExecutorFileSystem,
     cwd: &PathUri,
     markers: &[String],
     names: &[&str],
     sandbox: Option<&FileSystemSandboxContext>,
-) -> io::Result<Vec<PathUri>> {
+) -> io::Result<(PathUri, Vec<PathUri>)> {
     let search_directory = |dir| (dir, names.iter(), None);
     let mut directories = vec![search_directory(cwd.clone())];
     let mut check_markers = !markers.is_empty();
+    let mut root = cwd.clone();
 
     loop {
         let mut paths = Vec::new();
@@ -366,14 +538,18 @@ async fn batched_instruction_paths(
 
         if let Some(index) = nearest_marker {
             let depth = index / markers.len();
-            directories.extend(cwd.ancestors().skip(1).take(depth).map(search_directory));
+            for dir in cwd.ancestors().skip(1).take(depth) {
+                root = dir.clone();
+                directories.push(search_directory(dir));
+            }
         }
     }
-    directories
+    let paths = directories
         .into_iter()
         .rev()
         .filter_map(|(_, _, found)| found)
-        .collect()
+        .collect::<io::Result<_>>()?;
+    Ok((root, paths))
 }
 
 fn select_instruction(
@@ -388,7 +564,9 @@ fn select_instruction(
     }
 }
 
-fn candidate_filenames<'a>(config: &'a Config, cwd: &PathUri) -> Vec<&'a str> {
+/// The filenames to look for, and the configured ones that are paths and so are not.
+fn candidate_filenames<'a>(config: &'a Config, cwd: &PathUri) -> (Vec<&'a str>, Vec<String>) {
+    let mut refused = Vec::new();
     let mut names: Vec<&str> = Vec::with_capacity(2 + config.project_doc_fallback_filenames.len());
     names.push(LOCAL_AGENTS_MD_FILENAME);
     names.push(DEFAULT_AGENTS_MD_FILENAME);
@@ -405,13 +583,14 @@ fn candidate_filenames<'a>(config: &'a Config, cwd: &PathUri) -> Vec<&'a str> {
                 && candidate.contains(['\\', ':'])
         {
             tracing::warn!("ignoring project_doc_fallback_filenames entry that is not a filename");
+            refused.push(candidate.to_string());
             continue;
         }
         if !names.contains(&candidate) {
             names.push(candidate);
         }
     }
-    names
+    (names, refused)
 }
 
 /// Model-visible instructions loaded from AGENTS.md files and internal

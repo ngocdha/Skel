@@ -3,8 +3,10 @@
 import argparse
 import fcntl
 import json
+import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -14,6 +16,10 @@ from pathlib import Path
 
 from probe_agent_profile import Cli, Fixture, fixture_config, fixture_env, reply
 from verify_skel import checkout, require, trace
+
+
+# A private address that only the network namespace of `check_network` has.
+NETWORK = "10.203.0.113"
 
 
 class Recorder(Fixture):
@@ -166,8 +172,8 @@ class CrashRecorder(Recorder):
 
 
 @contextmanager
-def listener(handler=Recorder):
-    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+def listener(handler=Recorder, address="127.0.0.1"):
+    with ThreadingHTTPServer((address, 0), handler) as server:
         server.requests, server.arrivals, server.attempts = [], [], []
         server.redirect, server.headers_seen = None, []
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -337,6 +343,10 @@ def check_chatgpt(cli, proxy):
         run(["login", "--account", "work", "status"], "token expired", success=True)
         run(["login", "--account", "another", "status"], "Sign in with")
         run(status, "token expired", success=True)
+        # Without a profile there is nothing to start, whatever its name would be.
+        run(["exec", "secret-prompt"], "missing profile")
+        own = Path(__file__).resolve().parents[1] / "docs/skel/chatgpt.config.toml"
+        (home / "chatgpt.config.toml").write_text(own.read_text())
         run(["exec", "secret-prompt"], "subscription-only billing")
         run(
             ["resume", "12345678-1234-1234-1234-123456789012", "secret-prompt"],
@@ -367,8 +377,11 @@ def check_resume(cli, server, other):
         env["OPENAI_API_KEY"] = env["CODEX_API_KEY"] = "synthetic-only"
         env["HTTPS_PROXY"] = f"http://127.0.0.1:{other.server_port}"
         base = fixture_config(server, "fixture-model")
-        for name in ("freehand", "alias", "chatgpt"):
+        for name in ("freehand", "alias"):
             (home / f"{name}.config.toml").write_text("")
+        # Known by its provider.
+        own = Path(__file__).resolve().parents[1] / "docs/skel/chatgpt.config.toml"
+        (home / "plan.config.toml").write_text(own.read_text())
         server.requests.clear()
 
         def run(config, thread=None, profile="freehand", confirm=False, error=None):
@@ -399,6 +412,12 @@ def check_resume(cli, server, other):
                     "unsafe resume",
                     f"{error}: {proc.stderr[-500:]} {server.attempts}",
                 )
+                # The words are for a person, without the kind of error the store has.
+                require(
+                    "invalid thread-store request" not in proc.stderr,
+                    "refusal",
+                    proc.stderr[-500:],
+                )
                 return None
             require(
                 proc.returncode == 0
@@ -409,7 +428,7 @@ def check_resume(cli, server, other):
             )
             return json.loads(proc.stdout.splitlines()[0])["data"]["thread_id"]
 
-        run(base, profile="chatgpt", error="subscription-only billing")
+        run(base, profile="plan", error="subscription-only billing")
         thread = run(base)
         (path,) = (home / "sessions").rglob("*.jsonl")
         original = path.read_text()
@@ -517,18 +536,20 @@ def check_resume(cli, server, other):
             base.replace(f":{server.server_port}/", f":{other.server_port}/"),
             base.replace('"responses"', '"chat"'),
             base.replace('"read-only"', '"workspace-write"'),
-            base.replace('"never"', '"on-request"'),
             "allow_login_shell = false\n" + base,
         ):
             run(changed, thread, confirm=True, error=mismatch)
-        run(base.replace("fixture-model", "different"), thread, error="original")
+        model = "Changed: model (was fixture-model, now different). Restore"
+        run(base.replace("fixture-model", "different"), thread, error=model)
         require(
             path.read_text() == original, "resume", "rejected resume changed history"
         )
-        # Neither the profile's name nor the size of a tool's output is part of the route.
+        # Neither the profile's name nor the size of a tool's output is part of the
+        # route, and approvals may come to ask more.
         for changed, name in (
             (base, "alias"),
             ("tool_output_token_limit = 4000\n" + base, "freehand"),
+            (base.replace('"never"', '"on-request"'), "freehand"),
         ):
             require(run(changed, thread, profile=name) == thread, "harmless change", name)
             path.write_text(original)
@@ -540,6 +561,18 @@ def check_resume(cli, server, other):
             "failed to restore history",
         )
         path.write_text(original)
+        # A session that asked more does not go on with a profile that asks less.
+        parts = route["policy"]["parts"]
+        require(parts["approval policy"] == '"never"', "route metadata", parts)
+        parts["approval policy"] = '"on-request"'
+        path.write_text(json.dumps(header) + "\n" + suffix)
+        less = (
+            "skel: resume needs the settings that the session began with. Changed: "
+            "approval policy (was on-request, now never, which does not certainly "
+            "ask more). Restore them or start a new session"
+        )
+        run(base, thread, confirm=True, error=less)
+        parts["approval policy"] = '"never"'
         route["version"] += 1
         path.write_text(json.dumps(header) + "\n" + suffix)
         run(base, thread, confirm=True, error="another version of Skel")
@@ -706,7 +739,9 @@ def check_routes(cli, server, proxy):
             env[key] = "fixture-only"
         env["CODEX_OSS_BASE_URL"] = env["HTTP_PROXY"] + "/v1"
         base = fixture_config(server, "fixture-model")
-        base += f'[projects.{json.dumps(str(cwd.parent))}]\ntrust_level = "trusted"\n'
+        trust = f'[projects.{json.dumps(str(cwd.parent))}]\ntrust_level = "trusted"\n'
+        # The provider's table stays last, so that a case can add to it.
+        base = base.replace("[analytics]", trust + "[analytics]")
         project = cwd.parent / ".codex"
         project.mkdir()
         endpoint = f"http://127.0.0.1:{server.server_port}/v1"
@@ -718,6 +753,13 @@ def check_routes(cli, server, proxy):
         )
         hosted = hosted.replace(
             'wire_api = "chat"', 'wire_api = "chat"\nenv_key = "HOSTED_CHAT_API_KEY"'
+        )
+
+        # A hosted service under a name and a key variable of its own.
+        named = (
+            hosted.replace('"hosted_chat"', '"kimi"')
+            .replace("model_providers.hosted_chat", "model_providers.kimi")
+            .replace("HOSTED_CHAT_API_KEY", "KIMI_API_KEY")
         )
 
         def run(config, profile="", override=""):
@@ -771,6 +813,33 @@ def check_routes(cli, server, proxy):
                 "",
                 "HOSTED_CHAT_API_KEY",
             ),
+            # Its key is unset here. The other keys in the environment are not taken
+            # for it.
+            (named, "", "", "KIMI_API_KEY"),
+            *[
+                (named.replace("KIMI_API_KEY", key), "", "", "never another service's")
+                for key in ("OPENAI_API_KEY", "HOSTED_CHAT_API_KEY", "openai_api_key")
+            ],
+            (
+                named.replace('env_key = "KIMI_API_KEY"', ""),
+                "",
+                "",
+                "address of a hosted service",
+            ),
+            (named.replace("https://", "http://"), "", "", "is none of them"),
+            (named, 'model_reasoning_effort = "high"', "", "reasoning"),
+            (
+                named,
+                "",
+                '[model_providers.kimi]\nname = "fixture"\nbase_url = "https://other.invalid/v1"\nwire_api = "chat"\nenv_key = "KIMI_API_KEY"',
+                "redirects",
+            ),
+            (
+                named,
+                "",
+                '[model_providers.kimi]\nname = "fixture"\nbase_url = "https://chat.fixture.invalid/v1"\nwire_api = "chat"\nenv_key = "CODEX_API_KEY"',
+                "redirects",
+            ),
             (chat, "[responses]\nprocess_mode = 'streaming'", "", "Responses settings"),
             (chat, "responses.temperature = 0", "", "Responses"),
             (hosted, "responses.temperature = 0", "", "Responses"),
@@ -781,7 +850,32 @@ def check_routes(cli, server, proxy):
             ],
             (base, 'responses.temperature = "0.5"', "", "invalid type"),
             (base.replace('"responses"', '"typo"'), "", "", "typo"),
-            (base.replace(endpoint, "https://api.openai.com/v1"), "", "", "loopback"),
+            # An HTTPS address on a public name is a hosted service, which needs a key
+            # variable.
+            (
+                base.replace(endpoint, "https://api.openai.com/v1"),
+                "",
+                "",
+                "address of a hosted service",
+            ),
+            # Neither a public address nor a name is a server on the user's network, and
+            # that one takes no other service's key.
+            *[
+                (base.replace("127.0.0.1", host), "", "", "is none of them")
+                for host in ("192.0.2.10", "gpubox.lan", "[::ffff:10.203.0.113]")
+            ],
+            (
+                base.replace("127.0.0.1", NETWORK) + 'env_key = "OPENAI_API_KEY"\n',
+                "",
+                "",
+                "key of a hosted service",
+            ),
+            (
+                base,
+                "",
+                provider.replace("127.0.0.1", NETWORK),
+                "redirects",
+            ),
             (base.replace("fixture-model", "fixture:cloud"), "", "", "cloud"),
             (base, "[features]\nincremental_tools = true", "", "incremental_tools"),
             (base, "[features]\ncode_mode = true", "", "code_mode"),
@@ -948,11 +1042,178 @@ def check_routes(cli, server, proxy):
             )
 
 
+class NetworkServer(Recorder):
+    """Keep every header and body, to compare the network route with the device's."""
+
+    def respond(self, request, index):
+        self.server.headers_seen.append(self.headers)
+        if index == 1:
+            command = 'printf "key is ${GPU_KEY-hidden}"'
+            return 200, reply(True, index, arguments={"cmd": command})
+        return 200, reply(False, index)
+
+
+def check_network(cli):
+    """A model server at a private address. Runs in a network namespace of its own."""
+    subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
+    subprocess.run(["ip", "addr", "add", f"{NETWORK}/32", "dev", "lo"], check=True)
+    with (
+        listener(NetworkServer, NETWORK) as server,
+        listener(NetworkServer) as device,
+        listener() as proxy,
+        tempfile.TemporaryDirectory() as tmp,
+    ):
+        root = Path(tmp).resolve()
+        env = fixture_env(root)
+        cwd = checkout(root, env)
+        home = root / "home"
+        (home / "freehand.config.toml").write_text("")
+        env.pop("NO_PROXY")
+        env["HTTP_PROXY"] = env["HTTPS_PROXY"] = f"http://127.0.0.1:{proxy.server_port}"
+        env["ALL_PROXY"] = env["HTTP_PROXY"]
+        env["GPU_KEY"], env["OPENAI_API_KEY"] = "synthetic-gpu", "synthetic-other"
+        env["DEEPSEEK_API_KEY"] = "synthetic-deepseek"
+        here = fixture_config(device, "fixture-model")
+        there = fixture_config(server, "fixture-model").replace("127.0.0.1", NETWORK)
+        keyed = there + 'env_key = "GPU_KEY"\n'
+
+        def run(config, resume=None):
+            for each in (server, device):
+                each.requests.clear()
+                each.attempts.clear()
+                each.headers_seen.clear()
+            (home / "config.toml").write_text(config)
+            result = subprocess.run(
+                cli.args("Run the probe", resume=resume),
+                check=False,
+                cwd=cwd,
+                env=env,
+                text=True,
+                capture_output=True,
+                timeout=30,
+                stdin=subprocess.DEVNULL,
+            )
+            require(not proxy.attempts, "network", "used an inherited proxy")
+            return result
+
+        def names(seen):
+            return {name.lower() for headers in seen for name in headers}
+
+        def complete(config, used, other):
+            result = run(config)
+            require(
+                result.returncode == 0
+                and used.attempts == [("POST", "/v1/responses")] * 2
+                and not other.attempts
+                # The variable that the profile names is kept from commands.
+                and ("key is hidden" if config == keyed else "key is synthetic-gpu")
+                in str(used.requests[1]["input"][-1]["output"]),
+                "network",
+                f"{result.stderr[-500:]} {used.attempts} {other.attempts}",
+            )
+            data = json.loads(result.stdout.splitlines()[0])["data"]
+            return data, result.stderr, names(used.headers_seen)
+
+        data, errors, device_headers = complete(here, device, server)
+        require(
+            "server" not in data and "your network" not in errors,
+            "network",
+            "a device server was said to be elsewhere",
+        )
+        started = data["thread_id"]
+        words = "another machine on your network, and plain HTTP is not encrypted"
+        threads = []
+        for config, key in ((there, None), (keyed, "Bearer synthetic-gpu")):
+            data, errors, headers = complete(config, server, device)
+            require(
+                data["server"] == words
+                and errors.count(words) == 1
+                and ("and the key" in errors) == bool(key)
+                and "device" not in data["server"],
+                "network",
+                f"where the model is was not said: {data} {errors}",
+            )
+            require(
+                all(h.get("Authorization") == key for h in server.headers_seen)
+                and headers - {"authorization"} <= device_headers
+                and not any(r.get("client_metadata") for r in server.requests),
+                "network",
+                f"sent more than a device server gets: {headers - device_headers}",
+            )
+            threads.append(data["thread_id"])
+        # A session stays with its kind of server, its address and its key.
+        for thread, config, changed in (
+            (started, there, "server address"),
+            (threads[0], here, "server address"),
+            (threads[0], keyed, "credential source"),
+            (threads[1], there, "credential source"),
+        ):
+            result = run(config, resume=thread)
+            require(
+                result.returncode == 1
+                and changed in result.stderr
+                and not server.attempts
+                and not device.attempts,
+                "network",
+                f"resumed elsewhere: {result.stderr[-500:]}",
+            )
+        result = run(there, resume=threads[0])
+        require(result.returncode == 0, "network", result.stderr[-500:])
+        # A redirect is refused on both wires, back to the approved URL or to the device.
+        for wire, path in (("responses", "responses"), ("chat", "chat/completions")):
+            for target in (server, device):
+                host, port = target.server_address
+                server.redirect = f"http://{host}:{port}/v1/{path}"
+                config = there.replace('wire_api = "responses"', f'wire_api = "{wire}"')
+                result = run(config)
+                require(
+                    result.returncode == 1
+                    and server.attempts == [("POST", f"/v1/{path}")]
+                    and not device.attempts,
+                    "network",
+                    f"followed a redirect: {server.attempts} {device.attempts}",
+                )
+        # A server of the user's own never gets the key of a hosted service, as from a
+        # profile that was copied with only its address changed.
+        server.redirect = device.redirect = None
+        example = Path(__file__).parents[1] / "docs/skel/deepseek.config.toml"
+        (home / "deepseek.config.toml").write_text(example.read_text())
+        for config in (here, there):
+            result = run(config + 'env_key = "DEEPSEEK_API_KEY"\n')
+            require(
+                result.returncode == 1
+                and "deepseek.config.toml names for api.deepseek.com" in result.stderr
+                and "synthetic" not in result.stderr
+                and not server.attempts
+                and not device.attempts,
+                "network",
+                f"took another server's key: {result.stderr[-500:]}",
+            )
+        complete(keyed, server, device)
+    print("Network route checks passed")
+
+
+def in_namespace(binary):
+    """Run `check_network` where a private address can be had without anybody's network."""
+    isolated = ["unshare", "--user", "--map-root-user", "--net"]
+    tools = shutil.which("unshare") and shutil.which("ip")
+    if not tools or subprocess.run([*isolated, "true"], check=False).returncode:
+        # The unit tests in config.rs and route.rs still cover the rules.
+        print("Network route not run: it needs Linux, ip and an unprivileged unshare")
+        return
+    command = [*isolated, sys.executable, __file__, "--binary", binary, "--network"]
+    subprocess.run(command, check=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=Path)
+    parser.add_argument("--network", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     cli = Cli(str(args.binary.resolve()), "skel")
+    if args.network:
+        check_network(cli)
+        sys.exit()
     check_identity(cli)
     check_crash(cli)
     check_broken_batches(cli)
@@ -960,4 +1221,5 @@ if __name__ == "__main__":
         check_chatgpt(cli, proxy)
         check_routes(cli, server, proxy)
         check_resume(cli, server, proxy)
+    in_namespace(cli.binary)
     print("Route checks passed")

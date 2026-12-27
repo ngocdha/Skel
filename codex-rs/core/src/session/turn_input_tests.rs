@@ -678,6 +678,7 @@ async fn admission_revalidates_constraints_before_committing(kind: TurnStartKind
             misalignment: None,
             message: expected_message,
             codex_error_info: Some(CodexErrorInfo::BadRequest),
+            retry_at: None,
         }]
     );
     assert_eq!(session.thread_settings_snapshot().await, desired_settings);

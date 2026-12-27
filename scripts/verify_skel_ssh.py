@@ -6,6 +6,7 @@ drops the connection at another moment and checks that the same session comes
 back, with every command run once. No model, account or machine is contacted.
 """
 
+import base64
 import fcntl
 import json
 import os
@@ -61,6 +62,10 @@ class Far:
         here = root / "here"
         (here / "bin").mkdir(parents=True)
         (here / "work").mkdir()
+        # A profile of this machine's names a key, which `ssh` is not to have.
+        (here / "home").mkdir()
+        example = Path(__file__).parents[1] / "docs/skel/deepseek.config.toml"
+        (here / "home/deepseek.config.toml").write_text(example.read_text())
         fake = here / "bin/ssh"
         source = Path(__file__).with_name("skel_fake_ssh.py")
         fake.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{source}" "$@"\n')
@@ -83,6 +88,7 @@ class Far:
             "PATH": f"{here / 'bin'}:{self.env['PATH']}",
             "FAKE_SSH": str(root),
             "HOSTED_CHAT_API_KEY": "synthetic",
+            "DEEPSEEK_API_KEY": "synthetic",
         }
         # What the detach helpers look for the sessions by.
         self.session = probe
@@ -254,6 +260,49 @@ def looks(far):
 
 
 @over_ssh
+def copies(far):
+    """`/copy` asks this terminal. `/copy FILE` writes on the other machine, and says so."""
+    answer = "Kept **there**."
+    s = far.go([answer])
+    s.say("one")
+    s.until("Kept there.")
+    s.forget()
+    s.say("/copy")
+    s.until("sent to your terminal · paste to check")
+    asked = b"\x1b]52;c;" + base64.b64encode(answer.encode()) + b"\x07"
+    require(s.raw.count(asked) == 1, f"the terminal was not asked: {s.raw[-300:]!r}")
+    s.say("/copy out.md")
+    s.until(f"wrote the last answer to ~/out.md on box, {len(answer)} characters")
+    require((far.root / "out.md").read_text() == answer + "\n", "not the answer")
+    here = [far.here / "out.md", far.here / "work/out.md", far.work / "out.md"]
+    require(not any(path.exists() for path in here), "written somewhere else")
+    s.forget()
+    s.say("/copy out.md")
+    s.until("not written: ~/out.md on box is there already")
+    # The command is back, to be given another name.
+    s.say("\x7f" * len("out.md") + "more.md")
+    s.until("wrote the last answer to ~/more.md on box")
+    # Who took the session over in a terminal of the other machine is told of no other one.
+    thread, _ = the_socket(far.session)
+    sat = far.start(
+        ["Unused."],
+        arguments=("--detachable", "resume", "--take-over", thread),
+        env=far.env,
+        cwd=far.work,
+    )
+    sat.until("Kept there.", READY)
+    s.exit(1)
+    sat.say("/copy there.md")
+    sat.until(f"wrote the last answer to ~/work/there.md, {len(answer)} characters")
+    # And who takes it from there over SSH is told, though it was not started so.
+    s = far.go(["Unused."], "resume", "--take-over", thread)
+    sat.exit(1)
+    s.say("/copy last.md")
+    s.until("wrote the last answer to ~/last.md on box")
+    s.leave()
+
+
+@over_ssh
 def finished(far):
     """The turn ends and the session with it while nobody is there. It is resumed."""
     s = far.go([slowly(1, "The answer."), "More."], refused=[2, 3])
@@ -284,6 +333,25 @@ def finished(far):
     )
     s.until("╱ a question", "The answer.", READY)
     s.leave()
+    # What was said there finds it from here, with the same command.
+    alone = {"ready": False, "cd": False, "profile": None}
+    s = far.go(["Once more."], "sessions", "--find", "the ANSWER", **alone)
+    s.exit()
+    require('that say "the ANSWER"' in s.text and listed[0] in s.text, s.text[-600:])
+    s = far.go(["Once more."], "sessions", "--find", "it's $HOME", **alone)
+    s.exit()
+    require("no saved session says \"it's $HOME\"" in s.text, f"{s.text[-600:]!r}")
+    # A Skel there from before --find refuses it, and this one says why.
+    old = far.root / "old"
+    old.mkdir()
+    (old / "skel").write_text(
+        "#!/bin/sh\necho \"error: unexpected argument '--find' found\" >&2\nexit 2\n"
+    )
+    (old / "skel").chmod(0o755)
+    path = f"{old}:/usr/bin:/bin"
+    s = far.go(["Once more."], "sessions", "--find", "x", path=path, **alone)
+    s.exit(2)
+    require("the Skel on box did not take --find" in s.text, f"{s.text[-600:]!r}")
 
 
 @over_ssh
@@ -317,7 +385,7 @@ def latest(far):
     thread = re.findall(rf"resume ({UUID})", s.text)[-1]
     s = far.go(["Unused."], "resume", thread, "--cd", "/", cd=False, ready=False)
     s.exit(1)
-    require("original project directory" in s.text, f"{s.text!r}")
+    require(f"belongs to {far.work}: resume it from there" in s.text, f"{s.text!r}")
     s = far.go(["Unused."], "resume", thread, cd=False)
     s.until("╱ first", READY)
     s.leave()
@@ -695,6 +763,27 @@ def takes_once(far):
     gone(far.session)
 
 
+@over_ssh
+def unnamed(far):
+    """Without a profile the other machine takes its own, each time the same."""
+    s = far.go(["One.", "Two."], profile=None)
+    require("Profile freehand: the only one in " in s.text, f"{s.text[:300]!r}")
+    s.say("first")
+    s.until("One.", OVER)
+    s.forget()
+    far.drop()
+    s.until(LOST)
+    s.until("╱ first", READY)
+    require("Profile freehand" not in s.text, "said again to a connection made again")
+    s.say("second")
+    s.until("Two.", OVER)
+    s.leave()
+    same_session(far, 2)
+    named = [call for call in far.calls() if "--profile" in call]
+    require(not named, f"this machine named a profile: {named}")
+    gone(far.session)
+
+
 CASES = {
     case.__name__: case
     for case in (
@@ -703,6 +792,7 @@ CASES = {
         starting,
         finished,
         looks,
+        copies,
         latest,
         together,
         unfinished,
@@ -715,6 +805,7 @@ CASES = {
         opening,
         changes_mind,
         takes_once,
+        unnamed,
     )
 }
 

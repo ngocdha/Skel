@@ -1,4 +1,4 @@
-"""Run the tests that cover Skel: changed crates, the Core library and local fixtures.
+"""Run the tests that cover Skel: links in its documents, changed crates, Core and local fixtures.
 
 Every check runs even if an earlier one fails. The exit code is 1 if any did.
 Nothing here contacts a model or an account. Cargo may download locked crates.
@@ -20,6 +20,9 @@ WORKSPACE = ROOT / "codex-rs"
 PROFILE = "dev-small"
 # Crates whose sources differ from stock Codex. Core is tested separately.
 CRATES = [
+    "codex-feedback",
+    "codex-file-system",
+    "codex-memories-read",
     "skel",
     "skel-draw",
     "skel-events",
@@ -37,7 +40,10 @@ CRATES = [
     "codex-exec-server",
     "codex-extension-api",
     "codex-features",
+    "codex-guardian-reviewer",
     "codex-history",
+    "codex-home",
+    "codex-http-client",
     "codex-mcp",
     "codex-model-provider",
     "codex-model-provider-info",
@@ -54,6 +60,7 @@ CRATES = [
     "codex-state",
     "codex-thread-store",
     "codex-tools",
+    "codex-utils-cargo-bin",
     "codex-utils-output-truncation",
     "codex-utils-path",
     "codex-utils-pty",
@@ -99,6 +106,8 @@ VERIFIERS = [
     ("verify_skel_recovery.py", "--standalone"),
 ]
 MAC_VERIFIERS = [("verify_skel_device_network.py",)]
+# The benchmark runner checks itself with planted cases. Some hide bubblewrap, which only Linux has.
+LINUX_VERIFIERS = [("bench_skel.py", "--self-check")]
 # Files inside a crate's folder that Cargo never reads. Phase 7 removed Skel's
 # own, and a change to one does not mean the crate's tests must run.
 NOT_BUILT = ("BUILD.bazel", ".bzl", ".py")
@@ -302,6 +311,7 @@ def build(suite, cargo, target, *features):
 
 def fixtures(suite, binary, claude_binary):
     verifiers = VERIFIERS + (MAC_VERIFIERS if sys.platform == "darwin" else [])
+    verifiers = verifiers + (LINUX_VERIFIERS if sys.platform == "linux" else [])
     runs = [(binary, v) for v in verifiers]
     if claude_binary:
         runs += [(claude_binary, verifier) for verifier in CLAUDE_VERIFIERS]
@@ -319,7 +329,9 @@ def main():
     # CI runs --fixtures, --crates and --core in a job each. Together they must
     # stay all of the suite.
     only.add_argument(
-        "--fixtures", action="store_true", help="run only the fixture scripts"
+        "--fixtures",
+        action="store_true",
+        help="run only the link check and the fixture scripts",
     )
     only.add_argument(
         "--crates", action="store_true", help="run only the changed crates' tests"
@@ -374,6 +386,9 @@ def main():
             fixtures(suite, args.binary.resolve(), None)
             return suite.report()
         if everything or args.fixtures:
+            # It takes no time and needs no build, so it comes first.
+            links = [sys.executable, ROOT / "scripts/check_links.py"]
+            suite.run("check_links.py", links, cwd=ROOT)
             # The fixture build cannot start the real Claude CLI. Build it first
             # so the target directory is left with the ordinary binary.
             claude = build(suite, cargo, Path(tmp) / "skel-claude", "claude-fixtures")

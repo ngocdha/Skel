@@ -14,6 +14,8 @@ use opencode_ui::widgets::button;
 use opencode_ui::widgets::status_row;
 use rune::Color;
 use rune::El;
+use rune::Key;
+use rune::KeyEvent;
 use rune::Tx;
 use rune::col;
 use rune::el;
@@ -21,6 +23,7 @@ use rune::row;
 use rune::spacer;
 use rune::text;
 use rune_kit::ButtonVariant;
+use rune_kit::TextInput;
 use skel_events::one_row;
 use skel_events::window::Listed;
 
@@ -28,7 +31,9 @@ use super::folder;
 use super::parts;
 use crate::app::App;
 use crate::app::Known;
+use crate::app::LISTED;
 use crate::app::SIDE;
+use crate::app::saved_key;
 use crate::keys;
 use crate::prefs::Look;
 use crate::words;
@@ -77,7 +82,8 @@ pub fn list(app: &App, p: &Pal) -> El {
         .px(12.0)
         .py(8.0)
         .child(look_button(app, p))
-        .child(spacer());
+        .child(spacer())
+        .child(parts::quiet_button(p, "keys-button", "? keys".into()).on_press(App::ask_keys));
     col()
         .key("side")
         .role("navigation")
@@ -87,8 +93,51 @@ pub fn list(app: &App, p: &Pal) -> El {
         .border_sides([0.0, 1.0, 0.0, 0.0], p.border_muted)
         .child(head)
         .child(row().w_full().px(12.0).pb(8.0).child(new))
+        .children(filter(app, p))
         .child(body(app, p))
         .child(foot)
+}
+
+/// Where the words are written that narrow the list, once it is long.
+fn filter(app: &App, p: &Pal) -> Option<El> {
+    if !app.has_filter() {
+        return None;
+    }
+    let written = !app.filter.text.is_empty();
+    let mut field = TextInput::new(&app.filter)
+        .label("Filter sessions")
+        .placeholder("Filter sessions")
+        .width(None)
+        .selection_style(p.field_selection)
+        .on_edit(|app: &mut App| &mut app.filter)
+        .on_key_preview(|app: &mut App, ev: &KeyEvent, tx: &mut Tx| {
+            ev.key == Key::Escape && app.leave_filter(tx)
+        });
+    if written {
+        field = field
+            .clear_button()
+            .clear_button_label("Show all sessions")
+            .on_action(App::clear_filter);
+    }
+    let field = field.build(&kit(p)).key("filter").w_full();
+    Some(row().w_full().px(12.0).pb(8.0).child(field))
+}
+
+/// What a saved session is called in the list.
+fn asked(saved: &Listed) -> String {
+    let asked = one_row(saved.asked.trim());
+    match asked.is_empty() {
+        true => "Untitled".to_owned(),
+        false => asked,
+    }
+}
+
+/// Whether the filter asks for `saved`: by what was asked first, its folder as it is shown, or its
+/// profile.
+fn wanted(app: &App, saved: &Listed) -> bool {
+    let profile = saved.profile.as_deref().map(one_row).unwrap_or_default();
+    let texts = [asked(saved), folder(app, &saved.folder), profile];
+    words::found(&app.filter.text, &texts.each_ref().map(String::as_str))
 }
 
 fn body(app: &App, p: &Pal) -> El {
@@ -133,9 +182,19 @@ fn body(app: &App, p: &Pal) -> El {
         .as_ref()
         .map(|talk| talk.session.thread_id.as_str());
     let now = u64::try_from(app.now_ms / 1000).unwrap_or_default();
-    let mut rows = col().w_full().px(8.0).gap(2.0).role("list");
-    for saved in &home.sessions {
+    // One stop for Tab, and the arrows go through them.
+    let mut rows = col().w_full().px(8.0).gap(2.0).role("list").focus_group();
+    let mut none = true;
+    for saved in home.sessions.iter().filter(|own| wanted(app, own)) {
         rows = rows.child(entry(app, p, saved, open == Some(saved.id.as_str()), now));
+        none = false;
+    }
+    if none {
+        let words = format!(
+            "No session matches. The filter looks at what was asked first, the folder and the \
+             profile, in the {LISTED} newest sessions."
+        );
+        rows = rows.child(said(words).key("filter-none").role("status"));
     }
     if home.more {
         rows = rows.child(said("Older ones are listed by skel sessions --all.".into()));
@@ -145,14 +204,8 @@ fn body(app: &App, p: &Pal) -> El {
 }
 
 fn entry(app: &App, p: &Pal, saved: &Listed, active: bool, now: u64) -> El {
-    let asked = one_row(saved.asked.trim());
-    let asked = if asked.is_empty() {
-        "Untitled".to_owned()
-    } else {
-        asked
-    };
-    // What was started without a profile's name is for the command line, which asks for consent.
-    let can = saved.profile.is_some() && !saved.busy && !active;
+    let asked = asked(saved);
+    let can = app.opens(saved);
     let state = match (&saved.profile, saved.busy && !active) {
         (_, true) => "open elsewhere".to_owned(),
         (None, _) => "opens with skel resume".to_owned(),
@@ -178,7 +231,7 @@ fn entry(app: &App, p: &Pal, saved: &Listed, active: bool, now: u64) -> El {
         )
         .child(text(under).font(style::UI_SMALL).color(p.muted).truncate());
     row()
-        .key(format!("saved-{}", saved.id))
+        .key(saved_key(&saved.id))
         .role("button")
         .label(label)
         .help(folder(app, &saved.folder))

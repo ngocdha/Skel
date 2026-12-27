@@ -94,6 +94,7 @@ fn projects_failed_turn_completion_as_snapshot() {
         misalignment: None,
         message: "request failed".to_string(),
         codex_error_info: None,
+        retry_at: None,
     };
 
     let changes = project(RolloutItem::EventMsg {

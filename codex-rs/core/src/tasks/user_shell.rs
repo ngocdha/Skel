@@ -359,6 +359,7 @@ async fn send_user_shell_error(session: &Session, turn_context: &TurnContext, me
                 misalignment: None,
                 message: message.to_string(),
                 codex_error_info: None,
+                retry_at: None,
             }),
         )
         .await;

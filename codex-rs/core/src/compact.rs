@@ -272,7 +272,11 @@ async fn run_compact_task_inner(
         sess.track_turn_codex_error(turn_context.as_ref(), err);
         // Pre-turn failures are reported after preserving the incoming prompt.
         if !matches!(phase, CompactionPhase::PreTurn) {
-            let event = EventMsg::Error(terminal_error_event(err, /*message_prefix*/ None));
+            let event = EventMsg::Error(terminal_error_event(
+                &turn_context,
+                err,
+                /*message_prefix*/ None,
+            ));
             sess.send_event(&turn_context, event).await;
         }
     }
@@ -1400,6 +1404,7 @@ async fn drain_to_completed(
                         .await,
                     reasoning_summary: turn_context.reasoning_summary(),
                     service_tier: turn_context.config.service_tier.clone(),
+                    group_checked: false,
                 },
                 responses_metadata,
                 // Rollout tracing currently models remote compaction only; local compaction streams

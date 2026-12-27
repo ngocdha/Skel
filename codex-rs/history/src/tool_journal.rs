@@ -248,6 +248,12 @@ impl ToolJournalEntry {
     }
 }
 
+/// What a call asks for: the same for the same tool with the same arguments, whatever its ID.
+/// It is the digest that the journal records, for a thread that keeps no journal.
+pub fn tool_call_digest(item: &ResponseItem) -> Result<String, &'static str> {
+    identity(item).map(|(_, digest)| digest)
+}
+
 fn identity(item: &ResponseItem) -> Result<(&str, String), &'static str> {
     let (id, bytes) = match item {
         ResponseItem::FunctionCall {
@@ -322,6 +328,8 @@ pub struct ToolJournalScan {
     steps: HashMap<(String, String), [u8; 32]>,
     latest_step: Option<(String, String)>,
     group: Vec<ToolJournalEntry>,
+    /// What each call of `group` is, in words, for [`Self::unfinished`].
+    calls: Vec<String>,
     call_ids: HashSet<String>,
     results: usize,
 }
@@ -408,6 +416,7 @@ impl ToolJournalScan {
                     .insert(key.clone(), Sha256::digest(intents).into());
                 self.latest_step = Some(key);
                 self.group.clear();
+                self.calls.clear();
                 self.call_ids.clear();
                 self.results = 0;
             }
@@ -435,6 +444,7 @@ impl ToolJournalScan {
                 return Err("duplicate tool step in rollout");
             }
             self.group.push(entry.clone());
+            self.calls.push(describe_call(&envelope.item));
         }
         Ok(())
     }
@@ -448,6 +458,101 @@ impl ToolJournalScan {
             )
         }
     }
+}
+
+impl ToolJournalScan {
+    /// The calls that [`Self::finish`] refuses for, in words for a person: each tool, and for a
+    /// patch the files it names. `None` when every call has its result.
+    ///
+    /// Calls that change something run one at a time, so of those only the first can have run in
+    /// part. Read-only calls run side by side. The text is short and safe to print, whatever the calls hold.
+    pub fn unfinished(&self) -> Option<String> {
+        let calls = self.calls.get(self.results..).unwrap_or_default();
+        if calls.is_empty() {
+            return None;
+        }
+        let mut text = format!("No result was recorded for {}.", listed(calls, MAX_CALLS));
+        if calls.iter().any(|call| call.starts_with(PATCH_TOOL)) {
+            text.push_str(
+                " A leftover `.skel-*.tmp` file beside a patched file is a write that did not \
+                 finish. Delete it.",
+            );
+        }
+        Some(text)
+    }
+}
+
+const PATCH_TOOL: &str = "apply_patch";
+const MAX_CALLS: usize = 3;
+const MAX_FILES: usize = 5;
+const MAX_NAME_CHARS: usize = 60;
+
+/// The tool of a call and, for a patch, its files: `apply_patch (src/a.rs, src/b.rs)`.
+fn describe_call(item: &ResponseItem) -> String {
+    match item {
+        ResponseItem::CustomToolCall { name, input, .. } if name == PATCH_TOOL => {
+            let files: Vec<_> = patched_files(input)
+                .map(|file| printable(file, /*keep_end*/ true))
+                .collect();
+            if files.is_empty() {
+                PATCH_TOOL.to_owned()
+            } else {
+                format!("{PATCH_TOOL} ({})", listed(&files, MAX_FILES))
+            }
+        }
+        ResponseItem::FunctionCall { name, .. } | ResponseItem::CustomToolCall { name, .. } => {
+            printable(name, /*keep_end*/ false)
+        }
+        _ => "a tool search".to_owned(),
+    }
+}
+
+/// The paths that the file lines of a patch name, as they are written there.
+fn patched_files(patch: &str) -> impl Iterator<Item = &str> {
+    const FILE_LINES: [&str; 4] = [
+        "*** Add File: ",
+        "*** Delete File: ",
+        "*** Update File: ",
+        "*** Move to: ",
+    ];
+    patch.lines().filter_map(|line| {
+        let line = line.trim();
+        FILE_LINES.iter().find_map(|start| line.strip_prefix(start))
+    })
+}
+
+/// A name from a model, made safe for a terminal and short. A path keeps its end, which has the
+/// file's name.
+fn printable(name: &str, keep_end: bool) -> String {
+    // Escape sequences, line breaks, and the marks that change the direction of text.
+    let unsafe_to_print = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+    };
+    let safe: Vec<char> = name
+        .chars()
+        .map(|c| if unsafe_to_print(c) { '?' } else { c })
+        .collect();
+    let cut = safe.len().saturating_sub(MAX_NAME_CHARS);
+    match (cut, keep_end) {
+        (0, _) => safe.into_iter().collect(),
+        (_, true) => std::iter::once('…')
+            .chain(safe[cut..].iter().copied())
+            .collect(),
+        (_, false) => safe[..MAX_NAME_CHARS]
+            .iter()
+            .copied()
+            .chain(['…'])
+            .collect(),
+    }
+}
+
+fn listed(names: &[String], most: usize) -> String {
+    let mut list = names[..names.len().min(most)].join(", ");
+    if names.len() > most {
+        list.push_str(&format!(" and {} more", names.len() - most));
+    }
+    list
 }
 
 #[cfg(test)]
@@ -469,6 +574,100 @@ mod tests {
         serde_json::from_str(&wire).unwrap()
     }
 
+    fn patch_call(id: &str, patch: &str) -> ResponseItem {
+        serde_json::from_value(json!({
+            "type":"custom_tool_call", "call_id": id, "name": "apply_patch", "input": patch
+        }))
+        .unwrap()
+    }
+
+    fn output(kind: &str, id: &str) -> ResponseItem {
+        serde_json::from_value(json!({"type": kind, "call_id": id, "output": "done"})).unwrap()
+    }
+
+    const LEFTOVER: &str = " A leftover `.skel-*.tmp` file beside a patched file is a write \
+                            that did not finish. Delete it.";
+
+    #[test]
+    fn a_missing_result_names_the_call_and_the_files_of_a_patch() {
+        let patch = "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-a\n+b\n\
+                     *** Update File: old.rs\n*** Move to: new.rs\n@@\n-a\n+b\n\
+                     *** Add File: notes/\u{1b}[31mred\u{202e}.md\n+*** Add File: not a file\n\
+                     *** Delete File: gone.rs\n*** End Patch";
+        let calls = [call("a", r#"{"cmd":"make"}"#), patch_call("b", patch)];
+        let entries = ToolJournalEntry::group("turn", "step", calls.iter()).unwrap();
+        let mut scan = ToolJournalScan::default();
+        assert_eq!(scan.unfinished(), None);
+        for (call, entry) in calls.iter().zip(&entries) {
+            scan.observe(&record(call.clone(), entry.clone())).unwrap();
+        }
+        let files = "apply_patch (src/a.rs, old.rs, new.rs, notes/?[31mred?.md, gone.rs)";
+        assert!(scan.finish().is_err());
+        assert_eq!(
+            scan.unfinished().unwrap(),
+            format!("No result was recorded for exec_command, {files}.{LEFTOVER}")
+        );
+
+        // The first call has its result, so only the patch is named.
+        let done = output("function_call_output", "a");
+        let outcome = entries[0].clone().into_outcome(&done).unwrap();
+        scan.observe(&record(done, outcome)).unwrap();
+        assert!(scan.finish().is_err());
+        assert_eq!(
+            scan.unfinished().unwrap(),
+            format!("No result was recorded for {files}.{LEFTOVER}")
+        );
+
+        let done = output("custom_tool_call_output", "b");
+        let outcome = entries[1].clone().into_outcome(&done).unwrap();
+        scan.observe(&record(done, outcome)).unwrap();
+        assert_eq!(scan.finish(), Ok(()));
+        assert_eq!(scan.unfinished(), None);
+    }
+
+    #[test]
+    fn the_names_of_unfinished_calls_are_short() {
+        let long = "d/".repeat(100);
+        let patch: String = (0..9)
+            .map(|file| format!("*** Add File: {long}file{file}.rs\n+x\n"))
+            .collect();
+        let mut calls = vec![patch_call("p", &patch)];
+        for id in ["a", "b", "c", "d"] {
+            let mut call = call(id, "{}");
+            let ResponseItem::FunctionCall { name, .. } = &mut call else {
+                unreachable!()
+            };
+            *name = "tool_".repeat(100);
+            calls.push(call);
+        }
+        let entries = ToolJournalEntry::group("turn", "step", calls.iter()).unwrap();
+        let mut scan = ToolJournalScan::default();
+        for (call, entry) in calls.iter().zip(entries) {
+            scan.observe(&record(call.clone(), entry)).unwrap();
+        }
+
+        let text = scan.unfinished().unwrap();
+        let tail = &long[long.len() - 52..];
+        assert!(text.starts_with(&format!(
+            "No result was recorded for apply_patch (…{tail}file0.rs, "
+        )));
+        assert!(text.contains(&format!("…{tail}file4.rs and 4 more), tool_")));
+        assert!(text.contains("tool_… and 2 more."));
+        assert!(text.chars().count() < 700, "{text}");
+
+        // No patch, no hint about its temporary files.
+        let call = call("a", "{}");
+        let entry = ToolJournalEntry::group("turn", "step", [&call].into_iter())
+            .unwrap()
+            .remove(0);
+        let mut scan = ToolJournalScan::default();
+        scan.observe(&record(call, entry)).unwrap();
+        assert_eq!(
+            scan.unfinished().unwrap(),
+            "No result was recorded for exec_command."
+        );
+    }
+
     #[test]
     fn canonical_arguments_and_group_validation() {
         let first = call("a", r#"{"cmd":"true","login":false}"#);
@@ -484,6 +683,16 @@ mod tests {
             bad_id
         );
         let entry = group(&first).unwrap().remove(0);
+        // A thread without a journal names a call by the same digest, whatever its ID.
+        assert_eq!(tool_call_digest(&first).as_deref(), Ok(entry.digest()));
+        assert_eq!(
+            tool_call_digest(&call("b", r#"{"login":false,"cmd":"true"}"#)).as_deref(),
+            Ok(entry.digest())
+        );
+        assert_ne!(
+            tool_call_digest(&call("a", r#"{"cmd":"false"}"#)).as_deref(),
+            Ok(entry.digest())
+        );
         let changed = record(call("a", r#"{"cmd":"false"}"#), entry);
         assert!(ToolJournalScan::default().observe(&changed).is_err());
     }

@@ -244,6 +244,43 @@ fn statusless_model_errors_have_no_http_status() {
     }
 }
 
+/// A stream can say that the context is full in its message alone.
+#[test]
+fn statusless_full_context_is_recognized_by_its_wording() {
+    let overflow = "This model's maximum context length is 1048576 tokens. However, you \
+                    requested 1050000 tokens (1050000 in the messages, 0 in the completion).";
+    for (error, expected) in [
+        (
+            json!({"code": "invalid_request_error", "message": overflow}),
+            CodexErrorInfo::ContextWindowExceeded,
+        ),
+        (
+            json!({"code": "invalid_prompt", "message": overflow}),
+            CodexErrorInfo::ContextWindowExceeded,
+        ),
+        (
+            json!({"code": 400, "message": overflow}),
+            CodexErrorInfo::ContextWindowExceeded,
+        ),
+        (
+            json!({"code": "invalid_prompt", "message": "Unknown parameter: 'context_length'."}),
+            CodexErrorInfo::InvalidPrompt,
+        ),
+        (
+            json!({
+                "code": "rate_limit_exceeded",
+                "message": "The request exceeds the maximum number of tokens allowed per minute.",
+            }),
+            CodexErrorInfo::RateLimitExceeded,
+        ),
+    ] {
+        let event = json!({"type": "response.failed", "response": {"error": error}});
+        let event = serde_json::from_value(event).unwrap();
+        let error = map_api_error(process_responses_event(event).unwrap_err().into_api_error());
+        assert_eq!(error.to_codex_protocol_error(), expected, "{error:?}");
+    }
+}
+
 /// Error headers beat rate-limit message advice; invalid ones fall back.
 #[tokio::test(start_paused = true)]
 async fn rate_limit_plaintext_loses_to_valid_error_header() {
@@ -442,6 +479,62 @@ async fn terminal_codes_exit_keep_open_sse_in_both_event_forms() {
             assert!(!error.requires_http_fallback(), "{code}");
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_spent_balance_in_a_stream_is_a_quota_error() {
+    use crate::ApiError;
+    let sentence = "You exceeded your current quota, please check your plan and billing details.";
+    for detail in [
+        json!({"code": "insufficient_balance", "message": "m"}),
+        json!({"type": "exceeded_current_quota_error", "message": "m"}),
+        json!({"code": "server_error", "message": "Insufficient balance, please recharge"}),
+        json!({"code": "quota_exceeded", "message": format!(
+            "{sentence} For more information on this error, read the docs: https://platform.openai.com/docs/guides/error-codes/api-errors."
+        )}),
+    ] {
+        for event in error_forms(detail) {
+            let error = keep_open_error(event.clone()).await;
+            assert!(
+                matches!(error, ApiError::QuotaExceeded),
+                "{event}: {error:?}"
+            );
+        }
+    }
+    // These pass.
+    for (code, message) in [
+        ("quota_exceeded", "Quota exceeded for requests per minute"),
+        ("Throttling.AllocationQuota", sentence),
+        (
+            "rate_limit_exceeded",
+            "Rate limit reached. Add credit at /account/billing",
+        ),
+        (
+            "slow_down",
+            "You exceeded your current quota. Please try again in 2s.",
+        ),
+    ] {
+        let [_, event] = error_forms(json!({"code": code, "message": message}));
+        let error = keep_open_error(event).await;
+        assert!(
+            matches!(
+                error,
+                ApiError::Retryable { .. } | ApiError::RateLimitExceeded { .. }
+            ),
+            "{code}: {error:?}"
+        );
+    }
+    // A code with an error of its own keeps it.
+    let [_, event] =
+        error_forms(json!({"code": "project_spend_limit_exceeded", "message": sentence}));
+    let error = keep_open_error(event).await;
+    assert!(
+        matches!(
+            error,
+            ApiError::SpendLimitExceeded(SpendLimitScope::Project)
+        ),
+        "{error:?}"
+    );
 }
 
 #[tokio::test(start_paused = true)]

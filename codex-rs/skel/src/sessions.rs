@@ -1,4 +1,7 @@
 //! `skel sessions`: what was asked here before, the last used first, and what of it runs now.
+//! With `--find`, those of them that say some words.
+use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 
@@ -14,13 +17,17 @@ use codex_thread_store::ListThreadsParams;
 use codex_thread_store::LocalThreadStore;
 use codex_thread_store::LocalThreadStoreConfig;
 use codex_thread_store::ReadThreadParams;
+use codex_thread_store::SearchThreadsParams;
 use codex_thread_store::SortDirection;
 use codex_thread_store::StoredThread;
 use codex_thread_store::ThreadSortKey;
 use codex_thread_store::ThreadStore;
+use skel_events::window::Confirms;
+use skel_tui::Mention;
 use skel_tui::Runs;
 use skel_tui::Saved;
 
+use crate::config;
 use crate::detach;
 
 /// The saved sessions of a folder, or of all.
@@ -31,6 +38,8 @@ pub struct Found {
     pub more: bool,
     running: Vec<detach::Runs>,
     silent: Vec<ThreadId>,
+    /// Where each says the words it was looked for by.
+    says: HashMap<ThreadId, String>,
 }
 
 impl Found {
@@ -52,14 +61,68 @@ pub async fn find(
     profile: Option<&str>,
     most: usize,
 ) -> anyhow::Result<Found> {
-    Ok(search(home, folder, profile, most).await?.0)
+    Ok(search(home, folder, profile, most, None).await?.0)
 }
 
+/// The session of `folder` that was last used, whatever its profile, and the profile it says it has.
+/// One that was left with only a draft in it is in no file, and counts by when it was left.
+pub async fn last(
+    home: &AbsolutePathBuf,
+    folder: &Path,
+) -> anyhow::Result<Option<(ThreadId, Option<String>)>> {
+    let (found, store) = search(home, Some(folder), None, 1, None).await?;
+    let saved = found.saved.first().map(|(saved, profile)| {
+        let used = u64::try_from(saved.recency_at.timestamp()).unwrap_or_default();
+        // One that runs may have been resumed under another name, which is then the one to ask by.
+        let runs = found
+            .running
+            .iter()
+            .find(|own| own.thread == saved.thread_id);
+        let profile = runs.map(|own| own.profile.clone()).or(profile.clone());
+        (used, saved.thread_id, profile)
+    });
+    let mut draft: Option<(u64, ThreadId, Option<String>)> = None;
+    for own in &found.running {
+        if own.cwd != folder || own.attached || draft.as_ref().is_some_and(|d| own.used < d.0) {
+            continue;
+        }
+        let params = ReadThreadParams {
+            thread_id: own.thread,
+            include_archived: false,
+            include_history: false,
+        };
+        if store.read_thread(params).await.is_err() {
+            draft = Some((own.used, own.thread, Some(own.profile.clone())));
+        }
+    }
+    let last = match (saved, draft) {
+        (Some(saved), Some(draft)) if draft.0 >= saved.0 => Some(draft),
+        (saved, draft) => saved.or(draft),
+    };
+    Ok(last.map(|(_, thread_id, profile)| (thread_id, profile)))
+}
+
+/// The profile on record for `thread`: the one it runs with now, or the one its file names.
+pub async fn recorded(home: &Path, thread: ThreadId) -> anyhow::Result<Option<String>> {
+    let (running, _) = detach::running(home).await?;
+    if let Some(own) = running.into_iter().find(|own| own.thread == thread) {
+        return Ok(Some(own.profile));
+    }
+    let id = thread.to_string();
+    let Some(path) = codex_rollout::find_thread_path_by_id_str(home, &id, None).await? else {
+        return Ok(None);
+    };
+    let meta = codex_rollout::read_session_meta_line(&path).await?;
+    Ok(meta.meta.route.map(|route| route.profile))
+}
+
+/// With `words`, only the sessions in which the person or the model said them.
 async fn search(
     home: &AbsolutePathBuf,
     folder: Option<&Path>,
     profile: Option<&str>,
     most: usize,
+    words: Option<&str>,
 ) -> anyhow::Result<(Found, LocalThreadStore)> {
     let (running, silent) = detach::running(home).await?;
     let config = RolloutConfig {
@@ -69,54 +132,114 @@ async fn search(
         model_provider_id: OPENAI_PROVIDER_ID.into(),
         generate_memories: false,
     };
-    let db = codex_rollout::state_db::get_state_db(&config).await;
+    // The search would go by the index alone, which a session can be missing from: one that was
+    // copied here, or whose row could not be written. The files are the truth, as for the list.
+    let db = match words {
+        Some(_) => None,
+        None => codex_rollout::state_db::get_state_db(&config).await,
+    };
     let store = LocalThreadStore::new(LocalThreadStoreConfig::from_config(&config), db);
 
     let mut found: Vec<(StoredThread, Option<String>)> = vec![];
+    let mut says = HashMap::new();
     let mut cursor = None;
-    loop {
-        let page = store
-            .list_threads(ListThreadsParams {
-                included_thread_ids: None,
-                // Few of a page may have the profile that is wanted, and each page reads the folder.
-                page_size: match &profile {
-                    Some(_) => 200,
-                    None => most.clamp(1, 200),
-                },
-                cursor,
-                sort_key: ThreadSortKey::RecencyAt,
-                sort_direction: SortDirection::Desc,
-                allowed_sources: vec![SessionSource::Exec],
-                model_providers: Some(vec![]),
-                cwd_filters: folder.map(|folder| vec![folder.to_path_buf()]),
-                section: None,
-                project_id: None,
-                archived: false,
-                search_term: None,
-                relation_filter: None,
-                use_state_db_only: false,
-            })
-            .await?;
-        for saved in page.items {
+    for nth in 0.. {
+        let (page, next) = match words {
+            Some(words) => said(&store, words, folder, most, cursor, nth).await?,
+            None => {
+                let page = store
+                    .list_threads(ListThreadsParams {
+                        included_thread_ids: None,
+                        // Few of a page may have the profile that is wanted, and each page reads
+                        // the folder.
+                        page_size: match &profile {
+                            Some(_) => 200,
+                            None => most.clamp(1, 200),
+                        },
+                        cursor,
+                        sort_key: ThreadSortKey::RecencyAt,
+                        sort_direction: SortDirection::Desc,
+                        allowed_sources: vec![SessionSource::Exec],
+                        model_providers: Some(vec![]),
+                        cwd_filters: folder.map(|folder| vec![folder.to_path_buf()]),
+                        section: None,
+                        project_id: None,
+                        archived: false,
+                        search_term: None,
+                        relation_filter: None,
+                        use_state_db_only: false,
+                    })
+                    .await?;
+                let all = page.items.into_iter().map(|saved| (saved, None));
+                (all.collect(), page.next_cursor)
+            }
+        };
+        for (saved, around) in page {
             let own = profile_of(&saved).await;
             if profile.is_none() || profile == own.as_deref() {
+                says.extend(around.map(|around| (saved.thread_id, around)));
                 found.push((saved, own));
             }
         }
-        cursor = page.next_cursor;
-        if cursor.is_none() || found.len() >= most {
+        cursor = next;
+        // What the search leaves out is not in its pages, so only one found more says that there
+        // are older ones.
+        let enough = most.saturating_add(usize::from(words.is_some()));
+        if cursor.is_none() || found.len() >= enough {
             break;
         }
     }
-    let more = cursor.is_some() || found.len() > most;
+    let more = found.len() > most || (cursor.is_some() && words.is_none());
     found.truncate(most);
     let found = Found {
         saved: found,
         more,
         running,
         silent,
+        says,
     };
     Ok((found, store))
+}
+
+/// A page of sessions, each with where it says the words it was looked for by, and where the
+/// next page begins.
+type Page = (Vec<(StoredThread, Option<String>)>, Option<String>);
+
+/// The `nth` page of the sessions in which the person or the model said `words`, in any case.
+/// The search knows no folder and no profile, so those of other folders are taken out here, and
+/// a page can come back with less than was asked for, or nothing, before the last one.
+async fn said(
+    store: &LocalThreadStore,
+    words: &str,
+    folder: Option<&Path>,
+    most: usize,
+    cursor: Option<String>,
+    nth: u32,
+) -> anyhow::Result<Page> {
+    // One more than was asked for says whether there are older ones. Each page looks through
+    // every session again, so where most of a page was not wanted the next is four times as long.
+    let size = most.saturating_add(1).clamp(1, 200);
+    let size = size.saturating_mul(4_usize.saturating_pow(nth)).min(3_200);
+    let page = store
+        .search_threads(SearchThreadsParams {
+            include_attached_threads: false,
+            account: None,
+            page_size: size,
+            cursor,
+            sort_key: ThreadSortKey::RecencyAt,
+            sort_direction: SortDirection::Desc,
+            allowed_sources: vec![SessionSource::Exec],
+            source_kinds: None,
+            archived: false,
+            search_term: words.to_string(),
+        })
+        .await?;
+    let here = |cwd: &Path| {
+        folder.is_none_or(|folder| codex_rollout::matches_cwd_filters(cwd, &[folder.into()]))
+    };
+    let found = page.items.into_iter().filter(|one| here(&one.thread.cwd));
+    let found = found.map(|one| (one.thread, Some(one.snippet)));
+    Ok((found.collect(), page.next_cursor))
 }
 
 pub async fn list(
@@ -124,8 +247,27 @@ pub async fn list(
     folder: Option<&Path>,
     profile: Option<String>,
     most: usize,
+    words: Option<&str>,
     via: Option<&str>,
 ) -> anyhow::Result<()> {
+    let text = listed(home, folder, profile, most, words, via).await?;
+    match std::io::stdout().write_all(text.as_bytes()) {
+        // `skel sessions | head`
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        done => Ok(done?),
+    }
+}
+
+/// What `skel sessions` prints.
+async fn listed(
+    home: &AbsolutePathBuf,
+    folder: Option<&Path>,
+    profile: Option<String>,
+    most: usize,
+    words: Option<&str>,
+    via: Option<&str>,
+) -> anyhow::Result<String> {
+    wanted(words)?;
     let resolve = |folder: &Path| {
         folder
             .canonicalize()
@@ -135,11 +277,15 @@ pub async fn list(
     // A command that comes back from here names every other folder.
     let here = std::env::current_dir().and_then(|here| here.canonicalize());
     let named = folder.as_deref() != here.ok().as_deref();
-    let (found, store) = search(home, folder.as_deref(), profile.as_deref(), most).await?;
+    let (found, store) = search(home, folder.as_deref(), profile.as_deref(), most, words).await?;
     let more = found.more;
     let mut rows = vec![];
     let mut old = vec![];
-    for own in &found.running {
+    // Each profile on the list, and the provider that its session has.
+    let mut listed = BTreeSet::new();
+    // One that is in no file says nothing yet, and an old one that says the words was found.
+    let running = found.running.iter().filter(|_| words.is_none());
+    for own in running {
         let wanted = folder.as_ref().is_none_or(|folder| *folder == own.cwd)
             && profile
                 .as_ref()
@@ -158,6 +304,7 @@ pub async fn list(
             include_archived: false,
             include_history: false,
         };
+        listed.insert((own.profile.clone(), own.provider.clone()));
         match store.read_thread(params).await {
             Ok(saved) => old.push((saved, Some(own.profile.clone()))),
             Err(_) => rows.push(Saved {
@@ -171,15 +318,27 @@ pub async fn list(
         }
     }
     let now = Utc::now();
+    let own = |(saved, profile): &(StoredThread, Option<String>)| {
+        Some((profile.clone()?, saved.model_provider.clone()))
+    };
+    listed.extend(found.saved.iter().filter_map(own));
     let saved = found.saved.iter().chain(&old).cloned();
-    rows.extend(saved.map(|(saved, profile)| Saved {
-        runs: found.state(home, &saved.thread_id),
-        id: saved.thread_id.to_string(),
-        asked: saved.preview,
-        profile,
-        folder: named.then_some(saved.cwd),
-        ago: (now - saved.recency_at).to_std().unwrap_or_default(),
-        via: via.map(Into::into),
+    rows.extend(saved.map(|(saved, profile)| {
+        Saved {
+            runs: found.state(home, &saved.thread_id),
+            found: words
+                .zip(found.says.get(&saved.thread_id))
+                .map(|(words, around)| Mention {
+                    words: words.into(),
+                    around: around.clone(),
+                }),
+            id: saved.thread_id.to_string(),
+            asked: saved.preview,
+            profile,
+            folder: named.then_some(saved.cwd),
+            ago: (now - saved.recency_at).to_std().unwrap_or_default(),
+            via: via.map(Into::into),
+        }
     }));
 
     let mut hints: Vec<String> = vec![];
@@ -191,16 +350,13 @@ pub async fn list(
         hints.push(format!("skel{on} stop ID ends a running one"));
     }
     // Nobody looked at the account for this list, so it says no such thing in their name.
-    for (profile, option) in [
-        ("chatgpt", "--verified-chatgpt-account LABEL"),
-        ("claude", "--verified-credits-disabled"),
-    ] {
-        if rows
-            .iter()
-            .any(|row| row.profile.as_deref() == Some(profile))
-        {
-            needs.push(format!("{profile} also needs {option}"));
-        }
+    for (profile, provider) in listed {
+        let option = match config::confirms(&provider) {
+            Confirms::Nothing => continue,
+            Confirms::ChatgptAccount => "--verified-chatgpt-account LABEL",
+            Confirms::TeamCredits => "--verified-credits-disabled",
+        };
+        needs.push(format!("{profile} also needs {option}"));
     }
     if folder.is_some() {
         hints.push("--all shows other folders".into());
@@ -211,9 +367,16 @@ pub async fn list(
             most.saturating_mul(2)
         ));
     }
+    // The words as they are said back, on one row.
+    let said = words.map(|words| format!("\"{}\"", skel_events::one_row(words)));
+    let said = said.unwrap_or_default();
+    let say = match words {
+        Some(_) => format!(" that say {said}"),
+        None => String::new(),
+    };
     let title = match &folder {
-        Some(folder) => format!("Sessions in {}, the last used first", folder.display()),
-        None => "All sessions, the last used first".into(),
+        Some(folder) => format!("Sessions in {}{say}, the last used first", folder.display()),
+        None => format!("All sessions{say}, the last used first"),
     };
     // Over SSH the far side has no terminal, but the person does.
     if via.is_some() {
@@ -221,16 +384,25 @@ pub async fn list(
     }
     let text = if !rows.is_empty() {
         skel_tui::sessions(&title, &rows, &needs, &hints)
+    } else if words.is_some() && folder.is_some() {
+        format!("no saved session in this folder says {said}; --all looks in every folder\n")
+    } else if words.is_some() {
+        format!("no saved session says {said}\n")
     } else if folder.is_some() {
         "no saved session in this folder; --all shows those of every folder\n".into()
     } else {
         "no saved session\n".into()
     };
-    match std::io::stdout().write_all(text.as_bytes()) {
-        // `skel sessions | head`
-        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
-        done => Ok(done?),
-    }
+    Ok(text)
+}
+
+/// `--find` needs something to look for: the search has no answer for nothing.
+pub fn wanted(words: Option<&str>) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        words.is_none_or(|words| !words.trim().is_empty()),
+        "--find takes the words to look for"
+    );
+    Ok(())
 }
 
 async fn profile_of(saved: &StoredThread) -> Option<String> {
@@ -245,3 +417,7 @@ fn open(home: &Path, thread: &ThreadId) -> bool {
         .join(format!("{thread}.lock"));
     lock.exists() && codex_core_api::acquire_skel_output_lock(home, thread).is_none()
 }
+
+#[cfg(test)]
+#[path = "sessions_tests.rs"]
+mod tests;

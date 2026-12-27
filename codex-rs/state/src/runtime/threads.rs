@@ -721,6 +721,24 @@ ON CONFLICT(id) DO NOTHING
         Ok(result.rows_affected() > 0)
     }
 
+    /// Marks a thread as polluted by external context. Returns whether that changed it.
+    pub async fn mark_thread_memory_mode_polluted(
+        &self,
+        thread_id: ThreadId,
+    ) -> anyhow::Result<bool> {
+        let result = sqlx::query(
+            r#"
+UPDATE threads
+SET memory_mode = 'polluted'
+WHERE id = ? AND memory_mode != 'polluted'
+            "#,
+        )
+        .bind(thread_id.to_string())
+        .execute_with_busy_retry(self.pool.as_ref())
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
     pub async fn update_thread_title(
         &self,
         thread_id: ThreadId,
@@ -1253,15 +1271,6 @@ ON CONFLICT(id) DO UPDATE SET
             .iter()
             .map(ThreadId::to_string)
             .collect::<Vec<_>>();
-        for (thread_id, thread_id_string) in thread_ids.iter().zip(&thread_id_strings) {
-            sqlx::query("DELETE FROM logs WHERE thread_id = ?")
-                .bind(thread_id_string)
-                .execute_with_busy_retry(self.diagnostic_logs_pool()?)
-                .await?;
-            self.thread_queue.delete_thread_queue(*thread_id).await?;
-            self.delete_versioned_thread_memory(*thread_id).await?;
-            self.thread_goals.delete_thread_goal(*thread_id).await?;
-        }
 
         let mut tx = self.pool.begin_immediate().await?;
         for thread_id_string in &thread_id_strings {
@@ -2308,11 +2317,15 @@ mod tests {
             .await?;
         seed_thread_cleanup_state(&runtime, thread_id, child_thread_id).await?;
 
-        runtime.diagnostic_logs_pool().unwrap().close().await;
+        sqlx::query(
+            "CREATE TRIGGER fault BEFORE DELETE ON threads BEGIN SELECT RAISE(ABORT, 'fault'); END",
+        )
+        .execute(runtime.pool.as_ref())
+        .await?;
         runtime
             .delete_thread(thread_id)
             .await
-            .expect_err("closed log db should fail deletion");
+            .expect_err("a failed row delete should fail deletion");
 
         assert!(runtime.get_thread(thread_id).await?.is_some());
         assert_eq!(
@@ -2334,19 +2347,6 @@ mod tests {
                 DirectionalThreadSpawnEdgeStatus::Closed,
             )
             .await?;
-        runtime
-            .thread_goals()
-            .replace_thread_goal(
-                thread_id,
-                "test goal",
-                crate::ThreadGoalStatus::Active,
-                /*token_budget*/ None,
-            )
-            .await?;
-        sqlx::query("INSERT INTO logs (ts, ts_nanos, level, target, feedback_log_body, thread_id) VALUES (1, 0, 'INFO', 'test', 'feedback log', ?)")
-            .bind(thread_id.to_string())
-            .execute(runtime.diagnostic_logs_pool().unwrap())
-            .await?;
         Ok(())
     }
 
@@ -2362,17 +2362,6 @@ mod tests {
         .fetch_one(runtime.pool.as_ref())
         .await?;
         assert_eq!(spawn_edge_count, 0);
-        assert_eq!(
-            runtime.thread_goals().get_thread_goal(thread_id).await?,
-            None
-        );
-        let logs = runtime
-            .query_logs(&LogQuery {
-                thread_ids: vec![thread_id.to_string()],
-                ..Default::default()
-            })
-            .await?;
-        assert!(logs.is_empty());
         Ok(())
     }
 
@@ -3131,6 +3120,32 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![grandchild_id, second_child_id, first_child_id]
         );
+    }
+
+    #[tokio::test]
+    async fn a_thread_is_marked_polluted_once() -> Result<()> {
+        let codex_home = unique_temp_dir();
+        let runtime = StateRuntime::init(
+            crate::SqliteConfig::new_for_testing(codex_home.as_path().abs()),
+            "test-provider".to_string(),
+        )
+        .await?;
+        let (marked, other) = (ThreadId::new(), ThreadId::new());
+        for thread_id in [marked, other] {
+            let metadata = test_thread_metadata(&codex_home, thread_id, codex_home.clone());
+            runtime.upsert_thread(&metadata).await?;
+        }
+        assert!(runtime.mark_thread_memory_mode_polluted(marked).await?);
+        assert!(!runtime.mark_thread_memory_mode_polluted(marked).await?);
+        let mode = |thread_id| runtime.get_thread_memory_mode(thread_id);
+        assert_eq!(mode(marked).await?.as_deref(), Some("polluted"));
+        assert_eq!(mode(other).await?.as_deref(), Some("enabled"));
+        assert!(
+            !runtime
+                .mark_thread_memory_mode_polluted(ThreadId::new())
+                .await?
+        );
+        Ok(())
     }
 
     #[tokio::test]

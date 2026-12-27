@@ -34,16 +34,33 @@ logins are kept.
 | ↑ ↓ | earlier messages, also from other sessions in this folder; the first ↑ takes back one that was not sent yet |
 | 1 to 4, or arrows and Enter | answer a question, while its card has the keys |
 | Page Up, Page Down | read on in a question |
+| Tab, Shift+Tab | the next part of the window, the one before; in the list of sessions use the arrows |
 | Ctrl+N, Ctrl+B, Ctrl+D | new session, list of sessions, changes |
+| ↑ ↓, `[` `]`, Enter | in the changes: line, file, write a comment; with Shift the arrows mark several lines |
+| Ctrl+O | show thoughts, or fold them |
 | Ctrl+L, Ctrl+Q | write, quit |
+| Ctrl+=, Ctrl+-, Ctrl+0 | larger, smaller, normal size |
 
+- **Without a pointer.** What a key opens gets the keys, and closing it gives them back. In a new
+  window Enter starts the session. `?` alone in the message box shows the keys, as in the terminal,
+  and so does `? keys` under the list. Esc leaves the changes. Tab goes from there to the buttons
+  that remove and send comments. The session menu copies the last answer. For a pointer only are the
+  buttons that copy or fold one part of a session.
+- **Screen readers.** The window tells its parts and what has the keys to AT-SPI, the interface that
+  Linux screen readers use. That was read back by a program; no screen reader was tried yet.
 - **Questions** follow the rules of the [terminal interface](README.md#use-the-terminal-interface).
   An answer counts half a second after the question was on the screen, and a yes only once you have
-  scrolled through all of it. If you are writing a message, the keys stay with that. Click an answer,
-  or press Esc to say no.
-- **Comments on changes.** Point at a line in the changes and click its `+`. To comment on several
-  lines, mark their numbers first. The comments wait until you send them, and go out as one message
-  with the lines they are about.
+  scrolled through all of it. If you are writing, or go through the changes or the sessions by key,
+  the keys stay there. Click an answer, or press Tab until the question has the keys. Esc says no,
+  except where you write a comment or a filter.
+- **Size.** The window follows the text size of your system, which is GNOME's
+  `text-scaling-factor`. The keys go from 80 to 200 percent on top of that. A larger size never
+  leaves a window fewer than 320 by 380 points, so that a question stays in view.
+- **Sessions.** A list of more than eight has a filter. It keeps those of the 100 newest that have
+  every word in what was asked first, the folder or the profile. Esc empties it.
+- **Comments on changes.** Point at a line in the changes and click its `+`, or press Enter on it.
+  To comment on several lines, mark their numbers first. The comments wait until you send them, and
+  go out as one message with the lines they are about.
 - **Notifications** come when Skel needs you, is done or stopped on an error, while the window does
   not have the focus. They name the folder and nothing else. The settings are the
   terminal's: `notifications` and `notification_condition` under `[tui]`. Your `alert_command` is
@@ -53,14 +70,14 @@ logins are kept.
 - **Closing the window** stops the turn and its commands, and saves the session. It asks first if
   something runs, and waits for your answer even if that ends meanwhile.
 - **Keys of servers.** A program that is started from the desktop does not see what your shell
-  sets. Put the key into `.env` in Skel's home.
+  sets. Put the key into `.env` in Skel's home. Sandboxed commands cannot read that file.
 - **Claude and ChatGPT.** The window says whether you are signed in and how to do that in a
   terminal. It never sees a credential. For each session you confirm that paid usage is off, and
-  every [check of the engine](README.md#never-spend-claude-credits) stays.
+  every [check of the engine](claude-code.md#never-spend-claude-credits) stays.
 
-What it remembers is in `~/.config/skel-desktop.json`: the theme, the last folder and profile. The
-24 newest drafts are in `~/.local/state/skel-desktop-drafts.json`, for you alone, unless
-`persistence` under `[history]` is `"none"`.
+What it remembers is in `~/.config/skel-desktop.json`: the theme, the size, the last folder and
+profile. The 24 newest drafts are in `~/.local/state/skel-desktop-drafts.json`, for you alone,
+unless `persistence` under `[history]` is `"none"`.
 
 ## Not in the window
 
@@ -79,10 +96,11 @@ python3 scripts/verify_desktop.py --window desktop/target/debug/skel-desktop \
 python3 scripts/measure_desktop.py desktop/target/release/skel-desktop codex-rs/target/release/skel
 ```
 
-`verify_desktop.py` clicks and types in the real window against a loopback model. It opens on a
-display of its own, which takes `kwin_wayland` and `dbus-run-session`, so CI does not run it. The
-notification is checked where PyGObject is installed. With
-`--claude` it takes a [fixture build](README.md#check-it-offline) and shows every state of an account.
+`verify_desktop.py` clicks and types in the real window against a loopback model, and does one whole
+task without a pointer. It opens on a display of its own, which takes `kwin_wayland` and
+`dbus-run-session`, so CI does not run it. The notification is checked where PyGObject is installed.
+With `--claude` it takes a [fixture build](claude-code.md#check-it-offline) and shows every state of an
+account.
 
 Measured on 27 December 2026 on an AMD graphics card (memory is Pss, in MB):
 
