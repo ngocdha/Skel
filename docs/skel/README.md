@@ -51,8 +51,16 @@ name of it:
 
 Claude Code's login in `~/.claude/.credentials.json` and `~/.claude.json` is
 kept the same way. Skel itself reads all of them as before, and commands still
-read the settings, `skel-output`, `shell_snapshots` and `tmp`. An `AGENTS.md`
-that is a link to one of these files is skipped with a warning. The limits:
+read the settings, `skel-output`, `shell_snapshots` and `tmp`.
+
+Skel reads a project's `AGENTS.md` files itself, outside the sandbox. One counts
+only if it really is inside the project, the folder that holds `.git`, or the
+working folder without one. A link that stays inside is followed. One that leads
+out, for example to `~/.ssh` or `/proc`, is skipped with a warning. To share
+instructions between projects, put them in `AGENTS.md` in the Skel home, which
+may be a link to anywhere, or copy them into each project.
+
+The limits:
 
 - A profile that gives commands the whole disk, such as `danger-full-access`,
   still gives the whole disk. A command you approve to run outside the sandbox
@@ -65,6 +73,9 @@ that is a link to one of these files is skipped with a warning. The limits:
   Folders such as `chatgpt-auth` stay hidden from it.
 - With [another machine for commands](#run-commands-on-another-machine), the
   Skel there keeps its own home this way. This machine's files are not there.
+- A project whose top is your own home, or `/`, holds everything below it, so
+  there a linked `AGENTS.md` can still lead to `~/.ssh`. A hard link cannot be
+  told from the file itself.
 
 To use a running local Responses server
 with direct tool calls, put its provider in `$SKEL_HOME/config.toml`.

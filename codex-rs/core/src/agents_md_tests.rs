@@ -29,6 +29,10 @@ use codex_extension_api::Instructions;
 use codex_features::Feature;
 use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_protocol::models::PermissionProfile;
+use codex_protocol::permissions::FileSystemAccessMode;
+use codex_protocol::permissions::FileSystemSandboxEntry;
+use codex_protocol::permissions::FileSystemSandboxPolicy;
+use codex_protocol::permissions::NetworkSandboxPolicy;
 use codex_protocol::protocol::EnvironmentConfig;
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::TurnEnvironmentSelection;
@@ -60,6 +64,11 @@ enum InjectedFailure {
     MetadataBlockedByFilenamePrefix(&'static str),
     MetadataPending,
     Read(io::ErrorKind),
+    ReadWithoutLinks(io::ErrorKind),
+    Resolve(io::ErrorKind),
+    /// Once the link is resolved, its folder is a link that leads elsewhere.
+    #[cfg(unix)]
+    FolderSwappedAfterResolve(&'static str),
 }
 
 struct FailingFileSystem {
@@ -89,10 +98,26 @@ impl Default for MetadataCallCounts {
 impl FailingFileSystem {
     async fn canonicalize(
         &self,
-        _path: &PathUri,
-        _sandbox: Option<&FileSystemSandboxContext>,
+        path: &PathUri,
+        sandbox: Option<&FileSystemSandboxContext>,
     ) -> io::Result<PathUri> {
-        unreachable!("canonicalize should not be called")
+        let resolved = LOCAL_FS.canonicalize(path, sandbox).await;
+        if path.to_abs_path()? == self.path {
+            match self.failure {
+                InjectedFailure::Resolve(kind) => {
+                    return Err(io::Error::new(kind, "injected resolve failure"));
+                }
+                #[cfg(unix)]
+                InjectedFailure::FolderSwappedAfterResolve(outside) => {
+                    let file = resolved.as_ref().expect("resolved").to_abs_path()?;
+                    let folder = file.parent().expect("folder");
+                    fs::rename(&folder, folder.with_extension("old"))?;
+                    std::os::unix::fs::symlink(outside, &folder)?;
+                }
+                _ => {}
+            }
+        }
+        resolved
     }
 
     async fn read_file(
@@ -101,9 +126,17 @@ impl FailingFileSystem {
         options: ReadFileOptions,
         sandbox: Option<&FileSystemSandboxContext>,
     ) -> io::Result<Vec<u8>> {
-        if path.to_abs_path()? == self.path
+        // The read names the file by its real path.
+        let real = |path: &AbsolutePathBuf| path.canonicalize().unwrap_or_else(|_| path.clone());
+        if path.to_abs_path()? == real(&self.path)
             && let InjectedFailure::Read(kind) = self.failure
         {
+            return Err(io::Error::new(kind, "injected read failure"));
+        }
+        if let InjectedFailure::ReadWithoutLinks(kind) = self.failure {
+            if options.follow_symlinks {
+                return LOCAL_FS.read_file(path, options, /*sandbox*/ None).await;
+            }
             return Err(io::Error::new(kind, "injected read failure"));
         }
         LOCAL_FS.read_file(path, options, sandbox).await
@@ -179,7 +212,13 @@ impl FailingFileSystem {
             | InjectedFailure::MetadataBlocked
             | InjectedFailure::MetadataBlockedByFilenamePrefix(_)
             | InjectedFailure::MetadataPending
-            | InjectedFailure::Read(_) => LOCAL_FS.get_metadata(path, options, sandbox).await,
+            | InjectedFailure::Read(_)
+            | InjectedFailure::ReadWithoutLinks(_)
+            | InjectedFailure::Resolve(_) => LOCAL_FS.get_metadata(path, options, sandbox).await,
+            #[cfg(unix)]
+            InjectedFailure::FolderSwappedAfterResolve(_) => {
+                LOCAL_FS.get_metadata(path, options, sandbox).await
+            }
         }
     }
 
@@ -377,6 +416,7 @@ async fn agents_md_paths(config: &TestConfig) -> std::io::Result<Vec<PathUri>> {
         /*sandbox*/ None,
     )
     .await
+    .map(|files| files.paths)
 }
 
 async fn read_agents_md(
@@ -837,6 +877,293 @@ async fn read_agents_md_skips_a_file_that_is_kept_private() {
     assert!(warnings[0].contains("nested"), "{warnings:?}");
 }
 
+/// Loads the project instructions of `cwd`. Returns their text and the warnings.
+#[cfg(unix)]
+async fn load_with_warnings(config: &TestConfig) -> (String, Vec<String>) {
+    let environments = resolved_local_environments([("local", config.cwd.clone())]);
+    let mut warnings = Vec::new();
+    let loaded = load_project_instructions(config, &environments, &mut warnings)
+        .await
+        .expect("project instructions should load");
+    (loaded.text(), warnings)
+}
+
+#[cfg(unix)]
+fn outside_warning(path: &AbsolutePathBuf) -> String {
+    format!(
+        "Skipped project instructions `{}` in environment `local`: they lead outside the project.",
+        path.display()
+    )
+}
+
+/// A folder `outside` with a secret, and a project next to it with a nested working directory.
+#[cfg(unix)]
+async fn project_beside_a_secret(tmp: &TempDir) -> TestConfig {
+    for folder in ["outside", "project/docs", "project/a/b"] {
+        fs::create_dir_all(tmp.path().join(folder)).unwrap();
+    }
+    fs::write(tmp.path().join("project/.git"), "").unwrap();
+    fs::write(tmp.path().join("project/docs/agents.md"), "inside doc").unwrap();
+    for name in ["key", "AGENTS.md"] {
+        fs::write(tmp.path().join("outside").join(name), "secret").unwrap();
+    }
+    let mut config = make_config(tmp, /*limit*/ 4096, /*instructions*/ None).await;
+    config.cwd = tmp.path().join("project/a/b").abs();
+    config
+}
+
+/// A repository can carry a link to any file of the person who clones it.
+#[cfg(unix)]
+#[tokio::test]
+async fn links_that_lead_outside_the_project_are_skipped() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut config = project_beside_a_secret(&tmp).await;
+    let project = tmp.path().join("project");
+    fs::write(project.join("a/AGENTS.md"), "middle doc").unwrap();
+    // A link to a link, so that the first step stays inside.
+    symlink(tmp.path().join("outside/key"), project.join("docs/hop")).unwrap();
+
+    for target in [
+        tmp.path().join("outside/key"),
+        PathBuf::from("../outside/key"),
+        PathBuf::from("docs/hop"),
+        PathBuf::from("docs/../../outside/key"),
+        // What this process holds, such as its environment.
+        #[cfg(target_os = "linux")]
+        PathBuf::from("/proc/self/environ"),
+    ] {
+        let link = project.join("AGENTS.md");
+        let _ = fs::remove_file(&link);
+        symlink(&target, &link).unwrap();
+        assert_eq!(
+            load_with_warnings(&config).await,
+            ("middle doc".to_string(), vec![outside_warning(&link.abs())]),
+            "{}",
+            target.display()
+        );
+    }
+
+    // Without a root marker the project is the working directory alone.
+    config = make_config_with_project_root_markers(
+        &tmp,
+        /*limit*/ 4096,
+        /*instructions*/ None,
+        &["no-such-marker"],
+    )
+    .await;
+    config.cwd = project.join("a").abs();
+    symlink("../docs/agents.md", project.join("a/AGENTS.override.md")).unwrap();
+    assert_eq!(
+        load_with_warnings(&config).await,
+        (
+            String::new(),
+            vec![outside_warning(&config.cwd.join("AGENTS.override.md"))]
+        )
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_that_is_a_link_out_of_the_project_is_skipped() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut config = project_beside_a_secret(&tmp).await;
+    let project = tmp.path().join("project");
+    fs::write(project.join("AGENTS.md"), "root doc").unwrap();
+    create_directory_symlink(&tmp.path().join("outside"), &project.join("linked"));
+    config.cwd = project.join("linked").abs();
+
+    assert_eq!(
+        load_with_warnings(&config).await,
+        (
+            "root doc".to_string(),
+            vec![outside_warning(&config.cwd.join("AGENTS.md"))]
+        )
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn links_inside_the_project_are_read_at_every_level() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut config = project_beside_a_secret(&tmp).await;
+    let project = tmp.path().join("project");
+    fs::write(project.join("a/CLAUDE.md"), "middle doc").unwrap();
+    symlink("docs/agents.md", project.join("AGENTS.md")).unwrap();
+    symlink("CLAUDE.md", project.join("a/AGENTS.md")).unwrap();
+    fs::write(project.join("a/b/AGENTS.md"), "nested doc").unwrap();
+    let expected = (
+        "inside doc\n\nmiddle doc\n\nnested doc".to_string(),
+        Vec::new(),
+    );
+    assert_eq!(load_with_warnings(&config).await, expected);
+
+    // The same project through a linked folder, also with a name that is not UTF-8.
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let nested = OsStr::from_bytes(b"b\xff");
+    // Some file systems refuse such a name.
+    let renamed = fs::rename(project.join("a/b"), project.join("a").join(nested)).is_ok();
+    let below = if renamed { nested } else { OsStr::new("b") };
+    create_directory_symlink(&project, &tmp.path().join("link"));
+    config.cwd = tmp.path().join("link/a").join(below).abs();
+    assert_eq!(load_with_warnings(&config).await, expected);
+}
+
+/// A program can replace a folder by a link between the check and the read.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_swapped_after_the_check_is_not_followed() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut config = project_beside_a_secret(&tmp).await;
+    let project = tmp.path().join("project");
+    config.cwd = project.abs();
+    fs::rename(
+        tmp.path().join("outside/key"),
+        tmp.path().join("outside/agents.md"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("docs/agents.md", project.join("AGENTS.md")).unwrap();
+    let filesystem = FailingFileSystem {
+        path: project.canonicalize().unwrap().join("AGENTS.md").abs(),
+        failure: InjectedFailure::FolderSwappedAfterResolve("../outside"),
+        metadata_calls: Arc::default(),
+    };
+
+    let result = read_agents_md(&config, &filesystem).await;
+
+    assert_eq!(
+        fs::read_to_string(project.join("AGENTS.md")).unwrap(),
+        "secret",
+        "the swap should have happened"
+    );
+    assert!(result.is_err(), "{result:?}");
+}
+
+#[tokio::test]
+async fn instructions_that_cannot_be_placed_are_skipped() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    fs::write(tmp.path().join(".git"), "").unwrap();
+    fs::write(tmp.path().join("AGENTS.md"), "project doc").unwrap();
+    let config = make_config(&tmp, /*limit*/ 4096, /*instructions*/ None).await;
+    let root = config.cwd.canonicalize().expect("real root");
+    let environments = resolved_local_environments([("local", config.cwd.clone())]);
+    // The root, then the file.
+    for path in [config.cwd.clone(), root.join("AGENTS.md")] {
+        let filesystem = FailingFileSystem {
+            path,
+            failure: InjectedFailure::Resolve(io::ErrorKind::Other),
+            metadata_calls: Arc::default(),
+        };
+        let mut warnings = Vec::new();
+        let loaded = super::read_agents_md(
+            &config,
+            &filesystem,
+            environments.local_selection().expect("local environment"),
+            config.project_doc_max_bytes,
+            /*sandbox*/ None,
+            &mut warnings,
+            &mut None,
+        )
+        .await
+        .expect("the session should go on");
+        assert_eq!(loaded, LoadedAgentsMd::default());
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("cannot tell"), "{warnings:?}");
+    }
+}
+
+/// A policy that restricts reading may forbid opening the folders above the project. Then the file
+/// is read in that sandbox as before. For a link, or without such a policy, the refusal stands.
+#[tokio::test]
+async fn only_a_refused_read_in_the_sandbox_is_tried_again() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let path = tmp.path().join("AGENTS.md").abs();
+    fs::write(&path, "project doc").unwrap();
+    let cwd = PathUri::from_abs_path(&tmp.abs());
+    let mut policy = FileSystemSandboxPolicy::read_only();
+    policy.entries.push(FileSystemSandboxEntry::new(
+        tmp.path().join("denied").abs().into(),
+        FileSystemAccessMode::Deny,
+    ));
+    let restricted =
+        PermissionProfile::from_runtime_permissions(&policy, NetworkSandboxPolicy::Restricted);
+    let [restricted, readable] = [restricted, PermissionProfile::read_only()]
+        .map(|profile| FileSystemSandboxContext::from_permission_profile(profile, cwd.clone()));
+
+    for (kind, sandbox, expected) in [
+        (io::ErrorKind::PermissionDenied, Some(&restricted), true),
+        (io::ErrorKind::InvalidInput, Some(&restricted), true),
+        (io::ErrorKind::NotADirectory, Some(&restricted), false),
+        (io::ErrorKind::Other, Some(&restricted), false),
+        (io::ErrorKind::PermissionDenied, Some(&readable), false),
+        (io::ErrorKind::PermissionDenied, None, false),
+    ] {
+        let filesystem = FailingFileSystem {
+            path: path.clone(),
+            failure: InjectedFailure::ReadWithoutLinks(kind),
+            metadata_calls: Arc::default(),
+        };
+        let read = read_real_path(&filesystem, &PathUri::from_abs_path(&path), sandbox).await;
+        assert_eq!(read.is_ok(), expected, "{kind:?}");
+    }
+}
+
+#[test]
+fn proc_is_in_no_project() {
+    let uri = |path: &str| PathUri::parse(&format!("file://{path}")).expect("URI");
+    for (path, root, expected) in [
+        ("/work/AGENTS.md", "/", true),
+        ("/proc/1/environ", "/", false),
+        ("/proc/1/environ", "/proc", false),
+        ("/procedures/AGENTS.md", "/", true),
+        ("/work/AGENTS.md", "/work", true),
+        ("/workshop/AGENTS.md", "/work", false),
+        ("/AGENTS.md", "/work", false),
+    ] {
+        assert_eq!(
+            is_in_project(&uri(path), &uri(root)),
+            expected,
+            "{path} in {root}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn fallback_names_that_are_paths_are_skipped_with_a_warning() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let project = tmp.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let outside = tmp.path().join("notes.md");
+    fs::write(&outside, "secret").unwrap();
+    let absolute = outside.to_string_lossy().into_owned();
+    let mut config = make_config_with_fallback(
+        &tmp,
+        /*limit*/ 4096,
+        /*instructions*/ None,
+        &["../notes.md", &absolute],
+    )
+    .await;
+    config.cwd = project.abs();
+    let environments = resolved_local_environments([("local", config.cwd.clone())]);
+    let mut warnings = Vec::new();
+
+    let loaded = load_project_instructions(&config, &environments, &mut warnings)
+        .await
+        .expect("project instructions should load");
+
+    assert_eq!(loaded, LoadedAgentsMd::default());
+    let expected = ["../notes.md", &absolute].map(|name| {
+        format!(
+            "Skipped project instructions `{name}` in environment `local`: `project_doc_fallback_filenames` takes the names of files, not paths."
+        )
+    });
+    assert_eq!(warnings, expected);
+}
+
 #[tokio::test]
 async fn read_agents_md_ignores_files_removed_after_discovery() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -884,7 +1211,8 @@ async fn marker_search_does_not_wait_for_a_higher_ancestor() {
     )
     .await
     .expect("nearest marker should complete")
-    .expect("AGENTS.md discovery");
+    .expect("AGENTS.md discovery")
+    .paths;
 
     assert_eq!(
         paths,
@@ -988,7 +1316,7 @@ async fn project_root_marker_search_limits_concurrent_probes_and_preserves_order
         super::agents_md_paths(&config.config, &cwd, &fs, /*sandbox*/ None),
         assertions
     );
-    let paths = paths.expect("AGENTS.md discovery");
+    let paths = paths.expect("AGENTS.md discovery").paths;
 
     assert_eq!(
         paths,
@@ -1073,7 +1401,8 @@ async fn agents_md_search_starts_all_directory_probes() {
         .await
         .expect("AGENTS.md search should complete")
         .expect("AGENTS.md search task")
-        .expect("AGENTS.md discovery");
+        .expect("AGENTS.md discovery")
+        .paths;
 
     assert_eq!(
         paths,
@@ -1109,7 +1438,8 @@ async fn empty_project_root_markers_only_probe_cwd_candidates() {
 
     let paths = super::agents_md_paths(&config.config, &cwd, &fs, /*sandbox*/ None)
         .await
-        .expect("AGENTS.md discovery");
+        .expect("AGENTS.md discovery")
+        .paths;
 
     let override_path = cwd.join(LOCAL_AGENTS_MD_FILENAME).expect("override path");
     let agents_path = cwd.join(DEFAULT_AGENTS_MD_FILENAME).expect("agents path");
@@ -1164,7 +1494,8 @@ async fn finds_doc_in_repo_root() {
     assert_eq!(
         super::agents_md_paths(&cfg.config, &cwd, &filesystem, /*sandbox*/ None)
             .await
-            .expect("batched nested discovery"),
+            .expect("batched nested discovery")
+            .paths,
         vec![PathUri::from_abs_path(&repo.path().join("AGENTS.md").abs())]
     );
     assert_eq!(batch_calls.load(Ordering::Relaxed), 3);
@@ -1692,11 +2023,14 @@ async fn fallback_paths_are_rejected_before_filesystem_probes() {
             failure: InjectedFailure::MetadataNotFound,
             metadata_calls: Arc::clone(&metadata_calls),
         };
-        let paths = super::agents_md_paths(&cfg, &cwd, &filesystem, /*sandbox*/ None)
+        let files = super::agents_md_paths(&cfg, &cwd, &filesystem, /*sandbox*/ None)
             .await
             .expect("discover paths");
 
-        assert_eq!(paths, Vec::<PathUri>::new());
+        assert_eq!(files.paths, Vec::<PathUri>::new());
+        assert_eq!(files.root, cwd);
+        let refused = 7 + windows_paths.len() - extra_filenames.len();
+        assert_eq!(files.refused_names.len(), refused);
         assert_eq!(
             *metadata_calls.paths.lock().expect("metadata paths lock"),
             ["AGENTS.override.md", "AGENTS.md"]

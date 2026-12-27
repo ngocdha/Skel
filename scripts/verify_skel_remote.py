@@ -79,6 +79,8 @@ def main():
         home, here, there, far = (root / n for n in ("home", "project", "there", "far-home"))
         for folder in (home, here, there, far):
             folder.mkdir()
+        for project in (here, there):
+            (project / ".git").mkdir()
         (here / "where.txt").write_text("here\n")
         (there / "where.txt").write_text("there\n")
         (far / ".env").write_text(f"REMOTE_FIXTURE_KEY={KEY}\n")
@@ -142,6 +144,26 @@ def main():
         require(proc.returncode == 0, "resume", proc.stderr)
         require((there / "where.txt").read_text() == "edited\n", "resumed patch")
         print(json.dumps({"case": "resume", "passed": True}), flush=True)
+
+        # The Skel there resolves the links of project instructions.
+        (root / "far-key").write_text("outside-marker")
+        (there / "notes").mkdir()
+        (there / "notes/agents.md").write_text("inside-marker")
+        for target, sent in ((root / "far-key", False), ("notes/agents.md", True)):
+            (there / "AGENTS.md").unlink()
+            (there / "AGENTS.md").symlink_to(target)
+            (there / "where.txt").write_text("there\n")
+            server.requests.clear()
+            proc = run("exec", "Go.")
+            require(proc.returncode == 0, "linked instructions", proc.stderr)
+            said = json.dumps(server.requests)
+            require("outside-marker" not in said, "outside file sent", said[:3000])
+            require(("inside-marker" in said) == sent, "linked instructions", said[:3000])
+            require(
+                ("they lead outside the project" in proc.stderr) != sent,
+                "warning", proc.stderr,
+            )
+        print(json.dumps({"case": "linked instructions", "passed": True}), flush=True)
 
         # An environment that is there and not the default changes nothing.
         table.write_text('default = "local"\n' + remote)
