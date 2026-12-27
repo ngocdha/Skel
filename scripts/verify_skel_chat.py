@@ -35,10 +35,24 @@ from verify_skel import (
 )
 from verify_skel_tui import OVER, READY, Session
 
-FAILURES = (
+# Groups with one wrong call: none of them runs, and the model is told why.
+REFUSED = (
     "invalid",
     "wide-batch-invalid",
     "unknown",
+    "invalid-patch",
+    "outside-schema",
+)
+# What the wrong call of each group is told.
+REASONS = {
+    "invalid": "invalid type: boolean `false`, expected a string",
+    "wide-batch-invalid": "invalid type: boolean `false`, expected a string",
+    "unknown": "unsupported call: not_registered",
+    "invalid-patch": "apply_patch verification failed: invalid patch",
+    # The tool itself would take this one. Only the offered schema refuses it.
+    "outside-schema": "`workdir` has a type or value that this tool does not take",
+}
+FAILURES = (
     "malformed",
     "missing-id",
     "duplicate",
@@ -48,8 +62,8 @@ FAILURES = (
     "refusal",
     "bare-done",
     "mismatched",
-    "invalid-patch",
     "late-error",
+    "text-then-error",
     "late-text",
     "wrong-type",
 )
@@ -68,6 +82,7 @@ FIRST_USAGE = {
 HTTP_ERRORS = {
     "unauthorized": 401,
     "unsupported": 400,
+    "usage-refused": 400,
     "redirect": 307,
     "unavailable": 503,
     "rate-limited": 429,
@@ -81,13 +96,21 @@ CASES = (
     "patch",
     "read",
     *EXTRAS,
+    *REFUSED,
+    "repeated-wrong",
+    "ephemeral-wrong",
+    "usage-off",
+    "first-error",
     *FAILURES,
     *HTTP_ERRORS,
     "no-headers",
     "busy-once",
     "failed-once",
 )
+RESEND = "No call in this group ran. Correct the invalid call and resend."
 WIDE_LETTERS = "ABCDEFGH"
+# The server reports no usage: it ignores the option, or a setting leaves it out.
+UNCOUNTED = ("batch", "usage-off")
 RETRIED = ("unavailable", "rate-limited", "no-headers")
 # What `turn.failed` says of the kind of failure.
 CAUSES = {
@@ -101,6 +124,9 @@ CAUSES = {
 HOST = "chat.fixture.invalid"
 TOKEN = "synthetic-hosted-chat-token"
 DONE = b"data: [DONE]\n\n"
+# Some servers answer 200 and report a rate limit in the stream.
+LIMIT_ERROR = {"message": "Rate limit reached", "code": "rate_limit_exceeded"}
+STREAM_ERROR = b"data: " + encode({"error": LIMIT_ERROR}) + b"\n\n"
 PATCH_TEXT = PATCH.split("\n", 1)[1].removesuffix("PATCH")
 INSPECTIONS = ("inspect-read-only", "inspect-workspace-write")
 # Writes a workspace-write policy must refuse: above the working directory and
@@ -210,8 +236,13 @@ def calls_for(case):
             calls[len(calls) // 2][1]["cmd"] = False
     elif case == "unknown":
         calls.append(("not_registered", {}))
-    elif case == "invalid":
+    elif case == "repeated-wrong":
+        # One that waits is not taken for a loop, unless it is wrong.
+        calls = [("wait_command", {"id": 7})]
+    elif case in ("invalid", "ephemeral-wrong"):
         calls.append(("exec_command", {"cmd": False}))
+    elif case == "outside-schema":
+        calls.append(("exec_command", {"cmd": "true", "workdir": None}))
     elif case == "invalid-patch":
         calls.append(("apply_patch", {"patch": "bad patch"}))
     return [
@@ -227,6 +258,10 @@ def calls_for(case):
 def reply(case):
     if case == "bare-done":
         return DONE
+    if case == "first-error":
+        return STREAM_ERROR
+    if case == "text-then-error":
+        return frame({"role": "assistant", "content": "Checking."}) + STREAM_ERROR
     first, last = [], []
     for i, call in enumerate(calls_for(case)):
         function = call["function"]
@@ -290,7 +325,7 @@ def reply(case):
         # A second answer after the finish is never taken for a usage chunk.
         result += frame({"role": "assistant", "content": "More."}, finish)
     if case == "late-error":
-        result += b'data: {"error":{"code":"context_length_exceeded"},"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}\n\n'
+        result += b'data: {"error":{"code":"context_length_exceeded","message":"Too long"},"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}\n\n'
     return result if case == "truncated" else result + DONE
 
 
@@ -354,15 +389,19 @@ class ChatFixture(BaseHTTPRequestHandler):
                 self.send_header("Retry-After", "1")
             if server.case == "long-wait":
                 self.send_header("Retry-After", "3600")
-            self.send_header("Content-Type", "application/json")
-            error = {"message": server.case}
+            message = server.case
+            if message == "usage-refused":
+                message = "Unrecognized request argument supplied: stream_options"
+            error = {"message": message}
             if server.case in ("spent", "failed-once"):
                 # Moonshot's name for an empty balance. Waiting does not refill it.
-                # The length lets the body be read whole through the TLS tunnel too.
                 error["type"] = "exceeded_current_quota_error"
-                self.send_header("Content-Length", str(len(encode({"error": error}))))
+            body = encode({"error": error})
+            self.send_header("Content-Type", "application/json")
+            # Over TLS a body that only the end of the connection ends is not read.
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(encode({"error": error}))
+            self.wfile.write(body)
             return
         if server.case in ("compact", "compact-thinking"):
             # Count two bytes per token and, like llama.cpp, report it only on request.
@@ -400,9 +439,13 @@ class ChatFixture(BaseHTTPRequestHandler):
             payload += DONE
         elif len(server.requests) == 1:
             payload = reply(server.case)
+        elif server.case == "repeated-wrong":
+            call_id = f'"call_{len(server.requests)}"'.encode()
+            payload = reply(server.case).replace(b'"call_0"', call_id)
         else:
             payload = frame({"content": "OK"}, "stop")
-            if server.case != "batch":
+            asked = request.get("stream_options") == {"include_usage": True}
+            if server.case != "batch" and asked:
                 usage = {
                     "prompt_tokens": 11,
                     "completion_tokens": 2,
@@ -643,7 +686,12 @@ def check(cli, server, case, root):
         config = config.replace("max_retries = 0", "max_retries = 2")
     if case == "no-headers":
         config += "stream_idle_timeout_ms = 1000\n"
-    if case in HTTP_ERRORS or case in ("no-headers", "busy-once", "failed-once"):
+    if case in HTTP_ERRORS or case in (
+        "no-headers",
+        "busy-once",
+        "failed-once",
+        "first-error",
+    ):
         config = config.replace("request_max_retries = 0", "request_max_retries = 1")
         config = config.replace("stream_max_retries = 0", "stream_max_retries = 3")
     if case in ("patch", "invalid-patch", "read"):
@@ -663,14 +711,22 @@ def check(cli, server, case, root):
     config = config.replace('"responses"', '"chat"')
     if denied and sandbox == "workspace-write":
         config += WORKSPACE_ONLY
+    if case == "usage-off":
+        provider = "hosted_chat" if server.hosted else "fixture"
+        config += (
+            f"[model_providers.{provider}.capabilities]\nstream_usage = false\n"
+        )
     (home / "config.toml").write_text(config)
     (home / "freehand.config.toml").write_text("")
     server.case, server.requests, server.attempts, server.arrivals = case, [], [], []
     server.rejected_tls = False
 
     def run(resume=None):
+        ephemeral = case == "ephemeral-wrong"
         proc = subprocess.run(
-            cli.args("Confirm." if resume else prompt, resume=resume),
+            cli.args(
+                "Confirm." if resume else prompt, resume=resume, ephemeral=ephemeral
+            ),
             cwd=cwd,
             env=env,
             text=True,
@@ -734,6 +790,35 @@ def check(cli, server, case, root):
                 detail,
             )
             return None
+        if case in ("repeated-wrong", "ephemeral-wrong"):
+            # A session without a journal starts each call as it comes, so there
+            # a wrong call still ends the turn before the first one starts.
+            count, reason = {
+                "repeated-wrong": (8, "kept making the same calls"),
+                "ephemeral-wrong": (1, "unknown tool or invalid arguments"),
+            }[case]
+            require(
+                proc.returncode != 0
+                and len(server.requests) == count
+                and kinds[-1] == "turn.failed"
+                and reason in events[-1]["data"]["message"]
+                and "command.started" not in kinds,
+                "wrong call",
+                detail,
+            )
+            return None
+        if case == "first-error":
+            # Nothing had come before the error, so the same request goes out again.
+            require(
+                proc.returncode == 0
+                and len(server.requests) == 2
+                and server.requests[0] == server.requests[1]
+                and kinds[-1] == "turn.completed"
+                and "command.started" not in kinds,
+                "error before output",
+                detail,
+            )
+            return None
         if not resume and (
             case in FAILURES
             or case in HTTP_ERRORS
@@ -763,14 +848,21 @@ def check(cli, server, case, root):
             if case in FAILURES:
                 (path,) = (home / "sessions").rglob("*.jsonl")
                 check_no_calls(path)
-                if case == "wide-batch-invalid":
-                    require(
-                        "unknown tool or invalid arguments" in proc.stderr + proc.stdout
-                        and not (cwd / "order.txt").exists(),
-                        "wide batch schema rejection",
-                        detail,
-                    )
-                    return events[0]["data"]["thread_id"]
+                told = {
+                    "late-error": "Too long (context_length_exceeded)",
+                    "text-then-error": "Rate limit reached (rate_limit_exceeded)",
+                }.get(case, "")
+                require(
+                    told in events[-1]["data"]["message"], "server's message", detail
+                )
+            if case == "usage-refused":
+                require(
+                    "refuses `stream_options.include_usage`" in proc.stdout
+                    and "`capabilities.stream_usage = false`" in proc.stdout
+                    and "Unrecognized request argument" in proc.stdout,
+                    "refused usage field",
+                    detail,
+                )
             if case == "rate-limited":
                 require(
                     server.arrivals[1] - server.arrivals[0] >= 1
@@ -813,8 +905,18 @@ def check(cli, server, case, root):
                 "a 429 without Retry-After was not tried again after a second",
                 detail,
             )
-        quiet = resume or case in ("patch", "read", "busy-once")
-        commands = 0 if quiet else len(calls_for(case))
+        # The server reports usage only when it is asked, and the counters have it.
+        reported = {} if case in UNCOUNTED else {"input": 11, "output": 2, "total": 13}
+        if case in EXTRAS and not resume:
+            reported = {"input": 41, "output": 9, "total": 58}
+        tokens = events[-1]["data"]["counters"]["tokens"]
+        require(
+            all(tokens[key] == count for key, count in reported.items()),
+            "usage counters",
+            detail,
+        )
+        silent = resume or case in ("patch", "read", "busy-once", *REFUSED)
+        commands = 0 if silent else len(calls_for(case))
         # A sandbox denial can reach the model without terminal command events.
         if denied and not resume:
             commands = kinds.count("command.started")
@@ -841,24 +943,6 @@ def check(cli, server, case, root):
     if case == "wide-batch":
         before["nested/order.txt"] = regular(WIDE_LETTERS.encode())
     verify(cwd, before, fixed)
-    if case == "wide-batch-invalid":
-        require(
-            thread and run(thread) == thread and len(server.requests) == 2,
-            "resume",
-            case,
-        )
-        require(
-            not any(
-                m.get("tool_calls") or m["role"] == "tool"
-                for m in server.requests[-1]["messages"]
-            ),
-            "rejected calls reached resumed history",
-            case,
-        )
-        (path,) = (home / "sessions").rglob("*.jsonl")
-        check_no_calls(path)
-        verify(cwd, before, fixed)
-        return
     if case == "failed-once":
         # The server refused. The model must not hear that the person stopped the turn.
         require(
@@ -876,7 +960,7 @@ def check(cli, server, case, root):
         return
     if thread is None:
         return
-    if case in ("batch", "read", "wide-batch"):
+    if case in ("batch", "read", "wide-batch", "wide-batch-invalid"):
         count = len(calls_for(case))
         (path,) = (home / "sessions").rglob("*.jsonl")
         text = path.read_text()
@@ -951,7 +1035,7 @@ def check(cli, server, case, root):
                 event = record["payload"]
                 if event.get("type") == "token_count" and event.get("info"):
                     usage.append(event["info"]["last_token_usage"])
-    if case == "batch":
+    if case in UNCOUNTED:
         require(not usage, "missing usage", str(usage))
     else:
         require(
@@ -973,11 +1057,12 @@ def check(cli, server, case, root):
             str(usage),
         )
     first, second = server.requests
-    # Only the device route asks for usage. Hosted Chat awaits a provider probe.
-    options = set() if server.hosted else {"stream_options"}
+    fields = {"model", "messages", "tools", "stream", "n"}
+    if case != "usage-off":
+        fields.add("stream_options")
+        require(first["stream_options"] == {"include_usage": True}, "usage", case)
     require(
-        set(first) == {"model", "messages", "tools", "stream", "n"} | options
-        and (server.hosted or first["stream_options"] == {"include_usage": True})
+        set(first) == fields
         and first["stream"]
         and first["n"] == 1
         and first["model"] == "fixture-model"
@@ -1015,7 +1100,19 @@ def check(cli, server, case, root):
             "tool result",
             case,
         )
-    if case == "wide-batch":
+    if case in REFUSED:
+        # The group check answers every call, and says it of the wrong one.
+        told = [result["content"] for result in group[1:]]
+        wrong = [text for text in told if REASONS[case] in text]
+        held = "not run because another call in this group is invalid"
+        require(
+            len(wrong) == 1
+            and sum(text.startswith(held) for text in told) == len(told) - 1
+            and all(RESEND in text for text in told),
+            "refused group",
+            str(told),
+        )
+    elif case == "wide-batch":
         for i, result in enumerate(group[1:]):
             require(
                 "exited with code 0" in result["content"]

@@ -104,6 +104,7 @@ use codex_file_system::find_nearest_ancestor_with_markers;
 use codex_history::ResponseItemEnvelope;
 use codex_hooks::SamplingKind;
 use codex_model_provider::RemoteCompactionSupport;
+use codex_model_provider_info::WireApi;
 use codex_protocol::config_types::AutoCompactTokenLimitScope;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::ServiceTier;
@@ -3349,7 +3350,7 @@ async fn run_journaled_group(
                 && call.tool_name.name == crate::checkpoint::CHECKPOINT_TOOL_NAME;
             let refusal = refusals.as_mut().and_then(Iterator::next);
             // What was held back for another reason than the call itself is no sign of a loop.
-            let asked = match nothing_ran || is_checkpoint {
+            let asked = match nothing_ran || (is_checkpoint && refusal.is_none()) {
                 true => Ok(None),
                 false => guard.asked(&call, entry.digest()),
             };
@@ -3518,6 +3519,8 @@ fn group_refusals<'a>(
     step: &StepContext,
     calls: impl Iterator<Item = &'a crate::tools::router::ToolCall>,
 ) -> CodexResult<Option<Vec<String>>> {
+    let chat = step.turn.provider.info().wire_api == WireApi::Chat;
+    let offered = step.tool_router.model_visible_specs();
     let mut invalid = false;
     let mut has_checkpoint = false;
     let mut reasons = Vec::new();
@@ -3527,7 +3530,11 @@ fn group_refusals<'a>(
         has_checkpoint |= call.tool_name.is_default_namespace()
             && call.tool_name.name == crate::checkpoint::CHECKPOINT_TOOL_NAME
             && step.turn.config.features.enabled(Feature::SkelCheckpoint);
-        reasons.push(match step.tool_router.check_call(sess, step, call) {
+        let mut checked = step.tool_router.check_call(sess, step, call);
+        if chat {
+            checked = crate::client::check_chat_call(&offered, call, checked);
+        }
+        reasons.push(match checked {
             Ok(()) => "not run because another call in this group is invalid".to_owned(),
             Err(FunctionCallError::Fatal(message)) => return Err(CodexErr::Fatal(message)),
             Err(error) => {
@@ -3709,6 +3716,8 @@ async fn try_run_sampling_request(
     let mut resampling = crate::guardian::ResponseResampling::new(&sess, &prompt);
     let interrupt_at_boundary = SamplingInterrupt::enabled(&turn_context);
     let wait_for_output = audio_recovery.wait_for_output();
+    // Without a journal each call starts as it comes, before the next one is read.
+    let group_checked = journal.is_some();
     let mut stream_request = async |prompt: Arc<Prompt>| {
         let send = client_session
             .open_model_response(
@@ -3719,6 +3728,7 @@ async fn try_run_sampling_request(
                     reasoning_effort: effort.clone(),
                     reasoning_summary: step_context.settings.reasoning_summary,
                     service_tier: step_context.settings.service_tier.clone(),
+                    group_checked,
                 },
                 responses_metadata,
                 &inference_trace,

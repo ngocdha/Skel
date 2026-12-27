@@ -246,6 +246,18 @@ impl codex_tools::ToolExecutor for Same {
         })
     }
 
+    fn check_arguments(
+        &self,
+        payload: &codex_tools::ToolPayload,
+    ) -> Result<(), codex_tools::FunctionCallError> {
+        match payload {
+            codex_tools::ToolPayload::Function { arguments } if arguments.contains("wrong") => Err(
+                codex_tools::FunctionCallError::RespondToModel("wrong arguments".into()),
+            ),
+            _ => Ok(()),
+        }
+    }
+
     fn handle<'a>(
         &'a self,
         call: codex_tools::ToolCall<'a>,
@@ -495,6 +507,15 @@ async fn calls_that_run_at_the_same_time_keep_their_answers_and_their_order() {
     let (answers, ended, ran) = stepped(true, true, &[thrice; 9]).await;
     assert_eq!(told(&answers), "..wwwrrrrrrrrrr");
     assert_eq!((ran, ended.as_deref()), (5, Some(repeat_guard::STOPPED)));
+
+    // A call that the check of its step turned down waits for nothing, whichever tool it names.
+    // It never runs.
+    for tool in ["edit", "wait_command"] {
+        let wrong: &[(&str, &str)] = &[(tool, r#"{"wrong":1}"#)];
+        let (answers, ended, ran) = stepped(true, true, &[wrong; 20]).await;
+        assert_eq!((told(&answers).as_str(), ran), ("..wwwrrr", 0), "{tool}");
+        assert_eq!(ended.as_deref(), Some(repeat_guard::STOPPED), "{tool}");
+    }
 }
 
 /// Only until the disk has room again: the calls that could not be saved never ran.

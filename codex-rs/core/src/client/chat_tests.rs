@@ -33,7 +33,6 @@ fn item(value: Value) -> ResponseItem {
 #[test]
 fn golden_request_and_grouped_history_survive_serialization() {
     let mut prompt = sample();
-    let (_, catalog) = project(&prompt, "fixture", false).unwrap();
     let patch = "*** Begin Patch\r\n*** Add File: a.txt\r\n+\"Café\"\r\n*** End Patch\r\n";
     let calls = vec![
         ChatCall::new("a".into(), "read".into(), r#"{"path":"a.txt"}"#.into()),
@@ -43,7 +42,7 @@ fn golden_request_and_grouped_history_survive_serialization() {
             json!({"patch":patch}).to_string(),
         ),
     ];
-    let items = validate_batch(&catalog, calls, "answer").unwrap();
+    let items = batch_items(calls, "answer").unwrap();
     assert!(matches!(&items[1], ResponseItem::CustomToolCall { input, .. } if input == patch));
     prompt.input = vec![
         item(
@@ -69,7 +68,7 @@ fn golden_request_and_grouped_history_survive_serialization() {
     assert_eq!(
         wire,
         json!({
-            "model":"fixture", "stream":true, "n":1,
+            "model":"fixture", "stream":true, "stream_options":{"include_usage":true}, "n":1,
             "messages":[
                 {"role":"system","content":"base"},
                 {"role":"system","content":"rules"},
@@ -93,23 +92,180 @@ fn golden_request_and_grouped_history_survive_serialization() {
     assert!(project(&prompt, "fixture", false).is_err());
 }
 
+const PATCH: &str = "*** Begin Patch\n*** Delete File: a.txt\n*** End Patch\n";
+
+/// Calls that the request did not offer, but that the history can send back.
+fn wrong_calls() -> Vec<(&'static str, String)> {
+    vec![
+        ("missing", "{}".into()),
+        ("read", "{}".into()),
+        ("read", r#"{"path":true}"#.into()),
+        ("read", r#"{"path":"x","extra":true}"#.into()),
+        ("apply_patch", "{}".into()),
+        ("apply_patch", r#"{"patch":"not a patch"}"#.into()),
+        ("apply_patch", r#"{"patch":["x"]}"#.into()),
+        (
+            "apply_patch",
+            json!({"patch":PATCH,"extra":true}).to_string(),
+        ),
+    ]
+}
+
+fn with_a_good_call(name: &str, arguments: &str) -> Vec<ChatCall> {
+    vec![
+        ChatCall::new("a".into(), "read".into(), r#"{"path":"a"}"#.into()),
+        ChatCall::new("b".into(), name.into(), arguments.into()),
+    ]
+}
+
+/// What the group check says of a call when the tool's own parser said `own`.
+fn checked(item: &ResponseItem, own: std::result::Result<(), FunctionCallError>) -> String {
+    let (name, call_id, payload) = match item.clone() {
+        ResponseItem::FunctionCall {
+            name,
+            call_id,
+            arguments,
+            ..
+        } => (name, call_id, ToolPayload::Function { arguments }),
+        ResponseItem::CustomToolCall {
+            name,
+            call_id,
+            input,
+            ..
+        } => (name, call_id, ToolPayload::Custom { input }),
+        other => panic!("{other:?}"),
+    };
+    let call = ToolCall {
+        tool_name: codex_tools::ToolName::plain(name).with_default_namespace(),
+        call_id: call_id.as_str().into(),
+        payload,
+        encrypted_function_args: None,
+        native_call: None,
+    };
+    match check_chat_call(&sample().tools, &call, own) {
+        Ok(()) => "runs".into(),
+        Err(error) => error.to_string(),
+    }
+}
+
 #[test]
-fn reject_whole_batch_if_last_call_is_invalid() {
-    let (_, catalog) = project(&sample(), "fixture", false).unwrap();
-    for (name, args) in [
-        ("missing", "{}"),
-        ("read", "[]"),
-        ("read", "{}"),
-        ("read", "{\"path\":true}"),
-        ("read", "{\"path\":\"x\",\"extra\":true}"),
-        ("apply_patch", "{\"patch\":\"not a patch\"}"),
-        ("apply_patch", "{\"patch\":\"x\",\"extra\":true}"),
+fn a_wrong_call_becomes_an_item_for_the_group_check() {
+    for (name, arguments) in wrong_calls() {
+        let items = batch_items(with_a_good_call(name, &arguments), "answer").unwrap();
+        let [
+            ResponseItem::FunctionCall { .. },
+            ResponseItem::FunctionCall { .. } | ResponseItem::CustomToolCall { .. },
+        ] = items.as_slice()
+        else {
+            panic!("{name} {arguments}: {items:?}");
+        };
+        assert_eq!(group_start(&items[0]).unwrap(), ("answer", 2));
+        // The arguments are kept as they came, or as the patch that they are.
+        let kept = match &items[1] {
+            ResponseItem::CustomToolCall { input, .. } => json!({"patch":input}).to_string(),
+            ResponseItem::FunctionCall { arguments, .. } => arguments.clone(),
+            _ => unreachable!(),
+        };
+        assert_eq!(kept, arguments);
+    }
+}
+
+#[test]
+fn arguments_that_are_no_object_fail_the_answer() {
+    for name in ["read", "apply_patch", "missing"] {
+        for arguments in ["[]", "null", "\"x\"", "1", "{", "{}{}", "x"] {
+            let error = batch_items(with_a_good_call(name, arguments), "answer").unwrap_err();
+            assert!(
+                error.to_string().contains("not a JSON object"),
+                "{name} {arguments}: {error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_offered_schema_has_the_last_word_in_the_group_check() {
+    let item = |name: &str, arguments: &str| {
+        batch_items(with_a_good_call(name, arguments), "g")
+            .unwrap()
+            .remove(1)
+    };
+    let own = || FunctionCallError::RespondToModel("the tool's own reason".into());
+    assert_eq!(checked(&item("read", r#"{"path":"a"}"#), Ok(())), "runs");
+    let patch = json!({"patch":PATCH}).to_string();
+    assert_eq!(checked(&item("apply_patch", &patch), Ok(())), "runs");
+    for (name, arguments, expected) in [
+        (
+            "read",
+            r#"{"path":"x","extra":true}"#,
+            "read: unknown parameter `extra`; parameters: path (required)",
+        ),
+        (
+            "read",
+            r#"{"path":true}"#,
+            "read: `path` has a type or value that this tool does not take. \
+             Leave out what you do not need",
+        ),
     ] {
-        let calls = vec![
-            ChatCall::new("a".into(), "read".into(), r#"{"path":"a"}"#.into()),
-            ChatCall::new("b".into(), name.into(), args.into()),
-        ];
-        assert!(validate_batch(&catalog, calls, "answer").is_err());
+        // A parser that passes over the fault does not let the call run.
+        assert_eq!(checked(&item(name, arguments), Ok(())), expected);
+        // One that found it gives the reason, as on Responses.
+        let told = checked(&item(name, arguments), Err(own()));
+        assert_eq!(told, "the tool's own reason");
+    }
+    let extra = json!({"patch":PATCH,"extra":true}).to_string();
+    assert_eq!(
+        checked(&item("apply_patch", &extra), Err(own())),
+        "apply_patch: pass one argument, `patch`, a string with the whole patch"
+    );
+    let unknown = checked(&item("missing", "{}"), Err(own()));
+    assert_eq!(unknown, "the tool's own reason");
+}
+
+/// An `--ephemeral` session starts each call as it comes, so no group check
+/// could hold the first one back.
+#[test]
+fn without_a_group_check_one_wrong_call_fails_the_answer() {
+    let (_, catalog) = project(&sample(), "fixture", false).unwrap();
+    let patch = json!({"patch":PATCH}).to_string();
+    assert!(check_offered(&catalog, &with_a_good_call("apply_patch", &patch)).is_ok());
+    for (name, arguments) in wrong_calls() {
+        assert!(
+            check_offered(&catalog, &with_a_good_call(name, &arguments)).is_err(),
+            "{name} {arguments}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_group_goes_back_as_a_server_takes_it() {
+    let long = "x".repeat(65);
+    for (name, sent) in [
+        ("shell", "shell"),
+        ("functions.read", "functions_read"),
+        ("read file/é", "read_file__"),
+        (long.as_str(), &long[..64]),
+        // Its arguments are no patch, so it is a plain function call.
+        ("apply_patch", "apply_patch"),
+    ] {
+        let arguments = r#"{"file_path":"a"}"#;
+        let mut input = batch_items(with_a_good_call(name, arguments), "g").unwrap();
+        input.push(reply("a", "not run"));
+        input.push(reply("b", "wrong"));
+        // As the session file holds it, for a resumed session.
+        let input = serde_json::from_value(serde_json::to_value(&input).unwrap()).unwrap();
+        assert_eq!(
+            wire_history(input).unwrap(),
+            json!([
+                {"role":"system","content":"base"},
+                {"role":"assistant","content":null,"tool_calls":[
+                    read_call("a"),
+                    {"type":"function","id":"b","function":{"name":sent,"arguments":arguments}}
+                ]},
+                {"role":"tool","tool_call_id":"a","content":"not run"},
+                {"role":"tool","tool_call_id":"b","content":"wrong"}
+            ])
+        );
     }
 }
 
@@ -142,13 +298,65 @@ fn device_merges_only_the_initial_developer_prefix() {
 }
 
 #[test]
-fn only_device_requests_ask_for_usage() {
-    let wire = |device| {
+fn every_chat_request_asks_for_usage() {
+    for device in [true, false] {
         let (request, _) = project(&sample(), "fixture", device).unwrap();
-        serde_json::to_value(request).unwrap()
+        let wire = serde_json::to_value(request).unwrap();
+        assert_eq!(wire["stream_options"], json!({"include_usage": true}));
+    }
+}
+
+#[test]
+fn a_server_that_refuses_the_usage_field_is_named_as_the_cause() {
+    let unprocessable = |body: &str| {
+        CodexErr::new(CodexErrorDetails::UnexpectedStatus(
+            codex_protocol::error::UnexpectedResponseError {
+                status: http::StatusCode::UNPROCESSABLE_ENTITY,
+                body: body.into(),
+                user_message: None,
+                url: None,
+                cf_ray: None,
+                request_id: None,
+                identity_authorization_error: None,
+                identity_error_code: None,
+            },
+        ))
     };
-    assert_eq!(wire(true)["stream_options"], json!({"include_usage": true}));
-    assert_eq!(wire(false).get("stream_options"), None);
+    let body = r#"{"detail":"Extra inputs are not permitted: stream_options"}"#;
+    for err in [CodexErr::InvalidRequest(body.into()), unprocessable(body)] {
+        let told = invalid_message(&explain_refused_usage(err));
+        assert!(
+            told.contains("refuses `stream_options.include_usage`")
+                && told.contains("`capabilities.stream_usage = false`")
+                && told.ends_with(body),
+            "{told}"
+        );
+    }
+    // An answer that repeats the request says nothing about this field.
+    for body in [
+        r#"{"detail":[{"msg":"Field required","input":{"messages":[],"stream_options":{}}}]}"#,
+        r#"{"detail":"bad body: {\"messages\":[],\"stream_options\":{}}"}"#,
+        r#"{"detail":"bad body: {'messages': [], 'stream_options': {}}"}"#,
+    ] {
+        assert!(matches!(
+            explain_refused_usage(unprocessable(body)).details(),
+            CodexErrorDetails::UnexpectedStatus(_)
+        ));
+        let err = explain_refused_usage(CodexErr::InvalidRequest(body.into()));
+        assert_eq!(invalid_message(&err), body);
+    }
+    let page = format!("stream_options {}", "x".repeat(100_000));
+    let told = invalid_message(&explain_refused_usage(unprocessable(&page)));
+    assert!(told.len() < 2_000, "{}", told.len());
+    let other = CodexErr::InvalidRequest("no such model".into());
+    assert_eq!(
+        invalid_message(&explain_refused_usage(other)),
+        "no such model"
+    );
+    assert!(matches!(
+        explain_refused_usage(unprocessable("no such model")).details(),
+        CodexErrorDetails::UnexpectedStatus(_)
+    ));
 }
 
 /// A thread recorded with `write_stdin` must still replay once Skel's
@@ -169,16 +377,13 @@ fn recorded_write_stdin_replays_after_the_rename() {
             output_schema: None,
         })
     };
-    let mut recorded = sample();
-    recorded.tools = vec![poller("write_stdin")].into();
-    let (_, catalog) = project(&recorded, "fixture", false).unwrap();
     let arguments = r#"{"session_id":1000}"#;
     let calls = vec![ChatCall::new(
         "poll".into(),
         "write_stdin".into(),
         arguments.into(),
     )];
-    let items = validate_batch(&catalog, calls, "checking").unwrap();
+    let items = batch_items(calls, "checking").unwrap();
 
     let mut prompt = sample();
     prompt.tools = vec![poller("wait_command")].into();
@@ -205,12 +410,12 @@ fn recorded_write_stdin_replays_after_the_rename() {
     );
     assert_eq!(wire["tools"][0]["function"]["name"], "wait_command");
     // Only new calls are checked against the current declarations.
-    let renamed = vec![ChatCall::new(
+    let renamed = [ChatCall::new(
         "next".into(),
         "write_stdin".into(),
         r#"{"session_id":1000}"#.into(),
     )];
-    assert!(validate_batch(&catalog, renamed, "again").is_err());
+    assert!(check_offered(&catalog, &renamed).is_err());
 }
 
 fn call(id: &str, call_id: &str) -> ResponseItem {

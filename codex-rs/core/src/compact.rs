@@ -1404,6 +1404,7 @@ async fn drain_to_completed(
                         .await,
                     reasoning_summary: turn_context.reasoning_summary(),
                     service_tier: turn_context.config.service_tier.clone(),
+                    group_checked: false,
                 },
                 responses_metadata,
                 // Rollout tracing currently models remote compaction only; local compaction streams

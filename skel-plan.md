@@ -504,10 +504,6 @@ advice is followed only some of the time. Still open:
 
 - the per-model rewrites in `model_info.rs`, which go once the prompt is
   the default;
-- argument errors on the Chat wire, which still rejects the whole batch. This
-  matters more since the tools are the default there. Claude Code no longer
-  shares it: its adapter sends a wrong call back to the model before Core sees
-  the answer;
 - a sandboxed server on Linux cannot outlive Skel under
   `--background detached`, because bubblewrap ends the namespace with its
   parent. Dropping that would let sandboxed processes outlive their
@@ -696,8 +692,9 @@ the command does not inherit.
        refused steps. It also counts short rounds, refused calls, waits that
        failed before they waited and an identical patch that keeps applying. A
        wait that did wait starts the count again. It covers `--ephemeral`
-       sessions, and `skel_repeat_guard = false` turns it off. Still open: runs
-       of Skel's own models, and a case on the Chat wire.
+       sessions, and `skel_repeat_guard = false` turns it off. The
+       [Chat fixture](scripts/verify_skel_chat.py) has a model that repeats a
+       wrong call. Still open: runs of Skel's own models.
    - **`apply_patch`.** This is Skel's one editor. Leave the patch grammar,
      the parser and the way a patch is applied unchanged. How a file reaches
      the disk is Skel's own: on Linux each file is
@@ -1646,7 +1643,8 @@ answer, with the wrong call last.
 - **Why in the adapter.** The real CLI, run with a dummy key against a model server on
   the same machine, hands a call that does not fit its tool to Skel's tool server, and
   gives Skel's error to the model as the call's result. So the correction stays in the
-  process, and Core, whose Chat projection rejects a whole batch, never sees the answer.
+  process, and Core never sees the answer. A wrong call that did reach Core from here
+  would end the turn.
 - **Properties.** Two more, always: every call of a wrong answer gets an error and none
   runs, and no answer is sent back before something said what paid. The history property
   now leaves out the answers that were sent back, which Skel's history does not hold.
@@ -2412,6 +2410,9 @@ tested twice.
 | The llama.cpp trials on device Chat | Live hosted Chat checks, which cost money |
 | Showing thinking fields, never returning them | |
 | Ignoring response fields Skel does not act on | |
+| Asking again after a rate limit or overload before any output, as over HTTP | |
+| Asking for token usage, since the meter and compaction depend on it | |
+| Sending a wrong call back to the model, since Core's group check covers both APIs | |
 
 **Narrowed 27 December 2026.** Reading a stream is no longer paused. A turn
 failed on what servers such as llama.cpp, Ollama, LM Studio, vLLM, OpenRouter,
@@ -2463,11 +2464,14 @@ Use these mappings for the initial text-and-tools contract.
 | Continuation | Preserve WebSocket reuse, native reasoning items and caching when supported. Replay full context for stateless servers. | Rebuild history from the last local compaction boundary. Omit Responses IDs, encrypted reasoning, continuation headers, unsupported sampling fields and remote compaction. Reuse [local compaction](codex-rs/core/src/compact.rs#L138) over the same provider. |
 
 **Keep optional fields narrow.** Default Chat to text, streaming and direct
-functions. Only send `stream_options.include_usage`, a completion limit or a
-parallel-call preference after a fixture and live probe verify the exact field
-for that route. Device Chat sends `stream_options.include_usage` after a
-llama.cpp probe. Hosted Chat omits it until a provider is probed. Never send two competing output limits. Reject an incompatible
-required option visibly. A server rejecting one field must not trigger a retry
+functions. Only send a completion limit or a parallel-call preference after a
+fixture and live probe verify the exact field for that route. The exception is
+`stream_options.include_usage`, which both Chat routes send: the meter and
+compaction depend on it, and the estimate can trail a tokenizer by half. It was
+probed on llama.cpp only. When a server refuses it, as Mistral's has been reported
+to, the error says so and names `capabilities.stream_usage = false`. Nothing is
+asked again without it unless that is set. Never send two competing output limits. Reject an
+incompatible required option visibly. A server rejecting one field must not trigger a retry
 against a different endpoint or a retry with tools silently stripped.
 
 **Patching needs an explicit conversion.** The [native handler](codex-rs/core/src/tools/handlers/apply_patch.rs#L320)
@@ -2506,7 +2510,10 @@ following are the fork's conservative v1 rules for streaming Chat servers.
 2. Emit provisional text promptly through [ResponseEvent](codex-rs/codex-api/src/common.rs#L200).
    Hold executable calls until the complete batch passes validation. For `stop`
    require a complete text answer with no pending tools. For `tool_calls` require
-   a complete batch with unique IDs, supported names and schema-valid arguments.
+   a complete batch with unique IDs and a JSON object of arguments for each call.
+   Send an unknown name, a schema mismatch or a bad patch to Core's group check,
+   which runs none of the batch and tells the model why. Without a tool journal
+   there is no such check, so a wrong call fails the answer.
    Reject a bare `[DONE]`, mismatched finish, missing ID, refusal, filter stop,
    malformed tool or unexpected EOF. Classify `length` as incomplete generation.
    Only a diagnosed context overflow can trigger a bounded compaction retry.
@@ -2530,6 +2537,7 @@ following are the fork's conservative v1 rules for streaming Chat servers.
    Audit the [current retry policy](codex-rs/core/src/responses_retry.rs#L38)
    for Responses-only fallbacks that must never run on Chat.
    Retry transient failures only before committed output or tool execution,
+   which includes a rate limit or overload that a Chat stream reports first,
    honoring cancellation, deadline and server backoff. Distinguish invalid auth,
    unsupported fields, rate limits, context overflow and interrupted generation.
    No blind retry after a side effect. Record intent before a mutating tool,
@@ -2550,7 +2558,7 @@ kind, profile hash, tool names and build hash without credentials.
 | --- | --- |
 | Text, then one and two tool calls | Compare the actual second request to a golden payload. Preserve every call/result pair, order, instructions, schema and final answer. |
 | Split SSE frames, interleaved tools, empty usage choices and missing usage | Identical events across chunk boundaries, exact accounting when available and one terminal event. |
-| Duplicate or missing IDs, invalid arguments, unknown tool, early EOF, refusal or length limit | No dispatch of incomplete or invalid calls. A bad Chat batch starts no tool. Surface a typed failure and leave a resumable history. |
+| Duplicate or missing IDs, invalid arguments, unknown tool, early EOF, refusal or length limit | No dispatch of incomplete or invalid calls. A bad batch starts no tool on either API. Answer an unknown tool or a wrong argument with its reason. Surface a typed failure for the rest and leave a resumable history. |
 | Patch, denied write, changed symlink, stale file, cancellation during approval | Same restrictions over either wire. Diff and test output match the filesystem. Preserve unrelated user edits. |
 | Timeout before response, disconnect after command, crash before recording result | Bound attempts, reconcile ambiguous outcomes and verify a sentinel append occurs at most once. Interrupt terminates descendants. |
 | Small context, compaction and cold resume with late instructions | Keep complete tool groups, original task and late constraints. One bounded overflow recovery. No remote compaction request from Chat. |

@@ -176,8 +176,8 @@ loops for 30 commands in an 8,192-token window. The earlier build reached
 times and peaked at 6,254. In the live runs above, Chat reported its prompt
 size at every step and peaked at 5,810 tokens, below the 6,144 limit. One
 live repair with the limit lowered to 2,300 compacted once after the server
-reported 2,279 tokens and still completed the repair. Hosted Chat does not
-send the option yet.
+reported 2,279 tokens and still completed the repair. Hosted Chat has sent the
+option since 27 December 2026.
 
 ## Memory and network observations
 

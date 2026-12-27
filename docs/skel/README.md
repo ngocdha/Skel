@@ -869,7 +869,7 @@ with the same results around it, is a loop. `wait_command` and commands that run
 `sleep` with a number do not count, and after one of them the count starts again.
 So waiting for a server or for CI is no loop, whether the wait is in the command
 that asks or in a call of its own. They do count when they failed before they
-waited, as with a process that does not exist.
+waited, as with a process that does not exist or with wrong arguments.
 
 The limits are [Plank's](https://github.com/aovestdipaperino/plank/blob/main/docs/LOOP-FINDINGS.md),
 found with recorded loops of other models. They have no setting.
@@ -945,11 +945,20 @@ threshold, but a context error ends the turn. If the remote compaction request
 is too large, Skel leaves the journaled results intact and stops the turn.
 Chat can also detect an oversized request locally, including its tool
 catalog. A fresh prompt that exceeds the estimate fails before dispatch.
-Device Chat requests token usage with `stream_options.include_usage`, so
-compaction starts from the server's count. llama.cpp reports usage only
+Both Chat routes request token usage with `stream_options.include_usage`, so
+the meter and compaction go by the server's count. llama.cpp reports usage only
 on request. Without it, the estimate of four bytes per token trailed the
 Nanbeige tokenizer by about half and a looping turn filled the window first.
-Hosted Chat does not send the option yet and still relies on the estimate.
+If a server refuses the option, the turn fails and the error says so. Skel does
+not ask again by itself. To leave the option out for that server, set
+
+```toml
+[model_providers.hosted_chat.capabilities]
+stream_usage = false
+```
+
+Some servers report usage all the same. For the others the estimate stands, so set
+`model_auto_compact_token_limit` low. No hosted provider has been tried with it.
 
 On those routes every automatic pass makes the request smaller or ends the
 turn. A pass aims for half of the compaction trigger, the low-water mark, so
@@ -1338,15 +1347,23 @@ large to fit on its own, invalid UTF-8 or a NUL byte produces an error.
 offers both. On Chat, Skel sends the full text history and function
 catalog to `/chat/completions` under the base URL. The server must stream one indexed choice
 as `text/event-stream`, finish with `stop` or `tool_calls` and send `[DONE]`.
-Tool calls need unique IDs and indexed arguments. Skel validates the complete
-batch before execution.
+Tool calls need unique IDs and indexed arguments. Skel checks the complete
+batch before it runs a call.
 A model with native patch support receives a function taking one string
 called `patch`. Unsupported tools and non-text history fail before dispatch.
 
 Skel accepts batches of up to 64 calls with at most 2 MiB of arguments
-in total. It runs them in index order. A call outside the catalog or its
-schema stops the turn before the batch starts. Both APIs then apply the
-[group check](#check-a-response-before-acting-on-it) below. Skel omits `parallel_tool_calls`.
+in total. It runs them in index order. When one names an unknown tool, has a
+wrong argument or holds a patch that cannot be read, none of the batch runs. The
+model is told why and can send it again, by the
+[group check](#check-a-response-before-acting-on-it) that both APIs share. On
+Chat no argument may be outside the schema, even one that the tool would ignore.
+An unknown name goes back to the server cut to 64 characters, with `_` for each
+one that Chat servers do not take. An `--ephemeral` session has no group check.
+There an unknown tool, an argument outside the schema or an unreadable patch ends
+the turn before any call runs. What only the tool itself finds wrong, such as a
+fraction for a whole number, it answers itself while the other calls run. Skel
+omits `parallel_tool_calls`.
 
 Servers add fields of their own to a stream, and Skel ignores those it does not
 act on. Thinking sent as `delta.reasoning_content` or `delta.reasoning` shows as
@@ -1368,19 +1385,26 @@ A Chat stream still fails the turn, and the error says why, when
 - `stop` comes with a tool call pending or with no text, `tool_calls` comes
   with no call, or the finish reason is one Skel does not know,
 - a call lacks an `index`, an ID, a name or arguments, or two calls share an ID,
+- the arguments of a call are not a JSON object, which a server may refuse to take back,
 - text, thinking or a call follows the finish reason,
-- the server reports an error in the stream, or the response ID changes,
+- the server reports an error in the stream, with the exception below, or the
+  response ID changes,
 - a field Skel acts on has the wrong type or comes twice, or
 - an event passes 1 MiB, the stream 64 MiB, or the idle time runs out.
 
 `length`, `model_length` and `content_filter` end the turn as a cut-off answer.
 
+An error in the stream ends the turn with the server's own message and code. If
+it is a rate limit or an overload, and no text, thinking or call came before it,
+Skel sends the request again after a wait, as it does for HTTP 429. After any
+output an error is final.
+
 Hosted Chat requires its own environment key and rejects redirects. It can
 use a configured HTTPS proxy. A real hosted endpoint may incur API charges.
 The local verifier supplies a synthetic key and needs no account.
 Neither Chat route falls back to Responses. The smaller of
-`request_max_retries` and `stream_max_retries` bounds retries before the stream
-opens, as [When a server is busy](#when-a-server-is-busy) describes. Skel waits
+`request_max_retries` and `stream_max_retries` bounds retries before the answer
+begins, as [When a server is busy](#when-a-server-is-busy) describes. Skel waits
 for completion before releasing a tool batch.
 Remote thread configuration remains Responses-only. The retired
 `ollama-chat` alias stays invalid. Use a fresh thread for each route.
