@@ -9,6 +9,7 @@ use tempfile::tempdir;
 fn validated_routes_cannot_be_granted_by_provider_config() {
     for route in [
         ValidatedRoute::Device,
+        ValidatedRoute::Network,
         ValidatedRoute::HostedChat,
         ValidatedRoute::HostedResponses,
         ValidatedRoute::CustomResponses,
@@ -23,6 +24,34 @@ fn validated_routes_cannot_be_granted_by_provider_config() {
         let parsed: ModelProviderCapabilities =
             toml::from_str(&format!("validated_route = '{route:?}'")).unwrap();
         assert_eq!(parsed.validated_route, None);
+    }
+}
+
+/// A server on the user's network is reached like one on the device, and is never called one.
+#[test]
+fn only_a_loopback_server_is_on_the_device() {
+    let on = |route| ModelProviderInfo {
+        capabilities: Some(ModelProviderCapabilities {
+            validated_route: Some(route),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    // Device, self-hosted, stateless, without client metadata.
+    for (route, expected) in [
+        (ValidatedRoute::Device, [true, true, true, false]),
+        (ValidatedRoute::Network, [false, true, true, true]),
+        (ValidatedRoute::CustomResponses, [false, false, true, true]),
+        (ValidatedRoute::HostedResponses, [false; 4]),
+    ] {
+        let provider = on(route);
+        let got = [
+            provider.is_device(),
+            provider.is_self_hosted(),
+            provider.is_stateless(),
+            provider.omits_client_metadata(),
+        ];
+        assert_eq!(got, expected, "{route:?}");
     }
 }
 

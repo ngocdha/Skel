@@ -481,7 +481,7 @@ runs twice and no prompt is sent twice.
   share connections (`ControlPath`) without a `ServerAliveInterval`, Skel logs
   in on its own, since a shared one would not notice a dead network.
 - **Keys.** A command over SSH does not read your interactive shell's files, so
-  `export HOSTED_RESPONSES_API_KEY=…` in `.bashrc` may not count. Put the
+  `export DEEPSEEK_API_KEY=…` in `.bashrc` may not count. Put the
   variable in `SKEL_HOME/.env` there.
 - **Finding Skel.** It is looked for in `PATH`, `~/.local/bin`, `~/.cargo/bin`,
   `/opt/homebrew/bin` and `/usr/local/bin`. Skel is never installed or updated
@@ -1156,10 +1156,18 @@ show how to select the protocol independently of where the model runs.
 | Built-in `openai` | Responses | Experimental, fixtures only since 16 December 2026. Uses the configured credential store in the isolated home, HTTP and eligible WebSockets. |
 | `chatgpt` | Responses | Experimental, fixtures only since 16 December 2026. [ChatGPT subscription](#run-with-chatgpt) with a per-launch spending confirmation and the public OpenAI endpoint. |
 | `claude_code` | Hosted subprocess | Experimental, fixtures only since 16 December 2026. [Claude Code](#use-claude-code) returns a single validated proposal using a Claude plan whose usage credits you checked are off. |
-| `hosted_chat` | Chat | Streams over HTTPS to a pinned domain, at whatever base path the provider has, and `env_key = "HOSTED_CHAT_API_KEY"`. |
-| `hosted_responses` | Responses | Sends full history over HTTPS to one pinned address with `env_key = "HOSTED_RESPONSES_API_KEY"`. See [Use DeepSeek](#use-deepseek). |
+| A hosted service under any name, such as `deepseek` | Responses or Chat | Known by its address: HTTPS on a public host name, at whatever base path the provider has. Skel sends the full history to that one address. `env_key` names a variable of the service's own, such as `DEEPSEEK_API_KEY`. See [Use DeepSeek](#use-deepseek). |
+| `hosted_chat`, `hosted_responses` | Chat, Responses | The first names for a hosted service. They still work, with `HOSTED_CHAT_API_KEY` or `HOSTED_RESPONSES_API_KEY`, or with a variable of the service's own. |
 | Custom loopback provider such as `device_chat` | Chat | Streams text and direct function calls over HTTP without a hosted key. |
 | Custom loopback provider such as `device_responses` | Responses | Sends full history over HTTP with direct tools and local compaction. Studio has its own key as described below. |
+| A server on another machine of your network, under any name | Responses or Chat | Known by its private address, such as `http://192.168.1.20:8080/v1`. See [A server on your network](#a-server-on-your-network). |
+
+Give each hosted service a key variable of its own. Skel refuses a variable
+that belongs to another service, such as `OPENAI_API_KEY`. Whichever profile runs,
+no command, alert command or `ssh` sees a variable that a profile in the Skel home
+names as `env_key`, so name none that your commands need. Until 27 December 2026
+every service on a wire read the same variable, so a profile started with another
+service's key still exported sent that key to the wrong company.
 
 Check the subscription profile’s spending controls before inference.
 Other hosted profiles can incur charges.
@@ -1306,6 +1314,7 @@ plain developer messages to the base instructions for templates that accept
 one opening system message. Later instructions stay in order. The host waits
 for a complete device response before processing tool calls. Leave `responses.process_mode`
 unset for Chat. Device Responses also accepts `"after_complete_response"`.
+The same rules hold for a server on your network.
 The [macOS network checks](device-nanbeige.md#device-network-checks) cover
 the host and local server during live reads and resume. The
 [live repair check](device-qwen.md#network-check-during-repair) samples
@@ -1322,6 +1331,37 @@ macOS. The others have passed local fixtures only, and their quality with direct
 tools still needs a live run.
 
 Automatic approval review and required unsupported integrations fail closed.
+
+### A server on your network
+
+A model server on another machine of yours, such as a GPU box, needs its IP
+address written out, with a port:
+
+```toml
+[model_providers.gpu]
+name = "GPU box"
+base_url = "http://192.168.1.20:8080/v1"
+wire_api = "responses"
+# env_key = "GPU_BOX_KEY"   # only if the server wants a key
+```
+
+**Over plain HTTP anyone on that network can read the conversation, your code in
+it and the key.** Skel says so at each start. Use it only on a network you trust.
+Skel accepts `https://` too, if this machine trusts the server's certificate.
+
+The address must be in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16,
+169.254.0.0/16, 100.64.0.0/10 or fc00::/7. A public address is refused, and so is
+a host name over plain HTTP, since a name can resolve anywhere. A link-local IPv6
+address (`fe80::`) is refused because a URL cannot carry its zone, and so are port
+80 over HTTP and port 443 over HTTPS, which are dropped from an address. For a
+server on this machine use `localhost`, not the machine's own network address.
+
+Skel connects as it does to a device server: past inherited proxies, with no
+redirects and with no other service's key. The model can open images only with a
+catalog that you select. Skel never calls such a server a device.
+`/status` says that it is another machine, and with `--json`
+`thread.started.data.server` says it. A session begun on this device, on your
+network or on a hosted service does not resume on another of them.
 
 ### Run commands on another machine
 
@@ -1444,7 +1484,7 @@ your prompts and code to DeepSeek and incurs API charges.
 2. In zsh, enter the key without showing it or saving it to history:
 
    ```bash
-   read -s "HOSTED_RESPONSES_API_KEY?DeepSeek API key: " && export HOSTED_RESPONSES_API_KEY
+   read -s "DEEPSEEK_API_KEY?DeepSeek API key: " && export DEEPSEEK_API_KEY
    ```
 
 3. From the project directory, run `skel --profile deepseek`.
@@ -1473,8 +1513,13 @@ in tool results, but no live run has sent one. Skel declares `apply_patch` as a 
 accepted in a live repair on 18 December 2026. `model_reasoning_effort` accepts
 `none`, `low`, `high` or `max` on [DeepSeek](https://api-docs.deepseek.com/guides/thinking_mode/).
 
-The same provider name works for another company's Responses API. Change
-`base_url`, `name` and `model` together. Only DeepSeek's rules have a
+A profile copied before 27 December 2026 names the provider `hosted_responses`
+and the key `HOSTED_RESPONSES_API_KEY`. It works as before, and its sessions
+resume only with those names: a session keeps its provider and its key variable.
+
+Another company's Responses or Chat API takes a profile like this one. Give the
+provider a name, its `base_url`, its `wire_api` and a key variable of its own,
+and change `model`. Only DeepSeek's rules have a
 [fixture](../../scripts/verify_skel_custom_responses.py):
 
 ```bash
@@ -2219,8 +2264,9 @@ unnecessary.
 
 Copy the [example profile](studio.config.toml) once from the repository root.
 Match the model ID and port to the values Studio displays. Keep the key out of TOML and shell startup files.
-Skel unsets every provider key it knows once a command's shell has started, but
-a command that may read a startup file can still print the key from it.
+Skel unsets every provider key it knows, and each one that a profile names, once a
+command's shell has started, but a command that may read a startup file can still
+print the key from it.
 
 ```sh
 mkdir -p -m 700 "${SKEL_HOME:-$HOME/.skel}"

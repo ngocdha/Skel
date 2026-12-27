@@ -196,10 +196,11 @@ impl App {
         if let Some(unread) = &session.unread {
             fixed.say("project", unread.clone());
         }
-        let billed = match (session.device, &session.confirms) {
-            (true, _) => "on this machine",
-            (false, Some(_)) => "the plan's included usage, as you confirmed",
-            (false, None) => "may be charged",
+        let billed = match (session.device, session.nearby, &session.confirms) {
+            (true, ..) => "on this machine",
+            (false, true, _) => skel_events::terms::nearby(session.plain).1,
+            (false, false, Some(_)) => "the plan's included usage, as you confirmed",
+            (false, false, None) => "may be charged",
         };
         let route = session.route.split(" · ").next().unwrap_or_default();
         fixed.with("sends to", one_row(route), billed);
@@ -328,6 +329,57 @@ mod tests {
         assert!(
             said.contains("saved in") && said.contains("nothing yet"),
             "{said}"
+        );
+    }
+
+    /// Only a loopback server is on this machine. One on the network is the person's own too,
+    /// and what is sent to it over plain HTTP can be read on the way.
+    #[test]
+    fn a_server_on_the_network_is_not_said_to_be_on_this_machine() {
+        let plain = Session {
+            route: "192.168.1.20:8080 · your network, not encrypted".into(),
+            nearby: true,
+            plain: true,
+            ..Session::default()
+        };
+        let said = shown(plain.clone(), 120);
+        let words = "192.168.1.20:8080 · another machine on your network, and plain HTTP is not \
+                     encrypted";
+        assert!(said.contains(words), "{said}");
+        let tls = Session {
+            route: "10.0.0.5:8443 · your network".into(),
+            plain: false,
+            ..plain
+        };
+        let tls = shown(tls, 120);
+        assert!(
+            tls.contains("10.0.0.5:8443 · another machine on your network"),
+            "{tls}"
+        );
+        assert!(!tls.contains("encrypted"), "{tls}");
+        for said in [said, tls] {
+            for wrong in ["device", "on this machine", "may be charged"] {
+                assert!(!said.contains(wrong), "{wrong}: {said}");
+            }
+        }
+        let device = Session {
+            route: "127.0.0.1:8001 · device".into(),
+            device: true,
+            ..Session::default()
+        };
+        let device = shown(device, 120);
+        assert!(
+            device.contains("127.0.0.1:8001 · on this machine"),
+            "{device}"
+        );
+        let hosted = Session {
+            route: "api.example.com".into(),
+            ..Session::default()
+        };
+        let hosted = shown(hosted, 120);
+        assert!(
+            hosted.contains("api.example.com · may be charged"),
+            "{hosted}"
         );
     }
 

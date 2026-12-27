@@ -102,6 +102,7 @@ pub fn request_auth_owner(provider: &dyn ModelProvider) -> Option<AuthOwner> {
 }
 
 pub struct ResolvedProviderRequest {
+    /// The user's own server, on this device or on their network: see `http_transport`.
     pub device: bool,
     pub auth: Option<CodexAuth>,
     pub auth_owner: Option<AuthOwner>,
@@ -129,8 +130,8 @@ impl ResolvedProviderRequest {
 
     pub fn http_transport(&self, endpoint: &str) -> Result<ReqwestTransport> {
         if self.device {
-            // Keep the normal headers and application policy, but never send
-            // device transcripts through a proxy or follow a redirect.
+            // Keep the normal headers and application policy, but never send the
+            // transcript of the user's own server through a proxy or follow a redirect.
             let pool = RouteAwareClientPool::with_builder(
                 self.http_client_factory.clone(),
                 ClientRouteClass::Api,
@@ -204,7 +205,7 @@ pub async fn resolve_request(
                 .as_ref()
                 .map(|selected| selected.runtime().id().to_owned());
             Ok(ResolvedProviderRequest {
-                device: provider.info().is_device(),
+                device: provider.info().is_self_hosted(),
                 auth,
                 auth_owner: resolved_auth
                     .runtime

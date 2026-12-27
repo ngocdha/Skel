@@ -69,9 +69,10 @@ fn advice(cause: Cause, session: &Session, compacts: bool) -> Option<(String, St
     Some(match cause {
         Cause::Other => return None,
         Cause::NoAnswer => {
-            let first = match session.device {
-                true => "Start the server",
-                false => "Check the network",
+            let first = match (session.device, session.nearby) {
+                (true, _) => "Start the server",
+                (false, true) => "Start the server, or check the network",
+                (false, false) => "Check the network",
             };
             (
                 format!("No answer from {host}"),
@@ -101,6 +102,13 @@ fn advice(cause: Cause, session: &Session, compacts: bool) -> Option<(String, St
             (None, None) if session.device => (
                 format!("{host} wants a key"),
                 "Skel sends one only to Unsloth Studio. Start this server without a key.".into(),
+            ),
+            (None, None) if session.nearby => (
+                format!("{host} wants a key"),
+                format!(
+                    "Name the variable that holds it as env_key in {profile}.config.toml{on}, \
+                     then start a new session: this one keeps its key."
+                ),
             ),
             (None, None) => (
                 format!("{host} does not accept the login"),
@@ -191,6 +199,34 @@ mod tests {
         assert!(key.starts_with("✗ 127.0.0.1:8001 does not accept the key\n  Leave with"));
         assert!(key.contains("bad key"), "{key}");
         assert!(said(Cause::NoAnswer, &session, 100).contains("Start the server"));
+        // A server on the person's network may be down, or out of reach. It may want a key.
+        let nearby = Session {
+            route: "192.168.1.20:8080 · your network, not encrypted".into(),
+            key: None,
+            device: false,
+            nearby: true,
+            plain: true,
+            ..session.clone()
+        };
+        let none = said(Cause::NoAnswer, &nearby, 100);
+        assert!(
+            none.starts_with("✗ No answer from 192.168.1.20:8080\n"),
+            "{none}"
+        );
+        assert!(
+            none.contains("Start the server, or check the network"),
+            "{none}"
+        );
+        let key = said(Cause::Key, &nearby, 100);
+        assert!(
+            key.starts_with("✗ 192.168.1.20:8080 wants a key\n"),
+            "{key}"
+        );
+        assert!(key.contains("env_key in studio.config.toml"), "{key}");
+        assert!(
+            !key.contains("auth.json") && !key.contains("Studio."),
+            "{key}"
+        );
         assert!(!said(Cause::Full, &session, 100).contains("Codex"));
         let full = |session: &Session| said(Cause::Full, session, 400);
         assert!(full(&session).ends_with("new session: skel --profile studio"));

@@ -99,7 +99,7 @@ fn parts(
         permissions.allow_login_shell,
         &shell.inherit,
         shell.ignore_default_excludes,
-        sorted(&shell.exclude),
+        sorted(crate::config::recorded_excludes(config)),
         sorted(&shell.include_only),
         shell.r#set.iter().collect::<BTreeMap<_, _>>(),
         shell.use_profile,
@@ -255,7 +255,7 @@ fn policy_digest(
             permissions.allow_login_shell,
             &shell.inherit,
             shell.ignore_default_excludes,
-            patterns(&shell.exclude),
+            patterns(crate::config::recorded_excludes(config)),
             patterns(&shell.include_only),
             shell.r#set.iter().collect::<BTreeMap<_, _>>(),
             shell.use_profile,
@@ -354,6 +354,165 @@ mod tests {
     use codex_model_provider::CHATGPT_CODEX_BASE_URL;
     use codex_protocol::models::PermissionProfile;
     use std::sync::Arc;
+
+    /// A session stays with the kind of server it began on: this device, the user's own
+    /// network or a hosted service. The kind follows from the address, which is recorded.
+    #[tokio::test]
+    async fn a_session_does_not_resume_on_another_kind_of_server() -> anyhow::Result<()> {
+        use codex_core_api::AbsolutePathBuf;
+        use codex_core_api::Arg0DispatchPaths;
+        let route_of = async |provider: &str| {
+            let temp = tempfile::tempdir()?;
+            let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+            std::fs::write(
+                home.join("test.config.toml"),
+                format!(
+                    "model = 'fixture'\nmodel_provider = 'own'\n\
+                     [model_providers.own]\nname = 'own'\n{provider}"
+                ),
+            )?;
+            let paths = Arg0DispatchPaths::default();
+            let profile = "test".parse()?;
+            let config = Box::pin(crate::config::load(home, profile, paths, true, None)).await?;
+            let auth = AuthManager::from_auth_for_testing(CodexAuth::from_api_key("synthetic"));
+            let startup = build_startup_models(
+                &config,
+                Arc::clone(&auth),
+                "fixture".into(),
+                Arc::new(ModelCatalogSettings::default()),
+            );
+            let info = startup
+                .models_manager()
+                .get_model_info("fixture", &config.to_models_manager_config())
+                .await;
+            let kind = config.model_provider.capabilities;
+            let kind = kind.and_then(|caps| caps.validated_route);
+            let route = identity(&config, &"test".parse()?, &info, &auth, None)?;
+            anyhow::Ok((route, kind.expect("a validated route")))
+        };
+        let key = "env_key = 'OWN_KEY'\n";
+        let mut routes = Vec::new();
+        for provider in [
+            "base_url = 'http://127.0.0.1:8080/v1'\n".to_string(),
+            "base_url = 'http://192.168.1.20:8080/v1'\n".to_string(),
+            format!("base_url = 'http://192.168.1.20:8080/v1'\n{key}"),
+            format!("base_url = 'https://192.168.1.20:8443/v1'\n{key}"),
+            format!("base_url = 'https://own.example.com/v1'\n{key}"),
+            format!("base_url = 'https://own.example.com/v1'\nwire_api = 'chat'\n{key}"),
+        ] {
+            routes.push(route_of(&provider).await?);
+        }
+        use codex_model_provider_info::ValidatedRoute::*;
+        let kinds: Vec<_> = routes.iter().map(|(_, kind)| *kind).collect();
+        let expected = [
+            Device,
+            Network,
+            Network,
+            Network,
+            CustomResponses,
+            HostedChat,
+        ];
+        assert_eq!(kinds, expected);
+        for (saved, before) in &routes {
+            for (now, kind) in &routes {
+                let resumed = resumes(saved, now, &[]);
+                if saved == now {
+                    assert_eq!(resumed, Ok(()));
+                    continue;
+                }
+                // The same kind at another address or with another key is refused as well.
+                let refused = resumed.expect_err("another server");
+                assert!(
+                    refused.contains("server address")
+                        || refused.contains("credential source")
+                        || refused.contains("wire API"),
+                    "{before:?} to {kind:?}: {refused}"
+                );
+            }
+        }
+        // What is named when the device's server gives way to one on the network, and when a
+        // server on the network gets a key.
+        let refused = resumes(&routes[0].0, &routes[1].0, &[]).unwrap_err();
+        assert!(refused.contains("Changed: server address."), "{refused}");
+        let refused = resumes(&routes[1].0, &routes[2].0, &[]).unwrap_err();
+        assert!(refused.contains("Changed: credential source"), "{refused}");
+        assert_eq!(routes[1].0.base_url, "http://192.168.1.20:8080/v1");
+        assert_eq!(routes[2].0.credential_source, "env:OWN_KEY");
+        Ok(())
+    }
+
+    /// The key of another profile is kept from commands, and that profile may come or go: it is
+    /// not a setting of this session's.
+    #[tokio::test]
+    async fn another_profiles_key_is_hidden_and_does_not_stop_a_resume() -> anyhow::Result<()> {
+        use codex_core_api::AbsolutePathBuf;
+        use codex_core_api::Arg0DispatchPaths;
+        use codex_protocol::shell_environment::create_env_from_vars;
+        let profile = |url: &str, key: &str| {
+            format!(
+                "model = 'fixture'\nmodel_provider = 'own'\n[model_providers.own]\n\
+                 name = 'own'\nbase_url = '{url}'\n{key}"
+            )
+        };
+        for (url, key) in [
+            ("http://127.0.0.1:8080/v1", ""),
+            ("http://127.0.0.1:8080/v1", "env_key = 'OWN_KEY'\n"),
+            ("http://192.168.1.20:8080/v1", "env_key = 'OWN_KEY'\n"),
+            ("https://own.example.com/v1", "env_key = 'OWN_KEY'\n"),
+            (
+                "https://own.example.com/v1",
+                "env_key = 'OWN_KEY'\n[shell_environment_policy]\nexclude = ['KIMI_API_KEY']\n",
+            ),
+        ] {
+            let temp = tempfile::tempdir()?;
+            let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+            std::fs::write(home.join("test.config.toml"), profile(url, key))?;
+            let record = async || {
+                let paths = Arg0DispatchPaths::default();
+                let load = crate::config::load(home.clone(), "test".parse()?, paths, true, None);
+                let config = Box::pin(load).await?;
+                let auth = AuthManager::from_auth_for_testing(CodexAuth::from_api_key("synthetic"));
+                let startup = build_startup_models(
+                    &config,
+                    Arc::clone(&auth),
+                    "fixture".into(),
+                    Arc::new(ModelCatalogSettings::default()),
+                );
+                let info = startup
+                    .models_manager()
+                    .get_model_info("fixture", &config.to_models_manager_config())
+                    .await;
+                let held = ["OWN_KEY", "DEEPSEEK_API_KEY", "LAN_KEY", "OTHER"];
+                let held = held.map(|name| (name.to_string(), "x".to_string()));
+                let shell = &config.permissions.shell_environment_policy;
+                let given = create_env_from_vars(held, shell, None);
+                let route = identity(&config, &"test".parse()?, &info, &auth, None)?;
+                let earlier = earlier(&config, &info, &auth, &route)?;
+                anyhow::Ok((route, earlier, given))
+            };
+            let (alone, alone_earlier, given) = record().await?;
+            assert!(given.contains_key("DEEPSEEK_API_KEY"), "{url}");
+            assert_eq!(given.contains_key("OWN_KEY"), key.is_empty(), "{url}");
+            // One profile beside it, one provider in the shared file, and a file that is no TOML.
+            let other = profile("https://api.deepseek.com", "env_key = 'DEEPSEEK_API_KEY'\n");
+            std::fs::write(home.join("deepseek.config.toml"), other)?;
+            std::fs::write(
+                home.join("config.toml"),
+                "[model_providers.gpu]\nname = 'gpu'\nenv_key = 'LAN_KEY'\n\
+                 base_url = 'http://192.168.1.21:8080/v1'\n",
+            )?;
+            std::fs::write(home.join("broken.config.toml"), "= [")?;
+            let (beside, beside_earlier, given) = record().await?;
+            assert!(given.contains_key("OTHER"), "{url}");
+            for hidden in ["DEEPSEEK_API_KEY", "LAN_KEY"] {
+                assert!(!given.contains_key(hidden), "{url} {hidden}");
+            }
+            assert_eq!((&alone, &alone_earlier), (&beside, &beside_earlier));
+            assert_eq!(resumes(&alone, &beside, &[]), Ok(()));
+            assert_eq!(resumes(&beside, &alone, &[]), Ok(()));
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn builtin_responses_distinguishes_auth_routes_without_sending_a_request()

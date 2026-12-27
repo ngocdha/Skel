@@ -83,8 +83,8 @@ pub(crate) struct ReadTool {
 /// for an unknown model lists image input by default, so the model must have a
 /// catalog entry: bundled, from the provider, or from explicit config (Skel's
 /// ChatGPT route builds its entry for GPT models, which accept images). A server
-/// on this device may run a build without vision, so there only a catalog the
-/// user selected counts.
+/// of the user's own, on this device or their network, may run a build without
+/// vision, so there only a catalog the user selected counts.
 pub(crate) fn accepts_images(model: &CatalogModel, wire: WireApi, device: bool) -> bool {
     wire == WireApi::Responses
         && match model.origin {

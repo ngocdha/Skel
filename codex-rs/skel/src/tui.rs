@@ -243,10 +243,12 @@ pub(crate) fn describe(config: &Config, profile: &str, recall: &Recall) -> Sessi
         "claude_code" => "Anthropic · Claude Code's login".to_string(),
         _ => place,
     };
-    let route = if provider.is_device() {
-        format!("{place} · device")
-    } else {
-        place
+    // A server on the person's network is theirs, and is not on this device.
+    let nearby = crate::config::nearby(provider);
+    let route = match (provider.is_device(), nearby) {
+        (true, _) => format!("{place} · device"),
+        (false, Some(plain)) => format!("{place} · {}", skel_events::terms::nearby(plain).0),
+        (false, None) => place,
     };
     let unread = unread(config);
     let mut notes = config.startup_warnings.clone();
@@ -296,6 +298,8 @@ pub(crate) fn describe(config: &Config, profile: &str, recall: &Recall) -> Sessi
         key: provider.env_key.clone(),
         login: (profile == "chatgpt").then(|| "skel --profile chatgpt login".to_string()),
         device: provider.is_device(),
+        nearby: nearby.is_some(),
+        plain: nearby == Some(true),
         motion: config.animations,
         alerts: alerts(&config.tui_notifications),
         recalled: recall.earlier(),

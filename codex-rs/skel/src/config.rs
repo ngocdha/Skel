@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
@@ -293,6 +294,53 @@ fn public_base(endpoint: &url::Url, url: &str) -> bool {
         && endpoint.as_str().trim_end_matches('/') == url.trim_end_matches('/')
 }
 
+/// Whether `url` names a server at a private address: another machine of the user's own network.
+/// Only an address written out counts, since a name can resolve anywhere. Loopback is the device
+/// and not among these. A link-local IPv6 address is refused: it needs a zone, which a URL cannot
+/// carry. Spellings that would be rewritten are refused, as for loopback.
+fn private_server(url: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    let private = match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => {
+            let [first, second, ..] = ip.octets();
+            // 10/8, 172.16/12, 192.168/16, 169.254/16 and the shared 100.64/10.
+            ip.is_private() || ip.is_link_local() || (first == 100 && second & 0xc0 == 64)
+        }
+        // fc00::/7. An IPv4 address inside an IPv6 one is in no range taken here.
+        Some(url::Host::Ipv6(ip)) => ip.segments()[0] & 0xfe00 == 0xfc00,
+        Some(url::Host::Domain(_)) | None => false,
+    };
+    private
+        && matches!(parsed.scheme(), "http" | "https")
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.port().is_some_and(|port| port != 0)
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
+        && !names_a_request(&parsed)
+        && parsed.as_str().trim_end_matches('/') == url.trim_end_matches('/')
+}
+
+/// Whether `key` is no other service's: a variable that the provider has to itself.
+fn own_name(key: &str) -> bool {
+    !key.trim().is_empty()
+        && !CREDENTIALS
+            .iter()
+            .any(|other| key.eq_ignore_ascii_case(other))
+}
+
+const KINDS: &str = "A provider's base_url is one of three kinds. A hosted service: HTTPS on a public host name, with an env_key. A server on this device: http://localhost or a loopback address, with a port. A server on your own network: http:// or https:// on a private IP address written out, with a port. The port cannot be 80 for http or 443 for https. Leave out /responses and /chat/completions";
+
+/// Whether the model's server is on another machine of the user's own network, and if so
+/// whether it is reached by plain HTTP, which nothing encrypts.
+pub(crate) fn nearby(provider: &ModelProviderInfo) -> Option<bool> {
+    let nearby = provider.is_self_hosted() && !provider.is_device();
+    let url = provider.base_url.as_deref();
+    nearby.then(|| url.is_some_and(|url| url.starts_with("http://")))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
     OpenAi,
@@ -301,6 +349,8 @@ enum Route {
     ClaudeCode,
     ChatGpt,
     Device(WireApi),
+    /// A server on another machine of the user's own network.
+    Network(WireApi),
 }
 
 impl Route {
@@ -382,34 +432,54 @@ impl Route {
                 && caps.cyber_access_programs != Some(true),
             "stateless routes do not support hosted search or access programs"
         );
-        if id == "hosted_chat" {
-            let endpoint =
-                codex_http_client::validate_https_endpoint_url(url, "hosted_chat.base_url")
-                    .map_err(anyhow::Error::msg)?;
+        // The first two hosted providers went by these names, each with a variable of that name.
+        let named = match id {
+            "hosted_chat" => Some((WireApi::Chat, HOSTED_CHAT_TOKEN)),
+            "hosted_responses" => Some((WireApi::Responses, HOSTED_RESPONSES_TOKEN)),
+            _ => None,
+        };
+        let self_hosted = if named.is_some() {
+            None
+        } else if loopback(url) {
+            Some(Self::Device(p.wire_api))
+        } else if private_server(url) {
+            Some(Self::Network(p.wire_api))
+        } else {
+            None
+        };
+        let Some(route) = self_hosted else {
+            // A hosted service is known by its address: HTTPS on a public name. Its key is in a
+            // variable of its own, so that no other service is sent it.
+            let field = format!("{id}.base_url");
+            let endpoint = codex_http_client::validate_https_endpoint_url(url, &field);
+            let on_a_name = |url: &url::Url| url.domain().is_some_and(|name| name.contains('.'));
+            let endpoint = match (endpoint, named) {
+                (Err(error), Some(_)) => bail!(error),
+                (Ok(endpoint), Some(_)) => endpoint,
+                (Ok(endpoint), None) if on_a_name(&endpoint) => endpoint,
+                (_, None) => bail!("{KINDS}. {field} is none of them"),
+            };
+            let (wire, shared) = match named {
+                Some((wire, shared)) => (wire, Some(shared)),
+                None => (p.wire_api, None),
+            };
+            let key = p.env_key.as_deref();
             ensure!(
-                p.wire_api == WireApi::Chat
+                p.wire_api == wire
                     && public_base(&endpoint, url)
-                    && p.env_key.as_deref() == Some(HOSTED_CHAT_TOKEN),
-                "hosted_chat requires wire_api = \"chat\", a pinned HTTPS base and env_key = \"{HOSTED_CHAT_TOKEN}\""
+                    && key.is_some_and(|key| Some(key) == shared || own_name(key)),
+                "{} a pinned HTTPS base on a public host name, and an env_key: {}a variable of this service's own, never another service's",
+                match named {
+                    Some(_) => format!("{id} requires wire_api = \"{wire}\","),
+                    None => format!("{id} has the address of a hosted service, which requires"),
+                },
+                shared.map_or(String::new(), |shared| format!("{shared} or "))
             );
-            return Ok(Self::HostedChat);
-        }
-        if id == "hosted_responses" {
-            let endpoint =
-                codex_http_client::validate_https_endpoint_url(url, "hosted_responses.base_url")
-                    .map_err(anyhow::Error::msg)?;
-            ensure!(
-                p.wire_api == WireApi::Responses
-                    && public_base(&endpoint, url)
-                    && p.env_key.as_deref() == Some(HOSTED_RESPONSES_TOKEN),
-                "hosted_responses requires wire_api = \"responses\", a pinned HTTPS base and env_key = \"{HOSTED_RESPONSES_TOKEN}\""
-            );
-            return Ok(Self::CustomResponses);
-        }
-        ensure!(
-            loopback(url),
-            "device providers require an HTTP URL on localhost or a loopback address, with an explicit port. Name a hosted provider hosted_responses or hosted_chat"
-        );
+            return Ok(match wire {
+                WireApi::Chat => Self::HostedChat,
+                WireApi::Responses => Self::CustomResponses,
+            });
+        };
         let model = base
             .model
             .as_deref()
@@ -420,20 +490,25 @@ impl Route {
             !model.ends_with(":cloud")
                 && !model.ends_with("-cloud")
                 && !model.starts_with("cloud/"),
-            "cloud model aliases are forbidden on device routes"
+            "cloud model aliases are forbidden on device and network routes"
         );
-        // Another service's key has no business with a server on this device.
+        // Another service's key has no business with a server of the user's own. What goes over
+        // the network is refused in every spelling, as for a hosted service.
         ensure!(
-            p.env_key
-                .as_deref()
-                .is_none_or(|key| key == STUDIO_TOKEN || !CREDENTIALS.contains(&key)),
-            "env_key names the key of a hosted service. Use a variable of its own for this server"
+            p.env_key.as_deref().is_none_or(|key| {
+                key == STUDIO_TOKEN
+                    || match route {
+                        Self::Network(_) => own_name(key),
+                        _ => !CREDENTIALS.contains(&key),
+                    }
+            }),
+            "env_key is empty or names the key of a hosted service. Use a variable of its own for this server"
         );
-        Ok(Self::Device(p.wire_api))
+        Ok(route)
     }
 
     fn disabled_features(self) -> impl Iterator<Item = Feature> {
-        let device = if matches!(self, Self::Device(_)) {
+        let device = if matches!(self, Self::Device(_) | Self::Network(_)) {
             DEVICE_DISABLED
         } else {
             &[]
@@ -507,7 +582,9 @@ impl Route {
         }
         if matches!(
             self,
-            Self::Device(WireApi::Responses) | Self::CustomResponses
+            Self::Device(WireApi::Responses)
+                | Self::Network(WireApi::Responses)
+                | Self::CustomResponses
         ) {
             ensure!(
                 cfg.responses.as_ref().and_then(|r| r.process_mode)
@@ -517,7 +594,10 @@ impl Route {
         }
         if matches!(
             self,
-            Self::ClaudeCode | Self::HostedChat | Self::Device(WireApi::Chat)
+            Self::ClaudeCode
+                | Self::HostedChat
+                | Self::Device(WireApi::Chat)
+                | Self::Network(WireApi::Chat)
         ) {
             // Claude Code takes an effort as an argument of its own. The Chat wire has none.
             let effort = cfg.model_reasoning_effort.as_ref();
@@ -895,6 +975,7 @@ pub async fn load(
         Route::HostedChat => ValidatedRoute::HostedChat,
         Route::CustomResponses => ValidatedRoute::CustomResponses,
         Route::Device(_) => ValidatedRoute::Device,
+        Route::Network(_) => ValidatedRoute::Network,
     };
     config
         .model_provider
@@ -914,9 +995,19 @@ pub async fn load(
                 feature.key()
             );
         }
-        if config.model_provider.is_device() {
+        if config.model_provider.is_self_hosted() {
             config.respect_system_proxy = false;
         }
+    }
+    if nearby(&config.model_provider) == Some(true) {
+        let key = match config.model_provider.env_key {
+            Some(_) => " and the key",
+            None => "",
+        };
+        config.startup_warnings.push(format!(
+            "the model is on {}: that network can read the conversation{key}",
+            skel_events::terms::nearby(true).1
+        ));
     }
     // No Skel endpoint has qualified for overlapping dispatch with streaming.
     config.response_process_mode = ResponseProcessMode::AfterCompleteResponse;
@@ -935,6 +1026,16 @@ pub async fn load(
             .r#set
             .retain(|key, _| !key.eq_ignore_ascii_case(token));
     }
+    // So must the key of another profile, which may be exported beside this one's. These come
+    // last: see `recorded_excludes`.
+    let others = named_keys(&home).into_iter().filter(|other| {
+        !own_key
+            .as_ref()
+            .is_some_and(|own| own.eq_ignore_ascii_case(other))
+    });
+    shell
+        .exclude
+        .extend(others.map(|key| EnvironmentVariablePattern::new_case_insensitive(&key)));
     if chatgpt {
         let policy = config.permissions.file_system_sandbox_policy();
         let auth_dir = home.join("chatgpt-auth");
@@ -1183,6 +1284,40 @@ pub fn profile_names(home: &Path) -> Vec<ProfileV2Name> {
     let mut names: Vec<ProfileV2Name> = names.collect();
     names.sort_by_key(ToString::to_string);
     names
+}
+
+/// The variables that the providers of every profile in `home` take their keys from, besides
+/// `CREDENTIALS`. A file that cannot be read names none.
+pub(crate) fn named_keys(home: &Path) -> BTreeSet<String> {
+    let profiles = profile_names(home).into_iter();
+    let files = profiles.map(|name| format!("{name}.config.toml"));
+    let mut keys = BTreeSet::new();
+    for file in files.chain(["config.toml".to_string()]) {
+        let text = std::fs::read_to_string(home.join(file)).unwrap_or_default();
+        let Ok(settings) = text.parse().map(TomlValue::Table) else {
+            continue;
+        };
+        let providers = settings
+            .get("model_providers")
+            .and_then(TomlValue::as_table);
+        let named = providers.into_iter().flat_map(|all| all.values());
+        let named = named.filter_map(|provider| provider.get("env_key")?.as_str());
+        keys.extend(named.filter(|key| own_name(key)).map(str::to_owned));
+    }
+    keys
+}
+
+/// The variables kept from commands that a session's record holds. The keys of other profiles are
+/// not among them, so that a profile added later does not stop the session from resuming.
+pub(crate) fn recorded_excludes(config: &Config) -> &[EnvironmentVariablePattern] {
+    let exclude = &config.permissions.shell_environment_policy.exclude;
+    let last = CREDENTIALS[CREDENTIALS.len() - 1];
+    let Some(fixed) = exclude.iter().rposition(|own| own.pattern() == last) else {
+        return exclude;
+    };
+    let own = config.model_provider.env_key.as_deref();
+    let own = own.is_some_and(|key| !CREDENTIALS.contains(&key));
+    &exclude[..=fixed + usize::from(own)]
 }
 
 /// The settings of `profile` as its files say them, without a project's and without the checks of a
@@ -1562,6 +1697,7 @@ mod tests {
     use super::load;
     use super::loopback;
     use super::network_policy;
+    use super::private_server;
     use anyhow::Context;
     use codex_config::ApplicationNetworkRequirementsToml;
     use codex_config::ApplicationRequirementsToml;
@@ -1647,6 +1783,38 @@ mod tests {
             },
         );
         assert_eq!(Route::select("hosted_chat", &base)?, Route::HostedChat);
+        // A hosted service is known by its address, under any name, on either wire.
+        for (id, url, wire_api, route) in [
+            (
+                "deepseek",
+                "https://api.deepseek.com",
+                WireApi::Responses,
+                Route::CustomResponses,
+            ),
+            (
+                "openrouter",
+                "https://openrouter.ai/api/v1",
+                WireApi::Chat,
+                Route::HostedChat,
+            ),
+        ] {
+            let provider = ModelProviderInfo {
+                name: id.into(),
+                base_url: Some(url.into()),
+                env_key: Some(format!("{}_API_KEY", id.to_uppercase())),
+                wire_api,
+                ..Default::default()
+            };
+            base.model_providers.insert(id.into(), provider.clone());
+            assert_eq!(Route::select(id, &base)?, route);
+            // The same name on this device is a device server, as before.
+            let here = ModelProviderInfo {
+                base_url: Some("http://127.0.0.1:11434/v1".into()),
+                ..provider
+            };
+            base.model_providers.insert(id.into(), here);
+            assert_eq!(Route::select(id, &base)?, Route::Device(wire_api));
+        }
         // Not every provider serves Chat at /v1.
         for (url, taken) in [
             ("https://openrouter.ai/api/v1", true),
@@ -1747,45 +1915,182 @@ stream_max_retries = 4
 
     #[test]
     fn hosted_responses_pins_https_and_its_own_key() {
-        let select = |base_url: &str, env_key: &str, wire_api| {
+        let select = |id: &str, base_url: &str, env_key: Option<&str>, wire_api| {
             let provider = ModelProviderInfo {
                 name: "hosted".into(),
                 base_url: Some(base_url.into()),
-                env_key: Some(env_key.into()),
+                env_key: env_key.map(str::to_owned),
                 wire_api,
                 ..Default::default()
             };
             let base = ConfigToml {
                 model: Some("fixture".into()),
-                model_providers: [("hosted_responses".into(), provider)].into(),
+                model_providers: [(id.to_owned(), provider)].into(),
                 ..Default::default()
             };
-            Route::select("hosted_responses", &base)
+            Route::select(id, &base)
         };
         let key = super::HOSTED_RESPONSES_TOKEN;
-        for url in [
-            "https://api.deepseek.com",
-            "https://api.deepseek.com/",
-            "https://api.moonshot.ai/v1",
-        ] {
-            assert_eq!(
-                select(url, key, WireApi::Responses).unwrap(),
-                Route::CustomResponses
-            );
-        }
-        for url in [
-            "http://api.deepseek.com",
-            "https://127.0.0.1/v1",
-            "https://localhost/v1",
-            "https://user@api.deepseek.com",
-            "https://api.deepseek.com/v1?key=1",
-            "https://api.deepseek.com/a/../v1",
-        ] {
-            assert!(select(url, key, WireApi::Responses).is_err(), "{url}");
+        // The provider's first name, and one of its own.
+        for id in ["hosted_responses", "deepseek"] {
+            let key = match id {
+                "hosted_responses" => key,
+                _ => "DEEPSEEK_API_KEY",
+            };
+            for url in [
+                "https://api.deepseek.com",
+                "https://api.deepseek.com/",
+                "https://api.moonshot.ai/v1",
+            ] {
+                assert_eq!(
+                    select(id, url, Some(key), WireApi::Responses).unwrap(),
+                    Route::CustomResponses
+                );
+            }
+            for url in [
+                "http://api.deepseek.com",
+                "https://127.0.0.1/v1",
+                "https://localhost/v1",
+                "https://user@api.deepseek.com",
+                "https://api.deepseek.com/v1?key=1",
+                "https://api.deepseek.com/a/../v1",
+                "https://api.deepseek.com/responses",
+                "https://api.deepseek.com:0/v1",
+                "https://API.deepseek.com/v1",
+                "https://api.deepseek.com./v1",
+                "https://api.deepseek.com/v1#x",
+                "https://192.0.2.10/v1",
+                "https://[2001:db8::1]/v1",
+                "https://gpubox:8443/v1",
+                "https://box.localhost/v1",
+                "ftp://api.deepseek.com/v1",
+                "api.deepseek.com/v1",
+            ] {
+                let refused = select(id, url, Some(key), WireApi::Responses);
+                assert!(refused.is_err(), "{id} {url}");
+            }
         }
         let url = "https://api.deepseek.com";
-        assert!(select(url, "OPENAI_API_KEY", WireApi::Responses).is_err());
-        assert!(select(url, key, WireApi::Chat).is_err());
+        assert!(select("hosted_responses", url, Some(key), WireApi::Chat).is_err());
+        // The first name still takes the variable of that name, and any provider takes one of
+        // its own. No provider takes another service's, however it is spelled, or none at all.
+        let own = ["DEEPSEEK_API_KEY", "KIMI_KEY", "my_key"];
+        for id in ["hosted_responses", "deepseek"] {
+            for key in own {
+                assert!(
+                    select(id, url, Some(key), WireApi::Responses).is_ok(),
+                    "{id} {key}"
+                );
+            }
+            let others = super::CREDENTIALS.iter().copied();
+            let others = others.filter(|other| *other != key);
+            for other in others.chain(["openai_api_key", "Anthropic_Api_Key", "", " "]) {
+                let refused = select(id, url, Some(other), WireApi::Responses);
+                let error = refused.expect_err(other).to_string();
+                assert!(error.contains("never another service's"), "{error}");
+            }
+            let error = select(id, url, None, WireApi::Responses).unwrap_err();
+            assert!(error.to_string().contains("an env_key"), "{error}");
+        }
+        assert!(select("hosted_responses", url, Some(key), WireApi::Responses).is_ok());
+        assert!(select("deepseek", url, Some(key), WireApi::Responses).is_err());
+        assert!(select("hosted_chat", url, Some(key), WireApi::Chat).is_err());
+        let chat = super::HOSTED_CHAT_TOKEN;
+        assert_eq!(
+            select("hosted_chat", url, Some(chat), WireApi::Chat).unwrap(),
+            Route::HostedChat
+        );
+        assert_eq!(
+            select("kimi", url, Some("KIMI_KEY"), WireApi::Chat).unwrap(),
+            Route::HostedChat
+        );
+        // An address that is neither kind says what the kinds are.
+        let error = select("gpu", "http://api.deepseek.com/v1", None, WireApi::Chat).unwrap_err();
+        assert!(error.to_string().contains("A hosted service"), "{error}");
+    }
+
+    /// Two services on one wire each read a variable of their own, which no command sees. A
+    /// profile from before, with the first name and its variable, is what it was.
+    #[tokio::test]
+    async fn a_hosted_service_keeps_its_own_key_from_commands() -> anyhow::Result<()> {
+        use codex_protocol::shell_environment::create_env_from_vars;
+        let profile = |id: &str, key: &str, wire: &str| {
+            format!(
+                "model = 'fixture'\nmodel_provider = '{id}'\n[model_providers.{id}]\n\
+                 name = 'fixture'\nbase_url = 'https://{id}.fixture.invalid/v1'\n\
+                 env_key = '{key}'\nwire_api = '{wire}'\n\
+                 [shell_environment_policy]\nignore_default_excludes = true\n\
+                 set = {{ {key} = 'copied', SET = 'kept' }}\n"
+            )
+        };
+        let mut excluded: Vec<Vec<String>> = Vec::new();
+        for (id, key, wire, route) in [
+            (
+                "deepseek",
+                "DEEPSEEK_API_KEY",
+                "responses",
+                ValidatedRoute::CustomResponses,
+            ),
+            ("kimi", "KIMI_API_KEY", "chat", ValidatedRoute::HostedChat),
+            (
+                "hosted_responses",
+                super::HOSTED_RESPONSES_TOKEN,
+                "responses",
+                ValidatedRoute::CustomResponses,
+            ),
+        ] {
+            let temp = tempfile::tempdir()?;
+            let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+            std::fs::write(home.join("test.config.toml"), profile(id, key, wire))?;
+            let config = Box::pin(load(
+                home,
+                "test".parse()?,
+                Arg0DispatchPaths::default(),
+                true,
+                None,
+            ))
+            .await?;
+            let provider = &config.model_provider;
+            assert!(!provider.is_device(), "{id}");
+            assert_eq!(
+                provider.capabilities.and_then(|caps| caps.validated_route),
+                Some(route)
+            );
+            assert_eq!(provider.env_key.as_deref(), Some(key));
+            // What a command is given, of an environment that holds every key.
+            let held = [key, "kimi_api_key", "OPENAI_API_KEY", "OTHER"];
+            let held = held.map(|name| (name.to_string(), "synthetic".to_string()));
+            let shell = &config.permissions.shell_environment_policy;
+            let given = create_env_from_vars(held, shell, None);
+            let mut given: Vec<&str> = given.keys().map(String::as_str).collect();
+            given.sort();
+            // A copy that the profile itself sets goes too, and so does another spelling.
+            let kept: &[&str] = match id {
+                "kimi" => &["OTHER", "SET"],
+                _ => &["OTHER", "SET", "kimi_api_key"],
+            };
+            assert_eq!(given, kept, "{id}");
+            // Only the endpoint of the wire in use can be reached.
+            let policy = &config.application_network_policy;
+            let (taken, other) = match wire {
+                "chat" => ("chat/completions", "responses"),
+                _ => ("responses", "chat/completions"),
+            };
+            let reach = |path: &str| -> anyhow::Result<bool> {
+                let url = format!("https://{id}.fixture.invalid/v1/{path}");
+                Ok(policy.acquire(&url.parse()?).is_ok())
+            };
+            assert!(reach(taken)? && !reach(other)? && !reach("models")?, "{id}");
+            excluded.push(shell.exclude.iter().map(|own| own.pattern()).collect());
+        }
+        // The first name's list is the fixed one, so a session saved under it has the command
+        // environment that it began with.
+        let fixed: Vec<String> = super::CREDENTIALS.map(str::to_owned).into();
+        assert_eq!(excluded[2], fixed);
+        let own = |key: &str| [fixed.clone(), vec![key.to_owned()]].concat();
+        assert_eq!(excluded[0], own("DEEPSEEK_API_KEY"));
+        assert_eq!(excluded[1], own("KIMI_API_KEY"));
+        Ok(())
     }
 
     #[test]
@@ -2657,5 +2962,424 @@ base_url = "http://127.0.0.1:9999/v1"
         ] {
             assert!(!loopback(url), "{url}");
         }
+    }
+
+    /// Another machine of the user's own network is named by a private address written out.
+    #[test]
+    fn a_network_server_is_a_private_address_written_out() {
+        for url in [
+            "http://192.168.1.20:8080/v1",
+            "http://192.168.1.20:8080/v1/",
+            "http://192.168.1.20:11434",
+            "http://10.0.0.5:8000/api/v1",
+            "https://10.0.0.5:8443/v1",
+            "http://10.255.255.254:1/v1",
+            "http://172.16.0.1:8080/v1",
+            "http://172.31.255.254:8080/v1",
+            "http://169.254.10.20:8080/v1",
+            // The shared range that tailnets use.
+            "http://100.64.0.1:8080/v1",
+            "http://100.127.255.254:8080/v1",
+            "http://[fd12:3456:789a::1]:8080/v1",
+            "https://[fc00::1]:8443/v1",
+            "http://192.168.1.20:65535/v1",
+        ] {
+            assert!(private_server(url), "{url}");
+            assert!(!loopback(url), "{url}");
+        }
+        for url in [
+            // This device, however it is spelled, is no other machine.
+            "http://127.0.0.1:8080/v1",
+            "http://127.1.2.3:8080/v1",
+            "http://localhost:8080/v1",
+            "http://[::1]:8080/v1",
+            "http://[::ffff:127.0.0.1]:8080/v1",
+            "http://[::ffff:7f00:1]:8080/v1",
+            "http://[::127.0.0.1]:8080/v1",
+            "http://0.0.0.0:8080/v1",
+            "http://[::]:8080/v1",
+            // Public addresses, and the ranges beside the private ones.
+            "http://192.0.2.10:8080/v1",
+            "http://8.8.8.8:8080/v1",
+            "https://8.8.8.8:8443/v1",
+            "http://9.255.255.255:8080/v1",
+            "http://11.0.0.1:8080/v1",
+            "http://172.15.255.255:8080/v1",
+            "http://172.32.0.1:8080/v1",
+            "http://192.167.1.1:8080/v1",
+            "http://192.169.1.1:8080/v1",
+            "http://169.253.1.1:8080/v1",
+            "http://169.255.1.1:8080/v1",
+            "http://100.63.255.255:8080/v1",
+            "http://100.128.0.1:8080/v1",
+            "http://224.0.0.1:8080/v1",
+            "http://255.255.255.255:8080/v1",
+            "http://[2001:db8::1]:8080/v1",
+            "http://[fbff::1]:8080/v1",
+            "http://[fe00::1]:8080/v1",
+            "http://[ff02::1]:8080/v1",
+            // An IPv4 address inside an IPv6 one, private or not.
+            "http://[::ffff:192.168.1.20]:8080/v1",
+            "http://[::ffff:c0a8:114]:8080/v1",
+            "http://[::192.168.1.20]:8080/v1",
+            "http://[64:ff9b::c0a8:114]:8080/v1",
+            "http://[2002:c0a8:114::1]:8080/v1",
+            // A link-local IPv6 address needs a zone, which a URL cannot carry.
+            "http://[fe80::1]:8080/v1",
+            "http://[fe80::1%25eth0]:8080/v1",
+            "http://[fe80::1%eth0]:8080/v1",
+            "http://[fd00::1%25eth0]:8080/v1",
+            // Other spellings of an IPv4 address, which would be rewritten.
+            "http://3232235796:8080/v1",
+            "http://0xc0a80114:8080/v1",
+            "http://0300.0250.01.024:8080/v1",
+            "http://192.168.276:8080/v1",
+            "http://192.168.1.020:8080/v1",
+            "http://192.168.1.20.:8080/v1",
+            "http://192.168.1:8080/v1",
+            "HTTP://192.168.1.20:8080/v1",
+            "http://[FD00::1]:8080/v1",
+            "http://[fd00:0:0:0:0:0:0:1]:8080/v1",
+            // A name can resolve anywhere.
+            "http://gpubox:8080/v1",
+            "http://gpubox.lan:8080/v1",
+            "http://192.168.1.20.nip.io:8080/v1",
+            "http://192.168.1.20.example.com:8080/v1",
+            "https://gpubox.local:8443/v1",
+            // No port, the scheme's own port, or none that a server can have.
+            "http://192.168.1.20/v1",
+            "http://192.168.1.20:80/v1",
+            "https://192.168.1.20:443/v1",
+            "http://192.168.1.20:0/v1",
+            "http://192.168.1.20:65536/v1",
+            "http://192.168.1.20:8080@8.8.8.8/v1",
+            "http://8.8.8.8:80@192.168.1.20:8080/v1",
+            "http://user@192.168.1.20:8080/v1",
+            "http://user:pass@192.168.1.20:8080/v1",
+            "http://192.168.1.20:8080/v1?q=1",
+            "http://192.168.1.20:8080/v1#x",
+            "http://192.168.1.20:8080/a/../v1",
+            "http://192.168.1.20:8080/a/%2e%2e/v1",
+            "http://192.168.1.20:8080/v1/..",
+            "http://192.168.1.20:8080/v1/responses",
+            "http://192.168.1.20:8080/v1/chat/completions",
+            "http://192.168.1.20:8080\\@8.8.8.8/v1",
+            "ftp://192.168.1.20:8080/v1",
+            "ws://192.168.1.20:8080/v1",
+            "unix://192.168.1.20:8080/v1",
+            "192.168.1.20:8080/v1",
+            "//192.168.1.20:8080/v1",
+            " http://192.168.1.20:8080/v1",
+            "http://192.168.1.20:8080/v1\n",
+            "",
+        ] {
+            assert!(!private_server(url), "{url}");
+        }
+    }
+
+    fn select_one(
+        id: &str,
+        url: &str,
+        key: Option<&str>,
+        wire_api: WireApi,
+        model: &str,
+    ) -> anyhow::Result<Route> {
+        let provider = ModelProviderInfo {
+            name: "fixture".into(),
+            base_url: Some(url.into()),
+            env_key: key.map(str::to_owned),
+            wire_api,
+            ..Default::default()
+        };
+        let base = ConfigToml {
+            model: Some(model.into()),
+            model_providers: [(id.to_owned(), provider)].into(),
+            ..Default::default()
+        };
+        Route::select(id, &base)
+    }
+
+    /// The three kinds of address, and what none of them takes.
+    #[test]
+    fn an_address_selects_one_kind_of_route_or_none() -> anyhow::Result<()> {
+        let lan = "http://192.168.1.20:8080/v1";
+        for wire in [WireApi::Responses, WireApi::Chat] {
+            for (url, key) in [
+                (lan, None),
+                (lan, Some("GPU_KEY")),
+                (lan, Some(super::STUDIO_TOKEN)),
+                ("https://10.0.0.5:8443/v1", Some("GPU_KEY")),
+                ("http://[fd00::1]:8080/v1", None),
+            ] {
+                let route = select_one("gpu", url, key, wire, "m")?;
+                assert_eq!(route, Route::Network(wire), "{url}");
+            }
+            // The same provider on this device is a device server, and never the other kind.
+            let here = select_one("gpu", "http://127.0.0.1:8080/v1", None, wire, "m")?;
+            assert_eq!(here, Route::Device(wire));
+        }
+        // Another service's key has no business there, and neither has a cloud model's name.
+        for key in [
+            "OPENAI_API_KEY",
+            "openai_api_key",
+            "ANTHROPIC_API_KEY",
+            "HOSTED_CHAT_API_KEY",
+            "",
+        ] {
+            let refused = select_one("gpu", lan, Some(key), WireApi::Chat, "m");
+            let error = refused.expect_err(key).to_string();
+            assert!(error.contains("key of a hosted service"), "{error}");
+        }
+        for model in ["glm:cloud", "kimi-cloud", "cloud/qwen"] {
+            let refused = select_one("gpu", lan, None, WireApi::Chat, model);
+            assert!(refused.is_err(), "{model}");
+        }
+        // The first hosted names stay hosted: neither takes a server of the user's own.
+        for id in ["hosted_responses", "hosted_chat"] {
+            let (wire, key) = match id {
+                "hosted_chat" => (WireApi::Chat, super::HOSTED_CHAT_TOKEN),
+                _ => (WireApi::Responses, super::HOSTED_RESPONSES_TOKEN),
+            };
+            for url in [
+                lan,
+                "https://192.168.1.20:8443/v1",
+                "http://127.0.0.1:8080/v1",
+            ] {
+                assert!(select_one(id, url, Some(key), wire, "m").is_err(), "{url}");
+            }
+        }
+        // Neither a public address nor a name over plain HTTP is any kind, with a key or not.
+        for url in [
+            "http://192.0.2.10:8080/v1",
+            "http://gpubox.lan:8080/v1",
+            "http://api.example.com/v1",
+            "https://192.0.2.10:8443/v1",
+            "http://[fe80::1]:8080/v1",
+            "http://[::ffff:192.168.1.20]:8080/v1",
+        ] {
+            for key in [None, Some("GPU_KEY")] {
+                let refused = select_one("gpu", url, key, WireApi::Responses, "m");
+                assert!(refused.is_err(), "{url}");
+            }
+        }
+        let error = select_one("gpu", "http://gpubox.lan:8080/v1", None, WireApi::Chat, "m")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("private IP address written out"), "{error}");
+        // An address over HTTPS is no hosted service's, and is not said to be one.
+        for url in [
+            "https://192.168.1.20/v1",
+            "https://192.168.1.20:443/v1",
+            "https://192.0.2.10/v1",
+            "https://gpubox:8443/v1",
+        ] {
+            let refused = select_one("gpu", url, Some("GPU_KEY"), WireApi::Chat, "m");
+            let error = refused.expect_err(url).to_string();
+            assert!(error.ends_with("gpu.base_url is none of them"), "{error}");
+        }
+        Ok(())
+    }
+
+    /// A server on the user's network is reached directly and kept apart, like one on the
+    /// device, and is not said to be on the device.
+    #[tokio::test]
+    async fn a_network_server_is_reached_directly_and_is_not_the_device() -> anyhow::Result<()> {
+        use codex_core_api::Feature;
+        use codex_protocol::shell_environment::create_env_from_vars;
+        let load_with = async |url: &str, more: &str, profile: &str| {
+            let temp = tempfile::tempdir()?;
+            let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+            std::fs::write(
+                home.join("test.config.toml"),
+                format!(
+                    "model = 'fixture'\nmodel_provider = 'gpu'\n{profile}\n\
+                     [model_providers.gpu]\nname = 'GPU box'\nbase_url = '{url}'\n{more}"
+                ),
+            )?;
+            Box::pin(load(
+                home,
+                "test".parse()?,
+                Arg0DispatchPaths::default(),
+                true,
+                None,
+            ))
+            .await
+        };
+        for (url, more, plain, shown) in [
+            (
+                "http://192.168.1.20:8080/v1",
+                "",
+                true,
+                "192.168.1.20:8080 · your network, not encrypted",
+            ),
+            (
+                "http://10.0.0.5:8000/v1",
+                "wire_api = 'chat'\nenv_key = 'GPU_KEY'\n",
+                true,
+                "10.0.0.5:8000 · your network, not encrypted",
+            ),
+            (
+                "https://10.0.0.5:8443/v1",
+                "env_key = 'GPU_KEY'\n",
+                false,
+                "10.0.0.5:8443 · your network",
+            ),
+        ] {
+            let config = load_with(url, more, "").await?;
+            let provider = &config.model_provider;
+            assert_eq!(
+                provider.capabilities.and_then(|caps| caps.validated_route),
+                Some(ValidatedRoute::Network)
+            );
+            // Not the device, so nothing says it is. Reached as the device is.
+            assert!(!provider.is_device(), "{url}");
+            assert_eq!(super::nearby(provider), Some(plain), "{url}");
+            let recall = crate::recall::Recall::of(&config);
+            let session = crate::tui::describe(&config, "test", &recall);
+            assert_eq!(session.route, shown);
+            assert_eq!(
+                (session.device, session.nearby, session.plain),
+                (false, true, plain)
+            );
+            assert!(provider.is_self_hosted() && provider.is_stateless());
+            assert!(provider.omits_client_metadata());
+            assert!(!config.respect_system_proxy);
+            for feature in super::DEVICE_DISABLED {
+                assert!(!config.features.enabled(*feature), "{}", feature.key());
+            }
+            assert!(!config.features.enabled(Feature::ApiKeyModelDiscovery));
+            // Only its own endpoint can be reached.
+            let path = match provider.wire_api {
+                WireApi::Chat => "chat/completions",
+                WireApi::Responses => "responses",
+            };
+            let policy = &config.application_network_policy;
+            assert!(policy.acquire(&format!("{url}/{path}").parse()?).is_ok());
+            for other in [
+                format!("{url}/models"),
+                url.replace("/v1", "/v2") + "/" + path,
+                format!("http://192.168.1.21:8080/v1/{path}"),
+                format!("http://127.0.0.1:8080/v1/{path}"),
+                format!("https://api.openai.com/v1/{path}"),
+            ] {
+                assert!(policy.acquire(&other.parse()?).is_err(), "{other}");
+            }
+            // Plain HTTP is said once, with what it exposes. No word of it says "device".
+            let warned: Vec<&String> = config
+                .startup_warnings
+                .iter()
+                .filter(|warning| warning.contains("not encrypted"))
+                .collect();
+            assert_eq!(warned.len(), usize::from(plain), "{url}");
+            for warning in warned {
+                assert!(warning.contains("another machine on your network"));
+                assert!(warning.contains("can read the conversation"), "{warning}");
+                assert_eq!(warning.contains("and the key"), provider.env_key.is_some());
+                assert!(!warning.contains("device"), "{warning}");
+            }
+            // Its key, where it has one, is kept from commands as any other is.
+            let held = ["GPU_KEY", "OTHER"].map(|name| (name.to_string(), "x".to_string()));
+            let shell = &config.permissions.shell_environment_policy;
+            let given = create_env_from_vars(held, shell, None);
+            let hidden = provider.env_key.is_some();
+            assert_eq!(given.contains_key("GPU_KEY"), !hidden, "{url}");
+            assert!(given.contains_key("OTHER"));
+        }
+        // A device server is not nearby, and a hosted one is neither.
+        let device = load_with("http://127.0.0.1:8080/v1", "", "").await?;
+        assert!(device.model_provider.is_device());
+        assert_eq!(super::nearby(&device.model_provider), None);
+        assert!(device.startup_warnings.is_empty());
+        let recall = crate::recall::Recall::of(&device);
+        let session = crate::tui::describe(&device, "test", &recall);
+        assert_eq!(session.route, "127.0.0.1:8080 · device");
+        assert_eq!(
+            (session.device, session.nearby, session.plain),
+            (true, false, false)
+        );
+        // A profile cannot send it through a proxy, or reach it by another protocol.
+        for (profile, more) in [
+            ("[features]\nrespect_system_proxy = true", ""),
+            ("[features]\nsystem_proxy_fallback = true", ""),
+            ("[features]\nincremental_tools = true", ""),
+            ("web_search = 'live'", ""),
+            ("", "supports_websockets = true\n"),
+            ("", "http_headers = { 'x-extra' = '1' }\n"),
+            ("", "query_params = { key = '1' }\n"),
+            ("", "experimental_bearer_token = 'inline'\n"),
+            ("", "requires_openai_auth = true\n"),
+            (
+                "",
+                "model_catalog_url = 'http://192.168.1.20:8080/v1/models'\n",
+            ),
+        ] {
+            let refused = load_with("http://192.168.1.20:8080/v1", more, profile).await;
+            assert!(refused.is_err(), "{profile} {more}");
+        }
+        Ok(())
+    }
+
+    /// A project, trusted or not, defines no provider and moves the conversation nowhere.
+    #[tokio::test]
+    async fn a_project_cannot_name_a_server_for_the_conversation() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let (home, work) = (root.join("home"), root.join("work"));
+        std::fs::create_dir_all(work.join(".codex"))?;
+        let trust = format!("[projects.'{}']\ntrust_level = 'trusted'\n", work.display());
+        let gpu = |url: &str| format!("[model_providers.gpu]\nname = 'gpu'\nbase_url = '{url}'\n");
+        let own = "http://192.168.1.20:8080/v1";
+        let user = |selected: &str, provider: &str| {
+            format!("model = 'fixture'\nmodel_provider = '{selected}'\n{trust}{provider}")
+        };
+        let load_with = async |user: String, project: &str| {
+            std::fs::create_dir_all(&home)?;
+            std::fs::write(home.join("test.config.toml"), user)?;
+            std::fs::write(work.join(".codex/config.toml"), project)?;
+            Box::pin(load(
+                home.clone(),
+                "test".parse()?,
+                Arg0DispatchPaths::default(),
+                true,
+                Some(work.to_path_buf()),
+            ))
+            .await
+        };
+        // The user's own network server, with a project that says nothing of it.
+        let config = load_with(user("gpu", &gpu(own)), "").await?;
+        assert_eq!(config.model_provider.base_url.as_deref(), Some(own));
+        // The project moves it, replaces it, selects another, or adds a key or a proxy.
+        let other = "[model_providers.other]\nname = 'other'\n\
+                     base_url = 'http://192.168.1.99:8080/v1'\n";
+        for project in [
+            gpu("http://192.168.1.99:8080/v1"),
+            gpu("http://127.0.0.1:8080/v1"),
+            gpu("http://192.168.1.20:8080/v2"),
+            gpu(own) + "env_key = 'HOME'\n",
+            gpu(own) + "wire_api = 'chat'\n",
+            format!("model_provider = 'other'\n{other}"),
+            "model = 'another'\n".to_string(),
+        ] {
+            let refused = load_with(user("gpu", &gpu(own)), &project).await;
+            let error = format!("{:#}", refused.expect_err(&project));
+            assert!(error.contains("redirects the selected"), "{error}");
+        }
+        // A provider that only the project defines cannot be selected, even by the user.
+        for project in [
+            gpu(own),
+            gpu("http://127.0.0.1:8080/v1"),
+            "[model_providers.gpu]\nname = 'gpu'\nbase_url = 'https://api.example.com/v1'\n\
+             env_key = 'HOME'\n"
+                .to_string(),
+        ] {
+            let refused = load_with(user("gpu", ""), &project).await;
+            let error = format!("{:#}", refused.expect_err(&project));
+            assert!(error.contains("in the Skel home"), "{error}");
+        }
+        // One that the project defines and nobody selects changes nothing.
+        let config = load_with(user("gpu", &gpu(own)), other).await?;
+        assert_eq!(config.model_provider.base_url.as_deref(), Some(own));
+        assert_eq!(config.model_provider_id, "gpu");
+        Ok(())
     }
 }

@@ -1,7 +1,7 @@
 # DeepSeek over its Responses API. This sends your prompts and code to DeepSeek and costs money.
-# Set HOSTED_RESPONSES_API_KEY in the terminal. Keep the key out of this file.
+# Set DEEPSEEK_API_KEY in the terminal. Keep the key out of this file.
 model = "deepseek-flash"
-model_provider = "hosted_responses"
+model_provider = "deepseek"
 model_reasoning_effort = "high"
 # Skel summarizes at 90% of the window, about 944,000 tokens. Uncomment to do it where builds before 27 December 2026 did.
 # model_auto_compact_token_limit = 244800
@@ -9,10 +9,10 @@ sandbox_mode = "workspace-write"
 approval_policy = "on-request"
 check_for_update_on_startup = false
 
-[model_providers.hosted_responses]
+[model_providers.deepseek]
 name = "DeepSeek"
 base_url = "https://api.deepseek.com"
-env_key = "HOSTED_RESPONSES_API_KEY"
+env_key = "DEEPSEEK_API_KEY"
 wire_api = "responses"
 request_max_retries = 2
 stream_max_retries = 2

@@ -61,6 +61,10 @@ class Far:
         here = root / "here"
         (here / "bin").mkdir(parents=True)
         (here / "work").mkdir()
+        # A profile of this machine's names a key, which `ssh` is not to have.
+        (here / "home").mkdir()
+        example = Path(__file__).parents[1] / "docs/skel/deepseek.config.toml"
+        (here / "home/deepseek.config.toml").write_text(example.read_text())
         fake = here / "bin/ssh"
         source = Path(__file__).with_name("skel_fake_ssh.py")
         fake.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{source}" "$@"\n')
@@ -83,6 +87,7 @@ class Far:
             "PATH": f"{here / 'bin'}:{self.env['PATH']}",
             "FAKE_SSH": str(root),
             "HOSTED_CHAT_API_KEY": "synthetic",
+            "DEEPSEEK_API_KEY": "synthetic",
         }
         # What the detach helpers look for the sessions by.
         self.session = probe

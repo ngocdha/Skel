@@ -2286,6 +2286,13 @@ protocol change or deletion.
 
 **Location and protocol are independent.** Require a named profile on first
 use. Bind the destination and credentials to the selected provider explicitly.
+Since 27 December 2026 a hosted provider is known by its address, HTTPS on a
+public host name, under any name, and reads its key from a variable of its own.
+Until then only `hosted_responses` and `hosted_chat` were hosted, each with one
+fixed variable, so two services on a wire shared it and one's key could reach
+the other. Both names still work. Commands see no key that any profile in the home
+names, whichever one runs. A server on another machine of the user's own network is
+a third kind, known by its private IP address.
 Use one loop and one persisted history. Responses owns its native item protocol.
 Chat projects that history to messages at the HTTP boundary. No second agent,
 translation proxy, background router or universal provider framework is needed.
@@ -2295,9 +2302,10 @@ translation proxy, background router or universal provider framework is needed.
 | `hosted` | Built-in `openai` | Responses HTTP or eligible WebSocket | Experimental, fixtures only since 16 December 2026. Existing configured auth. Preserve native behavior on the selected model. |
 | `chatgpt` | Built-in `openai` | Same Responses route as `hosted` | Experimental. [Subscription only](skel-history.md#subscription-only-qualification), fixtures only since 16 December 2026. Separate Skel login and no paid fallback. |
 | `claude` | Pinned `claude_code` | Hosted CLI session, no HTTP client in Skel | Experimental. [Team subscription](docs/skel/README.md#use-claude-code), offline checks only since 16 December 2026. Current verification and no credits. |
-| `hosted-chat` | Custom `hosted_chat` | Chat Completions HTTP with SSE | Provider-specific API key. Test a model with function calling. |
+| `hosted-chat` | Custom `hosted_chat`, or any name at an HTTPS address | Chat Completions HTTP with SSE | Provider-specific API key in a variable of its own. Test a model with function calling. |
 | `device` | Custom `device_chat` | Chat Completions HTTP with SSE | Loopback only, no hosted credentials. Use when a server lacks Responses. |
 | `device-responses` | Custom `device_responses` | Stateless Responses HTTP with SSE | Loopback only, preloaded model with working Responses tool calls. First choice for local servers. |
+| A name of your own | Custom, at a private IP address | Responses or Chat Completions HTTP with SSE | Another machine on the user's network. No hosted credentials. Plain HTTP exposes the conversation to that network. |
 
 These profiles use the [wire selection](codex-rs/model-provider-info/src/lib.rs) added in Phase 2.
 Phase 3 passed the [local fixture checks](scripts/verify_skel_chat.py) for both
@@ -2356,6 +2364,13 @@ downloads or endpoint discovery. A missing model or down server stops the run.
 Enforce offline operation separately for the agent, its children and inference
 server while allowing their loopback connection. Audit attempts during startup,
 failure and resume. The tool sandbox alone cannot guarantee this boundary.
+
+**Network boundary.** A server at a private IP address, written out with its port,
+is not a device server and is never called one. It keeps the other rules above: no
+project redirection, redirects, inherited proxies, cloud-backed aliases or hosted
+auth. It gets no client metadata. Refuse host names over plain HTTP, public
+addresses and every other spelling of an address. Say at each start that plain HTTP
+is not encrypted. A session never resumes on another kind of server.
 
 **Hardware trial.** The Apple M4 has 16 GiB. The default Ollama endpoint was
 unavailable during the original review. [Ollama documents both APIs](https://docs.ollama.com/api/openai-compatibility).

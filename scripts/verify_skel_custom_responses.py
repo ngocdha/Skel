@@ -1,4 +1,4 @@
-"""Exercise hosted_responses against a local TLS stand-in for DeepSeek's documented API."""
+"""Exercise a hosted Responses provider on a local TLS stand-in for DeepSeek's API."""
 
 import argparse
 import json
@@ -27,7 +27,10 @@ from verify_skel_chat import ChatFixture, fixture_tls
 TOKEN = "synthetic-deepseek-only"
 OTHER = "synthetic-other-only"
 THOUGHT = "fixture reasoning for step "
-SECRETS = ["HOSTED_RESPONSES_API_KEY", "OPENAI_API_KEY", "HOSTED_CHAT_API_KEY"]
+# The example profile names its provider and its key variable after the service. A
+# profile from before 27 December 2026 has the first names: see the "first-names" case.
+KEY, FIRST_KEY = "DEEPSEEK_API_KEY", "HOSTED_RESPONSES_API_KEY"
+SECRETS = [KEY, FIRST_KEY, "OPENAI_API_KEY", "HOSTED_CHAT_API_KEY"]
 COMMANDS = [
     PATCH,
     'test -z "' + "".join(f"${{{name}+x}}" for name in SECRETS) + '" && ' + CHECK,
@@ -130,23 +133,37 @@ class DeepSeek(ChatFixture):
         self.wfile.write(payload)
 
 
-def check_changed_profile(binary, server, env, cwd, home, thread):
-    """A saved conversation keeps its provider address and model."""
+def check_changed_profile(binary, server, env, cwd, home, thread, key, provider):
+    """A saved conversation keeps its provider, address, key variable and model."""
     profile = home / "deepseek.config.toml"
     original = profile.read_text()
     (history,) = (home / "sessions").rglob("*.jsonl")
     before = history.read_bytes()
     attempts = len(server.attempts)
-    for name, text in (
-        ("deepseek", original.replace("api.deepseek.com", "other.invalid")),
-        ("deepseek", original.replace(MODEL, "other-model")),
+    renamed = original.replace(f'"{provider}"', '"renamed"')
+    renamed = renamed.replace(f"model_providers.{provider}", "model_providers.renamed")
+    for text, why in (
+        (
+            original.replace("api.deepseek.com", "other.invalid"),
+            "Changed: server address",
+        ),
+        (original.replace(MODEL, "other-model"), "original provider and model"),
+        # Another variable may hold another account's key, or another service's.
+        (
+            original.replace(f'"{key}"', '"MOVED_API_KEY"'),
+            "Changed: credential source",
+        ),
+        # A provider of another name does not take the first name's variable either.
+        (
+            renamed,
+            "original provider and model" if key == KEY else "never another service's",
+        ),
     ):
-        path = home / f"{name}.config.toml"
-        require(text != original, name, "profile not changed")
-        path.write_text(text)
+        require(text != original, why, "profile not changed")
+        profile.write_text(text)
         proc = subprocess.run(
-            [binary, "--profile", name, "--json", "resume", thread, "Continue."],
-            env=env,
+            [binary, "--profile", "deepseek", "--json", "resume", thread, "Continue."],
+            env={**env, "MOVED_API_KEY": OTHER},
             cwd=cwd,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -158,27 +175,32 @@ def check_changed_profile(binary, server, env, cwd, home, thread):
         require(
             proc.returncode == 1
             and not proc.stdout
-            and ("Changed: server address" in proc.stderr or "original" in proc.stderr)
+            and why in proc.stderr
             and TOKEN not in proc.stderr
+            and OTHER not in proc.stderr
             and len(server.attempts) == attempts
             and history.read_bytes() == before,
             "changed profile",
-            (name, proc.stderr[-500:]),
+            (why, proc.stderr[-500:]),
         )
 
 
 def check(binary, server, root, case, save):
+    first = case == "first-names"
+    key, other = (FIRST_KEY, KEY) if first else (KEY, FIRST_KEY)
+    provider = "hosted_responses" if first else "deepseek"
     env = fixture_env(root)
+    # Another service's key is exported too, as when two profiles share a shell.
     env.update(
         HTTPS_PROXY=f"http://127.0.0.1:{server.server_port}",
-        HOSTED_RESPONSES_API_KEY=TOKEN,
         HOSTED_CHAT_API_KEY=OTHER,
         OPENAI_API_KEY=OTHER,
+        **{key: TOKEN, other: OTHER},
     )
     if case != "untrusted-ca":
         env["CODEX_CA_CERTIFICATE"] = str(server.ca)
     if case == "missing-key":
-        del env["HOSTED_RESPONSES_API_KEY"]
+        del env[key]
     cwd = checkout(root, env)
     before = snapshot(cwd.parent)
     home = root / "home"
@@ -187,9 +209,20 @@ def check(binary, server, root, case, save):
         f"responses.temperature = {temperature}" if temperature is not None else ""
     )
     example = Path(__file__).parents[1] / "docs/skel/deepseek.config.toml"
+    example = example.read_text()
+    require(
+        'model_provider = "deepseek"' in example and f'env_key = "{KEY}"' in example,
+        case,
+        "the example profile no longer names its own provider and key",
+    )
+    if first:
+        example = example.replace('"deepseek"', '"hosted_responses"')
+        example = example.replace(
+            "model_providers.deepseek", "model_providers.hosted_responses"
+        )
+        example = example.replace(KEY, FIRST_KEY)
     (home / "deepseek.config.toml").write_text(
-        example.read_text()
-        .replace('approval_policy = "on-request"', 'approval_policy = "never"')
+        example.replace('approval_policy = "on-request"', 'approval_policy = "never"')
         .replace("stream_max_retries = 2", "stream_max_retries = 1")
         # These cases check the Phase 4 behavior, which the route no longer defaults to.
         + "\n[features]\nskel_tools = false\nskel_prompt = false\nskel_checkpoint = false\n"
@@ -210,19 +243,20 @@ def check(binary, server, root, case, save):
         )
         out = proc.stdout + proc.stderr
         require(TOKEN not in out and OTHER not in out, case, "credential in output")
-        require((proc.returncode == 0) == (case == "repair"), case, out[-900:])
+        require((proc.returncode == 0) == repair, case, out[-900:])
         return [json.loads(line) for line in proc.stdout.splitlines()]
 
+    repair = case in ("repair", "first-names")
     events = run("exec", PROMPT)
-    verify(cwd, before, case == "repair")
-    if case == "repair":
+    verify(cwd, before, repair)
+    if repair:
         require(len(server.requests) == 3, case, "unexpected request count")
         thread = events[0]["data"]["thread_id"]
-        env["HOSTED_RESPONSES_API_KEY"] = TOKEN + "-rotated"
+        env[key] = TOKEN + "-rotated"
         run("resume", thread, "Confirm without changing files.")
         verify(cwd, before, True)
         require(len(server.requests) == 4, case, "unexpected resume count")
-        check_changed_profile(binary, server, env, cwd, home, thread)
+        check_changed_profile(binary, server, env, cwd, home, thread, key, provider)
         for number, request in enumerate(server.requests):
             items = request["input"]
             # No stored state: every request carries the whole history,
@@ -261,20 +295,21 @@ def check(binary, server, root, case, save):
         text = history.read_text()
         route = json.loads(text.splitlines()[0])["payload"]["route"]
         require(
-            route["provider"] == "hosted_responses"
+            route["provider"] == provider
             and route["base_url"] == "https://api.deepseek.com"
-            and route["credential_source"] == "env:HOSTED_RESPONSES_API_KEY"
+            and route["credential_source"] == f"env:{key}"
             and TOKEN not in text
             and OTHER not in text,
             case,
             ("route or secrets", route),
         )
-        if save:
+        if save and not first:
             headers = [dict(h) for m, _, h, _ in server.attempts if m == "POST"]
             save.write_text(
                 json.dumps({"requests": server.requests, "headers": headers}, indent=1)
             )
     elif case == "missing-key":
+        # The other service's key is still exported, and is not sent in its place.
         require(not server.attempts, case, "connected without a key")
     elif case == "untrusted-ca":
         require(
@@ -321,7 +356,7 @@ def check(binary, server, root, case, save):
         "credentials in a request body",
     )
     check_temperature(server.requests, temperature, case)
-    print(f"hosted_responses {case} passed ({len(server.requests)} POSTs)", flush=True)
+    print(f"hosted Responses {case} passed ({len(server.requests)} POSTs)", flush=True)
 
 
 if __name__ == "__main__":
@@ -334,7 +369,7 @@ if __name__ == "__main__":
         server.hosted = True
         server.tls = fixture_tls(Path(certs), host=DeepSeek.host)
         server.ca = Path(certs) / "ca.pem"
-        for case in ["repair", *STATUS, "untrusted-ca", "missing-key"]:
+        for case in ["repair", "first-names", *STATUS, "untrusted-ca", "missing-key"]:
             with tempfile.TemporaryDirectory() as temp:
                 root = Path(temp).resolve()
                 check(args.binary.resolve(), server, root, case, args.save)
