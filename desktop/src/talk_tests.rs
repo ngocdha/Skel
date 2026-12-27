@@ -145,9 +145,9 @@ fn nothing_can_be_answered_once_the_engine_is_gone() {
 #[test]
 fn a_turn_says_what_it_does() {
     let mut talk = talk();
-    assert_eq!(talk.doing(), None);
+    assert_eq!(talk.doing(0), None);
     after(&mut talk, [Event::TurnStarted]);
-    assert_eq!(talk.doing(), Some("Working"));
+    assert_eq!(talk.doing(0), Some("Working"));
     for (event, doing) in [
         (Event::Preview(Piece::Thinking("t".into())), "Thinking"),
         (Event::Usage(Usage::default()), "Thinking"),
@@ -161,14 +161,43 @@ fn a_turn_says_what_it_does() {
             "Writing a command",
         ),
         (Event::Preview(Piece::Over), "Working"),
-        (Event::Retrying("r".into()), "Trying again"),
+        (Event::Retrying(Retry::default()), "Trying again"),
         (Event::Preview(Piece::Sent), "Working"),
     ] {
         after(&mut talk, [event.clone()]);
-        assert_eq!(talk.doing(), Some(doing), "{event:?}");
+        assert_eq!(talk.doing(0), Some(doing), "{event:?}");
     }
     after(&mut talk, [Event::CompactStarted]);
-    assert_eq!(talk.doing(), Some("Making room"));
+    assert_eq!(talk.doing(0), Some("Making room"));
+}
+
+#[test]
+fn a_wait_for_the_server_runs_out() {
+    let mut talk = talk();
+    let retry = Retry {
+        cause: Cause::Busy,
+        wait_ms: Some(28_000),
+        attempt: Some(1),
+        limit: Some(4),
+        ..Retry::default()
+    };
+    after(&mut talk, [Event::TurnStarted]);
+    assert_eq!(talk.retry(2), None);
+    // What broke off is told after it, and what was used.
+    let rest = [Event::Preview(Piece::Over), Event::Usage(Usage::default())];
+    after(&mut talk, [Event::Retrying(retry.clone())]);
+    after(&mut talk, rest);
+    let left = |millis| Some((&retry, Some(Duration::from_millis(millis))));
+    assert_eq!(talk.retry(2), left(28_000));
+    assert_eq!(talk.retry(20_002), left(8_000));
+    assert_eq!(talk.doing(20_002), Some("Waiting"));
+    assert_eq!(talk.retry(99_000), left(0));
+    assert_eq!(talk.doing(99_000), Some("Trying again"));
+    after(&mut talk, [Event::Preview(Piece::Sent)]);
+    assert_eq!((talk.retry(2), talk.doing(2)), (None, Some("Working")));
+    // A turn that ends takes it along.
+    after(&mut talk, [Event::Retrying(retry), ends(End::Stopped, &[])]);
+    assert_eq!(talk.retry(2), None);
 }
 
 #[test]

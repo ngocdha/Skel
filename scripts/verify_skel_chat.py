@@ -57,6 +57,7 @@ HTTP_ERRORS = {
     "unavailable": 503,
     "rate-limited": 429,
     "spent": 429,
+    "long-wait": 429,
 }
 CASES = (
     "shell",
@@ -283,13 +284,15 @@ class ChatFixture(BaseHTTPRequestHandler):
             self.connection.recv(1)
             return
         # One 429 that says nothing of when to come back, then an answer.
-        busy = server.case == "busy-once" and len(server.requests) == 1
-        if server.case in HTTP_ERRORS or busy:
-            self.send_response(429 if busy else HTTP_ERRORS[server.case])
+        once = server.case == "busy-once" and len(server.requests) == 1
+        if server.case in HTTP_ERRORS or once:
+            self.send_response(429 if once else HTTP_ERRORS[server.case])
             if server.case == "redirect":
                 self.send_header("Location", "/v1/chat/completions")
             if server.case == "rate-limited":
                 self.send_header("Retry-After", "1")
+            if server.case == "long-wait":
+                self.send_header("Retry-After", "3600")
             self.send_header("Content-Type", "application/json")
             error = {"message": server.case}
             if server.case == "spent":
@@ -593,6 +596,14 @@ def check(cli, server, case, root):
                 "unsafe batch",
                 detail,
             )
+            failed = events[-1]["data"]
+            waits = [e["data"] for e in events if e["type"] == "request.retrying"]
+            require(
+                len(waits) == int(case in RETRIED)
+                and all((w["attempt"], w["limit"]) == (1, 1) for w in waits),
+                "retry record",
+                detail,
+            )
             if case in FAILURES:
                 (path,) = (home / "sessions").rglob("*.jsonl")
                 check_no_calls(path)
@@ -606,8 +617,17 @@ def check(cli, server, case, root):
                     return events[0]["data"]["thread_id"]
             if case == "rate-limited":
                 require(
-                    server.arrivals[1] - server.arrivals[0] >= 1,
+                    server.arrivals[1] - server.arrivals[0] >= 1
+                    and 0 < waits[0]["wait_ms"] <= 1000,
                     "ignored Retry-After",
+                    detail,
+                )
+            if case == "long-wait":
+                # More than five minutes is not slept.
+                require(
+                    ". Try again at 2" in failed["message"]
+                    and "retry limit" not in failed["message"],
+                    "long wait",
                     detail,
                 )
             if case == "unavailable":

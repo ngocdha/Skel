@@ -27,6 +27,26 @@ use crate::app::Stage;
 use crate::talk::Talk;
 use crate::words;
 
+/// Why a request is sent again and when, in the words of the terminal.
+pub fn retrying(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
+    let (retry, left) = talk.retry(app.now_ms)?;
+    // Only the reason is read out: the seconds would be read again and again.
+    let what = text(retry.what(&talk.session.route))
+        .key("retry-why")
+        .role("status")
+        .font(style::UI)
+        .color(p.text)
+        .truncate()
+        .shrink()
+        .min_w(0.0);
+    let when = text(format!("· {} · esc stops it", retry.when(left)))
+        .key("retry-when")
+        .font(style::UI)
+        .color(p.muted);
+    let line = row().key("retrying").w_full().px(4.0).gap(4.0).center_y();
+    Some(line.child(what).child(when))
+}
+
 /// What was said and is not read yet, and what cannot be said.
 pub fn waiting(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
     if app.too_long {

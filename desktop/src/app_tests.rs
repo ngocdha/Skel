@@ -9,7 +9,10 @@ use rune::Mods;
 use rune::Runtime;
 use rune_kit::diff::Side;
 use skel_events::Ask;
+use skel_events::Cause;
+use skel_events::End;
 use skel_events::Event;
+use skel_events::Retry;
 use skel_events::Session;
 use skel_events::Subject;
 
@@ -531,6 +534,41 @@ fn escape_closes_what_lies_on_top_and_stops_nothing() {
     w.waits(0.5);
     w.key(Key::Escape);
     assert_eq!(w.told(), [Request::Interrupt]);
+}
+
+#[test]
+fn a_wait_for_the_server_is_shown_and_escape_ends_it() {
+    let mut w = Window::live();
+    assert!(!w.has("retrying"));
+    let retry = |wait| {
+        Event::Retrying(Retry {
+            cause: Cause::Busy,
+            wait_ms: Some(wait),
+            attempt: Some(1),
+            limit: Some(4),
+            ..Retry::default()
+        })
+    };
+    w.happens(retry(28_000));
+    assert!(w.has("retry-why") && w.has("retry-when"));
+    let shown = w.rt.state.counted;
+    assert!(
+        shown.is_some_and(|left| (20..=28).contains(&left)),
+        "{shown:?}"
+    );
+    // The seconds go on without anything else that happens.
+    std::thread::sleep(Duration::from_millis(1_100));
+    w.waits(0.1);
+    assert!(w.rt.state.counted < shown);
+    // Also with something in the box.
+    w.types("x");
+    w.key(Key::Escape);
+    assert_eq!(w.told(), [Request::Interrupt]);
+    w.happens(Event::TurnEnded {
+        end: End::Stopped,
+        unread: vec![],
+    });
+    assert!(!w.has("retrying") && w.rt.state.counted.is_none());
 }
 
 #[test]

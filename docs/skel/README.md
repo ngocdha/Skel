@@ -93,7 +93,8 @@ Continue with `skel resume`.
 carries JSONL objects with `version` equal to 1, a `type` and a `data` object.
 Read the ID from `thread.started.data.thread_id`. The final record is
 `turn.completed`, `turn.failed`, `turn.denied` or `turn.cancelled`. A
-`request.retrying` record says that a request broke and is being sent again.
+`request.retrying` record says that a request broke and is being sent again,
+after `wait_ms` milliseconds, as retry `attempt` of at most `limit`.
 At the prompt, a failed request prints its error and asks for the next line. Startup
 errors can exit before emitting any events. Diagnostics go to stderr.
 
@@ -1177,7 +1178,8 @@ default. Only Core retries, so the two limits do not multiply. The ChatGPT and
 Claude Code routes set the limit to zero.
 
 - **The server says how long.** Skel waits as long as `Retry-After` or
-  `retry-after-ms` asks.
+  `retry-after-ms` asks, up to five minutes. If it asks for more, the turn ends
+  at once and the error says when to try again.
 - **It does not say.** After a 429, a 5xx or an overload Skel waits about 1, 2,
   4, 8, 16 and then 30 seconds, each up to a tenth shorter or longer. Four
   retries wait about 15 seconds in all. With both limits at 6 it is about a minute.
@@ -1188,6 +1190,11 @@ Claude Code routes set the limit to zero.
 - **Never sent again:** a rejected key, a bad request, a missing model, and a
   quota, plan, spend limit or balance that is used up. That includes a 402 and
   a 429 whose body names one, such as `insufficient_quota`.
+
+While Skel waits, the terminal interface and the window count down, as in
+`api.example.com is busy · trying again in 28s (1/4)`. Esc ends the wait at
+once. So do Ctrl-C, SIGTERM and SIGHUP in `skel exec`. The session is saved
+either way.
 
 The stock application keeps its own policy.
 

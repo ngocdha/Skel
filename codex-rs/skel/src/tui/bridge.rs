@@ -18,7 +18,6 @@ use codex_protocol::items::TurnItem;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ResponseItem;
-use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::Event as CoreEvent;
 use codex_protocol::protocol::ExecApprovalRequestEvent;
@@ -32,7 +31,6 @@ use codex_protocol::request_permissions::RequestPermissionsEvent;
 use codex_protocol::turn_input::NotSubmittedReason;
 use serde_json::Value;
 use skel_tui::Ask;
-use skel_tui::Cause;
 use skel_tui::Change;
 use skel_tui::Compacted;
 use skel_tui::Edit;
@@ -44,6 +42,8 @@ use skel_tui::Request;
 use skel_tui::Subject;
 use skel_tui::Tool;
 use skel_tui::Usage;
+
+use crate::failure;
 
 /// What an approval's answer goes to.
 #[derive(Clone, Debug)]
@@ -579,11 +579,7 @@ impl Bridge {
                 }
             }
             EventMsg::StreamError(e) => {
-                let mut why = e.message;
-                if let Some(details) = e.additional_details {
-                    why = format!("{why}: {details}");
-                }
-                self.show(Event::Retrying(why));
+                self.show(Event::Retrying(failure::retry(e)));
             }
             // The session says it at its start, and what to do about it.
             EventMsg::Warning(e) if e.message.starts_with("Model metadata for ") => {}
@@ -785,8 +781,8 @@ impl Bridge {
 
     fn fail(&mut self, error: ErrorEvent) {
         if self.failure.as_ref() != Some(&error.message) {
-            let text = server_words(&error.message);
-            let cause = cause(error.codex_error_info.as_ref());
+            let text = failure::server_words(&error.message);
+            let cause = failure::cause(error.codex_error_info.as_ref());
             self.show(Event::Error { text, cause });
         }
         self.failure = Some(error.message);
@@ -929,59 +925,6 @@ impl Bridge {
             });
             self.show(Event::Finished { id, finish });
         }
-    }
-}
-
-/// What a server said, out of the JSON it said it in: Core passes the body of a refusal on whole.
-fn server_words(message: &str) -> String {
-    let body: Option<Value> = serde_json::from_str(message).ok();
-    let said = body
-        .as_ref()
-        .and_then(|body| body.pointer("/error/message")?.as_str());
-    match said.unwrap_or(message).trim() {
-        "" | "{}" => "the server refused the request and did not say why".into(),
-        said => said.to_string(),
-    }
-}
-
-/// What can be done about a failure, by how Core sorts it. A 403 can mean a region, a policy or the
-/// key, and a wrong hint would be worse than none.
-fn cause(info: Option<&CodexErrorInfo>) -> Cause {
-    use CodexErrorInfo as Info;
-    match info {
-        Some(info) if info.is_usage_limit() => Cause::Spent,
-        Some(Info::ContextWindowExceeded) => Cause::Full,
-        Some(Info::ModelNotFound) => Cause::Model,
-        Some(Info::Unauthorized) => Cause::Key,
-        Some(
-            Info::RateLimitExceeded
-            | Info::ServerOverloaded
-            | Info::FlexUnavailable
-            | Info::PolicyCapacityUnavailable,
-        ) => Cause::Busy,
-        Some(Info::InternalServerError) => Cause::Broke,
-        Some(Info::HttpConnectionFailed {
-            http_status_code: None,
-        }) => Cause::NoAnswer,
-        Some(
-            Info::HttpConnectionFailed {
-                http_status_code: Some(status),
-            }
-            | Info::ResponseStreamConnectionFailed {
-                http_status_code: Some(status),
-            }
-            | Info::ResponseTooManyFailedAttempts {
-                http_status_code: Some(status),
-            },
-        ) => match status {
-            401 => Cause::Key,
-            402 => Cause::Spent,
-            404 => Cause::Model,
-            500 => Cause::Broke,
-            408 | 429 | 501..=599 => Cause::Busy,
-            _ => Cause::Other,
-        },
-        _ => Cause::Other,
     }
 }
 
@@ -1428,36 +1371,6 @@ mod tests {
         );
         let stdin = shown_facts(json!({"kind": "write_stdin"}));
         assert_eq!(stdin, [("kind".into(), "write_stdin".into())]);
-    }
-
-    #[test]
-    fn a_failure_is_sorted_by_what_can_be_done_about_it() {
-        let http = |status| CodexErrorInfo::HttpConnectionFailed {
-            http_status_code: status,
-        };
-        for (info, expected) in [
-            (http(None), Cause::NoAnswer),
-            (http(Some(401)), Cause::Key),
-            (CodexErrorInfo::Unauthorized, Cause::Key),
-            (http(Some(402)), Cause::Spent),
-            (CodexErrorInfo::UsageLimitExceeded, Cause::Spent),
-            (http(Some(404)), Cause::Model),
-            (http(Some(500)), Cause::Broke),
-            (CodexErrorInfo::InternalServerError, Cause::Broke),
-            (http(Some(503)), Cause::Busy),
-            (CodexErrorInfo::ServerOverloaded, Cause::Busy),
-            (CodexErrorInfo::ContextWindowExceeded, Cause::Full),
-            // It can mean a region, a policy or the key.
-            (http(Some(403)), Cause::Other),
-            (CodexErrorInfo::Other, Cause::Other),
-        ] {
-            assert_eq!(cause(Some(&info)), expected, "{info:?}");
-        }
-        assert_eq!(cause(None), Cause::Other);
-        let body = r#"{"error":{"message":"No such luck."}}"#;
-        assert_eq!(server_words(body), "No such luck.");
-        assert_eq!(server_words("plain"), "plain");
-        assert!(server_words("{}").contains("did not say why"));
     }
 
     fn shown(bridge: &mut Bridge) -> Vec<Event> {

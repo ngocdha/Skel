@@ -360,13 +360,7 @@ pub(crate) fn duration(took: Duration) -> String {
 }
 
 /// Whole `seconds` as they count up: `12s`, `3m 08s`, `1h 02m`.
-pub(crate) fn clock(seconds: u64) -> String {
-    match seconds {
-        0..60 => format!("{seconds}s"),
-        60..3_600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
-        _ => format!("{}h {:02}m", seconds / 3_600, seconds / 60 % 60),
-    }
-}
+pub(crate) use skel_events::clock;
 
 #[cfg(test)]
 mod tests {

@@ -34,13 +34,12 @@ checked entry by entry against the code afterwards.
 - **Failures** with what to do next, for a key, a server that does not answer or
   that broke, a missing model, a used-up plan, a busy server and a full context.
 - **The text of a compaction's summary**, behind Ctrl+O.
+- **The wait for a busy server** (`retry-progress`), counted down.
 
 ## What was left out
 
 - **`turn-diff`**: each change is drawn as it is made, and `git diff` after
   Ctrl+Z also has what commands changed.
-- **`retry-progress`**: Core does not pass on how long it waits before it sends a
-  request again. The retry itself is shown, and counted under the turn.
 - **`model-saw-cut-output` and `saved-full-output`**: the model is told both, and
   a line about it under every long output would be read by nobody.
 

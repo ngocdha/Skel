@@ -18,6 +18,7 @@ use crate::Event;
 use crate::Finish;
 use crate::Piece;
 use crate::Request;
+use crate::Retry;
 use crate::Said;
 use crate::Session;
 use crate::Subject;
@@ -158,7 +159,8 @@ pub(crate) struct App {
     thought_took: Option<Duration>,
     pub(crate) thought: Option<Thought>,
     pub(crate) answer: Option<Answer>,
-    pub(crate) retrying: Option<String>,
+    /// The request is sent again, and at that time where the engine says when.
+    pub(crate) retrying: Option<(Retry, Option<Instant>)>,
     pub(crate) compacting: bool,
     /// Said to the turn running, and not read by it yet; and kept for after it.
     /// How long cards have waited for the person in all, and since when one waits now.
@@ -696,11 +698,13 @@ impl App {
                 self.compacting = false;
                 self.push_compacted(how, summary);
             }
-            Event::Retrying(why) => {
+            Event::Retrying(retry) => {
                 // It is written again from its start.
                 self.preview = None;
                 self.tell_answered();
-                self.retrying = Some(why);
+                let wait = retry.wait_ms.map(Duration::from_millis);
+                let until = wait.and_then(|wait| now.checked_add(wait));
+                self.retrying = Some((retry, until));
                 if let Some(turn) = &mut self.turn {
                     turn.retries += 1;
                 }

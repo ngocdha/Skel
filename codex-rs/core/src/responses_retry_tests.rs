@@ -1,4 +1,5 @@
 use super::BUSY_MAX_WAIT;
+use super::MAX_SERVER_WAIT;
 use super::ResponsesStreamRequest;
 use super::ResponsesStreamRetryState;
 use super::busy_delay;
@@ -26,6 +27,7 @@ use codex_protocol::error::RetryLimitReachedError;
 use codex_protocol::error::SpendLimitScope;
 use codex_protocol::error::UnexpectedResponseError;
 use codex_protocol::error::UsageLimitReachedError;
+use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::Event;
 use codex_protocol::protocol::EventMsg;
 use http::StatusCode;
@@ -641,4 +643,113 @@ async fn a_final_error_of_a_busy_server_names_the_time_it_gave() {
         named(&status(401, "bad key").with_retry_after(advice)),
         refused.to_string()
     );
+}
+
+/// A server may ask Skel to wait five minutes and no longer. Past that the turn ends at once,
+/// with the time to try again, whatever is left of the retry limit.
+#[tokio::test]
+async fn a_wait_of_more_than_five_minutes_ends_the_turn_on_skel_routes() {
+    assert_eq!(MAX_SERVER_WAIT, Duration::from_mins(5));
+    let asked = |make: fn() -> CodexErr, wait: Duration| {
+        tokio::time::pause();
+        let advice = RetryAfter::from_delay(wait).expect("deadline");
+        tokio::time::resume();
+        make().with_retry_after(advice)
+    };
+    let busy: Vec<fn() -> CodexErr> = vec![
+        too_many_requests,
+        || status(503, "maintenance"),
+        || CodexErr::ServerOverloaded,
+        || CodexErr::Stream("closed early".into()),
+    ];
+    for route in SKEL_ROUTES {
+        for make in &busy {
+            let err = asked(*make, MAX_SERVER_WAIT + Duration::from_secs(1));
+            let name = err.to_string();
+            let tried = tried(Some(route), /*limit*/ 4, /*retries*/ 0, err).await;
+            let err = tried.result.expect_err("a wait this long is not slept");
+            assert!(tried.waited.is_zero(), "{route:?} waited for: {name}");
+            assert!(tried.events.is_empty(), "{route:?} said {:?}", tried.events);
+            let event = terminal_error_event(&tried.turn, &err, /*message_prefix*/ None);
+            assert!(
+                event.message.contains(". Try again at 2"),
+                "{}",
+                event.message
+            );
+            assert!(!event.message.contains("retry limit"), "{}", event.message);
+        }
+    }
+    // Five minutes exactly are still waited for.
+    let route = Some(ValidatedRoute::HostedChat);
+    let err = asked(too_many_requests, MAX_SERVER_WAIT);
+    let slept = tried(route, /*limit*/ 4, /*retries*/ 0, err).await;
+    assert!(slept.result.is_ok());
+    let nearly = MAX_SERVER_WAIT - Duration::from_secs(1);
+    assert!(slept.waited > nearly && slept.waited <= MAX_SERVER_WAIT + Duration::from_millis(1));
+    // Stock Codex still does as the server says.
+    let err = asked(too_many_requests, Duration::from_hours(1));
+    let stock = tried(
+        /*route*/ None, /*limit*/ 4, /*retries*/ 0, err,
+    )
+    .await;
+    assert!(stock.result.is_ok());
+    assert!(stock.waited > Duration::from_mins(59));
+}
+
+/// Skel's routes say how long the wait is, which retry this is and how many there may be.
+#[tokio::test]
+async fn the_retry_notice_carries_the_wait_on_skel_routes() {
+    let notice = |tried: &Tried| match tried.events.as_slice() {
+        [EventMsg::StreamError(notice)] => notice.clone(),
+        other => panic!("one notice, not {other:?}"),
+    };
+    let route = Some(ValidatedRoute::HostedResponses);
+    let third = tried(
+        route,
+        /*limit*/ 4,
+        /*retries*/ 2,
+        status(503, "busy"),
+    )
+    .await;
+    let said = notice(&third);
+    let wait = said.retry_delay_ms.expect("a wait");
+    assert!((3600..=4400).contains(&wait), "{wait}");
+    // The paused clock counts whole milliseconds.
+    assert!((third.waited.as_millis() as u64).abs_diff(wait) <= 2);
+    assert_eq!((said.retry_attempt, said.retry_limit), (Some(3), Some(4)));
+    assert_eq!(
+        said.codex_error_info,
+        Some(CodexErrorInfo::HttpConnectionFailed {
+            http_status_code: Some(503)
+        })
+    );
+
+    tokio::time::pause();
+    let advice = RetryAfter::from_delay(Duration::from_secs(7)).expect("deadline");
+    tokio::time::resume();
+    let err = too_many_requests().with_retry_after(advice);
+    let asked = tried(route, /*limit*/ 4, /*retries*/ 0, err).await;
+    let said = notice(&asked);
+    let wait = said.retry_delay_ms.expect("a wait");
+    assert!((6000..=7000).contains(&wait), "{wait}");
+    assert_eq!((said.retry_attempt, said.retry_limit), (Some(1), Some(4)));
+
+    // Stock Codex says what it said before.
+    let unavailable = status(503, "busy");
+    let stock = tried(
+        /*route*/ None,
+        /*limit*/ 4,
+        /*retries*/ 1,
+        unavailable,
+    )
+    .await;
+    let said = notice(&stock);
+    assert_eq!(
+        (said.retry_delay_ms, said.retry_attempt, said.retry_limit),
+        (None, None, None)
+    );
+    assert!(matches!(
+        said.codex_error_info,
+        Some(CodexErrorInfo::ResponseStreamDisconnected { .. })
+    ));
 }

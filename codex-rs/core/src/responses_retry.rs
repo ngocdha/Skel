@@ -12,6 +12,7 @@ use crate::context::ContextualUserFragment;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
+use chrono::DateTime;
 use chrono::DurationRound;
 use chrono::TimeDelta;
 use chrono::Utc;
@@ -43,6 +44,10 @@ const MAX_POST_TURN_REMOTE_COMPACTION_RETRIES: u64 = 2;
 const BUSY_FIRST_WAIT: Duration = Duration::from_secs(1);
 /// The longest of those waits.
 const BUSY_MAX_WAIT: Duration = Duration::from_secs(30);
+/// The longest wait a server may ask for on Skel's validated routes. A `Retry-After` beyond it
+/// is not slept: the turn ends at once and says when to try again. Five minutes still covers a
+/// rate-limit window that resets every minute, and an hour's wait should not look like work.
+pub(crate) const MAX_SERVER_WAIT: Duration = Duration::from_secs(5 * 60);
 
 /// How often a step's request had been sent again when one of Skel's routes gave it up. The
 /// turn keeps this for the words of its error.
@@ -69,9 +74,7 @@ pub(crate) fn terminal_error_event(
     {
         // This message is replayed on resume, so keep the deadline independent of display time.
         if let Some(retry_at) = retry_time(err) {
-            error_event
-                .message
-                .push_str(&format!(". Try again at {retry_at}."));
+            error_event.message.push_str(&try_again_at(retry_at));
         } else {
             error_event.message.push_str(RETRY_LATER);
         }
@@ -83,12 +86,18 @@ const RETRY_LATER: &str =
     ". Try again later. If this keeps happening, check your provider's rate limits.";
 
 /// When the server said to come back, if that is still ahead, to the second above it.
-fn retry_time(err: &CodexErr) -> Option<String> {
+fn retry_time(err: &CodexErr) -> Option<DateTime<Utc>> {
     let delay = err.server_retry_delay().filter(|delay| !delay.is_zero())?;
     let delay = TimeDelta::from_std(delay).ok()?;
     let deadline = Utc::now().checked_add_signed(delay)?;
-    let deadline = deadline.duration_round_up(TimeDelta::seconds(1)).ok()?;
-    Some(deadline.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+    deadline.duration_round_up(TimeDelta::seconds(1)).ok()
+}
+
+fn try_again_at(retry_at: DateTime<Utc>) -> String {
+    format!(
+        ". Try again at {}.",
+        retry_at.format("%Y-%m-%d %H:%M:%S UTC")
+    )
 }
 
 /// The error that ends a turn on one of Skel's routes. A 429 is said as the status it is, with
@@ -116,11 +125,10 @@ fn validated_route_error_event(
     if let Some(prefix) = message_prefix {
         error_event.message = format!("{prefix}: {}", error_event.message);
     }
-    if is_busy(err) {
+    // A stream can carry the advice too. A refusal is final whenever the server says to come back.
+    if is_busy(err) || matches!(err.details(), CodexErrorDetails::Stream(_)) {
         if let Some(retry_at) = retry_time(err) {
-            error_event
-                .message
-                .push_str(&format!(". Try again at {retry_at}."));
+            error_event.message.push_str(&try_again_at(retry_at));
         } else if too_many {
             error_event.message.push_str(RETRY_LATER);
         }
@@ -261,6 +269,11 @@ pub(crate) async fn handle_response_stream_error(
         err.retry_delay(retry_count)
     };
     let Some(delay) = delay else {
+        if validated {
+            turn_context
+                .extension_data
+                .insert(Retried(retry_state.retries));
+        }
         return Err(err);
     };
     let retry_after = err.retry_after();
@@ -338,6 +351,12 @@ pub(crate) async fn handle_response_stream_error(
                     message: format!("Reconnecting... {retry_count}/{max_retries}"),
                     codex_error_info: Some(err.to_codex_protocol_error()),
                     additional_details: Some(said(&err)),
+                    // What is left of the server's wait, or the local one that starts now.
+                    retry_delay_ms: Some(
+                        err.server_retry_delay().unwrap_or(delay).as_millis() as u64
+                    ),
+                    retry_attempt: Some(retry_count),
+                    retry_limit: Some(max_retries),
                 }),
             )
             .await;
@@ -349,6 +368,9 @@ pub(crate) async fn handle_response_stream_error(
                     message: format!("Reconnecting... {retry_count}/{max_retries}"),
                     codex_error_info: Some(err.to_codex_protocol_error()),
                     additional_details: Some(err.to_string()),
+                    retry_delay_ms: None,
+                    retry_attempt: None,
+                    retry_limit: None,
                 }),
             )
             .await;
@@ -390,11 +412,15 @@ pub(crate) async fn handle_response_stream_error(
 ///
 /// The stock backoff starts at 200 ms, which suits a dropped stream and outlasts no overload. A
 /// busy server that gave no delay gets the slower [`busy_delay`]. Other errors keep the stock one.
+///
+/// A server may ask for at most [`MAX_SERVER_WAIT`]. A longer wait ends the turn.
 fn validated_route_delay(err: &CodexErr, retry_count: u64) -> Option<Duration> {
     if err.retry_after().is_none() && is_busy(err) {
         return Some(busy_delay(retry_count));
     }
-    err.retry_delay(retry_count)
+    let delay = err.retry_delay(retry_count)?;
+    let asked = err.server_retry_delay().unwrap_or_default();
+    (asked <= MAX_SERVER_WAIT).then_some(delay)
 }
 
 /// About 1, 2, 4, 8, 16 and then 30 seconds for the first and later retries, each up to a tenth

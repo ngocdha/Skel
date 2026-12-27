@@ -6,6 +6,7 @@ mod counters;
 #[cfg_attr(not(unix), path = "detach_other.rs")]
 mod detach;
 mod effort;
+mod failure;
 mod preview;
 mod prompt;
 mod read;
