@@ -9,10 +9,11 @@ const POLLER: &str = "{{POLLER}}";
 const WAIT_COMMAND: &str = "`wait_command` waits for a running command by its session ID. It can also send the command input or stop it. A command that exits but leaves processes running, such as a server started with `&`, also gives a session ID; stop it with `wait_command` when you no longer need it.";
 const WRITE_STDIN: &str = "`write_stdin` polls a running command by its session ID. It can also send the command input, or interrupt it with `\\u0003` in `chars`.";
 const UNATTENDED: &str = "No one will answer questions during this run. Do not ask; finish the task, verify it and summarize.";
+const ATTENDED: &str = "- If the task needs something the sandbox blocks, such as the network, and your approval rules let you ask, request approval for the command. Do not just say that it cannot be done.";
 
 /// The prompt for these settings. Under `skel_tools` the poller is
-/// `wait_command`. An unattended run, with no one at a terminal, gets one
-/// more line.
+/// `wait_command`. The last line depends on whether someone is there to
+/// approve a command, or this is an unattended run.
 pub(crate) fn render(skel_tools: bool, unattended: bool) -> String {
     let poller = if skel_tools {
         WAIT_COMMAND
@@ -22,9 +23,9 @@ pub(crate) fn render(skel_tools: bool, unattended: bool) -> String {
     let mut text = TEMPLATE.replace(POLLER, poller);
     if unattended {
         text.push('\n');
-        text.push_str(UNATTENDED);
-        text.push('\n');
     }
+    text.push_str(if unattended { UNATTENDED } else { ATTENDED });
+    text.push('\n');
     text
 }
 
@@ -118,9 +119,12 @@ mod tests {
     }
 
     #[test]
-    fn only_an_unattended_run_is_told_no_one_will_answer() {
-        assert!(render(true, true).contains(UNATTENDED));
-        assert!(!render(true, false).contains("No one will answer"));
+    fn the_last_line_depends_on_whether_someone_is_there() {
+        let (alone, attended) = (render(true, true), render(true, false));
+        assert!(alone.ends_with(&format!("\n\n{UNATTENDED}\n")) && !alone.contains(ATTENDED));
+        // One more of the rules, so no empty line comes before it.
+        assert!(attended.ends_with(&format!("ran it.\n{ATTENDED}\n")));
+        assert!(!attended.contains(UNATTENDED));
     }
 
     #[test]
@@ -142,7 +146,9 @@ mod tests {
     fn the_prompt_stays_short() {
         // About four bytes a token. oppi's prompt and tools come to about 820
         // tokens; this is the prompt alone, a reference rather than a gate.
-        let bytes = render(true, true).len();
-        assert!(bytes < 3_200, "{bytes} bytes");
+        for unattended in [true, false] {
+            let bytes = render(true, unattended).len();
+            assert!(bytes < 3_200, "{bytes} bytes");
+        }
     }
 }
