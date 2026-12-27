@@ -5,9 +5,11 @@ mod app;
 mod card;
 mod changes;
 mod demo;
+mod drafts;
 mod engine;
 mod feed;
 mod keys;
+mod notes;
 mod prefs;
 mod talk;
 mod theme;
@@ -108,9 +110,31 @@ fn main() -> std::process::ExitCode {
     let demo = args.demo;
     if let Some((shown, coming)) = demo {
         state.show_demo(shown, coming);
+    } else {
+        state.alert = Some(Box::new(alert));
     }
-    window(state, demo.is_none()).run();
+    let window = window(state, demo.is_none());
+    let handle = window.handle();
+    let _ = rune_notify::register(&rune_notify::Identity::new(ID, "Skel"));
+    rune_notify::on_click(move |click| match click.activation_token() {
+        Some(token) => handle.activate(token),
+        None => handle.focus(),
+    });
+    window.run();
     std::process::ExitCode::SUCCESS
+}
+
+/// Shows the person an alert on their desktop. A new one takes the place of the last, and `None`
+/// takes that back.
+fn alert(what: Option<(skel_events::Alert, String)>) {
+    const ALERT: &str = "skel";
+    match what {
+        Some((alert, folder)) => {
+            let own = rune_notify::Notification::new(ALERT, alert.words());
+            rune_notify::post(&own.body(folder));
+        }
+        None => rune_notify::remove(&[ALERT]),
+    }
 }
 
 /// The words that OpenCode's widgets bring are English, as Skel's own are.

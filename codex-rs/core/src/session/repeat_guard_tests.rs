@@ -1,0 +1,126 @@
+use super::RepeatGuard;
+use super::fingerprint;
+use super::waits;
+use codex_protocol::models::ResponseItem;
+use pretty_assertions::assert_eq;
+
+fn output(text: &str) -> ResponseItem {
+    serde_json::from_value(serde_json::json!({
+        "type": "function_call_output", "call_id": "a", "output": text
+    }))
+    .unwrap()
+}
+
+/// Makes the calls, each with its result, and says of each what the guard did:
+/// nothing, `w`arned or `r`efused.
+fn made(guard: &mut RepeatGuard, calls: &[(&str, &str)]) -> String {
+    calls
+        .iter()
+        .map(|(call, result)| {
+            if guard.refuse(call).is_some() {
+                'r'
+            } else if guard.note((*call).to_string(), &output(result)).is_some() {
+                'w'
+            } else {
+                '.'
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn the_third_time_warns_and_the_sixth_is_refused() {
+    let mut guard = RepeatGuard::default();
+    assert_eq!(made(&mut guard, &[("test", "ok"); 8]), "..wwwrrr");
+    // Something else runs, and after it the same call does again.
+    assert_eq!(made(&mut guard, &[("read", "text"), ("test", "ok")]), "..");
+}
+
+#[test]
+fn a_round_of_several_calls_is_a_loop_too() {
+    let round = [("a", "1"), ("b", "2"), ("c", "3")];
+    let mut guard = RepeatGuard::default();
+    assert_eq!(made(&mut guard, &round.repeat(6)), "........wwwwwwwrrr");
+    let long: Vec<String> = (0..9).map(|n| n.to_string()).collect();
+    let long: Vec<_> = long.iter().map(|call| (call.as_str(), "x")).collect();
+    // More than the guard takes for one round.
+    let told = made(&mut RepeatGuard::default(), &long.repeat(7));
+    assert_eq!(told, ".".repeat(63));
+    let told = made(&mut RepeatGuard::default(), &long[..8].repeat(6));
+    assert!(told.ends_with(&"r".repeat(8)), "{told}");
+}
+
+#[test]
+fn another_result_or_a_change_between_is_no_loop() {
+    let results: Vec<String> = (0..12).map(|n| format!("{n} left")).collect();
+    let calls: Vec<_> = results.iter().map(|own| ("count", own.as_str())).collect();
+    assert_eq!(made(&mut RepeatGuard::default(), &calls), ".".repeat(12));
+
+    // The test fails the same way after each edit by a command.
+    let edits: Vec<String> = (0..8).map(|n| format!("sed {n}")).collect();
+    let calls: Vec<_> = edits
+        .iter()
+        .flat_map(|edit| [(edit.as_str(), ""), ("test", "failed")])
+        .collect();
+    assert_eq!(made(&mut RepeatGuard::default(), &calls), ".".repeat(16));
+
+    let mut guard = RepeatGuard::default();
+    for _ in 0..8 {
+        assert_eq!(made(&mut guard, &[("test", "failed"); 2]), "..");
+        guard.changed();
+    }
+}
+
+#[test]
+fn how_long_it_took_makes_no_other_result() {
+    let same = |one: &str, other: &str| fingerprint(&output(one)) == fingerprint(&output(other));
+    assert!(same(
+        "Chunk ID: a1b2c3\nWall time: 0.0123 seconds\n5 passed in 0.02s",
+        "Chunk ID: d4e5f6\nWall time: 1.5000 seconds\n5 passed in 1.31s"
+    ));
+    assert!(!same("5 passed in 0.02s", "6 passed in 0.02s"));
+    assert!(!same("1 item", "2 items"));
+}
+
+#[test]
+fn waiting_is_no_loop() {
+    assert!(waits("wait_command", "{}"));
+    assert!(waits(
+        "exec_command",
+        r#"{"cmd":"sleep 30 && gh run view 1"}"#
+    ));
+    assert!(waits(
+        "exec_command",
+        r#"{"cmd":"while true; do sleep 1; done"}"#
+    ));
+    assert!(!waits("exec_command", r#"{"cmd":"cat docs/sleep.md"}"#));
+    assert!(!waits("exec_command", r#"{"cmd":"tr"#));
+    assert!(!waits("read", r#"{"path":"sleep"}"#));
+}
+
+#[test]
+fn the_turn_stops_once_refusing_does_not_help() {
+    let mut guard = RepeatGuard::default();
+    assert_eq!([(); 3].map(|()| guard.step(1, 1)), [false, false, true]);
+
+    // One call that runs between the refused ones is no way around it.
+    let mut guard = RepeatGuard::default();
+    let steps = [1, 0, 1, 0, 1, 0, 1];
+    assert_eq!(
+        steps.map(|refused| guard.step(1, refused)),
+        [false, false, false, false, false, false, true]
+    );
+
+    // Two of them are.
+    let mut guard = RepeatGuard::default();
+    for _ in 0..5 {
+        assert!(
+            ![1, 0, 0]
+                .map(|refused| guard.step(1, refused))
+                .contains(&true)
+        );
+    }
+    // A step in which some calls ran is not refused as a whole.
+    let mut guard = RepeatGuard::default();
+    assert_eq!([(); 3].map(|()| guard.step(2, 1)), [false; 3]);
+}

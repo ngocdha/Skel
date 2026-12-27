@@ -15,7 +15,7 @@ The archive holds `skel`, `skel-desktop`, the desktop entry, the icon and the li
 needs Rust and a C compiler, and about 9 GB of memory. `~/.local/bin` has to be on the `PATH` of
 your desktop session for the entry to work. To remove it, delete `skel-desktop` from
 `~/.local/bin`, `~/.local/share/applications` and `~/.local/share/icons/hicolor`, and
-`~/.config/skel-desktop.json`.
+`~/.config/skel-desktop.json` and `~/.local/state/skel-desktop-drafts.json`.
 
 It is tested on Wayland with a Vulkan driver. Rune also has X11 and drawing on the processor, which
 nobody has tried with it yet.
@@ -31,7 +31,7 @@ logins are kept.
 | --- | --- |
 | Enter, Shift+Enter | send, or begin a new line |
 | Esc | stop the turn, or say no to a question |
-| ↑ ↓ | earlier messages; the first ↑ takes back one that was not sent yet |
+| ↑ ↓ | earlier messages, also from other sessions in this folder; the first ↑ takes back one that was not sent yet |
 | 1 to 4, or arrows and Enter | answer a question, while its card has the keys |
 | Page Up, Page Down | read on in a question |
 | Ctrl+N, Ctrl+B, Ctrl+D | new session, list of sessions, changes |
@@ -41,6 +41,14 @@ logins are kept.
   An answer counts half a second after the question was on the screen, and a yes only once you have
   scrolled through all of it. If you are writing a message, the keys stay with that. Click an answer,
   or press Esc to say no.
+- **Comments on changes.** Point at a line in the changes and click its `+`. To comment on several
+  lines, mark their numbers first. The comments wait until you send them, and go out as one message
+  with the lines they are about.
+- **Notifications** come when Skel needs you, is done or stopped on an error, while the window does
+  not have the focus. They name the folder and nothing else. The settings are the
+  terminal's: `notifications` and `notification_condition` under `[tui]`. Your `alert_command` is
+  not run.
+- **Drafts.** What you wrote and did not send, comments too, comes back with its session.
 - **Links** in an answer show their whole address and ask before they open.
 - **Closing the window** stops the turn and its commands, and saves the session. It asks first if
   something runs, and waits for your answer even if that ends meanwhile.
@@ -50,11 +58,13 @@ logins are kept.
   terminal. It never sees a credential. For each session you confirm that paid usage is off, and
   every [check of the engine](README.md#never-spend-claude-credits) stays.
 
-What it remembers is in `~/.config/skel-desktop.json`: the theme, the last folder and profile.
+What it remembers is in `~/.config/skel-desktop.json`: the theme, the last folder and profile. The
+24 newest drafts are in `~/.local/state/skel-desktop-drafts.json`, for you alone, unless
+`persistence` under `[history]` is `"none"`.
 
 ## Not in the window
 
-`@` file names, `/` commands (it says so and sends nothing), images, search in earlier messages, desktop notifications,
+`@` file names, `/` commands (it says so and sends nothing), images, search in earlier messages,
 `--detachable`, `--ssh`, `--worktree`, `--codex-defaults` and sessions of a profile that was not
 recorded. Use the terminal interface for those.
 
@@ -70,7 +80,8 @@ python3 scripts/measure_desktop.py desktop/target/release/skel-desktop codex-rs/
 ```
 
 `verify_desktop.py` clicks and types in the real window against a loopback model. It opens on a
-display of its own, which takes `kwin_wayland` and `dbus-run-session`, so CI does not run it. With
+display of its own, which takes `kwin_wayland` and `dbus-run-session`, so CI does not run it. The
+notification is checked where PyGObject is installed. With
 `--claude` it takes a [fixture build](README.md#check-it-offline) and shows every state of an account.
 
 Measured on 27 December 2026 on an AMD graphics card (memory is Pss, in MB):
@@ -92,6 +103,7 @@ crates, unpatched, on the [Rune](https://github.com/anomalyco/rune) revision of 
 | --- | --- |
 | `session-view`, `opencode-code-view`, `opencode-ui`, `opencode-kit`, `opencode-i18n` | The parts above. `opencode-kit` brings an HTTP client, which nothing here starts. |
 | `rune`, `rune-kit`, `rune-knobs`, `rune-theme-opencode` | The toolkit they are written for, its controls and fonts |
+| `rune-notify` | Notifications by D-Bus. It takes only crates of Rune that were there before. |
 | `libc` | Signals, and a limit on glibc's heaps |
 | `serde_json` | The transcript's own format |
 | `ring`, `zstd` (C) | Only through `opencode-kit`'s HTTP client. They go when it has a feature to leave that out. |

@@ -25,7 +25,7 @@ struct Seat(String, String);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unfit {
     SignedOut,
-    /// Not a Team seat of Claude's own login, or one with a key.
+    /// Not a plan of Claude's own login, or one with a key.
     WrongAccount,
     /// Paid usage is on for the seat.
     CreditsOn,
@@ -33,7 +33,7 @@ pub enum Unfit {
 
 impl std::fmt::Display for Unfit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("expected first-party Claude Team login without key or extra usage")
+        f.write_str("expected first-party Claude login without key or extra usage")
     }
 }
 
@@ -47,7 +47,7 @@ impl Unfit {
             Self::SignedOut
         } else if status["apiProvider"] == "firstParty"
             && status["authMethod"] == "claude.ai"
-            && status["subscriptionType"] == "team"
+            && has_plan(&status["subscriptionType"])
             && status["apiKeySource"].is_null()
             && !(credits.is_null() || *credits == false)
         {
@@ -58,12 +58,19 @@ impl Unfit {
     }
 }
 
+/// Whether Claude Code names a plan, whichever it is.
+pub(crate) fn has_plan(subscription: &Value) -> bool {
+    subscription
+        .as_str()
+        .is_some_and(|plan| !plan.trim().is_empty())
+}
+
 fn seat(status: &Value) -> Result<Seat> {
     ensure!(
         status["loggedIn"] == true
             && status["apiProvider"] == "firstParty"
             && status["authMethod"] == "claude.ai"
-            && status["subscriptionType"] == "team"
+            && has_plan(&status["subscriptionType"])
             && status["apiKeySource"].is_null()
             && status.get("expired").is_none_or(|v| v == false)
             && (status["extraUsageEnabled"].is_null() || status["extraUsageEnabled"] == false),
@@ -77,37 +84,6 @@ fn seat(status: &Value) -> Result<Seat> {
             .ok_or_else(|| anyhow::anyhow!("missing account identity"))
     };
     Ok(Seat(field("orgId")?, field("email")?))
-}
-
-fn conflict(name: &str) -> bool {
-    let name = name.to_ascii_uppercase();
-    [
-        "ANTHROPIC_",
-        "CLAUDE_",
-        "AWS_",
-        "BEDROCK_",
-        "GOOGLE_",
-        "VERTEX_",
-        "AZURE_",
-        "FOUNDRY_",
-        "OPENAI_",
-    ]
-    .iter()
-    .any(|prefix| name.starts_with(prefix))
-        || name.ends_with("_PROXY")
-        || name.ends_with("_API_KEY")
-}
-
-/// How the refusal of an environment begins. The names of its variables follow, never a value.
-pub const ENVIRONMENT: &str = "conflicting provider or proxy environment";
-
-fn conflicts(names: impl Iterator<Item = String>) -> Option<String> {
-    let mut found: Vec<_> = names
-        .filter(|name| conflict(name))
-        .map(|name| name.escape_default().to_string())
-        .collect();
-    found.sort();
-    (!found.is_empty()).then(|| found.join(", "))
 }
 
 const POLICY: &str = "cc-plugin-sec-default@builtin";
@@ -219,24 +195,20 @@ pub struct Team {
 }
 
 impl Team {
-    // Only called by the explicit, per-run overage attestation in main.
-    pub fn check_environment() -> Result<()> {
-        let names = env::vars_os().map(|(key, _)| key.to_string_lossy().into_owned());
-        match conflicts(names) {
-            Some(found) => anyhow::bail!("{ENVIRONMENT}: {found}"),
-            None => Ok(()),
-        }
-    }
-
     pub fn new() -> Result<Self> {
-        Self::check_environment()?;
+        // The CLI starts with an environment of its own, so a provider's key or a proxy in this
+        // one never reaches it. Neither would another place for its login.
+        ensure!(
+            env::var_os("CLAUDE_CONFIG_DIR").is_none(),
+            "another Claude folder"
+        );
         let home =
             PathBuf::from(env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("missing home"))?);
         let binary = home.join(".local/share/claude/versions").join(VERSION);
+        // `~/.local/bin/claude` may already name a later one. Only this one is run.
         ensure!(
-            home.is_absolute()
-                && binary.canonicalize()? == home.join(".local/bin/claude").canonicalize()?,
-            "Claude version link changed"
+            home.is_absolute() && binary.canonicalize().is_ok_and(|found| found.is_file()),
+            "Claude version is not installed"
         );
         Ok(Self {
             source: Source::Installed(binary),
@@ -360,15 +332,6 @@ impl Team {
         step: usize,
         stop: &AtomicBool,
     ) -> Result<(Command, Policy)> {
-        if let Source::Installed(binary) = &self.source {
-            let home =
-                PathBuf::from(env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("missing home"))?);
-            ensure!(
-                binary.canonicalize()? == *binary
-                    && home.join(".local/bin/claude").canonicalize()? == *binary,
-                "Claude version link changed"
-            );
-        }
         let check = |args: &[&str]| {
             process::run(
                 self.cli(cwd, step).args(args),
@@ -476,11 +439,16 @@ mod tests {
         let ok = json!({"loggedIn":true,"apiProvider":"firstParty","authMethod":"claude.ai",
             "subscriptionType":"team","orgId":"fixture","email":"test@example.invalid"});
         let seat1 = seat(&ok).unwrap();
+        for plan in ["pro", "max", "enterprise"] {
+            let mut other = ok.clone();
+            other["subscriptionType"] = json!(plan);
+            assert!(seat(&other).unwrap() == seat1, "{plan}");
+        }
         for (key, value) in [
             ("loggedIn", json!(false)),
             ("apiProvider", json!("bedrock")),
             ("authMethod", json!("api_key")),
-            ("subscriptionType", json!("max")),
+            ("subscriptionType", json!(null)),
             ("apiKeySource", json!("user")),
             ("extraUsageEnabled", json!(true)),
             ("orgId", json!("")),
@@ -504,16 +472,16 @@ mod tests {
             ("expired", json!("yes"), Unfit::SignedOut),
             ("apiProvider", json!("bedrock"), Unfit::WrongAccount),
             ("authMethod", json!("api_key"), Unfit::WrongAccount),
-            ("subscriptionType", json!("max"), Unfit::WrongAccount),
+            ("subscriptionType", json!(null), Unfit::WrongAccount),
             ("apiKeySource", json!("user"), Unfit::WrongAccount),
             ("extraUsageEnabled", json!(true), Unfit::CreditsOn),
             ("extraUsageEnabled", json!("unknown"), Unfit::CreditsOn),
         ] {
             assert_eq!(unfit(key, value.clone()), why, "{key} {value}");
         }
-        // Credits of an account that is no seat are not the first thing to say.
+        // Credits of an account without a plan are not the first thing to say.
         let mut both = ok.clone();
-        both["subscriptionType"] = json!("pro");
+        both["subscriptionType"] = json!(null);
         both["extraUsageEnabled"] = json!(true);
         assert_eq!(Unfit::of(&both), Unfit::WrongAccount);
         let mut changed = ok;
@@ -564,31 +532,6 @@ mod tests {
         assert!(Policy::from_list(&json!([{"id":POLICY,"scope":"user","enabled":true}])).is_err());
         assert!(
             Policy::from_list(&json!([{"id":"other","scope":"managed","enabled":true}])).is_err()
-        );
-    }
-
-    #[test]
-    fn rejects_provider_overrides() {
-        for key in [
-            "ANTHROPIC_API_KEY",
-            "CLAUDE_CODE_USE_BEDROCK",
-            "ANTHROPIC_BASE_URL",
-            "CLAUDE_CODE_OAUTH_TOKEN",
-            "CLAUDE_CONFIG_DIR",
-            "https_proxy",
-            "OPENAI_API_KEY",
-        ] {
-            assert!(conflict(key));
-        }
-    }
-
-    #[test]
-    fn a_refused_environment_is_named_in_order() {
-        let of = |names: &[&str]| conflicts(names.iter().map(ToString::to_string));
-        assert_eq!(of(&["PATH", "HOME"]), None);
-        assert_eq!(
-            of(&["https_proxy", "PATH", "CLAUDE_A"]).as_deref(),
-            Some("CLAUDE_A, https_proxy")
         );
     }
 }

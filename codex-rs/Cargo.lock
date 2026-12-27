@@ -11718,6 +11718,7 @@ dependencies = [
  "codex-config",
  "codex-core",
  "codex-core-api",
+ "codex-exec-server",
  "codex-extension-api",
  "codex-history",
  "codex-http-client",

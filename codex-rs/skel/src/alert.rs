@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::ensure;
@@ -70,12 +71,18 @@ impl AlertCommand {
     }
 }
 
+/// The variable that the session's own provider takes its key from, under any name.
+pub(crate) static OWN_KEY: OnceLock<String> = OnceLock::new();
+
 /// Keeps what gives access to a model, and Skel's home, from a program that is not a tool of the
 /// session's.
 pub fn hide_credentials(command: &mut std::process::Command) {
     for (name, _) in std::env::vars_os() {
         let mut hidden = CREDENTIALS.iter().chain(&ISOLATION);
-        if hidden.any(|own| name.eq_ignore_ascii_case(own)) {
+        let own = OWN_KEY
+            .get()
+            .is_some_and(|own| name.eq_ignore_ascii_case(own));
+        if own || hidden.any(|own| name.eq_ignore_ascii_case(own)) {
             command.env_remove(name);
         }
     }

@@ -131,7 +131,7 @@ class DeepSeek(ChatFixture):
 
 
 def check_changed_profile(binary, server, env, cwd, home, thread):
-    """A saved conversation keeps its provider address, model and profile."""
+    """A saved conversation keeps its provider address and model."""
     profile = home / "deepseek.config.toml"
     original = profile.read_text()
     (history,) = (home / "sessions").rglob("*.jsonl")
@@ -140,10 +140,9 @@ def check_changed_profile(binary, server, env, cwd, home, thread):
     for name, text in (
         ("deepseek", original.replace("api.deepseek.com", "other.invalid")),
         ("deepseek", original.replace(MODEL, "other-model")),
-        ("renamed", original),
     ):
         path = home / f"{name}.config.toml"
-        require(name == "renamed" or text != original, name, "profile not changed")
+        require(text != original, name, "profile not changed")
         path.write_text(text)
         proc = subprocess.run(
             [binary, "--profile", name, "--json", "resume", thread, "Continue."],
@@ -159,7 +158,7 @@ def check_changed_profile(binary, server, env, cwd, home, thread):
         require(
             proc.returncode == 1
             and not proc.stdout
-            and "original" in proc.stderr
+            and ("Changed: server address" in proc.stderr or "original" in proc.stderr)
             and TOKEN not in proc.stderr
             and len(server.attempts) == attempts
             and history.read_bytes() == before,

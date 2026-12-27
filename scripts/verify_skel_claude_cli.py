@@ -170,7 +170,7 @@ def check(server, cwd, ran, label, model, count, effort="medium"):
         )
         require(
             len(system) == 3
-            and system[2].startswith("You are Skel, a coding agent")
+            and system[2].startswith("You are Skel, an agent")
             and "Codex" not in system[2],
             label,
             system,
@@ -299,6 +299,7 @@ def main():
         ("skel", MODEL, "medium"),
         ("off", MODEL, "low"),
         ("skel", SONNET, "high"),
+        ("skel", "claude-opus-5-6", "medium"),
     )
     for label, model, effort in runs:
         start = time.monotonic()

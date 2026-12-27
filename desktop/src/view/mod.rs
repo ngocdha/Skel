@@ -8,6 +8,8 @@ mod home;
 pub mod parts;
 mod side;
 
+use std::rc::Rc;
+
 use opencode_code_view::diff::DiffViewer;
 use opencode_ui::palette::Pal;
 use opencode_ui::palette::kit;
@@ -31,6 +33,7 @@ use crate::app::SIDE;
 use crate::app::Stage;
 use crate::app::title;
 use crate::keys;
+use crate::notes::Beside;
 use crate::theme;
 use crate::words;
 
@@ -229,6 +232,7 @@ fn changes(app: &App, p: &Pal) -> El {
                 |app: &mut App| &mut app.changes_shown,
             )
             .overview(false)
+            .notes(Rc::new(Beside))
             .build(app, p),
         ),
     };
@@ -241,6 +245,26 @@ fn changes(app: &App, p: &Pal) -> El {
         .border_sides([0.0, 0.0, 0.0, 1.0], p.border_muted)
         .child(bar)
         .child(body)
+        .children(comments(app, p))
+}
+
+/// What becomes of the comments on the changes, while there are any.
+fn comments(app: &App, p: &Pal) -> Option<El> {
+    let count = app.notes.len() + usize::from(app.notes.writes.is_some());
+    if count == 0 || app.stage != Stage::Live {
+        return None;
+    }
+    let words = match count {
+        1 => "Send the comment".to_owned(),
+        count => format!("Send {count} comments"),
+    };
+    let send = button(words, ButtonVariant::Contrast)
+        .on_press(App::send_notes)
+        .build(&kit(p))
+        .key("notes-send");
+    let bar = row().key("notes-bar").w_full().px(12.0).py(8.0).center_y();
+    let bar = bar.border_sides([1.0, 0.0, 0.0, 0.0], p.border_muted);
+    Some(bar.child(spacer()).child(send))
 }
 
 /// The folder where the session works, as it is said everywhere.

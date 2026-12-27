@@ -63,7 +63,10 @@ use codex_core_api::passthrough_image_store;
 use codex_core_api::resolve_installation_id;
 use codex_core_api::set_default_originator;
 use codex_history::ResumedHistory;
+use codex_http_client::HttpClientFactory;
+use codex_http_client::OutboundProxyPolicy;
 use codex_protocol::openai_models::ToolMode;
+use codex_protocol::protocol::SessionRoute;
 use codex_protocol::protocol::TruncationPolicy;
 use codex_thread_store::ListThreadsParams;
 use codex_thread_store::LoadThreadHistoryParams;
@@ -78,7 +81,7 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 #[derive(Parser)]
-#[command(version, about = "Run a local coding session using a named profile")]
+#[command(version, about = "Run an agent session using a named profile")]
 struct Args {
     /// Load NAME.config.toml from SKEL_HOME (default ~/.skel).
     #[arg(long, global = true, value_name = "NAME")]
@@ -90,9 +93,10 @@ struct Args {
     /// beside SKEL_HOME, with the branch if it is new. Skel never deletes it.
     #[arg(long, global = true, value_name = "BRANCH")]
     worktree: Option<String>,
-    /// Attest for this run that Team usage credits and paid overage are disabled.
-    #[arg(long, global = true)]
-    verified_team_credits_disabled: bool,
+    /// Say for this run that you checked that usage credits and paid overage are off for your
+    /// Claude plan. Skel does not check your settings for you.
+    #[arg(long, global = true, alias = "verified-team-credits-disabled")]
+    verified_credits_disabled: bool,
     /// Confirm included-only spending controls for this active ChatGPT login label.
     #[arg(long, global = true, value_name = "LABEL")]
     verified_chatgpt_account: Option<String>,
@@ -151,9 +155,9 @@ struct Args {
 
 /// What the person confirmed of their account for this run, as the options say it: to come back they
 /// have to confirm it again.
-pub(crate) fn confirms(team_credits_disabled: bool, chatgpt: Option<&str>) -> Option<String> {
-    if team_credits_disabled {
-        return Some("--verified-team-credits-disabled".into());
+pub(crate) fn confirms(credits_disabled: bool, chatgpt: Option<&str>) -> Option<String> {
+    if credits_disabled {
+        return Some("--verified-credits-disabled".into());
     }
     let label = skel_tui::quoted(chatgpt?);
     Some(format!("--verified-chatgpt-account {label}"))
@@ -222,6 +226,9 @@ enum Command {
         thread_id: Option<ThreadId>,
         prompt: Option<String>,
     },
+    /// Run commands and serve files here for a Skel on another machine, over stdin and stdout.
+    /// Name it as a program in that one's environments.toml, for example through ssh.
+    ExecServer,
 }
 
 fn main() -> ExitCode {
@@ -388,6 +395,20 @@ async fn session(
         )
         .await;
     }
+    if let Some(Command::ExecServer) = args.command {
+        ensure!(
+            args.profile.is_none() && args.ssh.is_none() && args.cd.is_none(),
+            "skel exec-server takes no options: the other Skel names the folder and the sandbox"
+        );
+        let options = ExecServerRuntimeOptions::from_optional_paths(
+            paths.codex_self_exe,
+            paths.codex_linux_sandbox_exe,
+        )?;
+        let http = HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault);
+        return codex_exec_server::run_main("stdio", options, http)
+            .await
+            .map_err(|err| anyhow::anyhow!("{err}"));
+    }
     let profile = match args.profile {
         Some(profile) => profile,
         // It is the other machine's, whatever there is here.
@@ -429,7 +450,7 @@ async fn session(
             cd: args.cd,
             worktree: args.worktree,
             codex_defaults: args.codex_defaults,
-            team_credits_disabled: args.verified_team_credits_disabled,
+            team_credits_disabled: args.verified_credits_disabled,
             chatgpt_account: args.verified_chatgpt_account,
             resume,
             confirm_legacy_route,
@@ -471,13 +492,13 @@ async fn session(
             (Some(resume), prompt, false, confirm_legacy_route)
         }
         None => (None, None, false, false),
-        Some(Command::Stop { .. } | Command::Sessions { .. }) => {
+        Some(Command::Stop { .. } | Command::Sessions { .. } | Command::ExecServer) => {
             unreachable!("it was done above")
         }
         Some(Command::Chatgpt(command)) => {
             ensure!(
                 profile.to_string() == "chatgpt"
-                    && !args.verified_team_credits_disabled
+                    && !args.verified_credits_disabled
                     && args.verified_chatgpt_account.is_none()
                     && !args.json
                     && !args.detachable
@@ -500,17 +521,17 @@ async fn session(
     );
     let claude = profile.to_string() == "claude";
     // A profile that is not there is the first thing to say: the option is no use without it.
-    if claude && !args.verified_team_credits_disabled {
+    if claude && !args.verified_credits_disabled {
         config::has_profile(&find_codex_home()?, &profile)?;
     }
     ensure!(
-        claude == args.verified_team_credits_disabled
+        claude == args.verified_credits_disabled
             && (!profile.eq_ignore_ascii_case("claude") || claude),
-        "--profile claude, and no other, also needs --verified-team-credits-disabled: check first that paid usage is off for your seat"
+        "--profile claude, and no other, also needs --verified-credits-disabled: check first, in Claude's settings under Usage, that usage credits are off"
     );
     ensure!(
         !(claude && confirm_legacy_route),
-        "Claude Code requires a recorded Team route for resume"
+        "Claude Code requires a recorded route for resume"
     );
     ensure!(
         prompt.as_ref().is_none_or(|text| !text.trim().is_empty()),
@@ -628,7 +649,7 @@ async fn session(
     prompt::apply(&mut config, batch);
     config.background_lifetime = background;
     let confirms = confirms(
-        args.verified_team_credits_disabled,
+        args.verified_credits_disabled,
         args.verified_chatgpt_account.as_deref(),
     );
     let account = args.verified_chatgpt_account.clone();
@@ -675,6 +696,12 @@ async fn session(
             eprintln!("warning: {warning}");
         }
     }
+    // It starts a process, so it goes beside the start.
+    let sandbox = tokio::task::spawn_blocking({
+        let permissions = config.permissions.effective_permission_profile();
+        let cwd = config.cwd.to_path_buf();
+        move || codex_sandboxing::system_bwrap_warning(&permissions, &cwd)
+    });
     let codex_home = config.codex_home.to_path_buf();
     let source = effort::Source {
         home: config.codex_home.clone(),
@@ -738,13 +765,23 @@ async fn session(
     };
     let mut last = None;
     let mut anew = false;
+    let sandbox = sandbox.await.ok().flatten();
+    if !interface && let Some(warning) = &sandbox {
+        eprintln!("warning: {warning}");
+    }
     let result = match described {
         Some(mut described) => {
+            described.notes.extend(sandbox);
             if model.assumed {
                 described.notes.push(
                     "the size of this model's context is a guess: set model_context_window in the profile to what the server has"
                         .into(),
                 );
+            }
+            if let Some(place) = &model.away {
+                described.notes.push(format!(
+                    "commands and files are on {place}, not on this machine"
+                ));
             }
             let session = skel_tui::Session {
                 thread_id: thread_id.to_string(),
@@ -1074,15 +1111,12 @@ async fn start(
 ) -> anyhow::Result<Started> {
     let interface = watcher.is_some();
     let home = config.codex_home.to_path_buf();
-    ensure!(
-        !config.codex_home.join("environments.toml").exists(),
-        "configured remote environments are unsupported"
-    );
-    let prepared = EnvironmentManager::prepare_from_env().await?;
-    ensure!(
-        !prepared.default_environment_is_remote(),
-        "local execution is required"
-    );
+    // Commands and files are this machine's unless the home or the environment names another. A
+    // session works in one place, as its tools name none.
+    let prepared = EnvironmentManager::prepare_from_codex_home(&config.codex_home)
+        .await?
+        .with_default_only();
+    let away = prepared.default_environment_is_remote();
     let paths = ExecServerRuntimeOptions::from_optional_paths(
         config.codex_self_exe.clone(),
         config.codex_linux_sandbox_exe.clone(),
@@ -1118,6 +1152,10 @@ async fn start(
     );
     // Before the window that it resolves goes into the settings.
     let mut model = tui::Model::of(&info, &config);
+    model.away = environments
+        .default_environment_id()
+        .filter(|_| away)
+        .map(str::to_owned);
     if config.model_provider.is_stateless() {
         ensure!(
             !info.use_responses_lite,
@@ -1126,14 +1164,22 @@ async fn start(
         ensure!(
             config.model_context_window.is_none()
                 || config.model_context_window == info.context_window,
-            "model_context_window exceeds the model limit"
+            "model_context_window is more than the {} tokens that {} takes",
+            info.max_context_window.unwrap_or_default(),
+            info.slug
         );
         config.model_context_window = info.context_window;
         // Check the route-specific credential only after validating
         // the model and before starting the session or any integrations.
         config.model_provider.api_key()?;
     }
-    let mut route = route::identity(&config, profile, &info, &auth)?;
+    let mut route = route::identity(
+        &config,
+        profile,
+        &info,
+        &auth,
+        environments.default_environment_id(),
+    )?;
     if let Some(source) = subscription {
         route.credential_source = source;
     }
@@ -1146,9 +1192,11 @@ async fn start(
         extensions.model_request_contributor(Arc::new(watcher));
     }
     let earlier = route::earlier(&config, &info, &auth, &route)?;
+    let now = route.clone();
+    let check = Arc::new(move |saved: &SessionRoute| route::resumes(saved, &now, &earlier));
     let db = init_state_db(&config).await;
     let store = ThreadStoreBuilder::from_config(&config, db.clone())
-        .with_session_route(route, earlier, confirm_legacy_route)
+        .with_session_route(route, check, confirm_legacy_route)
         // Skel reads a session from its file, never from that copy.
         .without_history_copy()
         .build();

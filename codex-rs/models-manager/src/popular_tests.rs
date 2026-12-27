@@ -47,8 +47,8 @@ fn every_popular_model_loads_with_a_reason_and_usable_limits() {
             let found = find(slug).expect("listed model");
             assert_eq!(found.origin, ModelOrigin::Bundled);
             let mut unknown = model_info_from_slug(slug);
-            unknown.context_window = Some(model.window.min(272_000));
-            unknown.max_context_window = Some(model.max_window.max(272_000));
+            unknown.context_window = Some(model.window);
+            unknown.max_context_window = Some(model.max_window);
             unknown.display_name = name.clone();
             if !model.images {
                 unknown.input_modalities = vec![InputModality::Text];

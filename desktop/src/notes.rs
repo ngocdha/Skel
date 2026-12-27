@@ -1,0 +1,343 @@
+//! What the person has to say on lines of the changes. The comments are collected beside the lines
+//! and go to the model as one message. The view of the changes is OpenCode's, and so is what it
+//! asks of whoever keeps the comments ([`LineNotes`]).
+
+use std::hash::DefaultHasher;
+use std::hash::Hash as _;
+use std::hash::Hasher as _;
+
+use opencode_code_view::diff::DiffDocState;
+use opencode_code_view::notes::Handoff;
+use opencode_code_view::notes::LineNotes;
+use opencode_code_view::notes::LineRange;
+use opencode_ui::palette::Pal;
+use opencode_ui::palette::kit;
+use opencode_ui::style;
+use opencode_ui::widgets::button;
+use rune::El;
+use rune::TextEdit;
+use rune::Tx;
+use rune::col;
+use rune::row;
+use rune::spacer;
+use rune::text;
+use rune_kit::ButtonVariant;
+use rune_kit::diff::FileDiff;
+use rune_kit::diff::Side;
+
+use crate::app::App;
+use crate::changes;
+
+/// The box of a comment that is being written.
+pub const NOTE: &str = "note";
+/// The most lines of the change that a comment repeats.
+const QUOTED: usize = 12;
+
+/// The lines a comment is about.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    /// The change, as the view names it.
+    pub file: String,
+    pub range: LineRange,
+}
+
+impl Place {
+    fn is_under(&self, file: &str, side: Side, line: u32) -> bool {
+        self.file == file && self.range.anchor_side() == side && self.range.anchor_line() == line
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    at: Place,
+    /// The lines as they were when the comment was made: a later change moves them.
+    quoted: Vec<String>,
+    said: String,
+}
+
+#[derive(Default)]
+pub struct Notes {
+    all: Vec<Note>,
+    /// The one that is being written, and where it goes.
+    pub writes: Option<Place>,
+    pub edit: TextEdit,
+    /// The lines that are marked in the changes.
+    marked: Option<Place>,
+    /// The pointer has not moved since a box opened or closed.
+    still: bool,
+}
+
+impl Notes {
+    pub fn len(&self) -> usize {
+        self.all.len()
+    }
+
+    /// Begins a comment on `line`, or on the marked lines if it is one of them.
+    fn begin(&mut self, file: &str, side: Option<Side>, line: u32) {
+        let marked = self.marked.clone().filter(|own| {
+            own.file == file && own.range.contains(line, Some(side.unwrap_or(Side::New)))
+        });
+        let at = marked.unwrap_or_else(|| Place {
+            file: file.into(),
+            range: LineRange::line(line, Some(side.unwrap_or(Side::New))),
+        });
+        // What was written so far goes along.
+        self.writes = Some(at);
+        self.still = true;
+    }
+
+    /// Keeps the comment that is being written. One without words is none.
+    pub fn add(&mut self, files: &[FileDiff]) {
+        let said = std::mem::take(&mut self.edit).text.trim().to_owned();
+        let at = self.writes.take();
+        self.still = true;
+        let Some(at) = at.filter(|_| !said.is_empty()) else {
+            return;
+        };
+        let file = files.iter().find(|own| own.path() == at.file);
+        let quoted = file.map(|file| lines(file, at.range)).unwrap_or_default();
+        self.all.push(Note { at, quoted, said });
+    }
+
+    pub fn drop_written(&mut self) {
+        self.writes = None;
+        self.edit = TextEdit::default();
+        self.still = true;
+    }
+
+    fn remove(&mut self, at: usize) {
+        if at < self.all.len() {
+            self.all.remove(at);
+            self.still = true;
+        }
+    }
+
+    /// All of them as one message, and none is left. One that is still being written goes along.
+    pub fn take(&mut self, files: &[FileDiff]) -> Option<String> {
+        self.add(files);
+        let mut all = std::mem::take(&mut self.all);
+        if all.is_empty() {
+            return None;
+        }
+        all.sort_by_key(|own| {
+            let file = files.iter().position(|file| file.path() == own.at.file);
+            (file, own.at.range.ordered())
+        });
+        let mut message = String::from("My comments on your changes:");
+        for own in &all {
+            message.push_str(&format!("\n\n{}\n", heading(&own.at)));
+            for line in &own.quoted {
+                message.push_str(&format!("> {line}\n"));
+            }
+            message.push_str(&own.said);
+        }
+        Some(message)
+    }
+
+    /// Changes whenever something else is to be drawn.
+    fn version(&self) -> u64 {
+        let mut hash = DefaultHasher::new();
+        for own in self.all.iter() {
+            (&own.at.file, own.at.range, &own.said).hash(&mut hash);
+        }
+        let writes = self.writes.as_ref();
+        writes.map(|own| (&own.file, own.range)).hash(&mut hash);
+        if writes.is_some() {
+            (&self.edit.text, self.edit.focused).hash(&mut hash);
+        }
+        self.still.hash(&mut hash);
+        hash.finish()
+    }
+}
+
+/// `src/a.rs, lines 3-5`, and that they are gone where the change removed them.
+fn heading(at: &Place) -> String {
+    let lines = match at.range.ordered() {
+        (from, to) if from == to => format!("line {from}"),
+        (from, to) => format!("lines {from}-{to}"),
+    };
+    let removed = match at.range.anchor_side() {
+        Side::Old => " before the change",
+        Side::New => "",
+    };
+    format!("{}, {lines}{removed}:", changes::path(&at.file))
+}
+
+/// The lines of `file` in `range`, on the side that the comment is under.
+fn lines(file: &FileDiff, range: LineRange) -> Vec<String> {
+    let side = range.anchor_side();
+    let (from, to) = range.ordered();
+    let lines = file.hunks.iter().flat_map(|hunk| &hunk.lines);
+    let number = |own: &rune_kit::diff::Line| match side {
+        Side::Old => own.old,
+        Side::New => own.new,
+    };
+    let mut found: Vec<String> = lines
+        .filter(|own| number(own).is_some_and(|line| (from..=to).contains(&line)))
+        .map(|own| own.text.clone())
+        .collect();
+    if found.len() > QUOTED {
+        let left = found.len() - QUOTED;
+        found.truncate(QUOTED);
+        found.push(format!("[{left} more lines]"));
+    }
+    found
+}
+
+/// Hands the view of the changes what it asks for.
+pub struct Beside;
+
+fn files(doc: &DiffDocState) -> &[FileDiff] {
+    doc.state.files()
+}
+
+impl LineNotes<App> for Beside {
+    fn text_selection(
+        &self,
+        _: &mut App,
+        _: &str,
+        _: bool,
+        _: Option<(&str, LineRange, bool)>,
+        _: &mut Tx,
+    ) {
+    }
+
+    fn version(&self, app: &App, _: &str) -> u64 {
+        app.notes.version()
+    }
+
+    fn commented(&self, app: &App, file: &str, side: Side, line: u32) -> bool {
+        let mut all = app.notes.all.iter();
+        all.any(|own| own.at.file == file && own.at.range.contains(line, Some(side)))
+    }
+
+    fn annotations(&self, app: &App, p: &Pal, file: &str, side: Side, line: u32) -> Vec<El> {
+        let all = app.notes.all.iter().enumerate();
+        let mut own: Vec<El> = all
+            .filter(|(_, own)| own.at.is_under(file, side, line))
+            .map(|(at, own)| saved(p, at, own))
+            .collect();
+        let writes = app.notes.writes.as_ref();
+        if writes.is_some_and(|own| own.is_under(file, side, line)) {
+            own.push(written(app, p));
+        }
+        own
+    }
+
+    fn has_annotations(&self, app: &App, _: &Pal, file: &str, side: Side, line: u32) -> bool {
+        let all = app.notes.all.iter().map(|own| &own.at);
+        let mut all = all.chain(&app.notes.writes);
+        all.any(|own| own.is_under(file, side, line))
+    }
+
+    fn handoff(&self, app: &mut App, file: &str, what: Handoff, _: &mut Tx) {
+        let range = match what {
+            Handoff::Selected(range) | Handoff::Ended(range) => range,
+            Handoff::Unselected(_) => None,
+        };
+        app.notes.marked = range.map(|range| Place {
+            file: file.into(),
+            range,
+        });
+    }
+
+    fn plus(&self, app: &mut App, file: &str, side: Option<Side>, line: u32, tx: &mut Tx) {
+        app.notes.begin(file, side, line);
+        app.notes.edit.focused = true;
+        app.edit.focused = false;
+        tx.focus_when_shown(NOTE, false);
+        tx.instant();
+    }
+
+    fn plus_quiet(&self, app: &App) -> bool {
+        app.notes.still
+    }
+
+    fn pointer_moved(&self, app: &mut App, _: &mut Tx) {
+        app.notes.still = false;
+    }
+
+    fn pose_quiet(&self, app: &App, _: &str) -> bool {
+        app.notes.all.is_empty() && app.notes.writes.is_none() && app.notes.marked.is_none()
+    }
+}
+
+fn saved(p: &Pal, at: usize, own: &Note) -> El {
+    let remove = button("Remove", ButtonVariant::Ghost)
+        .on_press(move |app: &mut App, tx: &mut Tx| {
+            app.notes.remove(at);
+            tx.instant();
+        })
+        .build(&kit(p))
+        .key(format!("note-remove-{at}"));
+    row()
+        .key(format!("note-{at}"))
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(
+            text(own.said.clone())
+                .font(style::UI)
+                .color(p.text)
+                .wrap()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
+        )
+        .child(remove)
+}
+
+fn written(app: &App, p: &Pal) -> El {
+    let k = &kit(p);
+    let field = style::field(&app.notes.edit, style::UI)
+        .key(NOTE)
+        .label("Your comment on these lines")
+        .w_full()
+        .min_h(32.0)
+        .px(8.0)
+        .py(8.0)
+        .radius(6.0)
+        .fill(p.bg_base)
+        .border(1.0, p.border)
+        .wrap_anywhere()
+        .color(p.text)
+        .placeholder("what should be different here", p.faint)
+        .caret(p.text, p.selection)
+        .selection_style(p.field_selection)
+        .on_edit(|app: &mut App| &mut app.notes.edit)
+        .on_escape(App::drop_note)
+        .on_submit(App::add_note);
+    let add = button("Add the comment", ButtonVariant::Contrast)
+        .on_press(App::add_note)
+        .build(k)
+        .key("note-add");
+    let leave = button("Cancel", ButtonVariant::Ghost)
+        .on_press(App::drop_note)
+        .build(k)
+        .key("note-cancel");
+    let buttons = row().w_full().gap(8.0).child(spacer());
+    col()
+        .key("note-box")
+        .w_full()
+        .gap(8.0)
+        .child(field)
+        .child(buttons.child(leave).child(add))
+}
+
+impl App {
+    pub fn add_note(&mut self, tx: &mut Tx) {
+        self.notes.add(files(&self.changes_shown));
+        tx.instant();
+    }
+
+    pub fn drop_note(&mut self, tx: &mut Tx) {
+        self.notes.drop_written();
+        tx.instant();
+    }
+
+    /// The comments as one message, which leaves none.
+    pub fn take_notes(&mut self) -> Option<String> {
+        let files = files(&self.changes_shown);
+        self.notes.take(files)
+    }
+}

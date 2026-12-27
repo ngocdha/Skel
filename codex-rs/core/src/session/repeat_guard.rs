@@ -1,0 +1,194 @@
+//! Stops a model that keeps making the same calls and gets the same results.
+//!
+//! Adapted from `src/guard.rs` of [Plank](https://github.com/aovestdipaperino/plank) at revision
+//! 5b9497790f, under the MIT license. Its limits come from loops that it recorded. A warning alone
+//! did not end them, nor did a refusal: a model that is told the same thing answers the same way,
+//! so in the end the turn stops. Unlike Plank's, this guard also compares the results, and a call
+//! counts only while the calls before it repeat as well. So a test that runs again after an edit,
+//! or that says something else, is no repetition.
+
+use std::collections::VecDeque;
+use std::hash::BuildHasher;
+use std::hash::BuildHasherDefault;
+use std::hash::DefaultHasher;
+use std::sync::LazyLock;
+
+use codex_protocol::models::ResponseItem;
+use regex_lite::Regex;
+
+use crate::tools::context::ToolPayload;
+use crate::tools::router::ToolCall;
+
+/// The time on which the same calls with the same results get a warning.
+const WARNED: usize = 3;
+/// The time on which such a call is refused.
+const REFUSED: usize = 6;
+/// The most calls that are looked at as one round of a loop.
+const LONGEST_ROUND: usize = 8;
+/// The steps in a row that hold nothing but refused calls and end the turn.
+const STEPS_REFUSED: usize = 3;
+/// The steps with a refused call that end the turn when calls that do run lie between them.
+const RELAPSES: usize = 4;
+/// The steps in a row without a refused call after which the model has moved on.
+const RECOVERED: usize = 2;
+
+/// What the person is told when the turn is stopped.
+pub(super) const STOPPED: &str = "The model kept making the same calls and got the same results, \
+     so this turn was stopped. Say what it should do instead, or ask it to go on.";
+
+/// What was called, and what came back.
+#[derive(Clone, PartialEq, Eq)]
+struct Made {
+    call: String,
+    result: u64,
+}
+
+/// The calls of one turn.
+#[derive(Default)]
+pub(super) struct RepeatGuard {
+    /// The newest calls that got an answer, the oldest first. Refused ones are not among them.
+    made: VecDeque<Made>,
+    refused: usize,
+    refused_steps: usize,
+    relapses: usize,
+    clean_steps: usize,
+}
+
+impl RepeatGuard {
+    /// Why `call` is not run, if it would go on with a loop.
+    pub(super) fn refuse(&mut self, call: &str) -> Option<String> {
+        // Any call of the round, or the others would go on where one is refused.
+        let goes_on = (1..=LONGEST_ROUND).any(|round| {
+            self.rounds(round) >= REFUSED - 1
+                && self
+                    .made
+                    .iter()
+                    .rev()
+                    .take(round)
+                    .any(|own| own.call == call)
+        });
+        if !goes_on {
+            return None;
+        }
+        self.refused += 1;
+        // The number goes up, so that no two refusals are the same to the model.
+        let refused = self.refused;
+        Some(format!(
+            "not run: it was made {} times with the same result, and calls like it have been \
+             refused {refused} times. Do something else. Use what the results say, or tell the \
+             user what is in the way.",
+            REFUSED - 1
+        ))
+    }
+
+    /// Notes what `call` came back with, and returns a warning if this is a loop.
+    pub(super) fn note(&mut self, call: String, result: &ResponseItem) -> Option<String> {
+        if self.made.len() == LONGEST_ROUND * REFUSED {
+            self.made.pop_front();
+        }
+        self.made.push_back(Made {
+            call,
+            result: fingerprint(result),
+        });
+        let round = (1..=LONGEST_ROUND).find(|round| self.rounds(*round) >= WARNED)?;
+        let times = self.rounds(round);
+        let what = match round {
+            1 => format!("This call was made {times} times in a row with the same result."),
+            _ => format!("The last {round} calls were made {times} times with the same results."),
+        };
+        Some(format!(
+            "[{what} Do not repeat it. Use what the results say, try something else, or tell the \
+             user what is in the way. To wait for something, put `sleep` in the command.]"
+        ))
+    }
+
+    /// The work changed, so the same call can now say something else.
+    pub(super) fn changed(&mut self) {
+        self.made.clear();
+    }
+
+    /// Notes a step of `calls`, of which `refused` were refused here. Whether the turn has to stop.
+    pub(super) fn step(&mut self, calls: usize, refused: usize) -> bool {
+        if refused == 0 {
+            self.refused_steps = 0;
+            self.clean_steps += 1;
+            if self.clean_steps >= RECOVERED {
+                self.relapses = 0;
+            }
+            return false;
+        }
+        self.clean_steps = 0;
+        self.relapses += 1;
+        self.refused_steps = match refused == calls {
+            true => self.refused_steps + 1,
+            false => 0,
+        };
+        self.refused_steps >= STEPS_REFUSED || self.relapses >= RELAPSES
+    }
+
+    /// How many times the newest `round` calls were made one round after the other.
+    fn rounds(&self, round: usize) -> usize {
+        let newest = self.made.iter().rev();
+        let same = newest
+            .clone()
+            .skip(round)
+            .zip(newest)
+            .take_while(|(older, newer)| older == newer)
+            .count();
+        match self.made.len() >= round {
+            true => 1 + same / round,
+            false => 0,
+        }
+    }
+}
+
+/// Whether a call waits for something, which takes as many as it takes.
+pub(super) fn waits_for_something(call: &ToolCall) -> bool {
+    match &call.payload {
+        ToolPayload::Function { arguments } => {
+            call.tool_name.is_default_namespace() && waits(&call.tool_name.name, arguments)
+        }
+        _ => false,
+    }
+}
+
+fn waits(tool: &str, arguments: &str) -> bool {
+    match tool {
+        "wait_command" | "write_stdin" => true,
+        "exec_command" => {
+            let arguments = serde_json::from_str::<serde_json::Value>(arguments);
+            let command = arguments.as_ref().ok().and_then(|own| own["cmd"].as_str());
+            command.is_some_and(|command| {
+                command
+                    .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/')))
+                    .any(|word| word == "sleep")
+            })
+        }
+        _ => false,
+    }
+}
+
+/// A result without what differs each time: the number of the output, and how long things took.
+fn fingerprint(result: &ResponseItem) -> u64 {
+    static DIFFERS: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        Regex::new(
+            r"Chunk ID: \w+|\b\d+(?:\.\d+)?\s?(?:ns|[µμu]s|ms|s|secs?|seconds?|m|mins?|minutes?)\b",
+        )
+        .ok()
+    });
+    let (ResponseItem::FunctionCallOutput { output, .. }
+    | ResponseItem::CustomToolCallOutput { output, .. }) = result
+    else {
+        return 0;
+    };
+    let text = output.to_string();
+    let same = match DIFFERS.as_ref() {
+        Some(differs) => differs.replace_all(&text, ""),
+        None => text.as_str().into(),
+    };
+    BuildHasherDefault::<DefaultHasher>::default().hash_one(&*same)
+}
+
+#[cfg(test)]
+#[path = "repeat_guard_tests.rs"]
+mod tests;

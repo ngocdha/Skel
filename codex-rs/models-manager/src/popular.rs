@@ -45,12 +45,8 @@ pub(crate) fn find(slug: &str) -> Option<CatalogModel> {
     })?;
 
     let mut model = fallback_model_info(slug);
-    // Keep the default for unknown models, so that a larger published window
-    // does not move compaction. A profile may still set any window that it
-    // could set before the model was listed.
-    let default = model.context_window.unwrap_or(known.window);
-    model.context_window = Some(known.window.min(default));
-    model.max_context_window = Some(known.max_window.max(default));
+    model.context_window = Some(known.window);
+    model.max_context_window = Some(known.max_window);
     model.display_name = known.name.clone();
     if !known.images {
         model.input_modalities = vec![InputModality::Text];

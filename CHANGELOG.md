@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **Early limits are gone** that had lost their reason or never had one.
+  - **Context windows.** ChatGPT sessions use the model's own window, not 65,536 tokens. Listed
+    models, DeepSeek among them, use the window that is published for them, not at most 272,000. For
+    a model Skel does not know, `model_context_window` may be any size.
+  - **Claude Code.** Any Claude plan and any Claude model by its full name, not a Team seat with
+    Haiku or Sonnet. You check that usage credits are off, and `--verified-credits-disabled` says so.
+    The old name of the option still works. Skel still sends nothing while Claude Code reports that
+    credits are on. Keys and proxies in the environment no longer stop a start, as they never reach
+    Claude Code, and a later version may be installed beside the pinned one.
+  - **Servers.** Hosted Chat takes any base path, as OpenRouter's `/api/v1`. A device server may be
+    at `localhost`, have any base path and want a key of any name, which commands do not see.
+  - **Resume** goes on after a change of the profile's name or the output limit, or to a stricter
+    sandbox, and names what else changed. Earlier sessions still resume. An older Skel cannot open a
+    session that this one began.
+  - **Commands can run on another machine**, named in `environments.toml` or
+    `CODEX_EXEC_SERVER_URL`, with the new `skel exec-server` on the other end. Skel refused both.
+    Skel's prompt no longer says that the work is coding, in a terminal or in a repository.
+  - Core edits: `thread_store_builder.rs` passes a comparison of routes in place of a list. Outside
+    Core, `SessionRoute` has the settings by name, and `exec-server` can leave out all environments
+    but the default.
 - **A full disk or a cut-off file costs less.**
   - **A session file cut off inside a character**, such as `é`, can be resumed. Skel skips that
     line as it skips any other that was cut off. The bug is
@@ -17,6 +37,19 @@
     can still be refused on resume.
 - **A patch that does not match says more to the model**: the closest lines of the file, whether
   the text is in another place, and whether the patch has the line numbers that `read` shows.
+- **A model that repeats itself is stopped.** The third time that it makes the same calls and gets
+  the same results it is warned, from the sixth on they are not run, and after three such steps the
+  turn ends. The session goes on. Rounds of up to eight calls and calls that were refused
+  count too. Waiting, another result and a call after a patch do not. The guard and its limits come
+  from [Plank](https://github.com/aovestdipaperino/plank).
+- **Skel says at the start when the Linux sandbox cannot work**: bubblewrap is missing, or the
+  system keeps it from making user namespaces.
+- **The desktop window**
+  - **shows a notification** when Skel needs you, is done or stopped on an error while you look
+    elsewhere. It follows the terminal's settings, and names only the folder.
+  - **keeps what you wrote and did not send** with its session, also after you quit, and ↑
+    reaches what you said in this folder in other sessions.
+  - **takes comments on changed lines**, and sends them as one message.
 
 - **A desktop window for Linux.** [`skel-desktop`](docs/skel/desktop.md) shows a session in a window:
   chat, commands and diffs, approvals, saved sessions, profiles and how an account stands, in the
@@ -37,7 +70,7 @@
 - **Claude: a missing usage page no longer stops a message.** Claude Code often has none, and
   Skel took that for credits that might be on. It still sends nothing when the page shows credits,
   and ends the turn when an answer was paid with them. After that, or another billing failure, it
-  needs the page again. A refused environment now names its variables.
+  needs the page again.
 
 - Skel holds less memory and waits less between a model's steps. The changes come from a
   comparison with [localix-cli](https://github.com/localixai/localix-cli). The first is a

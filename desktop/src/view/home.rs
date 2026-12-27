@@ -307,8 +307,8 @@ fn ready(app: &App, p: &Pal, profile: &Profile, labels: &[String]) -> El {
             "I checked its spending controls at chatgpt.com/settings/usage.",
         ),
         _ => (
-            "Signed in to a Team seat".to_owned(),
-            "Usage credits are off for this seat",
+            "Signed in to a Claude plan".to_owned(),
+            "Usage credits are off for this account",
             "I checked that paid usage is off. Skel also asks Claude Code before each message, \
              and sends nothing while credits are on.",
         ),

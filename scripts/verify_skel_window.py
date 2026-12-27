@@ -432,8 +432,8 @@ STANDINGS = {
     "ok": ("ready", ""),
     "signed_out": ("signed_out", "claude auth login"),
     "expired": ("signed_out", "claude auth login"),
-    "api_key": ("wrong_account", "Team seat"),
-    "personal": ("wrong_account", "Team seat"),
+    "api_key": ("wrong_account", "Claude plan"),
+    "api_plan": ("wrong_account", "Claude plan"),
     "credits": ("credits_on", "usage credits are on"),
 }
 
@@ -456,10 +456,10 @@ def accounts(binary):
             e.say({"open": {"profile": "claude", "folder": str(cwd), "resume": None,
                             "team_credits_disabled": False, "chatgpt_account": None}})
             error = e.until("over")["error"]
-            require("--verified-team-credits-disabled" in error, (case, error))
+            require("--verified-credits-disabled" in error, (case, error))
             e.close()
             print(json.dumps({"account": case, "told": kind}), flush=True)
-    for case, kind in (("credits_on", "credits_on"), ("other_plan", "wrong_account")):
+    for case, kind in (("credits_on", "credits_on"), ("no_plan", "wrong_account")):
         with tui.tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             root = Path(tmp).resolve()
             cwd, env = configure(root, False)

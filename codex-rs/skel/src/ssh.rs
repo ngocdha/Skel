@@ -149,6 +149,7 @@ impl Remote {
             out.push("--codex-defaults".into());
         }
         if self.team_credits_disabled {
+            // Its first name, which a Skel of any age over there knows.
             out.push("--verified-team-credits-disabled".into());
         }
         if let Some(label) = &self.chatgpt_account {

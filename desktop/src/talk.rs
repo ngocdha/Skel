@@ -13,6 +13,7 @@ use skel_events::Request;
 use skel_events::Session;
 use skel_events::Tool;
 use skel_events::Usage;
+use skel_events::attention::Attention;
 use skel_events::window::Run;
 
 use crate::card::Card;
@@ -27,17 +28,6 @@ pub enum Act {
     GiveBack(Vec<String>),
     /// Another question is in front now, or none.
     Asked,
-}
-
-/// What a person who looks elsewhere should know.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Attention {
-    #[default]
-    Idle,
-    Working,
-    Asked,
-    Done,
-    Failed,
 }
 
 pub struct Talk {

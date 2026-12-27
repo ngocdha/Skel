@@ -14,7 +14,6 @@ use codex_claude_code::session::Session;
 use codex_claude_code::session::TOO_LONG;
 use codex_claude_code::session::UNREAD;
 use codex_claude_code::session::WRONG;
-use codex_claude_code::team::ENVIRONMENT;
 use codex_claude_code::team::Team;
 #[cfg(unix)]
 use codex_claude_code::team::Unfit;
@@ -85,7 +84,6 @@ fn team() -> anyhow::Result<Team> {
 
 #[cfg(feature = "claude-fixtures")]
 fn team() -> anyhow::Result<Team> {
-    Team::check_environment()?;
     // The real CLI, against a model server that the test runs on this machine.
     if let Some(cli) = std::env::var_os("SKEL_FIXTURE_CLI") {
         let port = std::env::var("SKEL_FIXTURE_PORT")?.parse()?;
@@ -100,7 +98,7 @@ impl Adapter {
         let label = label(std::env::var(LABEL).ok().as_deref())?;
         let mut team = team()?;
         team.session_command(project, label, 0, &AtomicBool::new(false))
-            .context("Claude Code Team preflight failed. Check login and included usage")?;
+            .context("Claude Code preflight failed. Check the login and its plan")?;
         let (org, email, policy) = team.identity().context("missing Claude identity")?;
         let digest = Sha256::digest(serde_json::to_vec(&(
             org,
@@ -125,8 +123,8 @@ impl Adapter {
 
 /// How to sign in, which only the person does.
 const LOGIN: &str = "claude auth login";
-const CREDITS_ON: &str = "Claude Code says that usage credits are on for this seat. Nothing was sent. Turn them off under Organization settings, Usage";
-const NO_PLAN: &str = "Claude Code is not logged in to a Team plan any more. Nothing was sent. Check `claude auth status`";
+const CREDITS_ON: &str = "Claude Code says that usage credits are on for this account. Nothing was sent. Turn them off in Claude's settings under Usage, or on a Team plan under Organization settings, Usage";
+const NO_PLAN: &str = "Claude Code is not logged in to a Claude plan any more. Nothing was sent. Check `claude auth status`";
 const REJECTED: &str = "Claude Code login was rejected or revoked. Run `claude auth login`";
 
 /// The checks that a session begins with, for someone who has none yet. No model is asked. Whether
@@ -150,7 +148,7 @@ fn unfit(err: &anyhow::Error) -> Standing {
     match err.downcast_ref::<Unfit>() {
         Some(Unfit::SignedOut) => Standing::SignedOut { login },
         Some(Unfit::WrongAccount) => Standing::WrongAccount {
-            why: "Claude Code is signed in, but not to a Team seat, or it uses an API key".into(),
+            why: "Claude Code is signed in without a Claude plan, or it uses an API key".into(),
             login,
         },
         Some(Unfit::CreditsOn) => Standing::CreditsOn {
@@ -291,18 +289,13 @@ fn explain(error: &anyhow::Error) -> String {
         return limit_reached(limit, now.map_or(0, |now| now.as_secs()));
     }
     let reason = error.to_string();
-    if let Some(names) = reason.strip_prefix(ENVIRONMENT) {
-        return format!(
-            "These environment variables could move Claude Code to another account or to paid usage{names}. Start Skel without them, for example from the app menu or another terminal"
-        );
-    }
     match reason.as_str() {
         BILLING => {
             "Claude Code quota or billing check failed. Verify included usage before resuming"
         }
         CREDITS => CREDITS_ON,
         UNREAD => {
-            "Claude Code could not read this seat's usage page, or it says something that Skel does not know. Skel sends nothing without it after a billing failure. Nothing was sent. Run `claude`, type /usage, then send the message again"
+            "Claude Code could not read this account's usage page, or it says something that Skel does not know. Skel sends nothing without it after a billing failure. Nothing was sent. Run `claude`, type /usage, then send the message again"
         }
         PLAN => NO_PLAN,
         ALONE => {
@@ -319,10 +312,13 @@ fn explain(error: &anyhow::Error) -> String {
         }
         "Team account changed" => "Claude Code account changed",
         "login rejected" => REJECTED,
-        "expected first-party Claude Team login without key or extra usage"
+        "expected first-party Claude login without key or extra usage"
         | "missing account identity"
         | "unexpected key source" => {
-            "Claude Code is not logged in to a Team seat with usage credits off and no API key. Check `claude auth status`"
+            "Claude Code is not logged in to a Claude plan with usage credits off and no API key. Check `claude auth status`"
+        }
+        "another Claude folder" => {
+            "CLAUDE_CONFIG_DIR is set, and Skel uses only the login in ~/.claude. Unset it for this run"
         }
         "timed out" => "Claude Code timed out",
         "interrupted" => "Claude Code was stopped",
@@ -331,7 +327,7 @@ fn explain(error: &anyhow::Error) -> String {
         "Claude Code stopped" => {
             "Claude Code ended, or sent an event that was cut off or too large. Send the message again"
         }
-        "identity mismatch" | "unexpected Claude version" | "Claude version link changed" => {
+        "identity mismatch" | "unexpected Claude version" | "Claude version is not installed" => {
             return format!(
                 "Claude Code is not version {version}, or another model answered than the one asked for. Install that version and check the model in the profile"
             );
@@ -353,7 +349,7 @@ fn explain(error: &anyhow::Error) -> String {
         }
         _ => {
             return format!(
-                "Claude Code check failed: {reason}. Verify Team login, policy and response format before resuming"
+                "Claude Code check failed: {reason}. Verify the login, policy and response format before resuming"
             );
         }
     }
@@ -471,8 +467,6 @@ mod tests {
         }
         assert!(told(CREDITS).contains("are on") && told(UNREAD).contains("could not read"));
         assert!(told(BILLING).contains("quota"));
-        let refused = explain(&anyhow::anyhow!("{ENVIRONMENT}: CLAUDE_A, http_proxy"));
-        assert!(refused.contains("usage: CLAUDE_A, http_proxy. Start Skel without them"));
         assert!(told(ALONE).contains("does not exist"));
         assert!(told(WRONG).contains("three times"));
         assert!(told("identity mismatch").contains(protocol::VERSION));
@@ -482,7 +476,7 @@ mod tests {
         assert!(told(TOO_LONG).contains("/compact"));
         assert_eq!(
             told("bad event"),
-            "Claude Code check failed: bad event. Verify Team login, policy and response format before resuming"
+            "Claude Code check failed: bad event. Verify the login, policy and response format before resuming"
         );
     }
 

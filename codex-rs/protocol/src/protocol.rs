@@ -3,6 +3,7 @@
 //! Uses a SQ (Submission Queue) / EQ (Event Queue) pattern to asynchronously communicate
 //! between user and agent.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::fmt;
@@ -3371,6 +3372,17 @@ pub struct SessionRoute {
     pub base_url: String,
     pub credential_source: String,
     pub policy_sha256: String,
+    /// What the digest is of, so that a resume can tell which part changed. Absent before version 3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<SessionPolicy>,
+}
+
+/// The execution settings of a session, each under a name for the person. A part that could hold a
+/// credential is a digest.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, JsonSchema)]
+pub struct SessionPolicy {
+    pub sandbox: PermissionProfile,
+    pub parts: BTreeMap<String, String>,
 }
 
 /// SessionMeta contains session-level data that doesn't correspond to a specific turn.

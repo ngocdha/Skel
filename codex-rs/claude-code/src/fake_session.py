@@ -73,7 +73,7 @@ if "--input-format" in args:
         # Claude Code answers from its own copy of the page, and often has none.
         away = case == "usage_unavailable"
         return {
-            "subscription_type": "pro" if case == "other_plan" else "team",
+            "subscription_type": {"other_plan": "pro", "no_plan": None}.get(case, "team"),
             "rate_limits_available": not away,
             "rate_limits": None if away else limits,
         }

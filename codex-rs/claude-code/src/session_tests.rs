@@ -287,7 +287,7 @@ fn a_changed_history_starts_over_with_the_new_one() {
     other.system = "CHANGED".into();
     assert!(!live.continues(&other));
     let mut other = request(&json!(good));
-    other.model = crate::protocol::MODELS[1].into();
+    other.model = "claude-opus-5-6".into();
     assert!(!live.continues(&other));
 }
 
@@ -369,7 +369,7 @@ fn nothing_is_sent_when_the_plan_might_not_pay() {
         ("credits_on", CREDITS),
         ("credits_can_pay", CREDITS),
         ("credits_odd", UNREAD),
-        ("other_plan", PLAN),
+        ("no_plan", PLAN),
         ("account_key", "unexpected key source"),
         ("provider", "unexpected key source"),
         ("version", "identity mismatch"),
@@ -377,19 +377,19 @@ fn nothing_is_sent_when_the_plan_might_not_pay() {
         // These stop in the checks before the session starts.
         (
             "api_key",
-            "expected first-party Claude Team login without key or extra usage",
+            "expected first-party Claude login without key or extra usage",
         ),
         (
             "signed_out",
-            "expected first-party Claude Team login without key or extra usage",
+            "expected first-party Claude login without key or extra usage",
         ),
         (
             "expired",
-            "expected first-party Claude Team login without key or extra usage",
+            "expected first-party Claude login without key or extra usage",
         ),
         (
             "credits",
-            "expected first-party Claude Team login without key or extra usage",
+            "expected first-party Claude login without key or extra usage",
         ),
     ] {
         let mut run = Harness::new(case);
@@ -431,6 +431,16 @@ fn a_missing_page_holds_a_prompt_back_after_credits() {
     let mut run = Harness::new("ok");
     run.wary = true;
     assert_eq!(run.ask(&ask).unwrap().text, "Paid.");
+}
+
+/// Any plan does, as long as its credits are off.
+#[test]
+fn a_personal_plan_is_taken_like_a_team_seat() {
+    for case in ["personal", "other_plan"] {
+        let mut run = Harness::new(case);
+        let answer = run.ask(&json!([script(json!([{"text": "Included."}]))]));
+        assert_eq!(answer.unwrap().text, "Included.", "{case}");
+    }
 }
 
 #[test]

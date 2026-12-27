@@ -14,6 +14,7 @@ import pty
 import re
 import select
 import shlex
+import shutil
 import signal
 import socket
 import struct
@@ -1072,11 +1073,19 @@ def latest(start):
     s = start(["Unused."], arguments=("resume",), profile="other")
     s.exit(1)
     require(none in s.text, f"another model's session: {s.text[-400:]!r}")
-    # The same model with another profile is chosen, and then refused by name.
-    (home / "strict.config.toml").write_text('sandbox_mode = "read-only"\n' + profile)
-    s = start(["Unused."], arguments=("resume",), profile="strict")
+    # The same model with another profile is chosen. A looser sandbox is then refused by name.
+    (home / "loose.config.toml").write_text(
+        'sandbox_mode = "danger-full-access"\n' + profile
+    )
+    s = start(["Unused."], arguments=("resume",), profile="loose")
     s.exit(1)
     require("resume the latest session, " in s.text, f"{s.text[-400:]!r}")
+    require("Changed: sandbox" in s.text, f"{s.text[-400:]!r}")
+    # A stricter one goes on.
+    (home / "strict.config.toml").write_text('sandbox_mode = "read-only"\n' + profile)
+    s = start(["Unused."], arguments=("resume",), profile="strict")
+    s.until("then unattended", "resumed", READY)
+    s.leave()
 
 
 def earlier(start):
@@ -1642,9 +1651,58 @@ def refused(start):
     s.leave()
 
 
+def repeats(start):
+    """A model that makes the same call again and again is told, and then stopped."""
+    same = [run("echo x >> ran.txt; echo same", f"call_{n}") for n in range(20)]
+    s = start([*same[:8], "Something else."])
+    s.until(READY)
+    s.say("try")
+    s.until("kept making the same calls", "8 actions, 3 failed")
+    require((s.cwd / "ran.txt").read_text() == "x\n" * 5, "it ran more than five times")
+    require(len(s.server.requests) == 8, f"{len(s.server.requests)} requests")
+    outputs = [
+        item["output"]
+        for item in s.server.requests[-1]["input"]
+        if item["type"] == "function_call_output"
+    ]
+    told = ["Do not repeat it" in own for own in outputs]
+    require(told == [False] * 2 + [True] * 3 + [False] * 2, f"warned {told}")
+    require(all("not run" in own for own in outputs[5:]), "it was not refused")
+    # The session goes on.
+    s.say("then do something else")
+    s.until("Something else.")
+    s.leave()
+
+
+def unboxed(start):
+    """Where the sandbox cannot work, the person is told before a command needs it."""
+    if sys.platform != "linux":
+        return
+    s = start(["Unused."])
+    s.close()
+    own = s.cwd.parent / "bin"
+    own.mkdir()
+    for name in ("git", "sh"):
+        (own / name).symlink_to(shutil.which(name))
+    s = start(["Unused."], env={"PATH": str(own)})
+    s.until("bubblewrap is not installed")
+    s.leave()
+    # Whoever gave the sandbox up is not told.
+    settings = Path(s.env["SKEL_HOME"]) / "config.toml"
+    bare = settings.read_text().replace("workspace-write", "danger-full-access")
+    settings.write_text(bare)
+    s = start(["Unused."], env={"PATH": str(own)})
+    s.until(READY)
+    s.pump(0.7)
+    require("bubblewrap" not in s.text, "told without need")
+    s.leave()
+
+
 CASES = {
     case.__name__: case
     for case in (
+        repeats,
+        unboxed,
         turn,
         approvals,
         stop,

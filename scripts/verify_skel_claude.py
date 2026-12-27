@@ -26,7 +26,7 @@ from verify_skel_tui import OVER, READY, STOPPED, Session
 PROFILE = Path(__file__).resolve().parents[1] / "docs/skel/claude.config.toml"
 MODEL = "claude-haiku-5-5"
 SONNET = "claude-sonnet-5-6"
-FLAG = "--verified-team-credits-disabled"
+FLAG = "--verified-credits-disabled"
 PROMPT = """Repair increment in counter.py. The test expects increment(3) == 4 but got 2.
 First use read on counter.py. Then use apply_patch to change only the subtraction to addition.
 Preserve my other edits. Do not use shell tools. The host independently runs the tests.
@@ -38,7 +38,6 @@ NOT_STARTED = (
     "env-key",
     "other-provider",
     "attestation",
-    "conflict",
     "label",
     "wrong-effort",
     "api_key",
@@ -63,7 +62,7 @@ def configure(root, live, model=MODEL):
     for key in ("NO_PROXY", "HTTP_PROXY", "HTTPS_PROXY"):
         env.pop(key)
     if live:
-        # Preserve provider variables so the adapter can reject conflicting auth.
+        # Provider variables stay, to check that none of them reaches Claude Code.
         env = {**os.environ, **env, "HOME": os.environ["HOME"]}
     # The prompt and tools are the ones a person gets.
     (home / "config.toml").write_text(f"""
@@ -263,7 +262,7 @@ def run(binary, root, case, live, model=MODEL):
     verify(cwd, before, False)
     home = root / "home"
     if not live:
-        env["SKEL_FIXTURE_CASE"] = "ok" if case in ("sonnet", "effort") else case
+        env["SKEL_FIXTURE_CASE"] = "ok" if case in ("sonnet", "effort", "conflict") else case
     if case in ("effort", "wrong-effort"):
         profile = home / "claude.config.toml"
         effort = "high" if case == "effort" else "xhigh"
@@ -342,7 +341,7 @@ def run(binary, root, case, live, model=MODEL):
         verify(cwd, before, True)
         return
 
-    ok = case in ("ok", "sonnet", "effort", *NO_PAGE, *SENT_BACK)
+    ok = case in ("ok", "sonnet", "effort", "conflict", *NO_PAGE, *SENT_BACK)
     events = invoke(cmd, ok)
     kinds = [e["type"] for e in events]
 
@@ -453,14 +452,16 @@ def main():
     parser.add_argument("--model", choices=[MODEL, SONNET], default=MODEL)
     parser.add_argument(FLAG, action="store_true")
     args = parser.parse_args()
-    if args.live != args.verified_team_credits_disabled:
-        parser.error("live requires current Team seat verification")
+    if args.live != args.verified_credits_disabled:
+        parser.error("live requires a check that credits are off")
     cases = ["ok", "approve"]
     if not args.live:
         cases += [
             "sonnet",
             "effort",
             *NO_PAGE,
+            # Another provider's key is set. Claude Code does not get it.
+            "conflict",
             "terminal",
             "deny",
             "cancel-approval",

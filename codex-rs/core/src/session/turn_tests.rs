@@ -225,6 +225,105 @@ async fn invalid_call_arguments_are_refused_instead_of_ending_the_turn() {
     assert!(pending.0.load(Ordering::Acquire));
 }
 
+/// Answers the same each time, however often it runs.
+struct Same(Arc<std::sync::atomic::AtomicUsize>, &'static str);
+
+impl codex_tools::ToolExecutor for Same {
+    fn tool_name(&self) -> codex_tools::ToolName {
+        codex_tools::ToolName::plain(self.1)
+    }
+
+    fn spec(&self) -> codex_tools::ToolSpec {
+        codex_tools::ToolSpec::Function(codex_tools::ResponsesApiTool {
+            name: self.1.into(),
+            description: String::new(),
+            strict: false,
+            defer_loading: None,
+            parameters: codex_tools::JsonSchema::object(Default::default(), None, None),
+            output_schema: None,
+        })
+    }
+
+    fn handle<'a>(&'a self, _: codex_tools::ToolCall<'a>) -> codex_tools::ToolExecutorFuture<'a> {
+        Box::pin(async move {
+            self.0.fetch_add(1, Ordering::AcqRel);
+            Ok(Box::new(codex_tools::JsonToolOutput::new("same".into()))
+                as Box<dyn codex_tools::ToolOutput>)
+        })
+    }
+}
+
+/// Makes a call of `tool` in a step of its own, `times` times. What each came back with, and
+/// whether the turn ended.
+async fn repeated(tool: &'static str, times: usize) -> (Vec<String>, Option<String>, usize) {
+    let (mut session, turn) = make_session_and_context().await;
+    crate::session::tests::attach_thread_persistence(&mut session).await;
+    let session = Arc::new(session);
+    let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let own = Arc::new(Same(Arc::clone(&ran), tool)) as Arc<dyn codex_tools::ToolExecutor>;
+    let step = StepContext::for_test(Arc::new(turn));
+    let router = crate::tools::router::tests::test_tool_router(&step, Vec::new(), [own], &[]);
+    let step = step.with_tool_router_for_test(Arc::new(router));
+    let pending = PendingToolGroup::default();
+    let cancel = CancellationToken::new();
+    let mut ended = None;
+    for index in 0..times {
+        let item: ResponseItem = serde_json::from_value(serde_json::json!({
+            "type":"function_call", "name":tool, "call_id":format!("call-{index}"), "arguments":"{}"
+        }))
+        .unwrap();
+        let call = step.tool_router.build_tool_call(&item).unwrap().unwrap();
+        let ctx = HandleOutputCtx {
+            sess: Arc::clone(&session),
+            step_context: Arc::clone(&step),
+            turn_store: Arc::new(ExtensionData::new(step.turn.sub_id.clone())),
+            tool_runtime: ToolCallRuntime::new(
+                Arc::clone(&session),
+                Arc::clone(&step),
+                Default::default(),
+            ),
+            cancellation_token: cancel.child_token(),
+        };
+        let items = vec![(ctx, DeferredItem::Call(item, call))];
+        if let Err(err) =
+            run_journaled_group(&session, &step, &pending, items, false, &cancel).await
+        {
+            ended = Some(err.to_string());
+            break;
+        }
+    }
+    assert!(!pending.0.load(Ordering::Acquire));
+    let history = session.clone_history().await;
+    codex_history::ToolJournalEntry::latest_group(history.annotated_items()).unwrap();
+    let answers = history.raw_items().filter_map(|item| match item {
+        ResponseItem::FunctionCallOutput { output, .. } => Some(output.to_string()),
+        _ => None,
+    });
+    (answers.collect(), ended, ran.load(Ordering::Acquire))
+}
+
+#[tokio::test]
+async fn a_model_that_repeats_itself_is_warned_then_refused_then_stopped() {
+    let (answers, ended, ran) = repeated("edit", 20).await;
+    let told = answers.iter().map(|answer| {
+        match (
+            answer.contains("Do not repeat it"),
+            answer.starts_with("not run"),
+        ) {
+            (false, false) => '.',
+            (true, _) => 'w',
+            (_, true) => 'r',
+        }
+    });
+    assert_eq!(told.collect::<String>(), "..wwwrrr");
+    assert_eq!(ran, 5);
+    assert_eq!(ended.as_deref(), Some(repeat_guard::STOPPED));
+
+    // Waiting for a command takes as long as it takes.
+    let (answers, ended, ran) = repeated("wait_command", 20).await;
+    assert_eq!((answers.len(), ended, ran), (20, None, 20));
+}
+
 /// Only until the disk has room again: the calls that could not be saved never ran.
 #[tokio::test]
 async fn calls_that_could_not_be_saved_are_not_run_and_do_not_block_the_session() {
