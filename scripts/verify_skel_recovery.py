@@ -187,7 +187,7 @@ REJECTED = "checkpoint rejected: "
 CUE = ". Past 85%: call checkpoint."
 # Threads these cases leave in the home. An ephemeral thread leaves none.
 CHECKPOINT_THREADS = {
-    "checkpoint-rejected": 2,
+    "checkpoint-rejected": 3,
     "checkpoint-sessions": 2,
 }
 STANDALONE = (
@@ -656,6 +656,10 @@ def checkpoint_step(server, request, index):
             # A third thread without a tool journal.
             12: checking,
             13: one(checkpoint_call("unjournaled")),
+            # A fourth thread. The rejected call is itself over the trigger, so
+            # the fallback runs with that call as the latest step.
+            15: checking,
+            16: one(checkpoint_call("full"), FALLBACK_TRIGGER + 500),
         }
         return script.get(index, done)
     if case == "checkpoint-late":
@@ -2355,6 +2359,23 @@ def check_checkpoint(cli, server, root, env, cwd):
             "thread without a journal",
             repr(later["unjournaled"]),
         )
+
+        # A fourth thread: Skel's fallback keeps the tests that ran before the
+        # rejected call. Native remote compaction keeps the latest step alone.
+        count = len(requests)
+        thread, events = run(TASK)
+        view = results_by_call(requests[-1])
+        require(
+            len(requests) == count + 4
+            and is_summary(server, requests[-2])
+            and view["full"].startswith(REJECTED)
+            and list(view) == (["full"] if server.remote else ["diff", "test", "full"])
+            and (server.remote or not any(ANY_METER.search(t) for t in view.values())),
+            "work before a rejected checkpoint",
+            str(names(requests[-1])),
+        )
+        check_counters(events, 0, compactions=1, summary=int(not server.remote))
+        check_resume(thread, 1)
         return
 
     if case == "checkpoint-cutoff":
@@ -2464,6 +2485,13 @@ def check_checkpoint(cli, server, root, env, cwd):
             ),
             "cue past 85%",
             repr(results["again"][-90:]),
+        )
+        # The fallback's view is far smaller than that reading, so it drops it.
+        require(
+            bool(ANY_METER.search(results_by_call(requests[5])["again"]))
+            == server.remote,
+            "stale meter after a fallback",
+            repr(results_by_call(requests[5])["again"][-90:]),
         )
         check_resume(thread, 2)
         for request in (requests[3], requests[5], requests[6]):
