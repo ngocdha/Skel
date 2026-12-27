@@ -298,9 +298,9 @@ async fn read_real_path(
     };
     match fs.read_file(path, options, sandbox).await {
         // Such a read opens each folder from `/` down. A policy that restricts reading can forbid
-        // that for the folders above the project, as the one of macOS does, and still allow the
-        // file. This second read stays in that sandbox, so it gets what a command may read. A link
-        // is another kind of error.
+        // that for the folders above the project and still allow the file. The rules for macOS
+        // name only the allowed folders. This second read stays in that sandbox, so it gets only
+        // what a command may read. A link is another kind of error.
         Err(err)
             if matches!(
                 err.kind(),
