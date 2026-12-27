@@ -15,8 +15,8 @@ from pathlib import Path
 from ledger import cli, money, parse, report
 
 HERE = Path(__file__).resolve().parent
-# Each case pauses so the full suite runs ~35 s while printing ~85 KB (over
-# 20,000 bytes per 10 s yield), exercising both wait_command and cut output.
+# Each case pauses so the full suite runs ~35 s while printing ~85 KB. That
+# takes wait_command, and a wait of over ~17 s gets a cut output (40,000 bytes).
 CASE_PAUSE = 0.02
 RNG = random.Random(1214)
 ACCOUNTS = [

@@ -952,7 +952,8 @@ head and two thirds from the tail, and drops progress-bar redraws. It renames
 `write_stdin` to `wait_command` with `session_id`, `wait`, `input` and
 `stop`, removes `shell`, `login` and `max_output_tokens` from
 `exec_command`, and names every parameter when an argument is missing or
-unknown. `read` returns plain-text pages sized like shell output, each line
+unknown. `read` returns plain-text pages of up to the
+[tool output limit](#use-codexs-prompt-and-tools), each line
 its number, a tab and the text, with a continuation note, and images on
 models that accept them. A line too long for a page gets a `sed` command
 that prints its start. The setting is part of the thread's route, so a
@@ -1001,7 +1002,8 @@ The [saved-output fixture](../../scripts/verify_skel_saved_output.py) checks
 this end to end against the local DeepSeek stand-in: a command prints 30,000
 lines, the marker names the file, a second command reads every line from
 it, the folder is gone after exit, and a sandbox that cannot read
-`CODEX_HOME` gets a marker with no file.
+`CODEX_HOME` gets a marker with no file. It also checks the sizes below for a
+listed model and for one whose window is a guess.
 
 ```bash
 python3 scripts/verify_skel_saved_output.py --binary codex-rs/target/debug/skel
@@ -1419,9 +1421,9 @@ prompt and tools on work that takes more than one step. It copies a small
 [ledger package](../../scripts/skel_ledger_fixture/) written for this check,
 so only code from this repository reaches DeepSeek. The package has three
 planted bugs, one of them far down a 405-line file. Its suite runs for
-about 35 seconds and prints about 85 KB. That is past the 10-second yield
-and the 40,000 bytes of a shell result, so the model needs `wait_command` and
-gets a cut result. The repair stage must make the suite pass. A cold
+about 35 seconds and prints about 85 KB. That is past the 10-second yield, so
+the model needs `wait_command`. A result is cut only when one wait covers more than
+40,000 bytes, about 17 seconds of the suite. The repair stage must make the suite pass. A cold
 resume in a new process then adds a `--since` option and must recall a
 ticket from the first stage. After each stage a
 [hidden check](../../scripts/skel_ledger_check.py) tests values the suite
