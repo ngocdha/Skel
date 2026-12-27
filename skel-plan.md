@@ -624,6 +624,9 @@ the command does not inherit.
      with `rg -n` (or search/slice from the shell when lines exceed `read`'s
      page limit), as oppi's marker does. What collection already dropped past
      its 1 MiB buffer stays lost, and the file keeps that omission notice.
+     **Since 27 December 2026** the marker gives the range, `offset=A limit=N`.
+     Without the limit a page ran on into the tail that the model already
+     had: in one measured run 459 of the 900 lines it returned.
    - **Output budget.** Unknown models, DeepSeek included, got 20,000
      bytes of shell output, decided on 19 December 2026. Stock Codex gave
      them 10,000 bytes while catalog models get 10,000 tokens, about 40,000

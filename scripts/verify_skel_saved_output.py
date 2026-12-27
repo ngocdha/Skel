@@ -25,7 +25,7 @@ LONG = "i=1; while [ $i -le 30000 ]; do echo row-$i; i=$((i+1)); done"
 COUNT = 'wc -l < "$(ls "${CODEX_HOME:-$HOME/home}"/skel-output/*/call_1-*.txt)"; echo saved-check-done'
 MARKER = (
     r"\[… lines (\d+)-(\d+) of 30000 omitted; full output: (\S+\.txt)\. "
-    r"Read it from offset=(\d+) or search it with rg -n …\]"
+    r"Read it with offset=(\d+) limit=(\d+) or search it with rg -n …\]"
 )
 SANDBOXES = {
     # The standard workspace sandbox can read CODEX_HOME, so the file is named.
@@ -116,10 +116,11 @@ def main():
         outputs = run(binary, server, "workspace-write")
         match = re.search(MARKER, outputs["call_1"])
         require(match, "workspace-write", "marker does not name the saved file")
+        first, last, offset, limit = (int(match[n]) for n in (1, 2, 4, 5))
         require(
-            match[4] == match[1],
+            offset == first and limit == last - first + 1,
             "workspace-write",
-            "offset is not the first omitted line",
+            "offset and limit are not the range of the omitted lines",
         )
         shown = outputs["call_1"].split("Output:\n", 1)[1]
         require(

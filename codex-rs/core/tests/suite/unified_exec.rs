@@ -3786,7 +3786,7 @@ async fn skel_tools_cuts_exec_output_on_lines_and_collapses_progress() -> Result
     // 2003 lines: HEAD, the progress line, 2000 numbered lines and TAIL. The
     // sandbox is off, so the whole collapsed output is saved and named.
     let output_text = output.output.as_str();
-    let marker = r"\[… lines (\d+)-(\d+) of 2003 omitted; full output: (\S+\.txt)\. Read it from offset=(\d+) or search it with rg -n …\]";
+    let marker = r"\[… lines (\d+)-(\d+) of 2003 omitted; full output: (\S+\.txt)\. Read it with offset=(\d+) limit=(\d+) or search it with rg -n …\]";
     assert_regex_match(
         &format!(r"(?s)^HEAD\n100%\n(?:LINE-\d{{4}}\n)*{marker}\n(?:LINE-\d{{4}}\n)+TAIL\n$"),
         output_text,
@@ -3800,6 +3800,7 @@ async fn skel_tools_cuts_exec_output_on_lines_and_collapses_progress() -> Result
     let first: usize = captures[1].parse()?;
     let last: usize = captures[2].parse()?;
     assert_eq!(captures[4].parse::<usize>()?, first);
+    assert_eq!(captures[5].parse::<usize>()?, last - first + 1);
 
     // The saved file is the thread's, holds the collapsed output, and its line
     // `first` is the first line the model did not see.

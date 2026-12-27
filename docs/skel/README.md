@@ -981,9 +981,10 @@ Only a `hosted_responses` session can be newer than the settings: one from after
 Under `skel_tools`, shell output that is cut is also saved whole, after
 progress redraws are dropped, so nothing the model needs is lost. The file
 is `skel-output/<thread>/<call>-<id>.txt` under `CODEX_HOME`, readable
-by the owner only, and the cut marker names it with the first omitted line,
+by the owner only, and the cut marker names it with the range of the omitted lines,
 for example `[… lines 41-960 of 1000 omitted; full output: ~/.codex/skel-output/…/call_1-….txt.
-Read it from offset=41 or search it with rg -n …]`. Skel saves and names the
+Read it with offset=41 limit=920 or search it with rg -n …]`. With that limit `read`
+stops before the tail, which the model already has. Skel saves and names the
 file only when the environment is local and the sandbox lets the model read
 it. A thread saves at most 64 MiB; past that, output is
 cut as before. Output larger than the roughly 1 MiB that Skel collects per

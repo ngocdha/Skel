@@ -962,14 +962,15 @@ async fn skel_saves_cut_output_and_names_it_in_the_marker() {
         .lines()
         .find(|line| line.starts_with("[… lines "))
         .expect("cut marker");
-    let first: usize = marker["[… lines ".len()..]
-        .split('-')
-        .next()
-        .and_then(|n| n.parse().ok())
-        .expect("first omitted line");
+    let (range, _) = marker["[… lines ".len()..]
+        .split_once(" of ")
+        .expect("a range");
+    let (first, last) = range.split_once('-').expect("first and last");
+    let first: usize = first.parse().expect("first omitted line");
+    let count = last.parse::<usize>().expect("last omitted line") - first + 1;
     assert!(
         marker.ends_with(&format!(
-            "omitted; full output: {}. Read it from offset={first} or search it with rg -n …]",
+            "omitted; full output: {}. Read it with offset={first} limit={count} or search it with rg -n …]",
             path.display()
         )),
         "{marker}"

@@ -59,10 +59,7 @@ pub fn truncate_lines_head_tail(
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let total_lines = lines.len();
 
-    // Reserve the widest marker this text can produce.
-    let line_marker_reserve =
-        omitted_lines_marker(total_lines, total_lines, total_lines, full_output_path).len() + 1;
-    let available = max_bytes.saturating_sub(line_marker_reserve);
+    let available = max_bytes.saturating_sub(lines_marker_reserve(total_lines, full_output_path));
 
     let (head_count, tail_count) = choose_lines(&lines, available);
     let kept: usize = lines[..head_count]
@@ -96,7 +93,7 @@ pub fn truncate_lines_head_tail(
 
 /// Cuts text that may already hold a cut. The new marker replaces the old one,
 /// keeps the name of the saved file and still counts lines of the full output,
-/// so the model can read on from the offset it names.
+/// so the model can read the range it names.
 pub fn recut_lines_head_tail(text: &str, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
         return text.to_string();
@@ -109,8 +106,7 @@ pub fn recut_lines_head_tail(text: &str, max_bytes: usize) -> String {
     else {
         return truncate_lines_head_tail(text, max_bytes, /*full_output_path*/ None);
     };
-    let reserve = omitted_lines_marker(old.total, old.total, old.total, old.path).len() + 1;
-    let available = max_bytes.saturating_sub(reserve);
+    let available = max_bytes.saturating_sub(lines_marker_reserve(old.total, old.path));
     // Only lines on either side of the old marker can stay.
     let fit = |budget: usize, lines: &mut dyn Iterator<Item = &&str>| {
         let mut used = 0;
@@ -135,7 +131,9 @@ pub fn recut_lines_head_tail(text: &str, max_bytes: usize) -> String {
     out
 }
 
-/// A marker line that `omitted_lines_marker` wrote.
+/// A marker line that `omitted_lines_marker` wrote, now or before 27 December
+/// 2026, when it named the first omitted line and not how many there are.
+/// Saved sessions hold the older form.
 struct LineCut<'a> {
     first: usize,
     last: usize,
@@ -149,21 +147,24 @@ impl<'a> LineCut<'a> {
         let (range, rest) = body.split_once(" of ")?;
         let (first, last) = range.split_once('-')?;
         let (total, suffix) = rest.split_once(" omitted")?;
-        let first = first.parse().ok()?;
+        let first: usize = first.parse().ok()?;
+        let last: usize = last.parse().ok()?;
         let path = match suffix {
             "" => None,
             _ => {
-                let end = format!(". Read it from offset={first} or search it with rg -n");
+                let named = suffix.strip_prefix("; full output: ")?;
+                let range = read_hint(first, last);
+                let from = format!(". Read it from offset={first} or search it with rg -n");
                 Some(
-                    suffix
-                        .strip_prefix("; full output: ")?
-                        .strip_suffix(end.as_str())?,
+                    named
+                        .strip_suffix(range.as_str())
+                        .or_else(|| named.strip_suffix(from.as_str()))?,
                 )
             }
         };
         Some(Self {
             first,
-            last: last.parse().ok()?,
+            last,
             total: total.parse().ok()?,
             path,
         })
@@ -276,8 +277,20 @@ fn omitted_lines_marker(
 ) -> String {
     format!(
         "[… lines {first}-{last} of {total} omitted{} …]",
-        full_output_lines_suffix(full_output_path, first)
+        full_output_lines_suffix(full_output_path, first, last)
     )
+}
+
+/// Room for the widest marker, and its newline, that a cut of `total` lines
+/// can write: every number in it is at most `total`.
+fn lines_marker_reserve(total: usize, full_output_path: Option<&str>) -> usize {
+    // With a range of one line the count of lines is one digit.
+    let marker = omitted_lines_marker(total, total, total, full_output_path);
+    let count = match full_output_path {
+        Some(_) => total.to_string().len() - 1,
+        None => 0,
+    };
+    marker.len() + count + 1
 }
 
 fn omitted_chars_marker(
@@ -293,16 +306,23 @@ fn omitted_chars_marker(
     )
 }
 
-/// Names the saved file and how to reach the omitted part: `read` from the
-/// first omitted line, or a search with `rg -n`.
-fn full_output_lines_suffix(full_output_path: Option<&str>, first: usize) -> String {
+/// Names the saved file and how to reach the omitted part: `read` with the
+/// range of the omitted lines, or a search with `rg -n`.
+fn full_output_lines_suffix(full_output_path: Option<&str>, first: usize, last: usize) -> String {
     full_output_path.map_or_else(String::new, |path| {
-        format!("; full output: {path}. Read it from offset={first} or search it with rg -n")
+        format!("; full output: {path}{}", read_hint(first, last))
     })
 }
 
-/// Character cuts happen when whole lines exceed the page budget that `read`
-/// shares, so point at shell tools rather than `read` with `offset`.
+/// The arguments that make `read` return lines `first` to `last` and no more.
+/// Without the count a page ran on into the tail, which the model already has.
+fn read_hint(first: usize, last: usize) -> String {
+    let count = (last + 1).saturating_sub(first);
+    format!(". Read it with offset={first} limit={count} or search it with rg -n")
+}
+
+/// Character cuts happen when whole lines do not fill the budget, as when one
+/// line is longer than it, so point at shell tools rather than `read`.
 fn full_output_chars_suffix(full_output_path: Option<&str>) -> String {
     full_output_path.map_or_else(String::new, |path| {
         format!("; full output: {path}. Search it with rg -n or slice bytes from the shell")
