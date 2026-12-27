@@ -324,7 +324,7 @@ def check_unnamed(binary, server, root):
         require(not server.attempts, case, "a refused start contacted something")
 
     only_hosted("only a hosted profile")
-    # One on this device is taken when it is alone, and leaves the other no less hosted.
+    # A device profile is taken when it is alone. Set aside, it leaves none to take.
     device, paid = home / "local.config.toml", home / "deepseek.config.toml"
     device.write_text(
         'model = "fixture-model"\nmodel_provider = "fixture"\n'

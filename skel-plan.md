@@ -2263,7 +2263,8 @@ protocol change or deletion.
 there is a choice. A run that names none takes the profile of the session it
 resumes, then the user's `default_profile`, then the only profile if its server
 is on this device, and says which. A hosted service is never taken for being the
-only profile. The subscription profiles still need their confirmation on every run.
+only profile. The subscription profiles still need their confirmation on every
+run.
 Bind the destination and credentials to the selected provider explicitly.
 Use one loop and one persisted history. Responses owns its native item protocol.
 Chat projects that history to messages at the HTTP boundary. No second agent,

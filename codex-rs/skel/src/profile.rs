@@ -54,7 +54,8 @@ pub struct Known {
     pub default: Option<String>,
     /// The profiles that have a file in the home.
     pub there: Vec<ProfileV2Name>,
-    /// Whether there is only one and its server is on this device.
+    /// Whether there is only one and its server is on this device. False also where it was not
+    /// looked at, because the session or the default names a profile.
     pub on_device: bool,
 }
 
