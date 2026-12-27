@@ -96,6 +96,7 @@ CASES = (
     *EXTRAS,
     *REFUSED,
     "repeated-wrong",
+    "varied-wrong",
     "ephemeral-wrong",
     "usage-off",
     "first-error",
@@ -226,6 +227,8 @@ def calls_for(case):
     elif case == "repeated-wrong":
         # One that waits is not taken for a loop, unless it is wrong.
         calls = [("wait_command", {"id": 7})]
+    elif case == "varied-wrong":
+        calls = [("not_registered", {"path": "call_0"})]
     elif case in ("invalid", "ephemeral-wrong"):
         calls.append(("exec_command", {"cmd": False}))
     elif case == "outside-schema":
@@ -418,9 +421,10 @@ class ChatFixture(BaseHTTPRequestHandler):
             payload += DONE
         elif len(server.requests) == 1:
             payload = reply(server.case)
-        elif server.case == "repeated-wrong":
-            call_id = f'"call_{len(server.requests)}"'.encode()
-            payload = reply(server.case).replace(b'"call_0"', call_id)
+        elif server.case in ("repeated-wrong", "varied-wrong"):
+            # In the second case the number is in the arguments too.
+            call_id = f"call_{len(server.requests)}".encode()
+            payload = reply(server.case).replace(b"call_0", call_id)
         else:
             payload = frame({"content": "OK"}, "stop")
             asked = request.get("stream_options") == {"include_usage": True}
@@ -764,11 +768,12 @@ def check(cli, server, case, root):
                 detail,
             )
             return None
-        if case in ("repeated-wrong", "ephemeral-wrong"):
+        if case in ("repeated-wrong", "varied-wrong", "ephemeral-wrong"):
             # A session without a journal starts each call as it comes, so there
             # a wrong call still ends the turn before the first one starts.
             count, reason = {
                 "repeated-wrong": (8, "kept making the same calls"),
+                "varied-wrong": (8, "For eight steps in a row"),
                 "ephemeral-wrong": (1, "unknown tool or invalid arguments"),
             }[case]
             require(

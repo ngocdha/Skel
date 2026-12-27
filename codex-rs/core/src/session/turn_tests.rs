@@ -272,6 +272,14 @@ async fn repeated(
     arguments: &str,
     times: usize,
 ) -> (Vec<String>, Option<String>, usize) {
+    stepped(tool, &vec![Some(arguments); times]).await
+}
+
+/// The same with the arguments of each step's call. `None` is an answer without a call.
+async fn stepped(
+    tool: &'static str,
+    steps: &[Option<&str>],
+) -> (Vec<String>, Option<String>, usize) {
     let (mut session, turn) = make_session_and_context().await;
     crate::session::tests::attach_thread_persistence(&mut session).await;
     let session = Arc::new(session);
@@ -283,7 +291,12 @@ async fn repeated(
     let pending = PendingToolGroup::default();
     let cancel = CancellationToken::new();
     let mut ended = None;
-    for index in 0..times {
+    for (index, arguments) in steps.iter().enumerate() {
+        let Some(arguments) = arguments else {
+            let guard = repeat_guard_of(&step.turn);
+            guard.lock().unwrap().went_on();
+            continue;
+        };
         let item: ResponseItem = serde_json::from_value(serde_json::json!({
             "type":"function_call", "name":tool, "call_id":format!("call-{index}"), "arguments":arguments
         }))
@@ -344,6 +357,28 @@ async fn a_model_that_repeats_itself_is_warned_then_refused_then_stopped() {
         let (answers, ended, ran) = repeated(tool, r#"{"wrong":1}"#, 20).await;
         assert_eq!((answers.len(), ran), (8, 0), "{tool}");
         assert_eq!(ended.as_deref(), Some(repeat_guard::STOPPED), "{tool}");
+    }
+}
+
+/// Each wrong call is another one, so the guard against repetitions does not see a loop.
+#[tokio::test]
+async fn a_model_that_makes_a_different_wrong_call_each_step_is_stopped() {
+    let wrong: Vec<_> = (0..20).map(|n| format!(r#"{{"wrong":{n}}}"#)).collect();
+    let wrong: Vec<_> = wrong.iter().map(|own| Some(own.as_str())).collect();
+    let (answers, ended, ran) = stepped("edit", &wrong).await;
+    assert_eq!((answers.len(), ran), (8, 0));
+    assert_eq!(ended.as_deref(), Some(repeat_guard::STOPPED_WRONG));
+    assert!(answers.iter().all(|own| own.contains("wrong arguments")));
+
+    // A call that runs, or an answer without a call, starts the count again.
+    for (between, runs) in [(Some("{}"), 1), (None, 0)] {
+        let steps = [&wrong[..7], &[between], &wrong[7..14]].concat();
+        let (answers, ended, ran) = stepped("edit", &steps).await;
+        assert_eq!((answers.len(), ended, ran), (14 + runs, None, runs));
+        let steps = [&steps[..], &wrong[14..]].concat();
+        let (answers, ended, ran) = stepped("edit", &steps).await;
+        assert_eq!((answers.len(), ran), (15 + runs, runs));
+        assert_eq!(ended.as_deref(), Some(repeat_guard::STOPPED_WRONG));
     }
 }
 

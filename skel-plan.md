@@ -674,7 +674,9 @@ the command does not inherit.
        time, a refusal from the sixth and the end of the turn after three
        refused steps. It also counts short rounds and refused calls. The
        [Chat fixture](scripts/verify_skel_chat.py) has a model that repeats a
-       wrong call. Still open: runs of Skel's own models.
+       wrong call. Wrong calls that differ each time end the turn at the eighth
+       step in a row in which none ran. That needs the group check, so not under
+       `--ephemeral`. Still open: runs of Skel's own models.
    - **`apply_patch`.** This is Skel's one editor. Leave the patch grammar,
      the parser and the way a patch is applied unchanged.
      - Declare it as a tool on the release routes, as decided on

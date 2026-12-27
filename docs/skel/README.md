@@ -722,6 +722,12 @@ make its result another one.
 A patch that was applied starts the count again. `wait_command` and commands
 with `sleep` do not count, so waiting for a server or for CI is no loop. One
 with wrong arguments waits for nothing and does count.
+
+Wrong calls that differ each time are no repetition, but nothing runs either.
+After eight steps in a row in which a wrong call kept everything from running,
+the turn ends too. A call that runs, or an answer without a call, starts that
+count again.
+
 `--ephemeral` sessions have no such guard. There is no setting for it. The
 limits are [Plank's](https://github.com/aovestdipaperino/plank/blob/main/docs/LOOP-FINDINGS.md),
 found with recorded loops of other models.
@@ -1283,8 +1289,10 @@ the route.
 On both APIs, Skel then resolves every call in the group against the offered
 tools and parses it with the handler's own parser. If one is invalid, none
 run. Each call gets a recorded result, the invalid one with its error, so the
-model can send a corrected group. Missing files, permissions and command
-failures are still reported by the call itself.
+model can send a corrected group. The
+[eighth such step in a row](#when-a-model-repeats-itself) ends the turn.
+Missing files, permissions and command failures are still reported by the call
+itself.
 
 Skel saves the whole step in the order the model sent it before the first
 call starts. Text between two calls stays between them in later requests, on
