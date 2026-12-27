@@ -1160,7 +1160,8 @@ impl ModelClient {
         responses_metadata: &CodexResponsesMetadata,
         include_internal: bool,
     ) -> Result<ResponsesApiRequest> {
-        let (base, consumed) = prompt.request_instructions(self.state.provider.info().is_device());
+        let self_hosted = self.state.provider.info().is_self_hosted();
+        let (base, consumed) = prompt.request_instructions(self_hosted);
         let mut input = prompt.get_formatted_input_for_request(model_info);
         input.drain(..consumed);
         if !self.reasoning_effort_override_enabled(model_info) {

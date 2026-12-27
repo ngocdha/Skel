@@ -40,9 +40,33 @@ pub fn asks(approvals: &str, sandbox: &str) -> (String, String) {
     (short.into(), long.into())
 }
 
+/// Where a server of the person's own is when it is not on this device, briefly and at length.
+/// `plain` says that what is sent there is not encrypted. It is never called the device.
+pub fn nearby(plain: bool) -> (&'static str, &'static str) {
+    match plain {
+        true => (
+            "your network, not encrypted",
+            "another machine on your network, and plain HTTP is not encrypted",
+        ),
+        false => ("your network", "another machine on your network"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_on_the_network_is_never_called_the_device() {
+        for plain in [false, true] {
+            let (short, long) = nearby(plain);
+            for words in [short, long] {
+                assert!(words.contains("your network"), "{words}");
+                assert!(!words.contains("device"), "{words}");
+                assert_eq!(words.contains("not encrypted"), plain, "{words}");
+            }
+        }
+    }
 
     #[test]
     fn a_word_that_is_not_known_is_shown_and_not_explained() {

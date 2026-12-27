@@ -415,7 +415,7 @@ impl ModelClientSession {
         let (request, catalog) = project(
             prompt,
             &model.slug,
-            client.state.provider.info().is_device(),
+            client.state.provider.info().is_self_hosted(),
         )?;
         let budget = model
             .usable_context_window()

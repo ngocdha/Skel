@@ -327,21 +327,33 @@ impl ModelProviderInfo {
             .is_some_and(|caps| caps.validated_route.is_some())
     }
 
+    /// The server is on this device. One at a private address of the user's network is not.
     pub fn is_device(&self) -> bool {
         self.capabilities.and_then(|caps| caps.validated_route) == Some(ValidatedRoute::Device)
     }
 
+    /// A model server that the user runs, on this device or on their own network. Requests go
+    /// straight to it, past any inherited proxy, in the shape such servers take.
+    pub fn is_self_hosted(&self) -> bool {
+        matches!(
+            self.capabilities.and_then(|caps| caps.validated_route),
+            Some(ValidatedRoute::Device | ValidatedRoute::Network)
+        )
+    }
+
     /// Another company's API has no use for the installation ID or the checkout's
-    /// path, commit and remotes that Codex attaches for OpenAI.
+    /// path, commit and remotes that Codex attaches for OpenAI. Neither has another machine.
     pub fn omits_client_metadata(&self) -> bool {
-        self.capabilities.and_then(|caps| caps.validated_route)
-            == Some(ValidatedRoute::CustomResponses)
+        matches!(
+            self.capabilities.and_then(|caps| caps.validated_route),
+            Some(ValidatedRoute::CustomResponses | ValidatedRoute::Network)
+        )
     }
 
     /// Stateless routes replay full history and cannot prewarm a Responses session.
     pub fn is_stateless(&self) -> bool {
         self.wire_api == WireApi::Chat
-            || self.is_device()
+            || self.is_self_hosted()
             || matches!(
                 self.capabilities.and_then(|caps| caps.validated_route),
                 Some(ValidatedRoute::ChatGptSubscription | ValidatedRoute::CustomResponses)

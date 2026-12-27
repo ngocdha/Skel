@@ -28,7 +28,8 @@ pub struct Session {
     /// The efforts that the person can choose from while the session runs, the least first, each
     /// with what the model's catalog says of it.
     pub efforts: Vec<(String, String)>,
-    /// Where requests go: `api.deepseek.com`, `this device · 127.0.0.1:8001`.
+    /// Where requests go: `api.deepseek.com`, `127.0.0.1:8001 · device`,
+    /// `192.168.1.20:8080 · your network, not encrypted`.
     pub route: String,
     pub sandbox: String,
     pub approvals: String,
@@ -59,6 +60,12 @@ pub struct Session {
     pub account: Option<String>,
     /// The server is on this machine.
     pub device: bool,
+    /// The server is the person's own, on another machine of their network.
+    #[serde(default)]
+    pub nearby: bool,
+    /// What is sent to that machine is not encrypted.
+    #[serde(default)]
+    pub plain: bool,
     /// Whether the model can be shown images by naming a file, where that is known.
     pub images: Option<bool>,
     /// The file that the session is saved in.

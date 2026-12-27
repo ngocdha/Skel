@@ -284,6 +284,8 @@ impl Terminal {
         id: ThreadId,
         mut prompt: String,
         temperature: Option<f64>,
+        // Where the model's server is, when that is another machine of the person's network.
+        server: Option<&str>,
         truncation: TruncationPolicy,
         skel_tools: bool,
         signals: &mut Signals,
@@ -291,6 +293,9 @@ impl Terminal {
         let mut data = json!({"thread_id": id});
         if let Some(value) = temperature {
             data["temperature"] = json!(value);
+        }
+        if let Some(server) = server {
+            data["server"] = json!(server);
         }
         self.emit("thread.started", data)?;
         if !self.batch {

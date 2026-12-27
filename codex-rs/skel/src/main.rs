@@ -664,6 +664,7 @@ async fn session(
         None => None,
     };
     let temperature = config.responses_temperature;
+    let nearby = config::nearby(&config.model_provider);
     let ui = Terminal {
         batch,
         keep_background: background == BackgroundLifetime::Detached,
@@ -832,6 +833,7 @@ async fn session(
                 thread_id,
                 prompt.unwrap_or_default(),
                 temperature,
+                nearby.map(|plain| skel_events::terms::nearby(plain).1),
                 truncation,
                 skel_tools,
                 &mut signals,
@@ -1301,7 +1303,7 @@ async fn start(
     let images = read::accepts_images(
         &info,
         config.model_provider.wire_api,
-        config.model_provider.is_device(),
+        config.model_provider.is_self_hosted(),
     );
     let skel_tools = config.features.enabled(Feature::SkelTools);
     model.images = images && skel_tools;

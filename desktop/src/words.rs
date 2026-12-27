@@ -31,6 +31,10 @@ pub fn failure(text: &str, cause: Cause, session: &Session, kept: bool) -> Strin
             format!("No answer from {host}"),
             format!("Start the server. {again}"),
         ),
+        Cause::NoAnswer if session.nearby => (
+            format!("No answer from {host}"),
+            format!("Start the server, or check the network. {again}"),
+        ),
         Cause::NoAnswer => (
             format!("No answer from {host}"),
             format!("Check the network. {again}"),
@@ -210,6 +214,17 @@ mod tests {
             assert!(!said.contains("ctrl") && !said.contains('/'), "{said}");
             assert!(!said.contains('\u{202e}'), "{said}");
         }
+        let nearby = Session {
+            route: "192.168.1.20:8080 · your network, not encrypted".into(),
+            nearby: true,
+            plain: true,
+            ..session.clone()
+        };
+        let none = failure("x", Cause::NoAnswer, &nearby, true);
+        assert!(
+            none.starts_with("No answer from 192.168.1.20:8080\nStart the server, or check"),
+            "{none}"
+        );
         assert_eq!(failure("why", Cause::Other, &session, false), "why");
         assert!(failure("why", Cause::Other, &session, true).contains("go on"));
         assert!(!failure("ctrl+c", Cause::Full, &session, true).contains("ctrl"));

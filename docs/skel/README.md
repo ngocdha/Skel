@@ -1045,6 +1045,7 @@ show how to select the protocol independently of where the model runs.
 | `hosted_chat`, `hosted_responses` | Chat, Responses | The first names for a hosted service. They still work, with `HOSTED_CHAT_API_KEY` or `HOSTED_RESPONSES_API_KEY`, or with a variable of the service's own. |
 | Custom loopback provider such as `device_chat` | Chat | Streams text and direct function calls over HTTP without a hosted key. |
 | Custom loopback provider such as `device_responses` | Responses | Sends full history over HTTP with direct tools and local compaction. Studio has its own key as described below. |
+| A server on another machine of your network, under any name | Responses or Chat | Known by its private address, such as `http://192.168.1.20:8080/v1`. See [A server on your network](#a-server-on-your-network). |
 
 Give each hosted service a key variable of its own. Skel refuses a variable
 that belongs to another service, such as `OPENAI_API_KEY`, and no command or
@@ -1156,6 +1157,7 @@ plain developer messages to the base instructions for templates that accept
 one opening system message. Later instructions stay in order. The host waits
 for a complete device response before processing tool calls. Leave `responses.process_mode`
 unset for Chat. Device Responses also accepts `"after_complete_response"`.
+The same rules hold for a server on your network.
 The [macOS network checks](device-nanbeige.md#device-network-checks) cover
 the host and local server during live reads and resume. The
 [live repair check](device-qwen.md#network-check-during-repair) samples
@@ -1172,6 +1174,37 @@ macOS. The others have passed local fixtures only, and their quality with direct
 tools still needs a live run.
 
 Automatic approval review and required unsupported integrations fail closed.
+
+### A server on your network
+
+A model server on another machine of yours, such as a GPU box, needs its IP
+address written out, with a port:
+
+```toml
+[model_providers.gpu]
+name = "GPU box"
+base_url = "http://192.168.1.20:8080/v1"
+wire_api = "responses"
+# env_key = "GPU_BOX_KEY"   # only if the server wants a key
+```
+
+**Over plain HTTP anyone on that network can read the conversation, your code in
+it and the key.** Skel says so at each start. Use it only on a network you trust.
+Skel accepts `https://` too, if this machine trusts the server's certificate.
+
+The address must be in 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16,
+169.254.0.0/16, 100.64.0.0/10 or fc00::/7. A public address is refused, and so is
+a host name over plain HTTP, since a name can resolve anywhere. A link-local IPv6
+address (`fe80::`) is refused because a URL cannot carry its zone, and so are port
+80 over HTTP and port 443 over HTTPS, which are dropped from an address. For a
+server on this machine use `localhost`, not the machine's own network address.
+
+Skel connects as it does to a device server: past inherited proxies, with no
+redirects and with no other service's key. The model can open images only with a
+catalog that you select. Skel never calls such a server a device.
+`/status` says that it is another machine, and with `--json`
+`thread.started.data.server` says it. A session begun on this device, on your
+network or on a hosted service does not resume on another of them.
 
 ### Run commands on another machine
 

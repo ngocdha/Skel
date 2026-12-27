@@ -355,6 +355,92 @@ mod tests {
     use codex_protocol::models::PermissionProfile;
     use std::sync::Arc;
 
+    /// A session stays with the kind of server it began on: this device, the user's own
+    /// network or a hosted service. The kind follows from the address, which is recorded.
+    #[tokio::test]
+    async fn a_session_does_not_resume_on_another_kind_of_server() -> anyhow::Result<()> {
+        use codex_core_api::AbsolutePathBuf;
+        use codex_core_api::Arg0DispatchPaths;
+        let route_of = async |provider: &str| {
+            let temp = tempfile::tempdir()?;
+            let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+            std::fs::write(
+                home.join("test.config.toml"),
+                format!(
+                    "model = 'fixture'\nmodel_provider = 'own'\n\
+                     [model_providers.own]\nname = 'own'\n{provider}"
+                ),
+            )?;
+            let paths = Arg0DispatchPaths::default();
+            let profile = "test".parse()?;
+            let config = Box::pin(crate::config::load(home, profile, paths, true, None)).await?;
+            let auth = AuthManager::from_auth_for_testing(CodexAuth::from_api_key("synthetic"));
+            let startup = build_startup_models(
+                &config,
+                Arc::clone(&auth),
+                "fixture".into(),
+                Arc::new(ModelCatalogSettings::default()),
+            );
+            let info = startup
+                .models_manager()
+                .get_model_info("fixture", &config.to_models_manager_config())
+                .await;
+            let kind = config.model_provider.capabilities;
+            let kind = kind.and_then(|caps| caps.validated_route);
+            let route = identity(&config, &"test".parse()?, &info, &auth, None)?;
+            anyhow::Ok((route, kind.expect("a validated route")))
+        };
+        let key = "env_key = 'OWN_KEY'\n";
+        let mut routes = Vec::new();
+        for provider in [
+            "base_url = 'http://127.0.0.1:8080/v1'\n".to_string(),
+            "base_url = 'http://192.168.1.20:8080/v1'\n".to_string(),
+            format!("base_url = 'http://192.168.1.20:8080/v1'\n{key}"),
+            format!("base_url = 'https://192.168.1.20:8443/v1'\n{key}"),
+            format!("base_url = 'https://own.example.com/v1'\n{key}"),
+            format!("base_url = 'https://own.example.com/v1'\nwire_api = 'chat'\n{key}"),
+        ] {
+            routes.push(route_of(&provider).await?);
+        }
+        use codex_model_provider_info::ValidatedRoute::*;
+        let kinds: Vec<_> = routes.iter().map(|(_, kind)| *kind).collect();
+        let expected = [
+            Device,
+            Network,
+            Network,
+            Network,
+            CustomResponses,
+            HostedChat,
+        ];
+        assert_eq!(kinds, expected);
+        for (saved, before) in &routes {
+            for (now, kind) in &routes {
+                let resumed = resumes(saved, now, &[]);
+                if saved == now {
+                    assert_eq!(resumed, Ok(()));
+                    continue;
+                }
+                // The same kind at another address or with another key is refused as well.
+                let refused = resumed.expect_err("another server");
+                assert!(
+                    refused.contains("server address")
+                        || refused.contains("credential source")
+                        || refused.contains("wire API"),
+                    "{before:?} to {kind:?}: {refused}"
+                );
+            }
+        }
+        // What is named when the device's server gives way to one on the network, and when a
+        // server on the network gets a key.
+        let refused = resumes(&routes[0].0, &routes[1].0, &[]).unwrap_err();
+        assert!(refused.contains("Changed: server address."), "{refused}");
+        let refused = resumes(&routes[1].0, &routes[2].0, &[]).unwrap_err();
+        assert!(refused.contains("Changed: credential source"), "{refused}");
+        assert_eq!(routes[1].0.base_url, "http://192.168.1.20:8080/v1");
+        assert_eq!(routes[2].0.credential_source, "env:OWN_KEY");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn builtin_responses_distinguishes_auth_routes_without_sending_a_request()
     -> anyhow::Result<()> {
