@@ -7,7 +7,8 @@ Plan for Codex `e783d554bf` · 13 December 2026 · independent fork · macOS arm
 patch verification, sandbox, approval machinery and session store. Replace the
 front end, add a native Chat Completions client alongside Responses, then delete
 the applications around Core and [what Skel never runs inside it](#keep-core-whole). We will
-own this fork without merging upstream.
+own this fork without merging upstream. Since 27 December 2026 it takes only
+[selected security fixes](skel/upstream.md) from there.
 
 **The first milestone** lets a terminal user repair a failing test through the
 new host on Responses. **Release requires** the same workflow on hosted and
@@ -215,9 +216,8 @@ skipped Linux build or smoke suite blocks phase completion and release.
 
 **Keep the sandbox current.** The fork takes no upstream merges, so the
 sandbox stops gaining upstream fixes unless someone ports them. At each
-phase boundary, review upstream changes to `sandboxing`, `linux-sandbox`,
-`bwrap`, `execpolicy`, `process-hardening`, `network-proxy` and `arg0`, and
-port security fixes with their tests. Keep the local changes in those crates
+phase boundary, look for upstream security fixes, in the sandbox's crates first, and
+port them with their tests, as [Upstream Codex](skel/upstream.md) describes. Keep the local changes in those crates
 small and list them in the changelog. At `3cd134ff0c` they amount to 89
 lines in `arg0` and `sandboxing`, from the Linux helper fix.
 
@@ -1807,8 +1807,14 @@ The note was dropped on 18 December 2026 to keep Skel lean.
 - Make the Phase 4 native Linux build and smoke suite a required CI check on
   every pull request and release candidate. Treat missing tests as failures.
   The [workflow](../.github/workflows/skel-linux.yml) already runs on every pull
-  request that changes code. GitHub can only require it once the repository is
-  public or on a paid plan.
+  request that changes code. The repository is public, so GitHub can require its **CI result**.
+  That is a setting, and it was off on 27 December 2026.
+  **Enforced since 27 December 2026.** On every run of the suite, CI fails if `desktop/`,
+  `third_party/`, the window's crates or WezTerm's become part of
+  [what Skel is built from](../scripts/check_skel_graph.py), if one of the three Stateright models
+  fails or is gone, and if a fixture script is missing or checked nothing.
+  A [release workflow](../.github/workflows/release.yml) builds and tests Linux x86-64 and macOS
+  arm64 for a version tag, and publishes both only if all of it passes. It has not run yet.
 - Make Cargo the release path. Provide build, schema, test, package and install
   commands before retiring unrelated Bazel, JS, SDK, release and CI jobs. Keep
   tooling needed to generate a retained asset until a replacement produces the
@@ -1961,7 +1967,7 @@ summary and fails on no number. Every run of the
 Skel reaches with [skel-members.tsv](skel/skel-members.tsv), counts
 them, and measures the suite's build: the time from launch to the first
 model request and the resident memory while it waits on the model. The
-release job adds the cold release build time, a rebuild after touching one
+[release workflow](../.github/workflows/release.yml) adds the cold release build time, a rebuild after touching one
 of Skel's files, and the sizes of the binary and the archive, and keeps the
 numbers as an artifact. The recorded list had drifted already: it lacked
 `skel-tui`. [release.md](skel/release.md#build-report) has the

@@ -98,14 +98,61 @@ reports them. It lists licenses and does not copy their texts.
 - `--binary PATH` packs an existing build of the same commit and skips the
   build. CI uses it to pack the binary it has just tested.
 
-Starting the [release workflow](testing.md#linux-ci) by hand builds the release
-binary, packs it and attaches the archive to the run as `skel-linux-x86_64`.
+## Publish a release
+
+The [release workflow](../../.github/workflows/release.yml) starts when a tag `v*` is pushed. It
+builds the binary on Linux x86-64 and macOS arm64, packs both and runs the fixtures against them.
+If all of it passes, it publishes the two archives, one `SHA256SUMS` for them, the
+[build reports](#build-report) and a signed record that this workflow published the archives. A
+version with a hyphen, such as `0.2.0-alpha.1`, becomes a prerelease.
+
+1. Set the version under `[workspace.package]` in [Cargo.toml](../../codex-rs/Cargo.toml) and under
+   `[package]` in [the window's](../../desktop/Cargo.toml). It is what `skel --version` prints. Then
+   write it to both lock files, and commit:
+
+   ```sh
+   (cd codex-rs && cargo update --workspace)
+   (cd desktop && cargo update --workspace)
+   ```
+
+2. Rehearse it. This builds and tests the same files, attaches them to the run as `release` and
+   publishes nothing:
+
+   ```sh
+   gh workflow run release.yml --repo ngocdha/Skel --ref my-branch
+   ```
+
+3. Tag the commit on `main` with `v` and the version, and push the tag. If the tag and the version
+   differ, the workflow stops before it builds.
+
+## Install a release
+
+Download the archive for your system and `SHA256SUMS` from the
+[releases](https://github.com/ngocdha/Skel/releases) into an empty folder. Then check it, unpack it and
+copy the binary to a folder on your path:
+
+```sh
+sha256sum -c --ignore-missing SHA256SUMS        # Linux
+shasum -a 256 -c --ignore-missing SHA256SUMS    # macOS
+tar -xzf skel-*.tar.gz
+mkdir -p ~/.local/bin
+install -m 755 skel-*/skel ~/.local/bin/skel
+```
+
+- **macOS** refuses a binary that a browser downloaded and no known developer signed. Allow this one
+  with `xattr -d com.apple.quarantine ~/.local/bin/skel`. A download with `curl` or `gh` has no
+  such mark.
+- **Linux** needs bubblewrap at run time, with unprivileged user namespaces allowed, and OpenSSL 3.
+  The binary is built on Ubuntu 24.04, so it may not start where glibc is older than 2.39.
+- `gh attestation verify skel-*.tar.gz --repo ngocdha/Skel` shows that the archive came from this
+  repository's release workflow.
 
 ## Install
 
 `cargo install` builds with the release profile and copies `skel` to
 `~/.cargo/bin`. Pass `--root DIR` to install under `DIR/bin` instead. To
-install from an archive, check it and copy the binary anywhere on your path:
+install from an archive that you [packed](#package), check it and copy the binary anywhere on your
+path:
 
 ```sh
 shasum -a 256 -c skel-*.tar.gz.sha256
@@ -152,8 +199,8 @@ python3 scripts/report_skel_build.py --rebuild --binary codex-rs/target/release/
 
 The [Linux workflow](testing.md#linux-ci) puts the report in each run's
 summary. Runs on pull requests measure the suite's unoptimized build. The
-release workflow measures the release binary and attaches the numbers as
-`skel-linux-x86_64-build-report`.
+release workflow measures both release binaries and attaches the numbers as
+`skel-TARGET-build-report`. On macOS it leaves out the rebuild.
 
 ## Audit dependencies and security fixes
 
@@ -170,6 +217,8 @@ Nothing below needs this repository's CI or its maintainer.
   The second form shows why a crate is there.
   [Cargo.lock](../../codex-rs/Cargo.lock) pins every version and checksum,
   and every command here passes `--locked`.
+- **What must stay out.** `python3 scripts/check_skel_graph.py` fails if the build reaches the desktop
+  window's crates, WezTerm's or any package outside `codex-rs` that the lock file lacks.
 - **Graph drift.** `python3 scripts/report_skel_build.py` compares the
   packages Skel reaches with the [recorded list](skel-members.tsv) and
   prints any difference. `python3 scripts/agent_dependency_graph.py skel`
@@ -179,27 +228,5 @@ Nothing below needs this repository's CI or its maintainer.
   file against the RustSec database. [deny.toml](../../codex-rs/deny.toml)
   lists each accepted advisory with its reason. That list came from stock
   Codex and still names crates Skel has deleted.
-- **Upstream fixes.** Skel forked from OpenAI Codex at `e783d554bf`. The
-  [changelog](../../CHANGELOG.md) records each upstream review with the last
-  commit it reached and what was ported. To repeat or extend one:
-
-  ```sh
-  git remote add upstream https://github.com/openai/codex.git
-  git fetch upstream
-  git log --oneline LAST_REVIEWED..upstream/main -- \
-    codex-rs/sandboxing codex-rs/linux-sandbox codex-rs/bwrap codex-rs/execpolicy \
-    codex-rs/process-hardening codex-rs/network-proxy codex-rs/arg0
-  ```
-
-  A commit ported whole keeps its upstream author and message and ends with
-  `(cherry picked from commit ...)`, so `git log --grep 'cherry picked'`
-  lists those. A fix ported in part or by hand names its upstream commit in
-  the message instead.
-
-  Fixes to MCP can be skipped while Skel clears every MCP server
-  (`codex-rs/skel/src/config.rs`). Port them first if that changes.
-
-  Skel has removed some upstream files, such as the stores for goals, logs, memories and
-  the message queue in `codex-rs/state`. A cherry-pick that changes one stops with
-  "deleted by us": keep it deleted with `git rm FILE` and port the rest. If the fix is
-  also needed in code that stayed, port that part by hand.
+- **Upstream fixes.** Skel takes only security fixes from OpenAI Codex, picked by hand.
+  [Upstream Codex](upstream.md) says how to find one and bring it over.

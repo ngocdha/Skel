@@ -123,3 +123,4 @@ upstream ones, with Bazel, the npm workspace and the SDKs, were removed. They
 are in the history at [`bdd6510c89`](https://github.com/ngocdha/Skel/tree/bdd6510c89).
 The upstream issue forms and ownership rules were removed later. They are in the history at
 [`85a2f29688`](https://github.com/ngocdha/Skel/tree/85a2f29688/.github/upstream).
+Skel does not follow upstream's features. It takes [selected security fixes](docs/skel/upstream.md).

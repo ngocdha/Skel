@@ -4,8 +4,8 @@ Use the [Skel issue tracker](https://github.com/ngocdha/Skel/issues) for bugs
 and feature requests. Follow the [security policy](../SECURITY.md) for sensitive reports.
 
 Check the [implementation plan](skel-plan.md) before changing
-the agent. Keep the stock Codex CLI buildable and available for comparison
-until Phase 4 passes. Preserve the [baseline](skel/baseline/README.md).
+the agent. Preserve the [baseline](skel/baseline/README.md). From upstream Codex Skel
+takes only [selected security fixes](skel/upstream.md), so do not port its features.
 
 For thin CLI changes, run these checks from the repository root. Rustup
 selects Rust 1.101.0 inside `codex-rs`.

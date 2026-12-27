@@ -111,6 +111,32 @@ LINUX_VERIFIERS = [("bench_skel.py", "--self-check")]
 # Files inside a crate's folder that Cargo never reads. Phase 7 removed Skel's
 # own, and a change to one does not mean the crate's tests must run.
 NOT_BUILT = ("BUILD.bazel", ".bzl", ".py")
+# The Stateright models, as the crates' tests name them. They run with their crates, and the
+# suite fails when one is gone: a model that was renamed, moved or left out checks nothing.
+MODELS = {
+    "the tool journal": [
+        "every_interleaving_keeps_the_journal_resumable",
+        "a_checkpoint_from_a_step_keeps_what_came_before_it",
+        "a_third_step_sees_what_a_resume_or_a_fallback_left",
+        "each_property_catches_its_bug",
+        "a_checkpoint_beside_another_call_is_contained",
+    ],
+    "the terminal interface": [
+        "tui::model::every_message_is_read_once_or_given_back",
+        "tui::model::every_command_is_told_as_it_was",
+        "tui::model::turns_that_overlap_are_told_apart",
+        "tui::model::a_message_between_calls_changes_only_what_runs",
+        "tui::model::an_answer_for_a_host_reaches_only_its_request",
+        "tui::model::a_session_goes_on_without_its_terminal",
+        "tui::model::an_answer_is_shown_while_it_comes_and_never_after",
+        "tui::model::each_property_catches_its_fault",
+    ],
+    "the conversation with Claude Code": [
+        "flow::model::no_order_of_events_breaks_the_conversation",
+        "flow::model::without_a_report_no_answer_is_used",
+        "flow::model::the_model_notices_when_claude_code_differs",
+    ],
+}
 CLAUDE_VERIFIERS = [("verify_skel_claude.py",), ("verify_skel_window.py", "--claude")]
 
 
@@ -124,6 +150,37 @@ class Suite:
         code = subprocess.run(command, check=False, **options).returncode
         self.results.append((name, code, time.monotonic() - start))
         return code == 0
+
+    def check(self, name, command, **options):
+        """Like `run`, for a fixture script, which also fails when it checked nothing.
+
+        Each says what it checked. Its words go through a file, as a process that it leaves
+        behind would hold a pipe open.
+        """
+        print(f"\n== {name}", flush=True)
+        start = time.monotonic()
+        said = b""
+        with (
+            tempfile.TemporaryFile() as out,
+            subprocess.Popen(command, stdout=out, **options) as proc,
+        ):
+            while True:
+                ended = proc.poll() is not None
+                # The script writes at the file's own position, so this must not move it.
+                while more := os.pread(out.fileno(), 1 << 16, len(said)):
+                    said += more
+                    sys.stdout.buffer.write(more)
+                    sys.stdout.buffer.flush()
+                if ended:
+                    break
+                time.sleep(0.1)
+        code = proc.returncode
+        # Some have nothing to check on macOS.
+        skipped = sys.platform == "linux" and b'{"skipped"' in said
+        if code == 0 and (skipped or not said.strip()):
+            print(f"{name} checked nothing", flush=True)
+            code = 1
+        self.results.append((name, code, time.monotonic() - start))
 
     def report(self):
         print("\n== Summary")
@@ -209,9 +266,44 @@ def crate_tests(suite, cargo):
         suite.results.append(("every modified crate is in CRATES", 1, 0))
     test = ["cargo", "test", *cargo, "--no-fail-fast"]
     test += [flag for name in packages for flag in ("-p", name)]
+    skip = []
     if sys.platform == "linux":
-        test += ["--", *(f"--skip={name}" for name in EXEC_SERVER_LINUX_SKIP)]
-    suite.run("changed crates", test, cwd=WORKSPACE, env=cargo_env())
+        skip = ["--", *(f"--skip={name}" for name in EXEC_SERVER_LINUX_SKIP)]
+    suite.run("changed crates", [*test, *skip], cwd=WORKSPACE, env=cargo_env())
+    models(suite, test)
+
+
+def test_names(test, *options):
+    """The tests that a `cargo test` command has."""
+    # The same packages and so the same build. --tests leaves out the examples in comments.
+    listed = subprocess.run(
+        [*test, "--tests", "--", "--list", "--format", "terse", *options],
+        cwd=WORKSPACE,
+        env=cargo_env(),
+        stdout=subprocess.PIPE,
+        text=True,
+        check=True,
+    )
+    lines = listed.stdout.splitlines()
+    return {line.removesuffix(": test") for line in lines if line.endswith(": test")}
+
+
+def models(suite, test):
+    """Fail for a Stateright model that is not among the tests that just ran."""
+    print("\n== Stateright models", flush=True)
+    start = time.monotonic()
+    try:
+        ran = test_names(test) - test_names(test, "--ignored")
+    except subprocess.CalledProcessError as err:
+        print(f"Cannot list the tests: {err}")
+        ran = set()
+    seconds = time.monotonic() - start
+    for model, names in MODELS.items():
+        missing = [name for name in names if name not in ran]
+        for name in missing:
+            print(f"did not run: {name}")
+        suite.results.append((f"model of {model} is there", int(bool(missing)), seconds))
+        seconds = 0
 
 
 def core_tests(suite, cargo):
@@ -316,7 +408,7 @@ def fixtures(suite, binary, claude_binary):
     if claude_binary:
         runs += [(claude_binary, verifier) for verifier in CLAUDE_VERIFIERS]
     for path, (script, *args) in runs:
-        suite.run(
+        suite.check(
             script,
             [sys.executable, ROOT / "scripts" / script, *args, "--binary", path],
             cwd=ROOT,

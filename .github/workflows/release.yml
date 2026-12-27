@@ -1,0 +1,191 @@
+name: Release
+
+# A pushed tag builds, tests and publishes a release. Started by hand from the Actions tab, it does
+# the same without publishing: the files are then only attached to the run, as `release`.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # A newer rehearsal replaces an older one. A release is left to finish.
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
+
+defaults:
+  run:
+    shell: bash # so that a failure before a pipe fails the step
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+
+jobs:
+  # Before anything is built, which takes long.
+  version:
+    name: Version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that the tag names the version in Cargo.toml
+        run: |
+          version=$(python3 -c 'import tomllib
+          with open("codex-rs/Cargo.toml", "rb") as file:
+              print(tomllib.load(file)["workspace"]["package"]["version"])')
+          echo "This commit is version $version" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, and codex-rs/Cargo.toml says $version"
+            exit 1
+          fi
+
+  build:
+    name: ${{ matrix.name }}
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86-64
+            target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+          - name: macOS arm64
+            target: aarch64-apple-darwin
+            runner: macos-26
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 350
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Linux
+        if: ${{ runner.os == 'Linux' }}
+        uses: ./.github/actions/setup-skel-linux
+      # The runner has the rest: Xcode's tools, rustup, Python and the OpenSSL command.
+      - name: Set up macOS
+        if: ${{ runner.os == 'macOS' }}
+        working-directory: codex-rs
+        env:
+          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+        run: |
+          sw_vers
+          python3 --version
+          rustup toolchain install
+          rustc --version --verbose
+          cargo fetch --locked --target "$TARGET"
+      # The target folder is empty here, so this is the cold build time.
+      - name: Build the release binary
+        run: python3 scripts/report_skel_build.py --build --offline --out "$RUNNER_TEMP/build-report-$TARGET.json"
+      - name: Record the binary
+        run: |
+          {
+            echo "### Release binary, $TARGET"
+            echo '```'
+            shasum -a 256 codex-rs/target/release/skel
+            file codex-rs/target/release/skel
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      # Cargo may replace the binary while it builds the tests.
+      - name: Keep the recorded binary
+        run: cp codex-rs/target/release/skel "$RUNNER_TEMP/skel"
+      # A library of the runner's Homebrew is on no one else's Mac.
+      - name: Check that it needs only macOS's own libraries
+        if: ${{ runner.os == 'macOS' }}
+        run: |
+          libraries=$(otool -L "$RUNNER_TEMP/skel" | tail -n +2)
+          echo "$libraries"
+          ! grep -vE '^[[:space:]]+(/usr/lib|/System/Library)/' <<<"$libraries"
+      - name: Pack it with its licenses
+        run: python3 scripts/package_skel.py --offline --binary "$RUNNER_TEMP/skel" --out "$RUNNER_TEMP/dist" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skel-${{ matrix.target }}
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+      - name: Run the fixtures against it
+        run: python3 scripts/test_skel.py --binary "$RUNNER_TEMP/skel"
+      # Each links the whole program again, for which the Mac runner is small: 3 CPUs and 7 GB.
+      - name: Run Skel's release tests
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        working-directory: codex-rs
+        run: cargo test --release --locked --offline -p skel
+      # Last, because the rebuild replaces the binary in the target folder.
+      - name: Report the build
+        if: ${{ !cancelled() }}
+        env:
+          REBUILD: ${{ runner.os == 'Linux' && '--rebuild' || '' }}
+        run: |
+          python3 scripts/report_skel_build.py $REBUILD --offline \
+            --binary "$RUNNER_TEMP/skel" --archive "$RUNNER_TEMP"/dist/*.tar.gz \
+            --out "$RUNNER_TEMP/build-report-$TARGET.json" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: skel-${{ matrix.target }}-build-report
+          path: ${{ runner.temp }}/build-report-${{ matrix.target }}.json
+          if-no-files-found: error
+
+  # Everything a release holds, also in a rehearsal.
+  collect:
+    name: Checksums
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: skel-*
+          path: dist
+          merge-multiple: true
+      - name: Write one list of checksums
+        working-directory: dist
+        run: |
+          test "$(ls -- *.tar.gz | wc -l)" -eq 2
+          test "$(ls -- build-report-*.json | wc -l)" -eq 2
+          cat -- *.tar.gz.sha256 > SHA256SUMS
+          rm -- *.tar.gz.sha256
+          sha256sum --check --strict SHA256SUMS
+          tee -a "$GITHUB_STEP_SUMMARY" < SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: collect
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Only this job may write. It checks out and builds nothing.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: dist
+      - name: Sign where the archives were built
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          docs="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
+          notes="[Install it]($docs/docs/skel/release.md#install-a-release) · [What changed]($docs/CHANGELOG.md)"
+          args=(--verify-tag --title "Skel ${GITHUB_REF_NAME#v}" --notes "$notes")
+          # A version such as 0.2.0-alpha.1 is a preview.
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then args+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" "${args[@]}"
