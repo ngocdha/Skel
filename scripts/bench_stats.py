@@ -9,7 +9,9 @@ Attempts are paired by task and repetition. An attempt labelled
 `fail-environment` or `stopped-ceiling` is not scored, and its pair is
 dropped with it, so both arms are always scored on the same cells. Each
 repetition is scored alone: there is no best-of-two. A timed-out attempt
-counts its time limit as its elapsed time.
+counts its time limit as its elapsed time. An attempt whose spend is only
+an upper bound counts as unknown spend: a control charged a whole reserve
+for a cut-off request would make the candidate look cheap.
 
 Intervals come from 10,000 resamples of whole tasks, drawn within each
 family, from a seed that is printed with the result. The gates are the
@@ -39,10 +41,19 @@ P95_RATIO = 1.10
 UNAVAILABLE = "unavailable"
 
 
-def attempts(lines):
-    """The attempt rows of a ledger, from its text lines."""
+def ledger(lines):
+    """One run's attempt rows, why it halted, and how many attempts it skipped."""
     rows = [json.loads(line) for line in lines if line.strip()]
-    return [row for row in rows if row.get("record") == "attempt"]
+    kinds = {}
+    for row in rows:
+        kinds.setdefault(row.get("record"), []).append(row)
+    if len(kinds.get("run", [])) != 1:
+        # The cells of a second run would replace the first one's.
+        raise ValueError(
+            f"the ledger holds {len(kinds.get('run', []))} runs; score one run at a time"
+        )
+    end = kinds.get("end", [{"halted": "no end record"}])[-1]
+    return kinds.get("attempt", []), end["halted"], len(kinds.get("skipped", []))
 
 
 def final_round(rows):
@@ -94,7 +105,9 @@ def pair(rows, control, candidate):
 def totals(cells, arm):
     """One arm's sums over paired cells."""
     rows = [cell[arm] for cell in cells]
-    spends = [row.get("spend_usd") for row in rows]
+    spends = [
+        row.get("spend_usd") if row.get("spend_exact", True) else None for row in rows
+    ]
     return {
         "attempts": len(rows),
         "passes": sum(row["label"] == "pass" for row in rows),
@@ -333,9 +346,16 @@ def main():
         "--primary", choices=("throughput", "cost"), default="throughput"
     )
     args = parser.parse_args()
-    rows = attempts(args.ledger.read_text().splitlines())
+    try:
+        rows, halted, skipped = ledger(args.ledger.read_text().splitlines())
+    except (OSError, ValueError) as error:
+        sys.exit(f"{args.ledger}: {error}")
+    arms = {row["arm"] for row in rows}
+    for name in (args.control, args.candidate):
+        if name not in arms:
+            sys.exit(f"{args.ledger}: no attempt of an arm named {name}")
     result = verdict(rows, args.control, args.candidate, args.seed, args.primary)
-    json.dump(result, sys.stdout, indent=2)
+    json.dump({"halted": halted, "skipped": skipped, **result}, sys.stdout, indent=2)
     print()
 
 

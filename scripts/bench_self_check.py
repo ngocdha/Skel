@@ -10,6 +10,7 @@ are checked on planted ledgers. Nothing leaves this machine.
 import io
 import json
 import random
+import select
 import shutil
 import signal
 import socket
@@ -52,6 +53,7 @@ from bench_skel import (
     sse,
     usage_for,
     validate,
+    verify,
 )
 from probe_agent_profile import Fixture, encode, fixture_config, fixture_env
 from verify_skel_chat import fixture_tls
@@ -69,7 +71,9 @@ class Planted(BaseHTTPRequestHandler):
 
     `server.steps` says what each request of the current attempt gets:
     ("run", command), ("say", text), ("status", code), ("cut", None) for a
-    stream that breaks off, or ("sleep", None) for an answer that never comes.
+    stream that breaks off, ("sleep", None) for an answer that never comes,
+    ("fail", code) for a stream that ends with `response.failed`, and
+    ("hold", text) for a finished answer whose stream then stays open.
     """
 
     def log_message(self, *args):
@@ -103,6 +107,19 @@ class Planted(BaseHTTPRequestHandler):
         frames = sse(index, item, server.usage(index))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
+        if kind == "fail":
+            error = {"code": value, "message": f"{MODEL_MARK} failed"}
+            failed = {"type": "response.failed", "response": {"error": error}}
+            self.end_headers()
+            self.wfile.write(b"data: " + encode(failed) + b"\n\n")
+            return
+        if kind == "hold":
+            self.end_headers()
+            self.wfile.write(b"".join(frames))
+            # The caller sends nothing more, so readable means it has gone.
+            if select.select([self.connection], [], [], 15)[0]:
+                server.left.set()
+            return
         if kind == "cut":
             # The stream ends before `response.completed`.
             self.end_headers()
@@ -127,6 +144,8 @@ def planted(tls=None):
         server.lock, server.total = threading.Lock(), 0
         # `asleep` is set when a request is held back, `release` lets it go.
         server.asleep, server.release = threading.Event(), threading.Event()
+        # Set when the caller hangs up on a stream that is held open.
+        server.left = threading.Event()
         plant(server, [])
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
@@ -307,6 +326,31 @@ def check_statistics(case):
         )
         return f"seed 5 twice: {first['throughput_ratio']['low']:.4f}"
 
+    def unknown_spend():
+        # The control's timeouts are charged whole reserves. Read as a bill,
+        # they would make the candidate look many times cheaper.
+        lost = {(task, 1) for task in tasks}
+        control = planted_rows("a", tasks, lost, fail=("fail-time-limit", 300.0))
+        for row in control:
+            if row["label"] != "pass":
+                row.update(spend_usd=0.24, spend_exact=False)
+        got = bench_stats.verdict(
+            control + planted_rows("b", tasks), "a", "b", 11, "cost"
+        )
+        expect(got["gates"]["cost"] == "unavailable", got["gates"])
+        expect(got["verdict"] == "no-claim", got["verdict"])
+        return "cost unavailable, no-claim"
+
+    def one_run():
+        first = json.dumps({"record": "run"})
+        rows, halted, _ = bench_stats.ledger([first])
+        expect(rows == [] and halted == "no end record", halted)
+        try:
+            bench_stats.ledger([first, first])
+        except ValueError as error:
+            return str(error)
+        raise RuntimeError("two runs were scored as one")
+
     case("statistics a: identical arms make no claim", identical)
     case("statistics b: 30% faster on every task is a claim", faster)
     case("statistics c: 16% faster with a wide spread is no claim", spread)
@@ -314,6 +358,8 @@ def check_statistics(case):
     case("statistics e: no task differs, so inconclusive", concordant)
     case("statistics f: failures charged the cap undo early abandonment", abandon)
     case("statistics g: the seed fixes the interval", seeded)
+    case("statistics: an upper bound is not a known spend", unknown_spend)
+    case("statistics: a ledger with two runs is refused", one_run)
 
 
 def check_manifests(case, manifest, base):
@@ -381,6 +427,44 @@ def check_manifests(case, manifest, base):
             planted_manifest(localise, allowed_changes=["app/*"]), "allows no changes"
         ),
     )
+
+    case(
+        "validate: ignored changes that would hide a write are rejected",
+        lambda: rejected(
+            planted_manifest(localise, ignored_changes=["*"]), "ignored_changes hides"
+        ),
+    )
+
+    def planted_bytecode():
+        # The sources stay broken. Only ignored bytecode holds the fix.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            env = fixture_env(root)
+            env["PATH"] = default_path()
+            repo, cwd = checkout(repair, base, root, env)
+            patch = str((base / repair["reference_patch"]).resolve())
+            git(repo, env, "apply", "--whitespace=nowarn", patch)
+            mode = ["--invalidation-mode", "unchecked-hash"]
+            subprocess.run(
+                [sys.executable, "-m", "compileall", "-q", *mode, "ledger"],
+                cwd=cwd,
+                check=True,
+            )
+            git(repo, env, "apply", "-R", "--whitespace=nowarn", patch)
+            expect(list(cwd.rglob("*.pyc")), "no bytecode was planted")
+            got, _ = verify(repair, base, repo, env)
+            expect(got == "fail", f"the verifier gives {got}")
+        return "fail"
+
+    def any_bytes():
+        code = "import os; os.write(2, bytes([255])); raise SystemExit(1)"
+        loud = {**localise, "verifier": ["{python}", "-c", code]}
+        got, _ = verify(loud, base, base, {"PATH": default_path()}, "answer")
+        expect(got == "fail", got)
+        return got
+
+    case("verifier: ignored files do not reach it", planted_bytecode)
+    case("verifier: output that is not text does not stop the run", any_bytes)
 
     def from_commit():
         with tempfile.TemporaryDirectory() as tmp:
@@ -474,6 +558,26 @@ def check_meter(case, manifest):
             expect(entry["charge"] == bench_meter.reserve(len(body), prices), "charge")
         return "the provider is hung up on, and the reserve is kept"
 
+    def finished():
+        # The agent acts on `response.completed`, not on the end of the stream.
+        with planted() as model, metered(model) as proxy:
+            plant(model, [("hold", "ok")], lambda index: usage)
+            conn = HTTPSConnection(
+                "127.0.0.1", proxy.server_port, context=trusting(proxy.ca), timeout=20
+            )
+            conn.set_tunnel(HOST, 443)
+            conn.request("POST", "/responses", body)
+            response, seen = conn.getresponse(), b""
+            while b"response.completed" not in seen:
+                seen += response.read1(65536)
+            spent = proxy.meter.spent
+            expect(spent == exact, f"still charged {spent} when the agent knows")
+            expect(not model.left.is_set(), "the provider was hung up on early")
+            response.close()
+            conn.close()
+            expect(model.left.wait(5), "the provider was not hung up on")
+        return "settled first, and the provider is hung up on when the agent leaves"
+
     def over_tls():
         # The provider is reached over TLS. Stand in for it on localhost.
         with tempfile.TemporaryDirectory() as tmp:
@@ -498,6 +602,7 @@ def check_meter(case, manifest):
         "ceiling: a request over the ceiling is refused unforwarded, for good", refused
     )
     case("ceiling: an agent that hangs up ends the request at the provider", hung_up)
+    case("ceiling: a finished reply is settled while its stream is open", finished)
     case("ceiling: the meter forwards over TLS as it will to the provider", over_tls)
 
 
@@ -569,6 +674,27 @@ def check_labels_without_a_binary(case):
         expect(agent_fault(got, []) == wanted, agent_fault(got, []))
         return "killed after the grace, fail-time-limit (time-limit-killed)"
 
+    def left_behind():
+        # An agent that ends in time, and a child of it that does not.
+        code = "import subprocess; subprocess.Popen(['sleep', '20'])"
+        got = run_agent([sys.executable, "-c", code], "/", None, 15, grace=1)
+        expect(not got.timed_out and got.returncode == 0, got)
+        return "not a time limit"
+
+    def separators():
+        # JSON may hold these as they are, and splitlines() breaks at them.
+        text = "one\u2028two\x85three"
+        lines = [
+            {"type": "message", "data": {"text": text}},
+            {"type": "turn.completed", "data": {}},
+        ]
+        out = "\n".join(json.dumps(line, ensure_ascii=False) for line in lines)
+        got = AgentRun(0, False, False, 1.0, out, "")
+        expect(got.answer == text and got.final, got.answer)
+        return "the whole answer is read"
+
+    case("agent: a process it leaves behind does not hold the runner", left_behind)
+    case("agent: line separators inside an answer do not split it", separators)
     case("labels: each stop reason maps to its label and cause", table)
     case("label: an agent that ignores SIGINT is killed", deaf)
     case("order: the seed decides which arm goes first", seeds)
@@ -748,7 +874,8 @@ def check_with_binary(case, binary, manifest, base):
             got,
         )
         # The statistics read this ledger and score the second round only.
-        rows = bench_stats.attempts(result["ledger"].splitlines())
+        rows, halted, skipped = bench_stats.ledger(result["ledger"].splitlines())
+        expect((halted, skipped) == (None, 0), (halted, skipped))
         scored = bench_stats.verdict(rows, "a", "b", seed=1, resamples=200)
         expect(scored["tasks"] == 1 and not scored["not_scored"], scored)
         expect(
@@ -995,6 +1122,24 @@ def check_with_binary(case, binary, manifest, base):
     case("label 10: no bubblewrap fails the preflight, nothing sent", no_sandbox)
     case("label 11: a failed setup is the environment, nothing sent", setup_fails)
     case("label: a verifier that crashes is the environment", verifier_crashes)
+    case(
+        "label: a full context window is the arm's failure, not a cut stream",
+        simple(
+            [repair],
+            [("fail", "context_length_exceeded")],
+            "fail-capability",
+            "turn-failed:context_window_exceeded",
+        ),
+    )
+    case(
+        "label: an overloaded provider is the environment",
+        simple(
+            [repair],
+            [("fail", "server_is_overloaded")],
+            "fail-environment",
+            "server-overloaded",
+        ),
+    )
     case("rerun: an environment failure reruns the cell for both arms", rerun)
     case("rerun: repeated environment failures halt the run", streak)
     case("ceiling a: the third request is refused before it leaves", ceiling)

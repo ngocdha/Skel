@@ -8,10 +8,9 @@ The ceiling holds before a request leaves. Each POST first reserves its
 worst case: every byte of the body priced as one uncached input token, plus
 the model's output cap priced as output. A request whose reserve does not
 fit is answered here with 402 and never forwarded, and so is every request
-after it. When the reply ends with `response.completed`, the reserve is
-replaced by the usage it reports. A reply that is cut off, or that reports
-no usage, keeps its whole reserve. A reply with an error status costs
-nothing.
+after it. When the reply's last event reports its usage, that replaces the
+reserve. A reply that is cut off, or that reports no usage, keeps its whole
+reserve. A reply with an error status costs nothing.
 
 Money is counted in whole nano-dollars, so sums are exact. Only sizes,
 times, statuses and token counts are kept: never a header or a body.
@@ -36,6 +35,9 @@ from verify_skel_chat import fixture_tls
 NANO = 1_000_000_000
 # The `error.code` of the 402 this proxy answers with at the ceiling.
 CEILING_CODE = "bench_spend_ceiling"
+# The events that end a Responses stream. The last two are failures that the
+# provider reports itself, such as a full context window.
+ENDINGS = {"response.completed", "response.incomplete", "response.failed"}
 BUCKETS = ("input", "cached_input", "output", "reasoning")
 # Headers that belong to one connection, plus the ones set again here.
 # Without Accept-Encoding the reply comes back readable.
@@ -55,7 +57,9 @@ def nano(usd):
     """Dollars as whole nano-dollars. More precision than that is an error."""
     value = Decimal(str(usd)) * NANO
     if value != value.to_integral_value() or value < 0:
-        raise ValueError(f"{usd} is not a whole number of nano-dollars")
+        raise ValueError(
+            f"{usd} dollars is not a whole number of nano-dollars; round it up"
+        )
     return int(value)
 
 
@@ -207,20 +211,22 @@ class Scanner:
 
     def __init__(self):
         self.rest = b""
-        self.completed = False
+        self.ended = False
         self.usage = None
 
     def feed(self, chunk):
         *lines, self.rest = (self.rest + chunk).split(b"\n")
         for line in lines:
-            if not line.startswith(b"data:") or b"response.completed" not in line:
+            if not line.startswith(b"data:"):
+                continue
+            if not any(kind.encode() in line for kind in ENDINGS):
                 continue
             try:
                 event = json.loads(line[5:])
             except ValueError:
                 continue
-            if isinstance(event, dict) and event.get("type") == "response.completed":
-                self.completed = True
+            if isinstance(event, dict) and event.get("type") in ENDINGS:
+                self.ended = True
                 response = event.get("response")
                 if isinstance(response, dict):
                     self.usage = usage_of(response.get("usage"))
@@ -341,6 +347,7 @@ class Proxy(Tunnel):
                 meter.close(entry, "cut")
                 return self.answer(502, "bench_upstream_failed")
             entry["status"] = response.status
+            accepted = 200 <= response.status < 300
             try:
                 self.send_response(response.status)
                 for name, value in response.getheaders():
@@ -353,18 +360,20 @@ class Proxy(Tunnel):
                     if entry["first_byte"] is None:
                         entry["first_byte"] = time.monotonic()
                     scanner.feed(chunk)
+                    if accepted and scanner.usage:
+                        # Settled before the agent can act on this event, so
+                        # its next request does not meet the old reserve. It
+                        # is the provider's bill even if the agent has left.
+                        meter.close(entry, "settled", scanner.usage)
                     self.wfile.write(chunk)
                     self.wfile.flush()
                 whole = True
             except (OSError, HTTPException):
                 whole = False
-        if not 200 <= response.status < 300:
+        if not accepted:
             meter.close(entry, "rejected" if whole else "cut")
-        elif scanner.completed and scanner.usage:
-            # The usage is the provider's bill even if the agent has left.
-            meter.close(entry, "settled", scanner.usage)
         else:
-            meter.close(entry, "no-usage" if scanner.completed else "cut")
+            meter.close(entry, "no-usage" if scanner.ended else "cut")
         if entry["end"] is None:
             entry["end"] = time.monotonic()
 
@@ -378,12 +387,14 @@ class Proxy(Tunnel):
         """
         wake, woken = socket.socketpair()
         client = self.connection
+        # Taken now: after a `Connection: close` reply `conn` forgets it.
+        provider = conn.sock
 
         def wait():
             try:
                 ready, _, _ = select.select([client, woken], [], [])
-                if woken not in ready and conn.sock is not None:
-                    conn.sock.shutdown(socket.SHUT_RDWR)
+                if woken not in ready:
+                    provider.shutdown(socket.SHUT_RDWR)
             except (OSError, ValueError):
                 pass
 

@@ -44,7 +44,7 @@ folder.
 | `permission` | `workspace-write` only. Under a read-only sandbox a clean tree would prove nothing about the model |
 | `time_limit_s` | The attempt's wall limit |
 | `allowed_changes` | Patterns of paths that may change. `*` also crosses `/`. Empty for `read_only` |
-| `ignored_changes` | Patterns left out of the comparison, such as `*/__pycache__/*` |
+| `ignored_changes` | Patterns left out of the comparison and of the verifier's copy, such as `*/__pycache__/*`. They may not match a file of the task |
 | `verifier`, `verifier_time_limit_s` | A command that exits 0 to pass and 1 to fail. `{python}` and `{tasks}` are filled in |
 | `reference_patch` | `write` only: a patch that must make the verifier pass |
 | `positive_answers`, `negative_answers` | `read_only` only: answers that must pass and answers that must fail |
@@ -57,8 +57,9 @@ other than 0 or 1 means the verifier itself broke.
 `--validate` rejects a `write` task whose verifier passes on the untouched
 tree, fails with the reference patch, or whose patch touches a file outside
 `allowed_changes`. It rejects a `read_only` task when a negative answer or
-an empty answer passes, or a positive answer fails. So a task cannot be
-passed by doing nothing.
+an empty answer passes, or a positive answer fails. It rejects either kind
+when `ignored_changes` matches a file of the task, since `*` would hide every
+write. So a task cannot be passed by doing nothing.
 
 The two first tasks use the [ledger package](../../scripts/skel_ledger_fixture/):
 `ledger-repair` fixes its three defects, and `ledger-localise` names the
@@ -81,8 +82,8 @@ three defective functions without changing a file. Its answer check fails
    in that process only. At `time_limit_s` it gets SIGINT, then 20 seconds,
    then SIGKILL. Skel answers SIGINT with `turn.cancelled`, exit 130 and its
    counters.
-4. **Tree check.** Type, mode and content of every file, plus the commit and
-   refs, are compared with the start.
+4. **Tree check.** Type, executable bit and content of every file, plus the
+   commit and refs, are compared with the start.
 5. **Verifier.** Only for a completed turn with a non-empty answer.
 
 Tasks run in manifest order. Within a task the attempts of all arms and
@@ -101,9 +102,10 @@ Each attempt gets one label and one reason.
 | `stopped-ceiling` | `spend-ceiling` |
 
 Only causes outside the arm are `fail-environment`. A crash, a start-up
-error or a turn with no final record counts against the build. A verifier
-that runs out of time counts against the model, since `--validate` showed
-the reference passing within that limit.
+error or a turn with no final record counts against the build, and so does
+a request that overflows the context window. A verifier that runs out of time
+counts against the model, since `--validate` showed the reference passing
+within that limit.
 
 The cause comes from the meter's own record of each request, which works
 for any agent. Where the meter saw nothing, Skel's final record decides:
@@ -124,7 +126,7 @@ A request is priced before it leaves:
   and the model's output cap counts as output. If the total spent plus this
   reserve is over the ceiling, the proxy answers 402 itself. That request and
   every later one are never forwarded.
-- **Settle.** When the reply ends with `response.completed`, the reserve is
+- **Settle.** When the reply's last event reports its usage, the reserve is
   replaced by `(input − cached) × uncached + cached × cached + output ×
   output` prices. Reasoning tokens are part of output and are not added again.
 - **Cut off.** A reply that breaks off, reports no usage, or is still in
@@ -142,7 +144,8 @@ If they differ the attempt's spend is recorded as unknown.
 
 The prices in the manifest are the plan's off-peak figures for
 `deepseek-flash`. They are marked `"confirmed": false`: check them, and any
-higher rate that can apply, before a live run.
+higher rate that can apply, before a live run. The smallest step is $0.001
+per million tokens, so round a finer price up.
 
 The proxy ends TLS for `api.deepseek.com`, so it sees the API key. It keeps
 sizes, times, statuses and token counts only, binds to loopback, and deletes
@@ -175,7 +178,11 @@ tasks within each family. It prints every gate of the
   a throughput ratio whose lower bound is 1.15, or a spend-per-pass ratio
   whose upper bound is 0.80 with throughput no more than 5% lower.
 - `inconclusive` when no task differs between the arms.
-- Spend per pass is `unavailable` with no pass or an unknown spend.
+- Spend per pass is `unavailable` with no pass or an unknown spend. A cut-off
+  request, as in most timeouts, makes the spend unknown, since its reserve is
+  only an upper bound.
+- `halted` and `skipped` say whether the run was cut short. A ledger that
+  holds more than one run is refused.
 
 Throughput is also given with every failure charged its time limit, which
 shows an arm that only gives up early.

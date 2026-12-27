@@ -128,7 +128,9 @@ class AgentRun:
     @property
     def events(self):
         records = []
-        for line in self.stdout.splitlines():
+        # Not splitlines(), which also breaks at characters that JSON leaves
+        # as they are inside a string, such as U+2028.
+        for line in self.stdout.split("\n"):
             if line.startswith("{"):
                 try:
                     records.append(json.loads(line))
@@ -178,30 +180,31 @@ def run_agent(cmd, cwd, env, limit, grace=GRACE):
     At the limit it gets SIGINT, on which Skel writes its final record with
     what the turn spent. Only an agent that ignores that for `grace` seconds
     is killed, and a killed agent leaves no final record.
+
+    Its output goes to files. With pipes, a process that the agent leaves
+    behind would hold them open and keep the runner waiting.
     """
     start = time.monotonic()
     timed_out = killed = False
-    with subprocess.Popen(
-        cmd,
-        cwd=cwd,
-        env=env,
-        text=True,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    ) as proc:
+    with (
+        tempfile.TemporaryFile() as out,
+        tempfile.TemporaryFile() as err,
+        subprocess.Popen(
+            cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err
+        ) as proc,
+    ):
         try:
             try:
-                out, err = proc.communicate(timeout=limit)
+                proc.wait(timeout=limit)
             except subprocess.TimeoutExpired:
                 timed_out = True
                 proc.send_signal(signal.SIGINT)
                 try:
-                    out, err = proc.communicate(timeout=grace)
+                    proc.wait(timeout=grace)
                 except subprocess.TimeoutExpired:
                     killed = True
                     proc.kill()
-                    out, err = proc.communicate()
+                    proc.wait()
         except BaseException:
             # The runner itself is being stopped. Do not leave the agent behind.
             if proc.poll() is None:
@@ -211,8 +214,12 @@ def run_agent(cmd, cwd, env, limit, grace=GRACE):
                 except subprocess.TimeoutExpired:
                     proc.kill()
             raise
-    elapsed = time.monotonic() - start
-    return AgentRun(proc.returncode, timed_out, killed, elapsed, out, err)
+        elapsed = time.monotonic() - start
+        texts = []
+        for file in (out, err):
+            file.seek(0)
+            texts.append(file.read().decode(errors="replace"))
+    return AgentRun(proc.returncode, timed_out, killed, elapsed, *texts)
 
 
 def run_stage(cmd, cwd, env, limit):
@@ -368,40 +375,46 @@ def git_state(repo, env):
     return head + git(repo, env, "for-each-ref").stdout
 
 
+def matches(path, patterns):
+    return any(fnmatchcase(path, pattern) for pattern in patterns)
+
+
 def tree_changes(before, after, ignored=()):
-    """Paths added, removed or changed in content, type or mode."""
+    """Paths added, removed or changed in content, type or executable bit."""
     return sorted(
         path
         for path in set(before) | set(after)
-        if before.get(path) != after.get(path)
-        and not any(fnmatchcase(path, pattern) for pattern in ignored)
+        if before.get(path) != after.get(path) and not matches(path, ignored)
     )
 
 
 def outside(paths, allowed):
-    return [p for p in paths if not any(fnmatchcase(p, g) for g in allowed)]
+    return [path for path in paths if not matches(path, allowed)]
 
 
 def verify(task, base, repo, env, answer=None):
     """Run the task's verifier. Return pass, fail, time-limit or crashed, and seconds.
 
     A write task is checked in a fresh copy of its tree, so nothing the
-    verifier does can touch the attempt. A read-only task's verifier gets
-    the answer on stdin, in an empty folder. Exit 0 passes and exit 1 fails.
-    Any other end is the verifier's own fault and not the model's.
+    verifier does can touch the attempt. The copy leaves out what the tree
+    check ignored, so no unchecked file, such as planted bytecode, can decide
+    the result. A read-only task's verifier gets the answer on stdin, in an
+    empty folder. Exit 0 passes and exit 1 fails. Any other end is the
+    verifier's own fault and not the model's.
     """
+    ignored = task.get("ignored_changes", ())
+
+    def unchecked(folder, names):
+        here = Path(folder).relative_to(repo)
+        return {n for n in names if n == ".git" or matches(f"{here / n}", ignored)}
+
     cmd = [part.format(python=sys.executable, tasks=base) for part in task["verifier"]]
     start = time.monotonic()
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         cwd = Path(tmp).resolve()
         try:
             if answer is None:
-                shutil.copytree(
-                    repo,
-                    cwd / "copy",
-                    symlinks=True,
-                    ignore=shutil.ignore_patterns(".git"),
-                )
+                shutil.copytree(repo, cwd / "copy", symlinks=True, ignore=unchecked)
                 cwd = cwd / "copy" / task["workdir"]
                 if not cwd.is_dir():
                     # The model removed the folder it was asked to work in.
@@ -414,6 +427,8 @@ def verify(task, base, repo, env, answer=None):
                 stdin=None if answer is not None else subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
+                # Code that the model wrote may print any bytes.
+                errors="replace",
                 timeout=task["verifier_time_limit_s"],
                 check=False,
             )
@@ -526,6 +541,13 @@ def task_problems(task, base):
             repo, _ = checkout(task, base, root, env)
         except (OSError, subprocess.SubprocessError, tarfile.TarError) as error:
             return [f"{name}: the tree cannot be built ({type(error).__name__})"]
+        before = snapshot(repo)
+        hidden = [p for p in before if matches(p, task.get("ignored_changes", ()))]
+        if hidden:
+            # `*` would let a read-only task pass whatever the model writes.
+            problems.append(
+                f"{name}: ignored_changes hides files of the task itself, such as {hidden[0]}"
+            )
         if task["kind"] == "read_only":
             controls = [("an empty answer", "", "fail")]
             for kind, want in (("positive", "pass"), ("negative", "fail")):
@@ -538,7 +560,6 @@ def task_problems(task, base):
                 if got != want:
                     problems.append(f"{name}: {what} gives {got}, not {want}")
             return problems
-        before = snapshot(repo)
         got, _ = verify(task, base, repo, env)
         if got != "fail":
             problems.append(f"{name}: the verifier gives {got} on the untouched tree")
@@ -621,7 +642,7 @@ def agent_fault(run, requests):
             return Fault("fail-environment", "unmeasured-request", True)
         if last["outcome"] == "rejected":
             return status_fault(last["status"])
-        if last["outcome"] in ("cut", "no-usage"):
+        if last["outcome"] == "cut":
             return Fault("fail-environment", "stream-cut")
     reason, _, rest = (run.stop_reason or "failed").partition(":")
     code, _, status = rest.partition(":")
@@ -792,7 +813,8 @@ def attempt(arm, task, base, proxy, key, identity):
         return row, halts
 
     meter = proxy.meter
-    with tempfile.TemporaryDirectory() as tmp:
+    # Something an agent left running may still write here as this is removed.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         root = Path(tmp).resolve()
         scrubbed, env = environments(root, arm, proxy, key)
         try:
