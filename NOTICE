@@ -18,6 +18,9 @@ Copyright (c) 2025 opencode
 Skel's Claude Code session (codex-rs/claude-code/src/session.rs and flow.rs) is adapted from the Claude adapter in [T3 Code](https://github.com/pingdotgg/t3code) at revision a04b1b1975, licensed under the MIT license. Skel is not affiliated with or endorsed by T3 Tools, Inc.
 Copyright (c) 2026 T3 Tools Inc.
 
+Skel's desktop window (desktop) is built with crates of [OpenCode](https://github.com/anomalyco/opencode) at revision 749499592f and with [Rune](https://github.com/anomalyco/rune) at revision 591bc516d5, both licensed under the MIT license. It contains the fonts Inter and IBM Plex Mono, licensed under the SIL Open Font License 1.1. A package of the window has their license texts.
+Copyright (c) 2026 Anomaly
+
   Permission is hereby granted, free of charge, to any person obtaining a copy
   of this software and associated documentation files (the "Software"), to deal
   in the Software without restriction, including without limitation the rights

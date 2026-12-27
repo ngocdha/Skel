@@ -28,7 +28,7 @@ if args == base + ["auth", "status", "--json"]:
                 "expired": case == "expired",
                 "apiProvider": "firstParty",
                 "authMethod": "claude.ai",
-                "subscriptionType": "team",
+                "subscriptionType": "max" if case == "personal" else "team",
                 "apiKeySource": "user" if case == "api_key" else None,
                 "extraUsageEnabled": case == "credits",
                 "orgId": "other"
@@ -38,7 +38,8 @@ if args == base + ["auth", "status", "--json"]:
             }
         )
     )
-    sys.exit()
+    # As the real one does.
+    sys.exit(case == "signed_out")
 plugins_cmd = base + ["--settings", settings, "plugin"]
 if args == plugins_cmd + ["list", "--json"]:
     plugins = [{"id": "disabled", "scope": "user", "enabled": False}]

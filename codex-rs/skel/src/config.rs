@@ -962,17 +962,54 @@ pub async fn effort(
     Ok(effort.map(|effort| effort.to_string()))
 }
 
+/// The profiles there are in `home`, by name.
+pub fn profile_names(home: &Path) -> Vec<ProfileV2Name> {
+    let files = std::fs::read_dir(home).into_iter().flatten().flatten();
+    let names = files
+        .filter(|file| file.path().is_file())
+        .filter_map(|file| {
+            let name = file.file_name().into_string().ok()?;
+            name.strip_suffix(".config.toml")?.parse().ok()
+        });
+    let mut names: Vec<ProfileV2Name> = names.collect();
+    names.sort_by_key(ToString::to_string);
+    names
+}
+
+/// The settings of `profile` as its files say them, without a project's and without the checks of a
+/// session's start.
+pub async fn peek(home: &AbsolutePathBuf, profile: &ProfileV2Name) -> anyhow::Result<ConfigToml> {
+    let options = ConfigLoadOptions {
+        loader_overrides: LoaderOverrides {
+            user_config_path: Some(resolve_profile_v2_config_path(home, profile)),
+            user_config_profile: Some(profile.clone()),
+            ignore_project_config: true,
+            ..Default::default()
+        },
+        strict_config: true,
+        ..Default::default()
+    };
+    let loaded = load_config_toml_with_layer_stack(home, None, vec![], options).await?;
+    Ok(loaded.config_toml)
+}
+
+/// The variable that `profile` wants its key in, if that is not set.
+pub async fn missing_key(
+    home: &AbsolutePathBuf,
+    profile: &ProfileV2Name,
+) -> anyhow::Result<Option<String>> {
+    let own = peek(home, profile).await?;
+    let provider = own.model_provider.as_deref();
+    let provider = provider.and_then(|id| own.model_providers.get(id));
+    let key = provider.and_then(|provider| provider.env_key.clone());
+    let is_set = |key: &String| std::env::var(key).is_ok_and(|own| !own.trim().is_empty());
+    Ok(key.filter(|key| !is_set(key)))
+}
+
 /// The profiles there are in `home`, for someone who named none of them.
 pub fn profiles(home: &Path) -> String {
-    let files = std::fs::read_dir(home).into_iter().flatten().flatten();
-    let names = files.filter_map(|file| {
-        let name = file.file_name().into_string().ok()?;
-        let name = name.strip_suffix(".config.toml")?;
-        name.parse::<ProfileV2Name>().ok()?;
-        Some(name.to_string())
-    });
-    let mut names: Vec<String> = names.collect();
-    names.sort();
+    let names = profile_names(home);
+    let names: Vec<String> = names.iter().map(ToString::to_string).collect();
     match names.is_empty() {
         true => format!(
             ". A profile names the model and its server: put one in {}/NAME.config.toml. docs/skel \

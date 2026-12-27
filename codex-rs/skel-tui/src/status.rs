@@ -16,6 +16,7 @@ use crate::style;
 use crate::terms;
 use crate::text::Line;
 use crate::text::Span;
+use crate::tool::Told;
 use crate::tool::home;
 use crate::wrap::cut;
 use crate::wrap::width as columns;

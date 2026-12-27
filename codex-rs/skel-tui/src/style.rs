@@ -11,6 +11,7 @@ use std::hash::Hasher;
 
 use serde::Deserialize;
 use serde::Serialize;
+use skel_events::palette;
 
 use crate::Theme;
 use crate::text;
@@ -139,31 +140,15 @@ impl Paint {
         // the 256 colours, then the terminal's own colour.
         let (shades, indexed, ansi) = match hue {
             // None of the sixteen is it. Yellow means a warning everywhere, which is Ochre's.
-            Hue::Rust => ([0xD2_7F_5C, 0xA1_4F_2C, 0xC2_6D_4A], [173, 94, 173], None),
+            Hue::Rust => (palette::RUST, [173, 94, 173], None),
             // Each of the others is a hue of its own, well away from Rust: at the size of one sign
             // a brick red ten degrees from the brand read as the brand. Brick leans to crimson and
             // Ochre to gold, which is also the brightest on a dark ground, since it waits for the
             // person.
-            Hue::Moss => (
-                [0x7F_AF_6A, 0x3C_72_2E, 0x6F_9C_5A],
-                [107, 22, 107],
-                Some(32),
-            ),
-            Hue::Ochre => (
-                [0xD8_B2_43, 0x7D_62_00, 0xB8_92_2A],
-                [179, 58, 136],
-                Some(33),
-            ),
-            Hue::Brick => (
-                [0xF2_66_7F, 0xBE_1E_45, 0xD6_47_67],
-                [204, 125, 168],
-                Some(31),
-            ),
-            Hue::Slate => (
-                [0x6F_A6_CC, 0x2C_6A_96, 0x5B_93_BC],
-                [110, 24, 67],
-                Some(36),
-            ),
+            Hue::Moss => (palette::MOSS, [107, 22, 107], Some(32)),
+            Hue::Ochre => (palette::OCHRE, [179, 58, 136], Some(33)),
+            Hue::Brick => (palette::BRICK, [204, 125, 168], Some(31)),
+            Hue::Slate => (palette::SLATE, [110, 24, 67], Some(36)),
             Hue::Panel | Hue::Added | Hue::AddedWords | Hue::Removed | Hue::RemovedWords => {
                 return None;
             }
@@ -186,10 +171,10 @@ impl Paint {
         let light = usize::from(self.light?);
         let shades: [u32; 2] = match hue {
             Hue::Panel => return self.band(),
-            Hue::Added => [0x20_2A_1A, 0xE4_EE_D9],
-            Hue::AddedWords => [0x2F_45_26, 0xCF_E3_BE],
-            Hue::Removed => [0x33_1F_1B, 0xF8_E2_DC],
-            Hue::RemovedWords => [0x55_29_1F, 0xF2_CB_C1],
+            Hue::Added => palette::ADDED,
+            Hue::AddedWords => palette::ADDED_WORDS,
+            Hue::Removed => palette::REMOVED,
+            Hue::RemovedWords => palette::REMOVED_WORDS,
             Hue::Rust | Hue::Moss | Hue::Ochre | Hue::Brick | Hue::Slate => return None,
         };
         self.tints().then(|| format!("48;2;{}", rgb(shades[light])))

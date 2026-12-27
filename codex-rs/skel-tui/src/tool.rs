@@ -91,9 +91,14 @@ pub(crate) struct Running {
     pub(crate) left: Option<Tool>,
 }
 
-impl Tool {
-    /// What it does, on one row: a command as it was written.
-    pub(crate) fn told(&self) -> String {
+/// What a call says of itself on one row.
+pub(crate) trait Told {
+    fn told(&self) -> String;
+}
+
+impl Told for Tool {
+    /// What it does: a command as it was written.
+    fn told(&self) -> String {
         match self {
             Self::Run { command } => one_row(command.trim()),
             Self::Read { path, .. } => one_row(path),
@@ -123,9 +128,9 @@ fn whole_range(tool: &Tool, what: &str) -> bool {
     what == cells::count(usize::try_from(*limit).unwrap_or(usize::MAX), "line")
 }
 
-impl Finish {
+impl Told for Finish {
     /// How it ended, in a few words.
-    pub(crate) fn told(&self) -> String {
+    fn told(&self) -> String {
         let lines = |text: &str| cells::count(text.trim_end().lines().count(), "line");
         match self {
             Self::Ran {

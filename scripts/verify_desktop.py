@@ -1,0 +1,628 @@
+"""Use Skel's real desktop window as a person would, against a loopback model.
+
+    python3 scripts/verify_desktop.py --window desktop/target/debug/skel-desktop \\
+        --binary codex-rs/target/dev-small/skel [--claude FIXTURE_BINARY] [--pictures DIR]
+
+The window is a debug build, or one with the `tooling` feature. It opens on a display of its own
+that nobody sees, is clicked and typed into, and is checked by what it shows, what the model was
+sent and what ran. No model or account is contacted. `--claude` takes a build of Skel with
+`claude-fixtures` and shows the states of a Claude account.
+"""
+
+import argparse
+import contextlib
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+import desktop_display
+import verify_skel_tui as tui
+from probe_agent_profile import HEADLESS, fixture_config, fixture_env
+from verify_skel_tui import ESCALATED, WAIT, alive, coming, require, run
+
+PATCH = "*** Begin Patch\n*** Update File: a.txt\n@@\n-one\n+two\n*** Add File: b.txt\n+new\n*** End Patch"
+
+
+class Person:
+    """Someone at the window, and all that is around it."""
+
+    def __init__(self, options, display, root, server, env=None, cwd=None):
+        self.options, self.display, self.root, self.server = options, display, root, server
+        self.cwd = cwd or root / "work"
+        self.env = env or json.loads((root / "env.json").read_text())
+        for name in ("XDG_RUNTIME_DIR", "WAYLAND_DISPLAY"):
+            self.env[name] = display.env[name]
+        self.env["XDG_CONFIG_HOME"] = str(root / "config")
+        self.windows = []
+        self.w = None
+
+    def open(self, *arguments, engine=None):
+        command = [self.options.window, "--engine", engine or self.options.binary]
+        log = open(self.root / "window.log", "ab")
+        command += [*arguments, str(self.cwd)]
+        self.w = desktop_display.Window(command, self.env, stdout=log, stderr=log)
+        self.windows.append(self.w)
+        return self.w
+
+    def log(self):
+        return (self.root / "window.log").read_text(errors="replace")[-1500:]
+
+    # What is on the screen.
+    def shown(self, **what):
+        found = self.w("find", limit=50, **what)
+        return found["candidates"] or [own for own in [found["match"]] if own]
+
+    def sees(self, text, timeout=10):
+        try:
+            self.w("wait", text=text, timeout=timeout)
+        except RuntimeError as error:
+            raise RuntimeError(f"{text!r} did not come: {error}; {self.log()}") from None
+
+    def there(self, key, timeout=20):
+        try:
+            self.w("wait", key=key, timeout=timeout)
+        except RuntimeError as error:
+            raise RuntimeError(f"{key} did not come: {error}; {self.log()}") from None
+
+    def gone(self, timeout=20, **what):
+        end = time.monotonic() + timeout
+        while self.shown(**what):
+            require(time.monotonic() < end, f"{what} is still there")
+            time.sleep(0.05)
+
+    # What the person does.
+    def tap(self, key):
+        self.there(key)
+        self.w.tap(key)
+
+    def keys(self, *events):
+        self.w.keys(*events)
+
+    def say(self, text):
+        self.tap("prompt")
+        self.keys(f"text:{text}", "Enter")
+
+    def start(self, profile="freehand"):
+        self.tap(f"profile-{profile}")
+        self.tap("start")
+        self.there("prompt")
+
+    def asked(self):
+        """A question, once it takes answers."""
+        self.there("ask-card")
+        self.sees("or a number")
+
+    def picture(self, name, rest=True):
+        if self.options.pictures:
+            if rest:
+                self.w("wait", idle=True, timeout=10)
+            # The window writes only into its own folder for such things.
+            own = Path(self.env["TMPDIR"]) / f"{name}.png"
+            self.w.snap(own)
+            shutil.move(own, Path(self.options.pictures) / own.name)
+
+    def look(self, name):
+        """The person chooses it in the window's own menu."""
+        self.tap("look-button")
+        end = time.monotonic() + 10
+        while not (found := self.shown(role="menuitemradio", label=name)):
+            require(time.monotonic() < end, f"no {name} in the menu")
+            time.sleep(0.05)
+        self.w.tap(found[0]["path"])
+        self.gone(role="menuitemradio")
+        kept = self.root / "config/skel-desktop.json"
+        self.until(lambda: json.loads(kept.read_text())["look"] == name, f"{name} to be kept")
+
+    def pictures(self, name):
+        """Both appearances, at the usual width and in a narrow window."""
+        if not self.options.pictures:
+            return
+        for look in ("Dark", "Light"):
+            self.look(look)
+            for size, width in (("narrow", 480), ("wide", 1100)):
+                self.w("window.resize", width=width, height=760)
+                time.sleep(0.4)
+                self.picture(f"{name}-{size}-{look.lower()}")
+
+    # What came of it.
+    def engines(self):
+        found = subprocess.run(
+            ["ps", "-o", "pid=", "--ppid", str(self.w.process.pid)],
+            stdout=subprocess.PIPE, text=True, check=False,
+        ).stdout
+        return [int(pid) for pid in found.split()]
+
+    def made(self, name):
+        return (self.cwd / name).exists()
+
+    def until(self, test, what, timeout=20):
+        end = time.monotonic() + timeout
+        while not test():
+            require(time.monotonic() < end, f"not in time: {what}; {self.log()}")
+            time.sleep(0.05)
+
+    def sent(self, kind):
+        requests = self.server.requests
+        return [item for request in requests for item in request["input"] if item["type"] == kind]
+
+    def pid_in(self, name):
+        class Of:
+            proc, found, cwd = self.w.process, [], self.cwd
+        return tui.pid_in(Of, name)
+
+    def quits(self, how):
+        """The window goes, and with it every process it had."""
+        engines = self.engines()
+        # It can be gone before it says that it took the key.
+        with contextlib.suppress(OSError, RuntimeError):
+            how()
+        require(self.w.process.wait(30) is not None, "the window stays")
+        for pid in engines:
+            self.until(lambda pid=pid: not alive(pid), "an engine to end")
+
+    def close(self):
+        for window in self.windows:
+            window.close()
+
+
+def chat(p):
+    """Start, prompt, tool call, quit and resume."""
+    p.server.script = [
+        run("echo from-the-command; echo made > made.txt", "call_1"),
+        tui.call("read", {"path": "a.txt"}, "call_2"),
+        {"patch": PATCH, "call_id": "call_3"},
+        (200, coming(4, "All of it is **done**.", "Thinking it through.")),
+    ]
+    p.open()
+    p.there("start")
+    p.sees("No saved sessions yet")
+    p.pictures("home")
+    p.start()
+    p.sees("Down to the bone.")
+    p.pictures("empty")
+    p.say("do all of it")
+    p.until(lambda: (p.cwd / "b.txt").exists(), "the patch")
+    p.sees("2 changes")
+    p.sees("from-the-command")
+    p.sees("All of it is")
+    p.gone(text="Working")
+    # The list has it by now.
+    p.until(lambda: any("do all of it" in own["label"] for own in p.shown(role="button")), "the list")
+    require(p.made("made.txt") and (p.cwd / "a.txt").read_text() == "two\n", "what it did")
+    p.pictures("session")
+    p.tap("changes-button")
+    p.there("changes")
+    p.sees("b.txt")
+    p.pictures("changes")
+    p.tap("changes-close")
+    p.gone(key="changes")
+    p.quits(lambda: p.keys("cmd+q"))
+    # What was said is there again, and goes on.
+    p.server.script = ["I remember."]
+    p.open()
+    p.sees("do all of it")
+    [saved] = [own["key"] for own in p.shown(role="button") if own["key"].startswith("saved-")]
+    p.tap(saved)
+    p.there("prompt")
+    p.say("and then")
+    p.sees("I remember.")
+    require("do all of it" in json.dumps(p.server.requests[-1]), "the model lost the session")
+    p.quits(lambda: p.keys("cmd+q"))
+
+
+def approvals(p):
+    names = ["one", "two", "three", "four", "five"]
+    p.server.script = [
+        *[run(f"echo x > {name}.txt", f"call_{name}", **ESCALATED) for name in names],
+        "Understood.",
+    ]
+    p.open()
+    p.start()
+    p.say("try")
+    p.asked()
+    p.sees("outside")
+    p.pictures("approval")
+    if p.options.pictures:
+        # The menu has the keys since then. An arrow brings them back to the card.
+        p.keys("Down", "Up")
+        p.asked()
+    # The mark is on No, since a yes gives the sandbox up. A letter answers nothing and is kept.
+    p.keys("Enter")
+    p.until(lambda: len(p.server.requests) == 2, "the first no")
+    p.asked()
+    require(not p.made("one.txt"), "Enter alone allowed it")
+    p.keys("1")
+    p.until(lambda: p.made("two.txt"), "the yes")
+    p.asked()
+    p.tap("answer-3")
+    p.there("ask-why")
+    p.picture("approval-why")
+    p.keys("text:use a file", "Enter")
+    p.until(lambda: "use a file" in json.dumps(p.sent("function_call_output")), "the reason")
+    p.asked()
+    require(not p.made("three.txt"), "a no with a reason allowed it")
+    p.keys("text:x", "1", "Enter")
+    time.sleep(0.8)
+    require(p.shown(key="ask-card") and not p.made("four.txt"), "a typed 1 allowed it")
+    p.tap("answer-1")
+    p.until(lambda: p.made("four.txt"), "the click")
+    p.asked()
+    p.keys("Escape")
+    p.sees("Understood.")
+    require(not p.made("five.txt"), "Escape allowed it")
+
+
+def early_keys(p):
+    """What is pressed as a question comes up is not meant for it."""
+    p.server.script = [run("echo x > never.txt", "call_1", **ESCALATED), "Fine."]
+    p.open()
+    p.start()
+    p.say("try")
+    p.there("ask-card")
+    p.keys("1")
+    time.sleep(0.2)
+    p.keys("1")
+    time.sleep(0.3)
+    require(not p.made("never.txt"), "a key answered a question nobody had read")
+    p.asked()
+    p.keys("2")
+    p.sees("Fine.")
+
+
+def interrupt(p):
+    p.server.script = [run(WAIT.format("cmd"), "call_1"), "Still here."]
+    p.open()
+    p.start()
+    p.say("wait")
+    pid = p.pid_in("cmd")
+    p.sees("ticking")
+    p.pictures("working")
+    p.tap("prompt")
+    p.keys("Escape")
+    p.until(lambda: not alive(pid), "the command to stop")
+    p.gone(text="Working")
+    p.say("go on")
+    p.sees("Still here.")
+    # To quit asks first while something runs, and then leaves nothing.
+    p.server.script = [run(WAIT.format("again"), "call_2")]
+    p.say("once more")
+    pid = p.pid_in("again")
+    p.keys("cmd+q")
+    p.there("leave-stop")
+    p.picture("leave")
+    require(alive(pid), "it stopped before the person said so")
+    p.quits(lambda: p.tap("leave-stop"))
+    p.until(lambda: not alive(pid), "the command to stop")
+
+
+def background(p):
+    p.server.script = [
+        run(WAIT.format("server"), "call_1", yield_time_ms=300),
+        "It runs.",
+    ]
+    p.open()
+    p.start()
+    p.say("serve")
+    p.sees("It runs.")
+    pid = p.pid_in("server")
+    p.tap("running-button")
+    p.sees("Stop one")
+    p.picture("background")
+    p.keys("Down", "Enter")
+    p.until(lambda: not alive(pid), "the server to stop")
+    p.gone(key="running-button")
+
+
+def lost(p):
+    """The engine dies, or the window does."""
+    p.server.script = ["Hello.", run("echo x > never.txt", "call_1", **ESCALATED), "Never."]
+    p.open()
+    p.start()
+    p.say("hi")
+    p.sees("Hello.")
+    p.gone(text="Working")
+    # One engine more may just look for sessions.
+    p.until(lambda: len(p.engines()) == 1, "one engine")
+    os.kill(p.engines()[0], signal.SIGKILL)
+    p.there("over-resume")
+    p.tap("over-resume")
+    p.there("prompt")
+    p.say("try")
+    p.asked()
+    p.until(lambda: len(p.engines()) == 1, "one engine")
+    os.kill(p.engines()[0], signal.SIGKILL)
+    p.there("over-resume")
+    require(not p.shown(key="ask-card"), "a question that nobody hears the answer to")
+    p.pictures("lost")
+    # What came of the command is not known, so Skel does not go on from there, and says so.
+    p.tap("over-resume")
+    p.sees("cannot tell what came of that")
+    p.picture("not-resumed")
+    p.server.script = ["Back."]
+    p.tap("failed-back")
+    p.start()
+    p.there("prompt")
+    p.say("go on")
+    p.sees("Back.")
+    p.server.script = [run(WAIT.format("orphan"), "call_2")]
+    p.say("wait")
+    pid = p.pid_in("orphan")
+    p.quits(lambda: p.w.process.kill())
+    p.until(lambda: not alive(pid), "the command of a window that was killed")
+    require(not p.made("never.txt"), "it ran without a yes")
+
+
+def outlived(p):
+    """The engine is killed, and what was allowed outside the sandbox ends with it."""
+    p.server.script = [run(WAIT.format("bare"), "call_1", yield_time_ms=300, **ESCALATED), "It runs."]
+    p.open()
+    p.start()
+    p.say("serve")
+    p.asked()
+    p.keys("1")
+    p.sees("It runs.")
+    pid = p.pid_in("bare")
+    p.until(lambda: len(p.engines()) == 1, "one engine")
+    os.kill(p.engines()[0], signal.SIGKILL)
+    p.there("over-resume")
+    p.until(lambda: not alive(pid), "the command to end", 8)
+
+
+def frozen(p):
+    """The engine hangs. The window goes all the same, and takes it along."""
+    p.server.script = ["Hello."]
+    p.open()
+    p.start()
+    p.say("hi")
+    p.sees("Hello.")
+    p.gone(text="Working")
+    p.until(lambda: len(p.engines()) == 1, "one engine")
+    [engine] = p.engines()
+    os.kill(engine, signal.SIGSTOP)
+    with contextlib.suppress(OSError, RuntimeError):
+        p.keys("cmd+q")
+    require(p.w.process.wait(40) is not None, "the window stays")
+    p.until(lambda: not alive(engine), "the engine to end")
+
+
+def switch(p):
+    """From one session to another and back."""
+    p.server.script = ["To the first.", "To the second."]
+    p.open()
+    p.start()
+    p.say("first one")
+    p.sees("To the first.")
+    p.gone(text="Working")
+    p.tap("new-session")
+    p.start()
+    p.say("second one")
+    p.sees("To the second.")
+    p.gone(text="Working")
+
+    def row(text):
+        found = [own for own in p.shown(role="button") if (own["key"] or "").startswith("saved-")]
+        return next((own for own in found if text in own["label"]), None)
+
+    for words, answer in (("first one", "To the first."), ("second one", "To the second.")):
+        p.until(lambda words=words: row(words) and "elsewhere" not in row(words)["label"], words)
+        p.w.tap(row(words)["key"])
+        p.sees(answer)
+        p.there("prompt")
+
+
+def ended(p):
+    """SIGTERM ends the window in order."""
+    p.server.script = [run(WAIT.format("cmd"), "call_1")]
+    p.open()
+    p.start()
+    p.say("wait")
+    pid = p.pid_in("cmd")
+    p.quits(lambda: p.w.process.send_signal(signal.SIGTERM))
+    p.until(lambda: not alive(pid), "the command")
+
+
+def failures(p):
+    home = Path(p.env["SKEL_HOME"])
+    (home / "broken.config.toml").write_text("model = [\n")
+    (home / "keyed.config.toml").write_text(
+        'model = "m"\nmodel_provider = "own"\n[model_providers.own]\nname = "own"\n'
+        'base_url = "http://127.0.0.1:1/v1"\nwire_api = "responses"\nenv_key = "NO_SUCH_KEY"\n'
+    )
+    p.server.script = [(401, b'{"error":{"message":"bad key"}}'), "Fine now."]
+    p.open()
+    p.tap("profile-broken")
+    p.sees("This profile cannot be read")
+    p.picture("profile-broken")
+    p.tap("profile-keyed")
+    p.sees("The key is missing")
+    p.sees("NO_SUCH_KEY")
+    p.picture("key-missing")
+    p.start()
+    p.say("hi")
+    p.sees("does not accept")
+    p.picture("failure")
+    p.say("go on")
+    p.sees("Fine now.")
+    p.w.close()
+    # No engine at all, and one that is something else.
+    p.open(engine="/nowhere/skel")
+    p.sees("There is no /nowhere/skel")
+    p.picture("no-engine")
+    p.w.close()
+    p.open(engine="/bin/echo")
+    p.sees("not the engine")
+
+
+def themes(p):
+    p.server.script = ["Hi."]
+    p.open()
+    for name in ("Light", "Dark"):
+        p.look(name)
+        p.sees(f"Theme: {name}")
+    p.w.close()
+    p.open()
+    p.sees("Theme: Dark")
+    # The whole of it works with the keyboard alone.
+    p.there("start")
+    p.keys("cmd+b")
+    p.gone(key="side")
+    p.keys("cmd+b")
+    p.there("side")
+    p.keys("Tab")
+    require(any(own["focused"] for own in p.shown(role="button")), "Tab goes nowhere")
+
+
+CASES = {
+    "chat": chat,
+    "approvals": approvals,
+    "early_keys": early_keys,
+    "interrupt": interrupt,
+    "background": background,
+    "lost": lost,
+    "outlived": outlived,
+    "frozen": frozen,
+    "switch": switch,
+    "ended": ended,
+    "failures": failures,
+    "themes": themes,
+}
+
+
+def account(p, case):
+    p.open(engine=p.options.claude)
+    p.tap("profile-claude")
+    if case == "signed_out":
+        p.sees("You are signed out")
+        p.sees("claude auth login")
+        p.pictures("claude-signed-out")
+        p.tap("login-copy")
+        # They sign in elsewhere, and look again.
+        p.there("check-again")
+        p.tap("check-again")
+        p.sees("You are signed out")
+    elif case in ("personal", "api_key"):
+        p.sees("This account does not fit")
+        p.pictures("claude-wrong-account")
+    elif case == "credits":
+        p.sees("Usage credits are on")
+        p.pictures("claude-credits-on")
+    else:
+        p.sees("Usage credits are off for this seat")
+        p.sees("Confirm the box above first")
+        p.pictures("claude-ready")
+        p.tap("start")
+        require(not p.shown(key="prompt"), "it started without the person's word")
+        p.tap("confirm")
+        p.tap("start")
+        p.there("prompt")
+        p.say("SCRIPT:" + json.dumps([{"text": "HELLO-35"}]))
+        if case == "credits_on":
+            p.sees("usage credits are on")
+            p.picture("claude-credits-on-later")
+            require(not (p.root / "tmp/fixture-requests").exists(), "it asked a model")
+        else:
+            p.sees("HELLO-35")
+            p.gone(text="Working")
+            # The next session is another one, and has to be confirmed anew.
+            p.tap("new-session")
+            p.tap("profile-claude")
+            p.sees("Confirm the box above first")
+    if case not in ("ok", "credits_on"):
+        require(not p.shown(key="prompt"), "there is a session")
+        p.tap("start")
+        time.sleep(0.5)
+        require(not p.shown(key="prompt"), "it started with an account that does not fit")
+
+
+ACCOUNTS = ("signed_out", "personal", "api_key", "credits", "credits_on", "ok")
+
+
+def check(options, display, name):
+    begun = time.monotonic()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), tui.Model)
+    server.daemon_threads = True
+    server.script, server.requests, server.arrivals = [], [], []
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    person = None
+    try:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            root = Path(tmp).resolve()
+            if name.startswith("account:"):
+                from verify_skel_claude import configure, settings
+
+                cwd, env = configure(root, False)
+                (root / "home/claude.config.toml").write_text(settings(True, cwd))
+                env["SKEL_FIXTURE_CASE"] = name.split(":")[1]
+                person = Person(options, display, root, server, env, cwd)
+            else:
+                env = fixture_env(root)
+                (root / "env.json").write_text(json.dumps(env))
+                cwd = root / "work"
+                (cwd / "a.txt").write_text("one\n")
+                subprocess.run(["git", "init", "-q"], cwd=cwd, env=env, check=True)
+                config = fixture_config(server, "fixture-model", "workspace-write", "on-request")
+                config += f'[projects.{json.dumps(str(cwd))}]\ntrust_level = "trusted"\n'
+                (root / "home/config.toml").write_text(config)
+                (root / "home/freehand.config.toml").write_text(HEADLESS)
+                person = Person(options, display, root, server)
+            try:
+                if name.startswith("account:"):
+                    account(person, name.split(":")[1])
+                else:
+                    CASES[name](person)
+            except RuntimeError:
+                if person.w and person.w.process.poll() is None:
+                    person.picture(f"failed-{name.replace(':', '-')}", rest=False)
+                raise
+            finally:
+                person.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+    return {"case": name, "seconds": round(time.monotonic() - begun, 1)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    parser.add_argument("--window", required=True)
+    parser.add_argument("--binary", required=True)
+    parser.add_argument("--claude")
+    parser.add_argument("--pictures")
+    parser.add_argument("--case", action="append")
+    options = parser.parse_args()
+    for name in ("window", "binary", "claude"):
+        if own := getattr(options, name):
+            setattr(options, name, str(Path(own).resolve()))
+    if options.pictures:
+        Path(options.pictures).mkdir(parents=True, exist_ok=True)
+    names = options.case or list(CASES)
+    if options.claude and not options.case:
+        names += [f"account:{name}" for name in ACCOUNTS]
+    failed = False
+
+    def one(name):
+        # A display each: a compositor gives the keys to one window alone.
+        with desktop_display.Display() as display:
+            return check(options, display, name)
+
+    with ThreadPoolExecutor(min(5, os.cpu_count() or 2)) as pool:
+        running = {name: pool.submit(one, name) for name in names}
+        for name, result in running.items():
+            error = result.exception()
+            failed |= error is not None
+            told = {"case": name, "error": str(error)} if error else result.result()
+            print(json.dumps(told), flush=True)
+    sys.exit(int(failed))
+
+
+if __name__ == "__main__":
+    main()

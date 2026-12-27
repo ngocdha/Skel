@@ -1,0 +1,103 @@
+# The desktop window
+
+`skel-desktop` shows a Skel session in a window on Linux. It only draws. The work is done by
+`skel --window`, which it starts for each session and which ends with it. The
+[plan](../../skel-plan.md#desktop-window) has the decision and the protocol's rules.
+
+## Install
+
+```sh
+just package --desktop          # or: python3 scripts/package_skel.py --desktop
+tar -xzf dist/skel-desktop-*.tar.gz --strip-components=1 -C ~/.local
+```
+
+The archive holds `skel`, `skel-desktop`, the desktop entry, the icon and the licenses. The build
+needs Rust and a C compiler, and about 9 GB of memory. `~/.local/bin` has to be on the `PATH` of
+your desktop session for the entry to work. To remove it, delete `skel-desktop` from
+`~/.local/bin`, `~/.local/share/applications` and `~/.local/share/icons/hicolor`, and
+`~/.config/skel-desktop.json`.
+
+It is tested on Wayland with a Vulkan driver. Rune also has X11 and drawing on the processor, which
+nobody has tried with it yet.
+
+## Use
+
+Start it from your desktop, or with `skel-desktop [FOLDER]`. Choose a folder and a
+[profile](README.md#choose-a-route). It runs the `skel` beside it, or else the one on the `PATH`;
+`--engine FILE` names another.
+
+| Key | Does |
+| --- | --- |
+| Enter, Shift+Enter | send, or begin a new line |
+| Esc | stop the turn, or say no to a question |
+| ↑ ↓ | earlier messages; the first ↑ takes back one that was not sent yet |
+| 1 to 4, or arrows and Enter | answer a question, while its card has the keys |
+| Page Up, Page Down | read on in a question |
+| Ctrl+N, Ctrl+B, Ctrl+D | new session, list of sessions, changes |
+| Ctrl+L, Ctrl+Q | write, quit |
+
+- **Questions** follow the rules of the [terminal interface](README.md#use-the-terminal-interface).
+  An answer counts half a second after the question was on the screen, and a yes only once you have
+  scrolled through all of it. If you are writing a message, the keys stay with that. Click an answer,
+  or press Esc to say no.
+- **Links** in an answer show their whole address and ask before they open.
+- **Closing the window** stops the turn and its commands, and saves the session. It asks first if
+  something runs.
+- **Keys of servers.** A program that is started from the desktop does not see what your shell
+  sets. Put the key into `.env` in Skel's home.
+- **Claude and ChatGPT.** The window says whether you are signed in and how to do that in a
+  terminal. It never sees a credential. For each session you confirm that paid usage is off, and
+  every [check of the engine](README.md#never-spend-claude-credits) stays.
+
+What it remembers is in `~/.config/skel-desktop.json`: the theme, the last folder and profile.
+
+## Not in the window
+
+`@` file names, `/` commands, images, search in earlier messages, desktop notifications,
+`--detachable`, `--ssh`, `--worktree`, `--codex-defaults` and sessions of a profile that was not
+recorded. Use the terminal interface for those.
+
+## Check it
+
+```sh
+(cd desktop && cargo test --locked)
+(cd desktop && cargo build --locked)
+python3 scripts/verify_skel_window.py --binary codex-rs/target/debug/skel
+python3 scripts/verify_desktop.py --window desktop/target/debug/skel-desktop \
+    --binary codex-rs/target/debug/skel --pictures pictures
+python3 scripts/measure_desktop.py desktop/target/release/skel-desktop codex-rs/target/release/skel
+```
+
+`verify_desktop.py` clicks and types in the real window against a loopback model. It opens on a
+display of its own, which takes `kwin_wayland` and `dbus-run-session`, so CI does not run it. With
+`--claude` it takes a [fixture build](README.md#check-it-offline) and shows every state of an account.
+
+Measured on 27 December 2026 on an AMD graphics card (memory is Pss, in MB):
+
+| | Limit | Measured |
+| --- | --- | --- |
+| Both programs, compressed | 100 MiB | 63.2 MiB |
+| Window at rest | 150 | 74; 90 on the first run, which compiles for the graphics card |
+| Window, long made-up session streaming | 250 | 91; 144 on the first run |
+| Window, ten turns with a real engine | 250 | 120, and 45 for the engine |
+
+## How it is built
+
+`desktop/` is a workspace of its own, and [`skel-events`](../../codex-rs/skel-events/src/lib.rs) is
+all it shares with Skel. The timeline, the message box, the diffs and the widgets are OpenCode's
+crates, unpatched, on the [Rune](https://github.com/anomalyco/rune) revision of the same commit.
+
+| Dependency | Why |
+| --- | --- |
+| `session-view`, `opencode-code-view`, `opencode-ui`, `opencode-kit`, `opencode-i18n` | The parts above. `opencode-kit` brings an HTTP client, which nothing here starts. |
+| `rune`, `rune-kit`, `rune-knobs`, `rune-theme-opencode` | The toolkit they are written for, its controls and fonts |
+| `libc` | Signals, and a limit on glibc's heaps |
+| `serde_json` | The transcript's own format |
+| `ring`, `zstd` (C) | Only through `opencode-kit`'s HTTP client. They go when it has a feature to leave that out. |
+
+OpenCode's `composer-input` is not used: it holds uploads and menus for its server, and no message
+box. That one is in `session-view`.
+
+To move to another OpenCode commit, change the revision in [`Cargo.toml`](../../desktop/Cargo.toml),
+take the Rune revision from its `packages/desktop/Cargo.toml`, start from its `Cargo.lock` and run
+the checks above.

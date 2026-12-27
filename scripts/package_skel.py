@@ -4,6 +4,9 @@ The archive holds the `skel` binary exactly as Cargo linked it, the licenses,
 the notice, the README and a list of every third-party crate in the build
 with its license. Beside it goes a `.sha256` file. Only the host target is
 built. The binary is not stripped or signed.
+
+With `--desktop` the archive holds the desktop window as well, for Linux. Its
+folders are those of an installation, so it unpacks into `~/.local`.
 """
 
 import argparse
@@ -21,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE = ROOT / "codex-rs"
 DOCUMENTS = ["LICENSE", "LICENSE-MITNC", "NOTICE", "README.md"]
 THIRD_PARTY = "THIRD-PARTY.tsv"
+DESKTOP = ROOT / "desktop"
 
 
 def output(command, cwd=ROOT):
@@ -29,12 +33,12 @@ def output(command, cwd=ROOT):
     ).stdout
 
 
-def build(cargo):
-    """Build the release binary and return the path Cargo reports for it."""
+def build(cargo, name="skel", workspace=WORKSPACE):
+    """Build a release binary and return the path Cargo reports for it."""
     proc = subprocess.run(
-        ["cargo", "build", *cargo, "--release", "-p", "skel"]
+        ["cargo", "build", *cargo, "--release", "-p", name]
         + ["--message-format", "json-render-diagnostics"],
-        cwd=WORKSPACE,
+        cwd=workspace,
         stdout=subprocess.PIPE,
         text=True,
         check=False,
@@ -44,17 +48,17 @@ def build(cargo):
     built = [
         message["executable"]
         for message in map(json.loads, proc.stdout.splitlines())
-        if message.get("executable") and message["target"]["name"] == "skel"
+        if message.get("executable") and message["target"]["name"] == name
     ]
     return Path(built[-1])
 
 
-def third_party(cargo, target):
+def third_party(cargo, target, name="skel", workspace=WORKSPACE):
     """List the crates from outside this repository that the build uses."""
     lines = output(
-        ["cargo", "tree", *cargo, "-p", "skel", "--target", target]
+        ["cargo", "tree", *cargo, "-p", name, "--target", target]
         + ["-e", "normal,build", "--prefix", "none", "--format", "{p}\t{l}\t{r}"],
-        cwd=WORKSPACE,
+        cwd=workspace,
     ).splitlines()
     rows = set()
     for line in lines:
@@ -75,12 +79,58 @@ def third_party(cargo, target):
     return "\n".join(table) + "\n"
 
 
+def notices(cargo):
+    """The license texts of what the window is built from: OpenCode's crates, Rune and the fonts."""
+    metadata = json.loads(output(["cargo", "metadata", *cargo, "--format-version", "1"], cwd=DESKTOP))
+    crates = {package["name"]: Path(package["manifest_path"]) for package in metadata["packages"]}
+    # Each repository's own files are over its crates.
+    opencode = crates["session-view"].parents[2]
+    theme = crates["rune-theme-opencode"].parent
+    rune = theme.parents[1]
+    files = {
+        "OPENCODE-LICENSE": opencode / "LICENSE",
+        "OPENCODE-NOTICES.md": opencode / "THIRD_PARTY_NOTICES.md",
+        "RUNE-LICENSE": rune / "LICENSE",
+        "RUNE-NOTICES.md": rune / "THIRD_PARTY_NOTICES.md",
+        "Inter-LICENSE.txt": theme / "assets/fonts/Inter-LICENSE.txt",
+        "IBMPlexMono-LICENSE.txt": theme / "assets/fonts/IBMPlexMono-LICENSE.txt",
+    }
+    return {name: path.read_bytes() for name, path in files.items()}
+
+
+def desktop_files(cargo, target, binary, window):
+    """What goes where in an installation of the window and the engine it starts."""
+    share, doc = "share", "share/doc/skel-desktop"
+    files = [("bin/skel", binary.read_bytes(), 0o755)]
+    files.append(("bin/skel-desktop", window.read_bytes(), 0o755))
+    for place, name in (
+        ("applications", "skel-desktop.desktop"),
+        ("icons/hicolor/scalable/apps", "skel-desktop.svg"),
+        ("icons/hicolor/256x256/apps", "skel-desktop.png"),
+    ):
+        files.append((f"{share}/{place}/{name}", (DESKTOP / "assets" / name).read_bytes(), 0o644))
+    files += [(f"{doc}/{name}", (ROOT / name).read_bytes(), 0o644) for name in DOCUMENTS]
+    files.append((f"{doc}/{THIRD_PARTY}", third_party(cargo, target).encode(), 0o644))
+    own = third_party(cargo, target, "skel-desktop", DESKTOP)
+    files.append((f"{doc}/THIRD-PARTY-DESKTOP.tsv", own.encode(), 0o644))
+    files += [(f"{doc}/{name}", text, 0o644) for name, text in notices(cargo).items()]
+    return files
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--binary",
         type=Path,
         help="pack this Skel build instead of building one. It must come from this commit",
+    )
+    parser.add_argument(
+        "--desktop", action="store_true", help="pack the desktop window with it (Linux)"
+    )
+    parser.add_argument(
+        "--window",
+        type=Path,
+        help="with --desktop, pack this build of the window instead of building one",
     )
     parser.add_argument(
         "--out", type=Path, default=ROOT / "dist", help="where to write the archive"
@@ -110,10 +160,18 @@ def main():
     if reported != f"skel {version}":
         sys.exit(f"{binary} reports {reported!r}, expected 'skel {version}'")
 
-    name = f"skel-{version}-{commit}-{target}"
-    files = [("skel", binary.read_bytes(), 0o755)]
-    files += [(doc, (ROOT / doc).read_bytes(), 0o644) for doc in DOCUMENTS]
-    files.append((THIRD_PARTY, third_party(cargo, target).encode(), 0o644))
+    if args.desktop:
+        window = args.window or build(cargo, "skel-desktop", DESKTOP)
+        reported = output([window, "--version"]).strip()
+        if reported != f"skel-desktop {version}":
+            sys.exit(f"{window} reports {reported!r}, expected 'skel-desktop {version}'")
+        name = f"skel-desktop-{version}-{commit}-{target}"
+        files = desktop_files(cargo, target, binary, window)
+    else:
+        name = f"skel-{version}-{commit}-{target}"
+        files = [("skel", binary.read_bytes(), 0o755)]
+        files += [(doc, (ROOT / doc).read_bytes(), 0o644) for doc in DOCUMENTS]
+        files.append((THIRD_PARTY, third_party(cargo, target).encode(), 0o644))
 
     # The same commit and binary always give the same archive bytes.
     raw = io.BytesIO()
@@ -130,10 +188,11 @@ def main():
     digest = hashlib.sha256(packed.read_bytes()).hexdigest()
     packed.with_name(packed.name + ".sha256").write_text(f"{digest}  {packed.name}\n")
 
-    print(
-        f"binary   {hashlib.sha256(files[0][1]).hexdigest()}  {len(files[0][1]):,} bytes"
-    )
-    print(f"archive  {digest}  {packed.stat().st_size:,} bytes")
+    for path, data, mode in files:
+        if mode == 0o755:
+            digest_of = hashlib.sha256(data).hexdigest()
+            print(f"{path:16} {digest_of}  {len(data):,} bytes")
+    print(f"{'archive':16} {digest}  {packed.stat().st_size:,} bytes")
     print(packed)
     return 0
 

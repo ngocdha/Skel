@@ -128,4 +128,5 @@ codex-workload-identity	1	1	workload-identity/Cargo.toml
 core_test_support	0	0	core/tests/common/Cargo.toml
 skel	1	1	skel/Cargo.toml
 skel-draw	1	1	skel-draw/Cargo.toml
+skel-events	1	1	skel-events/Cargo.toml
 skel-tui	1	1	skel-tui/Cargo.toml

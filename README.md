@@ -47,7 +47,7 @@ path. It leaves stock Codex and its sessions in place.
 ## Design
 
 Skel has a small [terminal interface](docs/skel/README.md#use-the-terminal-interface)
-of its own and runs Codex Core through `ThreadManager`. The same engine handles the turn loop, shell commands,
+of its own, a [desktop window](docs/skel/desktop.md) on Linux, and runs Codex Core through `ThreadManager`. The same engine handles the turn loop, shell commands,
 patch verification, sandbox, approvals and session history across providers.
 
 - **Routing.** A profile selects the model, protocol and destination. Skel

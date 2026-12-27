@@ -371,6 +371,39 @@ fn check_environment() -> Result<()> {
     Ok(())
 }
 
+/// How the login stands, by what is saved of it. Nothing is asked of a server, so one that was
+/// revoked shows only when a session opens.
+#[cfg(unix)]
+pub fn standing(home: &Path) -> Result<skel_events::window::Standing> {
+    use skel_events::window::Standing;
+
+    let login = "skel --profile chatgpt login".to_string();
+    // To open the store would make it.
+    if !home.join("chatgpt-auth/siwc.json").try_exists()? {
+        return Ok(Standing::SignedOut { login });
+    }
+    check_environment()?;
+    let store = Store::open_waiting(home, Duration::from_secs(5))?;
+    let Some(label) = store.data.active.clone() else {
+        return Ok(Standing::SignedOut { login });
+    };
+    let account = store.data.accounts.get(&label);
+    let soon = Utc::now().timestamp() + oauth::REFRESH_FLOOR;
+    Ok(match account.and_then(|own| own.credentials.as_ref()) {
+        None => Standing::SignedOut { login },
+        Some(own) if !own.direct() => Standing::WrongAccount {
+            why: "This login may not use the ChatGPT plan".into(),
+            login: format!("{login} --account {} --consent", skel_tui::quoted(&label)),
+        },
+        Some(own) if own.expires_at <= soon && own.refresh_token.is_none() => {
+            Standing::SignedOut { login }
+        }
+        Some(_) => Standing::Ready {
+            labels: vec![label],
+        },
+    })
+}
+
 /// A per-launch attestation is scoped to one selected registration. The model
 /// catalog checks plan permission only. It cannot establish spending controls.
 pub async fn authorize(config: &mut codex_core_api::Config, label: &str) -> Result<String> {

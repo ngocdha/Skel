@@ -11745,6 +11745,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "skel-events",
  "skel-tui",
  "stateright",
  "tempfile",
@@ -11768,6 +11769,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "skel-events"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "skel-tui"
 version = "0.0.0"
 dependencies = [
@@ -11778,6 +11787,7 @@ dependencies = [
  "serde",
  "serde_json",
  "skel-draw",
+ "skel-events",
  "tempfile",
  "unicode-width 0.2.3",
  "vt100",

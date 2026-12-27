@@ -22,6 +22,7 @@ PROFILE = "dev-small"
 CRATES = [
     "skel",
     "skel-draw",
+    "skel-events",
     "skel-tui",
     "codex-api",
     "codex-apply-patch",
@@ -78,6 +79,8 @@ VERIFIERS = [
     ("verify_skel_tui.py",),
     # The same, with sessions that outlive their terminal, and over a stand-in for SSH.
     ("verify_skel_detach.py",),
+    # The engine of the desktop window, spoken to as the window does.
+    ("verify_skel_window.py",),
     ("verify_skel_ssh.py",),
     ("verify_agent_routes.py",),
     ("verify_skel_chat.py",),
@@ -96,7 +99,7 @@ MAC_VERIFIERS = [("verify_skel_device_network.py",)]
 # Files inside a crate's folder that Cargo never reads. Phase 7 removed Skel's
 # own, and a change to one does not mean the crate's tests must run.
 NOT_BUILT = ("BUILD.bazel", ".bzl", ".py")
-CLAUDE_VERIFIER = ("verify_skel_claude.py",)
+CLAUDE_VERIFIERS = [("verify_skel_claude.py",), ("verify_skel_window.py", "--claude")]
 
 
 class Suite:
@@ -269,7 +272,7 @@ def fixtures(suite, binary, claude_binary):
     verifiers = VERIFIERS + (MAC_VERIFIERS if sys.platform == "darwin" else [])
     runs = [(binary, v) for v in verifiers]
     if claude_binary:
-        runs.append((claude_binary, CLAUDE_VERIFIER))
+        runs += [(claude_binary, verifier) for verifier in CLAUDE_VERIFIERS]
     for path, (script, *args) in runs:
         suite.run(
             script,

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Skel
+GenericName=Coding Agent
+Comment=Work on code with a model, in a window
+Exec=skel-desktop
+Icon=skel-desktop
+Terminal=false
+Categories=Development;
+Keywords=code;agent;model;
+StartupWMClass=skel-desktop
+StartupNotify=true

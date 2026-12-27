@@ -1,0 +1,839 @@
+use std::path::Path;
+use std::sync::mpsc;
+
+use rune::Env;
+use rune::Mods;
+use rune::Runtime;
+use skel_events::Ask;
+use skel_events::Event;
+use skel_events::Session;
+use skel_events::Subject;
+
+use super::*;
+
+/// A window without a screen, and the far ends of its session's pipe.
+struct Window {
+    rt: Runtime<App>,
+    asked: mpsc::Receiver<Up>,
+    says: mpsc::Sender<Word>,
+    now: f64,
+}
+
+fn profile(name: &str, confirms: Confirms) -> Profile {
+    Profile {
+        name: name.into(),
+        confirms,
+        ..Profile::default()
+    }
+}
+
+fn session() -> Session {
+    Session {
+        profile: "p".into(),
+        model: "m".into(),
+        route: "example.com".into(),
+        sandbox: "workspace-write".into(),
+        approvals: "on-request".into(),
+        thread_id: "t".into(),
+        cwd: "/".into(),
+        ..Session::default()
+    }
+}
+
+fn runtime(size: (f32, f32)) -> Runtime<App> {
+    crate::theme::register();
+    let mut state = App::new(Err("no engine here".into()), Some("/".into()));
+    // Nothing of these tests is remembered.
+    state.prefs_file = None;
+    state.known = Known::Is(Home {
+        profiles: vec![
+            profile("claude", Confirms::TeamCredits),
+            profile("p", Confirms::Nothing),
+        ],
+        ..Home::default()
+    });
+    crate::window(state, false).headless_runtime(size, Env::new(true, 1.0))
+}
+
+impl Window {
+    /// One with a session that has a turn running.
+    fn live() -> Self {
+        Self::sized((1100.0, 760.0))
+    }
+
+    fn sized(size: (f32, f32)) -> Self {
+        let mut rt = runtime(size);
+        let (engine, asked, says) = Engine::pretend();
+        rt.update(move |app, _| {
+            app.engine = Some(engine);
+            app.opened = Some(Open {
+                profile: "p".into(),
+                folder: "/".into(),
+                ..Open::default()
+            });
+        });
+        let mut own = Self {
+            rt,
+            asked,
+            says,
+            now: 0.0,
+        };
+        own.hears(Down::Opened {
+            run: Run("r".into()),
+            session: Box::new(session()),
+        });
+        own.happens(Event::TurnStarted);
+        own
+    }
+
+    fn hears(&mut self, down: Down) {
+        self.says.send(Word::Says(down)).unwrap();
+        self.waits(0.1);
+    }
+
+    fn happens(&mut self, event: Event) {
+        self.hears(Down::Event(event));
+    }
+
+    fn waits(&mut self, seconds: f64) {
+        let end = self.now + seconds;
+        while self.now < end {
+            self.now += 1.0 / 60.0;
+            self.rt.frame(self.now);
+        }
+    }
+
+    /// A question that has been on the screen for a while.
+    fn is_asked(&mut self, id: u64, facts: &[(&str, &str)]) {
+        self.happens(ask(id, "ls", facts));
+        self.is_shown(id);
+        self.waits(1.0);
+    }
+
+    /// No screen shows anything here, so it has to be said.
+    fn is_shown(&mut self, id: u64) {
+        self.rt.update(move |app, tx| app.on_screen(id, tx));
+    }
+
+    fn key(&mut self, key: Key) {
+        let mods = Mods::NONE;
+        self.rt.key(KeyEvent { key, mods });
+        self.waits(0.05);
+    }
+
+    fn types(&mut self, text: &str) {
+        for own in text.chars() {
+            self.key(Key::Text(own.to_string()));
+        }
+    }
+
+    fn click(&mut self, key: &str) {
+        self.rt.click(key);
+        self.waits(0.05);
+    }
+
+    /// What the engine was asked since the last time.
+    fn told(&self) -> Vec<Request> {
+        let own = self.asked.try_iter().map(|up| match up {
+            Up::Do { run, request } => {
+                assert_eq!(run, Run("r".into()));
+                request
+            }
+            other => panic!("{other:?}"),
+        });
+        own.collect()
+    }
+
+    fn has(&self, key: &str) -> bool {
+        self.rt.find(key).is_some()
+    }
+}
+
+fn ask(id: u64, command: &str, facts: &[(&str, &str)]) -> Event {
+    let own = |(name, value): &(&str, &str)| ((*name).into(), (*value).into());
+    Event::Ask(Ask {
+        id,
+        title: "Run this command?".into(),
+        subject: Subject::Command(command.into()),
+        facts: facts.iter().map(own).collect(),
+        lasting: None,
+    })
+}
+
+fn answers(id: u64, allow: bool) -> Vec<Request> {
+    vec![Request::Answer {
+        id,
+        allow,
+        lasting: false,
+        why: None,
+    }]
+}
+
+#[test]
+fn a_click_answers_the_question_it_was_made_on_and_once() {
+    let mut w = Window::live();
+    w.happens(ask(1, "ls", &[]));
+    // Nobody can have read it yet.
+    w.click("answer-1");
+    assert_eq!(w.told(), []);
+    w.is_shown(1);
+    w.click("answer-1");
+    assert_eq!(w.told(), []);
+    w.waits(1.0);
+    w.click("answer-1");
+    assert_eq!(w.told(), answers(1, true));
+    assert!(w.rt.state.talk.as_ref().unwrap().front().is_none());
+    // The next one comes up where the first was, and takes no second click of the same kind.
+    w.happens(ask(2, "rm x", &[]));
+    w.click("answer-1");
+    assert_eq!(w.told(), []);
+    // One that was meant for the first is for none.
+    w.is_shown(2);
+    w.waits(1.0);
+    w.rt.update(|app, tx| app.answer(1, 0, tx));
+    assert_eq!(w.told(), []);
+}
+
+#[test]
+fn enter_alone_gives_no_guard_up() {
+    let mut w = Window::live();
+    w.is_asked(1, &[("runs", "outside the sandbox")]);
+    w.key(Key::Enter);
+    assert_eq!(w.told(), answers(1, false));
+}
+
+#[test]
+fn what_is_typed_goes_to_the_message_and_answers_nothing() {
+    let mut w = Window::live();
+    w.is_asked(1, &[]);
+    w.types("a1");
+    w.waits(1.0);
+    w.types("1");
+    assert_eq!(w.told(), []);
+    assert_eq!(w.rt.state.edit.text, "a11");
+    // Enter ends the message, and says it to the turn.
+    w.key(Key::Enter);
+    assert_eq!(w.told(), [Request::Say("a11".into())]);
+    assert_eq!(w.rt.state.talk.as_ref().unwrap().front(), Some(1));
+}
+
+#[test]
+fn a_message_that_is_being_written_keeps_the_keys() {
+    let mut w = Window::live();
+    w.types("dra");
+    w.is_asked(1, &[]);
+    w.types("1");
+    w.key(Key::Enter);
+    assert_eq!(w.told(), [Request::Say("dra1".into())]);
+}
+
+#[test]
+fn enter_and_digits_answer_only_from_the_card() {
+    let mut w = Window::live();
+    w.is_asked(1, &[]);
+    // A button has the keys: Enter is the button's.
+    w.rt.update(|_, tx| tx.focus("more-button", true));
+    w.waits(0.2);
+    w.key(Key::Enter);
+    assert_eq!(w.told(), []);
+    assert!(w.rt.state.popup.is_open());
+    w.key(Key::Escape);
+    w.waits(0.5);
+    w.key(Key::Text("1".into()));
+    assert_eq!(w.told(), []);
+    assert_eq!(w.rt.state.edit.text, "1");
+}
+
+#[test]
+fn a_draft_keeps_enter_until_the_mark_was_moved() {
+    let mut w = Window::live();
+    w.types("draft");
+    w.is_asked(1, &[]);
+    // They click the question to read it, which takes the keys from the box.
+    w.rt.update(|app, tx| {
+        app.edit.focused = false;
+        tx.focus(CARD, false);
+    });
+    w.waits(1.0);
+    w.key(Key::Enter);
+    assert_eq!(w.told(), []);
+    w.rt.update(|app, tx| {
+        app.edit.focused = false;
+        tx.focus(CARD, false);
+    });
+    w.waits(1.0);
+    w.key(Key::Text("1".into()));
+    assert_eq!(w.told(), []);
+    assert_eq!(w.rt.state.edit.text, "draft1");
+    w.rt.update(|app, tx| {
+        app.edit.focused = false;
+        tx.focus(CARD, false);
+    });
+    w.waits(1.0);
+    w.key(Key::Down);
+    w.key(Key::Up);
+    w.key(Key::Enter);
+    assert_eq!(w.told(), answers(1, true));
+}
+
+#[test]
+fn escape_is_the_no_of_a_question_wherever_the_keys_are() {
+    let mut w = Window::live();
+    w.types("draft");
+    w.is_asked(1, &[]);
+    assert!(w.rt.state.edit.focused);
+    w.key(Key::Escape);
+    assert_eq!(w.told(), answers(1, false));
+}
+
+#[test]
+fn a_new_line_is_no_answer() {
+    let mut w = Window::live();
+    w.is_asked(1, &[]);
+    let mods = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    w.rt.key(KeyEvent {
+        key: Key::Enter,
+        mods,
+    });
+    w.waits(0.2);
+    assert_eq!(w.told(), []);
+}
+
+#[test]
+fn who_writes_a_reason_can_allow_nothing() {
+    let mut w = Window::live();
+    w.is_asked(1, &[]);
+    w.click("answer-3");
+    w.types("do 2");
+    // The field loses the keys, and they type on.
+    w.rt.update(|app, tx| {
+        app.why.focused = false;
+        tx.blur();
+    });
+    w.waits(1.0);
+    w.types("1");
+    w.waits(0.2);
+    w.types("4");
+    assert_eq!(w.told(), []);
+    assert_eq!(w.rt.state.why.text, "do 214");
+}
+
+#[test]
+fn the_answers_stay_where_they_are_as_they_begin_to_count() {
+    for size in [(1100.0, 760.0), (420.0, 600.0)] {
+        let mut w = Window::sized(size);
+        w.happens(ask(1, "ls", &[]));
+        w.waits(0.5);
+        let before = w.rt.find("answer-3").unwrap();
+        w.is_shown(1);
+        w.waits(1.0);
+        assert_eq!(w.rt.find("answer-3").unwrap(), before, "{size:?}");
+    }
+}
+
+#[test]
+fn a_press_is_over_when_its_question_is() {
+    let mut w = Window::live();
+    w.is_asked(1, &[]);
+    w.happens(ask(2, "rm -rf ~", &[]));
+    let (x, y) = w.rt.find("answer-1").unwrap();
+    w.rt.pointer_down(x, y);
+    w.happens(Event::Withdrawn { id: 1 });
+    w.is_shown(2);
+    w.waits(1.0);
+    w.rt.pointer_up(x, y);
+    w.waits(0.2);
+    assert_eq!(w.told(), []);
+    assert_eq!(w.rt.state.talk.as_ref().unwrap().front(), Some(2));
+}
+
+#[test]
+fn a_message_that_is_too_long_stays_in_the_box() {
+    let mut w = Window::live();
+    w.rt.update(|app, tx| {
+        app.edit = TextEdit::new("\n".repeat(MOST_UP / 2 + 1) + "x");
+        app.say(tx);
+        // The text without the empty lines is short, and is said.
+        assert!(!app.too_long);
+        app.edit = TextEdit::new("x".repeat(MOST_UP));
+        app.say(tx);
+        assert!(app.too_long && app.edit.text.len() == MOST_UP);
+        app.edit = TextEdit::new("");
+    });
+    assert_eq!(w.told(), [Request::Say("x".into())]);
+}
+
+#[test]
+fn leaving_closes_the_engines_input_and_still_hears_its_end() {
+    let mut w = Window::live();
+    w.rt.update(|app, tx| app.leave(Next::Home, tx));
+    assert_eq!(w.asked.try_iter().count(), 1);
+    assert_eq!(w.asked.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert!(w.rt.state.is_leaving());
+    w.says.send(Word::Gone(None)).unwrap();
+    w.waits(0.5);
+    assert_eq!(w.rt.state.stage, Stage::Home);
+}
+
+#[test]
+fn a_window_that_was_away_shows_its_question_anew() {
+    let mut w = Window::live();
+    w.is_asked(1, &[]);
+    w.rt.update(|app, tx| on_focus(app, true, tx));
+    w.click("answer-1");
+    assert_eq!(w.told(), []);
+    w.is_shown(1);
+    w.waits(1.0);
+    w.click("answer-1");
+    assert_eq!(w.told(), answers(1, true));
+}
+
+#[test]
+fn a_long_request_is_read_to_its_end_before_it_is_allowed() {
+    let mut w = Window::live();
+    let command: Vec<_> = (0..200).map(|at| format!("echo {at}")).collect();
+    w.happens(ask(1, &command.join("\n"), &[]));
+    w.is_shown(1);
+    w.waits(1.0);
+    w.click("answer-1");
+    w.key(Key::Text("1".into()));
+    assert_eq!(w.told(), []);
+    let (x, y) = w.rt.find("ask-1-3").unwrap();
+    for _ in 0..60 {
+        w.rt.wheel(x, y, -200.0);
+        w.waits(0.05);
+    }
+    w.waits(0.5);
+    let card = w.rt.state.talk.as_ref().unwrap().cards.front().unwrap();
+    assert!(card.is_seen(), "the end was not reached");
+    w.click("answer-1");
+    assert_eq!(w.told(), answers(1, true));
+}
+
+#[test]
+fn a_long_request_can_be_read_and_allowed_by_key() {
+    let mut w = Window::live();
+    let command: Vec<_> = (0..60).map(|at| format!("echo {at}")).collect();
+    w.happens(ask(1, &command.join("\n"), &[]));
+    w.is_shown(1);
+    w.waits(1.0);
+    w.key(Key::Enter);
+    assert_eq!(w.told(), []);
+    for _ in 0..12 {
+        w.key(Key::PageDown);
+        w.waits(0.5);
+    }
+    w.key(Key::Enter);
+    assert_eq!(w.told(), answers(1, true));
+}
+
+#[test]
+fn a_question_that_something_lies_over_takes_no_answer() {
+    let open: [fn(&mut App, &mut Tx); 3] = [App::toggle_changes, App::toggle_side, |app, _| {
+        app.dialog = Some(Dialog::Link("https://example.com".into()))
+    }];
+    for (at, open) in open.into_iter().enumerate() {
+        let mut w = Window::sized((500.0, 600.0));
+        w.is_asked(1, &[]);
+        w.rt.update(open);
+        w.waits(1.0);
+        assert!(w.rt.state.covered(), "{at}");
+        w.key(Key::Text("1".into()));
+        w.rt.update(|app, tx| app.answer(1, 0, tx));
+        // That a frame was shown says nothing of what is under it.
+        assert_eq!(w.told(), [], "{at}");
+        // Once it is uncovered it has to be on the screen again, and for a while.
+        w.rt.update(|app, tx| {
+            app.dialog = None;
+            app.changes = false;
+            app.side = None;
+            tx.instant();
+        });
+        w.waits(1.0);
+        w.click("answer-1");
+        assert_eq!(w.told(), [], "{at}");
+        w.is_shown(1);
+        w.waits(1.0);
+        w.click("answer-1");
+        assert_eq!(w.told(), answers(1, true), "{at}");
+    }
+}
+
+#[test]
+fn a_question_comes_out_from_under_what_is_open() {
+    for open in [App::toggle_changes, App::toggle_side] {
+        let mut w = Window::sized((500.0, 600.0));
+        w.rt.update(open);
+        w.waits(0.5);
+        assert!(w.rt.state.covered());
+        w.happens(ask(1, "ls", &[]));
+        assert!(!w.rt.state.covered() && w.has("answer-1"));
+    }
+}
+
+#[test]
+fn escape_closes_what_lies_on_top_and_stops_nothing() {
+    let mut w = Window::sized((500.0, 600.0));
+    w.rt.update(App::toggle_changes);
+    w.waits(0.5);
+    assert!(!w.rt.state.edit.focused);
+    w.key(Key::Escape);
+    assert!(!w.rt.state.changes);
+    assert_eq!(w.told(), []);
+    w.waits(0.5);
+    w.key(Key::Escape);
+    assert_eq!(w.told(), [Request::Interrupt]);
+}
+
+#[test]
+fn a_link_opens_only_after_its_address_was_shown() {
+    let mut w = Window::live();
+    w.rt.update(|app, tx| session_view::TimelineHost::open_link(app, "https://evil.example/x", tx));
+    w.waits(0.5);
+    assert!(w.has("link-address") && w.has("link-open"));
+    w.click("link-cancel");
+    w.waits(0.5);
+    assert!(!w.has("link-address"));
+    w.rt.update(|app, tx| session_view::TimelineHost::open_link(app, "file:///etc/passwd", tx));
+    w.waits(0.5);
+    assert!(!w.has("link-address"));
+}
+
+#[test]
+fn what_comes_back_stands_in_the_order_it_was_said() {
+    let mut w = Window::live();
+    w.types("draft");
+    let ended = Event::TurnEnded {
+        end: skel_events::End::Stopped,
+        unread: vec!["first".into(), "second".into()],
+    };
+    w.happens(ended);
+    assert_eq!(w.rt.state.edit.text, "first\n\nsecond\n\ndraft");
+}
+
+#[test]
+fn a_reason_is_sent_with_the_no() {
+    let mut w = Window::live();
+    w.is_asked(1, &[]);
+    w.click("answer-3");
+    assert!(w.has(WHY) && w.told().is_empty());
+    w.types("use 1 file");
+    w.key(Key::Enter);
+    let no = Request::Answer {
+        id: 1,
+        allow: false,
+        lasting: false,
+        why: Some("use 1 file".into()),
+    };
+    assert_eq!(w.told(), [no]);
+}
+
+#[test]
+fn a_reason_is_kept_when_its_question_goes_away() {
+    let mut w = Window::live();
+    w.is_asked(1, &[]);
+    w.click("answer-3");
+    w.types("not that");
+    w.happens(Event::Withdrawn { id: 1 });
+    assert_eq!(w.rt.state.edit.text, "not that");
+    assert!(!w.has(WHY) && w.told().is_empty());
+}
+
+#[test]
+fn an_engine_that_is_gone_takes_its_questions_along() {
+    let mut w = Window::live();
+    w.is_asked(1, &[]);
+    w.says.send(Word::Gone(Some("killed".into()))).unwrap();
+    w.waits(1.0);
+    assert!(!w.has(CARD) && w.has("over-resume"));
+    assert_eq!(
+        w.rt.state.stage,
+        Stage::Over {
+            why: Some("killed".into())
+        }
+    );
+    w.key(Key::Text("1".into()));
+    w.key(Key::Enter);
+    assert_eq!(w.told(), []);
+}
+
+#[test]
+fn escape_stops_the_turn_and_not_a_question() {
+    let mut w = Window::live();
+    w.key(Key::Escape);
+    assert_eq!(w.told(), [Request::Interrupt]);
+    w.is_asked(1, &[]);
+    w.key(Key::Escape);
+    assert_eq!(w.told(), answers(1, false));
+}
+
+#[test]
+fn closing_asks_first_while_something_runs() {
+    let mut w = Window::live();
+    w.rt.request_close();
+    w.waits(0.5);
+    assert!(w.has("leave-stay") && w.told().is_empty());
+    w.click("leave-stay");
+    w.waits(0.5);
+    assert!(!w.has("leave-stay") && w.rt.state.engine.is_some());
+    w.rt.request_close();
+    w.waits(0.5);
+    w.click("leave-stop");
+    assert_eq!(w.told(), [Request::Quit]);
+}
+
+#[test]
+fn a_turn_that_ends_by_itself_leaves_nothing_to_ask() {
+    let mut w = Window::live();
+    w.click("new-session");
+    w.waits(0.5);
+    assert!(w.has("leave-stay") && w.told().is_empty());
+    let ended = Event::TurnEnded {
+        end: skel_events::End::Done,
+        unread: vec![],
+    };
+    w.happens(ended);
+    w.waits(0.5);
+    assert!(!w.has("leave-stay"));
+    assert_eq!(w.told(), [Request::Quit]);
+}
+
+#[test]
+fn the_next_session_waits_until_the_last_is_saved() {
+    let mut w = Window::live();
+    let ended = Event::TurnEnded {
+        end: skel_events::End::Done,
+        unread: vec![],
+    };
+    w.happens(ended);
+    w.click("new-session");
+    assert_eq!(w.told(), [Request::Quit]);
+    assert!(w.rt.state.talk.is_some());
+    let over = Down::Over {
+        code: 0,
+        error: None,
+    };
+    w.hears(over);
+    w.says.send(Word::Gone(None)).unwrap();
+    w.waits(0.5);
+    assert_eq!(w.rt.state.stage, Stage::Home);
+    // The page of what to open, which finds no engine here.
+    assert!(w.rt.state.talk.is_none() && w.has("home-again"));
+}
+
+#[test]
+fn a_session_opens_only_with_what_was_confirmed_for_it() {
+    let mut rt = runtime((1100.0, 760.0));
+    let ready = |label: &str| {
+        Known::Is(Standing::Ready {
+            labels: vec![label.into()],
+        })
+    };
+    rt.update(move |app, _| {
+        let app: &mut App = app;
+        app.standings.insert("claude".into(), Known::Asked);
+        app.choose("claude");
+        app.toggle_confirmed();
+        assert!(app.wanted().is_err(), "it is not checked yet");
+        for unfit in [
+            Standing::SignedOut { login: "l".into() },
+            Standing::WrongAccount {
+                why: "w".into(),
+                login: "l".into(),
+            },
+            Standing::CreditsOn { why: "w".into() },
+            Standing::Unknown { why: "w".into() },
+        ] {
+            app.standings.insert("claude".into(), Known::Is(unfit));
+            app.toggle_confirmed();
+            assert!(app.form.confirmed.is_none() && app.wanted().is_err());
+        }
+        app.standings.insert("claude".into(), ready("one"));
+        assert!(app.wanted().is_err(), "nothing was confirmed");
+        app.toggle_confirmed();
+        let open = app.wanted().unwrap();
+        assert!(open.team_credits_disabled && open.chatgpt_account.is_none());
+        app.toggle_confirmed();
+        assert!(app.wanted().is_err(), "it was taken back");
+        // It was said of this account, and of no other profile.
+        app.toggle_confirmed();
+        app.choose("p");
+        let open = app.wanted().unwrap();
+        assert!(!open.team_credits_disabled && open.chatgpt_account.is_none());
+        app.choose("claude");
+        assert!(app.wanted().is_err());
+        if let Known::Is(home) = &mut app.known {
+            home.profiles[0].confirms = Confirms::ChatgptAccount;
+        }
+        app.toggle_confirmed();
+        let open = app.wanted().unwrap();
+        assert!(!open.team_credits_disabled);
+        assert_eq!(open.chatgpt_account.as_deref(), Some("one"));
+        // Another one is signed in by now.
+        app.standings.insert("claude".into(), ready("two"));
+        assert!(app.wanted().is_err());
+    });
+}
+
+#[test]
+fn a_confirmation_does_not_go_over_to_another_profile() {
+    let mut rt = runtime((1100.0, 760.0));
+    rt.update(|app, _| {
+        let ready = || Known::Is(Standing::Ready { labels: vec![] });
+        for name in ["claude", "chatgpt"] {
+            app.standings.insert(name.into(), ready());
+        }
+        app.choose("claude");
+        app.toggle_confirmed();
+        assert!(app.wanted().is_ok());
+        // Its file is gone when the answer to an earlier look comes.
+        let home = Home {
+            profiles: vec![profile("chatgpt", Confirms::ChatgptAccount)],
+            ..Home::default()
+        };
+        app.settle_form(&home);
+        app.known = Known::Is(home);
+        assert_eq!(app.form.profile.as_deref(), Some("chatgpt"));
+        assert_eq!(app.wanted(), Err("Confirm the box above first"));
+    });
+}
+
+#[test]
+fn a_session_goes_on_with_its_own_profile_or_not_at_all() {
+    let mut rt = runtime((1100.0, 760.0));
+    rt.update(|app, tx| {
+        let saved = Listed {
+            id: "t".into(),
+            profile: Some("strict".into()),
+            folder: "/".into(),
+            ..Listed::default()
+        };
+        app.resume(saved, tx);
+        let home = Home {
+            profiles: vec![profile("p", Confirms::Nothing)],
+            ..Home::default()
+        };
+        app.settle_form(&home);
+        app.known = Known::Is(home);
+        assert_eq!(app.form.profile.as_deref(), Some("strict"));
+        assert!(app.wanted().unwrap_err().contains("not there any more"));
+    });
+}
+
+#[test]
+fn an_account_is_asked_about_anew_with_every_form() {
+    let mut rt = runtime((1100.0, 760.0));
+    rt.update(|app, tx| {
+        let ready = Standing::Ready { labels: vec![] };
+        app.standings.insert("claude".into(), Known::Is(ready));
+        app.choose("claude");
+        app.toggle_confirmed();
+        app.fresh(tx);
+        assert!(app.standings.is_empty() && app.form.confirmed.is_none());
+    });
+}
+
+#[test]
+fn what_was_confirmed_counts_for_one_session() {
+    let mut rt = runtime((1100.0, 760.0));
+    rt.update(|app, tx| {
+        let ready = Standing::Ready { labels: vec![] };
+        app.standings.insert("claude".into(), Known::Is(ready));
+        app.choose("claude");
+        app.toggle_confirmed();
+        app.open_form(tx);
+        assert!(app.form.confirmed.is_none());
+        // To go on with that session it has to be said again.
+        app.again(tx);
+        assert!(app.form.confirmed.is_none() && app.wanted().is_err());
+        assert_eq!(app.stage, Stage::Home);
+    });
+}
+
+#[test]
+fn the_form_says_what_is_missing() {
+    let mut rt = runtime((1100.0, 760.0));
+    rt.update(|app, _| {
+        app.standings.insert("p".into(), Known::Asked);
+        app.choose("p");
+        assert_eq!(app.wanted().unwrap().folder, Path::new("/"));
+        app.form.folder = TextEdit::new("here");
+        assert_eq!(app.wanted(), Err("Name a folder, from / or ~"));
+        app.form.folder = TextEdit::new("/no/such/folder");
+        assert_eq!(app.wanted(), Err("There is no such folder"));
+        app.form.folder = TextEdit::new("/");
+        let missing = Standing::None {
+            missing: Some("KEY".into()),
+        };
+        app.standings.insert("p".into(), Known::Is(missing));
+        assert_eq!(app.wanted(), Err("The key is missing"));
+        app.form.profile = Some("gone".into());
+        assert_eq!(app.wanted(), Err("Choose a profile"));
+    });
+}
+
+#[test]
+fn a_question_that_gets_no_answer_says_so() {
+    let mut rt = runtime((1100.0, 760.0));
+    rt.update(|app, _| {
+        app.known = Known::Asked;
+        app.look();
+        assert!(matches!(&app.known, Known::Failed(why) if why == "no engine here"));
+        app.check("p");
+        assert!(matches!(&app.standings["p"], Known::Failed(_)));
+        // One that dies in the middle leaves nothing that is still waited for.
+        let (engine, _asked, says) = Engine::pretend();
+        app.desk = Some(engine);
+        app.look();
+        app.check("p");
+        assert!(matches!(app.known, Known::Asked));
+        says.send(Word::Gone(Some("why".into()))).unwrap();
+        assert!(app.hear_desk());
+        assert!(matches!(&app.known, Known::Failed(why) if why == "why"));
+        assert!(matches!(&app.standings["p"], Known::Failed(why) if why == "why"));
+        assert!(app.desk.is_none());
+    });
+}
+
+#[test]
+fn only_addresses_on_the_web_open() {
+    for good in ["https://example.com", "http://127.0.0.1:1/a?b#c"] {
+        assert!(is_web(good), "{good}");
+    }
+    for bad in [
+        "file:///etc/passwd",
+        "/etc/passwd",
+        "javascript:alert(1)",
+        "vscode://open",
+        "https://",
+        "https://good.com@evil.com",
+        "https://evil.com\\@good.com",
+        "https://a b",
+        "https://exam\u{202e}ple.com",
+        " https://example.com",
+    ] {
+        assert!(!is_web(bad), "{bad}");
+    }
+}
+
+#[test]
+fn every_page_can_be_read_out_and_used_by_key() {
+    for size in [(1100.0, 760.0), (420.0, 500.0)] {
+        let mut rt = runtime(size);
+        for step in 0..30 {
+            rt.frame(f64::from(step) / 60.0);
+        }
+        let found = rt.a11y_audit();
+        assert!(found.is_empty(), "{size:?}: {found:#?}");
+        let mut w = Window::sized(size);
+        w.is_asked(1, &[("reason", "x")]);
+        let found = w.rt.a11y_audit();
+        assert!(found.is_empty(), "{size:?}: {found:#?}");
+        for key in ["prompt", "answer-1", "answer-3", "more-button"] {
+            assert!(w.has(key), "{key} at {size:?}");
+        }
+    }
+}

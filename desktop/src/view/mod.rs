@@ -1,0 +1,249 @@
+//! How the window is drawn: the sessions at the left, one session in the middle, and its changes
+//! at the right when they are asked for. In a narrow window the sides lie over the middle.
+
+pub mod card;
+mod dialog;
+pub mod footer;
+mod home;
+pub mod parts;
+mod side;
+
+use opencode_code_view::diff::DiffViewer;
+use opencode_ui::palette::Pal;
+use opencode_ui::palette::kit;
+use opencode_ui::palette::pal;
+use opencode_ui::style;
+use opencode_ui::widgets::BODY;
+use opencode_ui::widgets::button;
+use rune::Cx;
+use rune::El;
+use rune::Tx;
+use rune::col;
+use rune::row;
+use rune::spacer;
+use rune::text;
+use rune_kit::ButtonVariant;
+use rune_kit::SegmentedControl;
+use rune_kit::diff::DiffMode;
+
+use crate::app::App;
+use crate::app::SIDE;
+use crate::app::Stage;
+use crate::app::title;
+use crate::keys;
+use crate::theme;
+use crate::words;
+
+/// The share of a wide window that the changes take.
+const CHANGES: f32 = 0.46;
+
+/// The width that is left for the session.
+pub fn middle(app: &App) -> f32 {
+    let width = app.width.get();
+    if !app.wide() {
+        return width;
+    }
+    let side = if app.side_open() { SIDE } else { 0.0 };
+    let changes = if app.changes {
+        (width - side) * CHANGES
+    } else {
+        0.0
+    };
+    width - side - changes
+}
+
+pub fn root(app: &App, cx: &mut Cx<App>) -> El {
+    cx.zoom(1.0);
+    // Enter presses the button that has the focus, and nothing else.
+    cx.press_on_return();
+    let scale = cx.env().scale;
+    opencode_ui::scroller::set_device_scale(scale);
+    opencode_ui::keycap::set_scale(scale);
+    opencode_ui::themes::set_active(theme::SKEL);
+    // What the person wrote is shown as they wrote it.
+    opencode_ui::readability::set_user_markdown(false);
+    app.width.set(cx.window_size().0);
+    style::set_narrow(!app.wide());
+    let p = &pal(app.dark(cx.system_dark()));
+    let main = match &app.stage {
+        Stage::Home => home::form(app, p),
+        Stage::Opening => home::opening(p),
+        Stage::Live | Stage::Over { .. } => session(app, p, cx),
+    };
+    let mut across = row().key("window").w_full().h_full().min_h(0.0);
+    let over = !app.wide();
+    if app.side_open() && !over {
+        across = across.child(side::list(app, p).w(SIDE));
+    }
+    across = across.child(main.grow(1.0).shrink().min_w(0.0).h_full());
+    if app.changes && !over {
+        let width = app.width.get() - if app.side_open() { SIDE } else { 0.0 };
+        across = across.child(changes(app, p).w(width * CHANGES));
+    }
+    let mut all = col()
+        .key("zoom")
+        .w_full()
+        .h_full()
+        .fill(p.bg_base)
+        .child(across);
+    if over && app.changes {
+        let whole = changes(app, p).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+        all = all.child(whole.paint_order(2).on_escape(App::toggle_changes));
+    }
+    if over && app.side_open() {
+        all = all.child(side::over(app, p));
+    }
+    all.children(session_view::overlays(app, p, cx))
+        .children(dialog::view(app, p, cx))
+        .children(opencode_ui::popup::view(app, p))
+}
+
+/// The session: its name, what was said and done, then the message box or a question.
+fn session(app: &App, p: &Pal, cx: &mut Cx<App>) -> El {
+    let Some(talk) = &app.talk else {
+        // It ended before it was there.
+        let why = match &app.stage {
+            Stage::Over { why } => why.as_deref(),
+            _ => None,
+        };
+        return home::failed(app, p, why.unwrap_or("The session did not start"));
+    };
+    let id = talk.feed.name().to_owned();
+    let timeline = match talk.feed.is_empty() && !talk.running() {
+        true => home::welcome(app, p, talk),
+        false => {
+            session_view::diagram::prepare(app);
+            let t = Some(talk.feed.transcript());
+            session_view::timeline_area(app, p, &id, t, vec![], None)
+        }
+    };
+    let width = session_view::style::dock_w();
+    let mut foot = col().key("foot").w_full().max_w(width).px(12.0).gap(6.0);
+    foot = foot.children(footer::waiting(app, p, talk));
+    foot = match (&app.stage, talk.cards.front()) {
+        (Stage::Live, _) if app.is_leaving() => {
+            let words = "Saving the session and stopping what it runs";
+            foot.child(opencode_ui::widgets::status_row(p, "leaving", words))
+        }
+        (Stage::Over { why }, _) => foot.child(home::over(app, p, why.as_deref())),
+        (_, Some(question)) => {
+            let own = card::view(app, p, question, talk.cards.len() - 1, cx);
+            foot.child(own)
+                .child(session_view::composer::composer(app, p))
+        }
+        _ => foot.child(session_view::composer::composer(app, p)),
+    };
+    foot = foot.child(footer::place(app, p, talk));
+    col()
+        .key("session")
+        .child(header(app, p, talk))
+        .child(timeline)
+        .child(row().w_full().justify_center().pb(10.0).child(foot))
+}
+
+fn header(app: &App, p: &Pal, talk: &crate::talk::Talk) -> El {
+    let k = &kit(p);
+    let count = talk.changes.len();
+    let mut bar = row()
+        .key("header")
+        .w_full()
+        .h(style::HEADER_H)
+        .px(12.0)
+        .gap(8.0)
+        .center_y();
+    if !app.side_open() || !app.wide() {
+        bar = bar.child(parts::side_button(p));
+    }
+    bar = bar.child(
+        text(app.name.clone().unwrap_or_else(|| title(talk)))
+            .key("title")
+            .role("heading")
+            .font(style::UI_MED)
+            .color(p.text)
+            .truncate()
+            .shrink()
+            .min_w(0.0),
+    );
+    bar = bar.child(spacer());
+    if count > 0 {
+        let word = if count == 1 { "change" } else { "changes" };
+        let own = button(format!("{count} {word}"), ButtonVariant::Ghost)
+            .on_press(App::toggle_changes)
+            .build(k)
+            .key("changes-button")
+            .help("Changes")
+            .help_keys(keys::ALL[keys::CHANGES].caps());
+        bar = bar.child(own);
+    }
+    bar.child(footer::more(p))
+}
+
+/// What was changed since the session was opened here.
+fn changes(app: &App, p: &Pal) -> El {
+    let k = &kit(p);
+    let split = app.changes_shown.state.mode() == DiffMode::Split;
+    let modes = SegmentedControl::new(&["Unified", "Split"], Some(usize::from(split)))
+        .on_pick(|app: &mut App, at: usize, tx: &mut Tx| {
+            let mode = if at == 1 {
+                DiffMode::Split
+            } else {
+                DiffMode::Unified
+            };
+            app.changes_shown.set_mode(mode);
+            tx.instant();
+        })
+        .build(k)
+        .key("changes-mode");
+    let bar = row()
+        .w_full()
+        .h(style::HEADER_H)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            text("Changes")
+                .role("heading")
+                .font(style::UI_MED)
+                .color(p.text),
+        )
+        .child(spacer())
+        .child(modes)
+        .child(parts::close_button(
+            p,
+            "changes-close",
+            "Close the changes",
+            App::toggle_changes,
+        ));
+    let empty = app.talk.as_ref().is_none_or(|talk| talk.changes.is_empty());
+    let body = match empty {
+        true => col().grow(1.0).w_full().center().px(24.0).child(
+            text("Nothing was changed since this session was opened here.")
+                .font(BODY)
+                .color(p.muted)
+                .wrap(),
+        ),
+        false => col().grow(1.0).min_h(0.0).w_full().child(
+            DiffViewer::new(
+                "changes-view",
+                |app: &App| &app.changes_shown,
+                |app: &mut App| &mut app.changes_shown,
+            )
+            .overview(false)
+            .build(app, p),
+        ),
+    };
+    col()
+        .key("changes")
+        .role("region")
+        .label("Changes")
+        .h_full()
+        .fill(p.bg_base)
+        .border_sides([0.0, 0.0, 0.0, 1.0], p.border_muted)
+        .child(bar)
+        .child(body)
+}
+
+/// The folder where the session works, as it is said everywhere.
+pub fn folder(app: &App, path: &std::path::Path) -> String {
+    words::folder(path, app.home_folder.as_deref())
+}

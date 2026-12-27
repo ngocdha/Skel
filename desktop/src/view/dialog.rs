@@ -1,0 +1,158 @@
+//! What the person has to say before something is lost.
+
+use opencode_ui::palette::Pal;
+use opencode_ui::palette::kit;
+use opencode_ui::widgets::BODY;
+use opencode_ui::widgets::BODY_MED;
+use opencode_ui::widgets::DialogKind;
+use opencode_ui::widgets::DialogSize;
+use opencode_ui::widgets::Fit;
+use opencode_ui::widgets::button;
+use opencode_ui::widgets::danger_surface;
+use opencode_ui::widgets::dialog_card;
+use opencode_ui::widgets::dialog_window;
+use opencode_ui::widgets::sized_modal;
+use rune::Cx;
+use rune::El;
+use rune::Tx;
+use rune::col;
+use rune::row;
+use rune::spacer;
+use rune::text;
+use rune_kit::ButtonVariant;
+
+use crate::app::App;
+use crate::app::Dialog;
+use crate::app::Next;
+
+pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
+    let next = match &app.dialog {
+        None => return vec![],
+        Some(Dialog::Link(url)) => return link(p, url, cx),
+        Some(Dialog::Leave(next)) => next,
+    };
+    let k = &kit(p);
+    let runs = app.talk.as_ref().is_some_and(|talk| talk.running());
+    let title = if runs {
+        "Stop what Skel is doing?"
+    } else {
+        "Stop what runs in the background?"
+    };
+    let what = match next {
+        Next::Quit => "Closing the window stops",
+        Next::Home | Next::Open(_) => "Leaving this session stops",
+    };
+    let what = format!(
+        "{what} its turn and every command it runs. What was said and done is saved, and you can \
+         go on from there."
+    );
+    let stay = |app: &mut App, tx: &mut Tx| {
+        app.dialog = None;
+        tx.instant();
+    };
+    let next = next.clone();
+    let leave = button("Stop and leave", ButtonVariant::Danger)
+        .on_press(move |app: &mut App, tx: &mut Tx| app.leave(next.clone(), tx))
+        .build(k)
+        .key("leave-stop");
+    let stay_button = button("Stay", ButtonVariant::Ghost)
+        .on_press(stay)
+        .build(k)
+        .key("leave-stay")
+        .autofocus();
+    let card = dialog_card(p, DialogKind::Form)
+        .key("leave")
+        .role("alertdialog")
+        .label(title)
+        .described_by("leave-what")
+        .modal_tx(false, stay)
+        .child(
+            col()
+                .w_full()
+                .padding(16.0)
+                .gap(6.0)
+                .child(text(title).font(BODY_MED).color(p.text))
+                .child(
+                    text(what)
+                        .key("leave-what")
+                        .font(BODY)
+                        .color(p.muted)
+                        .wrap()
+                        .w_full(),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .padding(16.0)
+                .gap(8.0)
+                .child(spacer())
+                .child(stay_button)
+                .child(danger_surface(p, leave)),
+        );
+    sized_modal(
+        "leave",
+        p,
+        DialogSize::Normal,
+        Fit::Content,
+        dialog_window(cx, 1.0),
+        card,
+    )
+}
+
+/// Where a link of the model's leads, before anything opens it.
+fn link(p: &Pal, url: &str, cx: &Cx<App>) -> Vec<El> {
+    let k = &kit(p);
+    let close = |app: &mut App, tx: &mut Tx| {
+        app.dialog = None;
+        tx.instant();
+    };
+    let own = url.to_owned();
+    let open = button("Open in the browser", ButtonVariant::Contrast)
+        .on_press(move |app: &mut App, tx: &mut Tx| {
+            app.dialog = None;
+            let _ = tx.open_url(&own);
+            tx.instant();
+        })
+        .build(k)
+        .key("link-open");
+    let cancel = button("Cancel", ButtonVariant::Ghost)
+        .on_press(close)
+        .build(k)
+        .key("link-cancel")
+        .autofocus();
+    let title = "Open this address?";
+    let card = dialog_card(p, DialogKind::Form)
+        .key("link")
+        .role("alertdialog")
+        .label(title)
+        .described_by("link-address")
+        .modal_tx(true, close)
+        .child(
+            col()
+                .w_full()
+                .padding(16.0)
+                .gap(6.0)
+                .child(text(title).font(BODY_MED).color(p.text))
+                .child(
+                    text(url.to_owned())
+                        .key("link-address")
+                        .font(opencode_ui::style::CODE)
+                        .color(p.info)
+                        .wrap_anywhere()
+                        .selectable(true)
+                        .w_full(),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .padding(16.0)
+                .gap(8.0)
+                .child(spacer())
+                .child(cancel)
+                .child(open),
+        );
+    let window = dialog_window(cx, 1.0);
+    sized_modal("link", p, DialogSize::Normal, Fit::Content, window, card)
+}

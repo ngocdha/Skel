@@ -162,7 +162,8 @@ pub(super) struct Bridge {
     commands: BTreeMap<String, String>,
     /// What was said and Core has not told as read yet, oldest first.
     unread: Vec<Told>,
-    approvals: BTreeMap<u64, Waiting>,
+    /// The questions that wait, each with whether a yes until the session ends was offered.
+    approvals: BTreeMap<u64, (Waiting, bool)>,
     /// Calls the person said no to. Core reports some of them as failures.
     denied: BTreeSet<String>,
     /// Calls that ask to run outside the sandbox, or were allowed to.
@@ -279,7 +280,9 @@ impl Bridge {
                 lasting,
                 why,
             } => {
-                if let Some(waiting) = self.approvals.remove(&id) {
+                if let Some((waiting, offered)) = self.approvals.remove(&id) {
+                    // A yes that was not offered is none.
+                    let allow = allow && (offered || !lasting);
                     self.answer(waiting, allow, lasting, why);
                 }
             }
@@ -365,7 +368,7 @@ impl Bridge {
     ) {
         self.next_approval += 1;
         let id = self.next_approval;
-        self.approvals.insert(id, waiting);
+        self.approvals.insert(id, (waiting, lasting.is_some()));
         self.show(Event::Ask(Ask {
             id,
             title: title.to_string(),
@@ -621,7 +624,7 @@ impl Bridge {
                 let gone: Vec<u64> = self
                     .approvals
                     .iter()
-                    .filter(|(_, waiting)| matches!(waiting, Waiting::Command { id, .. } if *id == approval_id))
+                    .filter(|(_, (waiting, _))| matches!(waiting, Waiting::Command { id, .. } if *id == approval_id))
                     .map(|(id, _)| *id)
                     .collect();
                 for id in gone {
@@ -2103,5 +2106,54 @@ mod tests {
         assert_eq!(lines(image), "image, 84 KB");
         // A text file can begin with the same words.
         assert_eq!(lines("Image: a (1 bytes)\nmore"), "2 lines");
+    }
+
+    #[test]
+    fn a_question_is_answered_once_and_only_with_what_it_offered() {
+        let answer = |id, allow, lasting| Request::Answer {
+            id,
+            allow,
+            lasting,
+            why: None,
+        };
+        let asked = |lasting: Option<&str>| {
+            let mut bridge = Bridge::default();
+            let waiting = Waiting::Patch { id: "p".into() };
+            let lasting = lasting.map(Into::into);
+            bridge.ask(waiting, "t", Subject::Facts, json!({}), lasting);
+            bridge.steps.clear();
+            bridge
+        };
+        let decided = |bridge: &mut Bridge| match bridge.steps.pop_front() {
+            Some(Step::Patch { decision, .. }) => Some(decision),
+            None => None,
+            other => panic!("{other:?}"),
+        };
+        for (offered, allow, lasting, expected) in [
+            (
+                Some("this file"),
+                true,
+                true,
+                ReviewDecision::ApprovedForSession,
+            ),
+            (Some("this file"), true, false, ReviewDecision::Approved),
+            (None, true, false, ReviewDecision::Approved),
+            // A yes that the card did not have is none.
+            (None, true, true, ReviewDecision::denied("skel: denied")),
+            (
+                Some("this file"),
+                false,
+                true,
+                ReviewDecision::denied("skel: denied"),
+            ),
+        ] {
+            let mut bridge = asked(offered);
+            bridge.request(answer(2, true, false));
+            assert_eq!(decided(&mut bridge), None, "another question's answer");
+            bridge.request(answer(1, allow, lasting));
+            assert_eq!(decided(&mut bridge), Some(expected));
+            bridge.request(answer(1, true, false));
+            assert_eq!(decided(&mut bridge), None, "a second answer");
+        }
     }
 }
