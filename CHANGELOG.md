@@ -46,6 +46,10 @@
   turn ends. The session goes on. Rounds of up to eight calls and calls that were refused
   count too. Waiting, another result and a call after a patch do not. The guard and its limits come
   from [Plank](https://github.com/aovestdipaperino/plank).
+- Skel opens only the database it uses, `state_5.sqlite`, the index of saved sessions. It no longer
+  creates `logs_2`, `goals_1`, `memories_1` and `queue_1` in its home, and a fault in one of them
+  no longer leaves a session without its index. The first start in a new home is faster. Files
+  that an older version left stay in place.
 - **Skel says at the start when the Linux sandbox cannot work**: bubblewrap is missing, or the
   system keeps it from making user namespaces.
 - **The desktop window**
