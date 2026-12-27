@@ -15,6 +15,7 @@ use chrono::DurationRound;
 use chrono::TimeDelta;
 use chrono::Utc;
 use codex_analytics::CompactionPhase;
+use codex_async_utils::backoff;
 use codex_client::RetryOperation;
 use codex_features::Feature;
 use codex_http_client::RetryAfter;
@@ -22,6 +23,7 @@ use codex_model_provider_info::WireApi;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrKind;
 use codex_protocol::error::CodexErrorDetails;
+use codex_protocol::error::CodexErrorSubreason;
 use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::StreamErrorEvent;
@@ -121,16 +123,18 @@ pub(crate) async fn handle_response_stream_error(
     // Skel marks the routes it validated at startup. Provider-specific auth
     // recovery has already run. Reopening with identical credentials cannot
     // fix a terminal rejection. Leave the stock retry policy unchanged.
-    if provider
-        .capabilities
-        .and_then(|caps| caps.validated_route)
-        .is_some()
+    let validated = provider.has_validated_route();
+    if validated
         && matches!(
             err.http_status_code_value(),
-            Some(400 | 401 | 403 | 404 | 422)
+            Some(400 | 401 | 402 | 403 | 404 | 422)
         )
     {
         return Err(err);
+    }
+    // Waiting does not refill a balance. Say so in place of a rate limit.
+    if validated && err.subreason() == Some(CodexErrorSubreason::BalanceExhausted) {
+        return Err(CodexErr::QuotaExceeded);
     }
     // Chat stream failures are terminal after opening. Only retry transient
     // opening errors, with no Responses guidance or transport switching.
@@ -141,6 +145,7 @@ pub(crate) async fn handle_response_stream_error(
                 | CodexErrorDetails::Timeout
                 | CodexErrorDetails::RequestTimeout
                 | CodexErrorDetails::ServerOverloaded
+                | CodexErrorDetails::PolicyCapacityUnavailable
                 | CodexErrorDetails::RateLimitExceeded(_)
                 | CodexErrorDetails::InternalServerError
         )
@@ -174,7 +179,12 @@ pub(crate) async fn handle_response_stream_error(
         }
     };
     let retry_count = retry_state.retries.saturating_add(1);
-    let Some(delay) = err.retry_delay(retry_count) else {
+    let delay = if validated {
+        validated_route_delay(&err, retry_count)
+    } else {
+        err.retry_delay(retry_count)
+    };
+    let Some(delay) = delay else {
         return Err(err);
     };
     let retry_after = err.retry_after();
@@ -279,6 +289,34 @@ pub(crate) async fn handle_response_stream_error(
             retry_at: retry_after.map(RetryAfter::deadline),
         });
     Err(err)
+}
+
+/// How long one of Skel's validated routes waits before it sends the request again, or `None`
+/// to end the turn. Stock Codex ends a 429 or an overload that comes without advice, because
+/// with OpenAI that usually means a quota. Another company's server, or one on this device, is
+/// usually just busy, so here these wait and try again. The caller's retry limit still bounds it.
+fn validated_route_delay(err: &CodexErr, retry_count: u64) -> Option<Duration> {
+    let stock = err.retry_delay(retry_count);
+    if err.retry_after().is_none() && is_busy(err) {
+        return Some(stock.unwrap_or_else(|| backoff(retry_count)));
+    }
+    stock
+}
+
+/// A server that has too much to do or was asked too often: waiting can help. Quota, spend
+/// limit, key and request errors are other variants, and stay final.
+fn is_busy(err: &CodexErr) -> bool {
+    let busy =
+        |status: StatusCode| status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error();
+    match err.details() {
+        CodexErrorDetails::ServerOverloaded
+        | CodexErrorDetails::PolicyCapacityUnavailable
+        | CodexErrorDetails::RateLimitExceeded(_)
+        | CodexErrorDetails::InternalServerError => true,
+        CodexErrorDetails::RetryLimit(limit) => busy(limit.status),
+        CodexErrorDetails::UnexpectedStatus(response) => busy(response.status),
+        _ => false,
+    }
 }
 
 fn should_report_first_websocket_retry(err: &CodexErr, delay: Duration) -> bool {

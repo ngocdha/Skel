@@ -297,8 +297,13 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
                         }
                     }
 
-                    let subreason = (code == Some("route_rate_limit_exceeded"))
-                        .then_some(CodexErrorSubreason::RouteRateLimitExceeded);
+                    let subreason = if code == Some("route_rate_limit_exceeded") {
+                        Some(CodexErrorSubreason::RouteRateLimitExceeded)
+                    } else {
+                        provider_error
+                            .is_some_and(names_spent_balance)
+                            .then_some(CodexErrorSubreason::BalanceExhausted)
+                    };
                     CodexErr::RetryLimit(RetryLimitReachedError {
                         status,
                         request_id: response_headers
@@ -369,6 +374,25 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
         },
         ApiError::RateLimit(msg) => CodexErr::Stream(msg),
     }
+}
+
+/// Whether a 429 names a used-up balance or plan in its `type` or `code`, in words that
+/// providers other than OpenAI use, such as Moonshot's `exceeded_current_quota_error`. A plain
+/// "quota" is left out: some servers name a rate throttle so.
+fn names_spent_balance(error: &Value) -> bool {
+    const WORDS: [&str; 6] = [
+        "balance",
+        "billing",
+        "payment",
+        "arrear",
+        "credit",
+        "exceeded_current_quota",
+    ];
+    ["type", "code"]
+        .into_iter()
+        .filter_map(|key| error.get(key)?.as_str())
+        .map(str::to_ascii_lowercase)
+        .any(|name| WORDS.iter().any(|word| name.contains(word)))
 }
 
 const INVALID_PROMPT_ERROR_CODE: &str = "invalid_prompt";

@@ -56,6 +56,7 @@ HTTP_ERRORS = {
     "redirect": 307,
     "unavailable": 503,
     "rate-limited": 429,
+    "spent": 429,
 }
 CASES = (
     "shell",
@@ -66,6 +67,7 @@ CASES = (
     *FAILURES,
     *HTTP_ERRORS,
     "no-headers",
+    "busy-once",
 )
 WIDE_LETTERS = "ABCDEFGH"
 RETRIED = ("unavailable", "rate-limited", "no-headers")
@@ -280,15 +282,23 @@ class ChatFixture(BaseHTTPRequestHandler):
             self.connection.settimeout(26)
             self.connection.recv(1)
             return
-        if server.case in HTTP_ERRORS:
-            self.send_response(HTTP_ERRORS[server.case])
+        # One 429 that says nothing of when to come back, then an answer.
+        busy = server.case == "busy-once" and len(server.requests) == 1
+        if server.case in HTTP_ERRORS or busy:
+            self.send_response(429 if busy else HTTP_ERRORS[server.case])
             if server.case == "redirect":
                 self.send_header("Location", "/v1/chat/completions")
             if server.case == "rate-limited":
                 self.send_header("Retry-After", "1")
             self.send_header("Content-Type", "application/json")
+            error = {"message": server.case}
+            if server.case == "spent":
+                # Moonshot's name for an empty balance. Waiting does not refill it.
+                # The length lets the body be read whole through the TLS tunnel too.
+                error["type"] = "exceeded_current_quota_error"
+                self.send_header("Content-Length", str(len(encode({"error": error}))))
             self.end_headers()
-            self.wfile.write(encode({"error": {"message": server.case}}))
+            self.wfile.write(encode({"error": error}))
             return
         if server.case == "compact":
             # Count two bytes per token and, like llama.cpp, report it only on request.
@@ -478,7 +488,7 @@ def check(cli, server, case, root):
         config = config.replace("max_retries = 0", "max_retries = 2")
     if case == "no-headers":
         config += "stream_idle_timeout_ms = 1000\n"
-    if case in HTTP_ERRORS or case == "no-headers":
+    if case in HTTP_ERRORS or case in ("no-headers", "busy-once"):
         config = config.replace("request_max_retries = 0", "request_max_retries = 1")
         config = config.replace("stream_max_retries = 0", "stream_max_retries = 3")
     if case in ("patch", "invalid-patch", "read"):
@@ -610,7 +620,16 @@ def check(cli, server, case, root):
             "completion",
             detail,
         )
-        commands = 0 if resume or case in ("patch", "read") else len(calls_for(case))
+        if case == "busy-once":
+            require(
+                len(server.requests) == 2
+                and server.requests[0] == server.requests[1]
+                and kinds.count("request.retrying") == 1,
+                "a 429 without Retry-After was not tried again",
+                detail,
+            )
+        quiet = resume or case in ("patch", "read", "busy-once")
+        commands = 0 if quiet else len(calls_for(case))
         # A sandbox denial can reach the model without terminal command events.
         if denied and not resume:
             commands = kinds.count("command.started")
@@ -628,6 +647,9 @@ def check(cli, server, case, root):
             require(
                 (result["exit_code"] == 0) == fixed, "inspection permission", detail
             )
+        if case == "busy-once":
+            # The answer had no call, so there is no history to compare.
+            return None
         return events[0]["data"]["thread_id"]
 
     thread = run()
