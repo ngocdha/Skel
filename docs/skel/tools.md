@@ -29,7 +29,8 @@ python3 scripts/verify_skel_startup.py --binary codex-rs/target/debug/skel
 ```
 
 Skel offers at most `exec_command`, `wait_command`, `apply_patch`, `read`,
-`request_permissions` and `checkpoint`. The [list](../../codex-rs/skel/src/tools.rs) applies to
+`checkpoint` and, in a profile that turns on the feature `request_permissions_tool`,
+`request_permissions`. The [list](../../codex-rs/skel/src/tools.rs) applies to
 every request on new and resumed threads. A catalog entry cannot add to it.
 
 Skel has a prompt and tools of its own, and they are the default. The settings
@@ -75,10 +76,8 @@ Only a `hosted_responses` session can be newer than the settings: one from after
 
 ## What each tool does
 
-Skel exposes `exec_command`, `wait_command`, `checkpoint`, `apply_patch`
-and [`read`](../../codex-rs/skel/src/read.rs), and `request_permissions` to a
-profile that turns on the feature `request_permissions_tool`. Both protocols use the same
-`read` handler. It opens a file under the turn’s filesystem permissions
+Both protocols use the same [`read`](../../codex-rs/skel/src/read.rs) handler.
+It opens a file under the turn’s filesystem permissions
 without starting a shell. For example, `{"path":"src/main.rs","offset":21,"limit":10}`
 requests lines 21 through 30 relative to the working directory. Absolute
 paths also work within those permissions. A path containing `..` is

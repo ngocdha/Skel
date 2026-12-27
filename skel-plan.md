@@ -929,7 +929,7 @@ uncached.
      started by the trigger now declares them. One recovering from an
      overflow leaves them out, since the request that just overflowed
      carried them and the catalog is what gives the summary room.
-   - Update the [README](docs/skel/context.md#when-the-context-fills) and
+   - Update the [guide](docs/skel/context.md#when-the-context-fills) and
      the Phase 4 recovery cases that assert the old stop.
    - Implemented on 21 December 2026 in
      [`compact_shrink.rs`](codex-rs/core/src/compact_shrink.rs), with the

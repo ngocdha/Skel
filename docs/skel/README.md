@@ -26,7 +26,6 @@ From the repository root, run the following commands. The subshell enters
 
 ```sh
 (cd codex-rs && cargo build --locked -p skel)
-(cd codex-rs && cargo test --locked -p skel)
 agent=codex-rs/target/debug/skel
 ```
 
@@ -40,8 +39,8 @@ credentials outside the project. When a sandboxed profile could write
 the home, for example when Skel runs from `~` or the home sits under `/tmp`,
 Skel keeps the home read-only to commands, as Codex does for `.codex`. A
 profile that lists the home or a folder in it as writable is refused, and so
-is a sandboxed run that starts in one. Threads saved
-before this change in such a setup no longer match their recorded route.
+is a sandboxed run that starts in one. Threads saved in such a setup
+before 20 December 2026 no longer match their recorded route.
 
 For DeepSeek, see [Use DeepSeek](routes.md#use-deepseek). To use a running local Responses server
 with direct tool calls, put its provider in `$SKEL_HOME/config.toml`.
@@ -59,9 +58,15 @@ directory. The host does not start the server or download models.
 ```toml
 model = "replace-with-loaded-model"
 model_provider = "device_responses"
+model_context_window = 32768 # what the server gives the model
 sandbox_mode = "read-only"
 approval_policy = "on-request"
 ```
+
+Without `model_context_window` a model that Skel [does not know](routes.md#models-that-skel-knows)
+counts as one with 272,000 tokens. With `read-only` commands and patches change nothing unless
+you allow it. `workspace-write` lets them change the project and the temporary folders. With
+`on-request` Skel asks you before a command does more than that, such as use the network.
 
 ```sh
 "$agent" --profile device-responses

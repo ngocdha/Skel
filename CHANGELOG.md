@@ -292,11 +292,10 @@
     before any output is asked again after a wait.
   - **The guard against loops** counts refused calls of every tool, on every route.
 - **Skel's guide is short again.** [The guide](docs/skel/README.md) has what you need to use Skel,
-  in
-  about 450 lines instead of 3,000. Sessions, scripts, routes, context, tools, each subscription,
-  testing and the run records have pages of their own beside it, with their text unchanged apart
-  from corrections. `scripts/check_links.py` checks every link between the documents, in the suite
-  and on every pull request.
+  in about 450 lines instead of 3,000. Sessions, scripts, routes, context, tools, each
+  subscription, testing and the run records have pages of their own beside it, with their text
+  unchanged apart from corrections. `scripts/check_links.py` checks every link between the
+  documents, in the suite and on every pull request.
 - **The project page is new.** [README.md](README.md) opens with what Skel is, a real picture of it at
   work and how to try it. The qualification notes, the routes and the roadmap moved to
   [Where Skel stands](docs/skel/status.md), and [`local.config.toml`](docs/skel/local.config.toml) is

@@ -68,9 +68,7 @@ def emit(chat, case, n):
     elif case in ("empty", "spaces", "unfinished-message"):
         payload = step(chat, n, {"empty": "", "spaces": "   "}.get(case, "PART"), [])
     elif case.startswith("denied"):
-        return step(
-            chat, n, "", [("patch", "exec_command", {"cmd": PATCH})]
-        )
+        return step(chat, n, "", [("patch", "exec_command", {"cmd": PATCH})])
     elif case == "partial-retry":
         return step(chat, n, "PARTIAL", [WRITE], complete=False)
     elif case == "interleaved":

@@ -8,7 +8,7 @@
 > around calls. It reports empty answers and denials, and validates its home
 > before creating it. Qualification compares file types and executable bits.
 > The text and [results](code-audit-results.txt) below describe the original
-> baseline. [Finding 5](test-gap-research.md#11-chat-still-depends-on-how-http-splits-the-body) was fixed on 20 December and finding 10 on
+> baseline. Finding 5 was [fixed](test-gap-research.md#fixes) on 20 December and finding 10 on
 > 27 December. Finding 6 remains open.
 
 **Pause unattended writes on device Responses and Chat until findings 1–3 are fixed.** A persistent
