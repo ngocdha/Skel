@@ -6,7 +6,7 @@ until a slow, noisy suite passes. Stage two resumes the thread in a new
 process and adds a command option, then must recall a ticket from stage one.
 
 The suite takes about 35 s and prints about 85 KB, beyond the 10 s yield and
-the 20,000-byte output budget, so `wait_command` and a cut output are
+the 40,000 bytes of a shell result, so `wait_command` and a cut output are
 expected. Stage three resumes again and asks for two errors on purpose: a
 `read` call with an argument it does not take, and a patch made against an
 older copy whose context no longer matches. It checks that each error

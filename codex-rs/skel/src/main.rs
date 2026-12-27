@@ -1168,7 +1168,11 @@ async fn start(
             info.max_context_window.unwrap_or_default(),
             info.slug
         );
-        config.model_context_window = info.context_window;
+        // A guessed window stays out of the settings, where it would read as one that the
+        // profile states: tool output follows only a window that is known.
+        if !model.assumed {
+            config.model_context_window = info.context_window;
+        }
         // Check the route-specific credential only after validating
         // the model and before starting the session or any integrations.
         config.model_provider.api_key()?;
@@ -1307,6 +1311,7 @@ async fn start(
     model.images = images && skel_tools;
     extensions.tool_contributor(Arc::new(read::ReadTool {
         skel_tools,
+        page: read::page_bytes(info.truncation_policy.into()),
         images,
         beside_others: config::is_read_only(&config),
     }));

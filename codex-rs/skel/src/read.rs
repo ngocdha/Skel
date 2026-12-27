@@ -45,9 +45,6 @@ const MAX_RESPONSE: usize = 16 * 1024;
 // Everything in a page except its content, with the longest possible offset.
 const ENVELOPE: usize = r#"{"content":"","next_offset":18446744073709551615}"#.len();
 const MAX_SCAN: usize = 8 * 1024 * 1024;
-// Core's exec_command default output limit (unified_exec DEFAULT_MAX_OUTPUT_TOKENS),
-// which Core keeps crate-private.
-const SHELL_MAX_TOKENS: usize = 10_000;
 // The longest continuation note a text page can end with.
 const NOTE: usize = "[More lines: continue with offset=18446744073709551615]".len();
 // Enough leading bytes to recognize PNG, JPEG, GIF and WebP files.
@@ -61,9 +58,14 @@ const PARAMETERS: &str = "read takes path (required), offset and limit";
 /// the turn's Config, and `spec` has to be decided at registration anyway.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ReadTool {
-    /// The `skel_tools` setting: plain-text pages sized like shell output, a
-    /// continuation note, no line cap, stricter argument errors and images.
+    /// The `skel_tools` setting: plain-text pages of the model's whole tool
+    /// output limit, a continuation note, no line cap, stricter argument
+    /// errors and images.
     pub(crate) skel_tools: bool,
+    /// The bytes of a `skel_tools` page, for the description: the limit of the
+    /// model the session started with. Each call is sized by its own turn's
+    /// limit, which is the same one while the model is fixed.
+    pub(crate) page: usize,
     /// The model and the wire accept image input; see [`accepts_images`].
     /// Used only with `skel_tools`.
     pub(crate) images: bool,
@@ -184,7 +186,10 @@ impl ToolExecutor for ReadTool {
         if !self.skel_tools {
             return Self::legacy_spec();
         }
-        let mut description = "Read a UTF-8 text file as lines, each prefixed with its number and a tab. Use this instead of cat, sed, head or tail to view files. A page holds as much as the shell output limit allows and ends with the offset to continue from, or [End of file].".to_string();
+        let mut description = format!(
+            "Read a UTF-8 text file as lines, each prefixed with its number and a tab. Use this instead of cat, sed, head or tail to view files. A page holds up to {} bytes and ends with the offset to continue from, or [End of file].",
+            self.page
+        );
         if self.images {
             description
                 .push_str(" Also opens PNG, JPEG, GIF and WebP images, without offset or limit.");
@@ -273,23 +278,22 @@ fn read_error(err: std::io::Error) -> FunctionCallError {
     RespondToModel(format!("read: {}", err.kind()))
 }
 
-/// The page size for a call: shell output's limit with `skel_tools`, else a
-/// 16 KiB JSON page within the model's tool output limit.
+/// The page size for a call: the model's whole tool output limit with
+/// `skel_tools`, else a 16 KiB JSON page within that limit. A shell result
+/// stops at 10,000 tokens by default, but its full output is saved. A page is
+/// all the model gets of a file in one call.
 fn page_budget(skel_tools: bool, call: &ToolCall<'_>) -> usize {
     if skel_tools {
-        shell_budget(call.truncation_policy)
+        page_bytes(call.truncation_policy)
     } else {
         call.response_byte_budget(MAX_RESPONSE)
     }
 }
 
-/// The byte budget the model sees for exec_command output: Core's default
-/// token limit or the model's truncation policy, whichever is smaller. It is
-/// under history's limit, which adds 20% to the policy.
-fn shell_budget(policy: TruncationPolicy) -> usize {
-    TruncationPolicy::Tokens(SHELL_MAX_TOKENS)
-        .byte_budget()
-        .min(policy.byte_budget())
+/// The bytes of a `skel_tools` page under `policy`. It is under history's
+/// limit, which adds 20% to the policy.
+pub(crate) fn page_bytes(policy: TruncationPolicy) -> usize {
+    policy.byte_budget()
 }
 
 /// A `skel_tools` result: a plain-text page, or an image with its file name.
@@ -818,12 +822,14 @@ mod tests {
         );
         let tool = ReadTool {
             skel_tools: true,
+            page: 100_000,
             ..ReadTool::default()
         };
         let ToolSpec::Function(on) = tool.spec() else {
             panic!("expected a function tool");
         };
         assert!(on.description.contains("instead of cat, sed"));
+        assert!(on.description.contains("A page holds up to 100000 bytes"));
         assert!(!on.description.contains("image"));
         let ToolSpec::Function(images) = ReadTool {
             images: true,
@@ -882,12 +888,38 @@ mod tests {
     }
 
     #[test]
-    fn the_shell_budget_matches_exec_command() {
-        // Unknown models, Studio's 2,048-token limit, bundled OpenAI models.
-        assert_eq!(shell_budget(TruncationPolicy::Bytes(10_000)), 10_000);
-        assert_eq!(shell_budget(TruncationPolicy::Bytes(8_192)), 8_192);
-        assert_eq!(shell_budget(TruncationPolicy::Tokens(10_000)), 40_000);
-        assert_eq!(shell_budget(TruncationPolicy::Tokens(50_000)), 40_000);
+    fn a_page_is_the_whole_output_limit() {
+        // A model of unknown size, Studio's 2,048-token limit, bundled OpenAI models, a
+        // million-token window, and a limit that the profile sets above the shell's default.
+        assert_eq!(page_bytes(TruncationPolicy::Bytes(20_000)), 20_000);
+        assert_eq!(page_bytes(TruncationPolicy::Bytes(8_192)), 8_192);
+        assert_eq!(page_bytes(TruncationPolicy::Tokens(10_000)), 40_000);
+        assert_eq!(page_bytes(TruncationPolicy::Bytes(100_000)), 100_000);
+        assert_eq!(page_bytes(TruncationPolicy::Tokens(50_000)), 200_000);
+    }
+
+    #[tokio::test]
+    async fn a_large_page_holds_a_file_that_took_four() {
+        // 1,500 numbered lines of 38 bytes: about 63 KB.
+        let input: String = (1..=1500)
+            .map(|n| format!("{n:04} {}\n", "x".repeat(32)))
+            .collect();
+        let all = args(None, None);
+        let ReadOutput::Text(whole) = read_file(input.as_bytes(), &all, "f", false, 100_000)
+            .await
+            .unwrap()
+        else {
+            panic!("expected text");
+        };
+        assert!(whole.ends_with(&format!("\n1500\t1500 {}\n[End of file]", "x".repeat(32))));
+        let ReadOutput::Text(first) = read_file(input.as_bytes(), &all, "f", false, 20_000)
+            .await
+            .unwrap()
+        else {
+            panic!("expected text");
+        };
+        assert!(first.len() <= 20_000, "{}", first.len());
+        assert!(first.ends_with("[More lines: continue with offset=478]"));
     }
 
     #[tokio::test]
@@ -1259,14 +1291,14 @@ mod tests {
             },
         );
         assert_eq!(page_budget(false, &code_mode), MAX_RESPONSE);
-        // On: exec_command's output limit.
+        // On: the whole tool output limit, past the 10,000 tokens a shell result stops at.
         assert_eq!(
             page_budget(true, &direct(TruncationPolicy::Bytes(10_000))),
             10_000
         );
         assert_eq!(
             page_budget(true, &direct(TruncationPolicy::Tokens(50_000))),
-            40_000
+            200_000
         );
     }
 }

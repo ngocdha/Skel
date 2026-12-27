@@ -496,4 +496,57 @@ mod tests {
         assert!(seen.insert(route.policy_sha256));
         Ok(())
     }
+
+    /// Since 27 December 2026 a listed model's tool output follows its window. Every version of
+    /// the record hashes only the limit that a profile sets, so a session from before goes on.
+    #[tokio::test]
+    async fn a_session_from_before_tool_output_followed_the_window_resumes() -> anyhow::Result<()> {
+        use codex_protocol::openai_models::TruncationPolicyConfig;
+        let home = tempfile::tempdir()?;
+        let config = ConfigBuilder::default()
+            .codex_home(home.path().to_path_buf())
+            .without_project_context()
+            .harness_overrides(ConfigOverrides {
+                model: Some("deepseek-flash".into()),
+                model_provider: Some("openai".into()),
+                ..Default::default()
+            })
+            .build()
+            .await?;
+        let profile = "hosted".parse()?;
+        let key = AuthManager::from_auth_for_testing(CodexAuth::from_api_key("synthetic-only"));
+        let startup = build_startup_models(
+            &config,
+            Arc::clone(&key),
+            "fixture".into(),
+            Arc::new(ModelCatalogSettings::default()),
+        );
+        let info = startup
+            .models_manager()
+            .get_model_info("deepseek-flash", &config.to_models_manager_config())
+            .await;
+        let followed = TruncationPolicyConfig::bytes(/*limit*/ 100_000);
+        assert_eq!(info.truncation_policy, followed);
+        // The size is the model's, and is not written into the setting that the records hash.
+        assert_eq!(config.tool_output_token_limit, None);
+
+        // What the version before gave the same model and profile.
+        let mut before = codex_protocol::openai_models::ModelInfo::clone(&info);
+        before.truncation_policy = TruncationPolicyConfig::bytes(/*limit*/ 20_000);
+        let now = identity(&config, &profile, &info, &key, None)?;
+        let saved = identity(&config, &profile, &before, &key, None)?;
+        assert_eq!(resumes(&saved, &now, &[]), Ok(()));
+        let accepted = earlier(&config, &info, &key, &now)?;
+        let auth = key.auth_cached();
+        for (version, window) in [(2, None), (1, before.context_window), (1, Some(272_000))] {
+            let old = codex_protocol::protocol::SessionRoute {
+                version,
+                policy: None,
+                policy_sha256: policy_digest(&config, &before, auth.as_ref(), window)?,
+                ..saved.clone()
+            };
+            assert_eq!(resumes(&old, &now, &accepted), Ok(()), "version {version}");
+        }
+        Ok(())
+    }
 }

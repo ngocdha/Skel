@@ -2,7 +2,9 @@
 
 Runs Skel with `skel_tools` against the local TLS stand-in for DeepSeek, so
 nothing leaves the machine. The scripted model runs a command that prints
-3,000 lines, then counts the lines of the saved file from the shell.
+30,000 lines, then counts the lines of the saved file from the shell. That is
+about 290 KB: a shell result stops at 40 KB by default, and the model's own
+limit, which follows its window, is 100 KB at most.
 """
 
 import argparse
@@ -19,10 +21,10 @@ from verify_agent_routes import listener
 from verify_skel import require
 from verify_skel_chat import fixture_tls
 
-LONG = "i=1; while [ $i -le 3000 ]; do echo row-$i; i=$((i+1)); done"
+LONG = "i=1; while [ $i -le 30000 ]; do echo row-$i; i=$((i+1)); done"
 COUNT = 'wc -l < "$(ls "${CODEX_HOME:-$HOME/home}"/skel-output/*/call_1-*.txt)"; echo saved-check-done'
 MARKER = (
-    r"\[… lines (\d+)-(\d+) of 3000 omitted; full output: (\S+\.txt)\. "
+    r"\[… lines (\d+)-(\d+) of 30000 omitted; full output: (\S+\.txt)\. "
     r"Read it from offset=(\d+) or search it with rg -n …\]"
 )
 SANDBOXES = {
@@ -119,21 +121,27 @@ def main():
             "workspace-write",
             "offset is not the first omitted line",
         )
+        shown = outputs["call_1"].split("Output:\n", 1)[1]
+        require(
+            30_000 < len(shown) <= 40_000,
+            "workspace-write",
+            f"a shell result of {len(shown)} bytes is not the default 40 KB",
+        )
         require(
             re.search(r"/home/skel-output/[^/]+/call_1-[0-9a-f]{16}\.txt$", match[3]),
             "workspace-write",
             "unexpected saved path",
         )
         require(
-            "3000\nsaved-check-done" in outputs["call_2"],
+            "30000\nsaved-check-done" in outputs["call_2"],
             "workspace-write",
-            "the shell could not read all 3,000 lines from the saved file",
+            "the shell could not read all 30,000 lines from the saved file",
         )
         print("saved-output workspace-write passed", flush=True)
 
         outputs = run(binary, server, "restricted")
         require(
-            re.search(r"\[… lines \d+-\d+ of 3000 omitted …\]", outputs["call_1"]),
+            re.search(r"\[… lines \d+-\d+ of 30000 omitted …\]", outputs["call_1"]),
             "restricted",
             "marker names a file the sandbox hides",
         )

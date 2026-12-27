@@ -997,7 +997,7 @@ output can hold whatever a command printed, secrets included, for as long
 as the session runs.
 
 The [saved-output fixture](../../scripts/verify_skel_saved_output.py) checks
-this end to end against the local DeepSeek stand-in: a command prints 3,000
+this end to end against the local DeepSeek stand-in: a command prints 30,000
 lines, the marker names the file, a second command reads every line from
 it, the folder is gone after exit, and a sandbox that cannot read
 `CODEX_HOME` gets a marker with no file.
@@ -1006,10 +1006,26 @@ it, the folder is gone after exit, and a sandbox that cannot read
 python3 scripts/verify_skel_saved_output.py --binary codex-rs/target/debug/skel
 ```
 
-DeepSeek, every other model outside the GPT entries and any model with no entry
-get 20,000 bytes of shell output before the cut. Stock Codex gave such models 10,000 bytes, a quarter
-of what catalog models get. Set `tool_output_token_limit` in the profile to
-change it; at four bytes a token, 5,000 gives 20,000 bytes.
+How much output one tool call gives the model follows the model's context window:
+half a byte for each token of the window, which is an eighth of it at four bytes a
+token. It is never under 4,096 bytes or over 100,000. So a window of 8,192 tokens
+gives 4,096 bytes, 65,536 gives 32,768, and 200,000 or more gives 100,000. `read`
+returns that much as one page. A shell result stops at 40,000 bytes, because its
+whole output is saved. The ceiling is a judgment: about 25,000 tokens, as Claude
+Code gives one read. Of the 4,110 Rust, Python and Markdown files here, 2% then
+need a second read, against 21% at 20,000 bytes.
+
+The window has to be known: the model is [listed](#choose-a-route), or the profile
+sets `model_context_window`. A model whose window is a guess keeps 20,000 bytes.
+The GPT entries state 10,000 tokens and keep them, and so does any entry of a
+catalog you select. On the ChatGPT and Claude routes Skel writes the entry itself,
+and it follows the window.
+
+Set `tool_output_token_limit` in the profile to choose the size, in tokens of four
+bytes. The device profiles here set 1,024 and 2,048, which their windows now give
+anyway.
+
+Until 27 December 2026 all of these models got 20,000 bytes whatever their window.
 
 `skel_prompt` replaces each model's prompt with
 [Skel's own](../../codex-rs/skel/src/prompt.md), about 430 tokens. It names
@@ -1073,11 +1089,11 @@ the `apply_patch` tool. A patch typed as a shell command gets the same
 verification and permissions.
 
 The result of `read` is a page of numbered lines. It ends with the offset to
-continue from, or `[End of file]`. The first line is 1. A page holds as much as shell
-output may: 10,000 tokens or the model's own limit, whichever is smaller. No line is
-cut from the middle. With `skel_tools` off the result is JSON instead, with the text in
-`content` and `next_offset`, which is `null` at EOF, and a page stops at 200 lines or
-16 KiB too.
+continue from, or `[End of file]`. The first line is 1. A page holds the model's whole
+[tool output limit](#use-codexs-prompt-and-tools), which follows its window, and the
+tool's description gives it in bytes. No line is cut from the middle. With `skel_tools`
+off the result is JSON instead, with the text in `content` and `next_offset`, which is
+`null` at EOF, and a page stops at 200 lines or 16 KiB too.
 Each call scans at most 8 MiB plus one byte to detect overflow. A page that
 reaches the limit ends there and says so. A page that starts past it, a line too
 large to fit on its own, invalid UTF-8 or a NUL byte produces an error.
@@ -1400,7 +1416,7 @@ prompt and tools on work that takes more than one step. It copies a small
 so only code from this repository reaches DeepSeek. The package has three
 planted bugs, one of them far down a 405-line file. Its suite runs for
 about 35 seconds and prints about 85 KB. That is past the 10-second yield
-and the 20,000-byte output budget, so the model needs `wait_command` and
+and the 40,000 bytes of a shell result, so the model needs `wait_command` and
 gets a cut result. The repair stage must make the suite pass. A cold
 resume in a new process then adds a `--since` option and must recall a
 ticket from the first stage. After each stage a
