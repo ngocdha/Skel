@@ -1103,9 +1103,14 @@ pub async fn effort(
 
 /// The profiles there are in `home`, by name.
 pub fn profile_names(home: &Path) -> Vec<ProfileV2Name> {
+    profiles_at(home, Path::is_file)
+}
+
+/// The names of the profiles in `home` whose path is `wanted`.
+fn profiles_at(home: &Path, wanted: fn(&Path) -> bool) -> Vec<ProfileV2Name> {
     let files = std::fs::read_dir(home).into_iter().flatten().flatten();
     let names = files
-        .filter(|file| file.path().is_file())
+        .filter(|file| wanted(&file.path()))
         .filter_map(|file| {
             let name = file.file_name().into_string().ok()?;
             name.strip_suffix(".config.toml")?.parse().ok()
@@ -1129,8 +1134,12 @@ struct NamedKey {
 fn key_providers(home: &Path) -> (Vec<NamedKey>, Vec<(String, Option<String>)>) {
     let (mut named, mut unread) = (Vec::new(), Vec::new());
     let mut read = |file: String| {
-        let text = match std::fs::read_to_string(home.join(&file)) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+        let path = home.join(&file);
+        let text = match std::fs::read_to_string(&path) {
+            // A link that leads nowhere is a file that cannot be read now, not one that is absent.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound && !path.is_symlink() => {
+                Some(String::new())
+            }
             text => text.ok(),
         };
         let settings = text.as_deref().and_then(|text| text.parse().ok());
@@ -1143,8 +1152,9 @@ fn key_providers(home: &Path) -> (Vec<NamedKey>, Vec<(String, Option<String>)>) 
         (file, providers.unwrap_or_default())
     };
     let shared = read("config.toml".to_string());
-    let profiles = profile_names(home).into_iter();
+    let profiles = profiles_at(home, |path| path.is_file() || path.is_symlink());
     let profiles: Vec<_> = profiles
+        .into_iter()
         .map(|name| read(format!("{name}.config.toml")))
         .collect();
     for (file, providers) in profiles.iter().chain([&shared]) {
@@ -1205,8 +1215,8 @@ fn check_key_owner(
         other.key.eq_ignore_ascii_case(key)
             && match &other.base_url {
                 Some(other) => host(other) != host(url),
-                // Without an address it is a part of the selected provider, or anyone's.
-                None => other.provider != id,
+                // Without an address it is anyone's, unless the selected provider inherits it.
+                None => other.provider != id || other.file != "config.toml",
             }
     });
     let owner = |other: &NamedKey| other.base_url.as_deref().and_then(address);
@@ -1225,17 +1235,19 @@ fn check_key_owner(
             "env_key names {key}, which {} names for {}. Give this server a variable of its own, \
              or leave env_key out if it needs no key",
             other.file,
-            owner(other).unwrap_or_else(|| format!("{} without a base_url", other.provider))
+            owner(other).unwrap_or_else(|| format!("{} without a valid base_url", other.provider))
         );
     }
     // A broken profile stops no other one, unless this variable is in it.
     let word = key.to_ascii_lowercase();
     let may_name = |text: &String| text.to_ascii_lowercase().contains(&word);
     let mut unread = unread.into_iter();
-    if let Some((file, _)) = unread.find(|(_, text)| text.as_ref().is_none_or(may_name)) {
+    if let Some((file, text)) = unread.find(|(_, text)| text.as_ref().is_none_or(may_name)) {
+        // Without its text, no variable is known to be this server's own.
+        let rename = text.map_or("", |_| ", or give this server a variable of its own");
         bail!(
             "{file} cannot be read and may name {key} for another server. Correct that file or \
-             move it away, or give this server a variable of its own"
+             move it away{rename}"
         );
     }
     Ok(None)
@@ -3002,13 +3014,21 @@ base_url = "http://127.0.0.1:9999/v1"
                 gpu(HERE),
                 "config.toml",
                 table("b", "env_key = 'K'\n"),
-                "for b without a base_url.",
+                "for b without a valid base_url.",
+            ),
+            // Its own provider's name in another profile makes it no part of this one.
+            (
+                gpu(HERE),
+                "b.config.toml",
+                table("gpu", "env_key = 'K'\n"),
+                "b.config.toml names for gpu without a valid base_url.",
             ),
             (
                 gpu(HERE),
                 "b.config.toml",
                 gpu(DEEPSEEK) + "= [",
-                "b.config.toml cannot be read and may name K for another server.",
+                "b.config.toml cannot be read and may name K for another server. Correct that \
+                 file or move it away, or give this server a variable of its own",
             ),
         ] {
             let refused = load_home(&[("test.config.toml", &test), (name, &other)]).await;
@@ -3037,6 +3057,36 @@ base_url = "http://127.0.0.1:9999/v1"
         ] {
             load_home(&[("test.config.toml", &test), (name, &other)]).await?;
         }
+        Ok(())
+    }
+
+    /// A link to a drive that is not mounted now, for one. Another variable would not help, so the
+    /// message does not ask for one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_profile_that_leads_nowhere_may_name_any_key() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let gone = home.join("deepseek.config.toml");
+        std::os::unix::fs::symlink(home.join("gone"), &gone)?;
+        let load_it = async || {
+            let paths = Arg0DispatchPaths::default();
+            Box::pin(load(home.clone(), "test".parse()?, paths, true, None)).await
+        };
+        let own = provider("gpu", HERE, "K");
+        std::fs::write(home.join("test.config.toml"), &own)?;
+        assert_eq!(
+            load_it().await.expect_err("refused").to_string(),
+            "deepseek.config.toml cannot be read and may name K for another server. Correct that \
+             file or move it away"
+        );
+        // Without a key there is none to send.
+        let keyless = own.replace("env_key", "# env_key");
+        std::fs::write(home.join("test.config.toml"), keyless)?;
+        load_it().await?;
+        std::fs::write(home.join("test.config.toml"), own)?;
+        std::fs::remove_file(gone)?;
+        load_it().await?;
         Ok(())
     }
 
