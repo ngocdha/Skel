@@ -724,8 +724,8 @@ the middle of such a write can leave a mix of old and new text:
 A patch of several files is still not all or nothing: a crash can leave some
 files changed and the rest not. A new file takes the name, so a program that
 holds the old one open, or a container that mounts that one file, sees the
-change only when it opens the name again. Syncing costs about 6 ms a file on
-an NVMe disk with btrfs.
+change only when it opens the name again. Syncing costs a few milliseconds a
+file on an NVMe disk, and more while the disk is busy.
 
 If the calls themselves cannot be saved, as on a full disk, none of them runs.
 Each is recorded as not run, and Skel warns once that the session is not being
