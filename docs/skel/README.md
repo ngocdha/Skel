@@ -219,7 +219,7 @@ around the composer is redrawn. The rules it is drawn by are in the
 | --- | --- |
 | Enter | Send. While Skel works, tell it now: it stops thinking to read the message, or reads it after the command it waits for. An answer that is being written is finished first, so nothing you read is lost. Until then Up, with nothing typed, takes the message back. |
 | Tab | While Skel works, keep the message until it is done. With nothing typed, Up takes the last one back. |
-| Ctrl+J, Alt+Enter, Shift+Enter | Start a new line. Some terminals send Shift+Enter as Enter, which sends the message. Skel names Shift+Enter only where the terminal confirms that it can tell the two apart. |
+| Ctrl+J, Alt+Enter, Shift+Enter | Start a new line. Ctrl+J works everywhere. Some terminals send Shift+Enter as Enter, which sends the message, so Skel names it only where the terminal confirms that it can tell the two apart. On a Mac, Alt+Enter may need Option set as Meta in the terminal. |
 | Up, Down | Move between the rows of the message, then through [earlier ones](#earlier-messages), those of other sessions in this folder too. Ctrl+R finds the last one with the words typed, and Esc then brings the draft back. |
 | Esc | Close a list, drop a command or a search, else stop Skel and the command it waits for. Servers that earlier commands left running stay. |
 | Ctrl+O | Open or fold thoughts, long output, long changes and the sources of diagrams of the last turn. When it has none, list the older ones, as `/open` does. While a card is open it opens and folds, and lists nothing. |

@@ -21,12 +21,10 @@ const NEW_LINE: Pair = (
     "start a new line (also ctrl+j, or end the line with \\)",
 );
 const NEW_LINE_SHORT: Pair = ("shift+enter", "new line");
-/// The same where Shift+Enter may arrive as Enter, and send what is written so far.
-const ELSE_NEW_LINE: Pair = (
-    "ctrl+j",
-    "start a new line (also alt+enter, or end the line with \\)",
-);
-const ELSE_NEW_LINE_SHORT: Pair = ("ctrl+j", "new line (or alt+enter)");
+/// The same where Shift+Enter may arrive as Enter, and send what is written so far. Alt+Enter is not
+/// named: a Mac's terminal sends it as Enter too, unless Option is set to be Meta.
+const ELSE_NEW_LINE: Pair = ("ctrl+j", "start a new line (or end the line with \\)");
+const ELSE_NEW_LINE_SHORT: Pair = ("ctrl+j", "new line");
 
 /// The keys, by what the person is doing.
 const KEYS: [(&str, &[Pair]); 5] = [
@@ -300,11 +298,12 @@ mod tests {
                 (whole, plain(&short(told, width, 20)).join("\n"))
             };
             for said in <[String; 2]>::from(told(true)) {
-                assert!(said.contains("shift+enter") && !said.contains("alt+enter"));
+                assert!(said.contains("shift+enter"));
             }
             for said in <[String; 2]>::from(told(false)) {
-                assert!(!said.contains("shift+enter"), "{said}");
-                assert!(said.contains("ctrl+j") && said.contains("alt+enter"));
+                assert!(said.contains("ctrl+j"));
+                // Both of these can arrive as Enter.
+                assert!(!said.contains("shift+enter") && !said.contains("alt+enter"));
             }
         }
     }
