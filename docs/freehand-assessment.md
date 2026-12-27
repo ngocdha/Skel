@@ -48,13 +48,13 @@ From the paper's ablations with GPT-6-astra:
 
 | FreeHand | Codex today | How to adopt | Effort |
 |---|---|---|---|
-| ~200-word descriptive prompt | Bundled [default](codex-rs/protocol/src/prompts/base_instructions/default.md) is 3,389 words; the model catalog can serve its own | `model_instructions_file` ([config_toml.rs:286](codex-rs/config/src/config_toml.rs#L286)). Upstream "strongly discourages" it, which is the claim to test | Config |
+| ~200-word descriptive prompt | Bundled [default](../codex-rs/protocol/src/prompts/base_instructions/default.md) is 3,389 words; the model catalog can serve its own | `model_instructions_file` ([config_toml.rs:286](../codex-rs/config/src/config_toml.rs#L286)). Upstream "strongly discourages" it, which is the claim to test | Config |
 | Almost nothing injected | About 50 kinds of injected context, most conditional | Set `include_permissions_instructions`, `include_apps_instructions` and `include_collaboration_mode_instructions` to false | Config |
-| One bash tool, model-set timeout up to 24 h | `exec_command` returns within 30 s ([mod.rs:73](codex-rs/core/src/unified_exec/mod.rs#L73)), then the model polls `write_stdin` | A one-shot `exec_command` with an uncapped `timeout_ms` exists ([exec_command.rs:363](codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs#L363)) but appears only when `unified_exec` is off, which config can't do ([managed_features.rs:217](codex-rs/core/src/config/managed_features.rs#L217)). Until patched, raise `background_terminal_max_timeout` | ~1-line patch + tests |
-| No other tools | `apply_patch`, `view_image`, `web_search`, `tool_search` ([test](codex-rs/core/tests/suite/prompt_caching.rs#L274)), plus MCP, app and goal tools on demand | Feature flags and `web_search = "disabled"` cover most. The model catalog decides `apply_patch` and `tool_search`: use `model_catalog_json` or a small patch | Config + small patch |
-| Model edits its own context | Auto-compacts at 90% of the window; config can only lower that ([openai_models.rs:609](codex-rs/protocol/src/openai_models.rs#L609)) | See [Context management](#context-management) | Large, ~1–2 weeks |
+| One bash tool, model-set timeout up to 24 h | `exec_command` returns within 30 s ([mod.rs:73](../codex-rs/core/src/unified_exec/mod.rs#L73)), then the model polls `write_stdin` | A one-shot `exec_command` with an uncapped `timeout_ms` exists ([exec_command.rs:363](../codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs#L363)) but appears only when `unified_exec` is off, which config can't do ([managed_features.rs:217](../codex-rs/core/src/config/managed_features.rs#L217)). Until patched, raise `background_terminal_max_timeout` | ~1-line patch + tests |
+| No other tools | `apply_patch`, `view_image`, `web_search`, `tool_search` ([test](../codex-rs/core/tests/suite/prompt_caching.rs#L274)), plus MCP, app and goal tools on demand | Feature flags and `web_search = "disabled"` cover most. The model catalog decides `apply_patch` and `tool_search`: use `model_catalog_json` or a small patch | Config + small patch |
+| Model edits its own context | Auto-compacts at 90% of the window; config can only lower that ([openai_models.rs:609](../codex-rs/protocol/src/openai_models.rs#L609)) | See [Context management](#context-management) | Large, ~1–2 weeks |
 | Meter after each turn | The model sees none of it by default; no dollar cost found | Append a one-line note per step from `TokenUsageInfo`; under ChatGPT sign-in, show plan usage % instead of dollars | Small |
-| Full output saved to a file | 1 MiB head/tail buffer ([mod.rs:76](codex-rs/core/src/unified_exec/mod.rs#L76)), 10k-token default; nothing found that saves the dropped middle | Save full output to a session file and name it in the cut-off note | Small |
+| Full output saved to a file | 1 MiB head/tail buffer ([mod.rs:76](../codex-rs/core/src/unified_exec/mod.rs#L76)), 10k-token default; nothing found that saves the dropped middle | Save full output to a session file and name it in the cut-off note | Small |
 | MCP reached from bash | MCP tools sit behind `tool_search`; `codex mcp` has no `tools` or `call` ([mcp_cmd.rs:75](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/cli/src/mcp_cmd.rs#L75)) | Add those two subcommands | Medium, optional |
 
 Effort figures are estimates.
@@ -64,15 +64,15 @@ Effort figures are estimates.
 Codex's own version is half-built and off by default:
 
 - `token_budget` adds `new_context` and `get_context_remaining` tools
-  ([spec_plan.rs:1692](codex-rs/core/src/tools/spec_plan.rs#L1692)).
+  ([spec_plan.rs:1692](../codex-rs/core/src/tools/spec_plan.rs#L1692)).
 - `context_management` adds 9 history and notes tools that run on OpenAI's servers, for ChatGPT Plus/Pro only
-  ([token_budget.rs:14](codex-rs/core/src/session/token_budget.rs#L14)).
+  ([token_budget.rs:14](../codex-rs/core/src/session/token_budget.rs#L14)).
 
 FreeHand adds no tools: the model edits a JSON file with its shell. Porting that means:
 
 1. write the history to a file after each turn;
 2. before the next request, load any edits through `replace_compacted_history`
-   ([mod.rs:5418](codex-rs/core/src/session/mod.rs#L5418)), so they persist and survive resume;
+   ([mod.rs:5418](../codex-rs/core/src/session/mod.rs#L5418)), so they persist and survive resume;
 3. revert when the API rejects an edit.
 
 The hard parts are codex re-adding context the model deleted, encrypted reasoning items, and prompt-cache misses. This
@@ -94,8 +94,8 @@ feature is marked removed.
 
 - Codex is 2.64M lines of Rust: tui 631K, core 585K, app-server 237K.
 - Upstream made 1,669 commits in the 30 days up to this checkout, touching 1,003 files under `codex-rs/core`.
-- The files a fork would patch change constantly: [spec_plan.rs](codex-rs/core/src/tools/spec_plan.rs), which builds
-  the toolset, changed 43 times in that period and [turn.rs](codex-rs/core/src/session/turn.rs) 58 times.
+- The files a fork would patch change constantly: [spec_plan.rs](../codex-rs/core/src/tools/spec_plan.rs), which builds
+  the toolset, changed 43 times in that period and [turn.rs](../codex-rs/core/src/session/turn.rs) 58 times.
 - Deleting crates doesn't touch the prompt, the tools or the injected context, so a stripped fork pays the rebase cost
   for no model-side gain.
 

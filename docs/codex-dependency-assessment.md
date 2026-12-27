@@ -1,6 +1,6 @@
 # Skel dependency assessment
 
-14 December 2026 · Skel `702726d802` · [original Codex control](docs/skel/baseline/README.md) at `e783d554bf`
+14 December 2026 · Skel `702726d802` · [original Codex control](skel/baseline/README.md) at `e783d554bf`
 
 **Keep native Responses and Chat Completions in one engine.** The original
 assessment assumed that both servers had to speak Responses for the fork to
@@ -26,12 +26,12 @@ row separates the subsequent `read` change from Chat.
   Cargo manifests and lockfiles under `codex-rs`. Their normalized macOS
   Cargo trees match line for line, including depth and features. All four
   revisions reach the same 941 package IDs and the same set of enabled
-  features per package. The [`read` tool](codex-rs/skel/src/read.rs) promoted
+  features per package. The [`read` tool](../codex-rs/skel/src/read.rs) promoted
   `codex-extension-api`, `codex-tools`, `futures` and `serde` to direct
   dependencies. All four were already in the build.
 - **Source.** Phase 3 added 1,636 and removed 44 Rust lines across 20 files
   in five existing packages, including tests. The graph script's narrower
-  source estimate grew by 1,220 lines. The new [Chat fixture](scripts/verify_skel_chat.py)
+  source estimate grew by 1,220 lines. The new [Chat fixture](../scripts/verify_skel_chat.py)
   added another 495 Python lines at `7c0dc31e2f`.
 - **Binary size.** Two clean Apple Silicon development builds grew from
   564,389,472 to 565,316,384 bytes between `ba934eb2a7` and `7c0dc31e2f`.
@@ -61,10 +61,10 @@ flowchart LR
     client --> http["codex-http-client"]
 ```
 
-The [Chat endpoint](codex-rs/codex-api/src/endpoint/chat.rs) reuses
+The [Chat endpoint](../codex-rs/codex-api/src/endpoint/chat.rs) reuses
 `EndpointSession`, authentication, HTTP transport and telemetry. The
-[stream decoder](codex-rs/codex-api/src/sse/chat.rs) assembles messages and
-tool calls. [Core](codex-rs/core/src/client/chat.rs) projects existing
+[stream decoder](../codex-rs/codex-api/src/sse/chat.rs) assembles messages and
+tool calls. [Core](../codex-rs/core/src/client/chat.rs) projects existing
 history and validates a complete batch against the tool catalog before
 dispatch. The API package reaches 18 local packages on macOS, including
 itself. Neither Core nor the executor is in that set.
@@ -78,11 +78,11 @@ A second wire format alone no longer justifies a second engine.
 
 ## Current pruning inventory
 
-The [refreshed graph](docs/skel/dependency-graph.txt) has **131 workspace
+The [refreshed graph](skel/dependency-graph.txt) has **131 workspace
 packages and 701 macOS workspace edges** since 26 December 2026,
 down from 183 and 1,158. Phase 4 route checks use
 `codex-model-provider` and `sha2` directly. Both packages were already
-in the Skel build. The [Skel manifest list](docs/skel/skel-members.tsv)
+in the Skel build. The [Skel manifest list](skel/skel-members.tsv)
 names each reachable package and its manifest relative to `codex-rs`.
 A 1 marks normal/build reachability for the target. Rows with two zeros
 still matter when copying member manifests unchanged.
@@ -95,8 +95,8 @@ still matter when copying member manifests unchanged.
 
 The last row is the whole workspace. Replacing the sample with Skel swapped
 one root and added
-[`codex-cloud-config`](codex-rs/skel/src/config.rs) for managed policy
-and [`codex-claude-code`](codex-rs/claude-code/) for hosted proposals.
+[`codex-cloud-config`](../codex-rs/skel/src/config.rs) for managed policy
+and [`codex-claude-code`](../codex-rs/claude-code/) for hosted proposals.
 The latter shares its transport with the standalone probe. The
 schema generator is a development root. Count bubblewrap separately only
 if shipped. Its vendored files are outside the package count.
@@ -120,7 +120,7 @@ including features. Cargo flagged an unused `crossterm` patch, which
 has since been removed. These are resolution checks only. Release builds,
 test binaries, vendored assets and installed helpers still need verification.
 
-Stock Codex stayed intact through Phase 4. [Phase 6](docs/skel/phase-6.md) then
+Stock Codex stayed intact through Phase 4. [Phase 6](skel/phase-6.md) then
 deleted what this union does not reach. Core stayed whole until
 [26 December](skel-plan.md#keep-core-whole).
 
@@ -169,18 +169,18 @@ model throughput or success rate.
   Removing that edge in the graph saves 29 packages, but the session code needs a
   replacement. The sample already demonstrates that replacement.
 - [The sample](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/thread-manager-sample/Cargo.toml#L13) has one direct Codex
-  dependency. [Core API](codex-rs/core-api/src/lib.rs#L66) exposes the thread manager,
+  dependency. [Core API](../codex-rs/core-api/src/lib.rs#L66) exposes the thread manager,
   events and store. Its five packages beyond core are the facade itself, helper
   dispatch, the Linux helper package, home discovery and the image extension. It
   retains protocol types without the app-server implementation. Going directly to
   core saves little, especially once helper dispatch is restored.
-- Within [core](codex-rs/core/Cargo.toml#L30), deleting **61 of its 79** direct local
+- Within [core](../codex-rs/core/Cargo.toml#L30), deleting **61 of its 79** direct local
   edges individually saves zero packages. Sixteen cuts save one each. The best
   single cut saves three. For example, MCP and hooks also arrive through
-  [core-plugins](codex-rs/core-plugins/Cargo.toml#L27), plugins through
-  [analytics](codex-rs/analytics/Cargo.toml#L23), and code mode through
-  [tools](codex-rs/tools/Cargo.toml#L13) and
-  [rollout tracing](codex-rs/rollout-trace/Cargo.toml#L17). These are dependency
+  [core-plugins](../codex-rs/core-plugins/Cargo.toml#L27), plugins through
+  [analytics](../codex-rs/analytics/Cargo.toml#L23), and code mode through
+  [tools](../codex-rs/tools/Cargo.toml#L13) and
+  [rollout tracing](../codex-rs/rollout-trace/Cargo.toml#L17). These are dependency
   simulations. Editing a manifest alone would leave unresolved Rust imports.
 
 ## What I tested in disposable workspaces
@@ -194,7 +194,7 @@ model throughput or success rate.
 
 These were type checks. I did not link a release binary, execute the modified host,
 run model calls or establish sandbox, recovery or Linux behavior. The host check
-reported an existing unused variable in [responses metadata](codex-rs/core/src/responses_metadata.rs#L425).
+reported an existing unused variable in [responses metadata](../codex-rs/core/src/responses_metadata.rs#L425).
 The smaller workspaces also reported unused Cargo patches. The experiments left
 the checkout's Rust code, manifests and lockfile unchanged.
 
@@ -218,29 +218,29 @@ custom loop that owns its own credentials, event log, context and tool scheduler
 
 Three details change the economics of reuse.
 
-1. **The editor is an executor dependency.** [Apply-patch](codex-rs/apply-patch/Cargo.toml#L21)
-   alone reaches 45 packages. [Exec-server](codex-rs/exec-server/Cargo.toml#L28)
+1. **The editor is an executor dependency.** [Apply-patch](../codex-rs/apply-patch/Cargo.toml#L21)
+   alone reaches 45 packages. [Exec-server](../codex-rs/exec-server/Cargo.toml#L28)
    already reaches the API, config, skills, sandbox, network proxy and telemetry.
    Only file search, policy and the output buffer add packages to the nine-root
    union beyond patching. For a later split, move the patch library's type imports
-   to [file-system](codex-rs/file-system/src/lib.rs#L627). The executor
-   [re-exports those types](codex-rs/exec-server/src/lib.rs#L89). Separate the
-   [standalone entry point](codex-rs/apply-patch/src/standalone_executable.rs#L75)
+   to [file-system](../codex-rs/file-system/src/lib.rs#L627). The executor
+   [re-exports those types](../codex-rs/exec-server/src/lib.rs#L89). Separate the
+   [standalone entry point](../codex-rs/apply-patch/src/standalone_executable.rs#L75)
    and supply a real sandbox-aware filesystem from the host. The
-   [default local filesystem](codex-rs/exec-server/src/local_file_system.rs#L54)
+   [default local filesystem](../codex-rs/exec-server/src/local_file_system.rs#L54)
    is unsandboxed. Changing imports alone would lose required functionality.
-2. **A sandbox library does not decide when to ask.** [SandboxManager](codex-rs/sandboxing/src/manager.rs#L413)
-   helps select and transform commands. [Execpolicy](codex-rs/execpolicy/Cargo.toml#L22)
+2. **A sandbox library does not decide when to ask.** [SandboxManager](../codex-rs/sandboxing/src/manager.rs#L413)
+   helps select and transform commands. [Execpolicy](../codex-rs/execpolicy/Cargo.toml#L22)
    evaluates rules. Omitting it saves one local and 77 external packages in this
    combination, at the cost of supplying another policy implementation.
-   Core privately [coordinates approvals and retries](codex-rs/core/src/tools/orchestrator.rs#L44)
-   and [ties verified edits to permissions](codex-rs/core/src/tools/handlers/apply_patch.rs#L611).
+   Core privately [coordinates approvals and retries](../codex-rs/core/src/tools/orchestrator.rs#L44)
+   and [ties verified edits to permissions](../codex-rs/core/src/tools/handlers/apply_patch.rs#L611).
    A custom loop owns that coordination, process cleanup and the behavior after
-   interruption. Keeping [arg0 dispatch](codex-rs/arg0/src/lib.rs#L110) for helpers
+   interruption. Keeping [arg0 dispatch](../codex-rs/arg0/src/lib.rs#L110) for helpers
    brings the nine-root option to 50 local packages.
-3. **The loop is private.** [run_turn](codex-rs/core/src/session/turn.rs#L234) takes
-   the core session, turn context and MCP startup state. [Tool definitions](codex-rs/tools/src/lib.rs#L1)
-   and the [Responses client](codex-rs/codex-api/src/endpoint/responses.rs#L47)
+3. **The loop is private.** [run_turn](../codex-rs/core/src/session/turn.rs#L234) takes
+   the core session, turn context and MCP startup state. [Tool definitions](../codex-rs/tools/src/lib.rs#L1)
+   and the [Responses client](../codex-rs/codex-api/src/endpoint/responses.rs#L47)
    leave stream assembly, argument validation, scheduling, retry boundaries,
    context management and replay to the new host. Taking more libraries cannot
    recover this logic without adopting core or extracting substantial code.
@@ -250,13 +250,13 @@ Three details change the economics of reuse.
 Two independent paths pull in most of the extra source. Both are easy to miss
 when inspecting a macOS build.
 
-- [Sandboxing has a Linux dependency on Statsig](codex-rs/sandboxing/Cargo.toml#L34)
-  for [one helper-pinning decision](codex-rs/sandboxing/src/linux.rs#L254).
-  [Statsig](codex-rs/statsig/Cargo.toml#L17) reaches login and the model provider.
-  [Login's dev dependencies](codex-rs/login/Cargo.toml#L53) reach core test support.
-- [Exec-server references the Linux sandbox](codex-rs/exec-server/Cargo.toml#L80).
-  The [Linux test suite](codex-rs/linux-sandbox/Cargo.toml#L45) depends directly on
-  core for [execution tests](codex-rs/linux-sandbox/tests/suite/sandbox.rs#L5).
+- [Sandboxing has a Linux dependency on Statsig](../codex-rs/sandboxing/Cargo.toml#L34)
+  for [one helper-pinning decision](../codex-rs/sandboxing/src/linux.rs#L254).
+  [Statsig](../codex-rs/statsig/Cargo.toml#L17) reaches login and the model provider.
+  [Login's dev dependencies](../codex-rs/login/Cargo.toml#L53) reach core test support.
+- [Exec-server references the Linux sandbox](../codex-rs/exec-server/Cargo.toml#L80).
+  The [Linux test suite](../codex-rs/linux-sandbox/Cargo.toml#L45) depends directly on
+  core for [execution tests](../codex-rs/linux-sandbox/tests/suite/sandbox.rs#L5).
 
 Cutting just one path still leaves 131 referenced packages. Cutting both the
 sandboxing-to-Statsig dependency and the Linux sandbox's dev dependency on core
@@ -268,7 +268,7 @@ a separate test package. Verify those tests on Linux before claiming portability
 ## Reproduce the graph
 
 Use Python 3.11+ and the pinned Cargo 1.101.0 for the refresh. The
-[original control](docs/skel/baseline/README.md) used Cargo 1.99.1.
+[original control](skel/baseline/README.md) used Cargo 1.99.1.
 Run these offline from the repository root.
 
 ```sh
@@ -278,9 +278,9 @@ python3 scripts/agent_dependency_graph.py --members skel codex-config-schema cod
 git diff --exit-code ba934eb2a7 7c0dc31e2f -- 'codex-rs/**/Cargo.toml' codex-rs/Cargo.toml codex-rs/Cargo.lock
 ```
 
-The [script](scripts/agent_dependency_graph.py) checks package IDs and paths
+The [script](../scripts/agent_dependency_graph.py) checks package IDs and paths
 from `cargo metadata --locked --offline --no-deps` against the workspace
-and compares local edges with [Cargo.lock](codex-rs/Cargo.lock). It stops
+and compares local edges with [Cargo.lock](../codex-rs/Cargo.lock). It stops
 on unknown local target conditions, optional path dependencies or ambiguous
 names. The source estimate sums `src/**/*.rs`, excluding `tests/`, `tests.rs`,
 `*_test.rs` and `*_tests.rs`. It includes inline tests, comments and platform
@@ -288,7 +288,7 @@ code. Use the same roots for each revision.
 
 For external counts, use a populated Cargo cache. Before Phase 6, the full
 workspace depended on a [V8 patch](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/Cargo.toml#L716) with an unavailable
-Chromium submodule. I used the [direct-tool projection](docs/skel/baseline/README.md#reproduce-the-build)
+Chromium submodule. I used the [direct-tool projection](skel/baseline/README.md#reproduce-the-build)
 in disposable archives. Only the root entries for `v8-poc`, `code-mode-host`,
 `code-mode-runtime` and V8 were removed. The new projected locks kept 1,503
 of 1,531 IDs, adding none. The script also checks that every measured local

@@ -452,7 +452,7 @@ until you have looked at what it did.
 
 Each named profile selects a model and provider. Put the provider definition in
 the isolated home. The provider's `wire_api` defaults to `"responses"`. Unknown
-values fail at startup. The [four profile examples](../../skel-plan.md#responses-and-chat-completions)
+values fail at startup. The [four profile examples](../skel-plan.md#responses-and-chat-completions)
 show how to select the protocol independently of where the model runs.
 
 | Provider | Wire | Current behavior |

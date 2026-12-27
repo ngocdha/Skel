@@ -360,7 +360,7 @@
   - A `/* … */` comment over several lines is coloured as one.
 
 - Features in Core that Skel never runs are deleted, about 98,000 lines, tests included. This
-  amends the plan's decision to [keep Core whole](skel-plan.md#keep-core-whole). Skel
+  amends the plan's decision to [keep Core whole](docs/skel-plan.md#keep-core-whole). Skel
   had them switched off, and what it sends to a model is unchanged.
   - **Real-time voice**: the engine, its endpoint, prompts, history and settings in Core,
     `codex-api`, `codex-prompts`, `codex-thread-store` and `codex-backend-client`.
@@ -562,7 +562,7 @@
   the interface, or Esc miss it.
 - The two Stateright models cost less and find more, and the one of lost connections is
   gone: it ran none of the code. Five cases in the detach and SSH fixtures take its
-  place. The [plan](skel-plan.md#stage-b-model-managed-context) has what was measured.
+  place. The [plan](docs/skel-plan.md#stage-b-model-managed-context) has what was measured.
 - Core's integration tests run in CI with every change to Core or a crate below it.
 - New `scripts/with_slow_shell.py` runs a command where every shell starts late, to find
   tests that count on a quick one. With a delay of one second 26 of Core's integration
@@ -627,7 +627,7 @@
 - Updated the Skel Cargo toolchain to Rust 1.101.0, with `anyhow`, `chrono`,
   `encoding_rs`, `spiffe` and `webbrowser`. The suite passes with them on macOS.
 - Removed stock Codex's build and release tooling on 24 December 2026, in
-  [Phase 7](skel-plan.md#phase-7-simplify-the-remaining-repository): 634
+  [Phase 7](docs/skel-plan.md#phase-7-simplify-the-remaining-repository): 634
   files and about 117,000 lines. Bazel, the npm workspace, `sdk`,
   `codex-cli`, `patches`, the release scripts and actions under `.github`,
   the archived upstream workflows, `scripts/codex_package`,
@@ -640,7 +640,7 @@
   - `just argument-comment-lint` now always runs the prebuilt linter. The
     Bazel aspect it used for whole-repository runs is gone.
 - Added the session features of
-  [Phase 7.5](skel-plan.md#phase-75-session-features-and-detach), after ideas
+  [Phase 7.5](docs/skel-plan.md#phase-75-session-features-and-detach), after ideas
   from [herdr](https://github.com/herdrdev/herdr). What Skel sends to a model
   is unchanged. They are checked on Linux and macOS.
   - The window title shows whether Skel works, needs you, is done or failed.
@@ -727,7 +727,7 @@
   the installed view unchanged, after a checkpoint and after the fallback.
   This closes one of the two open Phase 5 questions. The other is decided:
   the context meter stays on every step. The
-  [plan](skel-plan.md#stage-b-model-managed-context) has both.
+  [plan](docs/skel-plan.md#stage-b-model-managed-context) has both.
 - New [build report](docs/skel/release.md#build-report) in each CI run's
   summary: graph drift, startup time and waiting memory, and for the release
   job the cold and repeat build times and the binary and archive sizes.
@@ -755,7 +755,7 @@
   - A second [Stateright model](codex-rs/skel/src/tui/model.rs) runs the
     interface and its bridge to Core in every order that keys and events can
     meet, within a small bound. It found seven faults, now fixed. The
-    [plan](skel-plan.md#stage-b-model-managed-context) describes them and how
+    [plan](docs/skel-plan.md#stage-b-model-managed-context) describes them and how
     useful the models have been.
   - [`verify_skel_tui.py`](scripts/verify_skel_tui.py) drives the binary in a
     pseudo-terminal and runs with the suite.
@@ -1096,7 +1096,7 @@
 - Updated the Skel Cargo toolchain to Rust 1.100.1.
 
 - Renamed the preview CLI and Cargo package to `skel`. The default home is
-  `~/.skel`. See the [guide](skel-history.md#phase-25-unify-skel-product-identity) to reuse an earlier home.
+  `~/.skel`. See the [guide](docs/skel-history.md#phase-25-unify-skel-product-identity) to reuse an earlier home.
 
 - Added native Chat Completions for hosted and device profiles. Responses
   remains the default.

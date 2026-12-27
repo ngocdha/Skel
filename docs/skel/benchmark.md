@@ -1,6 +1,6 @@
 # Benchmark runner
 
-27 December 2026 · groundwork for [Phase 9](../../skel-plan.md#phase-9-benchmark-and-release).
+27 December 2026 · groundwork for [Phase 9](../skel-plan.md#phase-9-benchmark-and-release).
 Everything here runs offline against stand-in servers. No live run has been
 made, and the runner has no live mode yet.
 
@@ -174,7 +174,7 @@ It pairs attempts by task and repetition, leaves out `fail-environment` and
 `stopped-ceiling` together with their pairs, and scores each repetition
 alone. A timeout counts as its limit. Intervals are from 10,000 resamples of
 tasks within each family. It prints every gate of the
-[plan](../../skel-plan.md#measurements-and-release-rule) with its numbers:
+[plan](../skel-plan.md#measurements-and-release-rule) with its numbers:
 
 - `claim` needs the pass-rate difference's lower bound at −3 points or
   better, the 95th percentile no more than 10% slower, and the chosen metric:

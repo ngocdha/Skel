@@ -3,7 +3,7 @@
   "prices": {
     "model": "deepseek-flash",
     "dated": "2026-12-21",
-    "source": "skel-plan.md, 'What it costs on deepseek-flash', which cites https://api-docs.deepseek.com/quick_start/pricing",
+    "source": "docs/skel-plan.md, 'What it costs on deepseek-flash', which cites https://api-docs.deepseek.com/quick_start/pricing",
     "confirmed": false,
     "note": "Off-peak figures as the plan records them, not checked against the provider since. Before a live run, confirm them and replace them with the highest rate that can apply.",
     "usd_per_million": {

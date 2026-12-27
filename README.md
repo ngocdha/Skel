@@ -92,7 +92,7 @@ pictures on this page show the real programs with a scripted stand-in for the mo
 | **Local model.** Repairs and resumes with [Qwen3.5-4B](docs/skel/device-qwen.md) on llama.cpp, on macOS | A repair on Linux. Ollama, LM Studio |
 | **DeepSeek.** [Repairs and resumes](docs/skel/deepseek-verification.md#verify-deepseek-responses) on macOS and Linux | Other companies' Responses APIs |
 | **Claude and ChatGPT plans.** A few repairs each. Both are experiments | ChatGPT on Linux |
-| **Chat Completions.** Repairs with local models on macOS | A hosted provider. The work is [paused](skel-plan.md#chat-work-is-paused) |
+| **Chat Completions.** Repairs with local models on macOS | A hosted provider. The work is [paused](docs/skel-plan.md#chat-work-is-paused) |
 | **Systems.** macOS on Apple silicon, Linux on x86-64 | Windows. ARM Linux with a live model |
 | **Desktop window.** Linux with Wayland | X11, macOS, Windows |
 
@@ -103,7 +103,7 @@ use a read-only profile for that. [Where Skel stands](docs/skel/status.md) has t
 ## More
 
 - [Build, test, package and install](docs/skel/release.md)
-- [Plan](skel-plan.md)
+- [Plan](docs/skel-plan.md)
 - [Contributing](docs/contributing.md) and [security policy](SECURITY.md)
 
 ## License
@@ -116,7 +116,7 @@ subject to both licenses. See [NOTICE](NOTICE).
 ## Origins
 
 Skel is an independent project derived from [OpenAI Codex](https://github.com/openai/codex)
-at revision `e783d554bf`. The [upstream README](CODEX-README.md), [Apache 2.0
+at revision `e783d554bf`. The [upstream README](docs/CODEX-README.md), [Apache 2.0
 license](LICENSE) and [notices](NOTICE) are preserved. Skel's own
 workflows are in [.github/workflows](.github/workflows). The
 upstream ones, with Bazel, the npm workspace and the SDKs, were removed. They

@@ -3,7 +3,7 @@
 Use the [Skel issue tracker](https://github.com/ngocdha/Skel/issues) for bugs
 and feature requests. Follow the [security policy](../SECURITY.md) for sensitive reports.
 
-Check the [implementation plan](../skel-plan.md) before changing
+Check the [implementation plan](skel-plan.md) before changing
 the agent. Keep the stock Codex CLI buildable and available for comparison
 until Phase 4 passes. Preserve the [baseline](skel/baseline/README.md).
 

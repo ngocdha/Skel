@@ -42,9 +42,9 @@ dependency counts below describe what we retain and build.
 
 ## What to keep
 
-The [original control](docs/skel/baseline/README.md) had 181 workspace packages.
-The [current graph](docs/skel/dependency-graph.txt) has 131, down from 183 with Skel and its
-Claude Code transport. [Phase 6](docs/skel/phase-6.md) left 136, the terminal interface added one, and
+The [original control](skel/baseline/README.md) had 181 workspace packages.
+The [current graph](skel/dependency-graph.txt) has 131, down from 183 with Skel and its
+Claude Code transport. [Phase 6](skel/phase-6.md) left 136, the terminal interface added one, and
 [the cut of 26 December 2026](#keep-core-whole) took six.
 [Native Chat](codex-dependency-assessment.md#what-native-chat-costs) added
 no Cargo dependencies. The Responses-only and dual-protocol Skel builds
@@ -53,7 +53,7 @@ features. Phase 3.5 added one workspace crate and no external macOS packages. Ke
 
 | Existing entry point | macOS packages reached | Packages referenced across all targets and tests | Decision |
 | --- | ---: | ---: | --- |
-| `skel` | 117 | 129 | Use the [actual host](docs/skel/skel-members.tsv) as the product root. Linux reaches 118 local packages by manifest analysis. |
+| `skel` | 117 | 129 | Use the [actual host](skel/skel-members.tsv) as the product root. Linux reaches 118 local packages by manifest analysis. |
 | `codex-cli` | 163 | 170 | Freeze as the control before removing the application. |
 | `codex-exec` | 147 | 156 | Capture its behavior and fixtures. It [starts the app server in process](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/exec/src/lib.rs#L1149). |
 | `codex-thread-manager-sample` | 114 | 133 | Use its startup and shutdown sequence as the host template. |
@@ -75,15 +75,15 @@ skel resume --profile device THREAD_ID
 | Owner | Responsibility |
 | --- | --- |
 | New `codex-rs/skel/` | Arguments, input, plain terminal rendering, JSONL, approval UI, interrupt, exit status and shutdown. No shared or always-on daemon; see the [background rule](#background-sessions). |
-| New `codex-rs/skel-tui/` | The terminal interface, forked from Localix CLI, and drawn by the rules of its [design note](docs/skel/terminal-interface-design.md). It knows the engine only through its own events and requests, and depends on no workspace crate. Its state and drawing stay with the session. The terminal's side only relays, so a session can outlive it. |
+| New `codex-rs/skel-tui/` | The terminal interface, forked from Localix CLI, and drawn by the rules of its [design note](skel/terminal-interface-design.md). It knows the engine only through its own events and requests, and depends on no workspace crate. Its state and drawing stay with the session. The terminal's side only relays, so a session can outlive it. |
 | New `codex-rs/skel-events/` | What the engine tells an interface and is asked by it, and the [window's protocol](#desktop-window). Its only dependencies are `serde` and `serde_json`. |
 | New `desktop/` | The [desktop window](#desktop-window), in a workspace of its own. `skel-events` is all it takes from Skel. |
-| [Core API](codex-rs/core-api/src/lib.rs#L66) and [ThreadManager](codex-rs/core/src/thread_manager.rs#L1554) | Thread lifecycle, context, model turns, tool routing, verification events and rollouts. Use direct imports from core and protocol where the facade omits types. |
-| [Model client](codex-rs/core/src/client.rs#L3016) and [codex-api](codex-rs/codex-api/src/endpoint/session.rs#L19) | Choose one wire API per session. Keep both HTTP clients in process and reuse transport, authentication and cancellation. |
-| [Tool orchestrator](codex-rs/core/src/tools/orchestrator.rs#L44), executor and [helper dispatch](codex-rs/arg0/src/lib.rs#L110) | Authorize, sandbox, execute and capture results once for either protocol. Keep validated patches and resumable commands. |
+| [Core API](../codex-rs/core-api/src/lib.rs#L66) and [ThreadManager](../codex-rs/core/src/thread_manager.rs#L1554) | Thread lifecycle, context, model turns, tool routing, verification events and rollouts. Use direct imports from core and protocol where the facade omits types. |
+| [Model client](../codex-rs/core/src/client.rs#L3016) and [codex-api](../codex-rs/codex-api/src/endpoint/session.rs#L19) | Choose one wire API per session. Keep both HTTP clients in process and reuse transport, authentication and cancellation. |
+| [Tool orchestrator](../codex-rs/core/src/tools/orchestrator.rs#L44), executor and [helper dispatch](../codex-rs/arg0/src/lib.rs#L110) | Authorize, sandbox, execute and capture results once for either protocol. Keep validated patches and resumable commands. |
 
 Use `exec_command`, `wait_command` (today `write_stdin`), `apply_patch` and `read` as the
-[shared toolset](docs/skel/minimal-tools-research.md) where supported.
+[shared toolset](skel/minimal-tools-research.md) where supported.
 Require the advertised tools to agree with
 the effective model, managed policy and registry. Preserve trusted instructions,
 permission guidance and user changes. Keep one foreground thread and serial
@@ -115,7 +115,7 @@ the first thin CLI without a recorded reason.
 ### Approvals, effort and finding sessions
 
 **Decided on 25 December 2026**, after the
-[inventory](docs/skel/tui-capability-inventory.md) of what the terminal
+[inventory](skel/tui-capability-inventory.md) of what the terminal
 interface does not show, and built the same day.
 
 - **An approval may last for the session.** Until now it covered one command or
@@ -146,7 +146,7 @@ JSON over the engine's stdin and stdout.
   session. The window asks such questions of a second, short-lived engine while a session runs.
   This keeps the [background rule](#background-sessions): nothing outlives the window.
 
-**The protocol** is [`window.rs`](codex-rs/skel-events/src/window.rs), version 1.
+**The protocol** is [`window.rs`](../codex-rs/skel-events/src/window.rs), version 1.
 
 | Rule | Why |
 | --- | --- |
@@ -159,7 +159,7 @@ JSON over the engine's stdin and stdout.
 
 **Accounts.** The window never reads, stores or asks for a credential. For Claude it uses
 the login of the installed Claude Code, and says how to sign in. Every
-[Team-seat and credit check](docs/skel/claude-code.md#never-spend-claude-credits) stays in the engine, and the person
+[Team-seat and credit check](skel/claude-code.md#never-spend-claude-credits) stays in the engine, and the person
 confirms for each session that usage credits are off, as `--verified-credits-disabled` does.
 
 **Limits.** Both programs compressed: 100 MiB. The window's memory: 150 MB idle and 250 MB
@@ -173,7 +173,7 @@ in a busy session.
 | 6 | Session list, diffs, themes, profiles and account status |
 | 7 | Desktop entry, install notes, CI for `desktop/` alone, review and a second measurement |
 
-All seven are built on Linux. [The window's own page](docs/skel/desktop.md) has how to install, use
+All seven are built on Linux. [The window's own page](skel/desktop.md) has how to install, use
 and check it, and what it leaves out.
 
 ### Keep Core whole
@@ -182,7 +182,7 @@ and check it, and what it leaves out.
 around `codex-core`, and keep Core and every crate it needs. The amendment deletes
 features inside Core that Skel never runs, where nothing it keeps depends on them:
 real-time voice, the review task, the tools and message board of several agents, and
-parts of plugins, connectors and apps. The [changelog](CHANGELOG.md) lists them.
+parts of plugins, connectors and apps. The [changelog](../CHANGELOG.md) lists them.
 
 - **What a cut must leave as it was.** The requests to a model, saved sessions in both
   directions between builds, every key in `config.toml` and every feature name, the
@@ -195,14 +195,14 @@ parts of plugins, connectors and apps. The [changelog](CHANGELOG.md) lists them.
   fixes are easier to port into a Core that stays close to the original.
 - **Edits are still allowed.** Change Core to fix a bug or to do something an
   extension can't, such as replacing history at a checkpoint. Put new tools in
-  `codex-rs/skel` and register them the way [`read`](codex-rs/skel/src/read.rs)
+  `codex-rs/skel` and register them the way [`read`](../codex-rs/skel/src/read.rs)
   is. List each Core edit in the changelog.
 - **Core already differs from stock.** At `1961ac9ba0` Skel has added 1,635
   lines and removed 179 across 35 Core source files, not counting test files.
   These include Chat and the recovery fixes, and they stay.
 - **The cost.** About 540,000 lines of Rust remain in `codex-rs/core`, tests included. Some are
   features that could affect a session. The
-  [list of accepted features and tools](docs/skel/tools.md#features-and-tools)
+  [list of accepted features and tools](skel/tools.md#features-and-tools)
   keeps those switched off, so keep that list strict.
 
 ## Development sequence
@@ -250,7 +250,7 @@ Phase 5, and Phase 5 is then built on the repository that ships.
 
 **Phase 5 is committed work.** On 16 December 2026 model-managed context
 became its second stage, following the
-[design critique](docs/skel/design-critique.md). Deleting applications
+[design critique](skel/design-critique.md). Deleting applications
 cannot show whether a model can manage its own context, and that answer
 decides how much of the fork is worth keeping. On 18 December 2026 the
 phase stopped measuring. It adopts the Pi, Freehand and oppi designs once
@@ -286,7 +286,7 @@ checks are in the [plan history](skel-history.md).
 
 ### Phase 0. Freeze the control
 
-Done. The [control record](docs/skel/baseline/README.md) has the pinned build,
+Done. The [control record](skel/baseline/README.md) has the pinned build,
 fixture traces and dependency inventory. [Steps and exit check](skel-history.md#phase-0-freeze-the-control).
 
 ### Phase 1. Replace the front end
@@ -308,7 +308,7 @@ Done. [Steps and exit check](skel-history.md#phase-25-unify-skel-product-identit
 
 ### Phase 2.6. Prototype Claude subscription inference
 
-Done. The [go/no-go report](docs/skel/claude-probe.md) passed.
+Done. The [go/no-go report](skel/claude-probe.md) passed.
 [Steps and exit check](skel-history.md#phase-26-prototype-claude-subscription-inference).
 
 ### Phase 3. Implement Chat Completions
@@ -326,10 +326,10 @@ repair with resume passed on that version, with Sonnet 5.6 on Linux. [Steps and 
 ### Phase 4. Qualify both protocols
 
 Done, 17 December 2026. Commit `6c9397f1e2` is tagged `skel-phase4`, the
-[control](docs/skel/phase-4.md#phase-4-control) and rollback point for later
+[control](skel/phase-4.md#phase-4-control) and rollback point for later
 phases. Live repairs on both release routes ran on macOS only. The sandbox
 review due at this boundary was put off and caught up on 20, 21, 24
-and 26 December; the [changelog](CHANGELOG.md) has each range and what was ported.
+and 26 December; the [changelog](../CHANGELOG.md) has each range and what was ported.
 The last one reached upstream `f8cc658d46`. [Steps, limits and exit check](skel-history.md#phase-4-qualify-both-protocols).
 
 #### Subscription-only qualification
@@ -339,7 +339,7 @@ return are in the [history](skel-history.md#subscription-only-qualification).
 
 ### Phase 6. Remove unused applications
 
-Complete on 17 December 2026. The [Phase 6 record](docs/skel/phase-6.md) has
+Complete on 17 December 2026. The [Phase 6 record](skel/phase-6.md) has
 the results, the retired tests and what is left. Core stayed whole [until 26 December](#keep-core-whole).
 [Steps and exit check](skel-history.md#phase-6-remove-unused-applications).
 
@@ -351,7 +351,7 @@ Freehand-inspired minimal prompt with a Pi-inspired minimal toolset and
 oppi's tool results. Stage B adds a model-written checkpoint and
 Freehand's context meter, so the model decides what to forget. On 16 December 2026
 the context work moved here from Phase 8, following the
-[design critique](docs/skel/design-critique.md), and the two were merged
+[design critique](skel/design-critique.md), and the two were merged
 because they share a model and their prerequisites.
 
 **Adopt the designs here and measure them later.** This was decided on
@@ -401,7 +401,7 @@ shared set-up turns the three off, and Skel's own tests turn them on by name.
 **Test on DeepSeek V4.1 Flash alone.** This was decided on 16 December 2026
 and replaces the earlier per-model comparison, the Nanbeige prompt test
 and a same-day choice of Claude Opus 5.5. The 1214 revision has moved
-closer to the frontier, and the [DeepSeek route](docs/skel/routes.md#use-deepseek)
+closer to the frontier, and the [DeepSeek route](skel/routes.md#use-deepseek)
 has already passed live repair, compaction and cold resume.
 
 - **Effort.** DeepSeek accepts `none`, `low`, `high` and `max`, with no
@@ -418,16 +418,16 @@ has already passed live repair, compaction and cold resume.
 **Before either stage**, complete the shared setup.
 
 - **Done, 16 December 2026, ahead of the Phase 4 freeze.** Fix the
-  [context reset that strands a session](docs/skel/design-critique.md#an-inherited-context-control-can-strand-a-completed-session).
+  [context reset that strands a session](skel/design-critique.md#an-inherited-context-control-can-strand-a-completed-session).
   Every candidate checkpoint is checked against the cold-resume rules before
   it is installed, and the previous history stays when the check fails.
 - **Done, 16 December 2026.** Accept only a
-  [listed set of features and tools](docs/skel/tools.md#features-and-tools).
+  [listed set of features and tools](skel/tools.md#features-and-tools).
   Anything else is refused at start and at resume, intersected with managed
   policy. Dormant Codex features stay compiled in after pruning, and this bug
   came from one, so the list is what keeps them out of a session. Stage B
   must add its checkpoint tool to the list.
-- **Done, 16 December 2026.** Fix [code audit](docs/skel/code-audit.md)
+- **Done, 16 December 2026.** Fix [code audit](skel/code-audit.md)
   findings 1–4, 7–9 and 11. No command starts after an interrupted response,
   a broken item or an unparsed batch. History keeps the model's order, and an
   empty answer or a denial cannot pass as success. Both stages run unattended
@@ -477,7 +477,7 @@ no output was cut and no argument rejected. So the request check passed,
 but the changed tools were not exercised. That needs the Skel prompt,
 which still recommends `cat` and `sed`, and the multi-step task.
 
-The same day the [Skel prompt](codex-rs/skel/src/prompt.md) landed behind
+The same day the [Skel prompt](../codex-rs/skel/src/prompt.md) landed behind
 `skel_prompt`, off by default. It is about 430 tokens against about 5,190
 for the fallback, names only the four tools and recommends `read`. Batch
 runs get the line that no one will answer. With `skel_prompt` and
@@ -488,7 +488,7 @@ request fell from 5,770 to 2,641 tokens and the repair from 34,280 to
 prompt is recorded with each thread, so turning the setting off restores
 the old prompt for new threads only.
 
-On 19 December 2026 the [multi-step task](docs/skel/deepseek-verification.md#run-the-multi-step-task)
+On 19 December 2026 the [multi-step task](skel/deepseek-verification.md#run-the-multi-step-task)
 passed at `high` effort with both settings on, on Linux. In a synthetic
 package with three planted bugs, DeepSeek read files only with `read`,
 waited on a 35-second suite with `wait_command`, received two cut outputs
@@ -574,7 +574,7 @@ the command does not inherit.
   the same reason: its death would hang up a server that is cleaning up.
 
 1. **Use one Skel prompt.** Replace the bundled per-model prompts and the
-   [fallback prompt](codex-rs/models-manager/prompt.md) with a single short
+   [fallback prompt](../codex-rs/models-manager/prompt.md) with a single short
    prompt for every model. Preserve project instructions, permissions, user
    edits, task constraints and the obligation to verify work and report
    results. Describe only tools that the model can actually call.
@@ -588,7 +588,7 @@ the command does not inherit.
      until Phase 9 has measured the new one. Since the Phase 7 catalog trim
      only the general prompt is left to select.
    - Then remove the rewrites of `functions.exec` and `apply_patch` guidance in
-     [model_info.rs](codex-rs/models-manager/src/model_info.rs).
+     [model_info.rs](../codex-rs/models-manager/src/model_info.rs).
    - Name exactly the four tools below and no others. Add one line telling
      the model to prefer the task's own facts, such as dates, versions and
      paths, over its assumptions. On unattended runs only, add that no one
@@ -602,7 +602,7 @@ the command does not inherit.
      already lean. Dropping `max_output_tokens` and shortening two
      descriptions took them to 3,265 characters, about 60 tokens fewer.
 2. **Redesign the four tools.** Skel ships `exec_command`, `wait_command`,
-   [`read`](codex-rs/skel/src/read.rs) and `apply_patch`, as decided on
+   [`read`](../codex-rs/skel/src/read.rs) and `apply_patch`, as decided on
    18 December 2026. Keep search, builds and tests in the shell. Every route
    already exposes this set, so the work is in how the tools behave. Several
    changes below come from [oppi](#design-precedents), whose numbers are from
@@ -693,14 +693,14 @@ the command does not inherit.
        failed before they waited and an identical patch that keeps applying. A
        wait that did wait starts the count again. It covers `--ephemeral`
        sessions, and `skel_repeat_guard = false` turns it off. The
-       [Chat fixture](scripts/verify_skel_chat.py) has a model that repeats a
+       [Chat fixture](../scripts/verify_skel_chat.py) has a model that repeats a
        wrong call. Wrong calls that differ each time end the turn at the eighth
        step in a row in which none ran. That needs the group check, so not under
        `--ephemeral`. Still open: runs of Skel's own models.
    - **`apply_patch`.** This is Skel's one editor. Leave the patch grammar,
      the parser and the way a patch is applied unchanged. How a file reaches
      the disk is Skel's own: on Linux each file is
-     [replaced as a whole and synced](docs/skel/sessions.md#after-an-interrupted-command).
+     [replaced as a whole and synced](skel/sessions.md#after-an-interrupted-command).
      - Declare it as a tool on the release routes, as decided on
        18 December 2026. DeepSeek has no patch declaration today and runs
        `apply_patch` as a shell command, which adds heredoc quoting to what
@@ -712,7 +712,7 @@ the command does not inherit.
        patch. The [function form](#request-and-history-mapping) is not
        needed for this route. The probe did not record the dated model
        revision, which the verifier does not read yet. The same day,
-       [Unsloth Studio](docs/skel/studio.md#use-unsloth-studio) on Linux also
+       [Unsloth Studio](skel/studio.md#use-unsloth-studio) on Linux also
        accepted the declaration, with Qwen4-35B-A3B loaded and not the pinned
        Qwen3.5-4B. In three paired repairs it patched through the declared
        tool every time with `skel_patch` on, and with the setting off it
@@ -792,7 +792,7 @@ own design, adopted without a comparison against runtime-only compaction.
 FreeHand has no checkpoint tool. Its model edits `transcript.json` with the
 shell and the provider is the only validator. Skel takes FreeHand's meter
 and keeps the record out of the model's reach, as the
-[design critique](docs/skel/design-critique.md#give-the-model-one-meaningful-context-decision)
+[design critique](skel/design-critique.md#give-the-model-one-meaningful-context-decision)
 argued. Pi, oppi and goose have no model-callable compaction and show the
 model no meter.
 
@@ -800,7 +800,7 @@ model no meter.
 
 | Choice | Decision | Reason |
 | --- | --- | --- |
-| Where the tool lives | A Core handler behind the setting. The handler builds and checks the candidate, and the turn loop installs it after the step's results are written, as the dormant [`new_context`](codex-rs/core/src/session/turn.rs#L884) defers its reset to the loop. Upstream Codex scoped that request to the run and window that made it on 18 December 2026 ([#69151](https://github.com/openai/codex/pull/69151)). Skel's 20 December backport deferred that change, so Skel's copy is unscoped. The checkpoint scopes its own candidate, as step 3 says. | Skel's extension tools get no session access, and the journal refuses a replacement inside a tool group. Codex's `new_context`, OpenHands, Letta and [FreeHand PR 660](https://github.com/microsoft/FreeHand/pull/660) all rewrite history in the loop, once every call of the step has its result. Legacy Cline moved its kept range inside the handler and needed [fix-ups for its own call](https://github.com/cline/cline/blob/864419d8b0c2467ec37ccb8837ddd08f96ea31f9/apps/vscode/src/core/task/tools/handlers/CondenseHandler.ts#L28-L74). It removed these tools in June 2026. |
+| Where the tool lives | A Core handler behind the setting. The handler builds and checks the candidate, and the turn loop installs it after the step's results are written, as the dormant [`new_context`](../codex-rs/core/src/session/turn.rs#L884) defers its reset to the loop. Upstream Codex scoped that request to the run and window that made it on 18 December 2026 ([#69151](https://github.com/openai/codex/pull/69151)). Skel's 20 December backport deferred that change, so Skel's copy is unscoped. The checkpoint scopes its own candidate, as step 3 says. | Skel's extension tools get no session access, and the journal refuses a replacement inside a tool group. Codex's `new_context`, OpenHands, Letta and [FreeHand PR 660](https://github.com/microsoft/FreeHand/pull/660) all rewrite history in the loop, once every call of the step has its result. Legacy Cline moved its kept range inside the handler and needed [fix-ups for its own call](https://github.com/cline/cline/blob/864419d8b0c2467ec37ccb8837ddd08f96ea31f9/apps/vscode/src/core/task/tools/handlers/CondenseHandler.ts#L28-L74). It removed these tools in June 2026. |
 | Where the summary sits | In the arguments of the retained `checkpoint` call, and nowhere else. | The journal digest of the call matches unchanged, the text appears once and it is never a user-role message. Other agents put it in a user message, and reports against Crush, Hermes and Claude Code show such summaries re-executed as instructions. Only Cline's legacy `condense` kept its summary in call arguments, and Cline removed it in June 2026, so this placement is barely tested elsewhere. |
 | Where the meter goes | The last line of each step's last tool result. | It is valid on every wire and append-only for the prompt cache. A separate system message raises an error on the Qwen3.5 chat template ([llama.cpp #20733](https://github.com/ggml-org/llama.cpp/issues/20733)), and a user message after tool results fails on Mistral templates. |
 | Scope of the fallback fixes | Unconditional on Skel's stateless routes, with no flag and no profile setting. Core already branches on stateless routes where the fallback runs. | They change only cases that fail or loop today. Phase 9 compares the setting on and off, and both arms must share the same fallback. |
@@ -846,7 +846,7 @@ on 22 December 2026 that it calls when cued and mostly not otherwise.
 **`from_step` was built on 24 December 2026,** behind its own setting,
 `skel_from_step`, which is off on every route. With it off Skel sends what
 it sent before, so the Stage B live checks still stand. The
-[guide](docs/skel/context.md#replace-from-a-named-step) describes it.
+[guide](skel/context.md#replace-from-a-named-step) describes it.
 
 - **A step has a number, stored with its records.** The turn loop gives
   each journaled step one past the highest number in the history and writes
@@ -873,7 +873,7 @@ it sent before, so the Stage B live checks still stand. The
   kept. The same sentence starts every accepted result, so a resumed
   thread still tells an accepted call from a rejected one.
 - **Tests.** Unit tests in the journal and the builder, four session tests
-  in [`session/checkpoint_tests.rs`](codex-rs/core/src/session/checkpoint_tests.rs),
+  in [`session/checkpoint_tests.rs`](../codex-rs/core/src/session/checkpoint_tests.rs),
   a config test and the `checkpoint-from-step` fixture, which compares the
   request before the call with the one after it item for item up to the
   named step and then resumes cold. The model check below was extended.
@@ -888,7 +888,7 @@ it sent before, so the Stage B live checks still stand. The
 default until 23 December 2026, then on for `hosted_responses` only, and since
 25 December it is on for every route. It turns on the tool and the meter together, joins the route
 fingerprint as every optional feature does, and adds `checkpoint` to the
-[tool list](codex-rs/skel/src/tools.rs) only when on. Until
+[tool list](../codex-rs/skel/src/tools.rs) only when on. Until
 25 December Skel refused it on Chat routes. Core
 refuses the tool where automatic compaction is disabled.
 
@@ -931,10 +931,10 @@ uncached.
      started by the trigger now declares them. One recovering from an
      overflow leaves them out, since the request that just overflowed
      carried them and the catalog is what gives the summary room.
-   - Update the [guide](docs/skel/context.md#when-the-context-fills) and
+   - Update the [guide](skel/context.md#when-the-context-fills) and
      the Phase 4 recovery cases that assert the old stop.
    - Implemented on 21 December 2026 in
-     [`compact_shrink.rs`](codex-rs/core/src/compact_shrink.rs), with the
+     [`compact_shrink.rs`](../codex-rs/core/src/compact_shrink.rs), with the
      three fallback fixtures below. Two rules were added to the cut. It
      shrinks the largest results first, and it leaves the newest group at
      least an eighth of the trigger unless that would leave the view over
@@ -955,12 +955,12 @@ uncached.
    - With a later start point, items before it stay as recorded. Stage B
      covers this with unit tests only.
    - Add a journal helper that finds the group before the latest one. The
-     [resume rules](codex-rs/history/src/tool_journal.rs#L269) already
+     [resume rules](../codex-rs/history/src/tool_journal.rs#L269) already
      accept several retained groups.
    - Implemented on 21 December 2026 as `build_checkpoint_history` in
-     [`compact.rs`](codex-rs/core/src/compact.rs) and
+     [`compact.rs`](../codex-rs/core/src/compact.rs) and
      `group_before_latest` in the
-     [journal](codex-rs/history/src/tool_journal.rs). It shares its
+     [journal](../codex-rs/history/src/tool_journal.rs). It shares its
      selection with compaction, whose output is unchanged. Three choices
      were made. User messages before a later start point cost none of the
      20,000-token budget. A start point past the end, or one inside a
@@ -984,19 +984,19 @@ uncached.
    feature requirements ([one study](https://arxiv.org/abs/2610.31778))
    and present open items as settled ([CompAct-Bench](https://arxiv.org/abs/2611.25673)).
    - **Standalone.** A response that holds `checkpoint` and any other call
-     is refused as a group in [`group_refusals`](codex-rs/core/src/session/turn.rs#L3633).
+     is refused as a group in [`group_refusals`](../codex-rs/core/src/session/turn.rs#L3633).
      Nothing in it runs and each call's result says why. A response cut
      off at the output limit already runs nothing.
    - **Build once, in the handler.** The journal writes every call of a
      step before any handler runs
-     ([`run_journaled_group`](codex-rs/core/src/session/turn.rs#L3469)),
+     ([`run_journaled_group`](../codex-rs/core/src/session/turn.rs#L3469)),
      and every persistent Skel thread is journaled. An `--ephemeral` one
      keeps no journal, and its call is rejected. So the `checkpoint` call is in
      history when its handler runs, and its result is not. The handler
      builds the candidate with the step 2 builder from that history plus
      the exact result it is about to return. It must tag that result
      itself, with `into_outcome` on the call's own journal entry, because
-     [the loop tags it](codex-rs/core/src/session/turn.rs#L3546) only after
+     [the loop tags it](../codex-rs/core/src/session/turn.rs#L3546) only after
      the handler returns. The builder refuses an untagged result as an
      unfinished step, so without the tag every checkpoint would fail. The
      handler renders the instructions again and measures the view with the
@@ -1035,7 +1035,7 @@ uncached.
        other locks before it replaces anything, and an item recorded in that
        gap would be dropped without a trace. Make the comparison part of a
        new installation kind, checked where
-       [`AudioBudget`](codex-rs/core/src/session/mod.rs#L543) checks its
+       [`AudioBudget`](../codex-rs/core/src/session/mod.rs#L543) checks its
        snapshot.
      - *Install the recorded result.* Recording stamps the result with a
        sequence and an ID that the handler's copy lacks. Once the text
@@ -1061,10 +1061,10 @@ uncached.
      step and after it. The step is an ordinary model step, so nothing
      changes them.
    - Implemented on 22 December 2026 in
-     [`checkpoint.rs`](codex-rs/core/src/checkpoint.rs), with the handler in
-     [`tools/handlers/checkpoint.rs`](codex-rs/core/src/tools/handlers/checkpoint.rs)
+     [`checkpoint.rs`](../codex-rs/core/src/checkpoint.rs), with the handler in
+     [`tools/handlers/checkpoint.rs`](../codex-rs/core/src/tools/handlers/checkpoint.rs)
      and a `Checkpoint` kind of
-     [`CompactedHistoryInstallation`](codex-rs/core/src/session/mod.rs).
+     [`CompactedHistoryInstallation`](../codex-rs/core/src/session/mod.rs).
      Choices made along the way:
      - The install compares three things under the state lock: the
        history's rewrite generation, its length, and the last item against
@@ -1169,7 +1169,7 @@ uncached.
      count for the summary request alone. The counters sum a whole turn,
      so the verifier must take it from that request's usage.
    - The runner was written on 22 December 2026 as
-     [`qualify_skel_deepseek_checkpoint.py`](scripts/qualify_skel_deepseek_checkpoint.py).
+     [`qualify_skel_deepseek_checkpoint.py`](../scripts/qualify_skel_deepseek_checkpoint.py).
      The task is a synthetic survey of
      forty reports read in order, with a trigger of 24,000 tokens, a ticket
      shown once at the start and a rule against notes in files. The prompt
@@ -1184,7 +1184,7 @@ uncached.
      too.
    - **It ran five times on DeepSeek Flash, on Linux, on 22 December
      2026. Four passed.** The
-     [results](docs/skel/deepseek-verification.md#check-the-checkpoint-and-the-meter)
+     [results](skel/deepseek-verification.md#check-the-checkpoint-and-the-meter)
      have the numbers. Against the questions above:
      - The model called `checkpoint` before the fallback ran in four runs
        of five. In three of the four it called at a reading of 95% or 98%,
@@ -1270,7 +1270,7 @@ uncached.
    - **It passed on macOS.** One run on 23 December 2026, on the small
      window on macOS 27.3 arm64, passed every stage. The model called at
      88% and 84%, the fallback never ran, and the cold resume cached 8,448
-     of 8,839 tokens. The [guide](docs/skel/deepseek-verification.md#check-the-checkpoint-and-the-meter)
+     of 8,839 tokens. The [guide](skel/deepseek-verification.md#check-the-checkpoint-and-the-meter)
      has the figures.
    - **One thing to try, and one fixed.**
      - The accepted result reads low by the tool declarations, about 2,600
@@ -1281,7 +1281,7 @@ uncached.
        reading.
      - The resume's cache miss. Fixed on 22 December 2026. The traces of
        22 resumes explained it, as the
-       [guide](docs/skel/deepseek-verification.md#why-a-cold-resume-after-a-checkpoint-misses-the-cache)
+       [guide](skel/deepseek-verification.md#why-a-cold-resume-after-a-checkpoint-misses-the-cache)
        sets out. The view kept the two steps' calls without the reasoning
        items the model sent with them. DeepSeek counted that reasoning
        while the turn was open and not after it, so the prompt changed at
@@ -1305,7 +1305,7 @@ uncached.
        which likely puts that step in an earlier turn from the start. On
        the device route the change is covered by fixtures only.
 
-**Fixtures.** Add these to the [recovery suite](scripts/verify_skel_recovery.py).
+**Fixtures.** Add these to the [recovery suite](../scripts/verify_skel_recovery.py).
 The fallback cases run on both wires, since that behavior changes on Chat
 too. Until 25 December the checkpoint and meter cases ran on the Responses routes only.
 The checkpoint cases were added on 22 December 2026 as nine
@@ -1316,7 +1316,7 @@ on the three Responses routes. Since 25 December eight of them run on the two Ch
 routes as well, in place of `checkpoint-chat`, which checked that the setting was
 refused there. They pass on Linux. Two cannot be timed from
 outside the process, so they run against a real session in
-[`session/checkpoint_tests.rs`](codex-rs/core/src/session/checkpoint_tests.rs)
+[`session/checkpoint_tests.rs`](../codex-rs/core/src/session/checkpoint_tests.rs)
 instead: an item other than the result recorded after the call, and an
 interrupt between the result and the install. The reading check compares
 the result with the token count Skel records right after the install.
@@ -1355,7 +1355,7 @@ the result with the token count Skel records right after the install.
 **Model check the journal with Stateright.** Proposed on 21 December 2026
 and made part of the exit check the same day. Written on 22 December 2026,
 before step 3, as
-[`journal_model.rs`](codex-rs/history/tests/journal_model.rs). It passes.
+[`journal_model.rs`](../codex-rs/history/tests/journal_model.rs). It passes.
 The fixtures test the crash points someone listed. A
 [Stateright](https://github.com/stateright/stateright) model tries every
 order of the same actions within a small bound, and each
@@ -1377,7 +1377,7 @@ failure it finds is an action sequence that becomes a fixture. Allow about
   checkpoint keeps beside its own, `group_before_latest_skipping`. Core
   calls the same two functions. The rest of the turn loop is modeled by
   hand, so the recovery fixtures still prove the code matches it. Torn and retried
-  rollout lines, which [`check_tool_journal`](codex-rs/thread-store/src/local/live_writer.rs#L408)
+  rollout lines, which [`check_tool_journal`](../codex-rs/thread-store/src/local/live_writer.rs#L408)
   handles before the scan, stay with the fault-injection fixtures.
 - **Properties.** Always: no side effect runs twice; a resumed thread has
   no step without its results; every installed view passes
@@ -1406,7 +1406,7 @@ failure it finds is an action sequence that becomes a fixture. Allow about
   synced it. The next process accepted that line without syncing it, so a
   power loss could still drop it, and the thread was then refused as
   uncertain. This was safe and needed both failures. Fixed on 22 December
-  2026: a resume now [syncs what it accepts](codex-rs/thread-store/src/local/live_writer.rs#L197)
+  2026: a resume now [syncs what it accepts](../codex-rs/thread-store/src/local/live_writer.rs#L197)
   before it takes a turn. Two unit tests cover it.
 - **Proof that it can fail.** Twelve planted bugs in the modeled loop, ten
   at first and two added on 22 December 2026, such as
@@ -1427,9 +1427,9 @@ failure it finds is an action sequence that becomes a fixture. Allow about
   test graph: `stateright`, `choice`, `id-set` and `nohash-hasher`. Every other
   dependency is already locked. `MODULE.bazel.lock` is not regenerated: it
   was already 19 crates behind `Cargo.lock`, and
-  [Bazel was expected to fail](docs/skel/phase-6.md) until Phase 7 removed
+  [Bazel was expected to fail](skel/phase-6.md) until Phase 7 removed
   it. All four licenses are
-  MIT or Apache-2.0, which [`deny.toml`](codex-rs/deny.toml) allows.
+  MIT or Apache-2.0, which [`deny.toml`](../codex-rs/deny.toml) allows.
   None had a RustSec advisory on 22 December 2026. `cargo deny` itself has
   not been run.
 - **Pin.** Stateright's unreleased master replaces `Model::properties` and
@@ -1519,13 +1519,13 @@ failure it finds is an action sequence that becomes a fixture. Allow about
     no step and is unchanged.
 
 **A second model: the interface and its bridge, 24 December 2026.** It is
-[`tui/model.rs`](codex-rs/skel/src/tui/model.rs), a unit test of the `skel`
+[`tui/model.rs`](../codex-rs/skel/src/tui/model.rs), a unit test of the `skel`
 crate. It tries every order in which keys, requests, operations and Core's
 events can meet, within a small bound.
 
 - **What is real.** The interface, without its terminal
   (`skel_tui::headless`, behind a feature only the tests turn on), the
-  [bridge](codex-rs/skel/src/tui/bridge.rs) and Core's event types. For this
+  [bridge](../codex-rs/skel/src/tui/bridge.rs) and Core's event types. For this
   the bridge's decisions were split from the calls that carry them out, so it
   takes one event or request and says what is to be done.
 - **What is written by hand.** Core: its operation queue, turns, stops,
@@ -1615,7 +1615,7 @@ events can meet, within a small bound.
   picture of Core whenever Core's turn, stop or approval code is updated.
 
 **A third model, for the Claude Code route, 25 December 2026.**
-[`flow_model.rs`](codex-rs/claude-code/src/flow_model.rs) runs one conversation
+[`flow_model.rs`](../codex-rs/claude-code/src/flow_model.rs) runs one conversation
 between Skel and Claude Code. All of Skel's side is the real `Flow`, which decides
 and does no input or output, and is given real JSON. Claude Code is written by hand
 from what 2.1.355 was seen to do.
@@ -1636,7 +1636,7 @@ from what 2.1.355 was seen to do.
 - **What it found.** Nothing in the code as it stood. The one real fault, a call that ran
   before Skel had read that credits paid, came from a fixture just before.
 - **Limits.** It cannot show that Claude Code behaves as written here. The
-  [check with the real CLI](scripts/verify_skel_claude_cli.py) covers the usual order, and
+  [check with the real CLI](../scripts/verify_skel_claude_cli.py) covers the usual order, and
   has to be run again when the pinned version changes. The account's usage page may lag,
   which the model leaves out.
 
@@ -1717,7 +1717,7 @@ time, showed what each model finds that nothing else does.
 - *The model of lost connections* is gone, see [Stage C](#stage-c-ssh-machines).
 - *What was assumed of Core* was mostly right. Of 39 changes to it the suite noticed 28
   and Core's integration tests seven more, so those now run
-  [with every change to Core](.github/workflows/skel-linux.yml).
+  [with every change to Core](../.github/workflows/skel-linux.yml).
 - *A trim needs its own check.* "Nothing is lost" held for the faults chosen before
   each trim and failed for others that were written to break it.
 
@@ -1806,7 +1806,7 @@ The note was dropped on 18 December 2026 to keep Skel lean.
 
 - Make the Phase 4 native Linux build and smoke suite a required CI check on
   every pull request and release candidate. Treat missing tests as failures.
-  The [workflow](.github/workflows/skel-linux.yml) already runs on every pull
+  The [workflow](../.github/workflows/skel-linux.yml) already runs on every pull
   request that changes code. GitHub can only require it once the repository is
   public or on a paid plan.
 - Make Cargo the release path. Provide build, schema, test, package and install
@@ -1816,15 +1816,15 @@ The note was dropped on 18 December 2026 to keep Skel lean.
   Preserve licenses, notices and third-party attribution. Record
   supported targets and how to audit dependency or security fixes independently.
   **The commands exist since 24 December 2026; nothing is retired yet.**
-  [release.md](docs/skel/release.md) gives one command each for build,
+  [release.md](skel/release.md) gives one command each for build,
   schemas, tests, package and install, with prerequisites, supported targets
-  and how to audit. [write_skel_schemas.py](scripts/write_skel_schemas.py)
+  and how to audit. [write_skel_schemas.py](../scripts/write_skel_schemas.py)
   runs the three stock generators without Node, Prettier, uv or the SDK and
   reproduces every checked-in schema file. The one exception was stale: the
   protocol's stored export of the rollout schema lacked the tool journal and
   later fields, because no test in the suite covered that crate. It is
   regenerated, and the suite and CI now check it.
-  [package_skel.py](scripts/package_skel.py) packs the binary as linked with
+  [package_skel.py](../scripts/package_skel.py) packs the binary as linked with
   the licenses, the notice and a table of the 825 third-party crates on macOS
   arm64. On macOS the commands were run from an empty build folder with the
   development profile. The release profile was not built there, so the
@@ -1838,14 +1838,14 @@ The note was dropped on 18 December 2026 to keep Skel lean.
   Skel's release tests. That job does not run `cargo install`. Run by hand
   on x86-64 Linux with a `--root`, it installed a `skel` that reports its
   version. The same run's suite job failed on a flaky `codex-exec-server`
-  test, fixed the same day as the [changelog](CHANGELOG.md) describes.
+  test, fixed the same day as the [changelog](../CHANGELOG.md) describes.
   **Retired, 24 December 2026.** Bazel, the npm workspace, `sdk`,
   `codex-cli`, `patches`, the stock release scripts and actions under
   `.github`, the archived upstream workflows, `scripts/codex_package`,
   `scripts/install`, `scripts/mcp_conformance` and the Windows sandbox smoke
-  test are gone, as the [Phase 6 record](docs/skel/phase-6.md#left-for-phase-7)
+  test are gone, as the [Phase 6 record](skel/phase-6.md#left-for-phase-7)
   listed. `third_party` keeps only the
-  [WezTerm license](third_party/wezterm/LICENSE), for the Windows PTY code
+  [WezTerm license](../third_party/wezterm/LICENSE), for the Windows PTY code
   copied from it. The last commit that has all of it is
   [`bdd6510c89`](https://github.com/ngocdha/Skel/tree/bdd6510c89). The
   `justfile`, the formatter, Dependabot and the ignore and size lists no
@@ -1868,10 +1868,10 @@ The note was dropped on 18 December 2026 to keep Skel lean.
   only its own tools. One piece of unused work was left: Core copied seven
   bundled skills into the home and scanned the skill folders at session
   start and before each turn, though no extension in Skel shows a skill to
-  the model. [config.rs](codex-rs/skel/src/config.rs) now turns bundled
+  the model. [config.rs](../codex-rs/skel/src/config.rs) now turns bundled
   skills off and sets `skip_host_skill_discovery`. The requests are the same
   as before apart from their random message IDs.
-  [verify_skel_startup.py](scripts/verify_skel_startup.py) runs with the
+  [verify_skel_startup.py](../scripts/verify_skel_startup.py) runs with the
   suite. It gives a home inherited settings for apps, plugins, hooks, an MCP
   server, a notifier, analytics and skills, then checks on a new and a
   resumed thread that every socket goes to the proxy, every request goes to
@@ -1896,12 +1896,12 @@ The note was dropped on 18 December 2026 to keep Skel lean.
   the messages Skel does not use. Keep context windows, output limits, patch
   and image support and reasoning levels. Without them every model gets the
   272,000-token and 20,000-byte fallbacks and no patch tool. Leave the
-  `*_prompt.md` files in [core](codex-rs/core/) alone.
-  **Done, 23 December 2026.** [models.json](codex-rs/models-manager/models.json)
+  `*_prompt.md` files in [core](../codex-rs/core/) alone.
+  **Done, 23 December 2026.** [models.json](../codex-rs/models-manager/models.json)
   went to 53 KB of metadata for the same 15 models. All message text is gone. Only
   the empty strings with which `codex-auto-review` silences permission notes
-  stay. The [loader](codex-rs/models-manager/src/lib.rs) gives each model the
-  [general prompt](codex-rs/models-manager/prompt.md) that unknown models get.
+  stay. The [loader](../codex-rs/models-manager/src/lib.rs) gives each model the
+  [general prompt](../codex-rs/models-manager/prompt.md) that unknown models get.
   An entry without a prompt is otherwise rejected, and a catalog that fails to
   load counts as empty, so a test checks that every entry loads with its
   limits. The first `hosted_responses` request was compared before and after
@@ -1923,16 +1923,16 @@ The note was dropped on 18 December 2026 to keep Skel lean.
   The default window stayed 272,000 tokens, or 262,144 for Flint and Ripple, until
   27 December 2026. It is now what the model's maker or most hosts publish. The live
   checks with DeepSeek ran on the smaller window and have not been repeated.
-  **Popular models added, 23 December 2026.** [popular-models.json](codex-rs/models-manager/popular-models.json)
+  **Popular models added, 23 December 2026.** [popular-models.json](../codex-rs/models-manager/popular-models.json)
   brings the catalog to 100 models, added in order of the tokens OpenRouter
   served in a week, and gives each its rank as the reason. A
-  [script](scripts/update_model_catalog.py) writes it from OpenRouter's rankings
+  [script](../scripts/update_model_catalog.py) writes it from OpenRouter's rankings
   and models.dev. It is run by hand and committed, as Pi's generator is, but
   without Pi's refresh at runtime, because a changed window moves compaction.
   Names match exactly and only after `models.json`, so no model that Skel
   already knew changes.
   **Resume no longer compares the window, 23 December 2026.** It was part of the
-  [route digest](codex-rs/skel/src/route.rs), so each catalog update could lock
+  [route digest](../codex-rs/skel/src/route.rs), so each catalog update could lock
   users out of saved threads. Resume now uses the current window and compacts
   before the first step when the history does not fit. Routes, permissions and
   tools are compared as before.
@@ -1940,8 +1940,8 @@ The note was dropped on 18 December 2026 to keep Skel lean.
   [that decision](#keep-core-whole) only if one subsystem has a measured cost in
   build time, startup or maintenance that matters to a user. List **all** of its
   incoming edges with `cargo tree -i` and the graph script before proposing a cut.
-  Preserve [Linux helper pinning](codex-rs/sandboxing/src/linux.rs#L254) and the
-  [Linux integration tests](codex-rs/linux-sandbox/Cargo.toml#L45).
+  Preserve [Linux helper pinning](../codex-rs/sandboxing/src/linux.rs#L254) and the
+  [Linux integration tests](../codex-rs/linux-sandbox/Cargo.toml#L45).
   **One cut with a measured cost, 27 December 2026.** The stores for goals, logs, memories and the
   message queue are gone from `codex-rs/state`, as nothing in Skel wrote to them. The crate went
   from 32,249 lines to 18,392. Compiling all of it takes 1.7 s of processor time instead of 2.5 s,
@@ -1955,16 +1955,16 @@ the retained package count as a diagnostic. A smaller count alone earns no
 performance claim.
 
 **The CI report exists since 24 December 2026.**
-[report_skel_build.py](scripts/report_skel_build.py) writes it into the run
+[report_skel_build.py](../scripts/report_skel_build.py) writes it into the run
 summary and fails on no number. Every run of the
-[Linux workflow](.github/workflows/skel-linux.yml) compares the packages
-Skel reaches with [skel-members.tsv](docs/skel/skel-members.tsv), counts
+[Linux workflow](../.github/workflows/skel-linux.yml) compares the packages
+Skel reaches with [skel-members.tsv](skel/skel-members.tsv), counts
 them, and measures the suite's build: the time from launch to the first
 model request and the resident memory while it waits on the model. The
 release job adds the cold release build time, a rebuild after touching one
 of Skel's files, and the sizes of the binary and the archive, and keeps the
 numbers as an artifact. The recorded list had drifted already: it lacked
-`skel-tui`. [release.md](docs/skel/release.md#build-report) has the
+`skel-tui`. [release.md](skel/release.md#build-report) has the
 commands.
 
 ### Phase 7.5. Session features and detach
@@ -2043,7 +2043,7 @@ The links below are pinned to the commit reviewed.
    - Print `--cd` in the resume hint whenever the session needs it. The hint
      leaves it out today for every session.
 6. **More history on resume.** Make the number of earlier messages shown a
-   setting. It is fixed at 12 in [tui.rs](codex-rs/skel/src/tui.rs). They come
+   setting. It is fixed at 12 in [tui.rs](../codex-rs/skel/src/tui.rs). They come
    from the saved session, so nothing new is stored. herdr can save the screen
    itself, but leaves that [off by default](https://github.com/herdrdev/herdr/blob/fc0f99a5c54e40e60270c4f91c20ebaef03bb924/docs/next/website/src/content/docs/session-state.mdx) because output
    can hold secrets. Past commands and their output stay out of scope.
@@ -2053,11 +2053,11 @@ run or are open. It was to wait until finding a session proved hard after item 3
 see the [decision](#approvals-effort-and-finding-sessions).
 
 **Exit check.** Unit tests cover each state, setting and focus rule. The
-[terminal fixture](scripts/verify_skel_tui.py) accepts the new sequences and
+[terminal fixture](../scripts/verify_skel_tui.py) accepts the new sequences and
 covers the title after the editor, a queued message, unknown focus, and focus
 reporting turned off on exit. Resume cases cover no saved session, a batch
 run, another model and a session open elsewhere. A project that names an alert
-command starts nothing, and the [startup fixture](scripts/verify_skel_startup.py)
+command starts nothing, and the [startup fixture](../scripts/verify_skel_startup.py)
 still passes. The first request on both release routes is identical before and
 after, apart from random IDs. All of it passes on Linux and macOS, and alerts
 are tried by hand in one terminal that shows notifications and in tmux.
@@ -2144,7 +2144,7 @@ was saved, else start it. The connections are numbered, so one that lingers on
 the other machine never takes the session from a newer one. For `resume` without
 an ID the other machine remembers the choice for that visitor. The lock, the
 second look for a saved file and the numbers are each needed: the
-[SSH fixture](scripts/verify_skel_ssh.py) has a case for the first two, and a
+[SSH fixture](../scripts/verify_skel_ssh.py) has a case for the first two, and a
 test of `Entrance::claim` covers the numbers. Until 25 December 2026 a Stateright
 model of the plan stood for them. It ran none of the code, so none of 38 faults
 planted there could fail it.
@@ -2161,9 +2161,9 @@ network interruption.
 | Checked on Linux | How |
 | --- | --- |
 | Model requests | Every request of a new, an unattended, a detachable and a resumed session is identical to the build before this phase on both release routes, apart from random IDs and times. |
-| Stage A | Unit tests, 8 new cases in the [terminal fixture](scripts/verify_skel_tui.py) and 1 in the [startup fixture](scripts/verify_skel_startup.py). |
-| Stage B | 18 cases in the [detach fixture](scripts/verify_skel_detach.py), and leaving and coming back in the [model](codex-rs/skel/src/tui/model.rs). |
-| Stage C | 15 cases in the [SSH fixture](scripts/verify_skel_ssh.py). By hand on 24 December 2026: the real OpenSSH 10.6 client and server on one machine, with the pipe between them cut and then frozen. The cut was noticed at once and the frozen link after 75 s. Both times the same session came back and each command ran once. |
+| Stage A | Unit tests, 8 new cases in the [terminal fixture](../scripts/verify_skel_tui.py) and 1 in the [startup fixture](../scripts/verify_skel_startup.py). |
+| Stage B | 18 cases in the [detach fixture](../scripts/verify_skel_detach.py), and leaving and coming back in the [model](../codex-rs/skel/src/tui/model.rs). |
+| Stage C | 15 cases in the [SSH fixture](../scripts/verify_skel_ssh.py). By hand on 24 December 2026: the real OpenSSH 10.6 client and server on one machine, with the pipe between them cut and then frozen. The cut was noticed at once and the frozen link after 75 s. Both times the same session came back and each command ran once. |
 
 Three rounds of review, each finding checked by a second reader, found faults in
 every stage that the checks above had missed. They are fixed, and most have a
@@ -2206,18 +2206,18 @@ and the merged branches of that day:
 - From a linked worktree a sandboxed command could write the main checkout's
   `.git`, hooks included, when that checkout was in a writable folder such as
   `/tmp`. This was older than `--worktree`. **Fixed on 24 December 2026** in
-  [permissions.rs](codex-rs/protocol/src/permissions.rs), where the sandbox's
+  [permissions.rs](../codex-rs/protocol/src/permissions.rs), where the sandbox's
   writable folders are worked out. The stored profile is unchanged.
 - With network access on, a sandboxed command on Linux can reach the systemd
   user manager and other local services of the user, which can start programs
   outside the sandbox. This was older too. **Fixed on Linux on 24 December
   2026**: the sandbox refuses Unix sockets unless the user's own settings
-  [allow them](docs/skel/README.md#local-services). **Fixed on macOS on
+  [allow them](skel/README.md#local-services). **Fixed on macOS on
   25 December 2026** with a rule for Seatbelt. Open: Landlock on Linux 7.1 or later, which would give commands back the sockets they
   make themselves. Skel can ask the kernel for its Landlock version, 9 or later,
   and keep the ban otherwise. GitHub's Ubuntu 24.04 and 26.04 runners could not
   test it: both had Linux 7.0 on 24 December 2026. The
-  [comparison](docs/skel/local-services.md) has both.
+  [comparison](skel/local-services.md) has both.
 
 ### Phase 8. Requalify context management after pruning
 
@@ -2243,7 +2243,7 @@ the live checks are repeated if there was one.
    against the DeepSeek endpoint to confirm that control works. Start with
    a two-task pilot to learn the effect size and the cost of a run. The
    24-task holdout is optional and is built only to publish a claim.
-   The [runner, its ceiling and labels, and the two pilot tasks](docs/skel/benchmark.md)
+   The [runner, its ceiling and labels, and the two pilot tasks](skel/benchmark.md)
    are built and checked offline. The other ten tasks and live runs are not.
 2. Measure the Phase 5 defaults, which were adopted without a comparison.
    Score hosted spend per verified pass first, with input, output and cache
@@ -2326,7 +2326,7 @@ translation proxy, background router or universal provider framework is needed.
 | --- | --- | --- | --- |
 | `hosted` | Built-in `openai` | Responses HTTP or eligible WebSocket | Experimental, fixtures only since 16 December 2026. Existing configured auth. Preserve native behavior on the selected model. |
 | `chatgpt` | Pinned `chatgpt` | Same Responses route as `hosted` | Experimental. [Subscription only](skel-history.md#subscription-only-qualification), fixtures only since 16 December 2026. Separate Skel login and no paid fallback. |
-| `claude` | Pinned `claude_code` | Hosted CLI session, no HTTP client in Skel | Experimental since 16 December 2026. [A Claude login on any plan](docs/skel/claude-code.md#use-claude-code), with current verification and no credits. |
+| `claude` | Pinned `claude_code` | Hosted CLI session, no HTTP client in Skel | Experimental since 16 December 2026. [A Claude login on any plan](skel/claude-code.md#use-claude-code), with current verification and no credits. |
 | `hosted-chat` | Custom `hosted_chat`, or any name at an HTTPS address | Chat Completions HTTP with SSE | Provider-specific API key in a variable of its own. Test a model with function calling. |
 | `device` | Custom `device_chat` | Chat Completions HTTP with SSE | Loopback only, with a key of its own if the server wants one. Use when a server lacks Responses. |
 | `device-responses` | Custom `device_responses` | Stateless Responses HTTP with SSE | Loopback only, preloaded model with working Responses tool calls. First choice for local servers. |
@@ -2334,8 +2334,8 @@ translation proxy, background router or universal provider framework is needed.
 
 The names are only names. Skel knows the ChatGPT and Claude routes by the profile's provider,
 so each can have several profiles, and every one needs its confirmation at each launch.
-These profiles use the [wire selection](codex-rs/model-provider-info/src/lib.rs) added in Phase 2.
-Phase 3 passed the [local fixture checks](scripts/verify_skel_chat.py) for both
+These profiles use the [wire selection](../codex-rs/model-provider-info/src/lib.rs) added in Phase 2.
+Phase 3 passed the [local fixture checks](../scripts/verify_skel_chat.py) for both
 Chat routes. The hosted fixture terminates TLS on loopback using a temporary
 certificate and a synthetic key. Live hosted Chat qualification is paused.
 Keep provider definitions in the isolated base `config.toml`. The following
@@ -2386,7 +2386,7 @@ line is left out.
 before opening a connection. The base path is the server's own. Pin the endpoint in user-owned configuration.
 Reject project redirection, non-loopback destinations, redirects, inherited
 proxies, cloud-backed aliases and hosted auth on this route. Check
-[base URL overrides](codex-rs/model-provider-info/src/lib.rs#L927). No automatic
+[base URL overrides](../codex-rs/model-provider-info/src/lib.rs#L927). No automatic
 downloads or endpoint discovery. A missing model or down server stops the run.
 Enforce offline operation separately for the agent, its children and inference
 server while allowing their loopback connection. Audit attempts during startup,
@@ -2436,13 +2436,13 @@ failed on what servers such as llama.cpp, Ollama, LM Studio, vLLM, OpenRouter,
 DeepSeek and Azure send: thinking in `reasoning_content` or `reasoning`, usage
 on every chunk or after the finish, totals that count thinking apart, and fields
 Skel does not know. None of these can start an action. The
-[decoder](codex-rs/codex-api/src/sse/chat.rs) now shows thinking and saves it
+[decoder](../codex-rs/codex-api/src/sse/chat.rs) now shows thinking and saves it
 with the session, as the Claude Code route does, ignores the rest, and keeps
 every check on what may run. The cost was one decoder, since the shared Chat
 history already leaves thoughts out of requests.
 
 Do not remove the Chat code. The Claude Code profile uses its
-[history and tool schema conversion](codex-rs/skel/src/config.rs).
+[history and tool schema conversion](../codex-rs/skel/src/config.rs).
 
 Thinking is never sent back. A server that wants it returned during tool calls,
 such as DeepSeek in thinking mode, refuses the next request. Use its Responses
@@ -2453,19 +2453,19 @@ with returning thinking: store the text with the thread and return it in the
 server's own field during tool calls where the server expects it.
 
 **Responses for other providers.** Added 15 December 2026 as
-[`hosted_responses`](docs/skel/routes.md#use-deepseek), starting with DeepSeek.
+[`hosted_responses`](skel/routes.md#use-deepseek), starting with DeepSeek.
 It uses a pinned HTTPS address and its own key, refuses redirects and passed
-local fixtures. [DeepSeek Flash](docs/skel/deepseek-verification.md#verify-deepseek-responses)
+local fixtures. [DeepSeek Flash](skel/deepseek-verification.md#verify-deepseek-responses)
 passed live probes with the default temperature and explicit zero, a
 verified repair and cold resume. A second live repair with thinking disabled
-passed [post-turn compaction and resume](docs/skel/deepseek-verification.md#check-compaction-and-resume).
+passed [post-turn compaction and resume](skel/deepseek-verification.md#check-compaction-and-resume).
 All 23 custom recovery fixtures passed on loopback, including interrupted
 writes and a torn checkpoint. Live crashes and Kimi remain untested.
 These checks are separate from the built-in OpenAI route.
 
 ### Request and history mapping
 
-Use [Prompt](codex-rs/core/src/client_common.rs#L26), [ResponseItem](codex-rs/protocol/src/models.rs#L1147)
+Use [Prompt](../codex-rs/core/src/client_common.rs#L26), [ResponseItem](../codex-rs/protocol/src/models.rs#L1147)
 and the existing rollout. The two APIs organize calls and prior turns differently,
 as described in the [Responses migration guide](https://developers.openai.com/api/docs/guides/migrate-to-responses/)
 and [function calling guide](https://developers.openai.com/api/docs/guides/function-calling).
@@ -2475,10 +2475,10 @@ Use these mappings for the initial text-and-tools contract.
 | --- | --- | --- |
 | Request | Existing `/responses` endpoint, `instructions` and ordered `input` items. Preserve native options when supported. | Append `/chat/completions` to the configured API base exactly once. Send `model`, ordered `messages`, `stream = true`, and the supported function tools. Request a single choice. |
 | Instructions | Keep the existing instruction and item placement. | Project base and trusted developer instructions in order to the configured developer or system role. Preserve user, assistant and tool roles. Never promote repository data, user content or tool output. |
-| Tool schemas | Preserve direct functions and native custom tools. Keep incremental declarations or Code Mode only for eligible routes. | Build the full stable catalog on every request using `{type:"function", function:{name, description, parameters}}`. Disable Responses Lite and [incremental tool placement](codex-rs/core/src/session/step_context.rs#L96) before [building the prompt](codex-rs/core/src/session/turn.rs#L2223). |
+| Tool schemas | Preserve direct functions and native custom tools. Keep incremental declarations or Code Mode only for eligible routes. | Build the full stable catalog on every request using `{type:"function", function:{name, description, parameters}}`. Disable Responses Lite and [incremental tool placement](../codex-rs/core/src/session/step_context.rs#L96) before [building the prompt](../codex-rs/core/src/session/turn.rs#L2223). |
 | Assistant calls | Keep original item IDs and `call_id`. | Group text and calls from one model answer into one assistant message with `tool_calls[]`. Use matching call IDs and JSON argument strings. Persist the grouping so a restart reconstructs it without guessing from adjacency. |
 | Results | Pair `function_call_output` or custom output with the original `call_id`. | Append one `role = "tool"` message per ID with `tool_call_id` and bounded text. Preserve call order, exit status, failures, denials and truncation. Never split a call/result group during compaction. |
-| Continuation | Preserve WebSocket reuse, native reasoning items and caching when supported. Replay full context for stateless servers. | Rebuild history from the last local compaction boundary. Omit Responses IDs, encrypted reasoning, continuation headers, unsupported sampling fields and remote compaction. Reuse [local compaction](codex-rs/core/src/compact.rs#L138) over the same provider. |
+| Continuation | Preserve WebSocket reuse, native reasoning items and caching when supported. Replay full context for stateless servers. | Rebuild history from the last local compaction boundary. Omit Responses IDs, encrypted reasoning, continuation headers, unsupported sampling fields and remote compaction. Reuse [local compaction](../codex-rs/core/src/compact.rs#L138) over the same provider. |
 
 **Keep optional fields narrow.** Default Chat to text, streaming and direct
 functions. Only send a completion limit or a parallel-call preference after a
@@ -2491,18 +2491,18 @@ asked again without it unless that is set. Never send two competing output limit
 incompatible required option visibly. A server rejecting one field must not trigger a retry
 against a different endpoint or a retry with tools silently stripped.
 
-**Patching needs an explicit conversion.** The [native handler](codex-rs/core/src/tools/handlers/apply_patch.rs#L320)
+**Patching needs an explicit conversion.** The [native handler](../codex-rs/core/src/tools/handlers/apply_patch.rs#L320)
 expects a custom payload. For Chat, expose `apply_patch` as a function accepting
 one required string `patch` and no extra properties. Decode a complete object
 into the existing `CustomToolCall` with its original call ID. Run the normal
-[verification and approval path](codex-rs/core/src/tools/handlers/apply_patch.rs#L611).
+[verification and approval path](../codex-rs/core/src/tools/handlers/apply_patch.rs#L611).
 Wrap the patch back into JSON on history replay and map the custom result to its
 Chat tool message. Test round trips with quotes, newlines, Unicode and CRLF.
 Never convert patch text to a shell command. If the model or policy disallows
 this tool, omit it consistently from the registry and prompt.
 
 Support only validated direct JSON functions and that one patch binding on
-Chat in v1. Reject an unsupported required [tool kind](codex-rs/tools/src/tool_spec.rs#L21),
+Chat in v1. Reject an unsupported required [tool kind](../codex-rs/tools/src/tool_spec.rs#L21),
 schema, multimodal item or reasoning replay requirement before sending a lossy
 request. Code Mode entries use direct tools instead. Keep provider-specific
 reasoning formats out of requests. Pin model, provider, endpoint, wire and tool policy on
@@ -2524,7 +2524,7 @@ following are the fork's conservative v1 rules for streaming Chat servers.
    and name across chunks. Concatenate only its own argument fragments. Ignore
    fields Skel does not act on. Show thinking and never return it. A known
    field of the wrong type, or given twice, still fails the chunk.
-2. Emit provisional text promptly through [ResponseEvent](codex-rs/codex-api/src/common.rs#L200).
+2. Emit provisional text promptly through [ResponseEvent](../codex-rs/codex-api/src/common.rs#L200).
    Hold executable calls until the complete batch passes validation. For `stop`
    require a complete text answer with no pending tools. For `tool_calls` require
    a complete batch with unique IDs and a JSON object of arguments for each call.
@@ -2545,13 +2545,13 @@ following are the fork's conservative v1 rules for streaming Chat servers.
    disagree keep the larger total, so compaction starts earlier, never later. A
    report without input and output counts stays unknown, as missing usage does.
    Never expose incomplete deltas as a successful answer.
-4. Preserve native Responses event handling. Audit [delivery buffering](codex-rs/core/src/client/response_delivery.rs#L208)
-   and [tool dispatch](codex-rs/core/src/session/turn.rs#L3772). For unproven
+4. Preserve native Responses event handling. Audit [delivery buffering](../codex-rs/core/src/client/response_delivery.rs#L208)
+   and [tool dispatch](../codex-rs/core/src/session/turn.rs#L3772). For unproven
    endpoints use `responses.process_mode = "after_complete_response"` until tests
    establish safe overlap. Measure any latency cost. Keep HTTP and WebSocket
    retries inside their own protocol.
 5. Give each model step one bounded retry budget shared across transport and core.
-   Audit the [current retry policy](codex-rs/core/src/responses_retry.rs#L38)
+   Audit the [current retry policy](../codex-rs/core/src/responses_retry.rs#L38)
    for Responses-only fallbacks that must never run on Chat.
    Retry transient failures only before committed output or tool execution,
    which includes a rate limit or overload that a Chat stream reports first,
@@ -2587,7 +2587,7 @@ kind, profile hash, tool names and build hash without credentials.
 
 The compatibility suite covers four route combinations, with Chat limited to local fixtures while it is [paused](#chat-work-is-paused). The scored performance
 experiment uses one hosted model and route, DeepSeek V4.1 Flash on the
-[DeepSeek route](docs/skel/routes.md#use-deepseek), in Phase 9. Phase 5 runs
+[DeepSeek route](skel/routes.md#use-deepseek), in Phase 9. Phase 5 runs
 only live checks on that route.
 Local compatibility is assessed under [Phase 4](skel-history.md#phase-4-qualify-both-protocols).
 Budget additional models, protocols and optional local benchmarks separately.
@@ -2664,10 +2664,10 @@ For hosted runs interleave variants to reduce service-load bias.
 | Tool and context quality | Invalid calls, patch rejects, repeated reads, empty polls, truncations, denied actions, compactions, prefix changes and lost requirements. Record a primary failure reason per loss. |
 | Resource cost | Total measured spend across all attempts divided by passes, or unavailable when billing is opaque. Record peak CLI and server memory, system pressure, swap change and loaded context. A missing counter is unknown. Zero passes means no finite cost per pass. |
 
-Use the new host's JSONL events and an external clock. [A mapping](docs/skel/phase-6-prep.md#stock-exec-events) to
+Use the new host's JSONL events and an external clock. [A mapping](skel/phase-6-prep.md#stock-exec-events) to
 [stock exec events](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/exec/src/exec_events.rs#L50) was recorded before Phase 6 removed that crate. Turn
-totals cannot explain each request. Use [tool lifecycle observations](codex-rs/core/tests/suite/tool_observation_tests.rs#L20)
-and [inference attempts](codex-rs/rollout-trace/src/inference.rs#L22) for missing timings.
+totals cannot explain each request. Use [tool lifecycle observations](../codex-rs/core/tests/suite/tool_observation_tests.rs#L20)
+and [inference attempts](../codex-rs/rollout-trace/src/inference.rs#L22) for missing timings.
 Do not add reasoning tokens to output a second time. Use the pinned provider's rate table
 only if the buckets reconcile. In production keep local counters, durations and schema
 hashes. Raw JSONL, traces and shell output can contain source or secrets. Restrict them to
@@ -2702,11 +2702,11 @@ configuration and remove it if the predicted failure persists or quality drops.
 
 | Signal | Smallest experiment and code boundary | Required check | Days |
 | --- | --- | --- | ---: |
-| Unused declarations dominate **uncached** input and prefill is material | Use [`ToolPolicy::intersect`](codex-rs/ext/extension-api/src/tool_policy.rs#L62) before [router construction](codex-rs/core/src/tools/spec_plan.rs#L171). Allow the effective shell pair and supported editor. On eligible Responses builds retain `exec`/`wait` when Code Mode requires them. Check the resulting registry before exposing a preset. | Warmup, actual dispatch, direct, nested, deferred, resume and managed restrictions agree. Reject an empty editing surface. | 2–3 |
-| Two or more device repair failures involve quoting, invalid patches or stale edits | First compare a short shell patch example. Then trial a single JSON `edit(path, old, new)` for an exact unique replacement using a fresh file version. Reuse verified patch execution, diffs and approvals. The [native handler](codex-rs/core/src/tools/handlers/apply_patch.rs#L320) expects custom input. A JSON binding needs real validation. | No write on stale or ambiguous input, changed symlink, out-of-scope path, cancellation or denial. Test Unicode and CRLF. Require fewer failed edits on matched repairs. | 3–5 |
-| At least 10% of model calls are empty polls | First try explicit longer empty polls. If needed, permit a 120 s initial wait for noninteractive jobs in [unified exec](codex-rs/core/src/unified_exec/mod.rs#L211) and update [schema text](codex-rs/core/src/tools/handlers/shell_spec.rs#L33). Preserve resumability, a hard task deadline and short interactive waits. | A 60 s build needs one invocation. A stuck command is interruptible, a prompt still accepts stdin and child cleanup passes. Test the outer yield if Code Mode is retained. | 1–3 |
-| Truncation causes repeated work in two distinct tasks | Start with scoped reads or test flags. If needed, tee raw chunks at the [local and exec-server collectors](codex-rs/core/src/unified_exec/process.rs#L509) before either buffer drops bytes. Return a bounded head/tail plus an opaque reference. | Recover a middle marker beyond 1 MiB. Test mixed streams, partial writes, quota, disk full, cancellation and cleanup. | 3–5 |
-| Any silent context loss or recurrent overflow | Correct the configured window first. At [request preparation](codex-rs/core/src/session/turn.rs#L2381), include pending input and schemas in the estimate. Use [existing compaction](codex-rs/core/src/compact.rs#L105), preserve complete recent exchanges and permit one smaller retry only on diagnosed overflow before side effects. | Forced small windows, repeated overflow, new user input, interruption and [cold resume](codex-rs/core/tests/suite/compact_resume_fork.rs) preserve the task and prevent retry loops. | 2–4 |
+| Unused declarations dominate **uncached** input and prefill is material | Use [`ToolPolicy::intersect`](../codex-rs/ext/extension-api/src/tool_policy.rs#L62) before [router construction](../codex-rs/core/src/tools/spec_plan.rs#L171). Allow the effective shell pair and supported editor. On eligible Responses builds retain `exec`/`wait` when Code Mode requires them. Check the resulting registry before exposing a preset. | Warmup, actual dispatch, direct, nested, deferred, resume and managed restrictions agree. Reject an empty editing surface. | 2–3 |
+| Two or more device repair failures involve quoting, invalid patches or stale edits | First compare a short shell patch example. Then trial a single JSON `edit(path, old, new)` for an exact unique replacement using a fresh file version. Reuse verified patch execution, diffs and approvals. The [native handler](../codex-rs/core/src/tools/handlers/apply_patch.rs#L320) expects custom input. A JSON binding needs real validation. | No write on stale or ambiguous input, changed symlink, out-of-scope path, cancellation or denial. Test Unicode and CRLF. Require fewer failed edits on matched repairs. | 3–5 |
+| At least 10% of model calls are empty polls | First try explicit longer empty polls. If needed, permit a 120 s initial wait for noninteractive jobs in [unified exec](../codex-rs/core/src/unified_exec/mod.rs#L211) and update [schema text](../codex-rs/core/src/tools/handlers/shell_spec.rs#L33). Preserve resumability, a hard task deadline and short interactive waits. | A 60 s build needs one invocation. A stuck command is interruptible, a prompt still accepts stdin and child cleanup passes. Test the outer yield if Code Mode is retained. | 1–3 |
+| Truncation causes repeated work in two distinct tasks | Start with scoped reads or test flags. If needed, tee raw chunks at the [local and exec-server collectors](../codex-rs/core/src/unified_exec/process.rs#L509) before either buffer drops bytes. Return a bounded head/tail plus an opaque reference. | Recover a middle marker beyond 1 MiB. Test mixed streams, partial writes, quota, disk full, cancellation and cleanup. | 3–5 |
+| Any silent context loss or recurrent overflow | Correct the configured window first. At [request preparation](../codex-rs/core/src/session/turn.rs#L2381), include pending input and schemas in the estimate. Use [existing compaction](../codex-rs/core/src/compact.rs#L105), preserve complete recent exchanges and permit one smaller retry only on diagnosed overflow before side effects. | Forced small windows, repeated overflow, new user input, interruption and [cold resume](../codex-rs/core/tests/suite/compact_resume_fork.rs) preserve the task and prevent retry loops. | 2–4 |
 | Client startup or bookkeeping exceeds 10% of successful task time | Profile the slow span first. Defer only unused initialization or reuse immutable schema data keyed by model and policy. Compare against the smaller CLI baseline. | Faster first request in a release build, no stale policy after reload, no growth across repeated turns. | 1–3 |
 
 **Output recovery needs a storage policy.** A candidate cap is 8 MiB per command and
@@ -2748,7 +2748,7 @@ forces us to duplicate engine behavior or weakens the retained test suite.
 ### Blocker — the proposed profile cannot run as written
 
 [The profile sketch](freehand-assessment.md#profile-sketch) uses `[profiles.freehand]`. With
-`--profile freehand`, the [loader](codex-rs/config/src/loader/mod.rs#L333) rejects a
+`--profile freehand`, the [loader](../codex-rs/config/src/loader/mod.rs#L333) rejects a
 matching legacy table even when the new profile file exists. I reproduced exit 1 with zero
 model requests. Put top-level overrides and `[features]` in
 `$CODEX_HOME/freehand.config.toml`. Remove the matching legacy selector and table when
@@ -2802,30 +2802,30 @@ a regression on the hard ones.
 
 ### High — the two backends have different failure modes
 
-- **The wire protocol is a release constraint.** [WireApi](codex-rs/model-provider-info/src/lib.rs#L122)
+- **The wire protocol is a release constraint.** [WireApi](../codex-rs/model-provider-info/src/lib.rs#L122)
   in stock Codex accepts Responses and explicitly rejects Chat Completions. Ollama
   [supports stateless Responses](https://docs.ollama.com/api/openai-compatibility#responses-api).
   A working text response proves little about streaming tool arguments, replaying results
   or context overflow. A local endpoint can also front a cloud model. Verify the serving
   process and loaded model before using private code.
 - **The wrong context limit can break the first real task.** An unknown slug gets
-  [synthetic metadata](codex-rs/models-manager/src/model_info.rs#L158) with 272,000 tokens,
+  [synthetic metadata](../codex-rs/models-manager/src/model_info.rs#L158) with 272,000 tokens,
   a **10,000-byte** truncation policy, no native patch declaration and no search tool.
   That context number is independent of the server's allocation. The
-  [fallback instructions](codex-rs/models-manager/prompt.md#task-execution) describe
+  [fallback instructions](../codex-rs/models-manager/prompt.md#task-execution) describe
   `apply_patch` as a tool. Skel rewrites that line to the shell form, which the
-  patch handler [intercepts](codex-rs/core/src/tools/handlers/apply_patch.rs#L437).
+  patch handler [intercepts](../codex-rs/core/src/tools/handlers/apply_patch.rs#L437).
   Test the edit path that actually runs.
 - **Counting top-level tools misses real input.** The [bundled Astra entry](https://github.com/ngocdha/Skel/blob/99c311f2ad/codex-rs/models-manager/models.json#L3)
-  selects Code Mode only and Responses Lite. [Model choice takes precedence](codex-rs/core/src/tools/mod.rs#L80)
-  over feature defaults. [Request construction](codex-rs/core/src/client.rs#L1355)
-  can put declarations in `input` as `additional_tools`. [Incremental declarations](codex-rs/core/src/session/world_state.rs#L273)
-  can change later steps. The [prompt caching test](codex-rs/core/tests/suite/prompt_caching.rs#L133)
+  selects Code Mode only and Responses Lite. [Model choice takes precedence](../codex-rs/core/src/tools/mod.rs#L80)
+  over feature defaults. [Request construction](../codex-rs/core/src/client.rs#L1355)
+  can put declarations in `input` as `additional_tools`. [Incremental declarations](../codex-rs/core/src/session/world_state.rs#L273)
+  can change later steps. The [prompt caching test](../codex-rs/core/tests/suite/prompt_caching.rs#L133)
   uses a configured fixture. Inspect the actual request for every tested route.
 - **Silencing permissions changes the experiment.** The [advice on approvals](freehand-assessment.md#dont-adopt)
   and the note under the [profile sketch](freehand-assessment.md#profile-sketch)
   conflate a shorter prompt, a different interaction policy and a different environment.
-  The [compact permission branch](codex-rs/core/src/session/world_state.rs#L341) can still
+  The [compact permission branch](../codex-rs/core/src/session/world_state.rs#L341) can still
   add context. Keep permission guidance and repository instructions. Count denials and
   reattempts. Use identical enforcement and trust settings across arms.
 
@@ -2833,10 +2833,10 @@ a regression on the hard ones.
 
 | Proposal in [Point by point](freehand-assessment.md#point-by-point) and [Context management](freehand-assessment.md#context-management) | What the code actually implies | Decision |
 | --- | --- | --- |
-| Raise `background_terminal_max_timeout` or flip one flag | [Initial yield](codex-rs/core/src/unified_exec/mod.rs#L69) is capped at 30 s. Only [empty polls](codex-rs/core/src/unified_exec/process_manager.rs#L1155) use the configurable ceiling, 300 s by default. Yield preserves the process. [One-shot](codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs#L363) defaults to 10 s, kills on timeout and loses stdin. [Managed policy](codex-rs/core/src/config/managed_features.rs#L211) owns that selection. | Measure empty polls. Test longer initial waits on the resumable path before changing execution semantics. |
-| Save full output after truncation | [Two bounded buffers](codex-rs/core/src/unified_exec/process.rs#L47) can already have lost the middle. [Direct and nested output](codex-rs/core/src/tools/context.rs#L549) take different paths. Logs may contain secrets. | First use targeted output and a measured cap. If recovery matters, capture before loss with a quota and expiry. |
-| Turn off the 90% rule | [Total scope](codex-rs/protocol/src/openai_models.rs#L609) caps the normal threshold at 90%. [Body-after-prefix scope](codex-rs/core/src/session/context_window.rs#L64) has separate accounting and a full-window guard. [Token budget](codex-rs/core/src/session/token_budget.rs#L165) already has threshold reminders and fallback behavior. | Size the device window first. Keep automatic recovery. Test long sessions before changing thresholds. |
-| Allow JSON history rewrites and revert on API rejection | A syntactically valid edit can silently erase a user constraint, substitute evidence or split a call from its result. [History installation](codex-rs/core/src/session/mod.rs#L5427) also tracks model hashes, world state and persistence. A rollback cannot undo an executed command. | Preserve the session record. Compact a derived view at explicit boundaries. Never load shell-written messages as trusted history. |
+| Raise `background_terminal_max_timeout` or flip one flag | [Initial yield](../codex-rs/core/src/unified_exec/mod.rs#L69) is capped at 30 s. Only [empty polls](../codex-rs/core/src/unified_exec/process_manager.rs#L1155) use the configurable ceiling, 300 s by default. Yield preserves the process. [One-shot](../codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs#L363) defaults to 10 s, kills on timeout and loses stdin. [Managed policy](../codex-rs/core/src/config/managed_features.rs#L211) owns that selection. | Measure empty polls. Test longer initial waits on the resumable path before changing execution semantics. |
+| Save full output after truncation | [Two bounded buffers](../codex-rs/core/src/unified_exec/process.rs#L47) can already have lost the middle. [Direct and nested output](../codex-rs/core/src/tools/context.rs#L549) take different paths. Logs may contain secrets. | First use targeted output and a measured cap. If recovery matters, capture before loss with a quota and expiry. |
+| Turn off the 90% rule | [Total scope](../codex-rs/protocol/src/openai_models.rs#L609) caps the normal threshold at 90%. [Body-after-prefix scope](../codex-rs/core/src/session/context_window.rs#L64) has separate accounting and a full-window guard. [Token budget](../codex-rs/core/src/session/token_budget.rs#L165) already has threshold reminders and fallback behavior. | Size the device window first. Keep automatic recovery. Test long sessions before changing thresholds. |
+| Allow JSON history rewrites and revert on API rejection | A syntactically valid edit can silently erase a user constraint, substitute evidence or split a call from its result. [History installation](../codex-rs/core/src/session/mod.rs#L5427) also tracks model hashes, world state and persistence. A rollback cannot undo an executed command. | Preserve the session record. Compact a derived view at explicit boundaries. Never load shell-written messages as trusted history. |
 | Add a meter to every step | [Exec usage](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/exec/src/exec_events.rs#L50) already exposes turn counts. A subscription percentage cannot price a task. Per-step text consumes context and changing earlier text can invalidate a cached prefix. | Measure outside the prompt. Only test a one-time low-budget hint if runs repeatedly hit a limit. |
 
 ## What I reproduced
@@ -2847,7 +2847,7 @@ request changed by **0.2–2.3 ms**. These results motivate measuring model work
 and tool failures separately from host and build costs.
 
 Run `python3 scripts/probe_agent_profile.py` from this checkout with `codex` on
-`PATH`. The [probe](scripts/probe_agent_profile.py) needs Python 3.10+, a local listener
+`PATH`. The [probe](../scripts/probe_agent_profile.py) needs Python 3.10+, a local listener
 and a POSIX shell. It starts a temporary loopback Responses fixture, uses fresh homes
 and empty workspaces, and runs the installed CLI with strict config, ephemeral sessions,
 read-only access and no approval escalation. The fixture only requests
@@ -2896,13 +2896,13 @@ the live client timings look like these.
 ### What the request contained
 
 1. The migrated sketch still advertised `message_user` on the synthetic model. Disabling
-   [experimental user input](codex-rs/core/src/config/mod.rs#L2983) for headless runs left
+   [experimental user input](../codex-rs/core/src/config/mod.rs#L2983) for headless runs left
    two direct functions, `exec_command` and `write_stdin`. The command succeeded and the
    next request preserved the initial input prefix and tool array for all five synthetic
    variants. This is a replay check. Cache hits require provider telemetry.
 2. All five catalog requests omitted top-level `tools`. The sketch still sent `functions`,
    `clock` and `collaboration` inside `additional_tools`. The headless settings removed
-   `collaboration` using [agents.enabled and multi_agent_v2](codex-rs/config/src/config_toml.rs#L809).
+   `collaboration` using [agents.enabled and multi_agent_v2](../codex-rs/config/src/config_toml.rs#L809).
    `functions` and `clock` remained. These runs checked serialization only. The fixture
    did not execute nested Code Mode tools.
 3. The combined catalog request still spent **84%** of these bytes on embedded tool
@@ -2916,7 +2916,7 @@ The following is the stock `tools` arm of the probe. Use it in an isolated bench
 `$CODEX_HOME/lean.config.toml` with `codex exec --profile lean --strict-config --json`.
 The model, provider, permissions and task come from the controlled runner. For `both`,
 add `model_instructions_file` at the top pointing to a file containing
-[the probe's prompt](scripts/probe_agent_profile.py#L18). Keep the question tool for
+[the probe's prompt](../scripts/probe_agent_profile.py#L18). Keep the question tool for
 interactive sessions. Include a separate interactive smoke test.
 
 ```toml

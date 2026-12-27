@@ -2,7 +2,7 @@
 
 `skel-desktop` shows a Skel session in a window on Linux. It only draws. The work is done by
 `skel --window`, which it starts for each session and which ends with it. The
-[plan](../../skel-plan.md#desktop-window) has the decision and the protocol's rules.
+[plan](../skel-plan.md#desktop-window) has the decision and the protocol's rules.
 
 ## Install
 

@@ -1,7 +1,7 @@
 # Skel tool journal recovery review
 
-This review covers [Phase 4, step 2](../../skel-history.md#phase-4-qualify-both-protocols),
-[stream recovery, item 5](../../skel-plan.md#stream-completion-and-recovery) and
+This review covers [Phase 4, step 2](../skel-history.md#phase-4-qualify-both-protocols),
+[stream recovery, item 5](../skel-plan.md#stream-completion-and-recovery) and
 the [interruption](sessions.md#after-an-interrupted-command) and
 [compaction](context.md#when-the-context-fills) guarantees. The initial review at
 `48e041cf8d` found two gaps. Compaction silently discarded an invalid group
