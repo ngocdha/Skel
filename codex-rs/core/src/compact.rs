@@ -81,6 +81,7 @@ use codex_rollout_trace::InferenceTraceContext;
 use codex_user_input::LocalImagePreparation;
 use codex_user_input::ResolvedUserInput;
 use codex_utils_output_truncation::approx_token_count;
+use codex_utils_output_truncation::recut_lines_head_tail;
 use tracing::error;
 use tracing::warn;
 
@@ -715,10 +716,71 @@ fn fit_summary_view(
     }
     let mut view = build(/*extras*/ None)?;
     let cut = match limits {
-        Some(limits) => cut_to_fit(&mut view, limits, base_instructions, audio_durations),
+        Some(limits) => {
+            cut_to_fit(&mut view, limits, base_instructions, audio_durations).or_else(|| {
+                cut_summary_to_fit(&mut view, limits, base_instructions, audio_durations)
+                    .then_some(true)
+            })
+        }
         None => Some(false),
     };
     Ok(cut.map(|cut| (view, cut)))
+}
+
+/// What is left of a summary that is cut to fit, at the least. Under this the
+/// cut would leave too little to continue from, and the turn ends as before.
+const CUT_SUMMARY_MIN_BYTES: usize = 1_024;
+
+/// Tokens freed beyond the overshoot, for the marker that the cut itself adds.
+const CUT_SUMMARY_MARGIN_TOKENS: usize = 48;
+
+/// Cut the new summary of `view`, head and tail, if that alone brings the view
+/// under 90% of the trigger. Returns whether the view now fits.
+///
+/// Beside user messages that nearly fill a small window, a longer summary can
+/// put the view a few hundred tokens over, and the turn would end with a good
+/// summary in hand. A shorter summary is worth more than none.
+fn cut_summary_to_fit(
+    view: &mut [ResponseItemEnvelope],
+    limits: ShrinkLimits,
+    base_instructions: &BaseInstructions,
+    audio_durations: &FileAudioDurations,
+) -> bool {
+    let estimate = estimate_view(view, base_instructions, audio_durations);
+    let Some(over) = usize::try_from(estimate.saturating_sub(limits.stop))
+        .ok()
+        .filter(|over| *over > 0)
+    else {
+        return estimate <= limits.stop;
+    };
+    let Some(position) = view
+        .iter()
+        .rposition(|envelope| is_summary_item(&envelope.item))
+    else {
+        return false;
+    };
+    let ResponseItem::Message { content, .. } = &mut view[position].item else {
+        return false;
+    };
+    let Some(ContentItem::InputText { text }) = content.first_mut() else {
+        return false;
+    };
+    let Some(summary) = text
+        .strip_prefix(SUMMARY_PREFIX)
+        .and_then(|rest| rest.strip_prefix('\n'))
+    else {
+        return false;
+    };
+    // Four bytes a token, as the estimate counts them.
+    let freed = over
+        .saturating_add(CUT_SUMMARY_MARGIN_TOKENS)
+        .saturating_mul(4);
+    let keep = summary.len().saturating_sub(freed);
+    if keep < CUT_SUMMARY_MIN_BYTES {
+        return false;
+    }
+    *text = format!("{SUMMARY_PREFIX}\n{}", recut_lines_head_tail(summary, keep));
+    estimate_view(view, base_instructions, audio_durations) <= limits.stop
 }
 
 /// End a pass that has no view to install.

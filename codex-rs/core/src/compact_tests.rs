@@ -1388,5 +1388,80 @@ fn checkpoint_refuses_a_bad_start_or_an_incomplete_step() {
     assert!(build(&broken, 0).contains("uncertain tool outcome"));
 }
 
+fn summary_view(body: &str) -> Vec<ResponseItemEnvelope> {
+    let mut view = annotated(vec![user_message(&"paste ".repeat(4_000))]);
+    view.push(ResponseItemEnvelope::new(ContextualUserFragment::into(
+        CompactionSummary::new(format!("{SUMMARY_PREFIX}\n{body}")),
+    )));
+    view
+}
+
+fn summary_text(view: &[ResponseItemEnvelope]) -> String {
+    let ResponseItem::Message { content, .. } = &view[1].item else {
+        panic!("the summary is a message");
+    };
+    content_items_to_text(content).unwrap_or_default()
+}
+
+#[test]
+fn a_summary_that_puts_the_view_over_the_stop_is_cut_to_fit() {
+    let base = BaseInstructions {
+        text: String::new(),
+        provenance: None,
+    };
+    let audio = FileAudioDurations::default();
+    let body: String = (0..200)
+        .map(|line| format!("- fact {line} of the summary, with some words\n"))
+        .collect();
+    let mut view = summary_view(&body);
+    let estimate = estimate_view(&view, &base, &audio);
+    // Three hundred tokens over the stop, as a longer summary beside two pastes.
+    let limits = ShrinkLimits {
+        mark: estimate / 2,
+        stop: estimate - 300,
+        group_floor: 0,
+    };
+
+    assert!(cut_summary_to_fit(&mut view, limits, &base, &audio));
+
+    assert!(estimate_view(&view, &base, &audio) <= limits.stop);
+    let text = summary_text(&view);
+    // It is still told from a user's message, and keeps its start and its end.
+    assert!(is_summary_message(&text));
+    assert!(text.contains("- fact 0 of") && text.contains("- fact 199 of"));
+    assert!(text.matches("- fact ").count() < 200);
+}
+
+#[test]
+fn a_summary_is_not_cut_below_its_floor_or_without_need() {
+    let base = BaseInstructions {
+        text: String::new(),
+        provenance: None,
+    };
+    let audio = FileAudioDurations::default();
+    let body = "- one short fact\n".repeat(80);
+    let mut view = summary_view(&body);
+    let before = view.clone();
+    let estimate = estimate_view(&view, &base, &audio);
+
+    // Too little would be left: the pass ends as it did before.
+    let over = ShrinkLimits {
+        mark: estimate / 2,
+        stop: estimate - 300,
+        group_floor: 0,
+    };
+    assert!(!cut_summary_to_fit(&mut view, over, &base, &audio));
+    assert_eq!(view, before);
+
+    // A view that fits is left alone.
+    let fits = ShrinkLimits {
+        mark: estimate / 2,
+        stop: estimate,
+        group_floor: 0,
+    };
+    assert!(cut_summary_to_fit(&mut view, fits, &base, &audio));
+    assert_eq!(view, before);
+}
+
 #[path = "compact_retention_tests.rs"]
 mod retention;
