@@ -2004,19 +2004,24 @@ fn unreadable_glob_traversal_errors_fail_closed() {
     }
 }
 
-/// Expands `root/**/.env` and calls `on_poll` with 0 for the pattern and then a running
-/// number before the scan handles each entry or error. Returns the number of calls too.
+/// Expands `.env` under each root and calls `on_poll` with a running number, first for each
+/// pattern and then before the scan handles each entry or error. Returns the number of
+/// calls too.
 fn expand_with_polls(
-    root: &Path,
+    roots: &[&Path],
     on_poll: impl Fn(usize) + Sync,
 ) -> (Result<Vec<AbsolutePathBuf>>, usize) {
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
 
     let polls = AtomicUsize::new(0);
+    let patterns: Vec<_> = roots
+        .iter()
+        .map(|root| format!("{}/**/.env", root.display()))
+        .collect();
     let result = expand_globs(
-        &[format!("{}/**/.env", root.display())],
-        root,
+        &patterns,
+        roots[0],
         /*max_depth*/ None,
         MountPlanning::Reuse {
             previous: None,
@@ -2052,13 +2057,13 @@ fn unreadable_glob_permission_errors_are_not_retried() {
     let denied = temp.path().join("denied");
     fs::create_dir(&denied).expect("create denied directory");
     fs::set_permissions(&denied, fs::Permissions::from_mode(0o0)).expect("deny traversal");
-    let (result, polls) = expand_with_polls(temp.path(), |_| {});
+    let (result, polls) = expand_with_polls(&[temp.path()], |_| {});
     fs::set_permissions(&denied, fs::Permissions::from_mode(0o700)).expect("restore traversal");
 
     let error = result.expect_err("incomplete scans must fail").to_string();
     assert!(error.contains(&io::Error::from_raw_os_error(libc::EACCES).to_string()));
-    // The pattern, then one walk: the root, the directory and its error.
-    assert_eq!(polls, 1 + 3);
+    // One scan: the pattern, the root, the directory and its error.
+    assert_eq!(polls, 4);
 }
 
 #[test]
@@ -2072,17 +2077,61 @@ fn unreadable_glob_scan_masks_a_directory_renamed_during_the_scan() {
     fs::create_dir(&listed).expect("create directory");
     fs::write(listed.join(".env"), "secret").expect("write secret");
 
-    let (result, _) = expand_with_polls(temp.path(), |poll| {
-        // The first walk has listed the root.
+    let (result, _) = expand_with_polls(&[temp.path()], |poll| {
+        // The first scan has listed the root.
         if poll == 1 {
             fs::rename(&listed, &renamed).expect("rename directory");
         }
     });
 
     assert_eq!(
-        result.expect("the second walk is complete"),
+        result.expect("the second scan is complete"),
         vec![AbsolutePathBuf::from_absolute_path_checked(renamed.join(".env")).expect("absolute")]
     );
+}
+
+#[test]
+fn unreadable_glob_scan_masks_a_directory_renamed_into_a_root_already_scanned() {
+    if !walks_in_parallel() {
+        return;
+    }
+    let temp = TempDir::new().expect("temp dir");
+    let (first, second) = (temp.path().join("first"), temp.path().join("second"));
+    let (listed, renamed) = (second.join("listed"), first.join("renamed"));
+    fs::create_dir(&first).expect("create first root");
+    fs::create_dir_all(&listed).expect("create directory");
+    fs::write(listed.join(".env"), "secret").expect("write secret");
+
+    let (result, _) = expand_with_polls(&[&first, &second], |poll| {
+        // Two patterns and the empty first root come before the second root, now listed.
+        if poll == 3 {
+            fs::rename(&listed, &renamed).expect("rename directory");
+        }
+    });
+
+    assert_eq!(
+        result.expect("the second scan is complete"),
+        vec![AbsolutePathBuf::from_absolute_path_checked(renamed.join(".env")).expect("absolute")]
+    );
+}
+
+#[test]
+fn unreadable_glob_scan_survives_a_search_root_that_vanishes() {
+    if !walks_in_parallel() {
+        return;
+    }
+    let temp = TempDir::new().expect("temp dir");
+    let root = temp.path().join("build");
+    fs::create_dir_all(root.join("obj")).expect("create root");
+
+    let (result, _) = expand_with_polls(&[&root], |poll| {
+        // The first scan has listed the root.
+        if poll == 1 {
+            fs::remove_dir_all(&root).expect("remove root");
+        }
+    });
+
+    assert_eq!(result.expect("an absent root has no matches"), vec![]);
 }
 
 #[test]
@@ -2093,8 +2142,8 @@ fn unreadable_glob_scan_fails_closed_when_directories_keep_vanishing() {
     let temp = TempDir::new().expect("temp dir");
     let listed = temp.path().join("listed");
 
-    // The pattern, then for each walk the root, the directory and its error.
-    let (result, polls) = expand_with_polls(temp.path(), |poll| match poll % 3 {
+    // For each scan the pattern, the root, the directory and its error.
+    let (result, polls) = expand_with_polls(&[temp.path()], |poll| match poll % 4 {
         0 => fs::create_dir(&listed).expect("create directory"),
         1 => fs::remove_dir(&listed).expect("remove directory"),
         _ => {}
@@ -2103,7 +2152,7 @@ fn unreadable_glob_scan_fails_closed_when_directories_keep_vanishing() {
     let error = result.expect_err("incomplete scans must fail").to_string();
     assert!(error.contains(&listed.display().to_string()));
     assert!(error.contains(&io::Error::from_raw_os_error(libc::ENOENT).to_string()));
-    assert_eq!(polls, 1 + 3 * MAX_UNREADABLE_GLOB_WALKS);
+    assert_eq!(polls, 4 * MAX_UNREADABLE_GLOB_SCANS);
 }
 
 #[test]
@@ -2112,8 +2161,8 @@ fn unreadable_globs_survive_directories_that_vanish_during_the_scan() {
     use std::sync::atomic::Ordering;
 
     const SCANS: usize = 300;
-    // Without a pause more than half of all walks meet a vanished directory, so that
-    // even repeated walks could all fail.
+    // Without a pause more than half of all scans meet a vanished directory, so that
+    // even repeated scans could all fail.
     let pause = std::time::Duration::from_micros(50);
 
     let temp = TempDir::new().expect("temp dir");
