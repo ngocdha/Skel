@@ -244,7 +244,7 @@ editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
 | `/open` | What was folded, the newest first. Enter prints it whole. |
 | `/copy` | Copy the last answer. Over SSH your terminal is asked to take it, which some refuse, so paste to check. |
 | `/compact` | Make room: a summary replaces the older conversation. Ctrl+O shows it. What you send meanwhile waits until it is done. |
-| `/new` | Leave this session and begin an empty one here, with the same profile and folder. Not in a session that can detach, over SSH, or with the `chatgpt` and `claude` profiles. |
+| `/new` | Leave this session and begin an empty one here, with the same profile and folder. Not in a session that can detach, over SSH, or with a ChatGPT or Claude profile. |
 | `/detach` | Leave a session that can detach, which goes on. |
 | `/help`, `/quit` | All keys and commands; leave. |
 
@@ -630,8 +630,8 @@ skel resume --profile NAME --cd /path/to/original/directory THREAD_ID
 each with the command that resumes it, and says which are running or open
 elsewhere. It needs no profile. `--all` lists every folder's, `--most N` more than
 20, and `--profile NAME` those of one profile. `skel --ssh HOST sessions` lists
-those of another machine, with commands for this one. For the `chatgpt` and
-`claude` profiles add their `--verified-…` option yourself: Skel does not say in
+those of another machine, with commands for this one. For ChatGPT and
+Claude profiles add their `--verified-…` option yourself: Skel does not say in
 your name that you checked the account.
 
 Without `THREAD_ID`, Skel resumes the session that last started a turn with this
@@ -1762,7 +1762,7 @@ run after the others, and `--stage-timeout` allows a stage more than its
 15 December 2026. The subscription used for testing has since ended, so
 the route is covered by offline fixtures only and has never run on Linux.
 
-The `chatgpt` profile uses OpenAI’s [open-source Sign in with ChatGPT
+The `chatgpt` provider uses OpenAI’s [open-source Sign in with ChatGPT
 flow](https://developers.openai.com/siwc/token-sharing-open-source/sign-in).
 Skel registers under its own name. If you used the preview device-code
 login, sign in once in your browser. Skel leaves the old
@@ -1841,6 +1841,8 @@ Install [chatgpt.config.toml](chatgpt.config.toml) in your Skel home and
 start in the repository root so the sandbox can read project instructions.
 The example uses `gpt-5.6-luna` at low effort, reads the workspace and
 asks before editing. Choose a visible model from `login verify` if needed.
+Skel knows a ChatGPT profile by `model_provider = "chatgpt"`, not by its file's name, so
+you can have several, each with its own model. One login serves them all.
 A policy that exposes the ChatGPT credentials to tools is rejected.
 
 After [checking spending controls](#check-spending-controls-on-a-personal-plan),
@@ -1907,6 +1909,9 @@ interactive approval. Claude Code keeps its login in `~/.claude` and
 tools read them, or `CLAUDE_CONFIG_DIR` when set. Start in a project, not in
 your home directory itself. The example selects the built-in catalog. Remove any inherited
 `model_catalog_json` or Responses-only settings from this profile.
+Skel knows a Claude profile by `model_provider = "claude_code"`, not by its file's name.
+For a second model, copy the file as, say, `opus.config.toml`, change `model` and use
+`--profile opus`. Every such profile needs the flag below and gets the same checks.
 The `chat` setting selects the ordered text and tool projection. The
 `claude-code://team` marker cannot serve HTTP requests.
 
@@ -1920,9 +1925,9 @@ by itself. Without the flag, use the offline fixtures below.
 "$agent" resume --profile claude --verified-credits-disabled THREAD_ID
 ```
 
-Skel requires the original account, organization, policy and
-model for resume. A session goes on after Skel moves to another Claude Code version. It stores a fingerprint instead of the email and organization
-ID. Legacy confirmation cannot override this check. Provider keys, proxy
+Skel requires the original account, organization, policy and model for resume. A session
+goes on after Skel moves to another Claude Code version. Skel stores a fingerprint instead
+of the email and organization ID. Legacy confirmation cannot override this check. Provider keys, proxy
 variables or a changed managed plugin inventory block the run, and the message names the
 variables. Resolve the
 cause before explicitly resuming. No automatic model or credential fallback

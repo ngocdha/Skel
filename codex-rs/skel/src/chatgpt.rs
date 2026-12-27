@@ -439,7 +439,7 @@ pub async fn authorize(config: &mut codex_core_api::Config, label: &str) -> Resu
     ))?);
     let provider = &mut config.model_provider;
     ensure!(
-        config.model_provider_id == "chatgpt"
+        config.model_provider_id == crate::config::CHATGPT
             && provider.is_stateless()
             && provider.base_url.as_deref() == Some(RESOURCE)
             && provider.env_key.is_none(),

@@ -74,6 +74,7 @@ use codex_thread_store::ReadThreadParams;
 use codex_thread_store::SortDirection;
 use codex_thread_store::ThreadSortKey;
 use codex_thread_store::ThreadStore;
+use skel_events::window::Confirms;
 use terminal::Outcome;
 use terminal::Signals;
 use terminal::Terminal;
@@ -496,9 +497,14 @@ async fn session(
             unreachable!("it was done above")
         }
         Some(Command::Chatgpt(command)) => {
+            // One login serves every ChatGPT profile, and needs none to be there: Skel itself says
+            // `--profile chatgpt` for it, a session that renews its token included.
+            let own = profile.to_string() == config::CHATGPT
+                || config::provider(&find_codex_home()?, &profile)
+                    .await
+                    .is_ok_and(|provider| provider == config::CHATGPT);
             ensure!(
-                profile.to_string() == "chatgpt"
-                    && !args.verified_credits_disabled
+                own && !args.verified_credits_disabled
                     && args.verified_chatgpt_account.is_none()
                     && !args.json
                     && !args.detachable
@@ -509,35 +515,18 @@ async fn session(
             return chatgpt::run(command).await;
         }
     };
-    let chatgpt = profile.to_string() == "chatgpt";
-    ensure!(
-        chatgpt == args.verified_chatgpt_account.is_some()
-            && (!profile.eq_ignore_ascii_case("chatgpt") || chatgpt),
-        "ChatGPT subscription-only billing requires --profile chatgpt --verified-chatgpt-account LABEL after checking https://chatgpt.com/settings/usage"
-    );
-    ensure!(
-        !(chatgpt && confirm_legacy_route),
-        "ChatGPT requires a recorded subscription route for resume"
-    );
-    let claude = profile.to_string() == "claude";
-    // A profile that is not there is the first thing to say: the option is no use without it.
-    if claude && !args.verified_credits_disabled {
-        config::has_profile(&find_codex_home()?, &profile)?;
-    }
-    ensure!(
-        claude == args.verified_credits_disabled
-            && (!profile.eq_ignore_ascii_case("claude") || claude),
-        "--profile claude, and no other, also needs --verified-credits-disabled: check first, in Claude's settings under Usage, that usage credits are off"
-    );
-    ensure!(
-        !(claude && confirm_legacy_route),
-        "Claude Code requires a recorded route for resume"
-    );
     ensure!(
         prompt.as_ref().is_none_or(|text| !text.trim().is_empty()),
         "empty prompt"
     );
     let home = find_codex_home()?;
+    let confirmed = config::Confirmed {
+        credits: args.verified_credits_disabled,
+        account: args.verified_chatgpt_account.is_some(),
+    };
+    // Before anything starts. A session that runs already tells its provider itself, so there this
+    // is not asked: its profile can have been changed since.
+    let mut fits = may_start(&home, &profile, confirmed, confirm_legacy_route).await;
     let visit = detach::Visit {
         profile: profile.to_string(),
         take_over,
@@ -546,6 +535,7 @@ async fn session(
             visit: args.visit,
         }),
         prompt: prompt.clone(),
+        confirmed,
     };
     // A visitor's session is the same one each time, whatever became of it. When they named none,
     // an earlier connection of theirs may have chosen it.
@@ -572,6 +562,8 @@ async fn session(
             {
                 return Ok(());
             }
+            fits?;
+            fits = Ok(());
             if !args.detachable {
                 break;
             }
@@ -595,6 +587,7 @@ async fn session(
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }
+    fits?;
     // The first request names the system. On Linux finding it out runs other programs, so that is
     // done beside the rest of the start.
     drop(tokio::task::spawn_blocking(
@@ -637,6 +630,13 @@ async fn session(
     };
     let exe = paths.codex_self_exe.clone();
     let mut config = config::load(home, profile.clone(), paths, ephemeral, cd).await?;
+    // The file can have changed since it was looked at, and this is what the session runs with.
+    confirmed.fits(&config.model_provider_id)?;
+    let provider = config.model_provider_id.clone();
+    #[cfg(unix)]
+    if let Some(window) = &mut window {
+        window.uses(&provider);
+    }
     if args.codex_defaults {
         config::use_codex_defaults(&mut config)?;
     }
@@ -760,7 +760,7 @@ async fn session(
     };
     let _saved_output_guard = SavedOutputGuard::new(codex_home.clone(), thread_id);
     let mut host = match host {
-        true => Some(detach::Host::new(&codex_home, &thread_id)?),
+        true => Some(detach::Host::new(&codex_home, &thread_id, provider)?),
         false => None,
     };
     let mut last = None;
@@ -989,6 +989,22 @@ fn settle(result: anyhow::Result<()>, shutdown: anyhow::Result<()>) -> anyhow::R
     }
 }
 
+/// Fails unless a session of `profile` may begin with what was confirmed for it.
+async fn may_start(
+    home: &codex_core_api::AbsolutePathBuf,
+    profile: &ProfileV2Name,
+    confirmed: config::Confirmed,
+    confirm_legacy_route: bool,
+) -> anyhow::Result<()> {
+    let provider = config::provider(home, profile).await?;
+    confirmed.fits(&provider)?;
+    ensure!(
+        !confirm_legacy_route || config::confirms(&provider) == Confirms::Nothing,
+        "a session with a subscription needs a recorded route to be resumed"
+    );
+    Ok(())
+}
+
 /// Which saved session to go on with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Resume {
@@ -1193,7 +1209,7 @@ async fn start(
         route.credential_source = source;
     }
     let mut extensions = ExtensionRegistryBuilder::<Config>::new();
-    if config.model_provider_id == "claude_code" {
+    if config.model_provider_id == config::CLAUDE {
         let adapter = claude::Adapter::open(&mut route, config.cwd.as_path())?;
         extensions.model_request_contributor(Arc::new(adapter));
     }
@@ -1525,6 +1541,71 @@ mod tests {
             .expect_err("a shutdown failure after a completed turn fails the run");
         assert_eq!(failed.to_string(), "shut down thread");
         assert!(settle(Ok(()), Ok(())).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_profile_of_any_name_begins_only_with_what_its_provider_needs() -> anyhow::Result<()>
+    {
+        let folder = tempfile::tempdir()?;
+        let home = codex_core_api::AbsolutePathBuf::from_absolute_path(folder.path())?;
+        let write = |name: &str, text: &str| std::fs::write(folder.path().join(name), text);
+        let claude = include_str!("../../../docs/skel/claude.config.toml");
+        let chatgpt = include_str!("../../../docs/skel/chatgpt.config.toml");
+        let device = "model = 'm'\nmodel_provider = 'llama'\n[model_providers.llama]\n\
+                      name = 'l'\nbase_url = 'http://127.0.0.1:1/v1'\n";
+        for name in ["claude", "Claude", "opus"] {
+            write(&format!("{name}.config.toml"), claude)?;
+        }
+        for name in ["chatgpt", "plan"] {
+            write(&format!("{name}.config.toml"), chatgpt)?;
+        }
+        // Neither the name of the other route nor a comment with it makes a profile one.
+        write(
+            "claude-like.config.toml",
+            &format!("# claude_code\n{device}"),
+        )?;
+        write("broken.config.toml", "model = [")?;
+        let begins = async |name: &str, credits, account, legacy| {
+            let confirmed = config::Confirmed { credits, account };
+            may_start(&home, &name.parse().unwrap(), confirmed, legacy).await
+        };
+        for (name, credits, account) in [
+            ("claude", true, false),
+            ("Claude", true, false),
+            ("opus", true, false),
+            ("chatgpt", false, true),
+            ("plan", false, true),
+            ("claude-like", false, false),
+        ] {
+            for given in [(false, false), (true, false), (false, true), (true, true)] {
+                let began = begins(name, given.0, given.1, false).await;
+                assert_eq!(
+                    began.is_ok(),
+                    given == (credits, account),
+                    "{name} {given:?}"
+                );
+            }
+            let legacy = begins(name, credits, account, true).await;
+            assert_eq!(legacy.is_ok(), !credits && !account, "{name}");
+        }
+        let said = begins("opus", false, false, false).await.unwrap_err();
+        assert!(
+            said.to_string().contains("--verified-credits-disabled"),
+            "{said}"
+        );
+        for (name, why) in [
+            ("gone", "missing profile"),
+            ("broken", "broken.config.toml"),
+        ] {
+            let said = begins(name, false, false, false).await.unwrap_err();
+            assert!(format!("{said:#}").contains(why), "{name}: {said:#}");
+        }
+        // The home's own file can name the provider for a profile that does not.
+        write("config.toml", "model_provider = \"claude_code\"\n")?;
+        write("bare.config.toml", "model = \"claude-haiku-5-5\"\n")?;
+        assert!(begins("bare", false, false, false).await.is_err());
+        assert!(begins("bare", true, false, false).await.is_ok());
+        Ok(())
     }
 
     #[test]

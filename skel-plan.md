@@ -2268,12 +2268,14 @@ translation proxy, background router or universal provider framework is needed.
 | Proposed profile | Provider | Wire and transport | Credential and intended qualification |
 | --- | --- | --- | --- |
 | `hosted` | Built-in `openai` | Responses HTTP or eligible WebSocket | Experimental, fixtures only since 16 December 2026. Existing configured auth. Preserve native behavior on the selected model. |
-| `chatgpt` | Built-in `openai` | Same Responses route as `hosted` | Experimental. [Subscription only](skel-history.md#subscription-only-qualification), fixtures only since 16 December 2026. Separate Skel login and no paid fallback. |
+| `chatgpt` | Pinned `chatgpt` | Same Responses route as `hosted` | Experimental. [Subscription only](skel-history.md#subscription-only-qualification), fixtures only since 16 December 2026. Separate Skel login and no paid fallback. |
 | `claude` | Pinned `claude_code` | Hosted CLI session, no HTTP client in Skel | Experimental. [Team subscription](docs/skel/README.md#use-claude-code), offline checks only since 16 December 2026. Current verification and no credits. |
 | `hosted-chat` | Custom `hosted_chat` | Chat Completions HTTP with SSE | Provider-specific API key. Test a model with function calling. |
 | `device` | Custom `device_chat` | Chat Completions HTTP with SSE | Loopback only, no hosted credentials. Use when a server lacks Responses. |
 | `device-responses` | Custom `device_responses` | Stateless Responses HTTP with SSE | Loopback only, preloaded model with working Responses tool calls. First choice for local servers. |
 
+The names are only names. Skel knows the ChatGPT and Claude routes by the profile's provider,
+so each can have several profiles, and every one needs its confirmation at each launch.
 These profiles use the [wire selection](codex-rs/model-provider-info/src/lib.rs) added in Phase 2.
 Phase 3 passed the [local fixture checks](scripts/verify_skel_chat.py) for both
 Chat routes. The hosted fixture terminates TLS on loopback using a temporary

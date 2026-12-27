@@ -7,6 +7,7 @@ import pty
 import re
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -21,6 +22,7 @@ from verify_skel import (
     verify,
     wait_for_terminal,
 )
+from verify_skel_detach import the_socket
 from verify_skel_tui import OVER, READY, STOPPED, Session
 
 PROFILE = Path(__file__).resolve().parents[1] / "docs/skel/claude.config.toml"
@@ -327,7 +329,161 @@ def versions(binary, root):
     )
 
 
+def names(binary, root):
+    """A Claude profile of any name: each way in wants the person's word before anything starts."""
+    cwd, env = configure(root, False, SONNET)
+    env["SKEL_FIXTURE_CASE"] = "ok"
+    env["TERM"] = "xterm-256color"
+    home, log = root / "home", root / "tmp/fixture-starts"
+    # Beside the one that is called `claude`, on another model.
+    own, other = home / "sonnet.config.toml", home / "claude.config.toml"
+    other.rename(own)
+    text = own.read_text()
+    other.write_text(text.replace(SONNET, MODEL))
+    (root / "env.json").write_text(json.dumps(env))
+    # The other machine of `--ssh` is this one, reached through a stand-in for `ssh`.
+    here, far = root / "here", root / "far"
+    for folder in (here, far):
+        folder.mkdir()
+    fake = here / "ssh"
+    source = Path(__file__).with_name("skel_fake_ssh.py")
+    fake.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{source}" "$@"\n')
+    fake.chmod(0o755)
+    (far / "skel").symlink_to(binary)
+    there = ("SKEL_HOME", "TMPDIR", "LANG", "SKEL_FIXTURE_CASE")
+    settings = {"shell": "/bin/sh", "path": f"{far}:/usr/bin:/bin"}
+    settings["env"] = {name: env[name] for name in there}
+    (root / "ssh.json").write_text(json.dumps(settings))
+    ssh = {"PATH": f"{here}:{env['PATH']}", "FAKE_SSH": str(root)}
+    cli = SimpleNamespace(binary=binary)
+
+    def starts():
+        return len(log.read_text().splitlines()) if log.exists() else 0
+
+    def files():
+        return {path: path.read_text() for path in home.rglob("sessions/**/*.jsonl")}
+
+    def at_terminal(*arguments, profile="sonnet", more=None):
+        return Session(cli, root, None, arguments, profile=profile, cwd=cwd, env=more)
+
+    def refused(way, *arguments, terminal=True, why=FLAG, **options):
+        before = starts(), files()
+        if terminal:
+            s = at_terminal(*arguments, **options)
+            try:
+                s.exit(1)
+                said = re.sub(r"\s+", " ", s.text)
+            finally:
+                s.close()
+        else:
+            done = unattended(*arguments)
+            require(done.returncode == 1 and not done.stdout, way, done.stdout)
+            said = done.stderr
+        require(why in said, way, said[-600:])
+        require((starts(), files()) == before, way, "something was started")
+
+    def unattended(*arguments, profile="sonnet"):
+        return subprocess.run(
+            [binary, "--profile", profile, *arguments],
+            cwd=cwd,
+            env=env,
+            input="",
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+
+    def begins(way, *arguments, **options):
+        """With the word it starts Claude Code, so what `refused` counts does count it."""
+        before = starts()
+        s = at_terminal(FLAG, *arguments, **options)
+        try:
+            if "--plain" in arguments:
+                # It starts the session once it has something to send.
+                s.key(step + "\n")
+                s.until(re.compile("^NAMED-35", re.MULTILINE))
+            else:
+                s.until(READY)
+            require(starts() > before, way, "no start was counted")
+            s.key("\x04")
+            end = time.monotonic() + 20
+            while s.proc.poll() is None and time.monotonic() < end:
+                s.pump(0.05)
+            require(s.proc.poll() is not None, way, "it did not end")
+        finally:
+            s.close()
+
+    step = "SCRIPT:" + json.dumps([{"text": "NAMED-35"}])
+    done = unattended(FLAG, "--json", "exec", step)
+    require(done.returncode == 0 and "NAMED-35" in done.stdout, "exec", done.stderr)
+    require(starts() > 0, "exec", "no start was counted")
+    thread = json.loads(done.stdout.splitlines()[0])["data"]["thread_id"]
+    done = unattended(FLAG, "--json", "resume", thread, step)
+    require(done.returncode == 0 and "NAMED-35" in done.stdout, "resume", done.stderr)
+
+    over_ssh = ("--ssh", "box", "--cd", str(cwd))
+    ways = {
+        "terminal": ((), {}),
+        "plain": (("--plain",), {}),
+        "resume": (("resume", thread), {}),
+        "resume the latest": (("resume",), {}),
+        "ssh": (over_ssh, {"more": ssh}),
+        "ssh, resume": ((*over_ssh, "resume", thread), {"more": ssh}),
+    }
+    for way, (arguments, options) in ways.items():
+        refused(way, *arguments, **options)
+        begins(way, *arguments, **options)
+    refused("exec", "exec", step, terminal=False)
+    refused("exec, JSON", "--json", "exec", step, terminal=False)
+    refused("resume, unattended", "resume", thread, step, terminal=False)
+    refused("detachable", "--detachable")
+    refused("detachable, resume", "--detachable", "resume", thread)
+    # `skel sessions` tells it of the profile, by the session's provider.
+    listed = unattended("sessions", profile="sonnet").stdout
+    require(f"sonnet also needs {FLAG}" in listed, "sessions", listed)
+
+    # A session that runs is known by what it is, and not by what its file says now.
+    s = at_terminal(FLAG, "--detachable")
+    sessions, running = [s], None
+    try:
+        s.until(READY)
+        s.say(step)
+        s.until("NAMED-35", OVER)
+        running, _ = the_socket(s)
+        device = (
+            'model = "m"\nmodel_provider = "own"\n[model_providers.own]\nname = "own"\n'
+            'base_url = "http://127.0.0.1:1/v1"\n'
+        )
+        move = ("resume", "--take-over", running)
+        for now in (text, device, "model = ["):
+            own.write_text(now)
+            refused("attach", *move)
+            sessions[-1].pump(0.5)
+            require(sessions[-1].proc.poll() is None, "attach", "it took the session")
+            sessions.append(at_terminal(FLAG, *move))
+            sessions[-1].until("NAMED-35", READY)
+            sessions[-2].exit(1)
+        # The word is of no use where nothing of Claude's is.
+        own.write_text(device)
+        refused("a device profile", FLAG, why="is only for a profile")
+        refused("a device profile", FLAG, "exec", "hi", terminal=False, why="is only for")
+    finally:
+        if running:
+            subprocess.run(
+                [binary, "stop", running],
+                env=env,
+                cwd=cwd,
+                check=False,
+                capture_output=True,
+            )
+        for one in sessions:
+            one.close()
+
+
 def run(binary, root, case, live, model=MODEL):
+    if case == "names":
+        return names(binary, root)
     if case == "terminal":
         return terminal(binary, root)
     if case == "versions":
@@ -523,7 +679,7 @@ def run(binary, root, case, live, model=MODEL):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--case", choices=["ok", "approve", "versions"])
+    parser.add_argument("--case", choices=["ok", "approve", "versions", "names"])
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--model", choices=[MODEL, SONNET], default=MODEL)
     parser.add_argument(FLAG, action="store_true")
@@ -540,6 +696,7 @@ def main():
             "conflict",
             "terminal",
             "versions",
+            "names",
             "deny",
             "cancel-approval",
             *NOT_STARTED,

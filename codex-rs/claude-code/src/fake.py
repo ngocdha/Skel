@@ -12,6 +12,10 @@ assert not any(
 settings = '{"disableAllHooks":true,"autoMemoryEnabled":false,"fallbackModel":[],"fastMode":false,"enabledPlugins":{"cc-plugin-agents-md@builtin":false,"cc-plugin-flag@builtin":false,"cc-plugin-flag-gate@builtin":false,"cc-plugin-plugin-authoring@builtin":false,"cc-plugin-privacy@builtin":false,"cc-plugin-telemetry@builtin":false,"cc-plugin-verbs@builtin":false}}'
 policy = "cc-plugin-sec-default@builtin"
 base = ["--safe-mode", "--restricted"]
+if case.startswith("skel_"):
+    # Each start of the CLI by Skel, the checks before a session too.
+    with open(f"{logs}/fixture-starts", "a") as log:
+        print(*args[:4], file=log)
 case = case.removeprefix("skel_")
 managed = case.startswith("managed")
 fault = case if invocation == "2" else ""

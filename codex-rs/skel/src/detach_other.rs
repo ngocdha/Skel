@@ -18,6 +18,7 @@ pub struct Visit {
     pub take_over: bool,
     pub visitor: Option<Visitor>,
     pub prompt: Option<String>,
+    pub confirmed: crate::config::Confirmed,
 }
 
 pub fn prepare() -> anyhow::Result<()> {
@@ -38,6 +39,7 @@ pub async fn runs(_home: &Path, _thread: ThreadId) -> anyhow::Result<bool> {
 pub struct Runs {
     pub thread: ThreadId,
     pub profile: String,
+    pub provider: String,
     pub cwd: PathBuf,
     pub attached: bool,
 }
@@ -75,7 +77,7 @@ pub struct Host {
 }
 
 impl Host {
-    pub fn new(_home: &Path, _thread: &ThreadId) -> anyhow::Result<Self> {
+    pub fn new(_home: &Path, _thread: &ThreadId, _provider: String) -> anyhow::Result<Self> {
         bail!("--detachable is not supported on this system")
     }
 
