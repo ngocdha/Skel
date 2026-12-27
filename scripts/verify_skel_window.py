@@ -22,7 +22,7 @@ from types import SimpleNamespace
 import verify_skel_tui as tui
 from verify_skel_tui import ESCALATED, alive, call, require, run
 
-HELLO = {"hello": {"window": 1, "version": "test"}}
+HELLO = {"hello": {"window": 2, "version": "test"}}
 # The window takes these on a thread of its own, and what it starts inherits that they are blocked.
 BLOCKED = {signal.SIGTERM, signal.SIGINT, signal.SIGHUP}
 WAIT = "echo $$ > {0}.pid; echo ticking; exec sleep 60"
@@ -160,7 +160,7 @@ def made(engine, name):
 
 def said_hello(start):
     e = start(["Hi."], hello=None)
-    e.say({"hello": {"window": 2, "version": "9"}})
+    e.say({"hello": {"window": 1, "version": "9"}})
     over = e.until("over")
     require("not of the same version" in over["error"], over)
     e.ends(1)
