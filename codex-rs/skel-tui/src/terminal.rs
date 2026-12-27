@@ -103,29 +103,47 @@ pub(crate) struct Ground {
     /// The colour it has.
     pub(crate) colour: Option<[u8; 3]>,
     pub(crate) typed: String,
+    /// It reports keys as [`ENTER`] asked, and so tells Shift+Enter from Enter.
+    pub(crate) shift_enter: bool,
+    /// It draws an emoji made of others as one sign.
+    pub(crate) joins: bool,
     /// It said its name, which it says last.
     pub(crate) answered: bool,
 }
 
-/// How long the terminal may take to answer. Every one in use answers the second question, so
+/// How long the terminal may take to answer. Every one in use answers the last question, so
 /// only a very slow line waits this long.
 #[cfg(unix)]
 const ANSWERS: Duration = Duration::from_millis(600);
 
-/// Asks the terminal, in raw mode and before the keys are read, for its background (OSC 11),
-/// then for its name, which ends the wait where it knows no background.
+/// What asks the terminal for its background (OSC 11), for how it reports keys, whether it draws an
+/// emoji made of others as one (mode 2027), and then for its name, which ends the wait where it
+/// knows none of these. The name is asked last for a late answer too: crossterm lets go of all of
+/// these replies, but of the one about the mode only once the name follows. Terminal.app draws the
+/// end of that question, so it is not asked there.
+#[cfg(unix)]
+fn question(program: Option<&str>) -> String {
+    let joins = match program {
+        Some("Apple_Terminal") => "",
+        _ => "\x1b[?2027$p",
+    };
+    format!("\x1b]11;?\x1b\\\x1b[?u{joins}\x1b[c")
+}
+
+/// Asks the terminal, in raw mode and before the keys are read, what it is like.
 #[cfg(unix)]
 pub(crate) fn ground() -> Ground {
     let mut out = io::stdout();
+    let program = std::env::var("TERM_PROGRAM").ok();
     let asked = out
-        .write_all(b"\x1b]11;?\x1b\\\x1b[c")
+        .write_all(question(program.as_deref()).as_bytes())
         .and_then(|()| out.flush());
     if asked.is_err() {
         return Ground::default();
     }
     let deadline = Instant::now() + ANSWERS;
     let mut got = vec![];
-    while device(&got).is_none() {
+    while reply(&got, b"c").is_none() {
         let left = deadline.saturating_duration_since(Instant::now());
         let mut poll = libc::pollfd {
             fd: 0,
@@ -153,25 +171,44 @@ pub(crate) fn ground() -> Ground {
     Ground::default()
 }
 
-/// Where the terminal's name, `ESC [ ? … c`, is in `got`.
+/// What every reply about the terminal itself begins with.
 #[cfg(unix)]
-fn device(got: &[u8]) -> Option<std::ops::Range<usize>> {
-    let start = got.windows(3).position(|three| three == b"\x1b[?")?;
-    let end = got[start + 3..]
-        .iter()
-        .position(|b| !(b.is_ascii_digit() || *b == b';'))?;
-    Some(start..start + 3 + end + 1)
+const REPLY: &[u8] = b"\x1b[?";
+
+/// Where the reply that ends in `end` is in `got`, with only numbers before that: the terminal's
+/// name ends in `c`, how it reports keys in `u`, and how a mode is set in `$y`.
+#[cfg(unix)]
+fn reply(got: &[u8], end: &[u8]) -> Option<std::ops::Range<usize>> {
+    (0..got.len()).find_map(|start| {
+        let rest = got[start..].strip_prefix(REPLY)?;
+        let number = |b: &u8| b.is_ascii_digit() || *b == b';';
+        let numbers = rest.iter().take_while(|b| number(b)).count();
+        let whole = start..start + REPLY.len() + numbers + end.len();
+        rest[numbers..].starts_with(end).then_some(whole)
+    })
+}
+
+/// Takes that reply out of `got`; the numbers in it.
+#[cfg(unix)]
+fn taken(got: &mut Vec<u8>, end: &[u8]) -> Option<String> {
+    let range = reply(got, end)?;
+    let whole: Vec<u8> = got.drain(range).collect();
+    let numbers = whole.strip_prefix(REPLY)?.strip_suffix(end)?;
+    String::from_utf8(numbers.to_vec()).ok()
 }
 
 /// Reads the answers in `got`; what is left and can be read is what the person typed.
 #[cfg(unix)]
 fn answered(got: &[u8]) -> Ground {
     let mut rest = got.to_vec();
-    let name = device(&rest);
-    let answered = name.is_some();
-    if let Some(range) = name {
-        rest.drain(range);
-    }
+    let answered = taken(&mut rest, b"c").is_some();
+    // The lowest bit is what [`ENTER`] asked for. A terminal can know of it and not do it.
+    let shift_enter = taken(&mut rest, b"u")
+        .and_then(|flags| flags.parse::<u32>().ok())
+        .is_some_and(|flags| flags & 1 == 1);
+    // Set, now or always. One that is not set, or not known, leaves each part as wide as it is.
+    let mode = taken(&mut rest, b"$y");
+    let joins = matches!(mode.as_deref(), Some("2027;1" | "2027;3"));
     let (mut light, mut colour) = (None, None);
     let open = b"\x1b]11;";
     if let Some(start) = rest.windows(open.len()).position(|five| five == open) {
@@ -195,6 +232,8 @@ fn answered(got: &[u8]) -> Ground {
         light,
         colour,
         typed,
+        shift_enter,
+        joins,
         answered,
     }
 }
@@ -676,6 +715,7 @@ mod tests {
                 colour: Some([0x11, 0x11, 0x0F]),
                 typed: "fix it".into(),
                 answered: true,
+                ..Ground::default()
             }
         );
         assert_eq!(ground("\x1b]11;rgb:ff/fa/f0\x07\x1b[?1c").light, Some(true));
@@ -686,6 +726,71 @@ mod tests {
         assert_eq!(ground("\x1b[?1;2c\x1b[A"), silent);
         assert_eq!(ground("\x1b]11;rgb:zz\x07"), Ground::default());
         assert_eq!(ground("\x1b]11;rgb:ffff"), Ground::default());
+    }
+
+    #[test]
+    fn a_reply_is_known_by_its_end() {
+        let ground = |got: &str| answered(got.as_bytes());
+        let told = |shift_enter, answered| Ground {
+            shift_enter,
+            answered,
+            ..Ground::default()
+        };
+        // With the reply about the keys and without it, in both orders.
+        assert_eq!(ground("\x1b[?1u\x1b[?62;c"), told(true, true));
+        assert_eq!(ground("\x1b[?62;c\x1b[?1u"), told(true, true));
+        assert_eq!(ground("\x1b[?62;c"), told(false, true));
+        // More than what was asked for, and nothing of it.
+        assert_eq!(ground("\x1b[?31u\x1b[?62;c"), told(true, true));
+        assert_eq!(ground("\x1b[?0u\x1b[?62;c"), told(false, true));
+        assert_eq!(ground("\x1b[?u\x1b[?62;c"), told(false, true));
+        // The terminal's name is yet to come: neither another reply nor half of its own is it.
+        assert_eq!(ground("\x1b[?1u"), told(true, false));
+        for part in ["", "\x1b[?", "\x1b[?62;", "\x1b[?1;2x", "\x1b[?997;1n"] {
+            assert_eq!(reply(part.as_bytes(), b"c"), None, "{part:?}");
+            assert_eq!(ground(part), Ground::default(), "{part:?}");
+        }
+        // All of them, and what was typed between.
+        let all = "a\x1b]11;rgb:ffff/ffff/ffff\x07b\x1b[?1uc\x1b[?62;22cd";
+        let all = ground(all);
+        assert_eq!((all.light, all.typed.as_str()), (Some(true), "abcd"));
+        assert!(all.shift_enter && all.answered);
+    }
+
+    #[test]
+    fn emoji_are_joined_only_where_the_terminal_says_so() {
+        let joins = |got: &str| answered(got.as_bytes()).joins;
+        assert!(joins("\x1b[?2027;1$y\x1b[?62;c") && joins("\x1b[?2027;3$y\x1b[?62;c"));
+        // Not known, not set, never set, another mode, cut short, and no answer.
+        for not in [
+            "2027;0$y", "2027;2$y", "2027;4$y", "2026;1$y", "2027;1$", "1u",
+        ] {
+            assert!(!joins(&format!("\x1b[?{not}\x1b[?62;c")), "{not}");
+        }
+        assert!(!joins("\x1b[?62;c"));
+        // It is not the terminal's name, and none of it is typed.
+        let all = "a\x1b[?1u\x1b[?2027;1$yb\x1b[?62;22c";
+        assert_eq!(
+            answered(all.as_bytes()),
+            Ground {
+                typed: "ab".into(),
+                shift_enter: true,
+                joins: true,
+                answered: true,
+                ..Ground::default()
+            }
+        );
+        assert!(!answered(b"\x1b[?2027;1$y").answered);
+    }
+
+    #[test]
+    fn the_name_is_asked_last_and_a_mode_not_everywhere() {
+        for program in [None, Some("ghostty"), Some("Apple_Terminal")] {
+            let asked = question(program);
+            assert!(asked.ends_with("\x1b[c"));
+            let mode = asked.contains("\x1b[?2027$p");
+            assert_eq!(mode, program != Some("Apple_Terminal"));
+        }
     }
 
     #[test]

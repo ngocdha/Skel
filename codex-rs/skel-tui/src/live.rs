@@ -445,7 +445,8 @@ fn hints(app: &App) -> &'static [&'static str] {
             true => &["ctrl+c twice leaves"],
             false => &["esc stop"],
         },
-        (false, false) => &["enter send · shift+enter new line", "enter send"],
+        (false, false) if app.shift_enter() => &["enter send · shift+enter new line", "enter send"],
+        (false, false) => &["enter send · ctrl+j new line", "enter send"],
         // Once somebody has sent a message, the one key that shows the others is enough.
         (false, true) if app.greeted => &["? keys"],
         (false, true) if app.composer.recalls() => &[
@@ -487,7 +488,7 @@ fn under_composer(app: &App, now: Instant, room: usize) -> Vec<Line> {
         return panel::drawn(&rows, open.at, app.width, room);
     }
     if app.keys_shown() {
-        return help::short(app.width, room);
+        return help::short(app.shift_enter(), app.width, room);
     }
     // Once Enter was pressed, the rule says it.
     if let Some(why) = app.no_offers().filter(|_| app.notice.is_none()) {

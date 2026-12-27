@@ -14,7 +14,9 @@ use std::sync::Arc;
 
 use crate::style::Paint;
 use crate::text::Line;
+use crate::wrap::drawn_width;
 use crate::wrap::fit;
+use crate::wrap::fit_drawn;
 use crate::wrap::line_width;
 
 /// How a block is drawn at a width: kept, so that it can be drawn again.
@@ -54,6 +56,8 @@ pub(crate) struct Screen<W: Write> {
     pub(crate) paint: Paint,
     /// The terminal opens an address that is clicked.
     links: bool,
+    /// The terminal draws an emoji made of others as one.
+    joins: bool,
     /// The live row the terminal's cursor was left on.
     cursor: usize,
     /// The last block printed was tight: the blank row after it is owed to the next one.
@@ -73,6 +77,7 @@ impl<W: Write> Screen<W> {
             out,
             paint,
             links: false,
+            joins: false,
             cursor: 0,
             owed: false,
             drawn: vec![],
@@ -86,6 +91,12 @@ impl<W: Write> Screen<W> {
     #[must_use]
     pub(crate) fn linked(self, links: bool) -> Self {
         Self { links, ..self }
+    }
+
+    /// Whether an emoji made of others is one sign there.
+    #[must_use]
+    pub(crate) fn joining(self, joins: bool) -> Self {
+        Self { joins, ..self }
     }
 
     /// Prints `finished` for good, then draws `live` below it, at most `height - 1` rows of it
@@ -109,7 +120,7 @@ impl<W: Write> Screen<W> {
         let given = cursor.map(|c| c.row);
         let mut split = vec![Line::default(); lead];
         for (at, line) in live.iter().enumerate() {
-            let rows = fit(line.clone(), width);
+            let rows = fit_drawn(line.clone(), width, self.joins);
             if let Some(c) = cursor.as_mut().filter(|_| given > Some(at + lead)) {
                 c.row += rows.len() - 1;
             }
@@ -147,7 +158,7 @@ impl<W: Write> Screen<W> {
                     Some(_) => {
                         go(&mut out, at, row);
                         out.push('\r');
-                        over(&mut out, text, line_width(&split[row]), width);
+                        over(&mut out, text, drawn_width(&split[row], self.joins), width);
                         at = row;
                     }
                     None => {
@@ -192,7 +203,7 @@ impl<W: Write> Screen<W> {
                 }
                 match left {
                     0 => out.push_str(text),
-                    _ => over(&mut out, text, line_width(&split[row]), width),
+                    _ => over(&mut out, text, drawn_width(&split[row], self.joins), width),
                 }
                 left = left.saturating_sub(1);
             }
@@ -226,7 +237,7 @@ impl<W: Write> Screen<W> {
             None => out.push_str("\x1b[?25l"),
         }
         self.cursor = at;
-        self.widths = split.iter().map(line_width).collect();
+        self.widths = (split.iter().map(|row| drawn_width(row, self.joins))).collect();
         self.drawn = rows;
         self.shown = cursor;
         self.rewrapped = None;

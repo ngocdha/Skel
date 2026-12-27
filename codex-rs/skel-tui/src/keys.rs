@@ -1,7 +1,6 @@
 //! The keys outside the text being typed: sending, now or for after the turn; stopping and
 //! leaving; what is folded; and what `/` and `@` offer.
 
-use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -19,7 +18,6 @@ use crate::live;
 use crate::panel::List;
 use crate::screen::Block;
 use crate::status;
-use crate::text::Line;
 
 /// How long a notice stays at the least; then it goes with the next key.
 const NOTICE: Duration = Duration::from_secs(4);
@@ -396,14 +394,7 @@ impl App {
     fn command(&mut self, name: &str, now: Instant) -> Option<Action> {
         self.offered = 0;
         match name {
-            "help" => {
-                let session = Arc::clone(&self.session);
-                self.push(Block::new(move |width| {
-                    let mut rows = vec![cells::command("help"), Line::default()];
-                    rows.extend(help::whole(&session, width));
-                    rows
-                }));
-            }
+            "help" => self.push(self.help()),
             "status" => {
                 let parts = self.status(now);
                 self.push(Block::new(move |width| {

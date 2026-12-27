@@ -7,7 +7,7 @@ use crate::text::Style;
 use super::Composer;
 use crate::printable::unprintable;
 use crate::style;
-use crate::wrap::cell;
+use crate::wrap::cells;
 use crate::wrap::width as columns;
 
 impl Composer {
@@ -23,7 +23,7 @@ impl Composer {
         let indent = columns(&prompt.content);
         let room = width.saturating_sub(indent).max(1);
         let text = self.drawn();
-        let (places, end) = places(&text, room);
+        let (places, end) = places(&text, room, self.joins);
         let mut rows: Vec<Vec<Span>> = vec![Vec::new(); end.0 + 1];
         let selection = self.selection();
         for (index, (c, place)) in text.iter().zip(&places).enumerate() {
@@ -84,7 +84,7 @@ impl Composer {
     pub(super) fn cursors(&self) -> Vec<(usize, usize)> {
         // Where the width is not known only its own lines are rows.
         let room = self.room.unwrap_or(usize::MAX / 2);
-        let (places, end) = places(&self.drawn(), room);
+        let (places, end) = places(&self.drawn(), room, self.joins);
         let places = places.iter().map(|place| place.cursor());
         places.chain(std::iter::once(end)).collect()
     }
@@ -108,8 +108,9 @@ impl Place {
 
 /// Where each of `text`'s characters goes at `room` columns, and where its end is: a word moves
 /// to the next row when it does not fit this one but fits a row, and one wider than a row breaks
-/// at the edge.
-fn places(text: &[char], room: usize) -> (Vec<Place>, (usize, usize)) {
+/// at the edge. `joins` is as [`cells`] has it.
+fn places(text: &[char], room: usize, joins: bool) -> (Vec<Place>, (usize, usize)) {
+    let cells = cells(&text.iter().collect::<String>(), joins);
     let mut places = Vec::with_capacity(text.len());
     let (mut row, mut column) = (0, 0);
     for (at, c) in text.iter().enumerate() {
@@ -118,7 +119,7 @@ fn places(text: &[char], room: usize) -> (Vec<Place>, (usize, usize)) {
             (row, column) = (row + 1, 0);
             continue;
         }
-        let w = cell(*c);
+        let w = cells[at];
         if *c == ' ' && column + w > room {
             places.push(Place::Hanging(row + 1, 0));
             continue;
@@ -128,9 +129,9 @@ fn places(text: &[char], room: usize) -> (Vec<Place>, (usize, usize)) {
                 .checked_sub(1)
                 .is_none_or(|before| text[before] == ' ' || text[before] == '\n');
         if starts && column > 0 {
-            let word: usize = (text[at..].iter())
-                .take_while(|c| **c != ' ' && **c != '\n')
-                .map(|c| cell(*c))
+            let word: usize = (text[at..].iter().zip(&cells[at..]))
+                .take_while(|(c, _)| **c != ' ' && **c != '\n')
+                .map(|(_, w)| w)
                 .sum();
             if column + word > room && word <= room {
                 (row, column) = (row + 1, 0);

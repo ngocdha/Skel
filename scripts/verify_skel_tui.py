@@ -49,16 +49,20 @@ OVER = re.compile(r"✓ (?:\d|done · )")
 STOPPED = re.compile(r"□ \d")
 FAILED = re.compile(r"✗ \d")
 DARK = b"\x1b]11;rgb:1212/1212/1010\x1b\\\x1b[?62;c"
+# The same from one that reports keys as asked.
+KEYS = DARK.replace(b"\x1b[?62;c", b"\x1b[?1u\x1b[?62;c")
+# And from one that draws an emoji made of others as one sign.
+JOINS = KEYS.replace(b"\x1b[?62;c", b"\x1b[?2027;1$y\x1b[?62;c")
 # What a terminal must not be sent by a model, a command or a server.
 HOSTILE = "\x1b]52;c;aG9zdGlsZQ==\x07\x1b[2Jhostile\u202eend"
 # What gives text its look, and what clears the rest of its row.
 STYLES = re.compile(r"\x1b\[(?:[0-9;]*m|K)")
-# The interface's own: cursor moves, erasing, modes, the title, an alert and its two questions.
+# The interface's own: cursor moves, erasing, modes, the title, an alert and its questions.
 TITLE = r"\x1b\]0;([^\x07\x1b]*)\x07"
 ALERT = r"\x1b\]9;Skel [^\x07\x1b]*\x07"
 LINK = r"\x1b\]8;(?:id=[0-9a-f]+;https?://[!-~]+|;)\x1b\\"
 OWN = re.compile(
-    r"\x1b\[(?:[0-9;]*[ABCDHJKm]|\?(?:25|1004|2004|2026)[hl]|[<>]1u|2[23];0t|c)"
+    r"\x1b\[(?:[0-9;]*[ABCDHJKm]|\?(?:25|1004|2004|2026)[hl]|[<>]1u|\?u|\?2027\$p|2[23];0t|c)"
     rf"|{TITLE}|{ALERT}|{LINK}|\x1b\]11;\?\x1b\\"
 )
 # What a terminal says when its window loses the focus and gets it.
@@ -128,6 +132,7 @@ class Session:
         cwd=None,
         env=None,
         retries=0,
+        answers=DARK,
     ):
         self.env = json.loads((root / "env.json").read_text())
         if retries:
@@ -147,6 +152,7 @@ class Session:
         self.cwd = cwd or root / "work"
         self.server = server
         self.raw = b""
+        self.answers = answers
         # Skel took the terminal, and has to give it back as it was.
         self.took = False
         self.found = []
@@ -178,7 +184,7 @@ class Session:
             data = os.read(self.master, 65536)
             self.raw += data
             if b"\x1b]11;?" in data:
-                os.write(self.master, DARK)
+                os.write(self.master, self.answers)
 
     @property
     def text(self):
@@ -1434,6 +1440,63 @@ def still(start):
     require(moving > 10 and resting <= 4, f"frames in two seconds: {drawn}")
 
 
+def new_line(start):
+    """Shift+Enter is promised only where the terminal says that it tells it from Enter."""
+    cases = (
+        # What the terminal answers, and when; the key that Skel names, and what it sends.
+        ("told", KEYS, b"", "shift+enter", "\x1b[13;2u"),
+        ("not told", DARK, b"", "ctrl+j", "\n"),
+        ("not told, the other key", DARK, b"", "ctrl+j", "\x1b\r"),
+        ("late", b"", KEYS, "ctrl+j", "\n"),
+        ("late, with a mode", b"", JOINS, "ctrl+j", "\n"),
+        ("silent", b"", b"", "ctrl+j", "\n"),
+    )
+    for name, answers, late, key, sends in cases:
+        s = start(["Read."], answers=answers)
+        s.until(READY)
+        s.key("?")
+        s.until(re.compile(rf"{re.escape(key)} +new line"))
+        # Its answer is not typed, whenever it comes.
+        os.write(s.master, late)
+        s.pump(0.2)
+        s.key("\x7fone")
+        s.until(f"enter send · {key} new line")
+        s.key(sends)
+        s.say("two")
+        s.until("Read.", OVER)
+        said = s.sent("message")[-1]["content"][-1]["text"]
+        require(said == "one\ntwo", f"{name}: {said!r}")
+        s.say("/help")
+        s.until(re.compile(rf"{re.escape(key)} +start a new line"))
+        named = "shift+enter" in s.text
+        require(named == (key == "shift+enter"), f"{name}: the wrong key was named")
+        s.leave()
+        s.clean()
+
+
+def joined(start):
+    """The cursor stands right after an emoji made of others, as wide as this terminal draws it."""
+    family = "\U0001f468\u200d\U0001f469\u200d\U0001f467"
+    not_set = JOINS.replace(b"2027;1", b"2027;2")
+    cases = (("set", JOINS, 4), ("not set", not_set, 8), ("not told", DARK, 8))
+    for name, answers, column in cases:
+        s = start(["Read."], answers=answers)
+        s.until(READY)
+        s.forget()
+        s.key(family)
+        s.pump(0.5)
+        stood = re.findall(r"\r\x1b\[(\d+)C\x1b\[\?25h", s.raw.decode())[-1]
+        require(int(stood) == column, f"{name}: column {stood}, not {column}")
+        # The keys go over it whole wherever it is.
+        s.key("\x1b[Da")
+        s.say("\x1b[C\x7fb")
+        s.until("Read.", OVER)
+        said = s.sent("message")[-1]["content"][-1]["text"]
+        require(said == "ab", f"{name}: {said!r}")
+        s.leave()
+        s.clean()
+
+
 def plain(start):
     for arguments, term in ((("--plain",), "xterm-256color"), ((), "dumb"), ((), None)):
         s = start(["Plain answer."], arguments=arguments, term=term)
@@ -1904,6 +1967,8 @@ CASES = {
         closed,
         unused,
         still,
+        new_line,
+        joined,
         plain,
         lasting,
         fused,

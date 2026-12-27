@@ -129,6 +129,8 @@ impl Terminal {
             tmux: false,
             links: false,
             files,
+            shift_enter: true,
+            joins: false,
         }));
     }
 

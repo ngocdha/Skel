@@ -3,9 +3,9 @@
 //! the keys' (`keys.rs`).
 //!
 //! Enter sends; Shift+Enter, Alt+Enter or Ctrl+J start a new line, as does a line ending in `\`;
-//! a paste keeps its lines. Left and right move by character, with Alt (or Ctrl) by word; Home,
-//! End, Ctrl+A and Ctrl+E go to the line's ends; Up and Down move between the rows as they are
-//! drawn, and past the first or the last one walk the earlier entries; Ctrl+R finds an earlier one
+//! a paste keeps its lines. Left and right move by character as a person sees it (`clusters.rs`),
+//! with Alt (or Ctrl) by word; Home, End, Ctrl+A and Ctrl+E go to the line's ends; Up and Down move
+//! between the rows as they are drawn, and past the first or the last one walk the earlier entries; Ctrl+R finds an earlier one
 //! with the words typed. Ctrl+U, Ctrl+K, Ctrl+W and Alt+D delete to the start, to the end, the
 //! word before and the word after, and Ctrl+Y puts the last of these back; Ctrl+_ undoes the last
 //! edit (`undo.rs`). Ctrl+B, F, P, N, H and D are Left, Right, Up, Down, Backspace and Delete. Shift with Left, Right, Home or End selects; Backspace or
@@ -15,6 +15,7 @@ use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
 
+mod clusters;
 mod marks;
 mod render;
 mod undo;
@@ -43,6 +44,8 @@ pub(crate) struct Composer {
     searching: bool,
     /// The columns the text is drawn in, for the keys that go by its rows.
     room: Option<usize>,
+    /// The terminal draws an emoji made of others as one sign.
+    pub(crate) joins: bool,
 }
 
 /// The key that does the same as a Ctrl letter of the shells' own.
@@ -194,12 +197,12 @@ impl Composer {
             KeyCode::Char(c) => self.insert(c),
             KeyCode::Backspace if alt || ctrl => self.cut(self.word_back(), self.at),
             KeyCode::Delete if alt || ctrl => self.cut(self.at, self.word_forward()),
-            KeyCode::Backspace => self.delete(self.back(), self.at),
-            KeyCode::Delete => self.delete(self.at, self.forward()),
+            KeyCode::Backspace => self.delete(self.rubbed(), self.at),
+            KeyCode::Delete => self.delete(self.at, self.stop_after(self.at)),
             KeyCode::Left if alt || ctrl => self.at = self.word_back(),
             KeyCode::Right if alt || ctrl => self.at = self.word_forward(),
-            KeyCode::Left => self.at = self.back(),
-            KeyCode::Right => self.at = self.forward(),
+            KeyCode::Left => self.at = self.stop_before(self.at),
+            KeyCode::Right => self.at = self.stop_after(self.at),
             KeyCode::Home => self.at = self.line_start(),
             KeyCode::End => self.at = self.line_end(),
             KeyCode::Up => self.up(),
@@ -316,16 +319,6 @@ impl Composer {
         self.anchor = None;
     }
 
-    /// One step back from the cursor: a character, or a mark.
-    fn back(&self) -> usize {
-        (self.mark_before(self.at)).unwrap_or_else(|| self.at.saturating_sub(1))
-    }
-
-    /// One step on from the cursor: a character, or a mark.
-    fn forward(&self) -> usize {
-        (self.mark_after(self.at)).unwrap_or_else(|| (self.at + 1).min(self.text.len()))
-    }
-
     fn word_back(&self) -> usize {
         let mut at = self.at;
         while at > 0 && self.text[at - 1].is_whitespace() {
@@ -337,7 +330,11 @@ impl Composer {
         while at > 0 && !self.text[at - 1].is_whitespace() {
             at -= 1;
         }
-        at
+        // The space may have a mark on it, and they are one character.
+        match at < self.at {
+            true => self.stop_before(at + 1),
+            false => at,
+        }
     }
 
     fn word_forward(&self) -> usize {
@@ -401,7 +398,7 @@ impl Composer {
     /// The cursor one drawn row up or down, near the column it is at, and past a row that a mark
     /// takes whole. Whether there is such a row.
     fn step(&mut self, down: bool) -> bool {
-        let places = self.cursors();
+        let (places, stops) = (self.cursors(), self.stops());
         let (mut row, column) = places[self.at];
         let last = places[places.len() - 1].0;
         loop {
@@ -410,11 +407,11 @@ impl Composer {
                 (false, row) if row > 0 => row - 1,
                 _ => return false,
             };
-            let on_row = |at: &usize| places[*at].0 == row && self.mark_around(*at).is_none();
+            let mut on_row = stops.iter().copied().filter(|at| places[*at].0 == row);
             // The last on that row that is not past the column.
-            let near = (0..places.len())
-                .rfind(|at| on_row(at) && places[*at].1 <= column)
-                .or_else(|| (0..places.len()).find(on_row));
+            let near = (on_row.clone())
+                .rfind(|at| places[*at].1 <= column)
+                .or_else(|| on_row.next());
             if let Some(near) = near {
                 self.at = near;
                 return true;

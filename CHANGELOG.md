@@ -185,6 +185,13 @@
   - **An answer over 100,000 bytes**, which no terminal is sent, names `/copy FILE`.
   - A session that runs on after an update needs both its own Skel and the one in your terminal
     to know `/copy FILE`. It is refused where one does not.
+- **The message box edits whole characters, as people see them.** Left, Right, Delete, selecting and
+  Up and Down no longer stop inside an accented letter that came in parts, an emoji of several or a
+  flag. Backspace takes a separate accent off its letter first, and an emoji or a flag whole.
+  - **Shift+Enter is named for a new line only where the terminal confirms it.** Elsewhere it can
+    arrive as Enter and send half a message, so the hints and `/help` name Ctrl+J.
+  - **The cursor stands right after a joined emoji**, such as a family, in terminals that say they
+    draw it as one (mode 2027). Elsewhere its place is as before.
 - **The desktop window**
   - **shows a notification** when Skel needs you, is done or stopped on an error while you look
     elsewhere. It follows the terminal's settings, and names only the folder.

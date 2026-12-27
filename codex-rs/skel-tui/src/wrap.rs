@@ -7,7 +7,9 @@
 use crate::text::Line;
 use crate::text::Span;
 use crate::text::Style;
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthChar;
+use unicode_width::UnicodeWidthStr;
 
 /// A space a row is not broken at while a row holds what it joins: the spaces of code. Drawn as
 /// a space, so what is copied from the screen is what was written.
@@ -41,6 +43,43 @@ pub(crate) fn width(text: &str) -> usize {
 
 pub(crate) fn line_width(line: &Line) -> usize {
     line.spans.iter().map(|span| width(&span.content)).sum()
+}
+
+/// The columns each character of `text` takes. A terminal that `joins` draws an emoji made of others as
+/// one sign two columns wide, and the first character has both; any other may draw them side by side.
+/// Never more than [`cell`] says, so what fits by that fits by this.
+pub(crate) fn cells(text: &str, joins: bool) -> Vec<usize> {
+    if !joins {
+        return text.chars().map(cell).collect();
+    }
+    let mut cells = vec![];
+    for cluster in text.graphemes(true) {
+        let from = cells.len();
+        cells.extend(cluster.chars().map(cell));
+        let own = &mut cells[from..];
+        if is_joined(cluster) && own.iter().sum::<usize>() > 2 && cluster.width() == 2 {
+            own.fill(0);
+            own[0] = 2;
+        }
+    }
+    cells
+}
+
+/// Whether `cluster` is emoji joined into one, or one with a skin tone. Terminals that join agree on
+/// how wide these are, and not on the clusters of every script.
+fn is_joined(cluster: &str) -> bool {
+    let toned = |c| ('\u{1f3fb}'..='\u{1f3ff}').contains(&c);
+    cluster.contains(toned)
+        || cluster.contains('\u{200d}') && !cluster.starts_with(char::is_alphabetic)
+}
+
+/// As [`line_width`], in a terminal that `joins`.
+pub(crate) fn drawn_width(line: &Line, joins: bool) -> usize {
+    if !joins {
+        return line_width(line);
+    }
+    let spans = line.spans.iter();
+    spans.flat_map(|span| cells(&span.content, joins)).sum()
 }
 
 /// `line` wrapped to `width` columns: rows start with `first`, then `rest`.
@@ -238,8 +277,13 @@ pub(crate) fn soft(text: &str, columns: usize) -> Vec<String> {
 /// `line` in rows of at most `columns`, broken anywhere with its styles kept: what the terminal
 /// would do to a row too wide, done first so the rows drawn are the rows counted.
 pub(crate) fn fit(line: Line, columns: usize) -> Vec<Line> {
+    fit_drawn(line, columns, false)
+}
+
+/// As [`fit`], in a terminal that `joins`.
+pub(crate) fn fit_drawn(line: Line, columns: usize, joins: bool) -> Vec<Line> {
     let columns = columns.max(1);
-    if line_width(&line) <= columns {
+    if drawn_width(&line, joins) <= columns {
         return vec![line];
     }
     let mut rows = vec![Line::default()];
@@ -247,8 +291,7 @@ pub(crate) fn fit(line: Line, columns: usize) -> Vec<Line> {
     for span in &line.spans {
         let style = span.style;
         let mut text = String::new();
-        for c in span.content.chars() {
-            let w = cell(c);
+        for (c, w) in span.content.chars().zip(cells(&span.content, joins)) {
             if used + w > columns {
                 if let Some(row) = rows.last_mut() {
                     row.spans

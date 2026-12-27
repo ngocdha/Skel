@@ -2954,3 +2954,78 @@ fn only_text_is_drawn_in(session: Session) {
     assert!(!person.app.offers().is_empty());
     only_text_is_drawn(&mut person, "a file was named");
 }
+
+#[test]
+fn the_key_for_a_new_line_is_one_that_works_in_this_terminal() {
+    let look = |shift_enter| Look {
+        size: (80, 40),
+        typed: String::new(),
+        paint: crate::style::Paint::detect(None, None),
+        way: crate::Way::Bell,
+        ascii: false,
+        tmux: false,
+        links: false,
+        shift_enter,
+        joins: false,
+    };
+    let mut person = Person::new();
+    // Until a terminal says so, nothing is promised.
+    for (shift_enter, key) in [
+        (None, "ctrl+j"),
+        (Some(true), "shift+enter"),
+        (Some(false), "ctrl+j"),
+    ] {
+        if let Some(shift_enter) = shift_enter {
+            person.app.shown_on(&look(shift_enter), person.now);
+        }
+        person.hit(KeyCode::Char('?'));
+        assert!(person.draw().contains(&format!("{key}  ")), "{key}");
+        person.hit(KeyCode::Char('x'));
+        let hint = format!("enter send · {key} new line");
+        assert!(person.draw().contains(&hint), "{key}");
+        person.ctrl('u');
+    }
+    // The help is drawn again for a terminal that comes later, with what that one can do.
+    person.enter("/help");
+    assert!(person.transcript().contains("  ctrl+j"));
+    assert!(!person.transcript().contains("  shift+enter"));
+    person.printed.clear();
+    person.app.shown_on(&look(true), person.now);
+    assert!(person.transcript().contains("  shift+enter"));
+}
+
+#[test]
+fn a_reason_for_a_no_has_its_cursor_where_the_terminal_draws_it() {
+    let mut person = Person::new();
+    let mut look = Look {
+        size: (80, 40),
+        typed: String::new(),
+        paint: crate::style::Paint::detect(None, None),
+        way: crate::Way::Bell,
+        ascii: false,
+        tmux: false,
+        links: false,
+        shift_enter: false,
+        joins: true,
+    };
+    person.app.shown_on(&look, person.now);
+    person.ask(1, "rm x");
+    person.draw();
+    person.wait(1_000);
+    person.hit(KeyCode::Char('3'));
+    assert!(person.draw().contains("What should Skel do instead?"));
+    let column = |person: &mut Person| {
+        person.draw();
+        let (_, cursor) = live::render(&person.app, person.now);
+        cursor.expect("a cursor").column
+    };
+    let empty = column(&mut person);
+    person
+        .app
+        .paste("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", person.now);
+    assert_eq!(column(&mut person), empty + 2);
+    // Another terminal, which draws the three side by side.
+    look.joins = false;
+    person.app.shown_on(&look, person.now);
+    assert_eq!(column(&mut person), empty + 6);
+}
