@@ -1854,9 +1854,10 @@ The note was dropped on 18 December 2026 to keep Skel lean.
   `goals`, `memories` and `queue` databases, which nothing in Skel reads or writes, and a fault in
   one of the last three left the session without its index. Now the first use of a store opens its
   database, so a home gets `state_5.sqlite` alone, and the fixture checks that. On Linux the median
-  first start went from 27 `fsync` calls to 6, from 19 open SQLite files to 7 and from 191 ms to
-  109 ms before the first model request. A later start is about 5 ms faster. The stores stay in the
-  code: they are stock, with their own tests, and deleting them is a separate decision.
+  first start went from 27 `fsync` calls to 6 and from 191 ms to 109 ms before the first model
+  request, and the open SQLite files from about 20 to between 5 and 7. A later start is about 5 ms
+  faster. The stores stay in the code: they are stock, with their own tests, and deleting them is a
+  separate decision.
 - **Trim the model catalog** once Skel's own prompt has passed Phase 5. The
   catalog sits outside Core, and the saved stock binary carries its own copy. Of the 739 KB in
   [the old models.json](https://github.com/ngocdha/Skel/blob/99c311f2ad/codex-rs/models-manager/models.json), about 302 KB is prompts,
