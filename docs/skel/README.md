@@ -816,6 +816,13 @@ Skel checks every checkpoint against the resume rules before installing it.
 If one would not survive a restart, the turn fails and the earlier history
 stays in place.
 
+The trigger is 90% of the model's window. To compact earlier, set
+`model_auto_compact_token_limit` in the profile to a number of tokens. A
+number above 90% of the window is lowered to that without a message.
+`model_context_window` moves the trigger too, but it also tells Skel that the
+model is smaller than it is, so use it only when the server's window differs.
+Nothing measured offline supports another default, so it stays at 90%.
+
 ### Model-chosen checkpoints
 
 `skel_checkpoint` is on by default since 25 December 2026, and before that it was for
@@ -1318,9 +1325,18 @@ out the installation ID and git details that Codex attaches for OpenAI. The
 prompt still includes the working directory and project instructions.
 
 The [catalog](../../codex-rs/models-manager/models.json) lists this model with the
-1,048,576 tokens that DeepSeek documents, so Skel compacts at about 944,000. Until
-27 December 2026 it was 272,000. A long session sends more tokens with each request now:
-set `model_context_window` in the profile to compact earlier. The entry also says the model accepts images, so `read` opens them.
+1,048,576 tokens that DeepSeek documents, so Skel compacts at 943,718. Until
+27 December 2026 the window was taken as 272,000 and the trigger was 244,800. A long
+session sends more tokens with each request now. At the off-peak prices of
+21 December 2026, $0.003 per million cached input tokens and $0.15 uncached, a
+step at 900,000 tokens costs about $0.0027 when the cache holds, against
+$0.0006 at 200,000. A request that misses the cache costs about $0.135
+against $0.03. To compact where it did before,
+uncomment `model_auto_compact_token_limit = 244800` in the
+[profile](deepseek.config.toml). Input and output share the window, so the
+higher trigger also leaves less room for a long answer. If DeepSeek refuses a
+request as too long, Skel [summarizes and tries once more](#when-the-context-fills).
+The entry also says the model accepts images, so `read` opens them.
 DeepSeek [documents](https://api-docs.deepseek.com/guides/responses_api/) images
 in tool results, but no live run has sent one. Skel declares `apply_patch` as a tool, which DeepSeek
 accepted in a live repair on 18 December 2026. `model_reasoning_effort` accepts
