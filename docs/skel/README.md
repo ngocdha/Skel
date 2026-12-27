@@ -58,7 +58,7 @@ that is a link to one of these files is skipped with a warning. The limits:
   still gives the whole disk. A command you approve to run outside the sandbox
   has your own rights.
 - Only the file is kept. The variables in `.env` are passed on to commands,
-  except the key of the profile in use and the key names Skel knows.
+  except the key names Skel knows and every key that a profile in the home names.
 - On Linux a single file is hidden from the commands that start while it is
   there. One already running can read a file that was made or replaced since,
   such as an `.env` you just saved or a Claude Code login that was renewed.
