@@ -48,6 +48,12 @@
   from [Plank](https://github.com/aovestdipaperino/plank).
 - **Skel says at the start when the Linux sandbox cannot work**: bubblewrap is missing, or the
   system keeps it from making user namespaces.
+- **`skel sessions --find TEXT`** lists the sessions in which you or the model said TEXT, in any
+  case,
+  and shows the place under each. It keeps to this folder unless you add `--all`, and works with or
+  without ripgrep, and over `--ssh` where the other Skel has it too. Outside Core, the search in
+  `rollout` no longer counts what Skel itself tells the model, ignores your ripgrep settings, also
+  reads a file that a crash left with NUL bytes, and names a file it cannot read.
 - **The desktop window**
   - **shows a notification** when Skel needs you, is done or stopped on an error while you look
     elsewhere. It follows the terminal's settings, and names only the folder.
