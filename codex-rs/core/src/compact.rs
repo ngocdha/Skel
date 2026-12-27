@@ -11,6 +11,8 @@ use crate::client_common::ResponseEvent;
 use crate::client_common::SamplingEvent;
 use crate::compact_extras::Extras;
 use crate::compact_extras::SHORT_MESSAGE_MAX_TOKENS;
+use crate::compact_extras::extra_tokens;
+use crate::compact_extras::mark_older_summary;
 use crate::compact_pending_input::is_retained_pending_mail;
 use crate::compact_remote_v2::retained_client_items;
 use crate::compact_shrink::FallbackPassInstalled;
@@ -1194,6 +1196,93 @@ pub(crate) fn idle_step_work(items: &[ResponseItemEnvelope]) -> CodexResult<Vec<
     }
 }
 
+/// The records of the journaled step `group` as a view keeps them: with the
+/// message its calls came in and the reasoning sent with it.
+fn step_records(
+    items: &[ResponseItemEnvelope],
+    group: &[usize],
+) -> BTreeMap<usize, ResponseItemEnvelope> {
+    let mut records = BTreeMap::new();
+    retain_tool_group(items, group, &mut records);
+    retain_step_reasoning(items, group, &mut records);
+    records
+}
+
+/// Add `records` to `selected` if those not in it yet fit in `room`, which
+/// they then use up.
+fn retain_if_room(
+    records: BTreeMap<usize, ResponseItemEnvelope>,
+    room: &mut usize,
+    audio_durations: &FileAudioDurations,
+    selected: &mut BTreeMap<usize, ResponseItemEnvelope>,
+) -> bool {
+    let tokens = records
+        .iter()
+        .filter(|(position, _)| !selected.contains_key(position))
+        .map(|(_, envelope)| extra_tokens(&envelope.item, audio_durations))
+        .fold(0, usize::saturating_add);
+    let Some(left) = room.checked_sub(tokens) else {
+        return false;
+    };
+    *room = left;
+    for (position, envelope) in records {
+        selected.entry(position).or_insert(envelope);
+    }
+    true
+}
+
+/// Keep earlier summaries as written, newest first, until one does not fit in
+/// `room`. What only one of them holds would otherwise live as long as every
+/// later summary repeats it. Each says that it is an older record.
+///
+/// They are the summary items of a fallback and the accepted `checkpoint` calls
+/// before the latest step, whose summary is the call's argument.
+fn retain_earlier_summaries(
+    items: &[ResponseItemEnvelope],
+    mut room: usize,
+    audio_durations: &FileAudioDurations,
+    selected: &mut BTreeMap<usize, ResponseItemEnvelope>,
+) {
+    let mut earlier: Vec<Vec<usize>> = codex_history::ToolJournalEntry::groups_newest_first(items)
+        .skip(1)
+        .filter(|group| crate::checkpoint::is_accepted_step(items, group))
+        .collect();
+    let summaries = items.iter().enumerate();
+    earlier.extend(
+        summaries
+            .filter(|(_, envelope)| is_summary_item(&envelope.item))
+            .map(|(position, _)| vec![position]),
+    );
+    earlier.sort_unstable();
+    for positions in earlier.into_iter().rev() {
+        let is_step = positions.len() > 1;
+        let mut records = match is_step {
+            true => step_records(items, &positions),
+            false => positions
+                .iter()
+                .map(|&position| (position, items[position].clone()))
+                .collect(),
+        };
+        // Marked first, so that the mark counts too.
+        for position in &positions {
+            // The ordinary rules may keep the step already.
+            let records = match selected.contains_key(position) {
+                true => &mut *selected,
+                false => &mut records,
+            };
+            if let Some(envelope) = records.get_mut(position) {
+                match is_step {
+                    true => crate::checkpoint::mark_older_checkpoint(&mut envelope.item),
+                    false => mark_older_summary(&mut envelope.item),
+                }
+            }
+        }
+        if !retain_if_room(records, &mut room, audio_durations, selected) {
+            break;
+        }
+    }
+}
+
 fn retain_tool_group(
     items: &[ResponseItemEnvelope],
     group: &[usize],
@@ -1238,8 +1327,11 @@ fn build_compacted_history_with_limit(
         /*window_features*/ None,
     );
     retain_latest_step(items, &mut selected, /*with_reasoning*/ true)?;
-    if extras.is_some() && !idle_step_work(items)?.is_empty() {
-        retain_tool_group_before_latest(items, &mut selected)?;
+    if let Some(extras) = extras {
+        if !idle_step_work(items)?.is_empty() {
+            retain_tool_group_before_latest(items, &mut selected)?;
+        }
+        retain_earlier_summaries(items, extras.summaries, audio_durations, &mut selected);
     }
     let mut history = select_user_messages_and_active(active, items, selected, max_tokens, extras);
 
@@ -1336,6 +1428,9 @@ fn build_checkpoint_history_with_limit(
     }
     retain_latest_step(items, &mut selected, /*with_reasoning*/ true)?;
     retain_tool_group_before_latest(items, &mut selected)?;
+    if let Some(extras) = extras {
+        retain_earlier_summaries(items, extras.summaries, audio_durations, &mut selected);
+    }
     Ok(select_user_messages_and_active(
         active, items, selected, max_tokens, extras,
     ))

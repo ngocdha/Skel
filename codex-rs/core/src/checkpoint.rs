@@ -59,6 +59,12 @@ const ACCEPTED_PREFIX: &str = "checkpoint accepted:";
 const ACCEPTED: &str = "checkpoint accepted: your summary in this call replaces the earlier \
                         conversation; continue from its next step.";
 
+/// The whole result of an accepted call that a later view keeps. Its reading is
+/// stale by then, and the next step it points to may be too.
+const OLDER_ACCEPTED: &str = "checkpoint accepted: an older record, kept as written. Later records \
+                              and the user's messages override it; its open items, running \
+                              commands and next step may be out of date.";
+
 /// The same for a call that named `from_step`.
 fn accepted_from(number: u32) -> String {
     format!(
@@ -383,6 +389,20 @@ pub(crate) fn is_accepted_checkpoint(items: &[ResponseItemEnvelope], position: u
                 |item| matches!(item, ResponseItem::FunctionCall { call_id, .. } if call_id == id),
             )
             .is_some_and(is_checkpoint_call)
+}
+
+/// Whether the journaled step at the positions `group` is an accepted
+/// `checkpoint` call, and so holds an earlier summary.
+pub(crate) fn is_accepted_step(items: &[ResponseItemEnvelope], group: &[usize]) -> bool {
+    matches!(group, [_, result] if is_accepted_checkpoint(items, *result))
+}
+
+/// Say on the result of an accepted `checkpoint` call that its summary is an
+/// older record. The call itself, which holds the summary, cannot change.
+pub(crate) fn mark_older_checkpoint(item: &mut ResponseItem) {
+    if let ResponseItem::FunctionCallOutput { output, .. } = item {
+        output.body = FunctionCallOutputBody::Text(OLDER_ACCEPTED.to_string());
+    }
 }
 
 /// Whether the journaled step at the positions `group` ran nothing: a

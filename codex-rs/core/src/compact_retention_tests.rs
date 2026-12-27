@@ -815,6 +815,163 @@ fn short_messages_do_not_take_a_view_over_the_mark() {
     assert_eq!(user_texts(&rebuilt), user_texts(&without.unwrap().0));
 }
 
+fn accepted_checkpoint(step: &str, summary: &str) -> [ResponseItemEnvelope; 2] {
+    let result = "checkpoint accepted: your summary in this call replaces the earlier \
+                  conversation; continue from its next step. context: 900 of 60,000 tokens (2%)";
+    journaled_step(step, "checkpoint", json!({"summary": summary}), result)
+}
+
+fn summary_item(summary: &str) -> ResponseItemEnvelope {
+    ResponseItemEnvelope::new(user_message(&format!("{SUMMARY_PREFIX}\n{summary}")))
+}
+
+/// An item opened in the first summary and closed in the second: both records
+/// stay, in order, and only the older ones say that they are older. They are
+/// never the user's words, and more passes add nothing to them.
+#[test]
+fn earlier_summaries_stay_and_say_they_are_older() {
+    let extras = Extras::new(/*trigger*/ 60_000);
+    let shell = |step| journaled_step(step, "exec_command", json!({"cmd": "ls"}), "ok");
+    let mut items = annotated(vec![user_message("the task")]);
+    items.extend(shell("one"));
+    items.push(summary_item("Open: the exporter fails."));
+    items.extend(annotated(vec![user_message("go on")]));
+    items.extend(accepted_checkpoint("two", "Closed: the exporter works."));
+    items.extend(shell("three"));
+    let older = "[Older record, kept as written. Later records and the user's messages override \
+                 it; its open items, running commands and next step may be out of date.]";
+    let accepted = "checkpoint accepted: an older record, kept as written. Later records and the \
+                    user's messages override it; its open items, running commands and next step \
+                    may be out of date.";
+
+    let mut called = items.clone();
+    called.extend(accepted_checkpoint("four", "The third."));
+    for (history, checkpoint) in [(items, false), (called, true)] {
+        let build = |items: &[_]| match checkpoint {
+            true => checkpoint_view(items, Some(extras)),
+            false => summary_view(items, "The third.", Some(extras)),
+        };
+        let view = build(&history);
+        ToolJournalScan::check_replacement(&history, &view).unwrap();
+        let texts: Vec<_> = view
+            .iter()
+            .filter(|envelope| is_summary_item(&envelope.item))
+            .map(|envelope| match &envelope.item {
+                ResponseItem::Message { content, .. } => content_items_to_text(content).unwrap(),
+                other => panic!("expected a message, got {other:?}"),
+            })
+            .collect();
+        let marked = format!("{SUMMARY_PREFIX}\n{older}\nOpen: the exporter fails.");
+        let newest = format!("{SUMMARY_PREFIX}\nThe third.");
+        let expected = [vec![marked.clone()], vec![newest]].concat();
+        assert_eq!(texts, expected[..if checkpoint { 1 } else { 2 }]);
+        assert_eq!(result_of(&view, "two").unwrap(), accepted);
+        assert_eq!(result_of(&view, "four"), result_of(&history, "four"));
+        let place = |marker| view.iter().position(|item| item_holds(item, marker));
+        assert!(place("Open:") < place("Closed:"));
+        assert!(place("Closed:").is_some());
+        assert_eq!(user_texts(&view), ["the task", "go on"]);
+        assert!(view.iter().all(|envelope| {
+            !is_summary_item(&envelope.item) || !is_real_user_or_agent_message(&envelope.item)
+        }));
+
+        // The kept call still counts as a step that did something, and the
+        // marks are there once however often the records are kept.
+        let mut later = view.clone();
+        later.extend(shell("five"));
+        for step in ["six", "seven"] {
+            later.extend(accepted_checkpoint(step, "Later."));
+            later = build(&later);
+        }
+        assert_eq!(result_of(&later, "two").unwrap(), accepted);
+        assert_eq!(result_of(&later, "six").unwrap(), accepted);
+        let count = |marker: &str| {
+            let text = serde_json::to_string(&raw(later.clone())).unwrap();
+            text.matches(marker).count()
+        };
+        assert_eq!((count("Open: the"), count("Closed: the")), (1, 1));
+        assert!(holds(
+            &later,
+            &serde_json::to_string(&marked).unwrap()[1..100]
+        ));
+    }
+}
+
+/// Earlier summaries stop at the first that does not fit: an older one without
+/// the newer one that corrects it would mislead.
+#[test]
+fn earlier_summaries_stop_at_the_first_that_does_not_fit() {
+    let extras = Extras::new(/*trigger*/ 60_000);
+    assert_eq!(extras.summaries, 3_750);
+    let shell = |step| journaled_step(step, "exec_command", json!({"cmd": "ls"}), "ok");
+    let mut items = annotated(vec![user_message("the task")]);
+    items.push(summary_item("OLDEST"));
+    items.extend(accepted_checkpoint(
+        "large",
+        &format!("LARGE {}", lines("detail", /*tokens*/ 3_800)),
+    ));
+    items.push(summary_item("NEWER"));
+    items.extend(shell("last"));
+    let view = summary_view(&items, NO_FACTS, Some(extras));
+    assert!(holds(&view, "NEWER"));
+    assert!(!holds(&view, "LARGE"));
+    assert!(!holds(&view, "OLDEST"));
+
+    // Reasoning that the ordinary estimate counts as nothing counts here.
+    let mut items = annotated(vec![user_message("the task")]);
+    let thought = json!({
+        "type": "reasoning",
+        "summary": [],
+        "content": [{"type": "reasoning_text", "text": "x".repeat(16_000)}],
+    });
+    items.push(ResponseItemEnvelope::new(
+        serde_json::from_value(thought).unwrap(),
+    ));
+    items.extend(accepted_checkpoint("thought", "SHORT"));
+    items.extend(shell("last"));
+    assert!(estimate(&items) < 1_000);
+    assert!(!holds(
+        &summary_view(&items, NO_FACTS, Some(extras)),
+        "SHORT"
+    ));
+}
+
+/// On a small window the instructions alone are over the mark. The view is
+/// then what it is without extras.
+#[test]
+fn a_small_window_keeps_no_extras() {
+    for trigger in [12_288, 14_745] {
+        let mut items = annotated(vec![user_message("the task")]);
+        items.push(summary_item("Earlier."));
+        let last = journaled_step("last", "exec_command", json!({"cmd": "ls"}), "ok");
+        items.extend(rejected_checkpoint());
+        items.extend(last);
+        let extras = Extras::new(trigger);
+        assert!([768, 921].contains(&extras.summaries));
+        let build = |extras| {
+            let context = vec![developer(&lines("project rule", /*tokens*/ 8_000))];
+            let kept = summary_view(&items, NO_FACTS, extras);
+            Ok(assemble_compaction_history(kept, Vec::new(), context))
+        };
+        assert!(holds(&build(Some(extras)).unwrap(), "Earlier."));
+        let finish = |extras| {
+            fit_summary_view(
+                &items,
+                build,
+                extras,
+                ShrinkLimits::new(trigger),
+                Some(trigger),
+                &no_instructions(),
+                &FileAudioDurations::default(),
+            )
+            .unwrap()
+        };
+        let view = finish(Some(extras)).unwrap().0;
+        assert!(!holds(&view, "Earlier."));
+        assert_eq!(finish(None).unwrap().0, view);
+    }
+}
+
 /// The meter is part of the recorded result. How does the result of the last
 /// step before a pass end in the view, which is far smaller than it says? The
 /// fallback drops the line. After a checkpoint the call's own result, which
