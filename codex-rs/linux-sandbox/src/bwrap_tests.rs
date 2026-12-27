@@ -2004,6 +2004,169 @@ fn unreadable_glob_traversal_errors_fail_closed() {
     }
 }
 
+/// Expands `root/**/.env` and calls `on_poll` with 0 for the pattern and then a running
+/// number before the scan handles each entry or error. Returns the number of calls too.
+fn expand_with_polls(
+    root: &Path,
+    on_poll: impl Fn(usize) + Sync,
+) -> (Result<Vec<AbsolutePathBuf>>, usize) {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering;
+
+    let polls = AtomicUsize::new(0);
+    let result = expand_globs(
+        &[format!("{}/**/.env", root.display())],
+        root,
+        /*max_depth*/ None,
+        MountPlanning::Reuse {
+            previous: None,
+            cancelled: &|| {
+                on_poll(polls.fetch_add(1, Ordering::Relaxed));
+                false
+            },
+        },
+    );
+    (result, polls.into_inner())
+}
+
+/// The parallel walk lists a directory before it reports it and opens its children after,
+/// so the poll for the root can change a child in between. The walk used on one CPU lists
+/// it later.
+fn walks_in_parallel() -> bool {
+    let parallel = std::thread::available_parallelism().is_ok_and(|n| n.get() > 1);
+    if !parallel {
+        eprintln!("skipping parallel walk fixture on one CPU");
+    }
+    parallel
+}
+
+#[test]
+fn unreadable_glob_permission_errors_are_not_retried() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipping permission fixture as root");
+        return;
+    }
+    let temp = TempDir::new().expect("temp dir");
+    let denied = temp.path().join("denied");
+    fs::create_dir(&denied).expect("create denied directory");
+    fs::set_permissions(&denied, fs::Permissions::from_mode(0o0)).expect("deny traversal");
+    let (result, polls) = expand_with_polls(temp.path(), |_| {});
+    fs::set_permissions(&denied, fs::Permissions::from_mode(0o700)).expect("restore traversal");
+
+    let error = result.expect_err("incomplete scans must fail").to_string();
+    assert!(error.contains(&io::Error::from_raw_os_error(libc::EACCES).to_string()));
+    // The pattern, then one walk: the root, the directory and its error.
+    assert_eq!(polls, 1 + 3);
+}
+
+#[test]
+fn unreadable_glob_scan_masks_a_directory_renamed_during_the_scan() {
+    if !walks_in_parallel() {
+        return;
+    }
+    let temp = TempDir::new().expect("temp dir");
+    let listed = temp.path().join("listed");
+    let renamed = temp.path().join("renamed");
+    fs::create_dir(&listed).expect("create directory");
+    fs::write(listed.join(".env"), "secret").expect("write secret");
+
+    let (result, _) = expand_with_polls(temp.path(), |poll| {
+        // The first walk has listed the root.
+        if poll == 1 {
+            fs::rename(&listed, &renamed).expect("rename directory");
+        }
+    });
+
+    assert_eq!(
+        result.expect("the second walk is complete"),
+        vec![AbsolutePathBuf::from_absolute_path_checked(renamed.join(".env")).expect("absolute")]
+    );
+}
+
+#[test]
+fn unreadable_glob_scan_fails_closed_when_directories_keep_vanishing() {
+    if !walks_in_parallel() {
+        return;
+    }
+    let temp = TempDir::new().expect("temp dir");
+    let listed = temp.path().join("listed");
+
+    // The pattern, then for each walk the root, the directory and its error.
+    let (result, polls) = expand_with_polls(temp.path(), |poll| match poll % 3 {
+        0 => fs::create_dir(&listed).expect("create directory"),
+        1 => fs::remove_dir(&listed).expect("remove directory"),
+        _ => {}
+    });
+
+    let error = result.expect_err("incomplete scans must fail").to_string();
+    assert!(error.contains(&listed.display().to_string()));
+    assert!(error.contains(&io::Error::from_raw_os_error(libc::ENOENT).to_string()));
+    assert_eq!(polls, 1 + 3 * MAX_UNREADABLE_GLOB_WALKS);
+}
+
+#[test]
+fn unreadable_globs_survive_directories_that_vanish_during_the_scan() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+
+    const SCANS: usize = 300;
+    // Without a pause more than half of all walks meet a vanished directory, so that
+    // even repeated walks could all fail.
+    let pause = std::time::Duration::from_micros(50);
+
+    let temp = TempDir::new().expect("temp dir");
+    let root = temp.path();
+    for i in 0..20 {
+        fs::create_dir_all(root.join(format!("package-{i}/src"))).expect("create package");
+    }
+    let secret = root.join("package-7/src/.env");
+    fs::write(&secret, "secret").expect("write secret");
+    let expected = vec![AbsolutePathBuf::from_absolute_path_checked(secret).expect("absolute")];
+    let pattern = format!("{}/**/.env", root.display());
+
+    let done = AtomicBool::new(false);
+    let errors = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for i in 0.. {
+                if done.load(Ordering::Relaxed) {
+                    break;
+                }
+                let build = root.join(format!("churn/tmp{i}"));
+                fs::create_dir_all(build.join("obj")).expect("create build directory");
+                std::thread::sleep(pause);
+                fs::remove_dir_all(build).expect("remove build directory");
+                std::thread::sleep(pause);
+            }
+        });
+        let mut errors = Vec::new();
+        for _ in 0..SCANS {
+            for scan in [MountPlanning::Launch, RECHECK] {
+                match expand_globs(
+                    std::slice::from_ref(&pattern),
+                    root,
+                    /*max_depth*/ None,
+                    scan,
+                ) {
+                    Ok(paths) if paths == expected => {}
+                    result => errors.push(format!("{result:?}")),
+                }
+            }
+        }
+        done.store(true, Ordering::Relaxed);
+        errors
+    });
+
+    assert!(
+        errors.is_empty(),
+        "{} of {} scans failed, the first with {}",
+        errors.len(),
+        SCANS * 2,
+        errors[0]
+    );
+}
+
 #[test]
 fn unreadable_globs_skip_absent_and_non_directory_roots() {
     let temp_dir = TempDir::new().expect("temp dir");

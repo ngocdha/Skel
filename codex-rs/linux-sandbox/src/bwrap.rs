@@ -44,6 +44,7 @@ use codex_protocol::protocol::FileSystemSpecialPath;
 use codex_protocol::protocol::WritableRoot;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use ignore::WalkState;
+use ignore::overrides::Override;
 use ignore::overrides::OverrideBuilder;
 use indexmap::IndexMap;
 use indexmap::IndexSet;
@@ -65,6 +66,8 @@ pub(super) const LINUX_PLATFORM_DEFAULT_READ_ROOTS: &[&str] = &[
 ];
 
 const MAX_UNREADABLE_GLOB_MATCHES: usize = 8192;
+/// Walks of one search root before a directory that keeps vanishing stops the launch.
+const MAX_UNREADABLE_GLOB_WALKS: usize = 8;
 pub(crate) const WSL_INTEROP_DIR: &str = "/run/WSL";
 pub(crate) const WSLG_DISTRO_ROOT: &str = "/mnt/wslg/distro";
 
@@ -1786,6 +1789,32 @@ fn glob_files(
         ))
     })?;
 
+    // A directory can be listed and then deleted before the walk opens it, as builds
+    // and concurrent sandboxes do. Do not skip it and go on: it may have been renamed
+    // to a place that this walk has passed, and its files would stay readable. Only a
+    // walk without any error may decide what to mask, so start again from the root.
+    let mut walks = 1;
+    loop {
+        match walk_globs(search_root, &overrides, max_depth, planning) {
+            Err(GlobWalkError::Vanished(_)) if walks < MAX_UNREADABLE_GLOB_WALKS => walks += 1,
+            Err(GlobWalkError::Vanished(err) | GlobWalkError::Other(err)) => return Err(err),
+            Ok(paths) => return Ok(paths),
+        }
+    }
+}
+
+enum GlobWalkError {
+    /// An entry was gone when the walk reached it.
+    Vanished(CodexErr),
+    Other(CodexErr),
+}
+
+fn walk_globs(
+    search_root: &Path,
+    overrides: &Override,
+    max_depth: Option<usize>,
+    planning: MountPlanning<'_>,
+) -> std::result::Result<Vec<AbsolutePathBuf>, GlobWalkError> {
     let paths = Mutex::new(Ok(Vec::new()));
 
     let rechecking = matches!(planning, MountPlanning::Reuse { .. });
@@ -1807,7 +1836,7 @@ fn glob_files(
     }
     let visit = |entry: std::result::Result<ignore::DirEntry, ignore::Error>| {
         let path = match (planning.check_cancelled(), entry) {
-            (Err(err), _) => Err(err),
+            (Err(err), _) => Err(GlobWalkError::Other(err)),
             (Ok(()), Ok(entry)) => {
                 if !entry.file_type().is_some_and(|kind| kind.is_file())
                     || (rechecking
@@ -1818,12 +1847,18 @@ fn glob_files(
                     return WalkState::Continue;
                 }
                 AbsolutePathBuf::from_absolute_path_checked(entry.into_path())
-                    .map_err(CodexErr::from)
+                    .map_err(|err| GlobWalkError::Other(err.into()))
             }
-            (Ok(()), Err(err)) => Err(CodexErr::Fatal(format!(
-                "failed to enumerate unreadable glob paths under {}: {err}",
-                search_root.display()
-            ))),
+            (Ok(()), Err(err)) => {
+                let fatal = CodexErr::Fatal(format!(
+                    "failed to enumerate unreadable glob paths under {}: {err}",
+                    search_root.display()
+                ));
+                match err.io_error().map(io::Error::kind) {
+                    Some(io::ErrorKind::NotFound) => Err(GlobWalkError::Vanished(fatal)),
+                    _ => Err(GlobWalkError::Other(fatal)),
+                }
+            }
         };
         let Ok(mut paths) = paths.lock() else {
             return WalkState::Quit;
@@ -1832,17 +1867,20 @@ fn glob_files(
             Ok(path) => {
                 if let Ok(matches) = &mut *paths {
                     if matches.len() == MAX_UNREADABLE_GLOB_MATCHES {
-                        *paths = Err(CodexErr::Fatal(format!(
+                        *paths = Err(GlobWalkError::Other(CodexErr::Fatal(format!(
                             "unreadable glob expansion for {} matched more than {MAX_UNREADABLE_GLOB_MATCHES} paths",
                             search_root.display()
-                        )));
+                        ))));
                         return WalkState::Quit;
                     }
                     matches.push(path);
                 }
             }
             Err(err) => {
-                *paths = Err(err);
+                // Workers can fail together. Never let a retry replace a fatal error.
+                if !matches!(*paths, Err(GlobWalkError::Other(_))) {
+                    *paths = Err(err);
+                }
                 return WalkState::Quit;
             }
         }
@@ -1857,9 +1895,11 @@ fn glob_files(
     } else {
         walker.build_parallel().run(|| Box::new(&visit));
     }
-    paths
-        .into_inner()
-        .map_err(|_| CodexErr::Fatal("unreadable glob scan result mutex poisoned".to_string()))?
+    paths.into_inner().map_err(|_| {
+        GlobWalkError::Other(CodexErr::Fatal(
+            "unreadable glob scan result mutex poisoned".to_string(),
+        ))
+    })?
 }
 
 fn path_to_string(path: &Path) -> String {
