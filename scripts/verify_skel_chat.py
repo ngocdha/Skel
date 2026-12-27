@@ -89,6 +89,7 @@ CASES = (
     *REFUSED,
     "repeated-wrong",
     "ephemeral-wrong",
+    "usage-off",
     "first-error",
     *FAILURES,
     *HTTP_ERRORS,
@@ -96,6 +97,8 @@ CASES = (
 )
 RESEND = "No call in this group ran. Correct the invalid call and resend."
 WIDE_LETTERS = "ABCDEFGH"
+# The server reports no usage: it ignores the option, or a setting leaves it out.
+UNCOUNTED = ("batch", "usage-off")
 RETRIED = ("unavailable", "rate-limited", "no-headers")
 HOST = "chat.fixture.invalid"
 TOKEN = "synthetic-hosted-chat-token"
@@ -672,6 +675,11 @@ def check(cli, server, case, root):
     config = config.replace('"responses"', '"chat"')
     if denied and sandbox == "workspace-write":
         config += WORKSPACE_ONLY
+    if case == "usage-off":
+        provider = "hosted_chat" if server.hosted else "fixture"
+        config += (
+            f"[model_providers.{provider}.capabilities]\nstream_usage = false\n"
+        )
     (home / "config.toml").write_text(config)
     (home / "freehand.config.toml").write_text("")
     server.case, server.requests, server.attempts, server.arrivals = case, [], [], []
@@ -802,6 +810,7 @@ def check(cli, server, case, root):
             if case == "usage-refused":
                 require(
                     "refuses `stream_options.include_usage`" in proc.stdout
+                    and "`capabilities.stream_usage = false`" in proc.stdout
                     and "Unrecognized request argument" in proc.stdout,
                     "refused usage field",
                     detail,
@@ -823,7 +832,7 @@ def check(cli, server, case, root):
             detail,
         )
         # The server reports usage only when it is asked, and the counters have it.
-        reported = {} if case == "batch" else {"input": 11, "output": 2, "total": 13}
+        reported = {} if case in UNCOUNTED else {"input": 11, "output": 2, "total": 13}
         if case in EXTRAS and not resume:
             reported = {"input": 41, "output": 9, "total": 58}
         tokens = events[-1]["data"]["counters"]["tokens"]
@@ -934,7 +943,7 @@ def check(cli, server, case, root):
                 event = record["payload"]
                 if event.get("type") == "token_count" and event.get("info"):
                     usage.append(event["info"]["last_token_usage"])
-    if case == "batch":
+    if case in UNCOUNTED:
         require(not usage, "missing usage", str(usage))
     else:
         require(
@@ -956,9 +965,12 @@ def check(cli, server, case, root):
             str(usage),
         )
     first, second = server.requests
+    fields = {"model", "messages", "tools", "stream", "n"}
+    if case != "usage-off":
+        fields.add("stream_options")
+        require(first["stream_options"] == {"include_usage": True}, "usage", case)
     require(
-        set(first) == {"model", "messages", "tools", "stream", "stream_options", "n"}
-        and first["stream_options"] == {"include_usage": True}
+        set(first) == fields
         and first["stream"]
         and first["n"] == 1
         and first["model"] == "fixture-model"

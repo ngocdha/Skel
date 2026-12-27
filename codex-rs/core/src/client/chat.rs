@@ -470,8 +470,9 @@ fn project(prompt: &Prompt, model: &str, device: bool) -> Result<(ChatRequest, C
         ));
     }
     let (tools, catalog) = tools(&prompt.tools)?;
-    // The request asks for usage. Without a report the 4-bytes-per-token estimate can
-    // trail a tokenizer by half, so compaction starts after the window is full.
+    // The request asks for usage, unless the provider's settings say not to. Without a
+    // report the 4-bytes-per-token estimate can trail a tokenizer by half, so compaction
+    // starts after the window is full.
     let request = ChatRequest::streaming(model.to_owned(), history(prompt, device)?, tools);
     Ok((request, catalog))
 }
@@ -479,25 +480,29 @@ fn project(prompt: &Prompt, model: &str, device: bool) -> Result<(ChatRequest, C
 /// A server that refuses the usage field refuses every request, and its own words
 /// may not say what sent the field. Skel does not ask again without it.
 fn explain_refused_usage(err: CodexErr) -> CodexErr {
-    let answer = match err.details() {
-        CodexErrorDetails::InvalidRequest(body) => body.clone(),
+    let (answer, shown) = match err.details() {
+        CodexErrorDetails::InvalidRequest(body) => (body, body.clone()),
         CodexErrorDetails::UnexpectedStatus(status)
             if status.status == http::StatusCode::UNPROCESSABLE_ENTITY =>
         {
-            status.body.clone()
+            (&status.body, status.to_string())
         }
         _ => return err,
     };
-    if !["stream_options", "include_usage"]
+    // An answer that repeats the whole request names every field of it.
+    let named = ["stream_options", "include_usage"]
         .iter()
-        .any(|field| answer.contains(field))
-    {
+        .any(|field| answer.contains(field));
+    let repeated = ["\"messages\"", "\\\"messages\\\"", "'messages'"]
+        .iter()
+        .any(|field| answer.contains(field));
+    if !named || repeated {
         return err;
     }
     invalid(&format!(
-        "this server refuses `stream_options.include_usage`, which Skel sends on every \
-         request to learn how many tokens were used. Use its Responses API or another \
-         server. The server said: {answer}"
+        "this server refuses `stream_options.include_usage`, which Skel sends to learn how \
+         many tokens were used. To leave it out, set `capabilities.stream_usage = false` for \
+         this provider in config.toml. The server said: {shown}"
     ))
 }
 
@@ -522,11 +527,11 @@ impl ModelClientSession {
             .and_then(|caps| caps.validated_route)
             .filter(|route| *route != codex_model_provider_info::ValidatedRoute::HostedResponses)
             .ok_or_else(|| invalid("dispatch requires a validated Chat route"))?;
-        let (request, catalog) = project(
-            prompt,
-            &model.slug,
-            client.state.provider.info().is_device(),
-        )?;
+        let info = client.state.provider.info();
+        let (mut request, catalog) = project(prompt, &model.slug, info.is_device())?;
+        if info.capabilities.and_then(|caps| caps.stream_usage) == Some(false) {
+            request = request.without_usage();
+        }
         let budget = model
             .usable_context_window()
             .and_then(|n| usize::try_from(n).ok())

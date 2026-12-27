@@ -765,7 +765,15 @@ the meter and compaction go by the server's count. llama.cpp reports usage only
 on request. Without it, the estimate of four bytes per token trailed the
 Nanbeige tokenizer by about half and a looping turn filled the window first.
 If a server refuses the option, the turn fails and the error says so. Skel does
-not ask again without it. No hosted provider has been tried with it.
+not ask again by itself. To leave the option out for that server, set
+
+```toml
+[model_providers.hosted_chat.capabilities]
+stream_usage = false
+```
+
+Some servers report usage all the same. For the others the estimate stands, so set
+`model_auto_compact_token_limit` low. No hosted provider has been tried with it.
 
 On those routes every automatic pass makes the request smaller or ends the
 turn. A pass aims for half of the compaction trigger, the low-water mark, so

@@ -2413,8 +2413,9 @@ functions. Only send a completion limit or a parallel-call preference after a
 fixture and live probe verify the exact field for that route. The exception is
 `stream_options.include_usage`, which both Chat routes send: the meter and
 compaction depend on it, and the estimate can trail a tokenizer by half. It was
-probed on llama.cpp only. When a server refuses it, the error says so and no
-request goes out without it. Never send two competing output limits. Reject an
+probed on llama.cpp only. When a server refuses it, as Mistral's has been reported
+to, the error says so and names `capabilities.stream_usage = false`. Nothing is
+asked again without it unless that is set. Never send two competing output limits. Reject an
 incompatible required option visibly. A server rejecting one field must not trigger a retry
 against a different endpoint or a retry with tools silently stripped.
 

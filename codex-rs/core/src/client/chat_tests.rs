@@ -326,10 +326,28 @@ fn a_server_that_refuses_the_usage_field_is_named_as_the_cause() {
     for err in [CodexErr::InvalidRequest(body.into()), unprocessable(body)] {
         let told = invalid_message(&explain_refused_usage(err));
         assert!(
-            told.contains("refuses `stream_options.include_usage`") && told.ends_with(body),
+            told.contains("refuses `stream_options.include_usage`")
+                && told.contains("`capabilities.stream_usage = false`")
+                && told.ends_with(body),
             "{told}"
         );
     }
+    // An answer that repeats the request says nothing about this field.
+    for body in [
+        r#"{"detail":[{"msg":"Field required","input":{"messages":[],"stream_options":{}}}]}"#,
+        r#"{"detail":"bad body: {\"messages\":[],\"stream_options\":{}}"}"#,
+        r#"{"detail":"bad body: {'messages': [], 'stream_options': {}}"}"#,
+    ] {
+        assert!(matches!(
+            explain_refused_usage(unprocessable(body)).details(),
+            CodexErrorDetails::UnexpectedStatus(_)
+        ));
+        let err = explain_refused_usage(CodexErr::InvalidRequest(body.into()));
+        assert_eq!(invalid_message(&err), body);
+    }
+    let page = format!("stream_options {}", "x".repeat(100_000));
+    let told = invalid_message(&explain_refused_usage(unprocessable(&page)));
+    assert!(told.len() < 2_000, "{}", told.len());
     let other = CodexErr::InvalidRequest("no such model".into());
     assert_eq!(
         invalid_message(&explain_refused_usage(other)),

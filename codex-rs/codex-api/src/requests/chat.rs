@@ -9,7 +9,8 @@ pub struct ChatRequest {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<ChatTool>,
     stream: bool,
-    stream_options: StreamOptions,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream_options: Option<StreamOptions>,
     n: u8,
 }
 
@@ -26,11 +27,17 @@ impl ChatRequest {
             tools,
             stream: true,
             // Servers report usage only on request.
-            stream_options: StreamOptions {
+            stream_options: Some(StreamOptions {
                 include_usage: true,
-            },
+            }),
             n: 1,
         }
+    }
+
+    /// For a server that refuses the option.
+    pub fn without_usage(mut self) -> Self {
+        self.stream_options = None;
+        self
     }
 }
 
