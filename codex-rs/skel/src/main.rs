@@ -1282,13 +1282,14 @@ async fn start(
             model.left = Some(format!("effort {chosen}, as you chose; the profile {own}"));
             model.effort = Some(chosen);
         }
-        let history = store
+        let mut history = store
             .load_latest_model_context(LoadThreadHistoryParams {
                 thread_id,
                 include_archived: false,
             })
             .await
             .map_err(|err| which(err.into()))?;
+        prompt::forget_custom(&mut history.items);
         Some(InitialHistory::Resumed(ResumedHistory {
             conversation_id: thread_id,
             history: Arc::new(history.items),
