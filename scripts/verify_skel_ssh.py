@@ -6,6 +6,7 @@ drops the connection at another moment and checks that the same session comes
 back, with every command run once. No model, account or machine is contacted.
 """
 
+import base64
 import fcntl
 import json
 import os
@@ -255,6 +256,49 @@ def looks(far):
     s.key("\x1b")
     s.until("Refused.", "you said no", OVER)
     require(not (far.work / "ran.txt").exists(), "it ran")
+    s.leave()
+
+
+@over_ssh
+def copies(far):
+    """`/copy` asks this terminal. `/copy FILE` writes on the other machine, and says so."""
+    answer = "Kept **there**."
+    s = far.go([answer])
+    s.say("one")
+    s.until("Kept there.")
+    s.forget()
+    s.say("/copy")
+    s.until("sent to your terminal · paste to check")
+    asked = b"\x1b]52;c;" + base64.b64encode(answer.encode()) + b"\x07"
+    require(s.raw.count(asked) == 1, f"the terminal was not asked: {s.raw[-300:]!r}")
+    s.say("/copy out.md")
+    s.until(f"wrote the last answer to ~/out.md on box, {len(answer)} characters")
+    require((far.root / "out.md").read_text() == answer + "\n", "not the answer")
+    here = [far.here / "out.md", far.here / "work/out.md", far.work / "out.md"]
+    require(not any(path.exists() for path in here), "written somewhere else")
+    s.forget()
+    s.say("/copy out.md")
+    s.until("not written: ~/out.md on box is there already")
+    # The command is back, to be given another name.
+    s.say("\x7f" * len("out.md") + "more.md")
+    s.until("wrote the last answer to ~/more.md on box")
+    # Who took the session over in a terminal of the other machine is told of no other one.
+    thread, _ = the_socket(far.session)
+    sat = far.start(
+        ["Unused."],
+        arguments=("--detachable", "resume", "--take-over", thread),
+        env=far.env,
+        cwd=far.work,
+    )
+    sat.until("Kept there.", READY)
+    s.exit(1)
+    sat.say("/copy there.md")
+    sat.until(f"wrote the last answer to ~/work/there.md, {len(answer)} characters")
+    # And who takes it from there over SSH is told, though it was not started so.
+    s = far.go(["Unused."], "resume", "--take-over", thread)
+    sat.exit(1)
+    s.say("/copy last.md")
+    s.until("wrote the last answer to ~/last.md on box")
     s.leave()
 
 
@@ -748,6 +792,7 @@ CASES = {
         starting,
         finished,
         looks,
+        copies,
         latest,
         together,
         unfinished,

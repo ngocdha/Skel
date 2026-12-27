@@ -18,6 +18,7 @@ mod cells;
 mod clipboard;
 mod composer;
 mod failure;
+mod file;
 mod footer;
 mod git;
 mod header;

@@ -579,6 +579,7 @@ async fn session(
         }),
         prompt: prompt.clone(),
         confirmed,
+        via: args.via.clone(),
     };
     // A visitor's session is the same one each time, whatever became of it. When they named none,
     // an earlier connection of theirs may have chosen it.

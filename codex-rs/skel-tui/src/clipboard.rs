@@ -1,6 +1,7 @@
 //! The person's clipboard: the one of the machine they sit at. The system's own tool writes that of
-//! the machine Skel's terminal side runs on, which over SSH is another one. There the terminal is
-//! asked to, by OSC 52, and tmux by its own command, since it lets no such sequence through.
+//! the machine Skel's terminal side runs on, which over SSH is another one. There, and where no
+//! tool works, the terminal is asked to, by OSC 52, and tmux by its own command, since it lets no
+//! such sequence through.
 
 use std::process::Command;
 use std::time::Duration;
@@ -16,6 +17,10 @@ const WAIT: Duration = Duration::from_secs(3);
 const MOST: usize = 100_000;
 /// The bytes that GNU Screen passes on at once.
 const PIECE: usize = 252;
+/// A terminal says nothing of what it did with the text, so nothing is promised.
+const SENT: &str = "sent to your terminal · paste to check";
+/// The way that is left for what cannot be copied.
+const FILE: &str = "/copy FILE writes it to a file";
 
 #[cfg(target_os = "macos")]
 const TOOLS: &[&[&str]] = &[&["pbcopy"]];
@@ -47,21 +52,27 @@ pub(crate) fn copy(
             text.chars().count()
         );
     }
-    if !remote {
-        let names: Vec<&str> = TOOLS
-            .iter()
-            .filter_map(|tool| tool.first())
-            .copied()
-            .collect();
-        return format!("could not copy: none of these works ({})", names.join(", "));
-    }
+    // No tool worked: the terminal may take it, here as over SSH.
+    let names: Vec<&str> = TOOLS
+        .iter()
+        .filter_map(|tool| tool.first())
+        .copied()
+        .collect();
+    let names = names.join(", ");
     if text.len() > MOST {
-        return "too long to send through the terminal".into();
+        return match remote {
+            true => format!("too long to send through the terminal · {FILE}"),
+            false => format!("could not copy: none of these works ({names}) · {FILE}"),
+        };
     }
     if !(set("TMUX") && runs(&["tmux", "load-buffer", "-w", "-"], text)) {
         say(&sequence(text, env));
     }
-    "sent to your terminal · paste to check".into()
+    match remote {
+        true => SENT.into(),
+        // With one of them it would be sure.
+        false => format!("{SENT} · none of these works ({names})"),
+    }
 }
 
 /// What asks the terminal to take `text`, through what stands between.
@@ -122,11 +133,64 @@ mod tests {
         let (told, ran, sent) = copied("né", &[], &[tool]);
         assert_eq!(told, "copied the last answer, 2 characters");
         assert_eq!((ran, sent), (vec![tool.to_string()], String::new()));
-        let (told, _, sent) = copied("a", &[], &[]);
+    }
+
+    #[test]
+    fn without_a_tool_that_works_the_terminal_is_asked_here_too() {
+        let names: Vec<&str> = TOOLS.iter().map(|tool| tool[0]).collect();
+        let names = names.join(", ");
+        let (told, ran, sent) = copied("a", &[], &[]);
+        assert_eq!(
+            told,
+            format!("sent to your terminal · paste to check · none of these works ({names})")
+        );
+        assert_eq!(ran.len(), TOOLS.len());
+        assert_eq!(sent, "\x1b]52;c;YQ==\x07");
+        // As over SSH: tmux by its own command, and GNU Screen in pieces.
+        let tmux = ("TMUX", "/tmp/tmux-1/default,1,0");
+        let (told, ran, sent) = copied("a", &[tmux], &["tmux"]);
+        assert!(told.starts_with("sent to your terminal · paste to check"));
+        assert_eq!((ran.last().unwrap().as_str(), sent.as_str()), ("tmux", ""));
+        let (.., sent) = copied("a", &[tmux], &[]);
+        assert_eq!(
+            sent,
+            "\x1bPtmux;\x1b\x1b]52;c;YQ==\x07\x1b\\\x1b]52;c;YQ==\x07"
+        );
+        let (.., sent) = copied(&"x".repeat(600), &[("STY", "1.pts")], &[]);
+        assert!(sent.matches("\x1bP").count() > 2 && !sent.starts_with("\x1b]"));
+        // What the terminal is sent is base64 whatever the answer says.
+        let (.., sent) = copied("\x07\x1b]52;c;eA==\x07\x1b[2J", &[], &[]);
+        let inner = sent
+            .strip_prefix("\x1b]52;c;")
+            .and_then(|rest| rest.strip_suffix('\x07'));
         assert!(
-            told.starts_with("could not copy") && sent.is_empty(),
+            inner.is_some_and(|inner| inner
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
+    fn what_is_too_long_for_the_terminal_names_the_file() {
+        let long = "x".repeat(MOST + 1);
+        let (told, _, sent) = copied(&long, &[], &[]);
+        assert!(
+            told.starts_with("could not copy: none of these works (")
+                && told.ends_with(" · /copy FILE writes it to a file")
+                && sent.is_empty(),
             "{told}"
         );
+        let ssh = ("SSH_CONNECTION", "1.2.3.4 5 6.7.8.9 22");
+        let (told, ran, sent) = copied(&long, &[ssh], &[]);
+        assert_eq!(
+            told,
+            "too long to send through the terminal · /copy FILE writes it to a file"
+        );
+        assert!(ran.is_empty() && sent.is_empty());
+        // At the limit it still goes.
+        let (told, _, sent) = copied(&"x".repeat(MOST), &[ssh], &[]);
+        assert!(told.starts_with("sent") && !sent.is_empty());
     }
 
     #[test]
@@ -149,7 +213,5 @@ mod tests {
         let screen = [ssh, ("TERM", "screen"), ("STY", "1.pts")];
         let (.., sent) = copied(&"x".repeat(600), &screen, &[]);
         assert!(sent.matches("\x1bP").count() > 2 && !sent.starts_with("\x1b]"));
-        let (told, _, sent) = copied(&"x".repeat(MOST + 1), &[ssh], &[]);
-        assert!(told.contains("too long") && sent.is_empty());
     }
 }

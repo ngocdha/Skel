@@ -19,6 +19,7 @@ pub struct Visit {
     pub visitor: Option<Visitor>,
     pub prompt: Option<String>,
     pub confirmed: crate::config::Confirmed,
+    pub via: Option<String>,
 }
 
 pub fn prepare() -> anyhow::Result<()> {
