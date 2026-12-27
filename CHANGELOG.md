@@ -16,10 +16,10 @@
 - **Commands in the sandbox cannot read Skel's keys, logins or other sessions.** Under `read-only`
   and `workspace-write`, a command could print `.env` or the saved ChatGPT login, which then went to
   the model in use and into the saved session. Now neither a command nor the model's `read` and
-  `apply_patch` can read them, nor Claude Code's login, the prompt history or the databases, also
-  on [another machine](docs/skel/routes.md#run-commands-on-another-machine). An `AGENTS.md` that
-  links to one of them is skipped with a warning. Skel reads them as before, and
-  `danger-full-access` still gives the whole disk.
+  `apply_patch` can read them, nor Claude Code's login, the prompt history or the databases, also on
+  [another machine](docs/skel/routes.md#run-commands-on-another-machine). The Skel on that machine
+  has to be this version too. An `AGENTS.md` that links to one of them is skipped with a warning.
+  Skel reads them as before, and `danger-full-access` still gives the whole disk.
 - **A background command that has ended is no longer taken for one that runs.** For a moment, while
   the system cleaned up its last process, Skel could see the command as ended and then as running
   again. This also made a Core test fail at times.
@@ -44,8 +44,10 @@
     `hosted_responses` and `hosted_chat` still work with their old variables, and their sessions
       resume.
   - **Keys.** No command, alert command or `ssh` sees a variable that any profile in the Skel home
-    names
-    as `env_key`, whichever profile runs. Name none that your commands need.
+    names as `env_key`, whichever profile runs. Name none that your commands need. A server on this
+    device or on your network does not start with a variable that the home names for another host,
+    so a copied profile cannot hand it a hosted service's key. A hosted service that shares its
+    variable with another host starts with a warning.
   - **Your own network.** A server at a private IP address with a port, such as
     `http://192.168.1.20:8080/v1`, has a route of its own. Skel reaches it past proxies and says
       that
@@ -57,8 +59,10 @@
 - **Fewer refusals at start and on resume.**
   - **`--profile` is needed only where there is a choice.** Without it Skel takes the profile of the
     session that `resume` goes on with, then `default_profile` under `[skel]` in your own
-    `config.toml`, then the only profile, and prints which and why. Every profile whose provider is
-    Claude Code or ChatGPT still needs its confirmation option on every run, and
+    `config.toml`, then the only profile if its server is on this device or your own network, and
+    prints which and why. A hosted service can cost money, so it is never taken just because it is
+    the only profile: name it with `--profile` or as `default_profile`. Every profile whose provider
+    is Claude Code or ChatGPT still needs its confirmation option on every run, and
     `--confirm-legacy-route` still needs `--profile`. Over SSH the other machine chooses.
     `thread.started` of `exec --json` also has the `profile`.
   - **`skel resume` alone, without a profile, resumes the session last used in the folder**, or says
@@ -75,7 +79,8 @@
   - **A profile is known by its `model_provider`, not its file's name**, so you can have several
     Claude or ChatGPT profiles, each with its own model. Every one still needs
     `--verified-credits-disabled` or `--verified-chatgpt-account LABEL` at each launch, and gets the
-    same checks.
+    same checks. A running session that can detach checks this itself for every terminal that joins,
+    so an older Skel, which does not pass the option on, cannot join a Claude or ChatGPT session.
 - **A project can no longer have Skel send a file of yours to the model's server.** Skel leaves out
   a
   project's `model_instructions_file`, `experimental_compact_prompt_file` and `log_dir`, with a
@@ -125,10 +130,12 @@
     restores
   244,800.
 - **A busy server no longer ends the turn.** After a 429, a 5xx or an overload that gives no delay,
-  Skel sends the same request again after about 1, 2, 4, 8, 16 and then 30 seconds, within the
-  retry limits: four times by default. A 429 without `Retry-After` used to end the turn at once, and
-  four retries of a 503 took 3 seconds. A used-up quota or balance, a rejected key and a bad request
-  still end it.
+  Skel sends the same request again after about 1, 2, 4, 8, 16 and then 30 seconds, within the retry
+  limits: four times by default. A 429 without `Retry-After` used to end the turn at once, and four
+  retries of a 503 took 3 seconds. A used-up quota or balance, a rejected key and a bad request
+  still end it. A used-up balance is recognised at the top of the body, under a 5xx and inside a
+  stream too, and the error then says so. A limit per minute that is worded like a spent plan is
+  still waited out.
   - **The wait is shown** and counts down in the terminal interface and the window, as in
     `api.example.com is busy · trying again in 28s (1/4)`. Esc stops it.
   - **`retry-after-ms` is read** as well as `Retry-After`. If a server asks for more than five
@@ -164,8 +171,8 @@
   result stops at 40,000 bytes, as its whole output is saved. A model whose window is a guess keeps
   20,000 bytes.
   - **`tool_output_token_limit` works above 10,000 tokens.** It was silently capped there. The
-    Claude
-    route takes 100,000 at most.
+    Claude route takes 100,000 at most. A project can set it only up to your own limit, or up to
+    10,000 if you set none; a larger one is cut with a warning.
   - **The marker in cut output gives the range**, `offset=A limit=N`, so the model does not read
     again what it already has. Earlier sessions still resume.
 - **A patch that does not match says more to the model**: the closest lines of the file, whether
@@ -175,8 +182,9 @@
   patch applied over and over with the same results. It no longer stops a model that polls with
   `sleep` or `wait_command` as a call of its own. The model is told that a refused call runs again
   after other work. `skel_repeat_guard = false` under `[features]` turns the guard off, and a
-    session
-  resumes with it or without it.
+  session resumes with it or without it. Only your own settings can turn it off, not a project's. A
+  project that switches any feature but `skel_tools`, `skel_prompt`, `skel_checkpoint` and
+  `skel_from_step` has its settings left out, with a warning.
 - **A model that repeats itself is stopped.** The third time that it makes the same calls and gets
   the same results it is warned, from the sixth on they are not run, and after three such steps the
   turn ends. The session goes on. Rounds of up to eight calls and calls that were refused
@@ -297,6 +305,8 @@
   - **Errors inside a stream** show the server's own message. A rate limit or an overload that comes
     before any output is asked again after a wait.
   - **The guard against loops** counts refused calls of every tool, on every route.
+  - **A model that makes only wrong calls** is stopped after eight steps in a row in which none ran,
+    even if each call is another one. This holds on both APIs, but not in `--ephemeral` sessions.
 - **Skel's guide is short again.** [The guide](docs/skel/README.md) has what you need to use Skel,
   in about 450 lines instead of 3,000. Sessions, scripts, routes, context, tools, each
   subscription, testing and the run records have pages of their own beside it, with their text
