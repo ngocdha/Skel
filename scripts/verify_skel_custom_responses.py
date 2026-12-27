@@ -137,9 +137,13 @@ def check_changed_profile(binary, server, env, cwd, home, thread):
     (history,) = (home / "sessions").rglob("*.jsonl")
     before = history.read_bytes()
     attempts = len(server.attempts)
-    for name, text in (
-        ("deepseek", original.replace("api.deepseek.com", "other.invalid")),
-        ("deepseek", original.replace(MODEL, "other-model")),
+    for name, text, changed in (
+        (
+            "deepseek",
+            original.replace("api.deepseek.com", "other.invalid"),
+            "Changed: server address",
+        ),
+        ("deepseek", original.replace(MODEL, "other-model"), "Changed: model"),
     ):
         path = home / f"{name}.config.toml"
         require(text != original, name, "profile not changed")
@@ -158,7 +162,7 @@ def check_changed_profile(binary, server, env, cwd, home, thread):
         require(
             proc.returncode == 1
             and not proc.stdout
-            and ("Changed: server address" in proc.stderr or "original" in proc.stderr)
+            and changed in proc.stderr
             and TOKEN not in proc.stderr
             and len(server.attempts) == attempts
             and history.read_bytes() == before,

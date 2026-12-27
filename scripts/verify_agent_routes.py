@@ -399,6 +399,12 @@ def check_resume(cli, server, other):
                     "unsafe resume",
                     f"{error}: {proc.stderr[-500:]} {server.attempts}",
                 )
+                # The words are for a person, without the kind of error the store has.
+                require(
+                    "invalid thread-store request" not in proc.stderr,
+                    "refusal",
+                    proc.stderr[-500:],
+                )
                 return None
             require(
                 proc.returncode == 0
@@ -520,7 +526,8 @@ def check_resume(cli, server, other):
             "allow_login_shell = false\n" + base,
         ):
             run(changed, thread, confirm=True, error=mismatch)
-        run(base.replace("fixture-model", "different"), thread, error="original")
+        model = "Changed: model (was fixture-model, now different). Restore"
+        run(base.replace("fixture-model", "different"), thread, error=model)
         require(
             path.read_text() == original, "resume", "rejected resume changed history"
         )
@@ -546,7 +553,11 @@ def check_resume(cli, server, other):
         require(parts["approval policy"] == '"never"', "route metadata", parts)
         parts["approval policy"] = '"on-request"'
         path.write_text(json.dumps(header) + "\n" + suffix)
-        less = "Changed: approval policy, which does not certainly ask more"
+        less = (
+            "skel: resume needs the settings that the session began with. Changed: "
+            "approval policy (was on-request, now never, which does not certainly "
+            "ask more). Restore them or start a new session"
+        )
         run(base, thread, confirm=True, error=less)
         parts["approval policy"] = '"never"'
         route["version"] += 1

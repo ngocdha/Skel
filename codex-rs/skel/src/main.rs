@@ -1316,14 +1316,11 @@ async fn start(
                 "session {thread_id} belongs to {folder}: resume it from there, or add --cd {folder}"
             )));
         }
-        ensure!(
-            saved.model_provider == config.model_provider_id
-                && saved
-                    .model
-                    .as_ref()
-                    .is_none_or(|m| Some(m) == config.model.as_ref()),
-            "resume requires the original provider and model"
-        );
+        route::same_model(
+            (&saved.model_provider, &config.model_provider_id),
+            (saved.model.as_deref(), config.model.as_deref()),
+        )
+        .map_err(|refusal| which(anyhow::anyhow!(refusal)))?;
         // Only the interface can change the effort, so there the session comes back with the one that
         // was chosen in it.
         let own = config.model_reasoning_effort.clone();
