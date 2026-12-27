@@ -534,7 +534,9 @@ class Upstream:
         body = {**request, "model": self.model}
         if self.provider:
             body["provider"] = {"only": [self.provider], "allow_fallbacks": False}
-        data = encode(body)
+        # The time zone of the machine is the person's own detail. Upstream gets UTC.
+        zone = rb"<timezone>[^<]*</timezone>"
+        data = re.sub(zone, b"<timezone>UTC</timezone>", encode(body))
         estimate = self.check_cap(len(data))
         call = {"kind": kind, "estimated_input_tokens": len(wire(request)) // 4}
         start, first, raw, status = time.monotonic(), None, b"", 502
