@@ -1097,7 +1097,9 @@ def unnamed(start):
     s.leave()
     # With a second one there is a choice, which a saved session has made already.
     home = Path(s.env["SKEL_HOME"])
-    (home / "other.config.toml").write_text((home / "freehand.config.toml").read_text())
+    own = (home / "freehand.config.toml").read_text()
+    other = home / "other.config.toml"
+    other.write_text('model = "other-model"\n' + own)
     s = start(["Unused."], profile=None)
     s.exit(1)
     choice = "--profile NAME is required. There are: freehand, other. "
@@ -1111,6 +1113,14 @@ def unnamed(start):
     s.until("Profile other: session ", "then the other", "resumed", READY)
     require("first of them" not in s.text, "an older session came back")
     s.leave()
+    # If it cannot go on it is refused by name, though the older one now has the same model.
+    other.write_text(own)
+    for options in ((), ("--detachable",)):
+        s = start(["Unused."], arguments=(*options, "resume"), profile=None)
+        s.exit(1)
+        require("resume the latest session, " in s.text, f"{s.text[-400:]!r}")
+        model = "Changed: model (was other-model, now fixture-model)"
+        require(model in s.text, f"{s.text[-400:]!r}")
     with (home / "config.toml").open("a") as file:
         file.write('[skel]\ndefault_profile = "other"\n')
     s = start(["Unused."], profile=None)

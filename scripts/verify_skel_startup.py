@@ -340,6 +340,10 @@ def check_unnamed(binary, server, root):
     # A saved session has made it already, and the folder it belongs to is named.
     said, profile, _ = unnamed("resume", thread, "Again.")
     require(began in said and profile == "deepseek", "resume of two", said[-600:])
+    # What sends an old session somewhere new is said of a profile by name.
+    legacy = ("resume", "--confirm-legacy-route", thread, "Unused.")
+    said = unnamed(*legacy, code=1)
+    require("--confirm-legacy-route needs --profile NAME" in said, "legacy", said)
     elsewhere = root / "elsewhere"
     elsewhere.mkdir()
     said = unnamed("resume", thread, "Unused.", code=1, cwd=elsewhere)

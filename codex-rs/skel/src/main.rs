@@ -133,6 +133,9 @@ struct Args {
     /// The session that visitor wants, which is started if there is none.
     #[arg(long, global = true, hide = true, value_parser = ThreadId::from_string)]
     session_id: Option<ThreadId>,
+    /// The session that `resume` alone goes on with, where that also gave the profile.
+    #[arg(long, hide = true, value_parser = ThreadId::from_string)]
+    latest: Option<ThreadId>,
     /// The host this machine was reached by.
     #[arg(long, global = true, hide = true)]
     via: Option<String>,
@@ -220,11 +223,13 @@ enum Command {
         /// Move a session here that is open in another terminal.
         #[arg(long)]
         take_over: bool,
-        /// Allow this profile to receive a legacy transcript with no recorded route.
+        /// Allow the profile that --profile names to receive a legacy transcript with no
+        /// recorded route.
         #[arg(long, requires = "thread_id")]
         confirm_legacy_route: bool,
         /// The session to continue. Without it, the one that last ran with this
-        /// folder, provider and model, unattended runs included.
+        /// folder, provider and model, unattended runs included. Without --profile
+        /// too, the one last used in this folder.
         #[arg(value_parser = ThreadId::from_string)]
         thread_id: Option<ThreadId>,
         prompt: Option<String>,
@@ -456,17 +461,33 @@ async fn session(
     ensure!(args.ssh.is_none(), "--ssh is not supported on this system");
     let home = find_codex_home()?;
     let unnamed = args.profile.is_none();
+    let mut latest = args.latest;
     let known = match args.profile.clone() {
         Some(profile) => profile::Known {
             named: Some(profile),
             ..Default::default()
         },
-        None => profile::Known {
-            named: None,
-            recorded: on_record(&home, &args).await?,
-            default: config::default_profile(&home).await?,
-            there: config::profile_names(&home),
-        },
+        None => {
+            // Such a session does not say where it went before.
+            ensure!(
+                !matches!(
+                    args.command,
+                    Some(Command::Resume {
+                        confirm_legacy_route: true,
+                        ..
+                    })
+                ),
+                "--confirm-legacy-route needs --profile NAME, the one that may receive the session"
+            );
+            let record = on_record(&home, &args).await?;
+            latest = record.as_ref().map(|(thread_id, _)| *thread_id);
+            profile::Known {
+                named: None,
+                recorded: record.and_then(|(thread_id, profile)| Some((thread_id, profile?))),
+                default: config::default_profile(&home).await?,
+                there: config::profile_names(&home),
+            }
+        }
     };
     let took = profile::choose(known, &home)?;
     // Said once to whoever named none. The session's own process is given the name, and a
@@ -505,7 +526,7 @@ async fn session(
                 thread_id.is_some() || interface,
                 "without the terminal interface a resume needs the session's ID"
             );
-            let resume = thread_id.map_or(Resume::Latest, Resume::Thread);
+            let resume = thread_id.map_or(Resume::Latest(latest), Resume::Thread);
             (Some(resume), prompt, false, confirm_legacy_route)
         }
         None => (None, None, false, false),
@@ -563,7 +584,7 @@ async fn session(
     // an earlier connection of theirs may have chosen it.
     let chosen = || match (resume, args.visitor) {
         #[cfg(unix)]
-        (Some(Resume::Latest), Some(visitor)) => ssh::chosen(&home, visitor, None),
+        (Some(Resume::Latest(_)), Some(visitor)) => ssh::chosen(&home, visitor, None),
         _ => Ok(None),
     };
     // The first connection finds what is there. On a later one another process of the same visitor
@@ -574,6 +595,14 @@ async fn session(
             Some(Resume::Thread(thread_id)) => Some(thread_id),
             _ => args.session_id,
         };
+        // What the command line did not say was settled here, and is not settled twice.
+        let mut settled = vec![];
+        if unnamed {
+            settled.push(format!("--profile={profile}"));
+        }
+        if let Some(Resume::Latest(Some(thread_id))) = resume {
+            settled.push(format!("--latest={thread_id}"));
+        }
         let deadline = Instant::now() + TAKES;
         let mut waits = false;
         loop {
@@ -588,7 +617,7 @@ async fn session(
                 break;
             }
             let exe = paths.codex_self_exe.clone();
-            let shown = detach::launch(&home, exe, visit.clone(), !unnamed).await;
+            let shown = detach::launch(&home, exe, visit.clone(), &settled).await;
             let again = shown
                 .as_ref()
                 .is_err_and(|err| Exit::of(err).code == detach::AGAIN);
@@ -1004,8 +1033,9 @@ fn settle(result: anyhow::Result<()>, shutdown: anyhow::Result<()>) -> anyhow::R
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Resume {
     Thread(ThreadId),
-    /// The one that last started a turn with this folder, provider and model.
-    Latest,
+    /// The one that last started a turn with this folder, provider and model. Where the session
+    /// also gave the profile, it is that one, so that no other comes in its place.
+    Latest(Option<ThreadId>),
 }
 
 /// The session [`Resume::Latest`] names. Only the choice is made here: whether it may be resumed
@@ -1092,23 +1122,24 @@ async fn opens(home: &Path, thread_id: ThreadId) -> anyhow::Result<bool> {
     }
 }
 
-/// The session that the command line goes on with and the profile on its record, for a run that
-/// names no profile: the session it names, the one this visitor chose before, or for `skel resume`
-/// alone the one that was last used in the folder.
+/// The session that the command line goes on with and the profile on its record, if any, for a run
+/// that names no profile: the session it names, the one this visitor chose before, or for
+/// `skel resume` alone the one that was last used in the folder.
 async fn on_record(
     home: &codex_core_api::AbsolutePathBuf,
     args: &Args,
-) -> anyhow::Result<Option<(ThreadId, String)>> {
+) -> anyhow::Result<Option<(ThreadId, Option<String>)>> {
     let resume = match &args.command {
         Some(Command::Resume { thread_id, .. }) => Some(*thread_id),
         _ => None,
     };
     let named = resume.flatten();
-    let mut thread = named.or(args.session_id);
+    let thread = named.or(args.session_id);
     #[cfg(unix)]
-    if let (None, Some(_), Some(visitor)) = (thread, resume, args.visitor) {
-        thread = ssh::chosen(home, visitor, None)?;
-    }
+    let thread = match (thread, resume, args.visitor) {
+        (None, Some(_), Some(visitor)) => ssh::chosen(home, visitor, None)?,
+        _ => thread,
+    };
     if let Some(thread_id) = thread {
         let profile = sessions::recorded(home, thread_id).await?;
         // Which profile to name is of no use for a session that is not there.
@@ -1116,7 +1147,7 @@ async fn on_record(
             profile.is_some() || named.is_none() || saved_folder(home, thread_id).await?.is_some(),
             "no saved session {thread_id}"
         );
-        return Ok(profile.map(|profile| (thread_id, profile)));
+        return Ok(Some((thread_id, profile)));
     }
     if resume.is_none() {
         return Ok(None);
@@ -1129,8 +1160,7 @@ async fn on_record(
             .with_context(|| format!("resolve --cd {}", from.display()))?,
     };
     let last = sessions::last(home, &folder).await?;
-    let (thread_id, profile) = last.context("no saved session for this folder")?;
-    Ok(profile.map(|profile| (thread_id, profile)))
+    Ok(Some(last.context("no saved session for this folder")?))
 }
 
 /// The folder of a saved session, if there is one with this ID.
@@ -1256,23 +1286,30 @@ async fn start(
         .without_history_copy()
         .build();
     let resume = match resume {
-        Some(Resume::Latest) => {
-            // One that was left with only a draft in it is in no file.
-            let mut draft: Option<(ThreadId, u64)> = None;
-            if interface {
-                let name = profile.to_string();
-                for (thread_id, used) in detach::left(&home, config.cwd.as_path(), &name).await? {
-                    if draft.is_none_or(|(_, latest)| used >= latest)
-                        && saved_folder(&home, thread_id).await?.is_none()
-                    {
-                        draft = Some((thread_id, used));
+        Some(Resume::Latest(found)) => {
+            let thread_id = match found {
+                Some(thread_id) => thread_id,
+                None => {
+                    // One that was left with only a draft in it is in no file.
+                    let mut draft: Option<(ThreadId, u64)> = None;
+                    if interface {
+                        let name = profile.to_string();
+                        for (thread_id, used) in
+                            detach::left(&home, config.cwd.as_path(), &name).await?
+                        {
+                            if draft.is_none_or(|(_, latest)| used >= latest)
+                                && saved_folder(&home, thread_id).await?.is_none()
+                            {
+                                draft = Some((thread_id, used));
+                            }
+                        }
+                    }
+                    match (latest(store.as_ref(), &config).await, draft) {
+                        (Ok((_, used)), Some((thread_id, left))) if left >= used => thread_id,
+                        (Ok((thread_id, _)), _) | (Err(_), Some((thread_id, _))) => thread_id,
+                        (Err(err), None) => return Err(err),
                     }
                 }
-            }
-            let thread_id = match (latest(store.as_ref(), &config).await, draft) {
-                (Ok((_, used)), Some((thread_id, left))) if left >= used => thread_id,
-                (Ok((thread_id, _)), _) | (Err(_), Some((thread_id, _))) => thread_id,
-                (Err(err), None) => return Err(err),
             };
             #[cfg(unix)]
             let thread_id = match visitor {

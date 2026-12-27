@@ -67,7 +67,7 @@ pub async fn launch(
     _home: &Path,
     _exe: Option<PathBuf>,
     _visit: Visit,
-    _named: bool,
+    _settled: &[String],
 ) -> anyhow::Result<()> {
     bail!("--detachable is not supported on this system")
 }

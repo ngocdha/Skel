@@ -657,9 +657,9 @@ those of another machine, with commands for this one. For the `chatgpt` and
 your name that you checked the account.
 
 Without `THREAD_ID`, Skel resumes the session that last started a turn with this
-folder, provider and model. Without `--profile` too, it first takes the profile
-of the session that was last used in this folder. Unattended runs count too. If
-that one fails a check below or is open elsewhere, Skel says which it was and
+folder, provider and model. Without `--profile` too, it resumes the session last
+used in this folder, with the profile it began with. Unattended runs count too.
+If that one fails a check below or is open elsewhere, Skel says which it was and
 stops: it never takes an older one instead. This needs the terminal interface,
 and a prompt on the command line still needs an ID.
 
@@ -677,9 +677,10 @@ source before replay. It also compares project trust, approvals, the command
 environment, the features a profile turns on, model tool support, the account and
 the [machine that commands run on](#run-commands-on-another-machine). The sandbox
 may be the same or stricter. The approval policy may be the same or one that
-asks more: `never`, then `on-request`, then `untrusted`. A granular policy has
-no place in that order and has to stay as it was. A message names whatever else
-changed, with what it was and is now where the record can show it.
+asks more: `never`, then `on-request`, then `untrusted`, which only a project
+marked untrusted has. A granular policy has no place in that order and has to
+stay as it was. A message names whatever else changed, with what it was and is
+now where the record can show it.
 The profile's name and `tool_output_token_limit` may change freely.
 The route record contains no tokens or API keys.
 
@@ -698,7 +699,8 @@ It cannot authenticate a replacement server listening at the same address.
 
 For an older thread without a route record, Skel stops and displays the
 proposed destination. Check that it may receive the entire transcript before
-using `skel resume --profile NAME --confirm-legacy-route THREAD_ID`.
+using `skel resume --profile NAME --confirm-legacy-route THREAD_ID`. Here
+`--profile` is always needed.
 Confirmation applies to that invocation only. It leaves the older metadata
 unchanged and cannot override a recorded mismatch or an unknown version.
 
