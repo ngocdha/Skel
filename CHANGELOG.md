@@ -292,11 +292,10 @@
     before any output is asked again after a wait.
   - **The guard against loops** counts refused calls of every tool, on every route.
 - **Skel's guide is short again.** [The guide](docs/skel/README.md) has what you need to use Skel,
-  in
-  about 450 lines instead of 3,000. Sessions, scripts, routes, context, tools, each subscription,
-  testing and the run records have pages of their own beside it, with their text unchanged apart
-  from corrections. `scripts/check_links.py` checks every link between the documents, in the suite
-  and on every pull request.
+  in about 450 lines instead of 3,000. Sessions, scripts, routes, context, tools, each
+  subscription, testing and the run records have pages of their own beside it, with their text
+  unchanged apart from corrections. `scripts/check_links.py` checks every link between the
+  documents, in the suite and on every pull request.
 - **Claude: a missing usage page no longer stops a message.** Claude Code often has none, and
   Skel took that for credits that might be on. It still sends nothing when the page shows credits,
   and ends the turn when an answer was paid with them. After that, or another billing failure, it
