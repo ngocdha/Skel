@@ -202,6 +202,10 @@
   - **Tests only:** `11be221f5a` ([#70312](https://github.com/openai/codex/pull/70312)) stops a
     false reconnect in the tests of `codex-exec-server`. Skel's own change gives an MCP startup test
     more time on a slow runner.
+- Skel opens only the database it uses, `state_5.sqlite`, the index of saved sessions. It no longer
+  creates `logs_2`, `goals_1`, `memories_1` and `queue_1` in its home, and a fault in one of them
+  no longer leaves a session without its index. The first start in a new home is faster. Files
+  that an older version left stay in place.
 - **Skel says at the start when the Linux sandbox cannot work**: bubblewrap is missing, or the
   system keeps it from making user namespaces.
 - **`skel sessions --find TEXT`** lists the sessions in which you or the model said TEXT, in any

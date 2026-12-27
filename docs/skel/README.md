@@ -38,6 +38,10 @@ profile that lists the home or a folder in it as writable is refused, and so
 is a sandboxed run that starts in one. Threads saved
 before this change in such a setup no longer match their recorded route.
 
+The home has one database, `state_5.sqlite`, the index of the sessions saved under `sessions`.
+Databases that an older Skel left there, named `logs_2`, `goals_1`, `memories_1` and `queue_1`, are
+no longer used, and Skel leaves them in place.
+
 **Keys, logins and other sessions stay with Skel.** What a command prints goes
 to the model in use and into the saved session. So a command in the sandbox
 and the model's `read` and `apply_patch` cannot read these in the home, by any

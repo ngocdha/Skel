@@ -12,8 +12,8 @@ const LOG_RETENTION_SECONDS: i64 = 10 * 24 * 60 * 60; // 10 days
 const LOG_DATABASE_BUDGET_BYTES: i64 = 64 * 1024 * 1024; // 64 MiB
 
 impl StateRuntime {
-    pub(super) fn start_periodic_logs_maintenance(self: &Arc<Self>, period: Duration) {
-        let runtime = Arc::downgrade(self);
+    pub(super) fn start_periodic_logs_maintenance(&self, period: Duration) {
+        let logs = Arc::downgrade(&self.logs);
         tokio::spawn(async move {
             let mut interval = tokio::time::interval_at(
                 /*start*/ tokio::time::Instant::now(),
@@ -22,25 +22,24 @@ impl StateRuntime {
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut first_sweep = true;
             loop {
-                // Hold no strong runtime reference while waiting.
+                // Hold no strong reference while waiting.
                 interval.tick().await;
-                let Some(runtime) = runtime.upgrade() else {
+                let Some(logs) = logs.upgrade() else {
                     break;
                 };
-                let logs_pool = runtime.logs_pool.as_deref();
-                if runtime.pool.is_closed() || logs_pool.is_some_and(SqlitePool::is_closed) {
+                if logs.is_closed() {
                     break;
                 }
                 // Older versions write logs in sqlite_home. Keep the same retention policy
                 // there until those logs expire. Do not create a missing legacy database.
-                let legacy_pool = match runtime.sqlite.open_legacy_logs_for_cleanup().await {
+                let legacy_pool = match logs.sqlite().open_legacy_logs_for_cleanup().await {
                     Ok(pool) => pool,
                     Err(err) => {
                         tracing::warn!("failed to open legacy diagnostic logs for cleanup: {err}");
                         None
                     }
                 };
-                for pool in logs_pool.into_iter().chain(legacy_pool.as_ref()) {
+                for pool in logs.opened().into_iter().chain(legacy_pool.as_ref()) {
                     if let Err(err) = prune_by_age_and_size(
                         pool,
                         Utc::now().timestamp(),

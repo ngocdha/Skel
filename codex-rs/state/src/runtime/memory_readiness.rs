@@ -9,7 +9,7 @@ impl MemoryStore {
         let count: i64 = sqlx::query_scalar(
             "SELECT max_thread_count FROM consolidation_progress WHERE singleton = 1",
         )
-        .fetch_one(self.pool.as_ref())
+        .fetch_one(self.pool.get().await?)
         .await?;
         Ok(u32::try_from(count)?)
     }

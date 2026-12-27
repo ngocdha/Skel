@@ -31,12 +31,12 @@ const DEFAULT_RETRY_REMAINING: i64 = 3;
 /// Store for generated memory state and memory extraction/consolidation jobs.
 #[derive(Clone)]
 pub struct MemoryStore {
-    pool: Arc<SqlitePool>,
+    pub(super) pool: OnDemandPool,
     state_pool: Arc<SqlitePool>,
 }
 
 impl MemoryStore {
-    pub(crate) fn new(pool: Arc<SqlitePool>, state_pool: Arc<SqlitePool>) -> Self {
+    pub(crate) fn new(pool: OnDemandPool, state_pool: Arc<SqlitePool>) -> Self {
         Self { pool, state_pool }
     }
 
@@ -50,7 +50,10 @@ impl MemoryStore {
     /// stage-1 (`memory_stage1`) and phase-2 (`memory_consolidate_global`)
     /// memory pipelines.
     pub async fn clear_memory_data(&self) -> anyhow::Result<()> {
-        clear_memory_data_in_pool(self.pool.as_ref()).await
+        match self.pool.get_existing().await? {
+            Some(pool) => clear_memory_data_in_pool(pool).await,
+            None => Ok(()),
+        }
     }
 
     /// Record usage for cited stage-1 outputs.
@@ -65,8 +68,11 @@ impl MemoryStore {
             return Ok(0);
         }
 
+        let Some(pool) = self.pool.get_existing().await? else {
+            return Ok(0);
+        };
         let now = Utc::now().timestamp();
-        let mut tx = self.pool.begin_immediate().await?;
+        let mut tx = pool.begin_immediate().await?;
         let mut updated_rows = 0;
 
         for thread_id in thread_ids {
@@ -104,7 +110,7 @@ WHERE thread_id = ?
             "#,
         )
         .bind(thread_id.as_str())
-        .fetch_optional(self.pool.as_ref())
+        .fetch_optional(self.pool.get().await?)
         .await?;
         if let Some(existing_output) = existing_output {
             let existing_source_updated_at: i64 = existing_output.try_get("source_updated_at")?;
@@ -122,7 +128,7 @@ WHERE kind = ? AND job_key = ?
         )
         .bind(JOB_KIND_MEMORY_STAGE1)
         .bind(thread_id.as_str())
-        .fetch_optional(self.pool.as_ref())
+        .fetch_optional(self.pool.get().await?)
         .await?;
         if let Some(existing_job) = existing_job {
             let last_success_watermark =
@@ -301,9 +307,12 @@ FROM threads
     }
 
     pub(super) async fn delete_thread_memory(&self, thread_id: ThreadId) -> anyhow::Result<()> {
+        let Some(pool) = self.pool.get_existing().await? else {
+            return Ok(());
+        };
         let now = Utc::now().timestamp();
         let thread_id = thread_id.to_string();
-        let mut tx = self.pool.begin_immediate().await?;
+        let mut tx = pool.begin_immediate().await?;
 
         let existing_output = sqlx::query(
             r#"
@@ -380,7 +389,7 @@ WHERE length(trim(so.raw_memory)) > 0 OR length(trim(so.rollout_summary)) > 0
 ORDER BY so.source_updated_at DESC, so.thread_id DESC
             "#,
         )
-        .fetch_all(self.pool.as_ref())
+        .fetch_all(self.pool.get().await?)
         .await?;
 
         let mut outputs = Vec::new();
@@ -432,7 +441,7 @@ WHERE thread_id IN (
         )
         .bind(cutoff)
         .bind(limit as i64)
-        .execute_with_busy_retry(self.pool.as_ref())
+        .execute_with_busy_retry(self.pool.get().await?)
         .await?
         .rows_affected();
 
@@ -493,7 +502,7 @@ LIMIT ? OFFSET ?
             .bind(cutoff)
             .bind(page_size_i64)
             .bind(offset)
-            .fetch_all(self.pool.as_ref())
+            .fetch_all(self.pool.get().await?)
             .await?;
 
             if candidate_rows.is_empty() {
@@ -536,7 +545,7 @@ WHERE so.thread_id = ? AND so.source_updated_at = ?
             )
             .bind(thread_id.as_str())
             .bind(source_updated_at)
-            .fetch_optional(self.pool.as_ref())
+            .fetch_optional(self.pool.get().await?)
             .await?
             else {
                 continue;
@@ -638,17 +647,8 @@ WHERE threads.id = ? AND threads.memory_mode = 'enabled'
     ) -> anyhow::Result<bool> {
         let now = Utc::now().timestamp();
         let thread_id = thread_id.to_string();
-        let selected_for_phase2 = sqlx::query_scalar::<_, i64>(
-            r#"
-SELECT selected_for_phase2
-FROM stage1_outputs
-WHERE thread_id = ?
-            "#,
-        )
-        .bind(thread_id.as_str())
-        .fetch_optional(self.pool.as_ref())
-        .await?
-        .unwrap_or(0);
+        let selected_for_phase2 = self.selected_for_phase2(&thread_id).await;
+        // Mark the thread even when the memories are unavailable.
         let rows_affected = sqlx::query(
             r#"
 UPDATE threads
@@ -661,11 +661,30 @@ WHERE id = ? AND memory_mode != 'polluted'
         .await?
         .rows_affected();
 
-        if selected_for_phase2 != 0 {
+        if selected_for_phase2? {
             self.enqueue_global_consolidation(now).await?;
         }
 
         Ok(rows_affected > 0)
+    }
+
+    /// Whether the last successful phase-2 baseline includes the thread. Without a memories
+    /// database there is none.
+    async fn selected_for_phase2(&self, thread_id: &str) -> anyhow::Result<bool> {
+        let Some(pool) = self.pool.get_existing().await? else {
+            return Ok(false);
+        };
+        let selected = sqlx::query_scalar::<_, i64>(
+            r#"
+SELECT selected_for_phase2
+FROM stage1_outputs
+WHERE thread_id = ?
+            "#,
+        )
+        .bind(thread_id)
+        .fetch_optional(pool)
+        .await?;
+        Ok(selected.is_some_and(|selected| selected != 0))
     }
 
     /// Attempts to claim a stage-1 job for a thread at `source_updated_at`.
@@ -699,7 +718,7 @@ WHERE id = ? AND memory_mode != 'polluted'
         let thread_id = thread_id.to_string();
         let worker_id = worker_id.to_string();
 
-        let mut tx = self.pool.begin_immediate().await?;
+        let mut tx = self.pool.get().await?.begin_immediate().await?;
 
         let existing_output = sqlx::query(
             r#"
@@ -883,7 +902,7 @@ WHERE kind = ? AND job_key = ?
         let now = Utc::now().timestamp();
         let thread_id = thread_id.to_string();
 
-        let mut tx = self.pool.begin_immediate().await?;
+        let mut tx = self.pool.get().await?.begin_immediate().await?;
         let rows_affected = sqlx::query(
             r#"
 UPDATE jobs
@@ -960,7 +979,7 @@ WHERE excluded.source_updated_at >= stage1_outputs.source_updated_at
         let now = Utc::now().timestamp();
         let thread_id = thread_id.to_string();
 
-        let mut tx = self.pool.begin_immediate().await?;
+        let mut tx = self.pool.get().await?.begin_immediate().await?;
         let rows_affected = sqlx::query(
             r#"
 UPDATE jobs
@@ -1058,7 +1077,7 @@ WHERE kind = ? AND job_key = ?
         .bind(JOB_KIND_MEMORY_STAGE1)
         .bind(thread_id.as_str())
         .bind(ownership_token)
-        .execute_with_busy_retry(self.pool.as_ref())
+        .execute_with_busy_retry(self.pool.get().await?)
         .await?
         .rows_affected();
 
@@ -1073,8 +1092,9 @@ WHERE kind = ? AND job_key = ?
     /// Phase 2 does not use this watermark as a dirty check; git workspace diffing
     /// decides whether consolidation work exists after the lock is claimed.
     pub async fn enqueue_global_consolidation(&self, input_watermark: i64) -> anyhow::Result<()> {
+        let pool = self.pool.get().await?;
         crate::sqlite::retry_on_busy(|| {
-            enqueue_global_consolidation_with_executor(self.pool.as_ref(), input_watermark)
+            enqueue_global_consolidation_with_executor(pool, input_watermark)
         })
         .await
     }
@@ -1103,7 +1123,7 @@ WHERE kind = ? AND job_key = ?
         let ownership_token = Uuid::new_v4().to_string();
         let worker_id = worker_id.to_string();
 
-        let mut tx = self.pool.begin_immediate().await?;
+        let mut tx = self.pool.get().await?.begin_immediate().await?;
 
         let existing_job = sqlx::query(
             r#"
@@ -1248,7 +1268,7 @@ WHERE kind = ? AND job_key = ?
         .bind(JOB_KIND_MEMORY_CONSOLIDATE_GLOBAL)
         .bind(MEMORY_CONSOLIDATION_JOB_KEY)
         .bind(ownership_token)
-        .execute_with_busy_retry(self.pool.as_ref())
+        .execute_with_busy_retry(self.pool.get().await?)
         .await?
         .rows_affected();
 
@@ -1271,7 +1291,7 @@ WHERE kind = ? AND job_key = ?
         completed_watermark: i64,
         selected_outputs: &[Stage1Output],
     ) -> anyhow::Result<bool> {
-        let mut tx = self.pool.begin_immediate().await?;
+        let mut tx = self.pool.get().await?.begin_immediate().await?;
         let rows_affected =
             mark_global_phase2_job_succeeded_row(&mut *tx, ownership_token, completed_watermark)
                 .await?;
@@ -1355,7 +1375,7 @@ WHERE kind = ? AND job_key = ?
         .bind(JOB_KIND_MEMORY_CONSOLIDATE_GLOBAL)
         .bind(MEMORY_CONSOLIDATION_JOB_KEY)
         .bind(ownership_token)
-        .execute_with_busy_retry(self.pool.as_ref())
+        .execute_with_busy_retry(self.pool.get().await?)
         .await?
         .rows_affected();
 
@@ -1397,7 +1417,7 @@ WHERE kind = ? AND job_key = ?
         .bind(JOB_KIND_MEMORY_CONSOLIDATE_GLOBAL)
         .bind(MEMORY_CONSOLIDATION_JOB_KEY)
         .bind(ownership_token)
-        .execute_with_busy_retry(self.pool.as_ref())
+        .execute_with_busy_retry(self.pool.get().await?)
         .await?
         .rows_affected();
 
@@ -1729,6 +1749,7 @@ mod tests {
     use super::StateRuntime;
     use super::test_support::test_thread_metadata;
     use super::test_support::unique_temp_dir;
+    use super::test_support::use_every_store;
     use crate::model::Phase2JobClaimOutcome;
     use crate::model::Stage1JobClaimOutcome;
     use crate::model::Stage1StartupClaimParams;
@@ -1747,7 +1768,11 @@ mod tests {
     }
 
     fn memory_pool(runtime: &StateRuntime) -> &sqlx::SqlitePool {
-        runtime.memories().pool.as_ref()
+        runtime
+            .memories()
+            .pool
+            .opened()
+            .expect("the test used the memories first")
     }
 
     async fn age_phase2_success_beyond_cooldown(runtime: &StateRuntime) {
@@ -2463,6 +2488,8 @@ mod tests {
         )
         .await
         .expect("initialize runtime");
+
+        use_every_store(&runtime).await.expect("open memories db");
 
         let current_thread_id =
             ThreadId::from_string(&Uuid::new_v4().to_string()).expect("current thread id");
@@ -3360,6 +3387,8 @@ WHERE kind = ? AND job_key = ?
         )
         .await
         .expect("initialize runtime");
+
+        use_every_store(&runtime).await.expect("open memories db");
 
         let thread_id_non_empty =
             ThreadId::from_string(&Uuid::new_v4().to_string()).expect("thread id");

@@ -96,15 +96,13 @@ async fn configured_log_directory_is_initialized_on_use_and_retries_after_failur
             .await
             .is_err()
     );
-    assert!(sqlite.goals_db_path().is_file());
-    assert!(sqlite.memories_db_path().is_file());
-    assert!(sqlite.queue_db_path().is_file());
     runtime.close().await;
     assert!(!fallback_logs_path.exists());
 
     // A failed initialization must remain retryable without replacing the config.
     tokio::fs::remove_file(&logs_home).await?;
     let runtime = crate::StateRuntime::init(sqlite.clone(), "openai".to_string()).await?;
+    runtime.max_log_id(&crate::LogQuery::default()).await?;
     assert!(sqlite.logs_db_path().is_file());
     assert!(!fallback_logs_path.exists());
     runtime.close().await;

@@ -7,10 +7,7 @@ use crate::ThreadMetadata;
 use crate::ThreadMetadataBuilder;
 use crate::ThreadsPage;
 use crate::apply_rollout_item;
-use crate::migrations::runtime_goals_migrator;
-use crate::migrations::runtime_logs_migrator;
 use crate::migrations::runtime_memories_migrator;
-use crate::migrations::runtime_queue_migrator;
 use crate::migrations::runtime_state_migrator;
 use crate::migrations::runtime_thread_history_migrator;
 use crate::model::ThreadRow;
@@ -22,6 +19,7 @@ use crate::paths::file_modified_time_utc;
 use crate::sqlite::SqliteWriteQueryExt;
 use crate::telemetry::DbKind;
 use crate::telemetry::DbTelemetry;
+use anyhow::Context as _;
 use chrono::DateTime;
 use chrono::Utc;
 use codex_history::RolloutItem;
@@ -36,7 +34,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicI64;
+use std::time::Duration;
 use std::time::Instant;
 use tracing::warn;
 
@@ -49,6 +49,7 @@ mod logs_maintenance;
 mod memories;
 mod memory_versions;
 pub(crate) mod model_ids;
+mod on_demand;
 mod projects;
 mod queued_items;
 pub(crate) mod reclamation;
@@ -77,6 +78,8 @@ pub use guardian_feedback::MAX_GUARDIAN_REVIEW_BYTES;
 pub use guardian_feedback::MAX_GUARDIAN_REVIEW_RECORDS;
 pub use guardian_feedback::MAX_GUARDIAN_REVIEW_RECORDS_PER_THREAD;
 pub use memories::MemoryStore;
+use on_demand::OnDemandDb;
+use on_demand::OnDemandPool;
 pub use queued_items::SqliteQueueStore;
 pub use recovery::backup_runtime_db_for_fresh_start;
 pub use recovery::collect_runtime_db_backups;
@@ -103,24 +106,24 @@ pub struct StateRuntime {
     sqlite: SqliteConfig,
     default_provider: String,
     pool: Arc<sqlx::SqlitePool>,
-    logs_pool: Option<Arc<sqlx::SqlitePool>>,
-    diagnostic_logs_error: Option<String>,
+    logs: Arc<OnDemandPool>,
+    /// Set when something first uses the diagnostic logs. Holds `None` when the runtime closed
+    /// before that.
+    logs_reclamation: Arc<OnceLock<Option<Arc<reclamation::SqliteReclamationWorker>>>>,
     thread_goals: GoalStore,
     memories: MemoryStore,
-    memories_v2: Arc<tokio::sync::OnceCell<MemoryStore>>,
+    memories_v2: MemoryStore,
     thread_queue: SqliteQueueStore,
     thread_updated_at_millis: Arc<AtomicI64>,
     thread_recency_at_millis: Arc<AtomicI64>,
-    reclamation: Arc<reclamation::SqliteReclamationWorker>,
 }
 
 impl StateRuntime {
     /// Initialize the state runtime using the provided SQLite configuration and default provider.
     ///
-    /// This opens (and migrates) the SQLite databases under the configured
-    /// `sqlite_home`.
-    /// Logs and paginated thread history live in dedicated files to reduce
-    /// lock contention with the rest of the state store.
+    /// This opens (and migrates) the state database under the configured `sqlite_home`.
+    /// Logs, goals, memories and the message queue live in dedicated files, which
+    /// their first use opens. So does paginated thread history.
     pub async fn init(sqlite: SqliteConfig, default_provider: String) -> anyhow::Result<Arc<Self>> {
         Self::init_inner(sqlite, default_provider, /*telemetry_override*/ None).await
     }
@@ -141,15 +144,7 @@ impl StateRuntime {
     ) -> anyhow::Result<Arc<Self>> {
         tokio::fs::create_dir_all(sqlite.home()).await?;
         let state_migrator = runtime_state_migrator();
-        let logs_migrator = runtime_logs_migrator();
-        let goals_migrator = runtime_goals_migrator();
-        let memories_migrator = runtime_memories_migrator();
-        let queue_migrator = runtime_queue_migrator();
         let state_path = sqlite.state_db_path();
-        let logs_path = sqlite.logs_db_path();
-        let goals_path = sqlite.goals_db_path();
-        let memories_path = sqlite.memories_db_path();
-        let queue_path = sqlite.queue_db_path();
         let pool = match sqlite
             .open_state_db(&state_migrator, telemetry_override)
             .await
@@ -157,71 +152,6 @@ impl StateRuntime {
             Ok(db) => Arc::new(db),
             Err(err) => {
                 warn!("failed to open state db at {}: {err}", state_path.display());
-                return Err(err);
-            }
-        };
-        let has_memories_v2 = tokio::fs::try_exists(sqlite.memories_v2_db_path()).await?;
-        let (logs_pool, diagnostic_logs_error) = match sqlite
-            .open_logs_db(&logs_migrator, telemetry_override)
-            .await
-        {
-            Ok(db) => (Some(Arc::new(db)), None),
-            Err(err) if is_sqlite_corruption_error(&err) => {
-                pool.close().await;
-                return Err(err);
-            }
-            Err(err) => (
-                None,
-                Some(format!(
-                    "failed to open logs db at {}: {err:#}",
-                    logs_path.display()
-                )),
-            ),
-        };
-        let goals_pool = match sqlite
-            .open_goals_db(&goals_migrator, telemetry_override)
-            .await
-        {
-            Ok(db) => Arc::new(db),
-            Err(err) => {
-                warn!("failed to open goals db at {}: {err}", goals_path.display());
-                close_sqlite_pools(&[Some(pool.as_ref()), logs_pool.as_deref()]).await;
-                return Err(err);
-            }
-        };
-        let memories_pool = match sqlite
-            .open_memories_db(&memories_migrator, telemetry_override)
-            .await
-        {
-            Ok(db) => Arc::new(db),
-            Err(err) => {
-                warn!(
-                    "failed to open memories db at {}: {err}",
-                    memories_path.display()
-                );
-                close_sqlite_pools(&[
-                    Some(pool.as_ref()),
-                    logs_pool.as_deref(),
-                    Some(goals_pool.as_ref()),
-                ])
-                .await;
-                return Err(err);
-            }
-        };
-        let queue_pool = match sqlite
-            .open_queue_db(&queue_migrator, telemetry_override)
-            .await
-        {
-            Ok(db) => Arc::new(db),
-            Err(err) => {
-                warn!("failed to open queue db at {}: {err}", queue_path.display());
-                close_sqlite_pools(&[
-                    Some(pool.as_ref()),
-                    logs_pool.as_deref(),
-                    Some(goals_pool.as_ref()),
-                    Some(memories_pool.as_ref()),
-                ])
-                .await;
                 return Err(err);
             }
         };
@@ -235,14 +165,7 @@ impl StateRuntime {
             &backfill_state_result,
         );
         if let Err(err) = backfill_state_result {
-            close_sqlite_pools(&[
-                Some(pool.as_ref()),
-                logs_pool.as_deref(),
-                Some(goals_pool.as_ref()),
-                Some(memories_pool.as_ref()),
-                Some(queue_pool.as_ref()),
-            ])
-            .await;
+            pool.close().await;
             return Err(err);
         }
         let started = Instant::now();
@@ -264,45 +187,27 @@ impl StateRuntime {
             match thread_timestamp_millis_result {
                 Ok(value) => value,
                 Err(err) => {
-                    close_sqlite_pools(&[
-                        Some(pool.as_ref()),
-                        logs_pool.as_deref(),
-                        Some(goals_pool.as_ref()),
-                        Some(memories_pool.as_ref()),
-                        Some(queue_pool.as_ref()),
-                    ])
-                    .await;
+                    pool.close().await;
                     return Err(err);
                 }
             };
         let thread_updated_at_millis = thread_updated_at_millis.unwrap_or(0);
         let thread_recency_at_millis = thread_recency_at_millis.unwrap_or(0);
-        let runtime = Arc::new(Self {
-            reclamation: reclamation::SqliteReclamationWorker::spawn(sqlite.clone()),
-            thread_goals: GoalStore::new(Arc::clone(&goals_pool)),
-            memories: MemoryStore::new(Arc::clone(&memories_pool), Arc::clone(&pool)),
-            memories_v2: Arc::new(tokio::sync::OnceCell::new()),
-            thread_queue: SqliteQueueStore::new(queue_pool),
+        let on_demand = |db| OnDemandPool::new(sqlite.clone(), db);
+        let memories = |db| MemoryStore::new(on_demand(db), Arc::clone(&pool));
+        Ok(Arc::new(Self {
+            logs: Arc::new(on_demand(OnDemandDb::Logs)),
+            logs_reclamation: Arc::new(OnceLock::new()),
+            thread_goals: GoalStore::new(on_demand(OnDemandDb::Goals)),
+            memories: memories(OnDemandDb::Memories),
+            memories_v2: memories(OnDemandDb::MemoriesV2),
+            thread_queue: SqliteQueueStore::new(on_demand(OnDemandDb::Queue)),
             pool,
-            logs_pool,
-            diagnostic_logs_error,
             sqlite,
             default_provider,
             thread_updated_at_millis: Arc::new(AtomicI64::new(thread_updated_at_millis)),
             thread_recency_at_millis: Arc::new(AtomicI64::new(thread_recency_at_millis)),
-        });
-        // Existing v2 state must participate in startup corruption recovery.
-        // Keep creation lazy for users who have never used v2.
-        if has_memories_v2
-            && let Err(err) = runtime
-                .memories_for_version(codex_protocol::MemoryVersion::V2)
-                .await
-        {
-            runtime.close().await;
-            return Err(err);
-        }
-        runtime.start_periodic_logs_maintenance(std::time::Duration::from_secs(30 * 60));
-        Ok(runtime)
+        }))
     }
 
     /// Return the SQLite configuration for this runtime.
@@ -323,33 +228,47 @@ impl StateRuntime {
         &self.thread_queue
     }
 
-    /// Startup failure to report after tracing is installed and before destructive cleanup.
-    pub fn diagnostic_logs_error(&self) -> Option<&str> {
-        self.diagnostic_logs_error.as_deref()
+    /// Why a database already in this home that may hold a thread's data cannot be opened,
+    /// for callers about to delete one.
+    pub async fn thread_data_error(&self) -> Option<String> {
+        for database in [
+            self.logs.as_ref(),
+            &self.thread_queue.pool,
+            &self.memories.pool,
+            &self.memories_v2.pool,
+            &self.thread_goals.pool,
+        ] {
+            if let Err(error) = database.get_existing().await {
+                return Some(format!("{}: {error}", database.path().display()));
+            }
+        }
+        None
     }
 
-    fn diagnostic_logs_pool(&self) -> anyhow::Result<&SqlitePool> {
-        self.logs_pool.as_deref().ok_or_else(|| {
-            anyhow::anyhow!(
-                "diagnostic database unavailable: {}",
-                self.diagnostic_logs_error()
-                    .unwrap_or("logs pool was not initialized")
-            )
-        })
+    /// The diagnostic log database. Its first use also starts its upkeep, which covers logs
+    /// an older version left elsewhere even when this database is unavailable.
+    async fn diagnostic_logs_pool(&self) -> anyhow::Result<&SqlitePool> {
+        let result = self.logs.get().await;
+        self.logs_reclamation.get_or_init(|| {
+            self.start_periodic_logs_maintenance(Duration::from_secs(30 * 60));
+            Some(reclamation::SqliteReclamationWorker::spawn(
+                self.sqlite.clone(),
+            ))
+        });
+        result.context("diagnostic database unavailable")
     }
 
     /// Close all SQLite pools and wait for outstanding pool workers to exit.
     pub async fn close(&self) {
-        self.reclamation.close().await;
+        // A first use of the logs that is still under way must not start a worker after this.
+        if let Some(worker) = self.logs_reclamation.get_or_init(|| None) {
+            worker.close().await;
+        }
         self.thread_queue.close().await;
         self.memories.close().await;
-        if let Some(memories) = self.memories_v2.get() {
-            memories.close().await;
-        }
+        self.memories_v2.close().await;
         self.thread_goals.close().await;
-        if let Some(pool) = &self.logs_pool {
-            pool.close().await;
-        }
+        self.logs.close().await;
         self.pool.close().await;
     }
 
@@ -383,12 +302,6 @@ impl StateRuntime {
             cleared = true;
         }
         Ok(cleared)
-    }
-}
-
-async fn close_sqlite_pools(pools: &[Option<&SqlitePool>]) {
-    for pool in pools.iter().flatten() {
-        pool.close().await;
     }
 }
 
@@ -734,14 +647,6 @@ mod tests {
         let expected = [
             "open_state",
             "migrate_state",
-            "open_logs",
-            "migrate_logs",
-            "open_goals",
-            "migrate_goals",
-            "open_memories",
-            "migrate_memories",
-            "open_queue",
-            "migrate_queue",
             "ensure_backfill_state",
             "post_init_query",
         ]

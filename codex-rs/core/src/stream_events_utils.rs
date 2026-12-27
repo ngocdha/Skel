@@ -168,22 +168,25 @@ pub(crate) async fn after_completed_item(
             .await;
     }
     mark_thread_memory_mode_polluted_if_external_context(sess, turn_context, item).await;
-    let memory_usage_db = match sess.services.state_db.as_ref() {
-        Some(db) => db
-            .memories_for_version(turn_context.config.memories.version)
-            .await
-            .ok(),
-        None => None,
+    let detected_citation;
+    let memory_citation = match finalized_facts.and_then(|facts| facts.memory_citation.as_ref()) {
+        Some(memory_citation) => Some(memory_citation),
+        None => {
+            detected_citation = memory_citation_from_item(item);
+            detected_citation.as_ref()
+        }
     };
-    let has_memory_citation = if let Some(memory_citation) =
-        finalized_facts.and_then(|facts| facts.memory_citation.as_ref())
-    {
+    if let Some(memory_citation) = memory_citation {
+        // Nothing needs the memories until a citation names one.
+        let memory_usage_db = match sess.services.state_db.as_ref() {
+            Some(db) => db
+                .memories_for_version(turn_context.config.memories.version)
+                .await
+                .ok(),
+            None => None,
+        };
         record_stage1_output_usage_for_memory_citation(memory_usage_db.as_ref(), memory_citation)
-            .await
-    } else {
-        record_stage1_output_usage_and_detect_memory_citation(memory_usage_db.as_ref(), item).await
-    };
-    if has_memory_citation {
+            .await;
         sess.record_memory_citation_for_turn(&turn_context.sub_id)
             .await;
     }
@@ -217,34 +220,24 @@ pub(crate) async fn mark_thread_memory_mode_polluted_if_external_context(
     .await;
 }
 
-async fn record_stage1_output_usage_and_detect_memory_citation(
-    state_db_ctx: Option<&codex_state::MemoryStore>,
-    item: &ResponseItem,
-) -> bool {
-    let Some(raw_text) = raw_assistant_output_text_from_item(item) else {
-        return false;
-    };
-
+fn memory_citation_from_item(item: &ResponseItem) -> Option<MemoryCitation> {
+    let raw_text = raw_assistant_output_text_from_item(item)?;
     let (_, citations) = strip_citations(&raw_text);
-    let Some(memory_citation) = parse_memory_citation(citations) else {
-        return false;
-    };
-    record_stage1_output_usage_for_memory_citation(state_db_ctx, &memory_citation).await
+    parse_memory_citation(citations)
 }
 
 async fn record_stage1_output_usage_for_memory_citation(
     state_db_ctx: Option<&codex_state::MemoryStore>,
     memory_citation: &MemoryCitation,
-) -> bool {
+) {
     let thread_ids = thread_ids_from_memory_citation(memory_citation);
     if thread_ids.is_empty() {
-        return true;
+        return;
     }
 
     if let Some(db) = state_db_ctx {
         let _ = db.record_stage1_output_usage(&thread_ids).await;
     }
-    true
 }
 
 pub(crate) type InFlightFuture<'f> =

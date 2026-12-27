@@ -10,16 +10,25 @@ use uuid::Uuid;
 /// SQLite-backed persistence for durable, thread-scoped user messages.
 #[derive(Clone)]
 pub struct SqliteQueueStore {
-    pool: Arc<SqlitePool>,
+    pub(super) pool: OnDemandPool,
     change_version_connection: Arc<Mutex<Option<SqliteConnection>>>,
 }
 
 impl SqliteQueueStore {
-    pub(crate) fn new(pool: Arc<SqlitePool>) -> Self {
+    pub(crate) fn new(pool: OnDemandPool) -> Self {
         Self {
             pool,
             change_version_connection: Arc::new(Mutex::new(None)),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_open_pool(sqlite: &crate::SqliteConfig, pool: SqlitePool) -> Self {
+        Self::new(OnDemandPool::already_open(
+            sqlite.clone(),
+            OnDemandDb::Queue,
+            pool,
+        ))
     }
 
     pub(crate) async fn close(&self) {
@@ -38,7 +47,7 @@ impl SqliteQueueStore {
             .lock_owned()
             .await;
         if connection.is_none() {
-            *connection = Some(self.pool.acquire().await?.detach());
+            *connection = Some(self.pool.get().await?.acquire().await?.detach());
         }
         let Some(connection) = connection.as_mut() else {
             unreachable!("queue change-version connection was initialized");
@@ -69,7 +78,7 @@ impl SqliteQueueStore {
         separated.push_unseparated(") ORDER BY revision");
         let rows = query
             .build_query_as::<(String, i64)>()
-            .fetch_all(self.pool.as_ref())
+            .fetch_all(self.pool.get().await?)
             .await?;
         rows.into_iter()
             .map(|(thread_id, revision)| Ok((ThreadId::try_from(thread_id)?, revision)))
@@ -101,7 +110,7 @@ impl SqliteQueueStore {
         .bind(now_ms)
         .bind(thread_id.to_string())
         .bind(i64::try_from(MAX_QUEUE_ITEMS)?)
-        .fetch_one_write(self.pool.as_ref())
+        .fetch_one_write(self.pool.get().await?)
         .await?;
         QueuedUserSubmissionRecord::try_from_row(&row)
     }
@@ -121,7 +130,7 @@ impl SqliteQueueStore {
         .bind(thread_id.to_string())
         .bind(i64::try_from(limit)?)
         .bind(i64::try_from(offset)?)
-        .fetch_all(self.pool.as_ref())
+        .fetch_all(self.pool.get().await?)
         .await?;
         rows.iter()
             .map(QueuedUserSubmissionRecord::try_from_row)
@@ -144,7 +153,7 @@ impl SqliteQueueStore {
         .bind(datetime_to_epoch_millis(Utc::now()))
         .bind(thread_id.to_string())
         .bind(item_id)
-        .fetch_optional_write(self.pool.as_ref())
+        .fetch_optional_write(self.pool.get().await?)
         .await?;
         row.as_ref()
             .map(QueuedUserSubmissionRecord::try_from_row)
@@ -156,7 +165,7 @@ impl SqliteQueueStore {
             sqlx::query("DELETE FROM queued_items WHERE thread_id = ? AND id = ?")
                 .bind(thread_id.to_string())
                 .bind(item_id)
-                .execute_with_busy_retry(self.pool.as_ref())
+                .execute_with_busy_retry(self.pool.get().await?)
                 .await?
                 .rows_affected()
                 > 0,
@@ -164,7 +173,7 @@ impl SqliteQueueStore {
     }
 
     pub async fn reorder(&self, thread_id: ThreadId, ordered_ids: &[String]) -> anyhow::Result<()> {
-        let mut transaction = self.pool.begin_immediate().await?;
+        let mut transaction = self.pool.get().await?.begin_immediate().await?;
         let rows: Vec<(String, i64)> = sqlx::query_as(
             "SELECT id, queue_order FROM queued_items
              WHERE thread_id = ? ORDER BY queue_order",
@@ -203,9 +212,12 @@ impl SqliteQueueStore {
     }
 
     pub(crate) async fn delete_thread_queue(&self, thread_id: ThreadId) -> anyhow::Result<bool> {
+        let Some(pool) = self.pool.get_existing().await? else {
+            return Ok(false);
+        };
         Ok(sqlx::query("DELETE FROM queued_items WHERE thread_id = ?")
             .bind(thread_id.to_string())
-            .execute_with_busy_retry(self.pool.as_ref())
+            .execute_with_busy_retry(pool)
             .await?
             .rows_affected()
             > 0)

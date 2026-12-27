@@ -6,11 +6,11 @@ use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct GoalStore {
-    pool: Arc<SqlitePool>,
+    pub(super) pool: OnDemandPool,
 }
 
 impl GoalStore {
-    pub(crate) fn new(pool: Arc<SqlitePool>) -> Self {
+    pub(crate) fn new(pool: OnDemandPool) -> Self {
         Self { pool }
     }
 
@@ -61,7 +61,7 @@ WHERE thread_id = ?
             "#,
         )
         .bind(thread_id.to_string())
-        .fetch_optional(self.pool.as_ref())
+        .fetch_optional(self.pool.get().await?)
         .await?;
 
         row.map(|row| thread_goal_from_row(&row)).transpose()
@@ -71,7 +71,7 @@ WHERE thread_id = ?
         &self,
         goal: &crate::ThreadGoal,
     ) -> anyhow::Result<()> {
-        let mut transaction = self.pool.begin_immediate().await?;
+        let mut transaction = self.pool.get().await?.begin_immediate().await?;
         sqlx::query(
             r#"
 INSERT INTO thread_goals (
@@ -138,7 +138,7 @@ SELECT EXISTS(
             "#,
         )
         .bind(thread_id.to_string())
-        .fetch_one(self.pool.as_ref())
+        .fetch_one(self.pool.get().await?)
         .await
         .map_err(Into::into)
     }
@@ -149,7 +149,7 @@ SELECT EXISTS(
     ) -> anyhow::Result<()> {
         sqlx::query("DELETE FROM thread_goal_continuation_deferrals WHERE thread_id = ?")
             .bind(thread_id.to_string())
-            .execute_with_busy_retry(self.pool.as_ref())
+            .execute_with_busy_retry(self.pool.get().await?)
             .await?;
 
         Ok(())
@@ -206,7 +206,7 @@ RETURNING
         .bind(token_budget)
         .bind(now_ms)
         .bind(now_ms)
-        .fetch_one_write(self.pool.as_ref())
+        .fetch_one_write(self.pool.get().await?)
         .await?;
 
         thread_goal_from_row(&row)
@@ -264,7 +264,7 @@ RETURNING
         .bind(token_budget)
         .bind(now_ms)
         .bind(now_ms)
-        .fetch_optional_write(self.pool.as_ref())
+        .fetch_optional_write(self.pool.get().await?)
         .await?;
 
         row.map(|row| thread_goal_from_row(&row)).transpose()
@@ -317,7 +317,7 @@ WHERE thread_id = ?
                 .bind(thread_id.to_string())
                 .bind(expected_goal_id)
                 .bind(expected_goal_id)
-                .execute_with_busy_retry(self.pool.as_ref())
+                .execute_with_busy_retry(self.pool.get().await?)
                 .await?
             }
             (Some(status), None) => {
@@ -348,7 +348,7 @@ WHERE thread_id = ?
                 .bind(thread_id.to_string())
                 .bind(expected_goal_id)
                 .bind(expected_goal_id)
-                .execute_with_busy_retry(self.pool.as_ref())
+                .execute_with_busy_retry(self.pool.get().await?)
                 .await?
             }
             (None, Some(token_budget)) => {
@@ -376,7 +376,7 @@ WHERE thread_id = ?
                 .bind(thread_id.to_string())
                 .bind(expected_goal_id)
                 .bind(expected_goal_id)
-                .execute_with_busy_retry(self.pool.as_ref())
+                .execute_with_busy_retry(self.pool.get().await?)
                 .await?
             }
             (None, None) => {
@@ -396,7 +396,7 @@ WHERE thread_id = ?
                     .bind(thread_id.to_string())
                     .bind(expected_goal_id)
                     .bind(expected_goal_id)
-                    .execute_with_busy_retry(self.pool.as_ref())
+                    .execute_with_busy_retry(self.pool.get().await?)
                     .await?
                 } else {
                     let goal = self.get_thread_goal(thread_id).await?;
@@ -461,7 +461,7 @@ WHERE thread_id = ?
         .bind(now_ms)
         .bind(thread_id.to_string())
         .bind(status.as_str())
-        .execute_with_busy_retry(self.pool.as_ref())
+        .execute_with_busy_retry(self.pool.get().await?)
         .await?;
 
         if result.rows_affected() == 0 {
@@ -475,6 +475,9 @@ WHERE thread_id = ?
         &self,
         thread_id: ThreadId,
     ) -> anyhow::Result<Option<crate::ThreadGoal>> {
+        let Some(pool) = self.pool.get_existing().await? else {
+            return Ok(None);
+        };
         let row = sqlx::query(
             r#"
 DELETE FROM thread_goals
@@ -492,7 +495,7 @@ RETURNING
             "#,
         )
         .bind(thread_id.to_string())
-        .fetch_optional_write(self.pool.as_ref())
+        .fetch_optional_write(pool)
         .await?;
 
         row.map(|row| thread_goal_from_row(&row)).transpose()
@@ -602,7 +605,7 @@ RETURNING
 
         let row = builder
             .build()
-            .fetch_optional_write(self.pool.as_ref())
+            .fetch_optional_write(self.pool.get().await?)
             .await?;
 
         let Some(row) = row else {

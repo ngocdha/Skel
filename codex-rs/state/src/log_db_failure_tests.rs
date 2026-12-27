@@ -19,6 +19,11 @@ async fn failed_batch_is_reported_once_and_later_writes_recover() {
     let runtime = StateRuntime::init(sqlite.clone(), "test-provider".to_string())
         .await
         .expect("initialize runtime");
+    // The trigger needs the table, which the first use of the logs creates.
+    runtime
+        .query_logs(&crate::LogQuery::default())
+        .await
+        .expect("open logs database");
     let pool = sqlite
         .open_read_write_pool(&sqlite.logs_db_path())
         .await

@@ -11,7 +11,7 @@ impl StateRuntime {
             return Ok(());
         }
 
-        let mut tx = self.diagnostic_logs_pool()?.begin().await?;
+        let mut tx = self.diagnostic_logs_pool().await?.begin().await?;
         let mut builder = QueryBuilder::<Sqlite>::new(
             "INSERT INTO logs (ts, ts_nanos, level, target, feedback_log_body, thread_id, process_uuid, module_path, file, line, estimated_bytes) ",
         );
@@ -300,7 +300,7 @@ WHERE id IN (
 
         let rows = builder
             .build_query_as::<LogRow>()
-            .fetch_all(self.diagnostic_logs_pool()?)
+            .fetch_all(self.diagnostic_logs_pool().await?)
             .await?;
         Ok(rows)
     }
@@ -310,7 +310,7 @@ WHERE id IN (
         &self,
         thread_ids: &[&str],
     ) -> anyhow::Result<Vec<u8>> {
-        Self::query_feedback_logs_from_pool(self.diagnostic_logs_pool()?, thread_ids).await
+        Self::query_feedback_logs_from_pool(self.diagnostic_logs_pool().await?, thread_ids).await
     }
 
     /// Read logs from the previous directory without creating or migrating its database.
@@ -443,7 +443,7 @@ WHERE cumulative_estimated_bytes <=
         push_log_filters(&mut builder, query);
         let row = builder
             .build()
-            .fetch_one(self.diagnostic_logs_pool()?)
+            .fetch_one(self.diagnostic_logs_pool().await?)
             .await?;
         let max_id: Option<i64> = row.try_get("max_id")?;
         Ok(max_id.unwrap_or(0))
@@ -713,14 +713,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn init_configures_logs_db_with_incremental_auto_vacuum() {
+    async fn first_use_configures_logs_db_with_incremental_auto_vacuum() {
         let codex_home = unique_temp_dir();
-        let _runtime = StateRuntime::init(
+        let runtime = StateRuntime::init(
             crate::SqliteConfig::new_for_testing(codex_home.as_path().abs()),
             "test-provider".to_string(),
         )
         .await
         .expect("initialize runtime");
+
+        runtime
+            .max_log_id(&LogQuery::default())
+            .await
+            .expect("first use opens the logs db");
 
         let logs_path =
             crate::SqliteConfig::new_for_testing(codex_home.as_path().abs()).logs_db_path();
