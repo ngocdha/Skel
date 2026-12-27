@@ -5,6 +5,7 @@ import json
 import os
 import pty
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -376,17 +377,17 @@ def names(binary, root):
             finally:
                 s.close()
         else:
-            done = unattended(*arguments)
+            done = unattended(*arguments, **options)
             require(done.returncode == 1 and not done.stdout, way, done.stdout)
             said = done.stderr
         require(why in said, way, said[-600:])
         require((starts(), files()) == before, way, "something was started")
 
-    def unattended(*arguments, profile="sonnet"):
+    def unattended(*arguments, profile="sonnet", more=None):
         return subprocess.run(
             [binary, "--profile", profile, *arguments],
             cwd=cwd,
-            env=env,
+            env={**env, **(more or {})},
             input="",
             capture_output=True,
             text=True,
@@ -470,6 +471,20 @@ def names(binary, root):
         own.write_text(device)
         refused("a device profile", FLAG, why="is only for a profile")
         refused("a device profile", FLAG, "exec", "hi", terminal=False, why="is only for")
+        # It becomes Claude's after the first look at it. With --worktree a start runs `git` then.
+        between = root / "between"
+        between.mkdir()
+        (between / "sonnet").write_text(text)
+        git = between / "git"
+        git.write_text(
+            f'#!/bin/sh\ncp "{between}/sonnet" "{own}"\nexec "{shutil.which("git")}" "$@"\n'
+        )
+        git.chmod(0o755)
+        branch = subprocess.check_output(
+            ["git", "branch", "--show-current"], cwd=cwd, env=env, text=True
+        ).strip()
+        changed = {"PATH": f"{between}:{env['PATH']}"}
+        refused("changed since", "--worktree", branch, "exec", step, terminal=False, more=changed)
     finally:
         if running:
             subprocess.run(
