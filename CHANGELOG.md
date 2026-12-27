@@ -71,6 +71,15 @@
 - With someone at the screen, the model is told to request approval for a command that the sandbox
   blocks, such as one that needs the network, and not to say that it cannot be done.
 
+- **Groundwork for the benchmark.** [`bench_skel.py`](docs/skel/benchmark.md) runs tasks through a
+  Skel build, stops before a request that could pass the spend ceiling, and labels each attempt as a
+  pass or as a failure of capability, time limit or environment. It is checked offline only: two
+  tasks are ready and there is no live mode yet.
+  - **The JSONL records say more.** `stop_reason` ends with the HTTP status when there is one, as in
+    `failed:http_connection_failed:402`. `thread.started` has `sandbox`, `ok` or `unavailable`,
+      unless
+    commands run on another machine.
+  - **The live DeepSeek checks** interrupt a stage that runs out of time, and print what it spent.
 - **Claude: a missing usage page no longer stops a message.** Claude Code often has none, and
   Skel took that for credits that might be on. It still sends nothing when the page shows credits,
   and ends the turn when an answer was paid with them. After that, or another billing failure, it
