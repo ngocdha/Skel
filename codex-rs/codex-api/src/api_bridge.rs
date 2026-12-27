@@ -149,9 +149,12 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
                 }
                 // Mistral and older vLLM put the error's fields at the top of
                 // the body, and OpenRouter's Responses API names the kind there.
-                if parsed_body
-                    .as_ref()
-                    .is_some_and(|body| reports_full_context(body, Some(status)))
+                // Gemini sends the whole body inside a list.
+                let body = parsed_body.as_ref().map(|body| body.get(0).unwrap_or(body));
+                if [body, body.and_then(|body| body.get("error"))]
+                    .into_iter()
+                    .flatten()
+                    .any(|error| reports_full_context(error, Some(status)))
                 {
                     return CodexErr::ContextWindowExceeded;
                 }

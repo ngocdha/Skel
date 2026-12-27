@@ -769,13 +769,17 @@ is 400, 413 or 422 or the error opens a stream:
 | `maximum prompt length` | xAI |
 | `exceeds the maximum number of tokens allowed` | Gemini |
 
-Capitals do not matter. Any other 400 is an invalid request as before and
-ends the turn with the server's text. So does Groq's 413 for tokens per
-minute, which is a rate limit. A match that is wrong costs one summary
-request and one retry, because the passes below are bounded. No live server
-has been tried: only a [fixture](../../scripts/verify_skel_recovery.py) has
-sent these messages. What DeepSeek's Responses API sends has not been
-observed. Its Chat API sends the first. Built-in OpenAI
+Capitals do not matter. A message over 2,000 bytes is not read, because some
+servers repeat the whole request in it, and neither is a rate or quota limit.
+Any other 400 is an invalid request as before and ends the turn with the
+server's text. So does Groq's 413 for tokens per minute. A match that is
+wrong costs one summary request and one retry, because the passes below are
+bounded. The turn then ends with Skel's context-full message, not the
+server's text. No live server
+has been tried: unit tests cover each message, and a
+[fixture](../../scripts/verify_skel_recovery.py) sends the first one. What
+DeepSeek's Responses API sends has not been observed.
+Its Chat API sends the first. Built-in OpenAI
 Responses can compact at the usage
 threshold, but a context error ends the turn. If the remote compaction request
 is too large, Skel leaves the journaled results intact and stops the turn.

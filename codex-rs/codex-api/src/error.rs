@@ -155,6 +155,10 @@ const FULL_CONTEXT_WORDINGS: &[&str] = &[
     "exceeds the maximum number of tokens allowed",
 ];
 
+/// A longer message is not one of these. Older vLLM repeats the whole request in
+/// a validation error, and the conversation in it can hold any wording.
+const MAX_FULL_CONTEXT_MESSAGE_BYTES: usize = 2_000;
+
 /// Whether a provider's error says that the request no longer fits the model's
 /// context. `error` is the error object, its plain text, or a body that holds
 /// the error's fields itself. A status of `None` is an error inside a stream.
@@ -177,9 +181,18 @@ pub(crate) fn reports_full_context(error: &Value, status: Option<StatusCode>) ->
     {
         return true;
     }
+    // A limit per minute can be worded in tokens too. Waiting helps there.
+    if error
+        .get("code")
+        .and_then(Value::as_str)
+        .is_some_and(|code| code.contains("rate_limit") || code.contains("quota"))
+    {
+        return false;
+    }
     let Some(message) = error
         .as_str()
         .or_else(|| error.get("message").and_then(Value::as_str))
+        .filter(|message| message.len() <= MAX_FULL_CONTEXT_MESSAGE_BYTES)
     else {
         return false;
     };

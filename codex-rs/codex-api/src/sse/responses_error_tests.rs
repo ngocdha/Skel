@@ -266,6 +266,13 @@ fn statusless_full_context_is_recognized_by_its_wording() {
             json!({"code": "invalid_prompt", "message": "Unknown parameter: 'context_length'."}),
             CodexErrorInfo::InvalidPrompt,
         ),
+        (
+            json!({
+                "code": "rate_limit_exceeded",
+                "message": "The request exceeds the maximum number of tokens allowed per minute.",
+            }),
+            CodexErrorInfo::RateLimitExceeded,
+        ),
     ] {
         let event = json!({"type": "response.failed", "response": {"error": error}});
         let event = serde_json::from_value(event).unwrap();

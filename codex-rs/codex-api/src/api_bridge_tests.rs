@@ -406,6 +406,16 @@ fn map_http_error_recognizes_a_full_context_said_in_other_words() {
                  (1048575).",
             ),
         ),
+        (
+            "Gemini, in the list it sends for a stream",
+            400,
+            json!([{"error": {
+                "code": 400,
+                "message": "The input token count (1196265) exceeds the maximum number of tokens \
+                            allowed (1048575).",
+                "status": "INVALID_ARGUMENT",
+            }}]),
+        ),
     ] {
         let error = http_error(status, body);
         assert!(
@@ -487,6 +497,30 @@ fn map_http_error_leaves_other_rejections_alone() {
             wrapped(
                 json!(null),
                 "Prompt is too long. Use at most 4000 characters.",
+            ),
+        ),
+        (
+            // Older vLLM repeats the request in a validation error, and the
+            // conversation in it can hold any of the wordings.
+            "a validation error that repeats the request",
+            400,
+            json!({
+                "object": "error",
+                "message": format!(
+                    "[{{'type': 'extra_forbidden', 'loc': ('body', 'store'), 'input': '{overflow} {}'}}]",
+                    "text of the conversation ".repeat(200),
+                ),
+                "type": "BadRequestError",
+                "param": null,
+                "code": 400,
+            }),
+        ),
+        (
+            "a rate limit in tokens",
+            413,
+            wrapped(
+                json!("rate_limit_exceeded"),
+                "The request exceeds the maximum number of tokens allowed per minute.",
             ),
         ),
         (
