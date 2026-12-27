@@ -380,19 +380,24 @@ fn names_a_request(url: &url::Url) -> bool {
     path.ends_with("/chat/completions") || path.ends_with("/responses")
 }
 
+/// Whether the host of `url` is this device, under any of its names.
+fn on_this_device(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(name)) => name == "localhost",
+        None => false,
+    }
+}
+
 /// Whether `url` names a server on this device, whatever its base path is. Spellings that would be
 /// rewritten are refused, since the network policy pins the exact URL.
 fn loopback(url: &str) -> bool {
     let Ok(parsed) = url::Url::parse(url) else {
         return false;
     };
-    let here = match parsed.host() {
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        Some(url::Host::Domain(name)) => name == "localhost",
-        None => false,
-    };
-    here && parsed.scheme() == "http"
+    on_this_device(&parsed)
+        && parsed.scheme() == "http"
         && parsed.username().is_empty()
         && parsed.password().is_none()
         && parsed.port().is_some_and(|port| port != 0)
@@ -810,6 +815,10 @@ pub async fn load(
     );
     let route = Route::select(id, base)?;
     let (claude, chatgpt) = (route == Route::ClaudeCode, route == Route::ChatGpt);
+    let shared_key = match base.model_providers.get(id) {
+        Some(provider) => check_key_owner(&home, id, provider, route)?,
+        None => None,
+    };
     let loader = LoaderOverrides {
         pinned_model_provider: Some(id.to_owned()),
         ignored_project_keys: FILES,
@@ -1134,6 +1143,7 @@ pub async fn load(
             skel_events::terms::nearby(true).1
         ));
     }
+    config.startup_warnings.extend(shared_key);
     // No Skel endpoint has qualified for overlapping dispatch with streaming.
     config.response_process_mode = ResponseProcessMode::AfterCompleteResponse;
     // Inference credentials must stay out of shell tools on every route.
@@ -1399,9 +1409,14 @@ pub async fn effort(
 
 /// The profiles there are in `home`, by name.
 pub fn profile_names(home: &Path) -> Vec<ProfileV2Name> {
+    profiles_at(home, Path::is_file)
+}
+
+/// The names of the profiles in `home` whose path is `wanted`.
+fn profiles_at(home: &Path, wanted: fn(&Path) -> bool) -> Vec<ProfileV2Name> {
     let files = std::fs::read_dir(home).into_iter().flatten().flatten();
     let names = files
-        .filter(|file| file.path().is_file())
+        .filter(|file| wanted(&file.path()))
         .filter_map(|file| {
             let name = file.file_name().into_string().ok()?;
             name.strip_suffix(".config.toml")?.parse().ok()
@@ -1411,25 +1426,137 @@ pub fn profile_names(home: &Path) -> Vec<ProfileV2Name> {
     names
 }
 
+/// A key variable that a provider in the Skel home names, and the server it is for.
+struct NamedKey {
+    file: String,
+    provider: String,
+    key: String,
+    base_url: Option<String>,
+}
+
+/// The key variables that the providers of every profile in `home` name, and the files that are not
+/// TOML, with the text of each that could be read at all. As when it runs, a profile takes from
+/// `config.toml` what its own table leaves out.
+fn key_providers(home: &Path) -> (Vec<NamedKey>, Vec<(String, Option<String>)>) {
+    let (mut named, mut unread) = (Vec::new(), Vec::new());
+    let mut read = |file: String| {
+        let path = home.join(&file);
+        let text = match std::fs::read_to_string(&path) {
+            // A link that leads nowhere is a file that cannot be read now, not one that is absent.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound && !path.is_symlink() => {
+                Some(String::new())
+            }
+            text => text.ok(),
+        };
+        let settings = text.as_deref().and_then(|text| text.parse().ok());
+        let settings = settings.map(TomlValue::Table);
+        if settings.is_none() {
+            unread.push((file.clone(), text));
+        }
+        let providers = settings.as_ref().and_then(|all| all.get("model_providers"));
+        let providers = providers.and_then(TomlValue::as_table).cloned();
+        (file, providers.unwrap_or_default())
+    };
+    let shared = read("config.toml".to_string());
+    let profiles = profiles_at(home, |path| path.is_file() || path.is_symlink());
+    let profiles: Vec<_> = profiles
+        .into_iter()
+        .map(|name| read(format!("{name}.config.toml")))
+        .collect();
+    for (file, providers) in profiles.iter().chain([&shared]) {
+        for (id, provider) in providers {
+            let field = |name: &str| {
+                let inherited = || shared.1.get(id)?.get(name);
+                let value = provider.get(name).or_else(inherited)?;
+                value.as_str().map(str::to_owned)
+            };
+            if let Some(key) = field("env_key") {
+                named.push(NamedKey {
+                    file: file.clone(),
+                    provider: id.clone(),
+                    key,
+                    base_url: field("base_url"),
+                });
+            }
+        }
+    }
+    (named, unread)
+}
+
 /// The variables that the providers of every profile in `home` take their keys from, besides
 /// `CREDENTIALS`. A file that cannot be read names none.
 pub(crate) fn named_keys(home: &Path) -> BTreeSet<String> {
-    let profiles = profile_names(home).into_iter();
-    let files = profiles.map(|name| format!("{name}.config.toml"));
-    let mut keys = BTreeSet::new();
-    for file in files.chain(["config.toml".to_string()]) {
-        let text = std::fs::read_to_string(home.join(file)).unwrap_or_default();
-        let Ok(settings) = text.parse().map(TomlValue::Table) else {
-            continue;
-        };
-        let providers = settings
-            .get("model_providers")
-            .and_then(TomlValue::as_table);
-        let named = providers.into_iter().flat_map(|all| all.values());
-        let named = named.filter_map(|provider| provider.get("env_key")?.as_str());
-        keys.extend(named.filter(|key| own_name(key)).map(str::to_owned));
+    let named = key_providers(home).0.into_iter().map(|named| named.key);
+    named.filter(|key| own_name(key)).collect()
+}
+
+/// Keeps a key with the server it is for. A server of the user's own is refused a variable that
+/// the home also names for another host. A hosted service may have two hosts, so there it is a
+/// warning, which this returns. Ports are not compared: the servers of one machine may share a
+/// key, and every name of this device is one host.
+fn check_key_owner(
+    home: &Path,
+    id: &str,
+    provider: &ModelProviderInfo,
+    route: Route,
+) -> anyhow::Result<Option<String>> {
+    let (Some(key), Some(url)) = (&provider.env_key, &provider.base_url) else {
+        return Ok(None);
+    };
+    let host = |url: &str| {
+        let url = url::Url::parse(url).ok()?;
+        match on_this_device(&url) {
+            true => Some("localhost".to_string()),
+            false => url.host_str().map(str::to_owned),
+        }
+    };
+    // The host and port alone, since the rest of another provider's address may hold a secret.
+    let address = |url: &str| {
+        let url = url::Url::parse(url).ok()?;
+        let port = url.port().map_or(String::new(), |port| format!(":{port}"));
+        Some(format!("{}{port}", url.host_str()?))
+    };
+    let (named, unread) = key_providers(home);
+    let mut others = named.iter().filter(|other| {
+        other.key.eq_ignore_ascii_case(key)
+            && match &other.base_url {
+                Some(other) => host(other) != host(url),
+                // Without an address it is anyone's, unless the selected provider inherits it.
+                None => other.provider != id || other.file != "config.toml",
+            }
+    });
+    let owner = |other: &NamedKey| other.base_url.as_deref().and_then(address);
+    if !matches!(route, Route::Device(_) | Route::Network(_)) {
+        let other = others.find_map(|other| Some((other, owner(other)?)));
+        return Ok(other.zip(address(url)).map(|((other, there), here)| {
+            format!(
+                "{key} is sent to {here}, and {} names it for {there}. If these are two \
+                 companies, give each a variable of its own",
+                other.file
+            )
+        }));
     }
-    keys
+    if let Some(other) = others.next() {
+        bail!(
+            "env_key names {key}, which {} names for {}. Give this server a variable of its own, \
+             or leave env_key out if it needs no key",
+            other.file,
+            owner(other).unwrap_or_else(|| format!("{} without a valid base_url", other.provider))
+        );
+    }
+    // A broken profile stops no other one, unless this variable is in it.
+    let word = key.to_ascii_lowercase();
+    let may_name = |text: &String| text.to_ascii_lowercase().contains(&word);
+    let mut unread = unread.into_iter();
+    if let Some((file, text)) = unread.find(|(_, text)| text.as_ref().is_none_or(may_name)) {
+        // Without its text, no variable is known to be this server's own.
+        let rename = text.map_or("", |_| ", or give this server a variable of its own");
+        bail!(
+            "{file} cannot be read and may name {key} for another server. Correct that file or \
+             move it away{rename}"
+        );
+    }
+    Ok(None)
 }
 
 /// The variables kept from commands that a session's record holds. The keys of other profiles are
@@ -1867,6 +1994,7 @@ fn protect_home(config: &mut Config, home: &AbsolutePathBuf) -> anyhow::Result<(
 
 #[cfg(test)]
 mod tests {
+    use super::EnvironmentVariablePattern;
     use super::Feature;
     use super::FileSystemAccessMode;
     use super::FileSystemSandboxEntry;
@@ -2262,7 +2390,13 @@ stream_max_retries = 4
                 Ok(policy.acquire(&url.parse()?).is_ok())
             };
             assert!(reach(taken)? && !reach(other)? && !reach("models")?, "{id}");
-            excluded.push(shell.exclude.iter().map(|own| own.pattern()).collect());
+            excluded.push(
+                shell
+                    .exclude
+                    .iter()
+                    .map(EnvironmentVariablePattern::pattern)
+                    .collect(),
+            );
         }
         // The first name's list is the fixed one, so a session saved under it has the command
         // environment that it began with.
@@ -3979,6 +4113,217 @@ base_url = "http://127.0.0.1:9999/v1"
         ] {
             let refused = load_with("http://192.168.1.20:8080/v1", more, profile).await;
             assert!(refused.is_err(), "{profile} {more}");
+        }
+        Ok(())
+    }
+
+    /// Loads the profile `test` of a home that holds these files.
+    async fn load_home(files: &[(&str, &str)]) -> anyhow::Result<super::Config> {
+        let temp = tempfile::tempdir()?;
+        let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        for (name, text) in files {
+            std::fs::write(home.join(name), text)?;
+        }
+        let paths = Arg0DispatchPaths::default();
+        Box::pin(load(home, "test".parse()?, paths, true, None)).await
+    }
+
+    /// A provider's table, and the lines that select it.
+    fn provider(id: &str, url: &str, key: &str) -> String {
+        format!(
+            "model = 'fixture'\nmodel_provider = '{id}'\n[model_providers.{id}]\n\
+             name = 'fixture'\nbase_url = '{url}'\nenv_key = '{key}'\n"
+        )
+    }
+
+    const HERE: &str = "http://127.0.0.1:8080/v1";
+    const NEAR: &str = "http://192.168.1.20:8080/v1";
+    const DEEPSEEK: &str = "https://api.deepseek.com";
+
+    /// A profile copied from a hosted service's, with only the address changed.
+    #[tokio::test]
+    async fn a_server_of_your_own_gets_no_key_named_for_another_host() -> anyhow::Result<()> {
+        let example = include_str!("../../../docs/skel/deepseek.config.toml");
+        for url in [HERE, "http://localhost:8080/v1", "http://[::1]:8080", NEAR] {
+            let copy = example.replace(DEEPSEEK, url);
+            let files = [
+                ("deepseek.config.toml", example),
+                ("test.config.toml", &copy),
+            ];
+            let error = load_home(&files).await.expect_err(url).to_string();
+            for part in [
+                "env_key names DEEPSEEK_API_KEY, which deepseek.config.toml names for \
+                 api.deepseek.com.",
+                "a variable of its own, or leave env_key out",
+            ] {
+                assert!(error.contains(part), "{url}: {error}");
+            }
+            // With a variable of its own it starts, and with none.
+            for own in [
+                copy.replace("DEEPSEEK_API_KEY\"", "GPU_KEY\""),
+                copy.replace("env_key", "# env_key"),
+            ] {
+                let files = [
+                    ("deepseek.config.toml", example),
+                    ("test.config.toml", &own),
+                ];
+                let config = load_home(&files).await?;
+                assert!(config.model_provider.is_self_hosted(), "{url}");
+            }
+        }
+
+        let gpu = |url: &str| provider("gpu", url, "K");
+        let table = |id: &str, more: &str| format!("[model_providers.{id}]\nname = 'x'\n{more}");
+        let secret = "base_url = 'https://user:hunter2@api.example.com:8443/v1?key=hunter3'\n";
+        let own_part = "model = 'fixture'\nmodel_provider = 'gpu'\n[model_providers.gpu]\n";
+        let moved = format!("{own_part}name = 'x'\nbase_url = '{NEAR}'\n");
+        for (test, name, other, owner) in [
+            // Another server of the user's own is another host too.
+            (gpu(NEAR), "b.config.toml", gpu(HERE), "for 127.0.0.1:8080."),
+            (
+                gpu(HERE),
+                "b.config.toml",
+                gpu(NEAR),
+                "for 192.168.1.20:8080.",
+            ),
+            // Another spelling, and an address that holds secrets.
+            (
+                gpu(HERE),
+                "b.config.toml",
+                table("b", &format!("env_key = 'k'\n{secret}")),
+                "for api.example.com:8443.",
+            ),
+            // The same provider in `config.toml`, whose address alone the profile replaces.
+            (
+                moved.clone(),
+                "config.toml",
+                table("gpu", &format!("env_key = 'K'\nbase_url = '{DEEPSEEK}'\n")),
+                "config.toml names for api.deepseek.com.",
+            ),
+            // Nobody can say whose key it is.
+            (
+                gpu(HERE),
+                "config.toml",
+                table("b", "env_key = 'K'\n"),
+                "for b without a valid base_url.",
+            ),
+            // Its own provider's name in another profile makes it no part of this one.
+            (
+                gpu(HERE),
+                "b.config.toml",
+                table("gpu", "env_key = 'K'\n"),
+                "b.config.toml names for gpu without a valid base_url.",
+            ),
+            (
+                gpu(HERE),
+                "b.config.toml",
+                gpu(DEEPSEEK) + "= [",
+                "b.config.toml cannot be read and may name K for another server. Correct that \
+                 file or move it away, or give this server a variable of its own",
+            ),
+        ] {
+            let refused = load_home(&[("test.config.toml", &test), (name, &other)]).await;
+            let error = refused.expect_err(owner).to_string();
+            assert!(error.contains(owner), "{owner}: {error}");
+            assert!(!error.contains("hunter"), "{error}");
+        }
+
+        for (test, name, other) in [
+            // One host: another port, another path or another name of this device.
+            (gpu(HERE), "b.config.toml", gpu("http://localhost:9090/v2")),
+            (
+                gpu(NEAR),
+                "b.config.toml",
+                gpu("https://192.168.1.20:8443/v1"),
+            ),
+            // A part of the same provider is not another.
+            (moved, "config.toml", table("gpu", "env_key = 'K'\n")),
+            // A broken file that does not hold the variable, or a server without a key.
+            (gpu(HERE), "b.config.toml", "= [".to_string()),
+            (
+                gpu(HERE).replace("env_key", "# env_key"),
+                "b.config.toml",
+                gpu(DEEPSEEK) + "= [",
+            ),
+        ] {
+            load_home(&[("test.config.toml", &test), (name, &other)]).await?;
+        }
+        Ok(())
+    }
+
+    /// A link to a drive that is not mounted now, for one. Another variable would not help, so the
+    /// message does not ask for one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_profile_that_leads_nowhere_may_name_any_key() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let gone = home.join("deepseek.config.toml");
+        std::os::unix::fs::symlink(home.join("gone"), &gone)?;
+        let load_it = async || {
+            let paths = Arg0DispatchPaths::default();
+            Box::pin(load(home.clone(), "test".parse()?, paths, true, None)).await
+        };
+        let own = provider("gpu", HERE, "K");
+        std::fs::write(home.join("test.config.toml"), &own)?;
+        assert_eq!(
+            load_it().await.expect_err("refused").to_string(),
+            "deepseek.config.toml cannot be read and may name K for another server. Correct that \
+             file or move it away"
+        );
+        // Without a key there is none to send.
+        let keyless = own.replace("env_key", "# env_key");
+        std::fs::write(home.join("test.config.toml"), keyless)?;
+        load_it().await?;
+        std::fs::write(home.join("test.config.toml"), own)?;
+        std::fs::remove_file(gone)?;
+        load_it().await?;
+        Ok(())
+    }
+
+    /// One company may have two hosts, so a hosted service is warned of and not refused.
+    #[tokio::test]
+    async fn a_key_named_for_two_hosted_services_is_said_once() -> anyhow::Result<()> {
+        let test = provider("deepseek", DEEPSEEK, "K");
+        let warnings = async |files: &[(&str, &str)]| -> anyhow::Result<Vec<String>> {
+            Ok(load_home(files).await?.startup_warnings)
+        };
+        let kimi = provider("kimi", "https://api.moonshot.ai/v1", "K");
+        let third = provider("third", "https://third.example.com/v1", "K");
+        let files = [
+            ("test.config.toml", test.as_str()),
+            ("kimi.config.toml", &kimi),
+            ("third.config.toml", &third),
+        ];
+        assert_eq!(
+            warnings(&files).await?,
+            [
+                "K is sent to api.deepseek.com, and kimi.config.toml names it for \
+                 api.moonshot.ai. If these are two companies, give each a variable of its own"
+            ]
+        );
+        // One host on both wires, another service's own variable, and a file that says nothing.
+        let chat = provider("chat", "https://api.deepseek.com/v1", "K") + "wire_api = 'chat'\n";
+        let own = kimi.replace("'K'", "'KIMI_KEY'");
+        for other in [chat.as_str(), &own, "not TOML"] {
+            let files = [
+                ("test.config.toml", test.as_str()),
+                ("b.config.toml", other),
+            ];
+            assert_eq!(warnings(&files).await?, [""; 0], "{other}");
+        }
+        // The example profiles side by side.
+        let examples = [
+            include_str!("../../../docs/skel/deepseek.config.toml"),
+            include_str!("../../../docs/skel/studio.config.toml"),
+        ];
+        for selected in examples {
+            let files = [
+                ("test.config.toml", selected),
+                ("deepseek.config.toml", examples[0]),
+                ("studio.config.toml", examples[1]),
+            ];
+            assert_eq!(warnings(&files).await?, [""; 0], "{selected}");
         }
         Ok(())
     }

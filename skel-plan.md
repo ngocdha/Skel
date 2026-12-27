@@ -2308,9 +2308,10 @@ Since 27 December 2026 a hosted provider is known by its address, HTTPS on a
 public host name, under any name, and reads its key from a variable of its own.
 Until then only `hosted_responses` and `hosted_chat` were hosted, each with one
 fixed variable, so two services on a wire shared it and one's key could reach
-the other. Both names still work. Commands see no key that any profile in the home
-names, whichever one runs. A server on another machine of the user's own network is
-a third kind, known by its private IP address.
+the other. Both names still work. A device or network server is refused a variable
+that the home names for another host, and a hosted service gets a warning. Commands
+see no key that any profile in the home names, whichever one runs. A server on another
+machine of the user's own network is a third kind, known by its private IP address.
 Use one loop and one persisted history. Responses owns its native item protocol.
 Chat projects that history to messages at the HTTP boundary. No second agent,
 translation proxy, background router or universal provider framework is needed.

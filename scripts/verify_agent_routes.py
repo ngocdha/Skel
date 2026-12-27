@@ -1072,6 +1072,7 @@ def check_network(cli):
         env["HTTP_PROXY"] = env["HTTPS_PROXY"] = f"http://127.0.0.1:{proxy.server_port}"
         env["ALL_PROXY"] = env["HTTP_PROXY"]
         env["GPU_KEY"], env["OPENAI_API_KEY"] = "synthetic-gpu", "synthetic-other"
+        env["DEEPSEEK_API_KEY"] = "synthetic-deepseek"
         here = fixture_config(device, "fixture-model")
         there = fixture_config(server, "fixture-model").replace("127.0.0.1", NETWORK)
         keyed = there + 'env_key = "GPU_KEY"\n'
@@ -1172,6 +1173,23 @@ def check_network(cli):
                     "network",
                     f"followed a redirect: {server.attempts} {device.attempts}",
                 )
+        # A server of the user's own never gets the key of a hosted service, as from a
+        # profile that was copied with only its address changed.
+        server.redirect = device.redirect = None
+        example = Path(__file__).parents[1] / "docs/skel/deepseek.config.toml"
+        (home / "deepseek.config.toml").write_text(example.read_text())
+        for config in (here, there):
+            result = run(config + 'env_key = "DEEPSEEK_API_KEY"\n')
+            require(
+                result.returncode == 1
+                and "deepseek.config.toml names for api.deepseek.com" in result.stderr
+                and "synthetic" not in result.stderr
+                and not server.attempts
+                and not device.attempts,
+                "network",
+                f"took another server's key: {result.stderr[-500:]}",
+            )
+        complete(keyed, server, device)
     print("Network route checks passed")
 
 
