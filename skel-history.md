@@ -123,6 +123,10 @@ issues zero requests. No startup task attempts the other API.
 3. Update the [guide](docs/skel/README.md), scripts and contributor links.
    Preserve historical traces, upstream attribution and Codex engine names.
 
+Skel leaves earlier homes and sessions in place. To reuse an existing preview
+home, explicitly set `export SKEL_HOME="$HOME/.local-agent"` or use the absolute
+path previously assigned to `LOCAL_AGENT_HOME`. Skel ignores that old variable.
+
 **Exit check.** Verify CLI identity, home isolation and Responses fixture
 parity against the frozen records. Keep stock Codex intact until Phase 4 passes.
 
@@ -230,8 +234,8 @@ repair through Skel. Require unchanged Responses and Chat fixtures.
 ## Phase 4. Qualify both protocols
 
 **Done, 17 December 2026.** Commit `6c9397f1e2` is tagged `skel-phase4`.
-The [control record](docs/skel/README.md#phase-4-control) has its hashes, results
-and startup measurements. The [four local routes](docs/skel/README.md#phase-4-qualification)
+The [control record](docs/skel/phase-4.md#phase-4-control) has its hashes, results
+and startup measurements. The [four local routes](docs/skel/phase-4.md#phase-4-qualification)
 have fixture coverage. [Nanbeige on llama.cpp](docs/skel/device-nanbeige.md)
 completed a live read, repair and cold resume on both device APIs, then
 repeated it three times under build pressure. A write-enabled inspection
@@ -240,11 +244,11 @@ repairing a failing test after a loose read request, inside the permitted
 workspace. Device Chat now requests token usage so compaction starts on
 time. [Qwen3.5-4B](docs/skel/device-qwen.md) passed the same trial on both
 device APIs on 15 December and is now the default local test model. On
-16 December, Qwen on both device APIs and [DeepSeek Flash](docs/skel/README.md#verify-deepseek-responses)
+16 December, Qwen on both device APIs and [DeepSeek Flash](docs/skel/deepseek-verification.md#verify-deepseek-responses)
 passed again on the code with the context reset fix, and the
-[suite](docs/skel/README.md#linux-ci) passed on native x86-64 Linux. The
-[failure matrix](docs/skel/README.md#failure-matrix) is closed with fixtures. An approved
-[interactive repair](docs/skel/README.md#live-repairs-at-the-interactive-prompt)
+[suite](docs/skel/testing.md#linux-ci) passed on native x86-64 Linux. The
+[failure matrix](docs/skel/phase-4.md#failure-matrix) is closed with fixtures. An approved
+[interactive repair](docs/skel/phase-4.md#live-repairs-at-the-interactive-prompt)
 passed live on both release routes. After a declined one the sandbox held,
 but Qwen repeated blocked commands without end.
 
@@ -305,15 +309,15 @@ so a brief one could be missed.
    homes. Record the commit, distribution, kernel, toolchain, sandbox
    prerequisites, binary checksum and results. Cross-compilation alone
    cannot verify runtime behavior.
-   The [Linux workflow](docs/skel/README.md#linux-ci) does this on GitHub's
+   The [Linux workflow](docs/skel/testing.md#linux-ci) does this on GitHub's
    runner when started by hand. Its development-build suite passed on native
    x86-64 on 16 December 2026, in [run 49753413752](https://github.com/ngocdha/Skel/actions/runs/49753413752).
    The release build passed on 17 December 2026, in [run 49970949982](https://github.com/ngocdha/Skel/actions/runs/49970949982).
-5. [Responses temperature](docs/skel/README.md#set-the-responses-temperature)
+5. [Responses temperature](docs/skel/routes.md#set-the-responses-temperature)
    is implemented for the Phase 9 prompt comparisons. Fixtures cover omission,
    explicit zero, retries and visible rejection without dropping the field.
    The [Qwen probes](docs/skel/device-qwen.md#responses-temperature-probes)
-   passed on llama.cpp. [DeepSeek](docs/skel/README.md#verify-deepseek-responses)
+   passed on llama.cpp. [DeepSeek](docs/skel/deepseek-verification.md#verify-deepseek-responses)
    accepted explicit zero. Those are the release routes. Before advertising another
    server, probe it and record its model, requested value or server default, and result.
 6. Freeze the qualified build, fixtures, dependency graph, startup and memory
@@ -475,9 +479,9 @@ have tests that stop passing.
    through `codex-message-board-mcp`. Remove an unneeded parent manifest
    independently of a retained child directory.
 7. **Delete the optional runtimes.** Skel refuses the Code Mode features and
-   [gives every catalog model direct tools](docs/skel/README.md). This step used to
+   [gives every catalog model direct tools](docs/skel/routes.md#models-that-skel-knows). This step used to
    wait for a live repair on a Code Mode model. The
-   [ChatGPT suite](docs/skel/README.md#phase-4-qualification) did that on
+   [ChatGPT suite](docs/skel/phase-4.md#phase-4-qualification) did that on
    15 December with `gpt-5.6-luna`, which the catalog marks `code_mode_only`.
    Remove the [V8 patch](https://github.com/openai/codex/blob/e783d554bf5d22ceae0503ac223119072b65203e/codex-rs/Cargo.toml#L716). The `crossterm` patch is
    already unused after the first commit, so remove it there. Retain `exec-server`, the sandbox helpers, networking policy, the editor,

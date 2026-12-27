@@ -159,7 +159,7 @@ JSON over the engine's stdin and stdout.
 
 **Accounts.** The window never reads, stores or asks for a credential. For Claude it uses
 the login of the installed Claude Code, and says how to sign in. Every
-[Team-seat and credit check](docs/skel/README.md) stays in the engine, and the person
+[Team-seat and credit check](docs/skel/claude-code.md#never-spend-claude-credits) stays in the engine, and the person
 confirms for each session that usage credits are off, as `--verified-team-credits-disabled` does.
 
 **Limits.** Both programs compressed: 100 MiB. The window's memory: 150 MB idle and 250 MB
@@ -202,7 +202,7 @@ parts of plugins, connectors and apps. The [changelog](CHANGELOG.md) lists them.
   These include Chat and the recovery fixes, and they stay.
 - **The cost.** About 540,000 lines of Rust remain in `codex-rs/core`, tests included. Some are
   features that could affect a session. The
-  [list of accepted features and tools](docs/skel/README.md#features-and-tools)
+  [list of accepted features and tools](docs/skel/tools.md#features-and-tools)
   keeps those switched off, so keep that list strict.
 
 ## Development sequence
@@ -326,7 +326,7 @@ repair with resume passed on that version, with Sonnet 5.6 on Linux. [Steps and 
 ### Phase 4. Qualify both protocols
 
 Done, 17 December 2026. Commit `6c9397f1e2` is tagged `skel-phase4`, the
-[control](docs/skel/README.md#phase-4-control) and rollback point for later
+[control](docs/skel/phase-4.md#phase-4-control) and rollback point for later
 phases. Live repairs on both release routes ran on macOS only. The sandbox
 review due at this boundary was put off and caught up on 20, 21, 24
 and 26 December; the [changelog](CHANGELOG.md) has each range and what was ported.
@@ -401,7 +401,7 @@ shared set-up turns the three off, and Skel's own tests turn them on by name.
 **Test on DeepSeek V4.1 Flash alone.** This was decided on 16 December 2026
 and replaces the earlier per-model comparison, the Nanbeige prompt test
 and a same-day choice of Claude Opus 5.5. The 1214 revision has moved
-closer to the frontier, and the [DeepSeek route](docs/skel/README.md#use-deepseek)
+closer to the frontier, and the [DeepSeek route](docs/skel/routes.md#use-deepseek)
 has already passed live repair, compaction and cold resume.
 
 - **Effort.** DeepSeek accepts `none`, `low`, `high` and `max`, with no
@@ -422,7 +422,7 @@ has already passed live repair, compaction and cold resume.
   Every candidate checkpoint is checked against the cold-resume rules before
   it is installed, and the previous history stays when the check fails.
 - **Done, 16 December 2026.** Accept only a
-  [listed set of features and tools](docs/skel/README.md#features-and-tools).
+  [listed set of features and tools](docs/skel/tools.md#features-and-tools).
   Anything else is refused at start and at resume, intersected with managed
   policy. Dormant Codex features stay compiled in after pruning, and this bug
   came from one, so the list is what keeps them out of a session. Stage B
@@ -488,7 +488,7 @@ request fell from 5,770 to 2,641 tokens and the repair from 34,280 to
 prompt is recorded with each thread, so turning the setting off restores
 the old prompt for new threads only.
 
-On 19 December 2026 the [multi-step task](docs/skel/README.md#run-the-multi-step-task)
+On 19 December 2026 the [multi-step task](docs/skel/deepseek-verification.md#run-the-multi-step-task)
 passed at `high` effort with both settings on, on Linux. In a synthetic
 package with three planted bugs, DeepSeek read files only with `read`,
 waited on a 35-second suite with `wait_command`, received two cut outputs
@@ -698,7 +698,7 @@ the command does not inherit.
    - **`apply_patch`.** This is Skel's one editor. Leave the patch grammar,
      the parser and the way a patch is applied unchanged. How a file reaches
      the disk is Skel's own: on Linux each file is
-     [replaced as a whole and synced](docs/skel/README.md#after-an-interrupted-command).
+     [replaced as a whole and synced](docs/skel/sessions.md#after-an-interrupted-command).
      - Declare it as a tool on the release routes, as decided on
        18 December 2026. DeepSeek has no patch declaration today and runs
        `apply_patch` as a shell command, which adds heredoc quoting to what
@@ -710,7 +710,7 @@ the command does not inherit.
        patch. The [function form](#request-and-history-mapping) is not
        needed for this route. The probe did not record the dated model
        revision, which the verifier does not read yet. The same day,
-       [Unsloth Studio](docs/skel/README.md#use-unsloth-studio) on Linux also
+       [Unsloth Studio](docs/skel/studio.md#use-unsloth-studio) on Linux also
        accepted the declaration, with Qwen4-35B-A3B loaded and not the pinned
        Qwen3.5-4B. In three paired repairs it patched through the declared
        tool every time with `skel_patch` on, and with the setting off it
@@ -844,7 +844,7 @@ on 22 December 2026 that it calls when cued and mostly not otherwise.
 **`from_step` was built on 24 December 2026,** behind its own setting,
 `skel_from_step`, which is off on every route. With it off Skel sends what
 it sent before, so the Stage B live checks still stand. The
-[guide](docs/skel/README.md#replace-from-a-named-step) describes it.
+[guide](docs/skel/context.md#replace-from-a-named-step) describes it.
 
 - **A step has a number, stored with its records.** The turn loop gives
   each journaled step one past the highest number in the history and writes
@@ -928,7 +928,7 @@ uncached.
      started by the trigger now declares them. One recovering from an
      overflow leaves them out, since the request that just overflowed
      carried them and the catalog is what gives the summary room.
-   - Update the [README](docs/skel/README.md#when-the-context-fills) and
+   - Update the [README](docs/skel/context.md#when-the-context-fills) and
      the Phase 4 recovery cases that assert the old stop.
    - Implemented on 21 December 2026 in
      [`compact_shrink.rs`](codex-rs/core/src/compact_shrink.rs), with the
@@ -1181,7 +1181,7 @@ uncached.
      too.
    - **It ran five times on DeepSeek Flash, on Linux, on 22 December
      2026. Four passed.** The
-     [results](docs/skel/README.md#check-the-checkpoint-and-the-meter)
+     [results](docs/skel/deepseek-verification.md#check-the-checkpoint-and-the-meter)
      have the numbers. Against the questions above:
      - The model called `checkpoint` before the fallback ran in four runs
        of five. In three of the four it called at a reading of 95% or 98%,
@@ -1267,7 +1267,7 @@ uncached.
    - **It passed on macOS.** One run on 23 December 2026, on the small
      window on macOS 27.3 arm64, passed every stage. The model called at
      88% and 84%, the fallback never ran, and the cold resume cached 8,448
-     of 8,839 tokens. The [guide](docs/skel/README.md#check-the-checkpoint-and-the-meter)
+     of 8,839 tokens. The [guide](docs/skel/deepseek-verification.md#check-the-checkpoint-and-the-meter)
      has the figures.
    - **One thing to try, and one fixed.**
      - The accepted result reads low by the tool declarations, about 2,600
@@ -1278,7 +1278,7 @@ uncached.
        reading.
      - The resume's cache miss. Fixed on 22 December 2026. The traces of
        22 resumes explained it, as the
-       [guide](docs/skel/README.md#why-a-cold-resume-after-a-checkpoint-misses-the-cache)
+       [guide](docs/skel/deepseek-verification.md#why-a-cold-resume-after-a-checkpoint-misses-the-cache)
        sets out. The view kept the two steps' calls without the reasoning
        items the model sent with them. DeepSeek counted that reasoning
        while the turn was open and not after it, so the prompt changed at
@@ -2315,7 +2315,7 @@ translation proxy, background router or universal provider framework is needed.
 | --- | --- | --- | --- |
 | `hosted` | Built-in `openai` | Responses HTTP or eligible WebSocket | Experimental, fixtures only since 16 December 2026. Existing configured auth. Preserve native behavior on the selected model. |
 | `chatgpt` | Pinned `chatgpt` | Same Responses route as `hosted` | Experimental. [Subscription only](skel-history.md#subscription-only-qualification), fixtures only since 16 December 2026. Separate Skel login and no paid fallback. |
-| `claude` | Pinned `claude_code` | Hosted CLI session, no HTTP client in Skel | Experimental. [Team subscription](docs/skel/README.md#use-claude-code), offline checks only since 16 December 2026. Current verification and no credits. |
+| `claude` | Pinned `claude_code` | Hosted CLI session, no HTTP client in Skel | Experimental. [Team subscription](docs/skel/claude-code.md#use-claude-code), offline checks only since 16 December 2026. Current verification and no credits. |
 | `hosted-chat` | Custom `hosted_chat`, or any name at an HTTPS address | Chat Completions HTTP with SSE | Provider-specific API key in a variable of its own. Test a model with function calling. |
 | `device` | Custom `device_chat` | Chat Completions HTTP with SSE | Loopback only, no hosted credentials. Use when a server lacks Responses. |
 | `device-responses` | Custom `device_responses` | Stateless Responses HTTP with SSE | Loopback only, preloaded model with working Responses tool calls. First choice for local servers. |
@@ -2442,12 +2442,12 @@ with returning thinking: store the text with the thread and return it in the
 server's own field during tool calls where the server expects it.
 
 **Responses for other providers.** Added 15 December 2026 as
-[`hosted_responses`](docs/skel/README.md#use-deepseek), starting with DeepSeek.
+[`hosted_responses`](docs/skel/routes.md#use-deepseek), starting with DeepSeek.
 It uses a pinned HTTPS address and its own key, refuses redirects and passed
-local fixtures. [DeepSeek Flash](docs/skel/README.md#verify-deepseek-responses)
+local fixtures. [DeepSeek Flash](docs/skel/deepseek-verification.md#verify-deepseek-responses)
 passed live probes with the default temperature and explicit zero, a
 verified repair and cold resume. A second live repair with thinking disabled
-passed [post-turn compaction and resume](docs/skel/README.md#check-compaction-and-resume).
+passed [post-turn compaction and resume](docs/skel/deepseek-verification.md#check-compaction-and-resume).
 All 23 custom recovery fixtures passed on loopback, including interrupted
 writes and a torn checkpoint. Live crashes and Kimi remain untested.
 These checks are separate from the built-in OpenAI route.
@@ -2576,7 +2576,7 @@ kind, profile hash, tool names and build hash without credentials.
 
 The compatibility suite covers four route combinations, with Chat limited to local fixtures while it is [paused](#chat-work-is-paused). The scored performance
 experiment uses one hosted model and route, DeepSeek V4.1 Flash on the
-[DeepSeek route](docs/skel/README.md#use-deepseek), in Phase 9. Phase 5 runs
+[DeepSeek route](docs/skel/routes.md#use-deepseek), in Phase 9. Phase 5 runs
 only live checks on that route.
 Local compatibility is assessed under [Phase 4](skel-history.md#phase-4-qualify-both-protocols).
 Budget additional models, protocols and optional local benchmarks separately.

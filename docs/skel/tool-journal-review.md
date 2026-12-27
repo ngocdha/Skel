@@ -2,8 +2,8 @@
 
 This review covers [Phase 4, step 2](../../skel-history.md#phase-4-qualify-both-protocols),
 [stream recovery, item 5](../../skel-plan.md#stream-completion-and-recovery) and
-the [interruption](README.md#after-an-interrupted-command) and
-[compaction](README.md#when-the-context-fills) guarantees. The initial review at
+the [interruption](sessions.md#after-an-interrupted-command) and
+[compaction](context.md#when-the-context-fills) guarantees. The initial review at
 `48e041cf8d` found two gaps. Compaction silently discarded an invalid group
 and resume accepted a checkpoint with all journal tags removed. The fixes
 below stop compaction on a validation error and require every checkpoint

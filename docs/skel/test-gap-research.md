@@ -56,7 +56,7 @@ and passes with the fix.
 
 Bug 12 has no fix: macOS has no PID namespace, and a process that leaves
 its group with `setsid` cannot be found afterwards. The
-[README](README.md) now says so. Bug 15 was later
+[README](exec.md#background-servers) now says so. Bug 15 was later
 reproduced and [fixed](#15-provider-error-text-reaches-the-terminal-unescaped).
 The end-to-end probes in this document were not rerun against the fixes.
 

@@ -132,7 +132,7 @@ fn audio_input_error_kind(code: &str, message: Option<&str>) -> AudioInputErrorK
 }
 
 /// Parts of the messages that servers without OpenAI's code send when a request
-/// no longer fits the model's context, in lowercase. docs/skel/README.md names
+/// no longer fits the model's context, in lowercase. docs/skel/context.md names
 /// the server behind each one.
 const FULL_CONTEXT_WORDINGS: &[&str] = &[
     // OpenAI's older message, which DeepSeek, vLLM, OpenRouter, Mistral and
