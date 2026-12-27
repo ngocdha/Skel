@@ -55,8 +55,57 @@ use codex_protocol::openai_models::ModelOrigin;
 use codex_protocol::permissions::FileSystemAccessMode;
 use codex_protocol::permissions::FileSystemSandboxEntry;
 use codex_protocol::permissions::FileSystemSandboxPolicy;
+use skel_events::window::Confirms;
 
 use crate::alert::AlertCommand;
+
+/// The provider of every session that Claude Code answers in.
+pub const CLAUDE: &str = "claude_code";
+/// The provider of every session on a ChatGPT plan.
+pub const CHATGPT: &str = "chatgpt";
+
+/// What has to be confirmed at every launch of a session with `provider`. The profile's name says
+/// nothing: it is only the name of a file.
+pub fn confirms(provider: &str) -> Confirms {
+    match provider {
+        CLAUDE => Confirms::TeamCredits,
+        CHATGPT => Confirms::ChatgptAccount,
+        _ => Confirms::Nothing,
+    }
+}
+
+/// What the person confirmed of their account for this launch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Confirmed {
+    /// `--verified-credits-disabled`
+    pub credits: bool,
+    /// `--verified-chatgpt-account`
+    pub account: bool,
+}
+
+impl Confirmed {
+    /// Fails unless this is what a session with `provider` needs, and nothing that it does not.
+    pub fn fits(self, provider: &str) -> anyhow::Result<()> {
+        let needs = confirms(provider);
+        ensure!(
+            needs != Confirms::ChatgptAccount || self.account,
+            "ChatGPT subscription-only billing requires --verified-chatgpt-account LABEL at every launch, after checking https://chatgpt.com/settings/usage"
+        );
+        ensure!(
+            needs != Confirms::TeamCredits || self.credits,
+            "a profile that uses Claude Code needs --verified-credits-disabled at every launch: check first, in Claude's settings under Usage, that usage credits are off"
+        );
+        ensure!(
+            needs == Confirms::ChatgptAccount || !self.account,
+            "--verified-chatgpt-account is only for a profile whose model_provider is {CHATGPT}"
+        );
+        ensure!(
+            needs == Confirms::TeamCredits || !self.credits,
+            "--verified-credits-disabled is only for a profile whose model_provider is {CLAUDE}"
+        );
+        Ok(())
+    }
+}
 
 // The credential name emitted by Unsloth Studio for Codex.
 const STUDIO_TOKEN: &str = "UNSLOTH_STUDIO_AUTH_TOKEN";
@@ -370,7 +419,7 @@ impl Route {
             .model_providers
             .get(id)
             .context("define the selected provider in the Skel home")?;
-        if id == "chatgpt" {
+        if id == CHATGPT {
             let pinned = ModelProviderInfo {
                 name: "ChatGPT".into(),
                 base_url: Some(super::chatgpt::RESOURCE.into()),
@@ -382,7 +431,7 @@ impl Route {
             );
             return Ok(Self::ChatGpt);
         }
-        if id == "claude_code" {
+        if id == CLAUDE {
             // This URI is deliberately unusable as an HTTP endpoint. Chat only
             // selects the stateless history and schema projection inside Core.
             let pinned = ModelProviderInfo {
@@ -639,8 +688,6 @@ pub async fn load(
         }
         None => AbsolutePathBuf::current_dir()?,
     };
-    let claude = profile.to_string() == "claude";
-    let chatgpt = profile.to_string() == "chatgpt";
     let path = resolve_profile_v2_config_path(&home, &profile);
     ensure!(
         path.is_file(),
@@ -688,15 +735,8 @@ pub async fn load(
         auth.chatgpt_base_url.is_none() && base.openai_base_url.is_none(),
         "hosted endpoint overrides are unsupported"
     );
-    ensure!(
-        claude == (id == "claude_code"),
-        "Claude Code requires the explicit claude profile"
-    );
-    ensure!(
-        chatgpt == (id == "chatgpt"),
-        "ChatGPT requires the explicit chatgpt profile and provider"
-    );
     let route = Route::select(id, base)?;
+    let (claude, chatgpt) = (route == Route::ClaudeCode, route == Route::ChatGpt);
     let loader = LoaderOverrides {
         pinned_model_provider: Some(id.to_owned()),
         ..loader
@@ -1353,17 +1393,21 @@ pub async fn default_profile(home: &AbsolutePathBuf) -> anyhow::Result<Option<St
     Ok(skel_table(user.as_ref())?.default_profile)
 }
 
-/// The variable that `profile` wants its key in, if that is not set.
-pub async fn missing_key(
-    home: &AbsolutePathBuf,
-    profile: &ProfileV2Name,
-) -> anyhow::Result<Option<String>> {
+/// The provider of `profile`, before anything is started for it.
+pub async fn provider(home: &AbsolutePathBuf, profile: &ProfileV2Name) -> anyhow::Result<String> {
+    has_profile(home, profile)?;
     let own = peek(home, profile).await?;
+    own.model_provider
+        .context("select model_provider explicitly")
+}
+
+/// The variable that a profile with the settings `own` wants its key in, if that is not set.
+pub fn missing_key(own: &ConfigToml) -> Option<String> {
     let provider = own.model_provider.as_deref();
     let provider = provider.and_then(|id| own.model_providers.get(id));
     let key = provider.and_then(|provider| provider.env_key.clone());
     let is_set = |key: &String| std::env::var(key).is_ok_and(|own| !own.trim().is_empty());
-    Ok(key.filter(|key| !is_set(key)))
+    key.filter(|key| !is_set(key))
 }
 
 /// The profiles there are in `home`, for someone who named none of them.
@@ -2148,24 +2192,25 @@ stream_max_retries = 4
     #[tokio::test]
     async fn claude_requires_a_policy_hiding_its_login() -> anyhow::Result<()> {
         let sample = include_str!("../../../docs/skel/claude.config.toml");
-        for (profile, allowed) in [
-            (sample.to_owned(), true),
-            (
-                sample.replace(
-                    "default_permissions = \"project\"",
-                    "sandbox_mode = \"read-only\"",
-                ),
-                false,
-            ),
+        let open = sample.replace(
+            "default_permissions = \"project\"",
+            "sandbox_mode = \"read-only\"",
+        );
+        // Whatever the file is called.
+        for (name, profile, allowed) in [
+            ("claude", sample, true),
+            ("claude", &open, false),
+            ("opus", sample, true),
+            ("opus", &open, false),
         ] {
             let temp = tempfile::tempdir()?;
             let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
             let cwd = home.join("work");
             std::fs::create_dir(&cwd)?;
-            std::fs::write(home.join("claude.config.toml"), profile)?;
+            std::fs::write(home.join(format!("{name}.config.toml")), profile)?;
             let result = Box::pin(load(
                 home,
-                "claude".parse()?,
+                name.parse()?,
                 Arg0DispatchPaths::default(),
                 true,
                 Some(cwd.to_path_buf()),
@@ -2174,6 +2219,11 @@ stream_max_retries = 4
             match result {
                 Ok(config) => {
                     assert!(allowed);
+                    let provider = &config.model_provider;
+                    let route = provider.capabilities.and_then(|caps| caps.validated_route);
+                    assert_eq!(route, Some(ValidatedRoute::ClaudeCode));
+                    assert_eq!(provider.request_max_retries, Some(0));
+                    assert_eq!(provider.stream_max_retries, Some(0));
                     // What Claude Code takes before it calls a prompt too long.
                     let models = config.model_catalog.expect("a catalog").models;
                     let windows: Vec<_> = models.iter().map(|m| m.context_window).collect();
@@ -2211,6 +2261,7 @@ stream_max_retries = 4
                 Some(272_000),
                 16_384,
             ),
+            ("plan", chatgpt.to_string(), Some(272_000), 100_000),
             ("claude", named("claude-opus-5-6"), Some(976_000), 100_000),
             ("claude", named("claude-haiku-4-5"), Some(176_000), 88_000),
             ("claude", named("claude-sonnet-4-6"), Some(176_000), 88_000),
@@ -2238,6 +2289,9 @@ stream_max_retries = 4
                 let policy = own.models[0].truncation_policy;
                 let expected = codex_protocol::openai_models::TruncationPolicyConfig::bytes(output);
                 assert_eq!(policy, expected, "{profile}");
+            }
+            if ["chatgpt", "plan"].contains(&profile) {
+                assert_eq!(config.model_provider.request_max_retries, Some(0));
             }
             if profile == "device" {
                 let shell = &config.permissions.shell_environment_policy;

@@ -343,6 +343,10 @@ def check_chatgpt(cli, proxy):
         run(["login", "--account", "work", "status"], "token expired", success=True)
         run(["login", "--account", "another", "status"], "Sign in with")
         run(status, "token expired", success=True)
+        # Without a profile there is nothing to start, whatever its name would be.
+        run(["exec", "secret-prompt"], "missing profile")
+        own = Path(__file__).resolve().parents[1] / "docs/skel/chatgpt.config.toml"
+        (home / "chatgpt.config.toml").write_text(own.read_text())
         run(["exec", "secret-prompt"], "subscription-only billing")
         run(
             ["resume", "12345678-1234-1234-1234-123456789012", "secret-prompt"],
@@ -373,8 +377,11 @@ def check_resume(cli, server, other):
         env["OPENAI_API_KEY"] = env["CODEX_API_KEY"] = "synthetic-only"
         env["HTTPS_PROXY"] = f"http://127.0.0.1:{other.server_port}"
         base = fixture_config(server, "fixture-model")
-        for name in ("freehand", "alias", "chatgpt"):
+        for name in ("freehand", "alias"):
             (home / f"{name}.config.toml").write_text("")
+        # Known by its provider.
+        own = Path(__file__).resolve().parents[1] / "docs/skel/chatgpt.config.toml"
+        (home / "plan.config.toml").write_text(own.read_text())
         server.requests.clear()
 
         def run(config, thread=None, profile="freehand", confirm=False, error=None):
@@ -421,7 +428,7 @@ def check_resume(cli, server, other):
             )
             return json.loads(proc.stdout.splitlines()[0])["data"]["thread_id"]
 
-        run(base, profile="chatgpt", error="subscription-only billing")
+        run(base, profile="plan", error="subscription-only billing")
         thread = run(base)
         (path,) = (home / "sessions").rglob("*.jsonl")
         original = path.read_text()

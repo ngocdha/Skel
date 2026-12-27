@@ -1,4 +1,5 @@
 //! `skel sessions`: what was asked here before, the last used first, and what of it runs now.
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 
@@ -18,9 +19,11 @@ use codex_thread_store::SortDirection;
 use codex_thread_store::StoredThread;
 use codex_thread_store::ThreadSortKey;
 use codex_thread_store::ThreadStore;
+use skel_events::window::Confirms;
 use skel_tui::Runs;
 use skel_tui::Saved;
 
+use crate::config;
 use crate::detach;
 
 /// The saved sessions of a folder, or of all.
@@ -191,6 +194,8 @@ pub async fn list(
     let more = found.more;
     let mut rows = vec![];
     let mut old = vec![];
+    // Each profile on the list, and the provider that its session has.
+    let mut listed = BTreeSet::new();
     for own in &found.running {
         let wanted = folder.as_ref().is_none_or(|folder| *folder == own.cwd)
             && profile
@@ -210,6 +215,7 @@ pub async fn list(
             include_archived: false,
             include_history: false,
         };
+        listed.insert((own.profile.clone(), own.provider.clone()));
         match store.read_thread(params).await {
             Ok(saved) => old.push((saved, Some(own.profile.clone()))),
             Err(_) => rows.push(Saved {
@@ -223,6 +229,10 @@ pub async fn list(
         }
     }
     let now = Utc::now();
+    let own = |(saved, profile): &(StoredThread, Option<String>)| {
+        Some((profile.clone()?, saved.model_provider.clone()))
+    };
+    listed.extend(found.saved.iter().filter_map(own));
     let saved = found.saved.iter().chain(&old).cloned();
     rows.extend(saved.map(|(saved, profile)| Saved {
         runs: found.state(home, &saved.thread_id),
@@ -243,16 +253,13 @@ pub async fn list(
         hints.push(format!("skel{on} stop ID ends a running one"));
     }
     // Nobody looked at the account for this list, so it says no such thing in their name.
-    for (profile, option) in [
-        ("chatgpt", "--verified-chatgpt-account LABEL"),
-        ("claude", "--verified-credits-disabled"),
-    ] {
-        if rows
-            .iter()
-            .any(|row| row.profile.as_deref() == Some(profile))
-        {
-            needs.push(format!("{profile} also needs {option}"));
-        }
+    for (profile, provider) in listed {
+        let option = match config::confirms(&provider) {
+            Confirms::Nothing => continue,
+            Confirms::ChatgptAccount => "--verified-chatgpt-account LABEL",
+            Confirms::TeamCredits => "--verified-credits-disabled",
+        };
+        needs.push(format!("{profile} also needs {option}"));
     }
     if folder.is_some() {
         hints.push("--all shows other folders".into());

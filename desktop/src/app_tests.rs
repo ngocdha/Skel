@@ -748,6 +748,18 @@ fn a_confirmation_does_not_go_over_to_another_profile() {
         app.choose("claude");
         app.toggle_confirmed();
         assert!(app.wanted().is_ok());
+        // Nor to one with the same plan and another name.
+        if let Known::Is(home) = &mut app.known {
+            home.profiles.push(profile("opus", Confirms::TeamCredits));
+        }
+        app.standings.insert("opus".into(), ready());
+        app.choose("opus");
+        assert_eq!(app.wanted(), Err("Confirm the box above first"));
+        app.toggle_confirmed();
+        assert!(app.wanted().is_ok_and(|open| open.team_credits_disabled));
+        app.choose("claude");
+        assert!(app.wanted().is_err());
+        app.toggle_confirmed();
         // Its file is gone when the answer to an earlier look comes.
         let home = Home {
             profiles: vec![profile("chatgpt", Confirms::ChatgptAccount)],

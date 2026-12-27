@@ -1,7 +1,7 @@
 //! Which profile a run has when `--profile` names none. A profile says where code is sent, so one
 //! is taken only where there is nothing to choose: the session that goes on has it on record, the
 //! person named a default in their own file, or there is no other. What an account needs said of
-//! it on each run is never taken from any of these.
+//! it on each run is never taken from any of these: see [`crate::config::Confirmed`].
 
 use std::path::Path;
 
@@ -104,47 +104,6 @@ pub fn choose(known: Known, home: &Path) -> anyhow::Result<Taken> {
         "--profile NAME is required{gone}{}{hint}",
         crate::config::listed(&there, home)
     )
-}
-
-/// An account that is paid for as a plan, which the person has to say on each run that they looked
-/// at.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unconfirmed {
-    Chatgpt,
-    Claude,
-}
-
-impl std::fmt::Display for Unconfirmed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Chatgpt => {
-                "ChatGPT subscription-only billing requires --profile chatgpt --verified-chatgpt-account LABEL after checking https://chatgpt.com/settings/usage"
-            }
-            Self::Claude => {
-                "--profile claude, and no other, also needs --verified-credits-disabled: check first, in Claude's settings under Usage, that usage credits are off"
-            }
-        })
-    }
-}
-
-impl std::error::Error for Unconfirmed {}
-
-/// Whether the command line says of the account of `profile` what a run with it needs said, and
-/// says it of no other. Only the command line counts, however the profile was come by.
-pub fn confirmed(
-    profile: &str,
-    credits_disabled: bool,
-    chatgpt_account: bool,
-) -> Result<(), Unconfirmed> {
-    let chatgpt = profile == "chatgpt";
-    if chatgpt != chatgpt_account || profile.eq_ignore_ascii_case("chatgpt") && !chatgpt {
-        return Err(Unconfirmed::Chatgpt);
-    }
-    let claude = profile == "claude";
-    if claude != credits_disabled || profile.eq_ignore_ascii_case("claude") && !claude {
-        return Err(Unconfirmed::Claude);
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -268,10 +227,21 @@ mod tests {
 
     #[test]
     fn a_plan_is_confirmed_on_the_command_line_however_its_profile_was_come_by() {
-        for name in ["claude", "chatgpt"] {
-            let other = match name {
-                "claude" => "chatgpt",
-                _ => "claude",
+        use crate::config::CHATGPT;
+        use crate::config::CLAUDE;
+        let confirmed = |provider: &str, credits, account| {
+            crate::config::Confirmed { credits, account }.fits(provider)
+        };
+        // The name says nothing of the plan, so one that is called something else is no way round.
+        for (name, provider) in [
+            ("claude", CLAUDE),
+            ("opus", CLAUDE),
+            ("chatgpt", CHATGPT),
+            ("work", CHATGPT),
+        ] {
+            let other = match provider {
+                CLAUDE => CHATGPT,
+                _ => CLAUDE,
             };
             let (session, _) = known(Some(name), None, &[name, "plain"]);
             let (default, _) = known(None, Some(name), &[name, "plain"]);
@@ -282,32 +252,19 @@ mod tests {
             };
             for known in [session, default, only, named] {
                 let taken = choose(known, Path::new(HOME)).unwrap();
-                let profile = taken.profile.as_str();
-                assert_eq!(profile, name);
-                let (credits, account) = (name == "claude", name == "chatgpt");
+                assert_eq!(taken.profile.as_str(), name);
+                let (credits, account) = (provider == CLAUDE, provider == CHATGPT);
                 // Nothing but the option says it, and the other plan's option does not.
-                assert!(confirmed(profile, false, false).is_err(), "{:?}", taken.why);
-                assert!(confirmed(profile, !credits, !account).is_err());
-                assert!(confirmed(profile, true, true).is_err());
-                assert_eq!(confirmed(profile, credits, account), Ok(()));
+                let nothing = confirmed(provider, false, false);
+                assert!(nothing.is_err(), "{:?}", taken.why);
+                assert!(confirmed(provider, !credits, !account).is_err());
+                assert!(confirmed(provider, true, true).is_err());
+                assert!(confirmed(provider, credits, account).is_ok());
                 assert!(confirmed(other, credits, account).is_err());
             }
         }
-        assert_eq!(confirmed("plain", false, false), Ok(()));
-        assert_eq!(confirmed("plain", true, false), Err(Unconfirmed::Claude));
-        assert_eq!(confirmed("plain", false, true), Err(Unconfirmed::Chatgpt));
-        assert_eq!(confirmed("claude", false, false), Err(Unconfirmed::Claude));
-        assert_eq!(
-            confirmed("chatgpt", false, false),
-            Err(Unconfirmed::Chatgpt)
-        );
-        // A name that only looks like one of them gets no session at all.
-        assert_eq!(confirmed("Claude", true, false), Err(Unconfirmed::Claude));
-        assert_eq!(confirmed("Claude", false, false), Err(Unconfirmed::Claude));
-        assert_eq!(confirmed("ChatGPT", false, true), Err(Unconfirmed::Chatgpt));
-        assert_eq!(
-            confirmed("ChatGPT", false, false),
-            Err(Unconfirmed::Chatgpt)
-        );
+        assert!(confirmed("llama", false, false).is_ok());
+        assert!(confirmed("llama", true, false).is_err());
+        assert!(confirmed("llama", false, true).is_err());
     }
 }

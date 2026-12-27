@@ -43,6 +43,8 @@ use skel_tui::WIRE;
 use tokio::sync::mpsc;
 
 use crate::Exit;
+use crate::config;
+use crate::config::Confirmed;
 use crate::terminal::Signals;
 use crate::terminal::Stop;
 
@@ -130,6 +132,10 @@ pub struct Visit {
     pub visitor: Option<Visitor>,
     /// Said for the person as they come in.
     pub prompt: Option<String>,
+    /// What they confirmed of their account. It is compared with what the session is, on this side,
+    /// before the session hears of the visit.
+    #[serde(skip)]
+    pub confirmed: Confirmed,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -145,7 +151,22 @@ struct Reply {
     attached: bool,
     #[serde(default)]
     used: u64,
+    #[serde(default)]
+    provider: Option<String>,
     answer: Answer,
+}
+
+impl Reply {
+    /// The provider of the session that runs, whatever its profile says by now. An earlier Skel
+    /// does not tell it, but took Claude and ChatGPT only from profiles of these names.
+    fn provider(&self) -> &str {
+        match (&self.provider, self.profile.as_str()) {
+            (Some(own), _) => own,
+            (None, "claude") => config::CLAUDE,
+            (None, "chatgpt") => config::CHATGPT,
+            (None, _) => "",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -304,6 +325,7 @@ pub async fn runs(home: &Path, thread: ThreadId) -> anyhow::Result<bool> {
 pub struct Runs {
     pub thread: ThreadId,
     pub profile: String,
+    pub provider: String,
     pub cwd: PathBuf,
     /// Whether a terminal shows it, and when one last came or went, in seconds since 1970.
     pub attached: bool,
@@ -330,6 +352,7 @@ pub async fn running(home: &Path) -> anyhow::Result<(Vec<Runs>, Vec<ThreadId>)> 
             match reply {
                 Some(Ok(Some((_, reply)))) if reply.answer == Answer::Runs => runs.push(Runs {
                     thread,
+                    provider: reply.provider().to_string(),
                     profile: reply.profile,
                     cwd: reply.cwd,
                     attached: reply.attached,
@@ -389,6 +412,20 @@ pub async fn attach(home: &Path, thread: ThreadId, visit: Visit) -> anyhow::Resu
     };
     let profile = visit.profile.clone();
     let asked = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        // Another terminal could lose the session to a visit that is refused here.
+        if let Some((stream, own)) = sockets.ask(&thread, Want::Status)? {
+            // What it would only say to the visit. With another profile a confirmation would not
+            // help, so nobody is asked for one.
+            let refusal = match &own {
+                own if own.wire != WIRE => Some(Answer::OtherWire),
+                own if own.profile != visit.profile => Some(Answer::OtherProfile),
+                _ => None,
+            };
+            if let Some(answer) = refusal {
+                return Ok(Some((stream, Reply { answer, ..own })));
+            }
+            visit.confirmed.fits(own.provider())?;
+        }
         let Some((stream, reply)) = sockets.ask(&thread, Want::Attach(visit))? else {
             return Ok(None);
         };
@@ -624,6 +661,7 @@ fn new_log(path: &Path) -> anyhow::Result<std::fs::File> {
 /// A session's own process, as the others see it.
 pub struct Host {
     first: Option<UnixStream>,
+    provider: String,
     log: PathBuf,
     /// Where the error output goes once the session runs.
     file: std::fs::File,
@@ -650,7 +688,7 @@ impl Drop for Socket {
 }
 
 impl Host {
-    pub fn new(home: &Path, thread: &ThreadId) -> anyhow::Result<Self> {
+    pub fn new(home: &Path, thread: &ThreadId, provider: String) -> anyhow::Result<Self> {
         let first = lock(&FIRST).take().context("no terminal waits")?;
         let log = log(home, thread);
         std::fs::create_dir_all(home.join("detached"))?;
@@ -658,6 +696,7 @@ impl Host {
         let (stopped, stops) = mpsc::unbounded_channel();
         Ok(Self {
             first: Some(first),
+            provider,
             log,
             file,
             entrance: None,
@@ -676,6 +715,7 @@ impl Host {
         visitor: Option<Visitor>,
         entrance: Entrance,
     ) -> anyhow::Result<()> {
+        let provider = self.provider.clone();
         let mut first = self.first.take().context("no terminal waits")?;
         // Before anyone else can come.
         let name = visitor.as_ref().map(|visitor| visitor.name.clone());
@@ -707,6 +747,7 @@ impl Host {
                 cwd: session.cwd.clone(),
                 attached: false,
                 used: 0,
+                provider: Some(provider),
                 answer: Answer::Runs,
             },
             entrance: entrance.clone(),
@@ -901,6 +942,37 @@ fn trusted(stream: &tokio::net::UnixStream) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_running_session_tells_its_provider_and_an_earlier_one_by_its_name() {
+        let reply = |profile: &str, provider: Option<&str>| {
+            let mut own = serde_json::json!({
+                "wire": WIRE, "version": "1", "thread": "t", "profile": profile, "cwd": "/",
+                "answer": "runs",
+            });
+            if let Some(provider) = provider {
+                own["provider"] = provider.into();
+            }
+            serde_json::from_value::<Reply>(own).unwrap()
+        };
+        let credits = Confirmed {
+            credits: true,
+            account: false,
+        };
+        for (profile, provider, needs) in [
+            ("opus", Some("claude_code"), true),
+            ("claude", None, true),
+            // The name of a profile that names something else.
+            ("claude", Some("llama"), false),
+            ("opus", None, false),
+        ] {
+            let own = reply(profile, provider);
+            assert_eq!(credits.fits(own.provider()).is_ok(), needs, "{own:?}");
+            let nothing = Confirmed::default().fits(own.provider());
+            assert_eq!(nothing.is_ok(), !needs, "{own:?}");
+        }
+        assert_eq!(reply("chatgpt", None).provider(), config::CHATGPT);
+    }
 
     #[test]
     fn a_process_removes_only_its_own_log() {

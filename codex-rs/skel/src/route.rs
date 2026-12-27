@@ -46,6 +46,12 @@ const DIGESTS: [&str; 3] = [SHELL, TOOLS, ACCOUNT];
 /// versions that had it. A granular policy asks for some things and refuses others unasked, so it
 /// has no place among them.
 const ASKS: [&str; 4] = ["never", "on-failure", "on-request", "untrusted"];
+/// The version of Claude Code that a session began under, for the person to know. It holds up no
+/// resume: a process of the pinned version takes over the history, which is Skel's own, and what
+/// answers is checked at its start and with every answer.
+pub const CLAUDE_CODE: &str = "Claude Code version";
+/// How the address of every Claude Code session begins. No other route has this scheme.
+const CLAUDE_CODE_SCHEME: &str = "claude-code://";
 /// The window that every unlisted model had while version 1 was written.
 const UNLISTED_WINDOW: i64 = 272_000;
 
@@ -195,6 +201,31 @@ fn switched(before: &str, now: &str) -> String {
     sides.join(", ")
 }
 
+/// The address of a route, and the version of Claude Code where it ends with one. Until 27 December
+/// 2026 it did, so that each new version orphaned every session of the one before.
+fn address(route: &SessionRoute) -> (&str, Option<&str>) {
+    let url = route.base_url.as_str();
+    match url.rsplit_once('/') {
+        Some((own, version)) if url.starts_with(CLAUDE_CODE_SCHEME) && is_version(version) => {
+            (own, Some(version))
+        }
+        _ => (url, None),
+    }
+}
+
+fn is_version(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_digit())
+        && text.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+}
+
+/// The version of Claude Code that the session of `saved` began under.
+pub fn claude_code(saved: &SessionRoute) -> Option<&str> {
+    let parts = saved.policy.as_ref().map(|policy| &policy.parts);
+    let own = parts.and_then(|parts| parts.get(CLAUDE_CODE));
+    let own = own.map(String::as_str).or(address(saved).1);
+    own.filter(|version| is_version(version))
+}
+
 /// Whether a session recorded with `saved` may go on with `now`, and if not, what differs. The
 /// destination has to be the same, since the whole transcript goes there. The sandbox may be the
 /// same or certainly stricter, and the approval policy the same or one that certainly asks more.
@@ -206,10 +237,10 @@ pub fn resumes(
     older: &[SessionRoute],
 ) -> Result<(), String> {
     let mut differ: Vec<String> = [
-        ("provider", &saved.provider, &now.provider),
+        ("provider", saved.provider.as_str(), now.provider.as_str()),
         ("model", &saved.model, &now.model),
         ("wire API", &saved.wire_api, &now.wire_api),
-        ("server address", &saved.base_url, &now.base_url),
+        ("server address", address(saved).0, address(now).0),
     ]
     .iter()
     .filter(|(_, before, now)| before != now)
@@ -226,7 +257,7 @@ pub fn resumes(
                 differ.push("sandbox, which is not certainly stricter".into());
             }
             let names: BTreeSet<&String> = before.parts.keys().chain(now.parts.keys()).collect();
-            for name in names {
+            for name in names.into_iter().filter(|name| *name != CLAUDE_CODE) {
                 match (before.parts.get(name), now.parts.get(name)) {
                     (before, now) if before == now => {}
                     (Some(before), Some(now)) if name == APPROVALS && asks_more(before, now) => {}
@@ -443,6 +474,8 @@ fn patterns(values: &[EnvironmentVariablePattern]) -> Vec<(String, bool)> {
 
 #[cfg(test)]
 mod tests {
+    use super::CLAUDE_CODE;
+    use super::claude_code;
     use super::earlier;
     use super::identity;
     use super::policy_digest;
@@ -457,6 +490,8 @@ mod tests {
     use codex_protocol::models::PermissionProfile;
     use codex_protocol::protocol::AskForApproval;
     use codex_protocol::protocol::GranularApprovalConfig;
+    use codex_protocol::protocol::SessionPolicy;
+    use codex_protocol::protocol::SessionRoute;
     use std::sync::Arc;
 
     /// A session stays with the kind of server it began on: this device, the user's own
@@ -632,6 +667,95 @@ mod tests {
         );
         let refused = same(("a", "a"), (Some("m"), None)).unwrap_err();
         assert!(refused.contains("Changed: model (was m, now none)."));
+    }
+
+    fn claude(base_url: &str, version: Option<&str>) -> SessionRoute {
+        let part = |version: &str| (CLAUDE_CODE.to_string(), version.to_string());
+        SessionRoute {
+            version: super::VERSION,
+            profile: "claude".into(),
+            provider: "claude_code".into(),
+            model: "claude-haiku-5-5".into(),
+            wire_api: "claude_code_session".into(),
+            base_url: base_url.into(),
+            credential_source: "claude.ai:team:included:1".into(),
+            policy_sha256: "p".into(),
+            policy: Some(SessionPolicy {
+                sandbox: PermissionProfile::read_only(),
+                parts: version.map(part).into_iter().collect(),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_claude_session_goes_on_under_another_version_and_nowhere_else() {
+        let now = claude("claude-code://team", Some("2.2.0"));
+        // As it was saved when the address had the version, and as it is now.
+        for (saved, began) in [
+            (claude("claude-code://team/2.1.346", None), "2.1.346"),
+            (claude("claude-code://team", Some("2.1.355")), "2.1.355"),
+        ] {
+            assert_eq!(resumes(&saved, &now, &[]), Ok(()), "{began}");
+            assert_eq!(claude_code(&saved), Some(began));
+        }
+        let saved = claude("claude-code://team/2.1.346", None);
+        for url in [
+            "claude-code://other",
+            "claude-code://team/other",
+            "claude-code://team/2.1.346/other",
+            "https://team/2.1.346",
+        ] {
+            let moved = claude(url, Some("2.2.0"));
+            for (saved, now) in [(&saved, &moved), (&moved, &now)] {
+                let refused = resumes(saved, now, &[]).unwrap_err();
+                assert!(
+                    refused.contains("Changed: server address (was "),
+                    "{url}: {refused}"
+                );
+            }
+        }
+        type Change = fn(&mut SessionRoute);
+        let changes: [(&str, Change); 4] = [
+            ("provider", |own| own.provider = "openai".into()),
+            ("model", |own| own.model = "claude-opus-5-6".into()),
+            ("wire API", |own| own.wire_api = "chat".into()),
+            // The account is in it.
+            ("credential source", |own| {
+                own.credential_source = "claude.ai:team:included:2".into();
+            }),
+        ];
+        for (name, change) in changes {
+            // Only what may be said of it is said: an account is not.
+            let told = match name {
+                "credential source" => format!("Changed: {name}."),
+                _ => format!("Changed: {name} (was "),
+            };
+            let mut other = now.clone();
+            change(&mut other);
+            let refused = resumes(&saved, &other, &[]).unwrap_err();
+            assert!(refused.contains(&told), "{refused}");
+        }
+        // The version is no part of any other address.
+        let server = |url: &str| SessionRoute {
+            provider: "llama".into(),
+            ..claude(url, None)
+        };
+        let refused = resumes(
+            &server("http://localhost:8080/2.1"),
+            &server("http://localhost:8080"),
+            &[],
+        );
+        let refused = refused.unwrap_err();
+        assert!(
+            refused.contains("Changed: server address (was "),
+            "{refused}"
+        );
+        assert_eq!(claude_code(&server("http://localhost:8080/2.1")), None);
+        // What is not a version is not said to anyone.
+        assert_eq!(
+            claude_code(&claude("claude-code://team", Some("\u{1b}[2J"))),
+            None
+        );
     }
 
     #[tokio::test]
