@@ -2359,10 +2359,10 @@ tested twice.
 | Ignoring response fields Skel does not act on | |
 
 **Narrowed 27 December 2026.** Reading a stream is no longer paused. A turn
-failed on what llama.cpp, Ollama, LM Studio, vLLM, OpenRouter, DeepSeek and Azure
-send by default: thinking in `reasoning_content` or `reasoning`, usage on every
-chunk or after the finish, totals that count thinking apart, and fields Skel
-does not know. None of these can start an action. The
+failed on what servers such as llama.cpp, Ollama, LM Studio, vLLM, OpenRouter,
+DeepSeek and Azure send: thinking in `reasoning_content` or `reasoning`, usage
+on every chunk or after the finish, totals that count thinking apart, and fields
+Skel does not know. None of these can start an action. The
 [decoder](codex-rs/codex-api/src/sse/chat.rs) now shows thinking and saves it
 with the session, as the Claude Code route does, ignores the rest, and keeps
 every check on what may run. The cost was one decoder, since the shared Chat

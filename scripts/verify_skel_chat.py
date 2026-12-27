@@ -362,11 +362,11 @@ class ChatFixture(BaseHTTPRequestHandler):
                     },
                 }
                 payload = frame({"role": "assistant", "content": "Checking."})
-                if server.case == "compact-thinking":
-                    payload = frame({"reasoning_content": THOUGHT}) + payload
                 payload += frame({"tool_calls": [call]}, "tool_calls")
             else:
                 payload = frame({"content": "OK"}, "stop")
+            if server.case == "compact-thinking":
+                payload = frame({"reasoning_content": THOUGHT}) + payload
             if request.get("stream_options") == {"include_usage": True}:
                 usage = {
                     "prompt_tokens": prompt,
@@ -415,8 +415,8 @@ def hosted_config(server, config, env, *, trust_ca=True):
 def check_compaction(cli, server, root, thinking=False):
     """A looping turn must compact on reported usage before the window fills.
 
-    With `thinking` every step thinks first. The thoughts are saved, and none
-    reaches a request or a summary.
+    With `thinking` the model thinks before every step, every summary and the
+    answer. Each thought is saved, and none reaches a request.
     """
     env = fixture_env(root)
     cwd = checkout(root, env)
@@ -500,7 +500,7 @@ def check_compaction(cli, server, root, thinking=False):
     )
     thoughts = [i for i in saved_items(home) if i["type"] == "reasoning"]
     require(
-        len(thoughts) == (LOOPS if thinking else 0)
+        len(thoughts) == (len(reported) if thinking else 0)
         and MARK not in json.dumps(server.requests),
         "thoughts of a compacted turn",
         f"{len(thoughts)} saved",

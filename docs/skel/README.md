@@ -1101,16 +1101,15 @@ Servers add fields of their own to a stream, and Skel ignores those it does not
 act on. Thinking sent as `delta.reasoning_content` or `delta.reasoning` shows as
 it is written and is saved with the session, as one thought before the answer's
 text or calls. A thought that comes after the text has begun is not shown.
-Thinking is never sent back. A server that wants it returned
-during tool calls refuses the next request: DeepSeek V4.1 Flash 1214 in thinking
-mode [answers HTTP 400](https://api-docs.deepseek.com/guides/thinking_mode) on
-the step after a tool call. Use [its Responses API](#use-deepseek) instead, or
-turn thinking off. Token usage may come on any chunk, and the latest report
-counts. When its counts disagree, Skel keeps the larger total, so compaction
-starts earlier.
+Thinking is never sent back. A server that wants it returned during tool calls
+refuses the next request: DeepSeek V4.1 Flash 1214 in thinking mode
+[answers HTTP 400](https://api-docs.deepseek.com/guides/thinking_mode) on the
+step after a tool call. Use [its Responses API](#use-deepseek) instead, as Skel
+has no setting to turn thinking off on Chat. Token usage may come on any chunk,
+and the latest report counts. When its counts disagree, Skel keeps the larger
+total, so compaction starts earlier.
 
-A Chat stream still fails the turn, with a reason that names the field or the
-finish reason, when
+A Chat stream still fails the turn, and the error says why, when
 
 - it ends without `[DONE]`, or a chunk is not JSON,
 - a chunk has more than one choice, a choice index other than 0, a `message`,
