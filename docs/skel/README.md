@@ -1106,7 +1106,8 @@ use a configured HTTPS proxy. A real hosted endpoint may incur API charges.
 The local verifier supplies a synthetic key and needs no account.
 Neither Chat route falls back to Responses. The smaller of
 `request_max_retries` and `stream_max_retries` bounds retries before the stream
-opens. Skel waits for completion before releasing a tool batch.
+opens, as [When a server is busy](#when-a-server-is-busy) describes. Skel waits
+for completion before releasing a tool batch.
 Remote thread configuration remains Responses-only. The retired
 `ollama-chat` alias stays invalid. Use a fresh thread for each route.
 Both Chat routes passed [crash recovery fixtures](#phase-4-qualification). Hosted
@@ -1166,6 +1167,29 @@ macOS. The others have passed local fixtures only, and their quality with direct
 tools still needs a live run.
 
 Automatic approval review and required unsupported integrations fail closed.
+
+### When a server is busy
+
+A request that fails before its answer is whole is sent again unchanged. One
+model step is sent again at most as often as the smaller of
+`request_max_retries` and `stream_max_retries` says, which is four times by
+default. Only Core retries, so the two limits do not multiply. The ChatGPT and
+Claude Code routes set the limit to zero.
+
+- **The server says how long.** Skel waits as long as `Retry-After` or
+  `retry-after-ms` asks.
+- **It does not say.** After a 429, a 5xx or an overload Skel waits about 1, 2,
+  4, 8, 16 and then 30 seconds, each up to a tenth shorter or longer. Four
+  retries wait about 15 seconds in all. With both limits at 6 it is about a minute.
+  Until 27 December 2026 a 429 without `Retry-After` ended the turn at once, and
+  four retries of a 503 took 3 seconds.
+- **A broken connection or a timeout** is tried again sooner, after 0.2 seconds
+  and then twice as long each time.
+- **Never sent again:** a rejected key, a bad request, a missing model, and a
+  quota, plan, spend limit or balance that is used up. That includes a 402 and
+  a 429 whose body names one, such as `insufficient_quota`.
+
+The stock application keeps its own policy.
 
 ### Run commands on another machine
 

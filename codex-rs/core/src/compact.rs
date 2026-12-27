@@ -272,7 +272,11 @@ async fn run_compact_task_inner(
         sess.track_turn_codex_error(turn_context.as_ref(), err);
         // Pre-turn failures are reported after preserving the incoming prompt.
         if !matches!(phase, CompactionPhase::PreTurn) {
-            let event = EventMsg::Error(terminal_error_event(err, /*message_prefix*/ None));
+            let event = EventMsg::Error(terminal_error_event(
+                &turn_context,
+                err,
+                /*message_prefix*/ None,
+            ));
             sess.send_event(&turn_context, event).await;
         }
     }

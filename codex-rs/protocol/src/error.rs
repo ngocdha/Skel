@@ -844,7 +844,7 @@ impl std::fmt::Display for UnexpectedResponseError {
         let mut message = if let Some(user_message) = &self.user_message {
             user_message.clone()
         } else {
-            let status = self.status;
+            let status = status_words(self.status);
             let body = self.display_body();
             format!("unexpected status {status}: {body}")
         };
@@ -868,6 +868,15 @@ impl std::fmt::Display for UnexpectedResponseError {
 }
 
 impl std::error::Error for UnexpectedResponseError {}
+
+/// A status as people read it. One without a standard name, such as the 529 of an overloaded
+/// server, is its number alone and not "529 <unknown status code>".
+pub fn status_words(status: StatusCode) -> String {
+    match status.canonical_reason() {
+        Some(_) => status.to_string(),
+        None => status.as_u16().to_string(),
+    }
+}
 
 fn truncate_with_ellipsis(text: &str, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
@@ -901,7 +910,7 @@ impl std::fmt::Display for RetryLimitReachedError {
         write!(
             f,
             "exceeded retry limit, last status: {}{}",
-            self.status,
+            status_words(self.status),
             self.request_id
                 .as_ref()
                 .map(|id| format!(", request id: {id}"))

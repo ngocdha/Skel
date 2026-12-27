@@ -2,6 +2,7 @@
 //! Required compaction shares sampling's retry policy. Optional post-turn work stays bounded.
 //! Content-filter guidance is recorded for sampling requests before retry decisions.
 //! Server advice controls timing without extending configured retry limits.
+//! Skel's validated routes also wait out a busy server that gave no advice, on a slower schedule.
 
 use std::time::Duration;
 
@@ -15,7 +16,6 @@ use chrono::DurationRound;
 use chrono::TimeDelta;
 use chrono::Utc;
 use codex_analytics::CompactionPhase;
-use codex_async_utils::backoff;
 use codex_client::RetryOperation;
 use codex_features::Feature;
 use codex_http_client::RetryAfter;
@@ -24,11 +24,13 @@ use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrKind;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::CodexErrorSubreason;
+use codex_protocol::error::status_words;
 use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::StreamErrorEvent;
 use codex_protocol::protocol::WarningEvent;
 use http::StatusCode;
+use rand::Rng;
 use tokio::time::Instant;
 use tracing::warn;
 
@@ -36,6 +38,15 @@ const LONG_RETRY_WAIT: Duration = Duration::from_secs(10);
 const INITIAL_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(5);
 const MAX_CONNECTION_RETRY_DELAY: Duration = Duration::from_secs(60);
 const MAX_POST_TURN_REMOTE_COMPACTION_RETRIES: u64 = 2;
+/// The first wait for a busy server that gave no delay, on Skel's validated routes. Each later
+/// wait is twice the one before.
+const BUSY_FIRST_WAIT: Duration = Duration::from_secs(1);
+/// The longest of those waits.
+const BUSY_MAX_WAIT: Duration = Duration::from_secs(30);
+
+/// How often a step's request had been sent again when one of Skel's routes gave it up. The
+/// turn keeps this for the words of its error.
+pub(crate) struct Retried(pub(crate) u64);
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ResponsesStreamRequest {
@@ -44,28 +55,93 @@ pub(crate) enum ResponsesStreamRequest {
     RemoteCompactionV2(CompactionPhase),
 }
 
-pub(crate) fn terminal_error_event(err: &CodexErr, message_prefix: Option<String>) -> ErrorEvent {
+pub(crate) fn terminal_error_event(
+    turn_context: &TurnContext,
+    err: &CodexErr,
+    message_prefix: Option<String>,
+) -> ErrorEvent {
+    if turn_context.provider.info().has_validated_route() {
+        return validated_route_error_event(turn_context, err, message_prefix);
+    }
     let mut error_event = err.to_error_event(message_prefix);
     if let CodexErrorDetails::RetryLimit(limit) = err.details()
         && limit.status == StatusCode::TOO_MANY_REQUESTS
     {
         // This message is replayed on resume, so keep the deadline independent of display time.
-        if let Some(delay) = err.server_retry_delay().filter(|delay| !delay.is_zero())
-            && let Ok(delay) = TimeDelta::from_std(delay)
-            && let Some(deadline) = Utc::now().checked_add_signed(delay)
-            && let Ok(deadline) = deadline.duration_round_up(TimeDelta::seconds(1))
-        {
-            let retry_at = deadline.format("%Y-%m-%d %H:%M:%S UTC");
+        if let Some(retry_at) = retry_time(err) {
             error_event
                 .message
                 .push_str(&format!(". Try again at {retry_at}."));
         } else {
-            error_event.message.push_str(
-                ". Try again later. If this keeps happening, check your provider's rate limits.",
-            );
+            error_event.message.push_str(RETRY_LATER);
         }
     }
     error_event
+}
+
+const RETRY_LATER: &str =
+    ". Try again later. If this keeps happening, check your provider's rate limits.";
+
+/// When the server said to come back, if that is still ahead, to the second above it.
+fn retry_time(err: &CodexErr) -> Option<String> {
+    let delay = err.server_retry_delay().filter(|delay| !delay.is_zero())?;
+    let delay = TimeDelta::from_std(delay).ok()?;
+    let deadline = Utc::now().checked_add_signed(delay)?;
+    let deadline = deadline.duration_round_up(TimeDelta::seconds(1)).ok()?;
+    Some(deadline.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+}
+
+/// The error that ends a turn on one of Skel's routes. A 429 is said as the status it is, with
+/// how often the request was sent again: "exceeded retry limit" is false where nothing was. Any
+/// busy server that named a time has it passed on.
+fn validated_route_error_event(
+    turn_context: &TurnContext,
+    err: &CodexErr,
+    message_prefix: Option<String>,
+) -> ErrorEvent {
+    let mut error_event = err.to_error_event(/*message_prefix*/ None);
+    let too_many = matches!(
+        err.details(),
+        CodexErrorDetails::RetryLimit(limit) if limit.status == StatusCode::TOO_MANY_REQUESTS
+    );
+    if too_many {
+        let retried = turn_context.extension_data.get::<Retried>();
+        let after = match retried.map_or(0, |retried| retried.0) {
+            0 => String::new(),
+            1 => " after 1 retry".to_string(),
+            retries => format!(" after {retries} retries"),
+        };
+        error_event.message = format!("{}{after}", said(err));
+    }
+    if let Some(prefix) = message_prefix {
+        error_event.message = format!("{prefix}: {}", error_event.message);
+    }
+    if is_busy(err) {
+        if let Some(retry_at) = retry_time(err) {
+            error_event
+                .message
+                .push_str(&format!(". Try again at {retry_at}."));
+        } else if too_many {
+            error_event.message.push_str(RETRY_LATER);
+        }
+    }
+    error_event
+}
+
+/// An error in words, for a route of Skel's.
+fn said(err: &CodexErr) -> String {
+    match err.details() {
+        CodexErrorDetails::RetryLimit(limit) if limit.status == StatusCode::TOO_MANY_REQUESTS => {
+            let id = limit.request_id.as_ref();
+            let id = id.map(|id| format!(", request id: {id}"));
+            format!(
+                "the server answered {}{}",
+                status_words(limit.status),
+                id.unwrap_or_default()
+            )
+        }
+        _ => err.to_string(),
+    }
 }
 
 /// A new generation cannot repair a terminal provider response or settle the
@@ -254,7 +330,18 @@ pub(crate) async fn handle_response_stream_error(
             retry_count == 1 && sess.services.model_client.responses_websocket_enabled();
         let long_first_wait =
             first_websocket_retry && should_report_first_websocket_retry(&err, delay);
-        if long_first_wait && matches!(err.details(), CodexErrorDetails::ServerOverloaded) {
+        if validated {
+            // Skel sorts the retry by the error itself, and reads no limit into a 429.
+            sess.send_event(
+                turn_context,
+                EventMsg::StreamError(StreamErrorEvent {
+                    message: format!("Reconnecting... {retry_count}/{max_retries}"),
+                    codex_error_info: Some(err.to_codex_protocol_error()),
+                    additional_details: Some(said(&err)),
+                }),
+            )
+            .await;
+        } else if long_first_wait && matches!(err.details(), CodexErrorDetails::ServerOverloaded) {
             // The normal disconnect notice retains HTTP 429, but loses typed overloads.
             sess.send_event(
                 turn_context,
@@ -282,6 +369,11 @@ pub(crate) async fn handle_response_stream_error(
         return Ok(());
     }
 
+    if validated {
+        turn_context
+            .extension_data
+            .insert(Retried(retry_state.retries));
+    }
     sess.services
         .thread_extension_data
         .insert(ExhaustedResponseRetry {
@@ -295,12 +387,26 @@ pub(crate) async fn handle_response_stream_error(
 /// to end the turn. Stock Codex ends a 429 or an overload that comes without advice, because
 /// with OpenAI that usually means a quota. Another company's server, or one on this device, is
 /// usually just busy, so here these wait and try again. The caller's retry limit still bounds it.
+///
+/// The stock backoff starts at 200 ms, which suits a dropped stream and outlasts no overload. A
+/// busy server that gave no delay gets the slower [`busy_delay`]. Other errors keep the stock one.
 fn validated_route_delay(err: &CodexErr, retry_count: u64) -> Option<Duration> {
-    let stock = err.retry_delay(retry_count);
     if err.retry_after().is_none() && is_busy(err) {
-        return Some(stock.unwrap_or_else(|| backoff(retry_count)));
+        return Some(busy_delay(retry_count));
     }
-    stock
+    err.retry_delay(retry_count)
+}
+
+/// About 1, 2, 4, 8, 16 and then 30 seconds for the first and later retries, each up to a tenth
+/// shorter or longer, so that sessions that failed together do not all come back together.
+fn busy_delay(retry_count: u64) -> Duration {
+    busy_delay_with(retry_count, rand::rng().random_range(0.9..1.1))
+}
+
+fn busy_delay_with(retry_count: u64, jitter: f64) -> Duration {
+    let doublings = retry_count.saturating_sub(1).min(16) as u32;
+    let wait = BUSY_FIRST_WAIT.saturating_mul(1 << doublings);
+    wait.min(BUSY_MAX_WAIT).mul_f64(jitter).min(BUSY_MAX_WAIT)
 }
 
 /// A server that has too much to do or was asked too often: waiting can help. Quota, spend

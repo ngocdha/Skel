@@ -1,12 +1,18 @@
+use super::BUSY_MAX_WAIT;
 use super::ResponsesStreamRequest;
 use super::ResponsesStreamRetryState;
+use super::busy_delay;
+use super::busy_delay_with;
 use super::handle_response_stream_error;
 use super::log_retry;
 use super::should_report_first_websocket_retry;
+use super::terminal_error_event;
+use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::tests::fill_event_queue;
 use crate::session::tests::make_session_and_context;
 use crate::session::tests::make_session_and_context_with_auth_and_config_and_rx;
+use crate::session::turn_context::TurnContext;
 use codex_analytics::CompactionPhase;
 use codex_http_client::RetryAfter;
 use codex_login::CodexAuth;
@@ -20,6 +26,7 @@ use codex_protocol::error::RetryLimitReachedError;
 use codex_protocol::error::SpendLimitScope;
 use codex_protocol::error::UnexpectedResponseError;
 use codex_protocol::error::UsageLimitReachedError;
+use codex_protocol::protocol::Event;
 use codex_protocol::protocol::EventMsg;
 use http::StatusCode;
 use std::sync::Arc;
@@ -32,37 +39,19 @@ struct Tried {
     result: Result<(), CodexErr>,
     waited: Duration,
     events: Vec<EventMsg>,
+    turn: Arc<TurnContext>,
 }
 
 /// Fails a sampling request with `err` after `retries` earlier retries, on a route that allows
 /// `limit` of them. The clock is paused, so `waited` is exactly what the handler slept.
 async fn tried(route: Option<ValidatedRoute>, limit: u64, retries: u64, err: CodexErr) -> Tried {
-    let (session, turn_context, events) = make_session_and_context_with_auth_and_config_and_rx(
-        CodexAuth::from_api_key("Test API Key"),
-        Vec::new(),
-        move |config| {
-            if let Some(route) = route {
-                let wire = match route {
-                    ValidatedRoute::Device | ValidatedRoute::HostedChat => WireApi::Chat,
-                    _ => WireApi::Responses,
-                };
-                let mut provider = create_oss_provider_with_base_url("http://127.0.0.1:9/v1", wire);
-                provider
-                    .capabilities
-                    .get_or_insert_default()
-                    .validated_route = Some(route);
-                config.model_provider = provider;
-            }
-            config.model_provider.stream_max_retries = Some(limit);
-        },
-    )
-    .await;
+    let (session, turn_context, events) = session_on(route, limit).await;
     assert_eq!(
         turn_context.provider.info().has_validated_route(),
         route.is_some()
     );
     while events.try_recv().is_ok() {}
-    let step_context = StepContext::for_test(turn_context);
+    let step_context = StepContext::for_test(Arc::clone(&turn_context));
     let mut client_session = session.services.model_client.new_session();
     let mut retry_state = ResponsesStreamRetryState {
         retries,
@@ -89,7 +78,39 @@ async fn tried(route: Option<ValidatedRoute>, limit: u64, retries: u64, err: Cod
         result,
         waited,
         events: seen,
+        turn: turn_context,
     }
+}
+
+/// A session whose turn uses `route`, or the stock provider, with `limit` stream retries.
+async fn session_on(
+    route: Option<ValidatedRoute>,
+    limit: u64,
+) -> (
+    Arc<Session>,
+    Arc<TurnContext>,
+    async_channel::Receiver<Event>,
+) {
+    make_session_and_context_with_auth_and_config_and_rx(
+        CodexAuth::from_api_key("Test API Key"),
+        Vec::new(),
+        move |config| {
+            if let Some(route) = route {
+                let wire = match route {
+                    ValidatedRoute::Device | ValidatedRoute::HostedChat => WireApi::Chat,
+                    _ => WireApi::Responses,
+                };
+                let mut provider = create_oss_provider_with_base_url("http://127.0.0.1:9/v1", wire);
+                provider
+                    .capabilities
+                    .get_or_insert_default()
+                    .validated_route = Some(route);
+                config.model_provider = provider;
+            }
+            config.model_provider.stream_max_retries = Some(limit);
+        },
+    )
+    .await
 }
 
 fn status(status: u16, body: &str) -> CodexErr {
@@ -416,5 +437,208 @@ async fn stream_retry_preserves_deadline_across_delayed_notification() {
     assert!(
         (advice.deadline()..=advice.deadline() + Duration::from_millis(1)).contains(&resumed_at),
         "retry resumed at {resumed_at:?}, expected {advice:?}"
+    );
+}
+
+/// The waits for a busy server that gave no delay: 1, 2, 4, 8, 16 and then 30 seconds.
+#[test]
+fn the_busy_schedule_doubles_from_one_second_and_stops_at_thirty() {
+    let seconds = |retry| busy_delay_with(retry, /*jitter*/ 1.0).as_secs_f64();
+    let waits: Vec<f64> = (1..=8).map(seconds).collect();
+    assert_eq!(waits, [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0, 30.0]);
+    // Attempt zero is the first one, and a count past any real limit does not overflow.
+    assert_eq!(seconds(0), 1.0);
+    assert_eq!(seconds(u64::MAX), 30.0);
+    // The jitter never lifts a wait over the cap.
+    assert_eq!(
+        busy_delay_with(/*retry_count*/ 6, /*jitter*/ 1.1),
+        BUSY_MAX_WAIT
+    );
+    assert_eq!(
+        busy_delay_with(/*retry_count*/ 3, /*jitter*/ 0.9),
+        Duration::from_millis(3600)
+    );
+    for retry in 1..=8 {
+        let base = busy_delay_with(retry, /*jitter*/ 1.0);
+        for _ in 0..50 {
+            let wait = busy_delay(retry);
+            assert!(wait >= base.mul_f64(0.9) && wait <= base.mul_f64(1.1).min(BUSY_MAX_WAIT));
+        }
+    }
+}
+
+/// A 429, a 5xx and an overload wait on that schedule when the server gave no delay. With the
+/// default limit of four retries a step waits about 15 seconds in all.
+#[tokio::test]
+async fn a_busy_server_is_waited_for_on_the_slow_schedule() {
+    let busy: Vec<fn() -> CodexErr> = vec![
+        too_many_requests,
+        || status(503, "unavailable"),
+        || status(529, "overloaded"),
+        || CodexErr::ServerOverloaded,
+        || CodexErr::InternalServerError,
+        || CodexErrorDetails::RateLimitExceeded("slow down".into()).into(),
+    ];
+    for make in busy {
+        let mut whole = Duration::ZERO;
+        for retries in 0..4 {
+            let route = Some(ValidatedRoute::HostedChat);
+            let tried = tried(route, /*limit*/ 4, retries, make()).await;
+            assert!(tried.result.is_ok());
+            let base = Duration::from_secs(1 << retries);
+            assert!(
+                tried.waited >= base.mul_f64(0.9) && tried.waited <= base.mul_f64(1.1),
+                "retry {} of {} waited {:?}",
+                retries + 1,
+                make(),
+                tried.waited
+            );
+            whole += tried.waited;
+        }
+        assert!((13.5..=16.5).contains(&whole.as_secs_f64()), "{whole:?}");
+        // A higher limit reaches the cap and goes no further.
+        let route = Some(ValidatedRoute::Device);
+        let tried = tried(route, /*limit*/ 9, /*retries*/ 8, make()).await;
+        // Tokio rounds a timer up to the next millisecond.
+        let most = BUSY_MAX_WAIT + Duration::from_millis(1);
+        assert!(tried.waited >= Duration::from_secs(27) && tried.waited <= most);
+    }
+}
+
+/// What the server asks for wins, a broken stream still reconnects fast, and stock Codex keeps
+/// its 200 ms backoff for a 5xx.
+#[tokio::test]
+async fn the_slow_schedule_is_for_busy_skel_routes_without_advice_only() {
+    let route = Some(ValidatedRoute::HostedResponses);
+    let advice = || RetryAfter::from_delay(Duration::from_secs(7)).expect("deadline");
+    let advised: Vec<fn() -> CodexErr> =
+        vec![too_many_requests, || status(503, "unavailable"), || {
+            CodexErr::ServerOverloaded
+        }];
+    for make in advised {
+        tokio::time::pause();
+        let err = make().with_retry_after(advice());
+        tokio::time::resume();
+        let tried = tried(route, /*limit*/ 4, /*retries*/ 0, err).await;
+        assert!(tried.result.is_ok());
+        assert!(
+            tried.waited > Duration::from_secs(1) && tried.waited <= Duration::from_millis(7001),
+            "{:?}",
+            tried.waited
+        );
+    }
+    for err in [CodexErr::Stream("closed early".into()), CodexErr::Timeout] {
+        let tried = tried(route, /*limit*/ 4, /*retries*/ 0, err).await;
+        assert!(tried.result.is_ok());
+        assert!(
+            tried.waited < Duration::from_millis(300),
+            "{:?}",
+            tried.waited
+        );
+    }
+    let unavailable = status(503, "unavailable");
+    let stock = tried(
+        /*route*/ None,
+        /*limit*/ 4,
+        /*retries*/ 0,
+        unavailable,
+    )
+    .await;
+    assert!(stock.result.is_ok());
+    assert!(
+        stock.waited < Duration::from_millis(300),
+        "{:?}",
+        stock.waited
+    );
+}
+
+/// A 429 is the status it is. Nothing claims a retry limit where no retry was made.
+#[tokio::test]
+async fn a_final_429_says_how_often_it_was_tried_again() {
+    const LATER: &str =
+        ". Try again later. If this keeps happening, check your provider's rate limits.";
+    for (route, limit, retries, expected) in [
+        (
+            ValidatedRoute::ClaudeCode,
+            0,
+            0,
+            "the server answered 429 Too Many Requests",
+        ),
+        (
+            ValidatedRoute::HostedChat,
+            1,
+            1,
+            "the server answered 429 Too Many Requests after 1 retry",
+        ),
+        (
+            ValidatedRoute::Device,
+            4,
+            4,
+            "the server answered 429 Too Many Requests after 4 retries",
+        ),
+    ] {
+        let tried = tried(Some(route), limit, retries, too_many_requests()).await;
+        let err = tried.result.expect_err("no retry is left");
+        let event = terminal_error_event(&tried.turn, &err, /*message_prefix*/ None);
+        assert_eq!(event.message, format!("{expected}{LATER}"));
+        let event = terminal_error_event(&tried.turn, &err, Some("Compacting".into()));
+        assert_eq!(event.message, format!("Compacting: {expected}{LATER}"));
+    }
+    // While it is tried again, the notice has the status and no limit either.
+    let route = Some(ValidatedRoute::HostedChat);
+    let tried_again = tried(
+        route,
+        /*limit*/ 4,
+        /*retries*/ 0,
+        too_many_requests(),
+    )
+    .await;
+    let [EventMsg::StreamError(notice)] = tried_again.events.as_slice() else {
+        panic!("one notice, not {:?}", tried_again.events);
+    };
+    assert_eq!(notice.message, "Reconnecting... 1/4");
+    assert_eq!(
+        notice.additional_details.as_deref(),
+        Some("the server answered 429 Too Many Requests")
+    );
+    // Stock Codex keeps its words.
+    let stock = tried(
+        /*route*/ None,
+        /*limit*/ 4,
+        /*retries*/ 0,
+        too_many_requests(),
+    )
+    .await;
+    let err = stock.result.expect_err("stock ends a 429 without advice");
+    let event = terminal_error_event(&stock.turn, &err, /*message_prefix*/ None);
+    assert_eq!(
+        event.message,
+        format!("exceeded retry limit, last status: 429 Too Many Requests{LATER}")
+    );
+}
+
+/// Other errors keep their own words, and a busy server's time to come back is passed on.
+#[tokio::test]
+async fn a_final_error_of_a_busy_server_names_the_time_it_gave() {
+    let (_session, turn, _events) = session_on(Some(ValidatedRoute::HostedChat), /*limit*/ 4).await;
+    tokio::time::pause();
+    let advice = RetryAfter::from_delay(Duration::from_mins(10)).expect("deadline");
+    let named = |err: &CodexErr| terminal_error_event(&turn, err, /*message_prefix*/ None).message;
+    let plain = status(503, "maintenance");
+    assert_eq!(named(&plain), plain.to_string());
+    let message = named(&status(503, "maintenance").with_retry_after(advice));
+    let (words, time) = message.split_once(". Try again at ").expect("a time");
+    assert_eq!(words, plain.to_string());
+    assert!(
+        time.ends_with(" UTC.") && time.len() == "2026-12-27 03:54:45 UTC.".len(),
+        "{time}"
+    );
+    let message = named(&too_many_requests().with_retry_after(advice));
+    assert!(message.starts_with("the server answered 429 Too Many Requests. Try again at 2"));
+    // A key that is refused has nothing to wait for, whatever the header says.
+    let refused = status(401, "bad key");
+    assert_eq!(
+        named(&status(401, "bad key").with_retry_after(advice)),
+        refused.to_string()
     );
 }

@@ -610,6 +610,13 @@ def check(cli, server, case, root):
                     "ignored Retry-After",
                     detail,
                 )
+            if case == "unavailable":
+                # No advice: the first wait is about a second, not the stock 0.2.
+                require(
+                    0.9 <= server.arrivals[1] - server.arrivals[0] < 3,
+                    "wait for a busy server",
+                    f"{server.arrivals[1] - server.arrivals[0]:.2f} s: {detail}",
+                )
             return None
         require(
             proc.returncode == 0
@@ -624,8 +631,9 @@ def check(cli, server, case, root):
             require(
                 len(server.requests) == 2
                 and server.requests[0] == server.requests[1]
-                and kinds.count("request.retrying") == 1,
-                "a 429 without Retry-After was not tried again",
+                and kinds.count("request.retrying") == 1
+                and 0.9 <= server.arrivals[1] - server.arrivals[0] < 3,
+                "a 429 without Retry-After was not tried again after a second",
                 detail,
             )
         quiet = resume or case in ("patch", "read", "busy-once")

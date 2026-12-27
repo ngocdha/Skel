@@ -12,5 +12,3 @@ name = "DeepSeek"
 base_url = "https://api.deepseek.com"
 env_key = "HOSTED_RESPONSES_API_KEY"
 wire_api = "responses"
-request_max_retries = 2
-stream_max_retries = 2
