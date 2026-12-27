@@ -3,7 +3,8 @@
 //!
 //! Servers add fields of their own. Skel acts only on text and tool calls, so
 //! a field it does not know is ignored. What a call needs before it may run
-//! is checked as strictly as before.
+//! is checked as strictly as before. Thinking is shown and saved as an item
+//! of its own. Core's Chat history sends it to no model.
 use crate::ApiError;
 use crate::ChatCall;
 use crate::ResponseEvent;
@@ -14,6 +15,7 @@ use codex_http_client::CodexHeaderMap;
 use codex_protocol::ResponseItemId;
 use codex_protocol::error::ResponseIncompleteError;
 use codex_protocol::models::ContentItem;
+use codex_protocol::models::ReasoningItemReasoningSummary;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::TokenUsage;
 use futures::StreamExt;
@@ -204,14 +206,24 @@ enum CutOff {
     ContentFilter,
 }
 
+/// What one chunk gives the person to read.
+#[derive(Default)]
+struct Step {
+    thought: Option<String>,
+    text: Option<String>,
+}
+
 #[derive(Default)]
 struct Answer {
     id: Option<String>,
     text: String,
     calls: BTreeMap<usize, Pending>,
     argument_bytes: usize,
-    /// Whether the model thought. The thought itself is not kept.
+    /// Whether the model thought at all.
     thought: bool,
+    /// The thought being shown. It is whole when the text starts, or before
+    /// the calls of an answer without text.
+    thinks: Option<String>,
     /// The finish reason as the server gave it, once there is one.
     finish: Option<String>,
     cut_off: Option<CutOff>,
@@ -243,7 +255,7 @@ impl Answer {
         self.id.clone().unwrap_or_else(|| format!("chat_{group}"))
     }
 
-    fn push(&mut self, data: &str) -> Result<Option<String>, ApiError> {
+    fn push(&mut self, data: &str) -> Result<Step, ApiError> {
         let chunk: Chunk = serde_json::from_str(data).map_err(|error| {
             let error = bounded(&error.to_string(), MAX_REASON);
             incomplete(&format!("unreadable chunk: {error}"))
@@ -251,6 +263,7 @@ impl Answer {
         if let Some(error) = chunk.error {
             // Never turn a late error into a compaction retry after output.
             if self.finish.is_none()
+                && !self.thought
                 && self.text.is_empty()
                 && self.calls.is_empty()
                 && chunk.choices.as_ref().is_none_or(Vec::is_empty)
@@ -272,7 +285,7 @@ impl Answer {
         }
         if choices.is_empty() {
             // The usage chunk, or the chunk Azure opens with.
-            return Ok(None);
+            return Ok(Step::default());
         }
         let [choice]: [Choice; 1] = choices
             .try_into()
@@ -292,20 +305,23 @@ impl Answer {
                 "unexpected role, refusal or legacy function call",
             ));
         }
-        let thought = delta.thought().is_some();
+        let thought = delta.thought().map(str::to_owned);
         if let Some(finish) = &self.finish {
             // OpenRouter ends with a usage chunk whose choice repeats the
             // finish reason. Anything more would be a second answer.
             let empty = delta.content.as_deref().is_none_or(str::is_empty)
                 && delta.tool_calls.as_deref().is_none_or(<[_]>::is_empty)
-                && !thought;
+                && thought.is_none();
             return if empty && choice.finish_reason.as_ref().is_none_or(|r| r == finish) {
-                Ok(None)
+                Ok(Step::default())
             } else {
                 Err(incomplete("text, thinking or a call after the finish"))
             };
         }
-        self.thought |= thought;
+        self.thought |= thought.is_some();
+        // A thought after the text began is neither shown nor kept: the text
+        // is Core's open item by then.
+        let thought = thought.filter(|_| self.text.is_empty());
         for part in delta.tool_calls.unwrap_or_default() {
             if part.index >= MAX_CALLS
                 || part.kind.as_deref().is_some_and(|kind| kind != "function")
@@ -327,8 +343,9 @@ impl Answer {
         if let Some(value) = &text {
             self.text.push_str(value);
         }
+        let step = Step { thought, text };
         let Some(finish) = choice.finish_reason else {
-            return Ok(text);
+            return Ok(step);
         };
         let called = !self.calls.is_empty();
         match finish.as_str() {
@@ -352,7 +369,7 @@ impl Answer {
             }
         }
         self.finish = Some(finish);
-        Ok(text)
+        Ok(step)
     }
 
     fn take_calls(&mut self) -> Result<Vec<ChatCall>, ApiError> {
@@ -440,6 +457,18 @@ fn message(group: &str, text: String) -> ResponseItem {
     }
 }
 
+/// What the model thought before it wrote. It is the person's to read: nothing
+/// in it is sealed, and Core's Chat history sends such an item to no model.
+fn thought(group: &str, text: String) -> ResponseItem {
+    ResponseItem::Reasoning {
+        id: Some(ResponseItemId::with_suffix("rs_chat", group)),
+        summary: vec![ReasoningItemReasoningSummary::SummaryText { text }],
+        content: None,
+        encrypted_content: None,
+        internal_chat_message_metadata_passthrough: None,
+    }
+}
+
 async fn send(tx: &Events, event: ResponseEvent) -> Result<(), ApiError> {
     tx.send(Ok(event))
         .await
@@ -477,7 +506,7 @@ async fn read_answer(
                 return Ok(());
             }
             let first_text = answer.text.is_empty();
-            let text = answer.push(&data)?;
+            let step = answer.push(&data)?;
             if !started {
                 send(
                     tx,
@@ -488,8 +517,30 @@ async fn read_answer(
                 .await?;
                 started = true;
             }
-            if let Some(text) = text {
+            if let Some(part) = step.thought {
+                if answer.thinks.is_none() {
+                    send(
+                        tx,
+                        ResponseEvent::OutputItemAdded(thought(group, String::new())),
+                    )
+                    .await?;
+                }
+                answer.thinks.get_or_insert_default().push_str(&part);
+                send(
+                    tx,
+                    ResponseEvent::ReasoningSummaryDelta {
+                        delta: part,
+                        summary_index: 0,
+                    },
+                )
+                .await?;
+            }
+            if let Some(text) = step.text {
                 if first_text {
+                    // Core has one open item. The thought ends where the text starts.
+                    if let Some(whole) = answer.thinks.take() {
+                        send(tx, ResponseEvent::OutputItemDone(thought(group, whole))).await?;
+                    }
                     send(
                         tx,
                         ResponseEvent::OutputItemAdded(message(group, String::new())),
@@ -524,6 +575,10 @@ pub(crate) fn spawn_stream(
                 .and_then(|()| answer.take_calls())
                 .and_then(|calls| validate_batch(calls, &group))
                 .map_err(|error| answer.fail(error, &group))?;
+            // No text followed this thought. It ends here, before the calls.
+            if let Some(whole) = answer.thinks.take() {
+                send(&tx, ResponseEvent::OutputItemDone(thought(&group, whole))).await?;
+            }
             if !answer.text.is_empty() {
                 let text = std::mem::take(&mut answer.text);
                 send(&tx, ResponseEvent::OutputItemDone(message(&group, text))).await?;

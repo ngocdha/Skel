@@ -1098,8 +1098,10 @@ schema stops the turn before the batch starts. Both APIs then apply the
 [group check](#check-a-response-before-acting-on-it) below. Skel omits `parallel_tool_calls`.
 
 Servers add fields of their own to a stream, and Skel ignores those it does not
-act on. It reads thinking sent as `delta.reasoning_content` or `delta.reasoning`
-and drops it. Thinking is never sent back. A server that wants it returned
+act on. Thinking sent as `delta.reasoning_content` or `delta.reasoning` shows as
+it is written and is saved with the session, as one thought before the answer's
+text or calls. A thought that comes after the text has begun is not shown.
+Thinking is never sent back. A server that wants it returned
 during tool calls refuses the next request: DeepSeek V4.1 Flash 1214 in thinking
 mode [answers HTTP 400](https://api-docs.deepseek.com/guides/thinking_mode) on
 the step after a tool call. Use [its Responses API](#use-deepseek) instead, or

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 import ssl
 import subprocess
 import tempfile
@@ -32,6 +33,7 @@ from verify_skel import (
     unmetered,
     verify,
 )
+from verify_skel_tui import OVER, READY, Session
 
 FAILURES = (
     "invalid",
@@ -51,7 +53,8 @@ FAILURES = (
     "late-text",
     "wrong-type",
 )
-# Streams with what servers add to the plain shape. Skel acts on none of it.
+# Streams with what servers add to the plain shape. Skel acts on none of it:
+# it shows the thinking, saves it for the person and sends it to no model.
 EXTRAS = ("thinking", "openrouter")
 MARK = "Zebrafish"
 THOUGHT = f"{MARK}: I should run the command first."
@@ -338,7 +341,7 @@ class ChatFixture(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(encode({"error": {"message": server.case}}))
             return
-        if server.case == "compact":
+        if server.case in ("compact", "compact-thinking"):
             # Count two bytes per token and, like llama.cpp, report it only on request.
             prompt = len(encode(request)) // 2
             step = not asks_for_summary(request)
@@ -359,6 +362,8 @@ class ChatFixture(BaseHTTPRequestHandler):
                     },
                 }
                 payload = frame({"role": "assistant", "content": "Checking."})
+                if server.case == "compact-thinking":
+                    payload = frame({"reasoning_content": THOUGHT}) + payload
                 payload += frame({"tool_calls": [call]}, "tool_calls")
             else:
                 payload = frame({"content": "OK"}, "stop")
@@ -407,8 +412,12 @@ def hosted_config(server, config, env, *, trust_ca=True):
     return config + 'env_key = "HOSTED_CHAT_API_KEY"\n'
 
 
-def check_compaction(cli, server, root):
-    """A looping turn must compact on reported usage before the window fills."""
+def check_compaction(cli, server, root, thinking=False):
+    """A looping turn must compact on reported usage before the window fills.
+
+    With `thinking` every step thinks first. The thoughts are saved, and none
+    reaches a request or a summary.
+    """
     env = fixture_env(root)
     cwd = checkout(root, env)
     before = snapshot(cwd.parent)
@@ -423,7 +432,7 @@ def check_compaction(cli, server, root):
     (home / "config.toml").write_text(config)
     (home / "freehand.config.toml").write_text("")
     server.case, server.requests, server.attempts, server.arrivals = (
-        "compact",
+        "compact-thinking" if thinking else "compact",
         [],
         [],
         [],
@@ -489,8 +498,93 @@ def check_compaction(cli, server, root):
         "compaction record",
         detail,
     )
+    thoughts = [i for i in saved_items(home) if i["type"] == "reasoning"]
+    require(
+        len(thoughts) == (LOOPS if thinking else 0)
+        and MARK not in json.dumps(server.requests),
+        "thoughts of a compacted turn",
+        f"{len(thoughts)} saved",
+    )
     verify(cwd, before, False)
     return len(summaries), peak
+
+
+def saved_items(home):
+    """The model's items in the session files, in the order they were saved."""
+    return [
+        record["payload"]
+        for path in (home / "sessions").rglob("*.jsonl")
+        for record in map(json.loads, path.read_text().splitlines())
+        if record["type"] == "response_item"
+    ]
+
+
+def check_thought_saved(home, case):
+    """One thought, whole, before the text and calls of its answer. Nothing in it is sealed."""
+    items = saved_items(home)
+    thoughts = [i for i, item in enumerate(items) if item["type"] == "reasoning"]
+    require(len(thoughts) == 1, "saved thought", f"{case}: {thoughts}")
+    thought = items[thoughts[0]]
+    after = items[thoughts[0] + 1]
+    require(
+        [part["text"].strip() for part in thought["summary"]] == [THOUGHT]
+        and thought["id"].startswith("rs_chat_")
+        and not thought.get("content")
+        and not thought.get("encrypted_content")
+        and after["type"] == "message"
+        and after["id"] == thought["id"].replace("rs_chat_", "msg_chat_")
+        and after["content"][0]["text"] == "Checking.",
+        "saved thought",
+        f"{case}: {json.dumps(thought)[:300]} {json.dumps(after)[:300]}",
+    )
+
+
+def check_terminal(cli, server, root):
+    """At the terminal a thought shows before the text. A resumed session sends it to no model."""
+    env = fixture_env(root)
+    (root / "env.json").write_text(json.dumps(env))
+    home = root / "home"
+    config = fixture_config(server, "fixture-model", "workspace-write")
+    (home / "config.toml").write_text(config.replace('"responses"', '"chat"'))
+    (home / "freehand.config.toml").write_text("")
+    subprocess.run(["git", "init", "-q"], cwd=root / "work", env=env, check=True)
+    server.case, server.requests, server.attempts, server.arrivals = (
+        "thinking",
+        [],
+        [],
+        [],
+    )
+    session = Session(cli, root, server)
+    try:
+        session.until(READY)
+        session.say("Go")
+        session.until("OK", OVER)
+        shown = session.text
+        session.leave()
+        thread = re.findall(r"--profile freehand ([0-9a-f-]{36})", session.text)[-1]
+    finally:
+        session.close()
+    require(
+        0 <= shown.find(f"Thought · {THOUGHT}") < shown.find("Checking."),
+        "thought not shown before the text",
+        shown[-900:],
+    )
+    check_thought_saved(home, "terminal")
+    session = Session(cli, root, server, arguments=("resume", thread))
+    try:
+        session.until("Checking.", "resumed", READY)
+        session.forget()
+        session.say("Confirm.")
+        session.until("OK", OVER)
+        session.leave()
+    finally:
+        session.close()
+    check_thought_saved(home, "resumed terminal")
+    require(
+        len(server.requests) == 3 and MARK not in json.dumps(server.requests),
+        "thinking was sent back",
+        "terminal",
+    )
 
 
 def journal_records(text):
@@ -827,7 +921,8 @@ def check(cli, server, case, root):
         f"{case}: {str(group)[:900]}",
     )
     if case in EXTRAS:
-        # Thinking is read and never sent back, in the same run or a resumed one.
+        # Thinking is saved for the person and never sent back.
+        check_thought_saved(home, case)
         require(
             MARK not in json.dumps(server.requests)
             and all("reasoning" not in key for m in second["messages"] for key in m),
@@ -895,6 +990,8 @@ def check(cli, server, case, root):
         case,
     )
     require(MARK not in json.dumps(server.requests), "thinking was replayed", case)
+    if case in EXTRAS:
+        check_thought_saved(home, f"resumed {case}")
     if case == "wide-batch":
         require(
             journal_records(path.read_text()) == records
@@ -912,7 +1009,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument(
-        "--case", choices=(*CASES, *INSPECTIONS, "untrusted-ca", "compact")
+        "--case",
+        choices=(
+            *CASES,
+            *INSPECTIONS,
+            "untrusted-ca",
+            "compact",
+            "compact-thinking",
+            "terminal",
+        ),
     )
     args = parser.parse_args()
     cli = Cli(str(args.binary.resolve()), "skel")
@@ -934,12 +1039,20 @@ if __name__ == "__main__":
                     with tempfile.TemporaryDirectory() as tmp:
                         check(cli, server, case, Path(tmp).resolve())
                         print(f"{route} Chat {case} passed")
-                if not server.hosted and args.case in (None, "compact"):
+                for name in ("compact", "compact-thinking"):
+                    if server.hosted or args.case not in (None, name):
+                        continue
                     with tempfile.TemporaryDirectory() as tmp:
-                        count, peak = check_compaction(cli, server, Path(tmp).resolve())
+                        count, peak = check_compaction(
+                            cli, server, Path(tmp).resolve(), name != "compact"
+                        )
                         print(
-                            f"device Chat compact passed with {count} compactions"
+                            f"device Chat {name} passed with {count} compactions"
                             f" and a peak of {peak} of {WINDOW} reported tokens"
                         )
+                if not server.hosted and args.case in (None, "terminal"):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        check_terminal(cli, server, Path(tmp).resolve())
+                        print("device Chat terminal passed")
         finally:
             server.shutdown()

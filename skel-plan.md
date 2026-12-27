@@ -2355,7 +2355,7 @@ tested twice.
 | Local Chat fixtures on every change | A setting to turn thinking off on Chat |
 | Fixes for security, data loss and broken fixtures | A temperature setting on Chat |
 | The llama.cpp trials on device Chat | Live hosted Chat checks, which cost money |
-| Reading thinking fields, never returning them | |
+| Showing thinking fields, never returning them | |
 | Ignoring response fields Skel does not act on | |
 
 **Narrowed 27 December 2026.** Reading a stream is no longer paused. A turn
@@ -2363,9 +2363,10 @@ failed on what llama.cpp, Ollama, LM Studio, vLLM, OpenRouter, DeepSeek and Azur
 send by default: thinking in `reasoning_content` or `reasoning`, usage on every
 chunk or after the finish, totals that count thinking apart, and fields Skel
 does not know. None of these can start an action. The
-[decoder](codex-rs/codex-api/src/sse/chat.rs) now reads thinking and drops it,
-ignores the rest, and keeps every check on what may run. The cost was one
-decoder, since the shared Chat history already leaves thoughts out of requests.
+[decoder](codex-rs/codex-api/src/sse/chat.rs) now shows thinking and saves it
+with the session, as the Claude Code route does, ignores the rest, and keeps
+every check on what may run. The cost was one decoder, since the shared Chat
+history already leaves thoughts out of requests.
 
 Do not remove the Chat code. The Claude Code profile uses its
 [history and tool schema conversion](codex-rs/skel/src/config.rs).
@@ -2444,7 +2445,7 @@ following are the fork's conservative v1 rules for streaming Chat servers.
    malformed JSON, unexpected choices, conflicting IDs and excess data. Require
    the expected choice index. Collect each call by tool index and retain the ID
    and name across chunks. Concatenate only its own argument fragments. Ignore
-   fields Skel does not act on. Read thinking and never return it. A known
+   fields Skel does not act on. Show thinking and never return it. A known
    field of the wrong type, or given twice, still fails the chunk.
 2. Emit provisional text promptly through [ResponseEvent](codex-rs/codex-api/src/common.rs#L200).
    Hold executable calls until the complete batch passes validation. For `stop`

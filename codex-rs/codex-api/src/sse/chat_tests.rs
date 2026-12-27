@@ -134,8 +134,25 @@ fn shape(item: &ResponseItem) -> String {
             arguments,
             ..
         } => format!("call {call_id} {name} {arguments}"),
+        ResponseItem::Reasoning {
+            id,
+            summary,
+            content: None,
+            encrypted_content: None,
+            ..
+        } if id.as_ref().is_some_and(|id| id.starts_with("rs_chat_")) => match summary.as_slice() {
+            [ReasoningItemReasoningSummary::SummaryText { text }] => format!("thought {text:?}"),
+            other => format!("{other:?}"),
+        },
         other => format!("{other:?}"),
     }
+}
+
+/// The lines of [`told`] that are the answer, and those that are the thought.
+fn parted(lines: Vec<String>) -> (Vec<String>, Vec<String>) {
+    lines
+        .into_iter()
+        .partition(|line| !line.contains("thought") && !line.starts_with("thinking"))
 }
 
 /// What Core is told, without the IDs that differ from one stream to the next.
@@ -157,6 +174,10 @@ async fn told(body: &str) -> Vec<String> {
                 Ok(ResponseEvent::OutputItemAdded(item)) => format!("added {}", shape(item)),
                 Ok(ResponseEvent::OutputItemDone(item)) => format!("done {}", shape(item)),
                 Ok(ResponseEvent::OutputTextDelta(text)) => format!("text {text:?}"),
+                Ok(ResponseEvent::ReasoningSummaryDelta {
+                    delta,
+                    summary_index: 0,
+                }) => format!("thinking {delta:?}"),
                 Ok(ResponseEvent::Completed { token_usage, .. }) => format!(
                     "completed {:?}",
                     token_usage.as_ref().map(|u| (
@@ -315,10 +336,11 @@ data: [DONE]
 async fn each_servers_thinking_stream_gives_the_plain_answer() {
     let a = r#"{"path":"a.txt"}"#;
     let b = r#"{"path":"b.txt"}"#;
-    for (server, body, text, calls, usage) in [
+    for (server, body, thought, text, calls, usage) in [
         (
             "llama.cpp",
             LLAMA_CPP,
+            vec!["I should read", " the file first."],
             vec![],
             vec![("Zx81kq0MPTbGvqVfT2CZ7aJ0wLaPnSkG", "read", a)],
             json!({"prompt_tokens":812,"completion_tokens":41,"total_tokens":853}),
@@ -326,6 +348,7 @@ async fn each_servers_thinking_stream_gives_the_plain_answer() {
         (
             "Ollama",
             OLLAMA,
+            vec!["The answer", " is short."],
             vec!["It is", " 42."],
             vec![],
             json!({"prompt_tokens":26,"completion_tokens":58,"total_tokens":84}),
@@ -333,6 +356,7 @@ async fn each_servers_thinking_stream_gives_the_plain_answer() {
         (
             "vLLM",
             VLLM,
+            vec!["Simple sum."],
             vec!["4"],
             vec![],
             json!({"prompt_tokens":19,"completion_tokens":7,"total_tokens":26}),
@@ -340,6 +364,7 @@ async fn each_servers_thinking_stream_gives_the_plain_answer() {
         (
             "LM Studio",
             LM_STUDIO,
+            vec!["Greet", " back."],
             vec!["Hello."],
             vec![],
             json!({"prompt_tokens":70,"completion_tokens":14,"total_tokens":84}),
@@ -347,6 +372,7 @@ async fn each_servers_thinking_stream_gives_the_plain_answer() {
         (
             "OpenRouter",
             OPENROUTER,
+            vec!["Two files."],
             vec!["Reading."],
             vec![("call_a1", "read", a), ("call_b2", "read", b)],
             json!({"prompt_tokens":140,"completion_tokens":35,"total_tokens":175,
@@ -356,6 +382,7 @@ async fn each_servers_thinking_stream_gives_the_plain_answer() {
         (
             "DeepSeek",
             DEEPSEEK,
+            vec!["Check the sign."],
             vec!["Negative."],
             vec![],
             json!({"prompt_tokens":15,"completion_tokens":40,"total_tokens":55,
@@ -369,7 +396,17 @@ async fn each_servers_thinking_stream_gives_the_plain_answer() {
                 .is_some_and(|l| l.starts_with("completed Some")),
             "{server}: {expected:?}"
         );
-        assert_eq!(told(body).await, expected, "{server}");
+        let all = told(body).await;
+        let (answer, thinking) = parted(all.clone());
+        assert_eq!(answer, expected, "{server}");
+        // The thought is one item, shown as it comes and whole before the
+        // answer's first item.
+        let whole = thought.concat();
+        let mut shown = vec![r#"added thought """#.to_string()];
+        shown.extend(thought.iter().map(|part| format!("thinking {part:?}")));
+        shown.push(format!("done thought {whole:?}"));
+        assert_eq!(thinking, shown, "{server}");
+        assert_eq!(all[1..=shown.len()], shown, "{server}: {all:?}");
     }
 }
 
@@ -379,11 +416,168 @@ async fn the_llama_cpp_stream_is_told_in_this_order() {
         told(LLAMA_CPP).await,
         [
             "created",
+            r#"added thought """#,
+            r#"thinking "I should read""#,
+            r#"thinking " the file first.""#,
+            r#"done thought "I should read the file first.""#,
             r#"added call Zx81kq0MPTbGvqVfT2CZ7aJ0wLaPnSkG read {"path":"a.txt"}"#,
             r#"done call Zx81kq0MPTbGvqVfT2CZ7aJ0wLaPnSkG read {"path":"a.txt"}"#,
             "completed Some((812, 41, 853, 0, 0))",
         ]
     );
+}
+
+#[tokio::test]
+async fn a_thought_ends_where_the_text_starts() {
+    assert_eq!(
+        told(OLLAMA).await,
+        [
+            "created",
+            r#"added thought """#,
+            r#"thinking "The answer""#,
+            r#"thinking " is short.""#,
+            r#"done thought "The answer is short.""#,
+            r#"added message """#,
+            r#"text "It is""#,
+            r#"text " 42.""#,
+            r#"done message "It is 42.""#,
+            "completed Some((26, 58, 84, 0, 0))",
+        ]
+    );
+    // Both names in one delta are one thought, as vLLM sent them for a while.
+    // One that comes after the text began is neither shown nor kept.
+    let body = format!(
+        "{}{}{}{}{DONE}",
+        event(json!({"reasoning":"Hm.","reasoning_content":"Hm."}), None),
+        event(json!({"content":"Yes","reasoning":" More."}), None),
+        event(json!({"reasoning_content":"LATE"}), None),
+        event(json!({"content":"."}), Some("stop")),
+    );
+    assert_eq!(
+        told(&body).await,
+        [
+            "created",
+            r#"added thought """#,
+            r#"thinking "Hm.""#,
+            r#"thinking " More.""#,
+            r#"done thought "Hm. More.""#,
+            r#"added message """#,
+            r#"text "Yes""#,
+            r#"text ".""#,
+            r#"done message "Yes.""#,
+            "completed None",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_saved_thought_is_plain_text_under_the_group_of_its_answer() {
+    let body = format!(
+        "{}{}{DONE}",
+        event(json!({"reasoning":"Hm."}), None),
+        event(json!({"content":"Yes."}), Some("stop")),
+    );
+    let events = spawn_stream(
+        response(body.as_bytes(), 9),
+        Duration::from_secs(2),
+        release,
+    )
+    .collect::<Vec<_>>()
+    .await;
+    let done = events
+        .iter()
+        .filter_map(|event| match event {
+            Ok(ResponseEvent::OutputItemDone(item)) => Some(item),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [thought, message] = done.as_slice() else {
+        panic!("{events:?}");
+    };
+    let group = message.id().unwrap().strip_prefix("msg_chat_").unwrap();
+    // What Core's Chat history leaves out of every request: a thought with
+    // nothing sealed in it. It reads back from the session file as it was.
+    let saved = serde_json::to_value(thought).unwrap();
+    assert_eq!(saved["type"], "reasoning");
+    assert_eq!(saved["id"], format!("rs_chat_{group}"));
+    assert_eq!(
+        saved["summary"],
+        json!([{"type":"summary_text","text":"Hm."}])
+    );
+    assert!(saved.get("encrypted_content").is_none_or(Value::is_null));
+    assert!(saved.get("content").is_none_or(Value::is_null));
+    assert_eq!(
+        &serde_json::from_value::<ResponseItem>(saved).unwrap(),
+        *thought
+    );
+}
+
+#[tokio::test]
+async fn a_thought_of_a_failed_answer_releases_nothing() {
+    let thinking = event(json!({"reasoning_content":"Hm."}), None);
+    let call = json!({"index":0,"id":"a","function":{"name":"one","arguments":"{}"}});
+    let calls = event(json!({"tool_calls":[call]}), Some("tool_calls"));
+    // The batch check refused the calls: the thought before them is never whole.
+    for width in [1, 7, 4096] {
+        let body = format!("{thinking}{calls}{DONE}");
+        let events = spawn_stream(
+            response(body.as_bytes(), width),
+            Duration::from_secs(2),
+            |_, _| {
+                Err(ApiError::InvalidRequest {
+                    message: "refused".into(),
+                })
+            },
+        )
+        .collect::<Vec<_>>()
+        .await;
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    Ok(ResponseEvent::Created { .. }),
+                    Ok(ResponseEvent::OutputItemAdded(
+                        ResponseItem::Reasoning { .. }
+                    )),
+                    Ok(ResponseEvent::ReasoningSummaryDelta { .. }),
+                    Err(ApiError::InvalidRequest { .. })
+                ]
+            ),
+            "{events:?}"
+        );
+    }
+    // The same for a stream that never ends, and for calls without `[DONE]`.
+    final_error(&thinking).await;
+    final_error(&format!("{thinking}{calls}")).await;
+    // Text closed the thought before the stream broke. The thought is whole,
+    // and nothing of the answer is: no message, no call, no completion.
+    let broken = format!("{thinking}{}", event(json!({"content":"So"}), None));
+    assert_eq!(
+        told(&broken).await,
+        [
+            "created",
+            r#"added thought """#,
+            r#"thinking "Hm.""#,
+            r#"done thought "Hm.""#,
+            r#"added message """#,
+            r#"text "So""#,
+            "failed Chat Completions: EOF before [DONE]",
+        ]
+    );
+}
+
+#[test]
+fn a_context_error_after_thinking_is_not_retried() {
+    // The person has read the thought, so this is an error after output.
+    let error = r#"{"error":{"code":"context_length_exceeded"}}"#;
+    let mut answer = Answer::default();
+    answer
+        .push(r#"{"choices":[{"index":0,"delta":{"reasoning":"Hm."}}]}"#)
+        .unwrap();
+    assert!(matches!(
+        answer.push(error),
+        Err(ApiError::ResponseIncomplete(_))
+    ));
 }
 
 #[tokio::test]
