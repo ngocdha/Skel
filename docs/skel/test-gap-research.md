@@ -105,6 +105,8 @@ check that their own credential paths are unreadable
 ([skel/src/config.rs:789-831](../../codex-rs/skel/src/config.rs#L789)).
 Add the resolved `CODEX_HOME` as a read-only carve-out of any writable root,
 or refuse to start when the policy can write it.
+Since 27 December 2026 sandboxed commands cannot read these files either
+([guide](README.md#run-the-host)).
 
 ### 2. Moving a file onto itself deletes it
 

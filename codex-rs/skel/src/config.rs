@@ -127,6 +127,59 @@ pub(crate) const CREDENTIALS: [&str; 10] = [
     "CLAUDE_CODE_OAUTH_TOKEN_FILE",
 ];
 
+/// What in the home only Skel reads: keys and logins first, then what sessions said. A command
+/// in a sandbox reads none of it, since its output goes to the model in use and into the saved
+/// session. Commands do read `skel-output`, `shell_snapshots` and `tmp`, and may read the
+/// settings.
+const PRIVATE: [&str; 14] = [
+    ".env",
+    "auth.json",
+    "chatgpt-auth",
+    ".credentials.json",
+    "secrets",
+    // It can hold an address with a password in it.
+    "environments.toml",
+    "sessions",
+    "archived_sessions",
+    "session_index.jsonl",
+    "prompts.jsonl",
+    "history.jsonl",
+    "detached",
+    "log",
+    "memories",
+];
+/// Claude Code's login, from the user's own home. The `claude` profile runs on it.
+const CLAUDE_LOGIN: [&str; 2] = [".claude/.credentials.json", ".claude.json"];
+
+/// The files and folders no sandboxed command reads, as they are now: [`PRIVATE`], copies of the
+/// key file and the databases in each spelling of the home, and Claude Code's login under `user`.
+pub(crate) fn private_paths(homes: &[PathBuf], user: Option<&Path>) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for home in homes {
+        paths.extend(PRIVATE.iter().map(|name| home.join(name)));
+        // The names of databases change with the version, and each has files beside it. An editor
+        // or a person leaves copies such as `.env~` and `.env.old`.
+        let others = std::fs::read_dir(home).into_iter().flatten().flatten();
+        paths.extend(
+            others
+                .filter(|entry| {
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    name.contains(".sqlite") || (name.starts_with(".env") && name != ".env")
+                })
+                .map(|entry| entry.path()),
+        );
+    }
+    if let Some(user) = user {
+        paths.extend(CLAUDE_LOGIN.iter().map(|name| user.join(name)));
+    }
+    let claude = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+    if let Some(dir) = claude.filter(|dir| dir.is_absolute()) {
+        paths.extend([".credentials.json", ".claude.json"].map(|name| dir.join(name)));
+    }
+    paths
+}
+
 const STATELESS_DISABLED: &[Feature] = &[
     Feature::IncrementalTools,
     Feature::IncrementalToolsLegacy,
@@ -292,7 +345,15 @@ pub fn isolate_home() -> anyhow::Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| user.join(".skel"));
     ensure!(home.is_absolute(), "SKEL_HOME must be absolute");
+    let given = home.clone();
     let home = create_home(&home, &user.join(".codex"))?;
+    // Every sandbox this process starts hides them, on any profile. Both spellings of the home
+    // count: a link to it is another name for the same files.
+    let mut homes = vec![home.clone()];
+    if given != home {
+        homes.push(given);
+    }
+    codex_sandboxing::keep_private(move || private_paths(&homes, Some(&user)));
     // SAFETY: main is still single-threaded. Child helpers inherit both paths.
     unsafe {
         std::env::set_var("CODEX_HOME", &home);
@@ -2501,20 +2562,76 @@ base_url = "http://127.0.0.1:9999/v1"
         Ok(())
     }
 
-    #[tokio::test]
-    async fn commands_cannot_write_a_home_inside_a_writable_root() -> anyhow::Result<()> {
-        let temp = tempfile::tempdir()?;
-        let cwd = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+    /// What commands need in the home, and what they may see of it.
+    const READABLE: [&str; 5] = [
+        "",
+        "test.config.toml",
+        "tmp/arg0-macos/codex-arg0x/apply_patch",
+        "shell_snapshots/x.sh",
+        "skel-output/t/x.txt",
+    ];
+    /// What only Skel reads there.
+    const UNREADABLE: [&str; 15] = [
+        ".env",
+        ".env.old",
+        "auth.json",
+        "chatgpt-auth",
+        "chatgpt-auth/siwc.json",
+        ".credentials.json",
+        "secrets/gateway_oauth.json",
+        "sessions/2026/12/27/x.jsonl",
+        "session_index.jsonl",
+        "prompts.jsonl",
+        "state_5.sqlite",
+        "state_5.sqlite-wal",
+        "logs_2.sqlite",
+        "detached/x.log",
+        "environments.toml",
+    ];
+
+    /// A home in `cwd` with a profile for `sandbox`, and the files of both lists in it.
+    fn home_with_everything(
+        cwd: &AbsolutePathBuf,
+        sandbox: &str,
+    ) -> std::io::Result<AbsolutePathBuf> {
         let home = cwd.join(".skel");
         std::fs::create_dir(&home)?;
+        // The folder among them comes with the file in it.
+        let files = READABLE.iter().chain(&UNREADABLE);
+        for path in files.filter(|path| !["", "chatgpt-auth"].contains(path)) {
+            let path = home.as_path().join(path);
+            if let Some(folder) = path.parent() {
+                std::fs::create_dir_all(folder)?;
+            }
+            std::fs::write(&path, "x")?;
+        }
         std::fs::write(
             home.join("config.toml"),
             "[model_providers.fixture]\nname = 'fixture'\nbase_url = 'http://127.0.0.1:9999/v1'\n",
         )?;
         std::fs::write(
             home.join("test.config.toml"),
-            "model = 'fixture'\nmodel_provider = 'fixture'\nsandbox_mode = 'workspace-write'\n",
+            format!("model = 'fixture'\nmodel_provider = 'fixture'\nsandbox_mode = '{sandbox}'\n"),
         )?;
+        Ok(home)
+    }
+
+    /// The rules a command of `config` is started with in a sandbox.
+    fn launch_policy(
+        config: &codex_core_api::Config,
+        home: &AbsolutePathBuf,
+    ) -> FileSystemSandboxPolicy {
+        let mut policy = config.permissions.file_system_sandbox_policy();
+        let private = super::private_paths(&[home.to_path_buf()], None);
+        codex_sandboxing::deny_private(&mut policy, config.cwd.as_path(), &private);
+        policy
+    }
+
+    /// A sandboxed command writes nothing in the home and reads only what it needs there.
+    async fn check_home(sandbox: &str) -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cwd = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let home = home_with_everything(&cwd, sandbox)?;
         let config = Box::pin(load(
             home.clone(),
             "test".parse()?,
@@ -2523,29 +2640,89 @@ base_url = "http://127.0.0.1:9999/v1"
             Some(cwd.to_path_buf()),
         ))
         .await?;
-        let policy = config.permissions.file_system_sandbox_policy();
-        assert!(policy.can_write_local_path_with_cwd(cwd.join("src.rs").as_path(), cwd.as_path()));
-        for path in [
-            "",
-            "test.config.toml",
-            ".env",
-            "sessions/x.jsonl",
-            "tmp/arg0-macos/codex-arg0x/apply_patch",
-            "shell_snapshots/x.sh",
-            "skel-output/t/x.txt",
-        ] {
-            let path = if path.is_empty() {
-                home.clone()
-            } else {
-                home.join(path)
-            };
+        // The profile itself names no private file: approvals and resume go by it.
+        let profile = config.permissions.file_system_sandbox_policy();
+        assert!(!profile.has_denied_read_restrictions(), "{sandbox}");
+        let policy = launch_policy(&config, &home);
+        let at = |path: &str| match path {
+            "" => home.clone(),
+            path => home.join(path),
+        };
+        assert_eq!(
+            policy.can_write_local_path_with_cwd(cwd.join("src.rs").as_path(), cwd.as_path()),
+            sandbox == "workspace-write"
+        );
+        for path in READABLE.iter().chain(&UNREADABLE) {
             assert!(
-                !policy.can_write_local_path_with_cwd(path.as_path(), cwd.as_path()),
-                "{} is writable",
-                path.display()
+                !policy.can_write_local_path_with_cwd(at(path).as_path(), cwd.as_path()),
+                "{sandbox}: {path} is writable"
             );
+        }
+        for (paths, readable) in [(&READABLE[..], true), (&UNREADABLE[..], false)] {
+            for path in paths {
+                assert_eq!(
+                    policy.can_read_local_path_with_cwd(at(path).as_path(), cwd.as_path()),
+                    readable,
+                    "{sandbox}: {path}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn commands_cannot_write_a_home_inside_a_writable_root() -> anyhow::Result<()> {
+        // The home is in the working directory, which this sandbox lets commands write.
+        check_home("workspace-write").await
+    }
+
+    #[tokio::test]
+    async fn read_only_commands_cannot_read_keys_logins_or_sessions() -> anyhow::Result<()> {
+        check_home("read-only").await
+    }
+
+    #[tokio::test]
+    async fn a_profile_with_the_whole_disk_keeps_the_whole_disk() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let cwd = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let home = home_with_everything(&cwd, "danger-full-access")?;
+        let config = Box::pin(load(
+            home.clone(),
+            "test".parse()?,
+            Arg0DispatchPaths::default(),
+            true,
+            Some(cwd.to_path_buf()),
+        ))
+        .await?;
+        let policy = launch_policy(&config, &home);
+        assert_eq!(policy, config.permissions.file_system_sandbox_policy());
+        for path in UNREADABLE {
+            let path = home.join(path);
             assert!(policy.can_read_local_path_with_cwd(path.as_path(), cwd.as_path()));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn private_files_are_named_in_every_spelling_of_the_home() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let (home, link, user) = (root.join("home"), root.join("link"), root.join("user"));
+        std::fs::create_dir(&home)?;
+        std::fs::write(home.join("state_9.sqlite-wal"), "x")?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&home, &link)?;
+        let paths = super::private_paths(&[home.clone(), link.clone()], Some(&user));
+        for home in [&home, &link] {
+            // A file that is not there yet is named too. The sandbox decides what to do with it.
+            for name in [".env", "chatgpt-auth", "auth.json", "sessions"] {
+                assert!(paths.contains(&home.join(name)), "{name}");
+            }
+            assert!(!paths.contains(&home.join("skel-output")));
+        }
+        assert!(paths.contains(&home.join("state_9.sqlite-wal")));
+        assert!(paths.contains(&user.join(".claude/.credentials.json")));
+        assert!(paths.contains(&user.join(".claude.json")));
         Ok(())
     }
 

@@ -454,8 +454,13 @@ fn helper_rebinds_temporary_directory_and_workspace_grants() -> anyhow::Result<(
             .command
             .env
             .insert("TMPDIR".into(), scratch.inferred_native_path_string());
-        let resolved =
-            super::PreparedLaunchPolicy::resolve(permissions.clone(), &request, &operation, &[])?;
+        let resolved = super::PreparedLaunchPolicy::resolve(
+            permissions.clone(),
+            &request,
+            &operation,
+            &[],
+            &[],
+        )?;
         assert_eq!(
             resolved.permissions,
             profile(vec![
@@ -1247,6 +1252,7 @@ fn windows_file_system_wrapper_materializes_inner_helper() {
         permissions.clone(),
         &request,
         &SandboxManager::for_file_system_helpers().operation,
+        &[],
         &[],
     )
     .expect("resolve helper policy");

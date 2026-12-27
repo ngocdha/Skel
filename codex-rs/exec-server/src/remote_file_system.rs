@@ -115,7 +115,7 @@ impl RemoteFileSystem {
             .fs_read_file(FsReadFileParams {
                 path: path.clone(),
                 follow_symlinks: (!options.follow_symlinks).then_some(false),
-                sandbox: read_sandbox(&client, path, sandbox).await?.cloned(),
+                sandbox: contents_sandbox(&client, path, sandbox).await?.cloned(),
             })
             .await
             .map_err(map_remote_error)?;
@@ -134,7 +134,7 @@ impl RemoteFileSystem {
     ) -> FileSystemResult<FileSystemReadStream> {
         trace!("remote fs read_file_stream");
         let client = self.client.get().await.map_err(map_remote_error)?;
-        let sandbox = read_sandbox(&client, path, sandbox).await?;
+        let sandbox = contents_sandbox(&client, path, sandbox).await?;
         let registration = FileRegistration::open(client, path, FsOpenMode::Read, sandbox).await?;
         Ok(file_stream::read(registration))
     }
@@ -631,6 +631,22 @@ impl Drop for FileRegistration {
             });
         }
     }
+}
+
+// The executor keeps its own keys and logins from a caller that may not write its whole disk, so
+// a request for the contents of a file names that policy even when it may read everything. An
+// older executor then reads in its sandbox, as it runs the commands of the same policy.
+async fn contents_sandbox<'a>(
+    client: &ExecServerClient,
+    path: &PathUri,
+    sandbox: Option<&'a FileSystemSandboxContext>,
+) -> FileSystemResult<Option<&'a FileSystemSandboxContext>> {
+    if sandbox.is_some_and(|sandbox| {
+        !sandbox.should_read_from_sandbox() && sandbox.should_write_into_sandbox()
+    }) {
+        return Ok(sandbox);
+    }
+    read_sandbox(client, path, sandbox).await
 }
 
 // Older executors sandbox any supplied policy. Omit unrestricted read policies only when

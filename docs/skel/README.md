@@ -36,7 +36,37 @@ the home, for example when Skel runs from `~` or the home sits under `/tmp`,
 Skel keeps the home read-only to commands, as Codex does for `.codex`. A
 profile that lists the home or a folder in it as writable is refused, and so
 is a sandboxed run that starts in one. Threads saved
-before this change in such a setup no longer match their recorded route. To use a running local Responses server
+before this change in such a setup no longer match their recorded route.
+
+**Keys, logins and other sessions stay with Skel.** What a command prints goes
+to the model in use and into the saved session. So a command in the sandbox
+and the model's `read` and `apply_patch` cannot read these in the home, by any
+name of it:
+
+- the key file `.env` and its copies such as `.env.old`, the logins `auth.json`,
+  `chatgpt-auth`, `secrets` and `.credentials.json`, and `environments.toml`
+- what sessions said: `sessions`, `archived_sessions`, `session_index.jsonl`,
+  `prompts.jsonl`, `history.jsonl`, `detached`, `log`, `memories` and the
+  `*.sqlite*` databases
+
+Claude Code's login in `~/.claude/.credentials.json` and `~/.claude.json` is
+kept the same way. Skel itself reads all of them as before, and commands still
+read the settings, `skel-output`, `shell_snapshots` and `tmp`. An `AGENTS.md`
+that is a link to one of these files is skipped with a warning. The limits:
+
+- A profile that gives commands the whole disk, such as `danger-full-access`,
+  still gives the whole disk. A command you approve to run outside the sandbox
+  has your own rights.
+- Only the file is kept. The variables in `.env` are passed on to commands,
+  except the key of the profile in use and the key names Skel knows.
+- On Linux a single file is hidden from the commands that start while it is
+  there. One already running can read a file that was made or replaced since,
+  such as an `.env` you just saved or a Claude Code login that was renewed.
+  Folders such as `chatgpt-auth` stay hidden from it.
+- With [another machine for commands](#run-commands-on-another-machine), the
+  Skel there keeps its own home this way. This machine's files are not there.
+
+To use a running local Responses server
 with direct tool calls, put its provider in `$SKEL_HOME/config.toml`.
 
 ```toml
@@ -511,7 +541,8 @@ runs twice and no prompt is sent twice.
   in on its own, since a shared one would not notice a dead network.
 - **Keys.** A command over SSH does not read your interactive shell's files, so
   `export DEEPSEEK_API_KEY=…` in `.bashrc` may not count. Put the
-  variable in `SKEL_HOME/.env` there.
+  variable in `SKEL_HOME/.env` there. Sandboxed commands
+  [cannot read that file](#run-the-host).
 - **Finding Skel.** It is looked for in `PATH`, `~/.local/bin`, `~/.cargo/bin`,
   `/opt/homebrew/bin` and `/usr/local/bin`. Skel is never installed or updated
   there, and nothing is copied.
