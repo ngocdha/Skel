@@ -74,8 +74,8 @@ default_profile = "device-responses"
 ```
 
 The default counts only in `$SKEL_HOME/config.toml`, never in a profile's or a
-project's file. The `claude` and `chatgpt` profiles still need their
-`--verified-…` option on every run, however the profile was chosen.
+project's file. Every Claude and ChatGPT profile, whatever its name, still needs
+its `--verified-…` option on every run, however the profile was chosen.
 [Over SSH](#work-on-another-machine) the other machine chooses by the same
 rules. The desktop window always names the profile shown in its form.
 

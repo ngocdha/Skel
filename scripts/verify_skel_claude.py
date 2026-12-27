@@ -323,7 +323,7 @@ def versions(binary, root):
     done = run("--json", "resume", thread, step("AGAIN-35"))
     require(
         done.returncode == 1
-        and "Changed: server address." in done.stderr
+        and "Changed: server address (was " in done.stderr
         and before == (started.read_text(), path.read_text()),
         "another address",
         done.stderr,
@@ -385,7 +385,7 @@ def names(binary, root):
 
     def unattended(*arguments, profile="sonnet", more=None):
         return subprocess.run(
-            [binary, "--profile", profile, *arguments],
+            [binary, *(["--profile", profile] if profile else []), *arguments],
             cwd=cwd,
             env={**env, **(more or {})},
             input="",
@@ -440,6 +440,27 @@ def names(binary, root):
     refused("resume, unattended", "resume", thread, step, terminal=False)
     refused("detachable", "--detachable")
     refused("detachable, resume", "--detachable", "resume", thread)
+    # Neither the session's record nor the person's default says it for them.
+    shared = home / "config.toml"
+    before = shared.read_text()
+    unnamed = {"profile": None}
+    for way, default, arguments in (
+        ("default", '[skel]\ndefault_profile = "sonnet"\n', ()),
+        ("record", "", ("resume", thread)),
+        ("record of the latest", "", ("resume",)),
+    ):
+        shared.write_text(before + default)
+        refused(f"{way}, no name", *arguments, **unnamed)
+        refused(f"{way}, no name, detachable", "--detachable", *arguments, **unnamed)
+        if arguments != ("resume",):
+            more = (*(arguments or ("exec",)), step)
+            refused(f"{way}, unattended", *more, terminal=False, **unnamed)
+        begins(f"{way}, no name", *arguments, **unnamed)
+    shared.write_text(before)
+    own.rename(home / "sonnet.aside")
+    refused("only, no name", **unnamed)
+    begins("only, no name", **unnamed)
+    (home / "sonnet.aside").rename(own)
     # `skel sessions` tells it of the profile, by the session's provider.
     listed = unattended("sessions", profile="sonnet").stdout
     require(f"sonnet also needs {FLAG}" in listed, "sessions", listed)
