@@ -618,9 +618,12 @@ pub async fn load(
                 "configuration redirects the selected profile",
             ));
         }
-        // A project's own output limit is cut below, so it is no reason to stop.
+        // A project's own output limit is cut below, so what is left of it is what has to fit.
         let mut resolved = resolved.clone();
-        resolved.tool_output_token_limit = base.tool_output_token_limit;
+        resolved.tool_output_token_limit = held_output(
+            resolved.tool_output_token_limit,
+            base.tool_output_token_limit,
+        );
         route
             .validate_settings(&resolved)
             .map_err(std::io::Error::other)
@@ -1252,14 +1255,20 @@ fn refuse_project_permissions(
     )
 }
 
-/// Hold a project's `tool_output_token_limit` to `own`, the person's, or to
-/// [`PROJECT_OUTPUT_TOKENS`] if they set none. A larger one costs money with every request.
+/// What counts of a `tool_output_token_limit` that a project may have set: up to `own`, the
+/// person's, or up to [`PROJECT_OUTPUT_TOKENS`] if they set none. A larger one costs money with
+/// every request.
+fn held_output(limit: Option<usize>, own: Option<usize>) -> Option<usize> {
+    limit.map(|limit| limit.min(own.unwrap_or(PROJECT_OUTPUT_TOKENS)))
+}
+
+/// Hold a project's `tool_output_token_limit` to [`held_output`], and say so.
 fn cut_project_output(config: &mut Config, own: Option<usize>) {
-    let most = own.unwrap_or(PROJECT_OUTPUT_TOKENS);
-    if let Some(limit) = config.tool_output_token_limit
+    let held = held_output(config.tool_output_token_limit, own);
+    if let (Some(limit), Some(most)) = (config.tool_output_token_limit, held)
         && limit > most
     {
-        config.tool_output_token_limit = Some(most);
+        config.tool_output_token_limit = held;
         config.startup_warnings.push(format!(
             "this project's tool_output_token_limit of {limit} was cut to {most}. \
              Only your own settings, in the Skel home, can raise it"
@@ -2217,6 +2226,36 @@ base_url = "http://127.0.0.1:9999/v1"
                 }
                 let config = load().await?;
                 assert_eq!(config.tool_output_token_limit, own, "{profile}");
+            }
+        }
+        // Claude's route looks at what counts in the end, so a project's smaller one still starts
+        // where your own is more than it takes.
+        std::fs::write(
+            home.join("claude.config.toml"),
+            format!("tool_output_token_limit = 150000\n{claude}"),
+        )?;
+        for (project, expected) in [(5_000, Some(5_000)), (200_000, None)] {
+            std::fs::write(
+                sub.join(".codex/config.toml"),
+                format!("tool_output_token_limit = {project}\n"),
+            )?;
+            let result = Box::pin(load(
+                home.clone(),
+                "claude".parse()?,
+                Arg0DispatchPaths::default(),
+                true,
+                Some(sub.to_path_buf()),
+            ))
+            .await;
+            match (result, expected) {
+                (Ok(config), Some(_)) => assert_eq!(config.tool_output_token_limit, expected),
+                (Err(error), None) => {
+                    assert!(
+                        format!("{error:#}").contains("to 100000 or less"),
+                        "{error:#}"
+                    );
+                }
+                (result, _) => panic!("{project}: {:?}", result.map(|_| ())),
             }
         }
         Ok(())
