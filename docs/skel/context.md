@@ -128,7 +128,8 @@ On an automatic pass Skel adds three extras to the fallback's summary view, its
 masked view or a checkpoint's view. They are added all together, and only if
 the view with them is at or under half of the trigger. A checkpoint also counts
 what the server reported beyond Skel's estimate. So an extra never ends a pass,
-rejects a checkpoint, cuts a result or brings the next compaction closer.
+rejects a checkpoint or cuts a result, and a view with extras is never over the
+low-water mark.
 
 - **Earlier summaries.** Fallback summaries and accepted `checkpoint` calls
   stay in place, newest first, within 16,000 tokens or a sixteenth of the
