@@ -8,7 +8,8 @@
 > around calls. It reports empty answers and denials, and validates its home
 > before creating it. Qualification compares file types and executable bits.
 > The text and [results](code-audit-results.txt) below describe the original
-> baseline. Finding 10 was fixed on 27 December. Findings 5 and 6 remain open.
+> baseline. [Finding 5](test-gap-research.md#11-chat-still-depends-on-how-http-splits-the-body) was fixed on 20 December and finding 10 on
+> 27 December. Finding 6 remains open.
 
 **Pause unattended writes on device Responses and Chat until findings 1–3 are fixed.** A persistent
 Responses session executed a command after the provider explicitly reported
@@ -273,6 +274,8 @@ the findings. Compare the marker, request count, terminal event and replayed
 values with the [captured run](code-audit-results.txt). The second command
 runs the repository's own assertions. Both use disposable homes and synthetic
 providers. The marker command writes a single file inside the fixture.
+On 27 December 2026 the script lost an argument that `exec_command` no longer
+takes, so its two valid cases write the marker again on current builds.
 All deliberate checkpoint edits affect only disposable rollouts.
 
 I reviewed the Skel changes relative to `e783d554bf` and followed their
