@@ -937,23 +937,40 @@ def check_with_binary(case, binary, manifest, base):
             expect(result["forwarded"] == 0, f"{result['forwarded']} requests")
         return "2 attempts skipped, 0 requests"
 
-    def interrupted():
-        # Ctrl-C reaches the runner while the provider is still answering:
-        # the signal is sent once the planted model holds a request back.
-        main = threading.main_thread().ident
+    def interrupted(number, background=False):
+        # Ctrl-C or `kill` reaches the runner while the provider is still
+        # answering: the signal is sent once the planted model holds a
+        # request back. A shell starts a background job with SIGINT ignored,
+        # which `background` imitates.
+        def check():
+            main = threading.main_thread().ident
 
-        def press(model):
-            if model.asleep.wait(60):
-                signal.pthread_kill(main, signal.SIGINT)
+            def press(model):
+                if model.asleep.wait(60):
+                    signal.pthread_kill(main, number)
 
-        with planted() as model:
-            threading.Thread(target=press, args=(model,), daemon=True).start()
+            started_with = signal.getsignal(signal.SIGINT)
+            if background:
+                signal.signal(signal.SIGINT, signal.SIG_IGN)
             try:
-                result = go(
-                    model, [repair, localise], [("run", "printf one"), ("sleep", None)]
+                with planted() as model:
+                    threading.Thread(target=press, args=(model,), daemon=True).start()
+                    try:
+                        result = go(
+                            model,
+                            [repair, localise],
+                            [("run", "printf one"), ("sleep", None)],
+                        )
+                    except KeyboardInterrupt:
+                        raise RuntimeError("the signal ended the runner") from None
+                expect(
+                    signal.getsignal(signal.SIGINT)
+                    == (signal.SIG_IGN if background else started_with),
+                    "the runner did not put the handler back",
                 )
-            except KeyboardInterrupt:
-                raise RuntimeError("the interrupt ended the runner") from None
+            finally:
+                if started_with is not None:
+                    signal.signal(signal.SIGINT, started_with)
             end = json.loads(result["ledger"].splitlines()[-1])
             expect(end["record"] == "end" and end["halted"] == "interrupted", end)
             expect(
@@ -961,7 +978,33 @@ def check_with_binary(case, binary, manifest, base):
             )
             expect(end["spend_usd"] > 0, "the spend of the stopped attempt is lost")
             expect(end["elapsed_s"] < GRACE, "the agent was not stopped at once")
-        return f"the run ended as interrupted with ${end['spend_usd']:.4f} on record"
+            return f"the run ended as interrupted with ${end['spend_usd']:.4f} on record"
+
+        return check
+
+    def interrupted_between():
+        # The signal comes while no agent runs, just before the second
+        # attempt would start. That attempt must not start.
+        calls = []
+
+        def steps(arm_, task, repetition, round_):
+            calls.append(task["id"])
+            if len(calls) == 2:
+                signal.raise_signal(signal.SIGINT)
+            return [("say", "done")]
+
+        with planted() as model:
+            try:
+                result = go(model, [localise, repair], steps)
+            except KeyboardInterrupt:
+                raise RuntimeError("the signal ended the runner") from None
+            expect(result["halted"] == "interrupted", result["halted"])
+            expect(
+                result["attempts"] == 1 and result["skipped"] == 1,
+                f"{result['attempts']} attempts, {result['skipped']} skipped",
+            )
+            expect(result["forwarded"] == 1, f"{result['forwarded']} requests")
+        return "1 attempt kept, the second never started"
 
     class Refusing(Tunnel):
         def do_POST(self):
@@ -1144,7 +1187,16 @@ def check_with_binary(case, binary, manifest, base):
     case("rerun: repeated environment failures halt the run", streak)
     case("ceiling a: the third request is refused before it leaves", ceiling)
     case("ceiling: the time ceiling skips what cannot finish", time_ceiling)
-    case("ceiling: an interrupted runner still records what was spent", interrupted)
+    case(
+        "ceiling: an interrupted runner still records what was spent",
+        interrupted(signal.SIGINT),
+    )
+    case(
+        "ceiling: so does one started in the background, where Ctrl-C is ignored",
+        interrupted(signal.SIGINT, background=True),
+    )
+    case("ceiling: and one that is ended with `kill`", interrupted(signal.SIGTERM))
+    case("ceiling: a signal between two attempts starts no other", interrupted_between)
     case("records: the final record and thread.started say the cause", records)
     case("live checks: a timed-out stage reports its spend", live_stages)
 
