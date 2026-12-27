@@ -1014,9 +1014,11 @@ mod tests {
                 home: folder.path().into(),
                 stopped: mpsc::unbounded_channel().0,
             };
+            // A name without a prefix: macOS takes 103 bytes for the whole path, and its folder for
+            // temporary files is long.
             let sockets = Sockets {
                 folder: folder.path().into(),
-                prefix: "skel-".into(),
+                prefix: String::new(),
             };
             Self {
                 ui,
