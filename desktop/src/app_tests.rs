@@ -2056,3 +2056,37 @@ fn the_list_of_keys_can_be_read_to_its_end_in_a_low_window() {
         assert_eq!(w.written(), if asks { "" } else { "?" });
     }
 }
+
+#[test]
+fn a_session_that_goes_on_has_the_keys_on_what_it_needs() {
+    let mut rt = runtime(WIDE_ENOUGH);
+    let ready = Known::Is(Standing::Ready {
+        labels: vec!["you".into()],
+    });
+    let saved = Listed {
+        id: "s".into(),
+        asked: "earlier".into(),
+        profile: Some("claude".into()),
+        folder: "/".into(),
+        used: 0,
+        busy: false,
+    };
+    rt.update(move |app, tx| {
+        app.resume(saved, tx);
+        // What an engine would have told since then.
+        app.known = Known::Is(Home {
+            profiles: vec![profile("claude", Confirms::TeamCredits)],
+            ..Home::default()
+        });
+        app.standings.insert("claude".into(), ready);
+    });
+    let mut w = Window {
+        rt,
+        asked: mpsc::channel().1,
+        says: mpsc::channel().0,
+    };
+    w.waits(0.2);
+    assert!(w.shows("confirm"));
+    w.key(Key::Enter);
+    assert!(w.rt.state.form.confirmed.is_some());
+}
