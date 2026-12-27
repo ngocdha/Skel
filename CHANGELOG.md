@@ -71,6 +71,9 @@
 - With someone at the screen, the model is told to request approval for a command that the sandbox
   blocks, such as one that needs the network, and not to say that it cannot be done.
 
+- **Building or installing Skel from source fetches about 42 MB less.** Cargo cloned a Bazel
+  repository that only a test helper used. The helper's Bazel half and that dependency are gone.
+  Skel itself is unchanged.
 - **Claude: a missing usage page no longer stops a message.** Claude Code often has none, and
   Skel took that for credits that might be on. It still sends nothing when the page shows credits,
   and ends the turn when an answer was paid with them. After that, or another billing failure, it
