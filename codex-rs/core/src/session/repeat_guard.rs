@@ -69,7 +69,7 @@ pub(crate) struct TurnGuard(Option<Arc<Mutex<RepeatGuard>>>);
 /// A call that runs, until the guard is told its answer.
 pub(crate) struct Watched {
     call: String,
-    patches: bool,
+    waits: bool,
 }
 
 impl TurnGuard {
@@ -89,17 +89,17 @@ impl TurnGuard {
     /// Asks before `call` runs. `digest` is the same for the same tool with the same
     /// arguments. The answer is why the call is not run, or what [`Self::answered`] takes.
     pub(crate) fn asked(&self, call: &ToolCall, digest: &str) -> Result<Option<Watched>, String> {
-        let Some(mut guard) = self.guard().filter(|_| !waits_for_something(call)) else {
+        let Some(mut guard) = self.guard() else {
             return Ok(None);
         };
-        guard.in_step.0 += 1;
         if let Some(refusal) = guard.refuse(digest) {
+            guard.in_step.0 += 1;
             guard.in_step.1 += 1;
             return Err(refusal);
         }
         Ok(Some(Watched {
             call: digest.to_owned(),
-            patches: call.tool_name.name == "apply_patch",
+            waits: waits_for_something(call),
         }))
     }
 
@@ -117,10 +117,12 @@ impl TurnGuard {
             | ResponseItem::CustomToolCallOutput { output, .. } => output.success == Some(false),
             _ => true,
         };
-        if watched.patches && !failed && !not_run {
-            guard.changed();
+        // Waiting takes as many calls as it takes. A call that failed or did not run has not
+        // waited, whatever its name. A command that ran is no failure, whatever its exit code.
+        if watched.waits && !failed && !not_run {
             return None;
         }
+        guard.in_step.0 += 1;
         guard.note(watched.call, item)
     }
 
@@ -182,11 +184,6 @@ impl RepeatGuard {
         ))
     }
 
-    /// The work changed, so the same call can now say something else.
-    pub(super) fn changed(&mut self) {
-        self.made.clear();
-    }
-
     /// Notes a step of `calls`, of which `refused` were refused here. Whether the turn has to stop.
     pub(super) fn step(&mut self, calls: usize, refused: usize) -> bool {
         if refused == 0 {
@@ -222,7 +219,7 @@ impl RepeatGuard {
     }
 }
 
-/// Whether a call waits for something, which takes as many as it takes.
+/// Whether a call is there to wait for something.
 fn waits_for_something(call: &ToolCall) -> bool {
     match &call.payload {
         ToolPayload::Function { arguments } => {
@@ -238,14 +235,24 @@ fn waits(tool: &str, arguments: &str) -> bool {
         "exec_command" => {
             let arguments = serde_json::from_str::<serde_json::Value>(arguments);
             let command = arguments.as_ref().ok().and_then(|own| own["cmd"].as_str());
-            command.is_some_and(|command| {
-                command
-                    .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/')))
-                    .any(|word| word == "sleep")
-            })
+            command.is_some_and(sleeps)
         }
         _ => false,
     }
+}
+
+/// Whether a command line runs `sleep` with a number. The word alone can be anything, such as
+/// what `grep` looks for.
+fn sleeps(command: &str) -> bool {
+    static SLEEPS: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?m)(?:^|[;&|({`]|\b(?:do|then|else|if|elif|while|until|time)\s|\s-l?c\s+['"])\s*sleep\s+\.?\d"#,
+        )
+        .ok()
+    });
+    SLEEPS
+        .as_ref()
+        .is_some_and(|sleeps| sleeps.is_match(command))
 }
 
 /// A result without what differs each time: the number of the output, and how long things took.

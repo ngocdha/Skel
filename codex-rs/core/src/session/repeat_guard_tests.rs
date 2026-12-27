@@ -1,5 +1,6 @@
 use super::RepeatGuard;
 use super::fingerprint;
+use super::sleeps;
 use super::waits;
 use codex_protocol::models::ResponseItem;
 use pretty_assertions::assert_eq;
@@ -64,11 +65,27 @@ fn another_result_or_a_change_between_is_no_loop() {
         .collect();
     assert_eq!(made(&mut RepeatGuard::default(), &calls), ".".repeat(16));
 
+    // And after each patch that applied. Every patch is another one.
+    let patches: Vec<String> = (0..8).map(|n| format!("patch {n}")).collect();
+    let calls: Vec<_> = patches
+        .iter()
+        .flat_map(|patch| [("test", "failed"), ("test", "failed"), (patch, "applied")])
+        .collect();
+    assert_eq!(made(&mut RepeatGuard::default(), &calls), ".".repeat(24));
+}
+
+#[test]
+fn the_same_patch_that_keeps_applying_is_a_loop() {
+    let round = [("patch", "applied"), ("test", "failed")];
     let mut guard = RepeatGuard::default();
-    for _ in 0..8 {
-        assert_eq!(made(&mut guard, &[("test", "failed"); 2]), "..");
-        guard.changed();
-    }
+    assert_eq!(made(&mut guard, &round.repeat(6)), ".....wwwwwrr");
+    // With another result around it, it is none.
+    let results: Vec<String> = (0..6).map(|n| format!("{n} failed")).collect();
+    let calls: Vec<_> = results
+        .iter()
+        .flat_map(|result| [("patch", "applied"), ("test", result)])
+        .collect();
+    assert_eq!(made(&mut RepeatGuard::default(), &calls), ".".repeat(12));
 }
 
 #[test]
@@ -93,6 +110,32 @@ fn waiting_is_no_loop() {
         "exec_command",
         r#"{"cmd":"while true; do sleep 1; done"}"#
     ));
+    for command in [
+        "sleep 0.5",
+        "sleep .5; make",
+        "curl -f localhost\nsleep 2",
+        "make & sleep 1m",
+        "(sleep 5; cat log)",
+        "until curl -f localhost; do sleep 1; done",
+        "while sleep 5; do cat log; done",
+        "timeout 60 bash -c 'sleep 5; cat log'",
+        "bash -lc \"sleep 5\"",
+    ] {
+        assert!(sleeps(command), "{command}");
+    }
+    // The word is there, but nothing sleeps.
+    for command in [
+        "grep -rn sleep src",
+        "grep -rn 'sleep 5' src",
+        "cat docs/sleep.md",
+        "man sleep",
+        "echo sleep 5",
+        "sleep --help",
+        "nosleep 5",
+        "python3 sleep 5",
+    ] {
+        assert!(!sleeps(command), "{command}");
+    }
     assert!(!waits("exec_command", r#"{"cmd":"cat docs/sleep.md"}"#));
     assert!(!waits("exec_command", r#"{"cmd":"tr"#));
     assert!(!waits("read", r#"{"path":"sleep"}"#));

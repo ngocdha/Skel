@@ -719,8 +719,11 @@ make its result another one.
   with little else between them, the turn ends. Say what the model should do
   instead, or ask it to go on.
 
-A patch that was applied starts the count again. `wait_command` and commands
-with `sleep` do not count, so waiting for a server or for CI is no loop.
+A different patch starts the count again. The same patch, applied over and over
+with the same results around it, is a loop. `wait_command` and commands that run
+`sleep` with a number do not count, so waiting for a server or for CI is no loop.
+They do count when they failed before they waited, as with a process that does not
+exist.
 The guard also covers `--ephemeral` sessions and `--codex-defaults`. The
 limits are [Plank's](https://github.com/aovestdipaperino/plank/blob/main/docs/LOOP-FINDINGS.md),
 found with recorded loops of other models. They have no setting.

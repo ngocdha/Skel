@@ -227,6 +227,7 @@ async fn invalid_call_arguments_are_refused_instead_of_ending_the_turn() {
 
 /// A tool for the guard against loops. `count` answers with a number that goes up, and every
 /// other one the same each time. `look` takes a while, so that a later call ends before it.
+/// Arguments with `bad` are rejected.
 struct Same(Arc<std::sync::atomic::AtomicUsize>, &'static str);
 
 impl codex_tools::ToolExecutor for Same {
@@ -245,8 +246,14 @@ impl codex_tools::ToolExecutor for Same {
         })
     }
 
-    fn handle<'a>(&'a self, _: codex_tools::ToolCall<'a>) -> codex_tools::ToolExecutorFuture<'a> {
+    fn handle<'a>(
+        &'a self,
+        call: codex_tools::ToolCall<'a>,
+    ) -> codex_tools::ToolExecutorFuture<'a> {
         Box::pin(async move {
+            if call.function_arguments()?.contains("bad") {
+                return Err(FunctionCallError::RespondToModel("rejected".into()));
+            }
             let ran = self.0.fetch_add(1, Ordering::AcqRel);
             if self.1 == "look" {
                 tokio::time::sleep(Duration::from_millis(30)).await;
@@ -407,6 +414,20 @@ async fn a_model_that_repeats_itself_is_warned_then_refused_then_stopped() {
         // Another result each time is no loop.
         let (answers, ended, ran) = repeated("count", 20, journal, true).await;
         assert_eq!((told(&answers), ended, ran), (".".repeat(20), None, 20));
+    }
+}
+
+/// A call that failed before it waited is no wait, whatever its name or its command.
+#[tokio::test]
+async fn a_wait_that_fails_again_and_again_is_a_loop() {
+    // The real tool, which does not take these arguments.
+    let rejected = r#"{"cmd":"sleep 0","yield_time_ms":"bad"}"#;
+    for journal in [true, false] {
+        for call in [("wait_command", r#"{"bad":1}"#), ("exec_command", rejected)] {
+            let (answers, ended, ran) = stepped(journal, true, &[&[call][..]; 20]).await;
+            assert_eq!(told(&answers), "..wwwrrr", "{journal} {call:?}");
+            assert_eq!((ran, ended.as_deref()), (0, Some(repeat_guard::STOPPED)));
+        }
     }
 }
 
