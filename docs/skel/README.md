@@ -1056,6 +1056,12 @@ opens, the idle timer applies to the incoming events. The default is
 five minutes. A retry starts a new timer. This setting does not limit
 the total duration of a turn.
 
+Skel holds a response until it is whole, on every route. The pieces of an
+answer, a thought or a patch are joined as they come, so a long answer is
+held like a short one. A response with more than 64 MiB of such text, or
+more than 65,535 other events, ends the turn with `Incomplete response returned`
+and is not requested again.
+
 Skel exposes `exec_command`, `wait_command`, `checkpoint`, `apply_patch`
 and [`read`](../../codex-rs/skel/src/read.rs). Both protocols use the same
 `read` handler. It opens a file under the turn’s filesystem permissions

@@ -2445,7 +2445,7 @@ following are the fork's conservative v1 rules for streaming Chat servers.
    omits a response ID. Never fabricate a missing tool ID. Track input, output
    and total counts separately. Cache and reasoning counts are subsets. Missing
    usage stays unknown. Never expose incomplete deltas as a successful answer.
-4. Preserve native Responses event handling. Audit [delivery buffering](codex-rs/core/src/client/response_delivery.rs#L67)
+4. Preserve native Responses event handling. Audit [delivery buffering](codex-rs/core/src/client/response_delivery.rs#L208)
    and [tool dispatch](codex-rs/core/src/session/turn.rs#L3772). For unproven
    endpoints use `responses.process_mode = "after_complete_response"` until tests
    establish safe overlap. Measure any latency cost. Keep HTTP and WebSocket

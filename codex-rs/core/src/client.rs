@@ -3252,9 +3252,7 @@ where
             };
             let overflow = delivery.would_overflow(&event);
             let event = if overflow {
-                Err(ApiError::Stream(
-                    "sampling response exceeded event buffer limit".to_owned(),
-                ))
+                Err(response_delivery::too_large())
             } else {
                 event
             };
