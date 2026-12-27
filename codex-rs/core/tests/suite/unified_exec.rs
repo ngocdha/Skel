@@ -3897,6 +3897,73 @@ async fn skel_tools_collapses_progress_in_wait_command_output() -> Result<()> {
     Ok(())
 }
 
+/// Skel: a limit that the profile sets holds above the default of 10,000 tokens, both for a
+/// command's first result and for one that `wait_command` returns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skel_tools_results_follow_a_profile_limit_above_the_default() -> Result<()> {
+    skip_if_target_windows!(Ok(()), "uses a POSIX-only command fixture");
+    skip_if_no_network!(Ok(()));
+    skip_if_sandbox!(Ok(()));
+
+    let server = start_mock_server().await;
+    let mut builder = test_codex().with_config(|config| {
+        config
+            .features
+            .enable(Feature::SkelTools)
+            .expect("enable skel tools");
+        config.tool_output_token_limit = Some(20_000);
+    });
+    let test = builder.build_with_auto_env(&server).await?;
+
+    // 60,000 bytes: more than 10,000 tokens and less than 20,000.
+    let print = "seq -f 'LINE-%04g' 1 6000";
+    let whole: String = (1..=6000).map(|line| format!("LINE-{line:04}\n")).collect();
+    let calls = [
+        (
+            "exec_command",
+            json!({"cmd": print, "yield_time_ms": 10_000}),
+        ),
+        (
+            "exec_command",
+            json!({"cmd": format!("sleep 1; {print}"), "yield_time_ms": 250}),
+        ),
+        ("wait_command", json!({"session_id": 1001, "wait": 10_000})),
+    ];
+    let mut responses = Vec::new();
+    for (index, (tool, args)) in calls.iter().enumerate() {
+        responses.push(sse(vec![
+            ev_response_created(&format!("resp-{index}")),
+            ev_function_call(&format!("call-{index}"), tool, &args.to_string()),
+            ev_completed(&format!("resp-{index}")),
+        ]));
+    }
+    responses.push(sse(vec![
+        ev_assistant_message("msg-1", "done"),
+        ev_completed("resp-done"),
+    ]));
+    let request_log = mount_sse_sequence(&server, responses).await;
+
+    submit_unified_exec_turn(&test, "print a lot", PermissionProfile::Disabled).await?;
+    wait_for_event(&test.codex, |event| {
+        matches!(event, EventMsg::TurnComplete(_))
+    })
+    .await;
+
+    let bodies = request_log
+        .requests()
+        .into_iter()
+        .map(|request| request.body_json())
+        .collect::<Vec<_>>();
+    let outputs = collect_tool_outputs(&bodies)?;
+    for call_id in ["call-0", "call-2"] {
+        let output = outputs.get(call_id).expect("missing output");
+        assert_eq!(output.output.len(), whole.len(), "{call_id}");
+        assert!(output.output == whole, "{call_id}");
+    }
+
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn skel_tools_names_empty_successful_exec_output() -> Result<()> {
     skip_if_target_windows!(Ok(()), "uses a POSIX-only command fixture");
