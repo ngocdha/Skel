@@ -258,5 +258,6 @@ The guard is on by default, also in `--ephemeral` sessions and with
 skel_repeat_guard = false
 ```
 
-It changes neither the prompt nor the tools, so a session resumes with it or
+in your own settings. A [project's](README.md#project-permissions) cannot turn it
+off. It changes neither the prompt nor the tools, so a session resumes with it or
 without it, whichever it began with.

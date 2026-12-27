@@ -28,6 +28,7 @@ use codex_core_api::Arg0DispatchPaths;
 use codex_core_api::Config;
 use codex_core_api::ConfigLoadOptions;
 use codex_core_api::Feature;
+use codex_core_api::Features;
 use codex_core_api::OPENAI_PROVIDER_ID;
 use codex_core_api::ThreadStoreConfig;
 use codex_core_api::WebSearchMode;
@@ -1697,12 +1698,19 @@ fn only_tightens_sandbox(config: &Config, own: &Config) -> bool {
 /// Whether the settings outside the permissions that decide what commands may do are the same.
 fn same_reviews(config: &Config, own: &Config) -> bool {
     config.approvals_reviewer == own.approvals_reviewer
-        && OPTIONAL
-            .iter()
-            .filter(|feature| !OWN.contains(feature))
-            // On by default: it asks before input goes to a command outside the sandbox.
-            .chain([&Feature::WriteStdinApproval])
-            .all(|feature| config.features.enabled(*feature) == own.features.enabled(*feature))
+        && same_features(config.features.get(), own.features.get())
+}
+
+/// Whether the project switches no feature but those of [`OWN`], which [`is_kept`] lets through.
+/// It compares all of them, since one that is on by default can be what holds a command or the
+/// model back.
+fn same_features(project: &Features, own: &Features) -> bool {
+    let compared = |features: &Features| {
+        let mut on = features.enabled_features();
+        on.retain(|feature| !OWN.contains(feature));
+        on
+    };
+    compared(project) == compared(own)
 }
 
 /// Why a project's settings are left out, and which. `None` if they apply.
@@ -2986,6 +2994,11 @@ base_url = "http://127.0.0.1:9999/v1"
                 "[features]\nwrite_stdin_approval = false\n",
                 "features.write_stdin_approval",
             ),
+            (
+                "[features]\nskel_repeat_guard = false\n",
+                "features.skel_repeat_guard",
+            ),
+            ("[features]\nfast_mode = false\n", "features.fast_mode"),
             // A read-only sandbox applies, unless something else comes with it.
             ("sandbox_mode = 'read-only'\n", ""),
             (
@@ -3275,6 +3288,86 @@ base_url = "http://127.0.0.1:9999/v1"
         let config = load_workspace_write(&root.join("home"), work.as_path(), &user).await?;
         let profile = config.permissions.effective_permission_profile();
         assert!(!profile.network_sandbox_policy().is_enabled());
+        Ok(())
+    }
+
+    /// Whatever is added to Codex's features later is compared too, without a list to extend.
+    #[test]
+    fn every_feature_but_skels_prompt_and_tools_is_compared() {
+        let own = super::Features::with_defaults();
+        assert!(super::same_features(&own, &own));
+        let defaults = own.enabled_features();
+        assert!(defaults.contains(&Feature::SkelRepeatGuard));
+        for feature in defaults.iter().chain(super::OPTIONAL) {
+            let mut project = own.clone();
+            project.set_enabled(*feature, !own.enabled(*feature));
+            assert_eq!(
+                super::same_features(&project, &own),
+                super::OWN.contains(feature),
+                "{}",
+                feature.key()
+            );
+        }
+    }
+
+    /// The shipped profiles, in a trusted project that changes nothing that matters.
+    #[tokio::test]
+    async fn a_harmless_project_starts_with_every_shipped_profile() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let (home, work) = (root.join("home"), root.join("work"));
+        std::fs::create_dir_all(&home)?;
+        std::fs::create_dir_all(&work)?;
+        std::fs::write(
+            home.join("config.toml"),
+            format!("[projects.'{}']\ntrust_level = 'trusted'\n", work.display()),
+        )?;
+        for (profile, text) in [
+            (
+                "chatgpt",
+                include_str!("../../../docs/skel/chatgpt.config.toml"),
+            ),
+            (
+                "claude",
+                include_str!("../../../docs/skel/claude.config.toml"),
+            ),
+            (
+                "deepseek",
+                include_str!("../../../docs/skel/deepseek.config.toml"),
+            ),
+            (
+                "studio",
+                include_str!("../../../docs/skel/studio.config.toml"),
+            ),
+        ] {
+            std::fs::write(home.join(format!("{profile}.config.toml")), text)?;
+            let folder = work.join(".codex");
+            for project in [
+                None,
+                Some(""),
+                Some("model_reasoning_effort = 'low'\ninstructions = 'Be brief.'\n"),
+            ] {
+                if let Some(project) = project {
+                    std::fs::create_dir_all(&folder)?;
+                    std::fs::write(folder.join("config.toml"), project)?;
+                }
+                let mut config = Box::pin(load(
+                    home.clone(),
+                    profile.parse()?,
+                    Arg0DispatchPaths::default(),
+                    true,
+                    Some(work.to_path_buf()),
+                ))
+                .await
+                .with_context(|| format!("{profile}: {project:?}"))?;
+                let read = super::Project::all(&config.config_layer_stack).len();
+                assert_eq!(read, usize::from(project.is_some()), "{profile}");
+                // The option applies after the project's settings were compared.
+                super::use_codex_defaults(&mut config)?;
+                assert!(config.features.enabled(Feature::SkelRepeatGuard));
+            }
+            std::fs::remove_dir_all(&folder)?;
+        }
         Ok(())
     }
 

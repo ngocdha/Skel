@@ -307,7 +307,8 @@ starts with your own permissions and rules, and warns once, when the project's
 `.codex` folder does one of the following:
 
 - loosens the sandbox or turns on network access
-- changes approvals, the command environment or a feature that affects them
+- changes approvals, the command environment or any feature but `skel_tools`,
+  `skel_prompt`, `skel_checkpoint` and `skel_from_step`
 - adds command rules, even ones that forbid commands
 
 The warning names the settings that were not applied and their files. Of several
@@ -318,7 +319,7 @@ Skel then leaves out all of the project's `.codex` settings but these:
 `model_reasoning_effort`, `model_reasoning_summary`, `model_verbosity`,
 `personality`, `service_tier`, `instructions`, `developer_instructions`,
 `compact_prompt`, `project_doc_max_bytes`, `project_doc_fallback_filenames`,
-`tool_output_token_limit`, `[tui]` and the `skel_` features. A stricter setting
+`tool_output_token_limit`, `[tui]` and those four features. A stricter setting
 beside the others is left out too. The project stays trusted and its `AGENTS.md`
 still counts.
 

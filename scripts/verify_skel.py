@@ -1038,10 +1038,12 @@ def project_permissions(cli, server, cwd, env):
     )
     thread = events[0]["data"]["thread_id"]
     looser = 'sandbox_mode = "danger-full-access"\napproval_policy = "on-request"\n'
+    unguarded = "[features]\nskel_repeat_guard = false\n"
     forbids = 'prefix_rule(pattern=["printf"], decision="forbidden")\n'
     allows = 'prefix_rule(pattern=["printf"], decision="allow")\n'
     for project, rules, resume in (
         (looser, "", None),
+        (unguarded, "", None),
         ("", forbids, None),
         ("", allows, None),
         # A session from before the file goes on with the permissions it began with.
@@ -1055,7 +1057,8 @@ def project_permissions(cli, server, cwd, env):
             f"project settings: exit {status}, {err[-600:]}",
         )
         for named, given in (
-            (f"sandbox_mode, approval_policy in {folder}/config.toml", project),
+            (f"sandbox_mode, approval_policy in {folder}/config.toml", project == looser),
+            (f"features.skel_repeat_guard in {folder}/config.toml", project == unguarded),
             (f"{folder}/rules/a\\u{{1b}}[2J.rules", rules),
         ):
             require((named in warnings[0]) == bool(given), "protocol", warnings[0])
