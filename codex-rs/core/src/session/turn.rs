@@ -3367,7 +3367,7 @@ async fn run_journaled_group(
             .await
             .map_err(|err| fatal(&format!("tool outcome uncertain: {err}")))?;
         calls_left -= 1;
-        if let Some(warning) = guard.answered(watch, &envelope.item, not_run) {
+        if let Some(warning) = guard.answered(watch, &envelope.item) {
             envelope.item = crate::checkpoint::with_trailing_line(envelope.item, &warning);
         }
         // The meter is the last line of the step's last result. An accepted
@@ -3567,7 +3567,7 @@ async fn drain_in_flight(
         match res {
             Ok(mut envelope) => {
                 // The warning comes before the meter, as it does with a journal.
-                if let Some(warning) = guard.answered(watched, &envelope.item, false) {
+                if let Some(warning) = guard.answered(watched, &envelope.item) {
                     envelope.item = crate::checkpoint::with_trailing_line(envelope.item, &warning);
                 }
                 // Under Skel's `skel_checkpoint` setting the step's last

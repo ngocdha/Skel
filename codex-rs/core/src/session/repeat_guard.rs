@@ -103,23 +103,18 @@ impl TurnGuard {
         }))
     }
 
-    /// Notes what a call came back with, and returns a warning if this is a loop. `not_run`
-    /// says that something else than the guard held the call back.
-    pub(crate) fn answered(
-        &self,
-        watched: Option<Watched>,
-        item: &ResponseItem,
-        not_run: bool,
-    ) -> Option<String> {
+    /// Notes what a call came back with, and returns a warning if this is a loop.
+    pub(crate) fn answered(&self, watched: Option<Watched>, item: &ResponseItem) -> Option<String> {
         let (mut guard, watched) = self.guard().zip(watched)?;
         let failed = match item {
             ResponseItem::FunctionCallOutput { output, .. }
             | ResponseItem::CustomToolCallOutput { output, .. } => output.success == Some(false),
             _ => true,
         };
-        // Waiting takes as many calls as it takes. A call that failed or did not run has not
-        // waited, whatever its name. A command that ran is no failure, whatever its exit code.
-        if watched.waits && !failed && !not_run {
+        // Waiting takes as many calls as it takes. A call that failed has not waited, whatever its
+        // name, and one that was not run has failed. A command that ran has not, whatever its
+        // exit code.
+        if watched.waits && !failed {
             guard.waited();
             return None;
         }
@@ -259,7 +254,7 @@ fn waits(tool: &str, arguments: &str) -> bool {
 fn sleeps(command: &str) -> bool {
     static SLEEPS: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(
-            r#"(?m)(?:^|[;&|({`]|\b(?:do|then|else|if|elif|while|until|time)\s|\s-l?c\s+['"])\s*sleep\s+\.?\d"#,
+            r#"(?m)(?:^|[;&|({`]|\b(?:do|then|else|if|elif|while|until|time)\s|\b(?:ba|da|z)?sh\s[^;&|'"]*-\w*c\s+['"])\s*sleep\s+\.?\d"#,
         )
         .ok()
     });

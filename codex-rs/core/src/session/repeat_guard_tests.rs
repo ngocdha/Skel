@@ -161,6 +161,8 @@ fn waiting_is_no_loop() {
         "while sleep 5; do cat log; done",
         "timeout 60 bash -c 'sleep 5; cat log'",
         "bash -lc \"sleep 5\"",
+        "bash -euo pipefail -c 'sleep 5; make'",
+        "sh -ec 'sleep 5'",
     ] {
         assert!(sleeps(command), "{command}");
     }
@@ -168,6 +170,7 @@ fn waiting_is_no_loop() {
     for command in [
         "grep -rn sleep src",
         "grep -rn 'sleep 5' src",
+        "grep -c 'sleep 5' run.sh",
         "cat docs/sleep.md",
         "man sleep",
         "echo sleep 5",

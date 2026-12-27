@@ -421,7 +421,7 @@ mod tests {
         let renamed = identity(&other, &"renamed".parse()?, &info, &key, None)?;
         assert_ne!(api, renamed);
         assert_eq!(resumes(&api, &renamed, &[]), Ok(()));
-        // The guard against repeated calls changes no request and no tool, so a session goes
+        // The guard against repeated calls changes no prompt and no tool, so a session goes
         // on with it or without it, whichever it began with.
         assert!(config.features.enabled(Feature::SkelRepeatGuard));
         let mut unguarded = config.clone();
