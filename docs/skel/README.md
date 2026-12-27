@@ -1073,7 +1073,8 @@ Commands run on plain pipes with stdin closed unless `tty` is true.
 sends input only to a `tty` command. When the approval policy rejects
 escalation, Skel leaves those options out of `exec_command`. Every model gets
 the `apply_patch` tool. A patch typed as a shell command gets the same
-verification and permissions.
+verification and permissions. A command's wall time includes starting it, and
+not the wait for your approval.
 
 The result of `read` is a page of numbered lines. It ends with the offset to
 continue from, or `[End of file]`. The first line is 1. A page holds as much as shell

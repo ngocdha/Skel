@@ -559,6 +559,7 @@ impl UnifiedExecProcessManager {
         let UnifiedExecAttempt {
             mut command_approval,
             process,
+            started_at,
             mut metrics_sidecar,
             permissions,
         } = attempt;
@@ -666,6 +667,7 @@ impl UnifiedExecProcessManager {
             true = stop_on_cancel(), if resumable => (Some(begin), None),
             interaction = &mut begin => (None, interaction),
         };
+        // The yield window opens here. The wall time counts from `started_at`.
         let start = Instant::now();
         // Skel's `skel_tools` setting keeps what the shell left running in the
         // background for the session. A one-shot command still ends it. A
@@ -714,7 +716,7 @@ impl UnifiedExecProcessManager {
                 prepared.turn_environment.selection.environment_id.clone(),
                 permissions,
                 plugin_attribution.clone(),
-                start,
+                started_at,
                 &request.reservation,
                 prepared.tty,
                 deferred_network_approval.clone(),
@@ -792,7 +794,7 @@ impl UnifiedExecProcessManager {
             process.output_drained_notify().notified().await;
             HeadTailBuffer::default()
         };
-        let wall_time = Instant::now().saturating_duration_since(start);
+        let wall_time = Instant::now().saturating_duration_since(started_at);
 
         let original_token_count = usize::try_from(approx_tokens_from_byte_count(
             collected_output.total_bytes(),
