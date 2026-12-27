@@ -46,6 +46,27 @@
   turn ends. The session goes on. Rounds of up to eight calls and calls that were refused
   count too. Waiting, another result and a call after a patch do not. The guard and its limits come
   from [Plank](https://github.com/aovestdipaperino/plank).
+- **A folder that vanishes no longer stops a sandboxed command on Linux.** With a deny-read glob in
+  the permission profile, such as `"**/*.env" = "none"`, each command first scans for the files to
+  hide. If a build or another command deleted a folder during the scan, the command did not start.
+  Skel now starts the whole scan again, up to eight scans in all. A command still starts only after
+  a scan without any error, and a folder that may not be read still stops it at once. This is Skel's
+  own fix: upstream Codex has the same fault at `8d0a7eb1f0`.
+- Reviewed upstream Codex again on 27 December 2026, `f8cc658d46..8d0a7eb1f0` (through
+  [#71045](https://github.com/openai/codex/pull/71045)). There was nothing to port for Skel's
+  routes. The engine commits since the fork were listed again, and the diffs of those that looked
+  like fixes were read. The stock terminal interface and app server were not reviewed. Future
+  reviews should start from `8d0a7eb1f0a8ba687a76315b88b44748ad3c73dd`.
+  - **Not applicable:** the MCP fixes (#67948, #69833, #68335, #70628), as Skel clears every MCP
+    server; #68315, #69042, #69151, #69207, #69198, #68887 and #69894, which concern features that
+    Skel keeps off or build on such changes; #69975, as Skel turns image viewing off; #68979, as no
+    Skel route uses effort overrides; #68815 and #68771, as Skel does not use that thread search or
+    history.
+  - **Left out on purpose:** #69830 would hide Skel's "sign in again" message. #70124 saves one
+    request in a window of milliseconds and conflicts with Skel's code.
+  - **Tests only:** `11be221f5a` ([#70312](https://github.com/openai/codex/pull/70312)) stops a
+    false reconnect in the tests of `codex-exec-server`. Skel's own change gives an MCP startup test
+    more time on a slow runner.
 - **Skel says at the start when the Linux sandbox cannot work**: bubblewrap is missing, or the
   system keeps it from making user namespaces.
 - **The desktop window**
