@@ -62,9 +62,12 @@ use crate::prefs::Prefs;
 use crate::talk::Act;
 use crate::talk::Talk;
 use crate::words;
+use crate::zoom;
 
 /// The most saved sessions that are listed.
-const LISTED: usize = 100;
+pub const LISTED: usize = 100;
+/// A list of more sessions than this has a filter.
+const FEW: usize = 8;
 /// The narrowest window that has room for the list of sessions beside a session.
 pub const WIDE: f32 = 860.0;
 /// The width of that list, and of the changes beside a session.
@@ -129,6 +132,7 @@ pub struct App {
     pub clock: f64,
     pub now_ms: i64,
     pub width: Cell<f32>,
+    pub fit: zoom::Fit,
     pub view: ViewState,
     pub popup: Popup<App>,
     pub edit: TextEdit,
@@ -145,6 +149,8 @@ pub struct App {
     desk: Option<Engine>,
     questions: usize,
     pub known: Known<Home>,
+    /// The words that the listed sessions are narrowed to.
+    pub filter: TextEdit,
     /// How the accounts stand that were asked about.
     pub standings: BTreeMap<String, Known<Standing>>,
     pub form: Form,
@@ -211,6 +217,7 @@ impl App {
             clock: 0.0,
             now_ms: now_ms(),
             width: Cell::new(1100.0),
+            fit: zoom::Fit::default(),
             view: ViewState::default(),
             popup: Popup::default(),
             edit: TextEdit::new(""),
@@ -233,6 +240,7 @@ impl App {
             desk: None,
             questions: 0,
             known: Known::Asked,
+            filter: TextEdit::new(""),
             standings: BTreeMap::new(),
             engine: None,
             stage: Stage::Home,
@@ -312,7 +320,52 @@ impl App {
 
     pub fn toggle_side(&mut self, tx: &mut Tx) {
         self.side = Some(!self.side_open());
+        self.settle_filter(tx);
         tx.instant();
+    }
+
+    /// Whether the list has a filter: a long one, and any while someone writes there or has. What
+    /// they type would go into the message if it went away under them.
+    pub fn has_filter(&self) -> bool {
+        let long = matches!(&self.known, Known::Is(home) if home.sessions.len() > FEW);
+        self.side_open() && (long || self.filter.focused || !self.filter.text.is_empty())
+    }
+
+    /// A filter that is not drawn any more gives the keys back to the session, if there is one.
+    fn settle_filter(&mut self, tx: &mut Tx) {
+        if self.filter.focused && !self.has_filter() {
+            self.filter.focused = false;
+            if self.stage == Stage::Live {
+                self.focus(tx);
+            }
+        }
+    }
+
+    /// Lists every session again. The keys stay where the filter is written.
+    pub fn clear_filter(&mut self, tx: &mut Tx) {
+        self.filter = TextEdit::new("");
+        self.filter.focused = true;
+        tx.focus_when_shown(FILTER, false);
+        tx.instant();
+    }
+
+    /// Escape where the filter is written: it empties that first. With nothing in it, the keys
+    /// go back to the session, if there is one.
+    pub fn leave_filter(&mut self, tx: &mut Tx) -> bool {
+        if self.filter.is_composing() {
+            return false;
+        }
+        if !self.filter.text.is_empty() {
+            self.clear_filter(tx);
+            return true;
+        }
+        // A list that lies over the session is closed by this key.
+        if !self.wide() || self.stage != Stage::Live {
+            return false;
+        }
+        self.filter.focused = false;
+        self.focus(tx);
+        true
     }
 
     /// Whether something lies over the session, and with it over a question there.
@@ -760,14 +813,19 @@ impl App {
                     self.changes = false;
                     self.side = self.side.filter(|open| !open);
                 }
+                self.filter.focused &= self.has_filter();
                 // Keys go to the card only from someone who is not writing. From anywhere else they do,
-                // so that none is left on an answer to the question before.
-                if !self.edit.focused || self.edit.text.is_empty() && !self.edit.is_composing() {
+                // so that none is left on an answer to the question before. A number that is
+                // written into the filter is no answer either.
+                let writes = !self.edit.text.is_empty() || self.edit.is_composing();
+                if !(self.edit.focused && writes || self.filter.focused) {
                     self.edit.focused = false;
                     tx.focus_when_shown(CARD, false);
                 }
                 self.watch(tx);
             }
+            // Words for the filter are no message, and Enter after them must not send any.
+            None if self.filter.focused && self.has_filter() => {}
             None => self.write(tx),
         }
     }
@@ -1157,6 +1215,20 @@ impl App {
         tx.instant();
     }
 
+    /// Draws the window a step larger or smaller, or at its normal size, and remembers that.
+    pub fn zoom(&mut self, larger: Option<bool>, tx: &mut Tx) {
+        let zoom = match larger {
+            Some(larger) => self.fit.step(self.prefs.zoom, larger),
+            None => zoom::NORMAL,
+        };
+        if zoom != self.prefs.zoom {
+            self.prefs.zoom = zoom;
+            self.save_prefs();
+        }
+        tx.announce(format!("Size {zoom} percent"), LiveRegion::Polite);
+        tx.instant();
+    }
+
     fn save_prefs(&self) {
         self.prefs.save(self.prefs_file.as_deref());
     }
@@ -1226,6 +1298,7 @@ pub fn request_key(id: u64) -> String {
 }
 
 /// The keys of elements that others look for.
+pub const FILTER: &str = "filter/input";
 pub const CARD: &str = "ask-card";
 pub const WHY: &str = "ask-why";
 
@@ -1258,6 +1331,7 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     let before = std::mem::replace(&mut app.clock, now);
     app.now_ms = now_ms();
     let mut changed = app.hear_desk() | app.hear_engine(tx) | app.come(tx);
+    app.settle_filter(tx);
     // A question that something lay over is read once more when that is gone.
     let covered = app.covered();
     if std::mem::replace(&mut app.covered, covered) != covered {

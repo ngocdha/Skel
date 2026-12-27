@@ -48,8 +48,9 @@ fn session() -> Session {
 fn runtime(size: (f32, f32)) -> Runtime<App> {
     crate::theme::register();
     let mut state = App::new(Err("no engine here".into()), Some("/".into()));
-    // Nothing of these tests is remembered.
+    // Nothing of these tests is remembered, and nothing of the person who runs them counts.
     state.prefs_file = None;
+    state.prefs = Prefs::default();
     state.drafts = Drafts::default();
     state.known = Known::Is(Home {
         profiles: vec![
@@ -1201,4 +1202,503 @@ fn comments_that_were_not_sent_are_a_draft() {
     w.goes_to(saved("a"));
     let draft = "My comments on your changes:\n\na.rs, line 2:\n> TWO\nSmaller.\n\nAnd this.";
     assert_eq!(w.written(), draft);
+}
+
+/// A character with Ctrl, as a keyboard sends it.
+fn chord(key: char, shift: bool) -> KeyEvent {
+    let mods = Mods {
+        ctrl: true,
+        cmd: true,
+        shift,
+        ..Mods::NONE
+    };
+    KeyEvent {
+        key: Key::Command(key),
+        mods,
+    }
+}
+
+impl Window {
+    fn chord(&mut self, key: char, shift: bool) {
+        self.rt.key(chord(key, shift));
+        self.waits(0.05);
+    }
+
+    /// How large it is drawn, and how many points across that leaves.
+    fn drawn(&self) -> (f32, f32) {
+        (self.rt.zoom(), self.rt.viewport().0.round())
+    }
+}
+
+#[test]
+fn the_keys_draw_the_window_larger_and_smaller_and_that_is_kept() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("skel-desktop.json");
+    let mut w = Window::live();
+    let kept = file.clone();
+    w.rt.update(move |app, _| app.prefs_file = Some(kept));
+    assert_eq!(w.drawn(), (1.0, 1100.0));
+    // Every way to write a plus and a minus, from the message box.
+    assert!(w.rt.state.edit.focused);
+    for (key, shift, zoom, across) in [
+        ('=', false, 1.1, 1000.0),
+        ('+', true, 1.25, 880.0),
+        ('+', false, 1.5, 733.0),
+        ('=', true, 1.75, 629.0),
+        ('=', false, 2.0, 550.0),
+        ('=', false, 2.0, 550.0),
+        ('-', false, 1.75, 629.0),
+        ('_', true, 1.5, 733.0),
+        ('-', true, 1.25, 880.0),
+        ('0', false, 1.0, 1100.0),
+        ('-', false, 0.9, 1222.0),
+        ('-', false, 0.8, 1375.0),
+        ('-', false, 0.8, 1375.0),
+    ] {
+        w.chord(key, shift);
+        assert_eq!(w.drawn(), (zoom, across), "{key} {shift}");
+        let percent = (zoom * 100.0_f32).round() as u16;
+        assert_eq!(Prefs::load(Some(&file)).zoom, percent, "{key} {shift}");
+    }
+    // Nothing of it was typed, and the next window is drawn as this one was left.
+    assert_eq!(w.written(), "");
+    assert_eq!(w.told(), []);
+    w.chord('=', false);
+    w.chord('=', false);
+    assert_eq!(w.drawn(), (1.0, 1100.0));
+    w.chord('=', false);
+    let prefs = Prefs::load(Some(&file));
+    assert_eq!(prefs.zoom, 110);
+}
+
+#[test]
+fn the_keys_for_the_size_work_wherever_the_keys_are() {
+    // In a field of the form, and with nothing chosen at all.
+    let mut rt = runtime((1100.0, 760.0));
+    rt.frame(0.0);
+    rt.click("folder");
+    rt.frame(0.1);
+    assert!(rt.state.form.folder.focused);
+    rt.key(chord('=', false));
+    rt.frame(0.2);
+    assert_eq!(rt.zoom(), 1.1);
+    assert_eq!(rt.state.form.folder.text, "/");
+    // While a question waits, and it answers nothing.
+    let mut w = Window::live();
+    w.is_asked(1, &[]);
+    w.chord('=', false);
+    w.chord('0', false);
+    w.chord('-', false);
+    assert_eq!(w.drawn(), (0.9, 1222.0));
+    assert_eq!(w.told(), []);
+}
+
+#[test]
+fn a_window_that_is_drawn_larger_has_room_for_less() {
+    // The list of sessions stands beside the session while there are points enough for both.
+    let mut w = Window::live();
+    assert!(w.rt.state.wide() && w.has("side") && !w.has("side-over"));
+    for _ in 0..2 {
+        w.chord('=', false);
+    }
+    assert_eq!(w.drawn(), (1.25, 880.0));
+    assert!(w.rt.state.wide() && w.has("side"));
+    w.chord('=', false);
+    assert_eq!(w.drawn(), (1.5, 733.0));
+    assert!(!w.rt.state.wide() && !w.has("side"));
+    // Then it lies over the session, as in a narrow window.
+    w.rt.update(App::toggle_side);
+    w.waits(0.2);
+    assert!(w.has("side-over") && w.rt.state.covered());
+    w.rt.update(|app, _| app.side = None);
+    w.chord('0', false);
+    assert!(w.rt.state.wide() && w.has("side") && !w.has("side-over"));
+    // A question is not left under what lay beside the session a moment ago.
+    w.rt.update(App::toggle_changes);
+    w.waits(0.2);
+    assert!(!w.rt.state.covered());
+    for _ in 0..5 {
+        w.chord('=', false);
+    }
+    assert!(w.rt.state.covered());
+    w.happens(ask(1, "ls", &[]));
+    assert!(!w.rt.state.covered() && w.has("answer-1"));
+}
+
+#[test]
+fn the_text_size_of_the_system_is_followed() {
+    let mut w = Window::sized((2200.0, 1520.0));
+    w.rt.set_system_text_scale(1.5);
+    w.waits(0.1);
+    assert_eq!(w.drawn(), (1.5, 1467.0));
+    // The person's own size is on top of it, and is the only one that is kept.
+    w.chord('=', false);
+    assert_eq!(w.drawn().0, 1.1 * 1.5);
+    assert_eq!(w.rt.state.prefs.zoom, 110);
+    for _ in 0..9 {
+        w.chord('=', false);
+    }
+    assert_eq!(w.drawn(), (3.0, 733.0));
+    w.rt.set_system_text_scale(5.0);
+    w.waits(0.1);
+    assert_eq!(w.drawn().0, 3.0);
+    w.rt.set_system_text_scale(1.0);
+    w.chord('0', false);
+    assert_eq!(w.drawn(), (1.0, 2200.0));
+    // A window of the usual size has the room for twice its points, and is drawn no larger.
+    let mut w = Window::live();
+    w.rt.set_system_text_scale(1.5);
+    w.waits(0.1);
+    assert_eq!(w.drawn(), (1.5, 733.0));
+    assert!(!w.rt.state.wide());
+    for _ in 0..9 {
+        w.chord('=', false);
+    }
+    assert_eq!(w.drawn(), (2.0, 550.0));
+    // The keys stop where nothing more would show, and go back from what is seen.
+    assert_eq!(w.rt.state.prefs.zoom, 150);
+    w.chord('-', false);
+    assert_eq!(w.drawn().0, 1.25 * 1.5);
+    assert_eq!(w.rt.state.prefs.zoom, 125);
+}
+
+#[test]
+fn every_page_holds_at_the_largest_size() {
+    // The usual window, a narrow one and the smallest there is, at more than the keys go to.
+    let sizes = [
+        ((1100.0, 760.0), 2.0),
+        ((480.0, 760.0), 1.5),
+        ((420.0, 400.0), 400.0 / 380.0),
+    ];
+    for (size, zoom) in sizes {
+        let mut rt = runtime(size);
+        rt.set_system_text_scale(3.0);
+        rt.update(|app, _| app.prefs.zoom = 200);
+        for step in 0..30 {
+            rt.frame(f64::from(step) / 60.0);
+        }
+        assert_eq!(rt.zoom(), zoom, "{size:?}");
+        let found = rt.a11y_audit();
+        assert!(found.is_empty(), "{size:?}: {found:#?}");
+        let mut w = Window::sized(size);
+        w.rt.set_system_text_scale(3.0);
+        w.rt.update(|app, _| app.prefs.zoom = 200);
+        w.is_asked(1, &[("reason", "x")]);
+        assert_eq!(w.rt.zoom(), zoom, "{size:?}");
+        let found = w.rt.a11y_audit();
+        assert!(found.is_empty(), "{size:?}: {found:#?}");
+        for key in ["prompt", "answer-1", "answer-3", "more-button"] {
+            assert!(w.has(key), "{key} at {size:?}");
+        }
+        // The list of sessions lies over it all, and the button that closes it is in the window.
+        w.rt.update(|app, tx| {
+            app.side = Some(true);
+            tx.instant();
+        });
+        w.waits(0.3);
+        let across = w.rt.viewport().0;
+        let (x, _) = w.rt.find("side/side-button").expect("the button");
+        assert!(x + 14.0 <= across, "{x} of {across} at {size:?}");
+        let found = w.rt.a11y_audit();
+        assert!(found.is_empty(), "{size:?}: {found:#?}");
+    }
+}
+
+/// Saved sessions as the engine lists them: what was asked first, the folder and the profile.
+const SAVED: [(&str, &str, Option<&str>); 10] = [
+    (
+        "Fix the failing test in the parser",
+        "/home/you/work/parser",
+        Some("p"),
+    ),
+    (
+        "Why does the build take four minutes?",
+        "/home/you/work/website",
+        Some("p"),
+    ),
+    (
+        "Rename the config module",
+        "/home/you/work/parser",
+        Some("flash"),
+    ),
+    ("Draw the logo", "/srv/art", Some("p")),
+    ("Parser of dates", "/srv/art", None),
+    ("", "/home/you/notes", Some("flash")),
+    ("Write the changelog", "/home/you/work/website", Some("p")),
+    ("Count 1 and 2", "/home/you", Some("p")),
+    ("Move the tests", "/tmp/x", Some("p")),
+    ("Update the lock file", "/tmp/x", Some("claude")),
+];
+
+/// Lists the first `count` of them, as if the engine had.
+fn lists(rt: &mut Runtime<App>, count: usize, more: bool) {
+    let saved = |(at, (asked, folder, profile)): (usize, &(&str, &str, Option<&str>))| Listed {
+        id: at.to_string(),
+        asked: (*asked).into(),
+        profile: profile.map(Into::into),
+        folder: folder.into(),
+        used: 0,
+        busy: false,
+    };
+    let sessions: Vec<Listed> = SAVED.iter().take(count).enumerate().map(saved).collect();
+    rt.update(move |app, tx| {
+        app.home_folder = Some("/home/you".into());
+        let profiles = app.profiles().to_vec();
+        app.known = Known::Is(Home {
+            profiles,
+            sessions,
+            more,
+        });
+        tx.instant();
+    });
+    rt.frame(1.0 / 60.0);
+}
+
+impl Window {
+    /// What has the keys.
+    fn focused(&mut self) -> String {
+        let (says, hears) = mpsc::channel();
+        self.rt.update(move |_, tx| {
+            let _ = says.send(tx.focused().unwrap_or_default().to_owned());
+        });
+        hears.try_recv().unwrap_or_default()
+    }
+}
+
+/// The sessions that the list shows, by their place in `SAVED`.
+fn listed(rt: &Runtime<App>) -> Vec<usize> {
+    let all = 0..SAVED.len();
+    all.filter(|at| rt.find(&format!("saved-{at}")).is_some())
+        .collect()
+}
+
+#[test]
+fn a_long_list_of_sessions_can_be_narrowed() {
+    let mut w = Window::live();
+    lists(&mut w.rt, 8, false);
+    assert!(!w.has("filter"), "a few sessions need no filter");
+    lists(&mut w.rt, 10, true);
+    assert!(w.has("filter"));
+    assert_eq!(listed(&w.rt), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    let found = w.rt.a11y_audit();
+    assert!(found.is_empty(), "{found:#?}");
+    w.click("filter");
+    assert!(w.rt.state.filter.focused && !w.rt.state.edit.focused);
+    // What was asked first or the folder, in capitals or not.
+    w.types("PARSER");
+    assert_eq!(listed(&w.rt), [0, 2, 4]);
+    // Every word counts, and the folder is as it is shown, from the home folder.
+    w.types(" ~/work");
+    assert_eq!(listed(&w.rt), [0, 2]);
+    w.types(" fail");
+    assert_eq!(listed(&w.rt), [0]);
+    w.key(Key::Escape);
+    assert_eq!(w.rt.state.filter.text, "");
+    assert!(w.rt.state.filter.focused, "the keys left the filter");
+    assert_eq!(listed(&w.rt).len(), 10);
+    // The folder alone, the profile alone, and one that has no name.
+    for (words, found) in [
+        ("~/work/web", vec![1, 6]),
+        ("/srv", vec![3, 4]),
+        ("flash", vec![2, 5]),
+        ("claude lock", vec![9]),
+        ("untitled", vec![5]),
+        ("the tests", vec![8]),
+        ("  ", (0..10).collect()),
+    ] {
+        w.types(words);
+        assert_eq!(listed(&w.rt), found, "{words}");
+        w.key(Key::Escape);
+    }
+    // Nothing of it went to the session.
+    assert_eq!((w.written(), w.told()), ("", vec![]));
+    // What matches nothing says so, and the field stays to be emptied. Its button does that, and
+    // leaves the keys there.
+    w.types("nowhere");
+    assert!(listed(&w.rt).is_empty());
+    assert!(w.has("filter-none") && w.has("filter"));
+    let found = w.rt.a11y_audit();
+    assert!(found.is_empty(), "{found:#?}");
+    w.click("filter/action");
+    w.waits(0.1);
+    assert_eq!(listed(&w.rt).len(), 10);
+    w.types("logo");
+    assert_eq!(
+        (w.rt.state.filter.text.as_str(), listed(&w.rt)),
+        ("logo", vec![3])
+    );
+    w.types(" nowhere");
+    // The list becomes short while it is narrowed: the filter is still there.
+    lists(&mut w.rt, 3, false);
+    assert!(w.has("filter") && w.has("filter-none"));
+    w.click("filter/action");
+    assert_eq!(w.rt.state.filter.text, "");
+    assert_eq!(listed(&w.rt), [0, 1, 2]);
+    // It goes once nobody writes there.
+    assert!(w.has("filter") && !w.has("filter-none"));
+    w.key(Key::Escape);
+    assert!(!w.has("filter") && w.rt.state.edit.focused);
+}
+
+#[test]
+fn the_filter_is_between_the_new_session_and_the_list() {
+    let mut w = Window::opened((1100.0, 760.0), session());
+    lists(&mut w.rt, 10, false);
+    w.rt.update(|_, tx| tx.focus("new-session", true));
+    w.waits(0.1);
+    let mut order = vec![];
+    for _ in 0..3 {
+        w.key(Key::Tab);
+        order.push(w.focused());
+    }
+    assert_eq!(order, ["input", "saved-0", "saved-1"]);
+    assert!(!w.rt.state.filter.focused);
+    // The keys of the window work from it, and write nothing into it.
+    w.click("filter");
+    w.types("p");
+    w.chord('=', false);
+    assert_eq!((w.rt.zoom(), w.rt.state.filter.text.as_str()), (1.1, "p"));
+    w.chord('0', false);
+    // Escape empties it, and then gives the keys back to the message.
+    w.key(Key::Escape);
+    assert!(w.rt.state.filter.focused && w.rt.state.filter.text.is_empty());
+    w.key(Key::Escape);
+    w.waits(0.1);
+    assert!(!w.rt.state.filter.focused && w.rt.state.edit.focused);
+    assert_eq!(w.told(), [], "it stopped a turn that does not run");
+}
+
+#[test]
+fn what_is_written_into_the_filter_answers_no_question() {
+    let mut w = Window::live();
+    lists(&mut w.rt, 10, false);
+    w.click("filter");
+    w.types("1");
+    // A question comes while the person writes a number there.
+    w.is_asked(1, &[]);
+    assert!(w.rt.state.filter.focused && !w.rt.state.card_has_keys);
+    w.types("1");
+    w.key(Key::Enter);
+    assert_eq!(w.rt.state.filter.text, "11");
+    assert_eq!(w.told(), []);
+    // Escape empties the filter, then leaves it for the question, and only then says no.
+    w.key(Key::Escape);
+    assert_eq!((w.rt.state.filter.text.as_str(), w.told()), ("", vec![]));
+    w.key(Key::Escape);
+    w.waits(0.1);
+    assert!(!w.rt.state.filter.focused && w.rt.state.card_has_keys);
+    assert_eq!(w.told(), []);
+    w.key(Key::Escape);
+    assert_eq!(w.told(), answers(1, false));
+}
+
+#[test]
+fn the_filter_works_in_the_list_that_lies_over_the_session() {
+    let mut w = Window::sized((500.0, 600.0));
+    lists(&mut w.rt, 10, false);
+    w.rt.update(App::toggle_side);
+    w.waits(0.3);
+    assert!(w.has("side-over") && w.has("filter"));
+    w.click("filter");
+    w.types("logo");
+    assert_eq!(listed(&w.rt), [3]);
+    // The first Escape is for the filter, the next one for the list.
+    w.key(Key::Escape);
+    assert!(w.has("side-over") && listed(&w.rt).len() == 10);
+    w.key(Key::Escape);
+    w.waits(0.3);
+    assert!(!w.has("side-over") && !w.rt.state.filter.focused);
+    assert_eq!(w.told(), [], "it stopped the turn");
+    // A question closes the list, and gets the keys although the filter had them.
+    w.rt.update(App::toggle_side);
+    w.waits(0.3);
+    w.click("filter");
+    w.types("7");
+    w.is_asked(1, &[]);
+    assert!(!w.has("side-over") && !w.rt.state.filter.focused);
+    assert!(w.rt.state.card_has_keys);
+}
+
+#[test]
+fn words_for_the_filter_never_become_a_message() {
+    let gone: [fn(&mut Window); 3] = [
+        |w| w.happens(Event::Withdrawn { id: 1 }),
+        |w| lists(&mut w.rt, 3, false),
+        // The sessions are looked for again then, which fails here, without an engine.
+        |w| {
+            w.happens(Event::TurnEnded {
+                end: skel_events::End::Done,
+                unread: vec![],
+            })
+        },
+    ];
+    for goes in gone {
+        let mut w = Window::live();
+        lists(&mut w.rt, 10, false);
+        w.is_asked(1, &[]);
+        w.click("filter");
+        w.types("par");
+        // The question, or what made the list long, goes away while they write there.
+        goes(&mut w);
+        w.types("ser");
+        w.key(Key::Enter);
+        assert_eq!(w.rt.state.filter.text, "parser");
+        assert_eq!((w.written(), w.told()), ("", vec![]));
+    }
+}
+
+#[test]
+fn a_filter_that_goes_away_gives_the_keys_back() {
+    let goes: [fn(&mut Window); 2] = [
+        |w| w.chord('b', false),
+        // The window has no room for the list any more.
+        |w| (0..3).for_each(|_| w.chord('=', false)),
+    ];
+    for (at, goes) in goes.into_iter().enumerate() {
+        for asks in [false, true] {
+            let mut w = Window::live();
+            lists(&mut w.rt, 10, false);
+            if asks {
+                w.is_asked(1, &[]);
+            }
+            w.click("filter");
+            assert!(w.rt.state.filter.focused);
+            goes(&mut w);
+            w.waits(0.2);
+            assert!(!w.has("filter") && !w.rt.state.filter.focused, "{at}");
+            assert_eq!(w.rt.state.card_has_keys, asks, "{at}");
+            assert_eq!(w.rt.state.edit.focused, !asks, "{at}");
+            assert_eq!(w.told(), [], "{at}");
+        }
+    }
+}
+
+#[test]
+fn a_long_question_shows_its_answers_and_its_hint_in_a_low_window() {
+    let long = "echo a rather long line of words that wraps in a narrow window\n";
+    // The smallest window, and what the largest size leaves of others.
+    for (size, zoom) in [
+        ((420.0, 400.0), 100),
+        ((640.0, 760.0), 200),
+        ((1100.0, 760.0), 200),
+        ((1100.0, 760.0), 100),
+    ] {
+        let mut w = Window::sized(size);
+        w.rt.update(move |app, _| app.prefs.zoom = zoom);
+        w.happens(Event::Ask(Ask {
+            id: 1,
+            title: "Run this command?".into(),
+            subject: Subject::Command(long.repeat(30)),
+            facts: vec![("runs".into(), "outside the sandbox".into())],
+            lasting: Some("echo and what begins with it, in this session".into()),
+        }));
+        w.is_shown(1);
+        w.waits(1.0);
+        let down = w.rt.viewport().1;
+        let (_, hint) = w.rt.find("ask-hint").expect("the hint");
+        assert!(w.has("answer-4"));
+        // It is said where its middle is. It has two lines, which take 32 points.
+        assert!(hint + 16.0 <= down, "{hint} of {down} at {size:?}");
+        assert!(!w.rt.state.talk.as_ref().unwrap().cards[0].is_seen());
+    }
 }

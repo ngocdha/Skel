@@ -36,11 +36,17 @@ logins are kept.
 | Page Up, Page Down | read on in a question |
 | Ctrl+N, Ctrl+B, Ctrl+D | new session, list of sessions, changes |
 | Ctrl+L, Ctrl+Q | write, quit |
+| Ctrl+=, Ctrl+-, Ctrl+0 | larger, smaller, normal size |
 
 - **Questions** follow the rules of the [terminal interface](README.md#use-the-terminal-interface).
   An answer counts half a second after the question was on the screen, and a yes only once you have
   scrolled through all of it. If you are writing a message, the keys stay with that. Click an answer,
   or press Esc to say no.
+- **Size.** The window follows the text size of your system, which is GNOME's
+  `text-scaling-factor`. The keys go from 80 to 200 percent on top of that. A larger size never
+  leaves a window fewer than 320 by 380 points, so that a question stays in view.
+- **Sessions.** A list of more than eight has a filter. It keeps those of the 100 newest that have
+  every word in what was asked first, the folder or the profile. Esc empties it.
 - **Comments on changes.** Point at a line in the changes and click its `+`. To comment on several
   lines, mark their numbers first. The comments wait until you send them, and go out as one message
   with the lines they are about.
@@ -58,9 +64,9 @@ logins are kept.
   terminal. It never sees a credential. For each session you confirm that paid usage is off, and
   every [check of the engine](README.md#never-spend-claude-credits) stays.
 
-What it remembers is in `~/.config/skel-desktop.json`: the theme, the last folder and profile. The
-24 newest drafts are in `~/.local/state/skel-desktop-drafts.json`, for you alone, unless
-`persistence` under `[history]` is `"none"`.
+What it remembers is in `~/.config/skel-desktop.json`: the theme, the size, the last folder and
+profile. The 24 newest drafts are in `~/.local/state/skel-desktop-drafts.json`, for you alone,
+unless `persistence` under `[history]` is `"none"`.
 
 ## Not in the window
 

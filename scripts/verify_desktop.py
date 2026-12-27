@@ -26,6 +26,7 @@ from pathlib import Path
 
 import desktop_display
 import verify_skel_tui as tui
+import verify_skel_window as engines
 from probe_agent_profile import HEADLESS, fixture_config, fixture_env
 from verify_skel_tui import ESCALATED, WAIT, alive, coming, require, run
 
@@ -115,8 +116,29 @@ class Person:
             self.w.snap(own)
             shutil.move(own, Path(self.options.pictures) / own.name)
 
+    def across(self):
+        """How many points the window has across, at the size it is drawn at."""
+        return self.shown(key="zoom")[0]["rect"][2]
+
+    def kept(self, name):
+        """What the window remembers of `name`."""
+        with contextlib.suppress(OSError, ValueError):
+            return json.loads((self.root / "config/skel-desktop.json").read_text()).get(name)
+
     def look(self, name):
-        """The person chooses it in the window's own menu."""
+        """The person chooses it in the window's own menu, which may lie over the session."""
+        # The button of the list is there in every window, and says that it is drawn.
+        self.there("side-button")
+        over = not self.shown(key="look-button")
+        if over:
+            self.keys("cmd+b")
+            self.there("side-over")
+        self.choose(name)
+        if over:
+            self.keys("cmd+b")
+            self.gone(key="side-over")
+
+    def choose(self, name):
         self.tap("look-button")
         end = time.monotonic() + 10
         while not (found := self.shown(role="menuitemradio", label=name)):
@@ -124,8 +146,7 @@ class Person:
             time.sleep(0.05)
         self.w.tap(found[0]["path"])
         self.gone(role="menuitemradio")
-        kept = self.root / "config/skel-desktop.json"
-        self.until(lambda: json.loads(kept.read_text())["look"] == name, f"{name} to be kept")
+        self.until(lambda: self.kept("look") == name, f"{name} to be kept")
 
     def pictures(self, name):
         """Both appearances, at the usual width and in a narrow window."""
@@ -486,6 +507,231 @@ def themes(p):
     require(any(own["focused"] for own in p.shown(role="button")), "Tab goes nowhere")
 
 
+def zoom(p):
+    """The keys draw it larger and smaller, as far as the window has room, and that is kept."""
+    p.server.script = [run("echo x > one.txt", "call_1", **ESCALATED), "Left as it was."]
+    p.open()
+    p.there("start")
+    require(p.across() == 1100 and p.shown(key="side"), "it does not begin at its normal size")
+
+    def press(key, percent, across, beside=None):
+        before = (p.kept("zoom"), round(p.across()))
+        p.keys(key)
+        if before == (percent, across):
+            # Nothing is to change, which takes a moment to be seen.
+            time.sleep(0.3)
+        p.until(lambda: round(p.across()) == across, f"{across} points after {key}")
+        p.until(lambda: p.kept("zoom") == percent, f"{percent} to be kept")
+        if beside is not None:
+            require(bool(p.shown(key="side")) == beside, f"the list at {percent}")
+
+    press("cmd+=", 110, 1000, True)
+    press("cmd+=", 125, 880, True)
+    # From here on the list has no room beside the rest, as in a narrow window.
+    press("cmd+=", 150, 733, False)
+    press("cmd+-", 125, 880, True)
+    for percent, across in ((150, 733), (175, 629), (200, 550), (200, 550)):
+        press("cmd+=", percent, across, False)
+    p.pictures("zoom-home")
+    # A narrow window has less room than that, and is drawn as large as it has. There the keys
+    # go on from what is seen, and none is pressed for nothing.
+    p.w("window.resize", width=420, height=760)
+    p.until(lambda: round(p.across()) == 320, "320 points in a narrow window")
+    press("cmd+=", 200, 320)
+    press("cmd+-", 125, 336)
+    press("cmd+=", 150, 320)
+    press("cmd+=", 150, 320)
+    p.w("window.resize", width=1100, height=760)
+    p.until(lambda: round(p.across()) == 733, "733 points in the wide window")
+    press("cmd+=", 175, 629)
+    press("cmd+=", 200, 550)
+    # A question can be read and answered at this size.
+    p.start()
+    p.say("try")
+    p.asked()
+    p.sees("outside")
+    p.pictures("zoom-approval")
+    # The wide window and a narrow one, which both leave half their points at the most.
+    for width, across in ((1100, 550), (480, 320)):
+        p.w("window.resize", width=width, height=760)
+        p.until(lambda across=across: round(p.across()) == across, f"{across} points")
+        down = p.shown(key="zoom")[0]["rect"][3]
+        for key in ("ask-card", "answer-1", "answer-2", "answer-3", "answer-4"):
+            [own] = p.shown(key=key)
+            left, top, wide, high = own["rect"]
+            fits = left >= 0 and top >= 0 and left + wide <= across and top + high <= down
+            require(fits, f"{key} at {own['rect']} in {across} by {down}")
+    require(not p.made("one.txt"), "it ran before the answer")
+    p.tap("answer-2")
+    p.sees("Left as it was.")
+    p.gone(text="Working")
+    require(not p.made("one.txt"), "a no allowed it")
+    p.pictures("zoom-session")
+    # The list lies over the session, and can be closed again.
+    p.keys("cmd+b")
+    p.there("side-over")
+    p.picture("zoom-sessions-narrow")
+    [close] = [own for own in p.shown(key="side-button") if "side-over" in own["path"]]
+    require(close["rect"][0] + close["rect"][2] <= p.across(), f"the list cannot be closed: {close['rect']}")
+    p.w.tap(close["path"])
+    p.gone(key="side-over")
+    p.w("window.resize", width=1100, height=760)
+    # The list was closed by hand, and stays so until it is opened by hand.
+    press("cmd+0", 100, 1100)
+    press("cmd+-", 90, 1222)
+    press("cmd+-", 80, 1375)
+    press("cmd+-", 80, 1375)
+    press("cmd+=", 90, 1222)
+    p.quits(lambda: p.keys("cmd+q"))
+    # The next window is drawn as this one was left.
+    p.open()
+    p.there("start")
+    require(round(p.across()) == 1222, f"the size was not kept: {p.across()}")
+    p.keys("cmd+0")
+    p.until(lambda: p.across() == 1100, "the normal size")
+    p.w.close()
+    # The text size of the system counts too, and the person's own on top of it.
+    p.env["RUNE_TEXT_SCALE"] = "1.5"
+    p.open()
+    p.there("start")
+    require(round(p.across()) == 733 and not p.shown(key="side"), f"the system's text size: {p.across()}")
+    require(p.kept("zoom") == 100, "the system's text size was kept as the person's")
+    p.picture("zoom-system")
+    press("cmd+=", 110, 667, False)
+    press("cmd+0", 100, 733, False)
+
+
+SAVED = (
+    ("fix the parser", "work", "freehand"),
+    ("rename the config module", "work", "freehand"),
+    ("why is the build slow", "work", "freehand"),
+    ("draw the logo", "site/art", "freehand"),
+    ("write the changelog", "site/docs", "freehand"),
+    ("count the words", "site/docs", "freehand"),
+    ("update the lock file", "work", "freehand"),
+    ("move the tests", "work", "freehand"),
+    ("PARSER of dates", "site/art", "freehand"),
+    ("explain the cache", "work", "second"),
+)
+
+
+def saved(p, said, folder, profile):
+    """A session that was held before, by the engine alone."""
+    p.server.script.append("Done.")
+    engine = engines.Engine(p.options.binary, p.root, p.server, cwd=p.root / folder)
+    try:
+        engine.open(profile=profile)
+        engine.do({"say": said})
+        engine.until("turn_ended")
+        engine.do("quit")
+        engine.until("over")
+        engine.ends(0)
+    finally:
+        engine.close()
+
+
+def filter_(p):
+    """A long list of sessions is narrowed by words, and says so when nothing is left."""
+    home = p.root / "home"
+    (home / "second.config.toml").write_text(HEADLESS)
+    trusted = ""
+    for folder in sorted({folder for _, folder, _ in SAVED} - {"work"}):
+        (p.root / folder).mkdir(parents=True)
+        trusted += f'[projects.{json.dumps(str(p.root / folder))}]\ntrust_level = "trusted"\n'
+    (home / "config.toml").write_text((home / "config.toml").read_text() + trusted)
+
+    def rows():
+        found = [own for own in p.shown(role="button") if (own["key"] or "").startswith("saved-")]
+        return sorted(own["label"].split(",")[0] for own in found)
+
+    def narrowed(words, *left):
+        p.tap("filter")
+        p.keys(f"text:{words}")
+        p.until(lambda: rows() == sorted(left), f"{words!r} to leave {left}, not {rows()}")
+
+    for own in SAVED[:8]:
+        saved(p, *own)
+    p.open()
+    p.until(lambda: len(rows()) == 8, "eight sessions")
+    require(not p.shown(key="filter"), "a filter over a few sessions")
+    p.w.close()
+    for own in SAVED[8:]:
+        saved(p, *own)
+    p.open()
+    p.until(lambda: len(rows()) == 10, "ten sessions")
+    p.there("filter")
+    # What was asked first, in capitals or not. Escape lists them all again.
+    narrowed("parser", "fix the parser", "PARSER of dates")
+    if p.options.pictures:
+        for look in ("Dark", "Light"):
+            p.look(look)
+            p.picture(f"filter-wide-{look.lower()}")
+    p.tap("filter")
+    p.keys("Escape")
+    p.until(lambda: len(rows()) == 10, "all of them after Escape")
+    require(p.shown(key="filter")[0].get("text", "") == "", "Escape left the words")
+    # The folder as it is shown, the profile, and every word of several.
+    narrowed("~/SITE/docs", "write the changelog", "count the words")
+    p.keys("Escape")
+    narrowed("second", "explain the cache")
+    p.keys("Escape")
+    narrowed("the site", "draw the logo", "write the changelog", "count the words")
+    p.keys("Escape")
+    # Nothing matches: it says where it looked, and names no session.
+    narrowed("nothing like this")
+    p.sees("No session matches.")
+    p.sees("in the 100 newest sessions")
+    p.picture("filter-none")
+    p.keys("Escape")
+    p.until(lambda: len(rows()) == 10, "all of them again")
+    # Tab goes from the filter into the list, and a session that was found opens.
+    narrowed("changelog", "write the changelog")
+    p.keys("Tab")
+    [row] = [own for own in p.shown(role="button") if (own["key"] or "").startswith("saved-")]
+    require(row["focused"], f"Tab went elsewhere than to the session that is left: {row}")
+    p.keys("Enter")
+    p.there("prompt")
+    p.sees("Done.")
+    require(rows() == ["write the changelog"], "the list forgot the filter")
+    # In a narrow window the list lies over the session, with the filter in it. Whoever wrote there
+    # as it became narrow has the keys in the message box.
+    p.tap("filter")
+    p.w("window.resize", width=480, height=760)
+    p.gone(key="side")
+    p.until(lambda: p.shown(key="prompt")[0]["focused"], "the keys in the message box")
+    p.keys("text:x")
+    p.until(lambda: p.written() == "x", "what was typed in the message box")
+    p.keys("Backspace")
+    p.keys("cmd+b")
+    p.there("side-over")
+    require(rows() == ["write the changelog"], f"the narrow list: {rows()}")
+    p.picture("filter-narrow-light")
+    # The first Escape empties the filter, the second closes the list.
+    p.tap("filter")
+    p.keys("Escape")
+    p.until(lambda: len(rows()) == 10, "all of them in the narrow list")
+    p.keys("Escape")
+    p.gone(key="side-over")
+    if not p.options.pictures:
+        return
+    # The same at the largest size, where the list lies over the rest in every window. A wide
+    # window has the room for that size.
+    p.w("window.resize", width=1100, height=760)
+    for _ in range(5):
+        p.keys("cmd+=")
+    p.until(lambda: p.kept("zoom") == 200, "the largest size")
+    for look in ("Dark", "Light"):
+        p.look(look)
+        for size, width in (("narrow", 480), ("wide", 1100)):
+            p.w("window.resize", width=width, height=760)
+            p.keys("cmd+b")
+            p.there("side-over")
+            narrowed("the site", "draw the logo", "write the changelog", "count the words")
+            p.picture(f"filter-zoom-{size}-{look.lower()}")
+            p.keys("Escape", "Escape")
+            p.gone(key="side-over")
+
+
 def drafts(p):
     """What was written and not sent comes back with its session, and what was sent with the arrow."""
     p.server.script = ["To the first.", "To the second."]
@@ -600,6 +846,8 @@ def alerted(p):
 
 CASES = {
     "chat": chat,
+    "zoom": zoom,
+    "filter": filter_,
     "drafts": drafts,
     "comments": comments,
     "alerted": alerted,

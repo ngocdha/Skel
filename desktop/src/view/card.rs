@@ -29,6 +29,8 @@ use crate::card::Line;
 
 /// The share of the window that a request takes before it scrolls.
 const TALL: f32 = 0.36;
+/// The points that the rest of a question takes, with four answers. A low window keeps them for it.
+const REST: f32 = 288.0;
 
 pub fn view(app: &App, p: &Pal, card: &Card, more: usize, cx: &Cx<App>) -> El {
     let id = card.ask.id;
@@ -53,9 +55,10 @@ pub fn view(app: &App, p: &Pal, card: &Card, more: usize, cx: &Cx<App>) -> El {
     }
     let rows = card.lines.iter().enumerate();
     let rows = rows.map(|(at, own)| line(p, at + 1, own).key(format!("ask-{id}-{at}")));
+    let down = cx.window_size().1;
     let port = col()
         .w_full()
-        .max_h((cx.window_size().1 * TALL).max(96.0))
+        .max_h((down * TALL).min(down - REST).max(96.0))
         .min_h(0.0)
         .radius(6.0)
         .fill(p.bg_base)

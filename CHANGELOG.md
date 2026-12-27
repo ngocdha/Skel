@@ -199,6 +199,14 @@
     reaches what you said in this folder in other sessions.
   - **takes comments on changed lines**, and sends them as one message.
 
+- **The desktop window can be drawn larger, and its list of sessions narrowed.**
+  - **Size.** Ctrl+= and Ctrl+- go from 80 to 200 percent, Ctrl+0 is the normal size, and the
+    window remembers it. It also follows the text size of the system, which it ignored. A larger
+    size never leaves a window fewer than 320 by 380 points, so that a question stays in view.
+  - **Filter.** A list of more than eight sessions has a field that keeps those with every word in
+    what was asked first, the folder or the profile. Esc empties it. What is written there answers
+    no question and is never sent.
+  - **Long questions** leave more room for their answers in a low window.
 - **A desktop window for Linux.** [`skel-desktop`](docs/skel/desktop.md) shows a session in a window:
   chat, commands and diffs, approvals, saved sessions, profiles and how an account stands, in the
   colours and words of the terminal interface. It draws with OpenCode's `session-view` on Rune, in a
