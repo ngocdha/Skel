@@ -111,8 +111,11 @@ impl FailingFileSystem {
                 InjectedFailure::FolderSwappedAfterResolve(outside) => {
                     let file = resolved.as_ref().expect("resolved").to_abs_path()?;
                     let folder = file.parent().expect("folder");
-                    fs::rename(&folder, folder.with_extension("old"))?;
-                    std::os::unix::fs::symlink(outside, &folder)?;
+                    // Only once. After that the link leads out.
+                    if folder.starts_with(self.path.parent().expect("project")) {
+                        fs::rename(&folder, folder.with_extension("old"))?;
+                        std::os::unix::fs::symlink(outside, &folder)?;
+                    }
                 }
                 _ => {}
             }
@@ -1013,14 +1016,16 @@ async fn links_inside_the_project_are_read_at_every_level() {
     assert_eq!(load_with_warnings(&config).await, expected);
 }
 
-/// A program can replace a folder by a link between the check and the read.
+/// A program can replace a folder by a link between the check and the read. That file is refused
+/// and named in a warning. The other instructions still load.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_folder_swapped_after_the_check_is_not_followed() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let mut config = project_beside_a_secret(&tmp).await;
     let project = tmp.path().join("project");
-    config.cwd = project.abs();
+    config.cwd = project.join("a").abs();
+    fs::write(project.join("a/AGENTS.md"), "middle doc").unwrap();
     fs::rename(
         tmp.path().join("outside/key"),
         tmp.path().join("outside/agents.md"),
@@ -1032,15 +1037,50 @@ async fn a_folder_swapped_after_the_check_is_not_followed() {
         failure: InjectedFailure::FolderSwappedAfterResolve("../outside"),
         metadata_calls: Arc::default(),
     };
+    let environments = resolved_local_environments([("local", config.cwd.clone())]);
+    let mut warnings = Vec::new();
 
-    let result = read_agents_md(&config, &filesystem).await;
+    let loaded = super::read_agents_md(
+        &config,
+        &filesystem,
+        environments.local_selection().expect("local environment"),
+        config.project_doc_max_bytes,
+        /*sandbox*/ None,
+        &mut warnings,
+        &mut None,
+    )
+    .await
+    .expect("the other instructions should load");
 
     assert_eq!(
         fs::read_to_string(project.join("AGENTS.md")).unwrap(),
         "secret",
         "the swap should have happened"
     );
-    assert!(result.is_err(), "{result:?}");
+    assert_eq!(loaded.text(), "middle doc");
+    assert_eq!(
+        warnings,
+        [format!(
+            "Skipped project instructions `{}` in environment `local`: a file or folder on their path was replaced while Skel read them.",
+            project.join("AGENTS.md").display()
+        )]
+    );
+}
+
+/// Instructions that fail to load are not dropped in silence.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_search_for_instructions_gives_a_warning() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let config = make_config(&tmp, /*limit*/ 4096, /*instructions*/ None).await;
+    // A link to itself. The search for instructions fails at it.
+    let link = config.cwd.join("AGENTS.md");
+    std::os::unix::fs::symlink("AGENTS.md", &link).unwrap();
+    let (text, warnings) = load_with_warnings(&config).await;
+    assert_eq!(text, "");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let start = "Skipped all project instructions in environment `local`: ";
+    assert!(warnings[0].starts_with(start), "{warnings:?}");
 }
 
 #[tokio::test]

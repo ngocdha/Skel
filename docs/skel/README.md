@@ -74,8 +74,9 @@ The limits:
 - With [another machine for commands](#run-commands-on-another-machine), the
   Skel there keeps its own home this way. This machine's files are not there.
 - A project whose top is your own home, or `/`, holds everything below it, so
-  there a linked `AGENTS.md` can still lead to `~/.ssh`. A hard link cannot be
-  told from the file itself.
+  there a linked `AGENTS.md` can still lead to `~/.ssh`. A folder without its
+  own `.git` belongs to the nearest folder above that has one. Run `git init` in
+  it to keep it apart. A hard link cannot be told from the file itself.
 
 To use a running local Responses server
 with direct tool calls, put its provider in `$SKEL_HOME/config.toml`.

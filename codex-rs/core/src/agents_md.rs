@@ -137,6 +137,13 @@ pub(crate) async fn load_project_instructions(
                     environment_id = turn_environment.selection.environment_id,
                     "error trying to find AGENTS.md docs: {error:#}"
                 );
+                let file = current_file.map_or_else(String::new, |path| {
+                    format!("`{}`: ", path.inferred_native_path_string())
+                });
+                warnings.push(format!(
+                    "Skipped all project instructions in environment `{}`: {file}{error}",
+                    turn_environment.selection.environment_id
+                ));
             }
             Err(error) => {
                 return Err(io::Error::new(
@@ -195,12 +202,7 @@ async fn read_agents_md(
         }
 
         *current_file = Some(p.clone());
-        let located = match &real_root {
-            Ok(real_root) => locate_in_project(fs, &p, &root, real_root, sandbox).await,
-            // Without the root nothing can be placed inside it.
-            Err(err) => Err(io::Error::other(err.to_string())),
-        };
-        let real_path = match located {
+        let real_path = match locate_in_project(fs, &p, &root, &real_root, sandbox).await {
             Ok(Some(real_path)) => real_path,
             Ok(None) => {
                 warnings.push(format!(
@@ -235,7 +237,21 @@ async fn read_agents_md(
                 ));
                 continue;
             }
-            Err(err) => return Err(err),
+            Err(err) => {
+                let now = locate_in_project(fs, &p, &root, &real_root, sandbox).await;
+                let replaced = match now {
+                    Ok(now) => now.as_ref() != Some(&real_path),
+                    Err(err) => err.kind() == io::ErrorKind::NotFound,
+                };
+                if !replaced {
+                    return Err(err);
+                }
+                warnings.push(format!(
+                    "Skipped project instructions `{}` in environment `{environment_id}`: a file or folder on their path was replaced while Skel read them.",
+                    p.inferred_native_path_string()
+                ));
+                continue;
+            }
         };
         let size = data.len();
         if size > remaining {
@@ -278,9 +294,13 @@ async fn locate_in_project(
     fs: &dyn ExecutorFileSystem,
     path: &PathUri,
     root: &PathUri,
-    real_root: &PathUri,
+    real_root: &io::Result<PathUri>,
     sandbox: Option<&FileSystemSandboxContext>,
 ) -> io::Result<Option<PathUri>> {
+    // Without the root nothing can be placed inside it.
+    let real_root = real_root
+        .as_ref()
+        .map_err(|err| io::Error::other(err.to_string()))?;
     let path = move_below(path, root, real_root)?;
     let real_path = fs.canonicalize(&path, sandbox).await?;
     Ok(is_in_project(&real_path, real_root).then_some(real_path))
