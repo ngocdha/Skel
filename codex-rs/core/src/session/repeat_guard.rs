@@ -120,6 +120,7 @@ impl TurnGuard {
         // Waiting takes as many calls as it takes. A call that failed or did not run has not
         // waited, whatever its name. A command that ran is no failure, whatever its exit code.
         if watched.waits && !failed && !not_run {
+            guard.waited();
             return None;
         }
         guard.in_step.0 += 1;
@@ -154,11 +155,15 @@ impl RepeatGuard {
         }
         self.refused += 1;
         // The number goes up, so that no two refusals are the same to the model.
-        let refused = self.refused;
+        let refused = match self.refused {
+            1 => "once".to_owned(),
+            refused => format!("{refused} times"),
+        };
         Some(format!(
             "not run: it was made {} times with the same result, and calls like it have been \
-             refused {refused} times. Do something else. Use what the results say, or tell the \
-             user what is in the way.",
+             refused {refused}. Do something else: use what the results say, or tell the user \
+             what is in the way. After other work it runs again. {STEPS_REFUSED} steps in a row \
+             with nothing but such calls end the turn.",
             REFUSED - 1
         ))
     }
@@ -175,13 +180,21 @@ impl RepeatGuard {
         let round = (1..=LONGEST_ROUND).find(|round| self.rounds(*round) >= WARNED)?;
         let times = self.rounds(round);
         let what = match round {
-            1 => format!("This call was made {times} times in a row with the same result."),
-            _ => format!("The last {round} calls were made {times} times with the same results."),
+            1 => format!("This call was made {times} times in a row with the same result"),
+            _ => format!("The last {round} calls were made {times} times with the same results"),
         };
         Some(format!(
-            "[{what} Do not repeat it. Use what the results say, try something else, or tell the \
-             user what is in the way. To wait for something, put `sleep` in the command.]"
+            "[{what}, apart from how long things took. Do not repeat it. Use what the results \
+             say, try something else, or tell the user what is in the way. To wait for something, \
+             run `sleep` with a number of seconds first. To run something several times on \
+             purpose, put a loop in one command.]"
         ))
+    }
+
+    /// Time passed, so the same call can now say something else. A poll with its wait in a call
+    /// of its own is like one with `sleep` in the command.
+    pub(super) fn waited(&mut self) {
+        self.made.clear();
     }
 
     /// Notes a step of `calls`, of which `refused` were refused here. Whether the turn has to stop.

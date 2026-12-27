@@ -431,6 +431,30 @@ async fn a_wait_that_fails_again_and_again_is_a_loop() {
     }
 }
 
+/// A poll with its wait in a call of its own, in the same step or in another one.
+#[tokio::test]
+async fn polling_with_a_separate_wait_is_no_loop() {
+    let poll = ("edit", "{}");
+    let wait = ("wait_command", "{}");
+    let failed = ("wait_command", r#"{"bad":1}"#);
+    for journal in [true, false] {
+        let apart: [&[(&str, &str)]; 2] = [&[poll], &[wait]];
+        let together: [&[(&str, &str)]; 2] = [&[poll, wait], &[poll, wait]];
+        for steps in [apart, together] {
+            let steps = steps.repeat(10);
+            let calls: usize = steps.iter().map(|step| step.len()).sum();
+            let (answers, ended, ran) = stepped(journal, true, &steps).await;
+            assert_eq!((told(&answers), ended), (".".repeat(calls), None));
+            assert_eq!(ran, calls, "{journal}");
+        }
+        // A wait that failed did not wait, so it is part of the loop.
+        let steps: [&[(&str, &str)]; 2] = [&[poll], &[failed]];
+        let (answers, ended, ran) = stepped(journal, true, &steps.repeat(10)).await;
+        assert_eq!(told(&answers), ".....wwwwwrrr", "{journal}");
+        assert_eq!((ran, ended.as_deref()), (5, Some(repeat_guard::STOPPED)));
+    }
+}
+
 #[tokio::test]
 async fn skel_repeat_guard_turns_the_guard_off() {
     for journal in [true, false] {

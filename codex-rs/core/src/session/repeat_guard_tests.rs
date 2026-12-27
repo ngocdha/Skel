@@ -89,6 +89,47 @@ fn the_same_patch_that_keeps_applying_is_a_loop() {
 }
 
 #[test]
+fn a_wait_between_two_calls_starts_the_count_again() {
+    let mut guard = RepeatGuard::default();
+    for _ in 0..12 {
+        assert_eq!(made(&mut guard, &[("poll", "in progress"); 2]), "..");
+        guard.waited();
+    }
+    // Once nothing waits any more, it is a loop like any other.
+    assert_eq!(made(&mut guard, &[("poll", "in progress"); 7]), "..wwwrr");
+}
+
+#[test]
+fn the_model_is_told_what_is_true_and_what_it_can_do() {
+    let mut guard = RepeatGuard::default();
+    let note = |guard: &mut RepeatGuard| guard.note("bench".into(), &output("took 12 ms"));
+    let warnings = [(); 5].map(|()| note(&mut guard));
+    assert_eq!(warnings[1], None);
+    assert_eq!(
+        warnings[2].as_deref(),
+        Some(
+            "[This call was made 3 times in a row with the same result, apart from how long \
+             things took. Do not repeat it. Use what the results say, try something else, or tell \
+             the user what is in the way. To wait for something, run `sleep` with a number of \
+             seconds first. To run something several times on purpose, put a loop in one command.]"
+        )
+    );
+    let refusal = |refused: &str| {
+        format!(
+            "not run: it was made 5 times with the same result, and calls like it have been \
+             refused {refused}. Do something else: use what the results say, or tell the user \
+             what is in the way. After other work it runs again. 3 steps in a row with nothing \
+             but such calls end the turn."
+        )
+    };
+    assert_eq!(guard.refuse("bench"), Some(refusal("once")));
+    assert_eq!(guard.refuse("bench"), Some(refusal("2 times")));
+    // As it says, other work lets it run again.
+    guard.note("read".into(), &output("text"));
+    assert_eq!(guard.refuse("bench"), None);
+}
+
+#[test]
 fn how_long_it_took_makes_no_other_result() {
     let same = |one: &str, other: &str| fingerprint(&output(one)) == fingerprint(&output(other));
     assert!(same(

@@ -714,21 +714,24 @@ them, as long as nothing else comes between. The time that a call took does not
 make its result another one.
 
 - From the third time on, the result warns the model.
-- From the sixth on, the call is not run, and the model is told so.
+- From the sixth on, the call is not run, and the model is told so. After other
+  work it runs again.
 - After three steps in a row with nothing but such calls, or four that have one
   with little else between them, the turn ends. Say what the model should do
   instead, or ask it to go on.
 
 A different patch starts the count again. The same patch, applied over and over
 with the same results around it, is a loop. `wait_command` and commands that run
-`sleep` with a number do not count, so waiting for a server or for CI is no loop.
-They do count when they failed before they waited, as with a process that does not
-exist.
-The guard also covers `--ephemeral` sessions and `--codex-defaults`. The
-limits are [Plank's](https://github.com/aovestdipaperino/plank/blob/main/docs/LOOP-FINDINGS.md),
+`sleep` with a number do not count, and after one of them the count starts again.
+So waiting for a server or for CI is no loop, whether the wait is in the command
+that asks or in a call of its own. They do count when they failed before they
+waited, as with a process that does not exist.
+
+The limits are [Plank's](https://github.com/aovestdipaperino/plank/blob/main/docs/LOOP-FINDINGS.md),
 found with recorded loops of other models. They have no setting.
 
-The guard is on by default, and `--codex-defaults` leaves it on. To turn it off, use
+The guard is on by default, also in `--ephemeral` sessions and with
+`--codex-defaults`. To turn it off, use
 
 ```toml
 [features]
