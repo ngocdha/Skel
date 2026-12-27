@@ -49,13 +49,15 @@ async fn a_new_home_holds_only_the_state_database() -> anyhow::Result<()> {
         0
     );
     runtime.clear_all_memory_data().await?;
-    assert_eq!(runtime.diagnostic_logs_error().await, None);
+    assert_eq!(runtime.thread_data_error().await, None);
     assert_eq!(runtime.delete_thread(thread_id).await?, 1);
     assert_eq!(databases(&home), ["state_5.sqlite"]);
     assert!(runtime.logs_reclamation.get().is_none());
 
-    // A closed runtime does not open what it never needed.
+    // A closed runtime does not open what it never needed, or start its upkeep.
     runtime.close().await;
+    assert!(runtime.max_log_id(&LogQuery::default()).await.is_err());
+    assert!(matches!(runtime.logs_reclamation.get(), Some(None)));
     assert!(
         runtime
             .thread_goals()
@@ -124,7 +126,7 @@ async fn a_database_that_cannot_open_costs_only_its_own_store() -> anyhow::Resul
     assert!(runtime.get_thread(thread_id).await?.is_some());
     assert!(runtime.max_log_id(&LogQuery::default()).await.is_err());
     // Its rows may be in there, so the thread is not reported as deleted.
-    assert!(runtime.diagnostic_logs_error().await.is_some());
+    assert!(runtime.thread_data_error().await.is_some());
     assert!(runtime.delete_thread(thread_id).await.is_err());
     assert!(runtime.get_thread(thread_id).await?.is_some());
 
@@ -159,6 +161,33 @@ async fn deleting_a_thread_cleans_databases_already_in_the_home() -> anyhow::Res
             .await?,
         Vec::new()
     );
+    runtime.close().await;
+    tokio::fs::remove_dir_all(home).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn tasks_that_first_use_a_store_together_share_one_database() -> anyhow::Result<()> {
+    let home = unique_temp_dir();
+    let (_, runtime) = start(&home).await;
+    let thread_id = ThreadId::new();
+    let tasks: Vec<_> = (0..8)
+        .map(|_| {
+            let runtime = Arc::clone(&runtime);
+            tokio::spawn(async move {
+                runtime.max_log_id(&LogQuery::default()).await?;
+                runtime.thread_queue().enqueue(thread_id, "{}").await
+            })
+        })
+        .collect();
+    for task in tasks {
+        task.await??;
+    }
+    let queued = runtime
+        .thread_queue()
+        .list_page(thread_id, /*offset*/ 0, /*limit*/ 10)
+        .await?;
+    assert_eq!(queued.len(), 8);
     runtime.close().await;
     tokio::fs::remove_dir_all(home).await?;
     Ok(())

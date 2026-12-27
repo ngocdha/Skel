@@ -10,7 +10,7 @@ use uuid::Uuid;
 /// SQLite-backed persistence for durable, thread-scoped user messages.
 #[derive(Clone)]
 pub struct SqliteQueueStore {
-    pool: OnDemandPool,
+    pub(super) pool: OnDemandPool,
     change_version_connection: Arc<Mutex<Option<SqliteConnection>>>,
 }
 

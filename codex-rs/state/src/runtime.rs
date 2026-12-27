@@ -107,8 +107,9 @@ pub struct StateRuntime {
     default_provider: String,
     pool: Arc<sqlx::SqlitePool>,
     logs: Arc<OnDemandPool>,
-    /// Set when something first uses the diagnostic logs.
-    logs_reclamation: Arc<OnceLock<Arc<reclamation::SqliteReclamationWorker>>>,
+    /// Set when something first uses the diagnostic logs. Holds `None` when the runtime closed
+    /// before that.
+    logs_reclamation: Arc<OnceLock<Option<Arc<reclamation::SqliteReclamationWorker>>>>,
     thread_goals: GoalStore,
     memories: MemoryStore,
     memories_v2: MemoryStore,
@@ -227,32 +228,40 @@ impl StateRuntime {
         &self.thread_queue
     }
 
-    /// Why the diagnostic logs already in this home cannot be opened, for callers about to
-    /// delete a thread.
-    pub async fn diagnostic_logs_error(&self) -> Option<String> {
-        let error = self.logs.get_existing().await.err()?;
-        Some(format!(
-            "failed to open logs db at {}: {error:#}",
-            self.logs.path().display()
-        ))
+    /// Why a database already in this home that may hold a thread's data cannot be opened,
+    /// for callers about to delete one.
+    pub async fn thread_data_error(&self) -> Option<String> {
+        for database in [
+            self.logs.as_ref(),
+            &self.thread_queue.pool,
+            &self.memories.pool,
+            &self.memories_v2.pool,
+            &self.thread_goals.pool,
+        ] {
+            if let Err(error) = database.get_existing().await {
+                return Some(format!("{}: {error}", database.path().display()));
+            }
+        }
+        None
     }
 
     /// The diagnostic log database. Its first use also starts its upkeep, which covers logs
     /// an older version left elsewhere even when this database is unavailable.
     async fn diagnostic_logs_pool(&self) -> anyhow::Result<&SqlitePool> {
         let result = self.logs.get().await;
-        if !self.logs.is_closed() {
-            self.logs_reclamation.get_or_init(|| {
-                self.start_periodic_logs_maintenance(Duration::from_secs(30 * 60));
-                reclamation::SqliteReclamationWorker::spawn(self.sqlite.clone())
-            });
-        }
+        self.logs_reclamation.get_or_init(|| {
+            self.start_periodic_logs_maintenance(Duration::from_secs(30 * 60));
+            Some(reclamation::SqliteReclamationWorker::spawn(
+                self.sqlite.clone(),
+            ))
+        });
         result.context("diagnostic database unavailable")
     }
 
     /// Close all SQLite pools and wait for outstanding pool workers to exit.
     pub async fn close(&self) {
-        if let Some(worker) = self.logs_reclamation.get() {
+        // A first use of the logs that is still under way must not start a worker after this.
+        if let Some(worker) = self.logs_reclamation.get_or_init(|| None) {
             worker.close().await;
         }
         self.thread_queue.close().await;

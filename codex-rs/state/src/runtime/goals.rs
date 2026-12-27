@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct GoalStore {
-    pool: OnDemandPool,
+    pub(super) pool: OnDemandPool,
 }
 
 impl GoalStore {

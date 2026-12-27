@@ -40,7 +40,7 @@ before this change in such a setup no longer match their recorded route.
 
 The home has one database, `state_5.sqlite`, the index of the sessions saved under `sessions`.
 Databases that an older Skel left there, named `logs_2`, `goals_1`, `memories_1` and `queue_1`, are
-not opened or changed.
+no longer used, and Skel leaves them in place.
 
 To use a running local Responses server
 with direct tool calls, put its provider in `$SKEL_HOME/config.toml`.

@@ -31,7 +31,7 @@ const DEFAULT_RETRY_REMAINING: i64 = 3;
 /// Store for generated memory state and memory extraction/consolidation jobs.
 #[derive(Clone)]
 pub struct MemoryStore {
-    pool: OnDemandPool,
+    pub(super) pool: OnDemandPool,
     state_pool: Arc<SqlitePool>,
 }
 
