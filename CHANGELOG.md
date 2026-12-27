@@ -43,8 +43,9 @@
     [open upstream](https://github.com/openai/codex/issues/36802) too.
   - **`apply_patch` keeps the old file when it cannot write the new one.** It used to empty the
     file first. Now it takes the space for what is added before it replaces an old byte, and puts
-    the old bytes back if a write fails. A crash in the middle of a write can still damage the file.
-    The error also gives its cause, such as `No space left on device`.
+    the old bytes back if a write fails. A crash in the middle of a write can still damage the file
+    on macOS and Windows, and on Linux where the file is still written in place. The error also
+    gives its cause, such as `No space left on device`.
   - **A warning says when a session cannot be saved**, and another when it is saved again. Until
     now only the log had it.
   - **Tool calls that could not be saved are recorded as not run**, and the session goes on once
