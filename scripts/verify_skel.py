@@ -1016,6 +1016,9 @@ def private_files(cli, server, cwd, env, root):
         path.write_text(text)
         path.chmod(0o600)
     files = " ".join(str(path) for path in secrets)
+    # Skel reads project instructions itself, and a command can leave such a link.
+    instructions = cwd / "AGENTS.override.md"
+    instructions.symlink_to(home / ".env")
     # The word is in two parts, so that the command itself does not hold it.
     earlier, word = EARLIER.split("_", 1)
     command = (
@@ -1089,6 +1092,7 @@ def private_files(cli, server, cwd, env, root):
         )
     # A profile that gives commands the whole disk still gives it.
     (shell, *reads, last), _ = run("danger-full-access", steps)
+    instructions.unlink()
     require(
         all(secret in shell for secret in secrets.values())
         and str(records[0]) in shell

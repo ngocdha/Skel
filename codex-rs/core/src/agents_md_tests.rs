@@ -797,6 +797,46 @@ async fn read_agents_md_propagates_read_errors() {
     assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
 }
 
+/// The reader refuses a link to a private file. The other instructions still load.
+#[tokio::test]
+async fn read_agents_md_skips_a_file_that_is_kept_private() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    fs::write(tmp.path().join(".git"), "").unwrap();
+    fs::write(tmp.path().join("AGENTS.md"), "root doc").unwrap();
+    let nested = tmp.path().join("nested");
+    fs::create_dir(&nested).unwrap();
+    fs::write(nested.join("AGENTS.md"), "key").unwrap();
+    let mut config = make_config(&tmp, /*limit*/ 4096, /*instructions*/ None).await;
+    config.cwd = nested.abs();
+    let fs = FailingFileSystem {
+        path: config.cwd.join("AGENTS.md"),
+        failure: InjectedFailure::Read(io::ErrorKind::PermissionDenied),
+        metadata_calls: Arc::default(),
+    };
+    let environments = resolved_local_environments([("local", config.cwd.clone())]);
+    let sandbox = FileSystemSandboxContext::from_permission_profile(
+        PermissionProfile::read_only(),
+        PathUri::from_abs_path(&config.cwd),
+    );
+    let mut warnings = Vec::new();
+
+    let loaded = super::read_agents_md(
+        &config,
+        &fs,
+        environments.local_selection().expect("local environment"),
+        config.project_doc_max_bytes,
+        Some(&sandbox),
+        &mut warnings,
+        &mut None,
+    )
+    .await
+    .expect("the other instructions should load");
+
+    assert_eq!(loaded.text(), "root doc");
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("nested"), "{warnings:?}");
+}
+
 #[tokio::test]
 async fn read_agents_md_ignores_files_removed_after_discovery() {
     let tmp = tempfile::tempdir().expect("tempdir");

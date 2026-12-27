@@ -88,11 +88,14 @@ pub(crate) async fn load_project_instructions(
         }
 
         let filesystem = turn_environment.environment().get_filesystem();
-        let sandbox = (!turn_environment
+        let policy = turn_environment
             .permission_profile()
-            .file_system_sandbox_policy()
-            .has_full_disk_read_access())
-        .then(|| turn_environment.sandbox_context(/*additional_permissions*/ None));
+            .file_system_sandbox_policy();
+        let restricted_reads = !policy.has_full_disk_read_access();
+        // Without the whole disk to write, the reader also keeps this process's private files.
+        // A command can leave an AGENTS.md that is a link to one.
+        let sandbox = (restricted_reads || !policy.has_full_disk_write_access())
+            .then(|| turn_environment.sandbox_context(/*additional_permissions*/ None));
         let mut current_file = None;
         let load = read_agents_md(
             config,
@@ -126,7 +129,7 @@ pub(crate) async fn load_project_instructions(
                     loaded.entries.push(entry);
                 }
             }
-            Err(error) if sandbox.is_none() => {
+            Err(error) if !restricted_reads => {
                 error!(
                     environment_id = turn_environment.selection.environment_id,
                     "error trying to find AGENTS.md docs: {error:#}"
@@ -178,6 +181,19 @@ async fn read_agents_md(
         let mut data = match fs.read_file(&p, ReadFileOptions::default(), sandbox).await {
             Ok(data) => data,
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            // Another machine's refusal comes back as invalid input.
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::InvalidInput
+                ) && sandbox.is_some_and(|sandbox| !sandbox.should_read_from_sandbox()) =>
+            {
+                warnings.push(format!(
+                    "Skipped project instructions `{}` in environment `{environment_id}`: they cannot be read, or lead to a file that is kept from the model.",
+                    p.inferred_native_path_string()
+                ));
+                continue;
+            }
             Err(err) => return Err(err),
         };
         let size = data.len();

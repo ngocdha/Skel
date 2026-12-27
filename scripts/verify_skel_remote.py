@@ -82,7 +82,9 @@ def main():
         (here / "where.txt").write_text("here\n")
         (there / "where.txt").write_text("there\n")
         (far / ".env").write_text(f"REMOTE_FIXTURE_KEY={KEY}\n")
-        (there / "key-link").symlink_to(far / ".env")
+        # Skel reads the second one itself, as project instructions.
+        for link in ("key-link", "AGENTS.md"):
+            (there / link).symlink_to(far / ".env")
         binary = shutil.copy2(args.binary, root / "skel")
         (home / "p.config.toml").write_text(
             'model = "fixture"\nmodel_provider = "own"\napproval_policy = "never"\n'
@@ -120,6 +122,7 @@ def main():
         # The executor's refusal comes back without its kind.
         require(results[5].startswith("read: "), "key file by read", said)
         require(KEY not in json.dumps(server.requests), "key file sent", said)
+        require("Skipped project instructions" in proc.stderr, "warning", proc.stderr)
         require((there / "where.txt").read_text() == "edited\n", "remote file", said)
         require((here / "where.txt").read_text() == "here\n", "local file changed", said)
         print(json.dumps({"case": "remote", "passed": True}), flush=True)
