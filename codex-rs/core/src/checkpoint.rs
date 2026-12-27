@@ -62,7 +62,7 @@ const ACCEPTED: &str = "checkpoint accepted: your summary in this call replaces 
 /// The whole result of an accepted call that a later view keeps. Its reading is
 /// stale by then, and the next step it points to may be too.
 const OLDER_ACCEPTED: &str = "checkpoint accepted: an older record, kept as written. Later records \
-                              and the user's messages override it; its open items, running \
+                              and later user messages override it; its open items, running \
                               commands and next step may be out of date.";
 
 /// The same for a call that named `from_step`.

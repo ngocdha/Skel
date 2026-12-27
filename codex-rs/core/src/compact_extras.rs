@@ -73,7 +73,7 @@ pub(crate) fn extra_tokens(item: &ResponseItem, audio_durations: &FileAudioDurat
 
 /// What an older summary says of itself. A later record that is silent about
 /// an open item or a running command does not say that it is done.
-const OLDER_SUMMARY: &str = "[Older record, kept as written. Later records and the user's \
+const OLDER_SUMMARY: &str = "[Older record, kept as written. Later records and later user \
 messages override it; its open items, running commands and next step may be out of date.]";
 
 /// Mark a fallback's summary that a later view keeps. The mark goes after the

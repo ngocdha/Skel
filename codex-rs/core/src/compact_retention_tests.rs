@@ -877,11 +877,11 @@ fn earlier_summaries_stay_and_say_they_are_older() {
     items.extend(annotated(vec![user_message("go on")]));
     items.extend(accepted_checkpoint("two", "Closed: the exporter works."));
     items.extend(shell("three"));
-    let older = "[Older record, kept as written. Later records and the user's messages override \
+    let older = "[Older record, kept as written. Later records and later user messages override \
                  it; its open items, running commands and next step may be out of date.]";
-    let accepted = "checkpoint accepted: an older record, kept as written. Later records and the \
-                    user's messages override it; its open items, running commands and next step \
-                    may be out of date.";
+    let accepted = "checkpoint accepted: an older record, kept as written. Later records and \
+                    later user messages override it; its open items, running commands and next \
+                    step may be out of date.";
 
     let mut called = items.clone();
     called.extend(accepted_checkpoint("four", "The third."));
