@@ -166,6 +166,30 @@ async fn deleting_a_thread_cleans_databases_already_in_the_home() -> anyhow::Res
     Ok(())
 }
 
+/// The mark lives in the state database, so a fault in the memories must not lose it.
+#[tokio::test]
+async fn a_thread_is_marked_polluted_while_the_memories_cannot_open() -> anyhow::Result<()> {
+    let home = unique_temp_dir();
+    let (sqlite, runtime) = start(&home).await;
+    let thread_id = ThreadId::new();
+    let metadata = test_thread_metadata(&home, thread_id, home.clone());
+    runtime.upsert_thread(&metadata).await?;
+    std::fs::create_dir(sqlite.memories_db_path())?;
+
+    let marked = runtime
+        .memories()
+        .mark_thread_memory_mode_polluted(thread_id)
+        .await;
+    assert!(marked.is_err());
+    assert_eq!(
+        runtime.get_thread_memory_mode(thread_id).await?.as_deref(),
+        Some("polluted")
+    );
+    runtime.close().await;
+    tokio::fs::remove_dir_all(home).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn tasks_that_first_use_a_store_together_share_one_database() -> anyhow::Result<()> {
     let home = unique_temp_dir();

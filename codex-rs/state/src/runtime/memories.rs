@@ -647,21 +647,8 @@ WHERE threads.id = ? AND threads.memory_mode = 'enabled'
     ) -> anyhow::Result<bool> {
         let now = Utc::now().timestamp();
         let thread_id = thread_id.to_string();
-        // Without a memories database no baseline can have selected the thread.
-        let selected_for_phase2 = match self.pool.get_existing().await? {
-            Some(pool) => sqlx::query_scalar::<_, i64>(
-                r#"
-SELECT selected_for_phase2
-FROM stage1_outputs
-WHERE thread_id = ?
-                "#,
-            )
-            .bind(thread_id.as_str())
-            .fetch_optional(pool)
-            .await?
-            .unwrap_or(0),
-            None => 0,
-        };
+        let selected_for_phase2 = self.selected_for_phase2(&thread_id).await;
+        // Mark the thread even when the memories are unavailable.
         let rows_affected = sqlx::query(
             r#"
 UPDATE threads
@@ -674,11 +661,30 @@ WHERE id = ? AND memory_mode != 'polluted'
         .await?
         .rows_affected();
 
-        if selected_for_phase2 != 0 {
+        if selected_for_phase2? {
             self.enqueue_global_consolidation(now).await?;
         }
 
         Ok(rows_affected > 0)
+    }
+
+    /// Whether the last successful phase-2 baseline includes the thread. Without a memories
+    /// database there is none.
+    async fn selected_for_phase2(&self, thread_id: &str) -> anyhow::Result<bool> {
+        let Some(pool) = self.pool.get_existing().await? else {
+            return Ok(false);
+        };
+        let selected = sqlx::query_scalar::<_, i64>(
+            r#"
+SELECT selected_for_phase2
+FROM stage1_outputs
+WHERE thread_id = ?
+            "#,
+        )
+        .bind(thread_id)
+        .fetch_optional(pool)
+        .await?;
+        Ok(selected.is_some_and(|selected| selected != 0))
     }
 
     /// Attempts to claim a stage-1 job for a thread at `source_updated_at`.
