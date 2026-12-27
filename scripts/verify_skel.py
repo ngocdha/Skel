@@ -494,6 +494,7 @@ def launch(cli, server, cwd, env, case, resume=None):
             **dict.fromkeys(STUDIO_FAILURES, 1),
             "studio-unauthorized": 1,
             "redirect": 1,
+            "project-switch": 1,
             **dict.fromkeys(EMPTY, 1),
             "denied": 3,
             "denied-disconnect": 3,
@@ -505,10 +506,17 @@ def launch(cli, server, cwd, env, case, resume=None):
             "disconnect": 1,
         }.get(case, 0)
         require(status == expected, "protocol", f"{case} exit {status}: {err[-600:]}")
-    if case in ("invalid", "redirect", *STUDIO_FAILURES):
+    if case in ("invalid", "redirect", "project-switch", *STUDIO_FAILURES):
         require(status and not requests, "protocol", "invalid config reached the model")
         if case == "studio-missing":
             require(STUDIO_KEY in err, "protocol", "missing key not diagnosed")
+        if case == "project-switch":
+            named = str(cwd.parent / ".codex" / "config.toml")
+            require(
+                "project settings cannot loosen" in err and named in err,
+                "protocol",
+                f"the project's file not named: {err[-600:]}",
+            )
         return
     require(requests, "protocol", f"missing request: {err[-600:]}")
     if cli.kind == "skel":
@@ -1032,7 +1040,7 @@ def run_case(cli, server, case):
             config = config.replace("max_retries = 0", f"max_retries = {retries}")
         if case == "text":
             config += f'[mcp_servers.unwanted]\ncommand = "/usr/bin/touch"\nargs = [{json.dumps(str(root / "unwanted"))}]\n'
-        if case in ("redirect", "studio-redirect"):
+        if case in ("redirect", "studio-redirect", "project-switch"):
             require(
                 cli.kind == "skel",
                 "protocol",
@@ -1045,6 +1053,9 @@ def run_case(cli, server, case):
                 endpoint = f"http://127.0.0.1:{server.server_port}/v1"
                 profile = profile.replace(endpoint, "http://127.0.0.1:1/v1")
                 override = f'[model_providers.unsloth_api]\nbase_url = "{endpoint}"\n'
+            if case == "project-switch":
+                # On by default. Only the person's own settings may turn it off.
+                override = "[features]\nskel_repeat_guard = false\n"
             (project / "config.toml").write_text(override)
             before = snapshot(cwd.parent)
         if case == "read-pages":
@@ -1141,6 +1152,7 @@ def main():
             "read-pages",
             "code-mode-model",
             "redirect",
+            "project-switch",
             "interactive",
             "text",
             "repair",
@@ -1181,6 +1193,7 @@ def main():
                 "temporary",
                 *OUTSIDE,
                 "redirect",
+                "project-switch",
                 "interactive",
                 "blocked-prompt",
                 *FAILED_REQUESTS,

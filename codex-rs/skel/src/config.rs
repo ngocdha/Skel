@@ -24,6 +24,7 @@ use codex_core_api::Arg0DispatchPaths;
 use codex_core_api::Config;
 use codex_core_api::ConfigLoadOptions;
 use codex_core_api::Feature;
+use codex_core_api::Features;
 use codex_core_api::OPENAI_PROVIDER_ID;
 use codex_core_api::ThreadStoreConfig;
 use codex_core_api::WebSearchMode;
@@ -102,6 +103,12 @@ const OWN: [Feature; 4] = [
     Feature::SkelPrompt,
     Feature::SkelCheckpoint,
     Feature::SkelFromStep,
+];
+/// The features that a project may switch: Skel's own prompt and tools.
+const PROJECT_FEATURES: [Feature; 3] = [
+    Feature::SkelTools,
+    Feature::SkelPrompt,
+    Feature::SkelCheckpoint,
 ];
 const DEVICE_DISABLED: &[Feature] = &[Feature::SystemProxyFallback, Feature::RespectSystemProxy];
 
@@ -1162,6 +1169,17 @@ fn only_tightens_sandbox(config: &Config, own: &Config) -> bool {
         && left == right
 }
 
+/// Whether the project switches no feature but those of [`PROJECT_FEATURES`]. It compares all of
+/// them, since one that is on by default can be what holds a command or the model back.
+fn same_features(project: &Features, own: &Features) -> bool {
+    let compared = |features: &Features| {
+        let mut on = features.enabled_features();
+        on.retain(|feature| !PROJECT_FEATURES.contains(feature));
+        on
+    };
+    compared(project) == compared(own)
+}
+
 /// Refuse a project that loosens what commands may do. Codex lets a trusted
 /// project choose its sandbox, approvals and rules, and loads them from every
 /// `.codex` folder down to the working directory. Skel deliberately does not:
@@ -1174,12 +1192,6 @@ fn refuse_project_permissions(
     own: &Config,
     projects: &[AbsolutePathBuf],
 ) -> anyhow::Result<()> {
-    let changed_feature = OPTIONAL.iter().any(|feature| {
-        !matches!(
-            feature,
-            Feature::SkelTools | Feature::SkelPrompt | Feature::SkelCheckpoint
-        ) && config.features.enabled(*feature) != own.features.enabled(*feature)
-    });
     let mut rules = None;
     for folder in projects {
         let dir = folder.join("rules");
@@ -1204,7 +1216,7 @@ fn refuse_project_permissions(
     }
     let source = match rules {
         Some(path) => path.display().to_string(),
-        None if changed_feature
+        None if !same_features(config.features.get(), own.features.get())
             || (config.permissions != own.permissions && !only_tightens_sandbox(config, own)) =>
         {
             projects
@@ -1217,7 +1229,7 @@ fn refuse_project_permissions(
     };
     bail!(
         "project settings cannot loosen the sandbox or network access, or change approvals, \
-         the command environment or command rules: see {source}. Move them to the Skel home. \
+         features, the command environment or command rules: see {source}. Move them to the Skel home. \
          Setting the project's trust_level to \"untrusted\" there also works, but it ignores \
          the project's AGENTS.md too and asks before more commands unless the profile sets \
          approval_policy"
@@ -1300,6 +1312,7 @@ mod tests {
     use super::load;
     use super::loopback;
     use super::network_policy;
+    use anyhow::Context;
     use codex_config::ApplicationNetworkRequirementsToml;
     use codex_config::ApplicationRequirementsToml;
     use codex_config::NetworkDomainPermissionToml;
@@ -1975,6 +1988,10 @@ base_url = "http://127.0.0.1:9999/v1"
                 false,
             ),
             ("[features]\nuse_legacy_landlock = true\n", false),
+            // On by default, so any layer may name them.
+            ("[features]\nskel_repeat_guard = false\n", false),
+            ("[features]\nwrite_stdin_approval = false\n", false),
+            ("[features]\nfast_mode = false\n", false),
             // A read-only sandbox applies, unless something else comes with it.
             ("sandbox_mode = 'read-only'\n", true),
             (
@@ -1995,12 +2012,15 @@ base_url = "http://127.0.0.1:9999/v1"
             ),
             // Settings that leave the permissions alone still apply.
             ("[features]\nskel_tools = true\n", true),
+            ("[features]\nskel_tools = false\n", true),
+            ("[features]\nskel_repeat_guard = true\n", true),
         ] {
             std::fs::write(&settings, project)?;
             let result = load_workspace_write(&home, sub.as_path(), &trust("trusted")).await;
             match result {
                 Ok(config) => {
                     assert!(allowed, "{project}");
+                    assert!(config.features.enabled(Feature::SkelRepeatGuard));
                     assert_eq!(super::project_folders(&config), [sub.join(".codex")]);
                     // The stricter setting must take effect, not just load.
                     let policy = config.permissions.file_system_sandbox_policy();
@@ -2017,6 +2037,7 @@ base_url = "http://127.0.0.1:9999/v1"
                     let error = format!("{error:#}");
                     assert!(!allowed, "{project}: {error}");
                     assert!(error.contains("project settings cannot loosen"), "{error}");
+                    assert!(error.contains(&settings.display().to_string()), "{error}");
                 }
             }
             // An untrusted project's settings are ignored.
@@ -2033,6 +2054,86 @@ base_url = "http://127.0.0.1:9999/v1"
             .expect_err("project rules")
             .to_string();
         assert!(error.contains("allow.rules"), "{error}");
+        Ok(())
+    }
+
+    /// Whatever is added to Codex's features later is compared too, without a list to extend.
+    #[test]
+    fn every_feature_but_skels_prompt_and_tools_is_compared() {
+        let own = super::Features::with_defaults();
+        assert!(super::same_features(&own, &own));
+        let defaults = own.enabled_features();
+        assert!(defaults.contains(&Feature::SkelRepeatGuard));
+        for feature in defaults.iter().chain(super::OPTIONAL) {
+            let mut project = own.clone();
+            project.set_enabled(*feature, !own.enabled(*feature));
+            assert_eq!(
+                super::same_features(&project, &own),
+                super::PROJECT_FEATURES.contains(feature),
+                "{}",
+                feature.key()
+            );
+        }
+    }
+
+    /// The shipped profiles, in a trusted project that changes nothing that matters.
+    #[tokio::test]
+    async fn a_harmless_project_starts_with_every_shipped_profile() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+        let (home, work) = (root.join("home"), root.join("work"));
+        std::fs::create_dir_all(&home)?;
+        std::fs::create_dir_all(&work)?;
+        std::fs::write(
+            home.join("config.toml"),
+            format!("[projects.'{}']\ntrust_level = 'trusted'\n", work.display()),
+        )?;
+        for (profile, text) in [
+            (
+                "chatgpt",
+                include_str!("../../../docs/skel/chatgpt.config.toml"),
+            ),
+            (
+                "claude",
+                include_str!("../../../docs/skel/claude.config.toml"),
+            ),
+            (
+                "deepseek",
+                include_str!("../../../docs/skel/deepseek.config.toml"),
+            ),
+            (
+                "studio",
+                include_str!("../../../docs/skel/studio.config.toml"),
+            ),
+        ] {
+            std::fs::write(home.join(format!("{profile}.config.toml")), text)?;
+            let folder = work.join(".codex");
+            for project in [
+                None,
+                Some(""),
+                Some("model_reasoning_effort = 'low'\ninstructions = 'Be brief.'\n"),
+            ] {
+                if let Some(project) = project {
+                    std::fs::create_dir_all(&folder)?;
+                    std::fs::write(folder.join("config.toml"), project)?;
+                }
+                let mut config = Box::pin(load(
+                    home.clone(),
+                    profile.parse()?,
+                    Arg0DispatchPaths::default(),
+                    true,
+                    Some(work.to_path_buf()),
+                ))
+                .await
+                .with_context(|| format!("{profile}: {project:?}"))?;
+                let read = super::project_folders(&config).len();
+                assert_eq!(read, usize::from(project.is_some()), "{profile}");
+                // The option applies after the project's settings were compared.
+                super::use_codex_defaults(&mut config)?;
+                assert!(config.features.enabled(Feature::SkelRepeatGuard));
+            }
+            std::fs::remove_dir_all(&folder)?;
+        }
         Ok(())
     }
 

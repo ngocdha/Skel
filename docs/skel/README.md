@@ -595,7 +595,8 @@ On every route, Skel refuses to start when a trusted project's `.codex` folder
 does one of the following, and names the file:
 
 - loosens the sandbox or turns on network access
-- changes approvals, the command environment or a feature that affects them
+- changes approvals, the command environment or any feature but `skel_tools`,
+  `skel_prompt` and `skel_checkpoint`
 - adds command rules, even ones that forbid commands
 
 A project may tighten the sandbox in ways that are certainly stricter: remove
@@ -738,8 +739,9 @@ The guard is on by default, also in `--ephemeral` sessions and with
 skel_repeat_guard = false
 ```
 
-It changes neither the prompt nor the tools, so a session resumes with it or
-without it, whichever it began with.
+in your own settings. A [project's](#project-permissions) cannot turn it off. It
+changes neither the prompt nor the tools, so a session resumes with it or without
+it, whichever it began with.
 
 ### When the context fills
 
