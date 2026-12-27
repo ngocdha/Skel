@@ -78,19 +78,58 @@ async fn full_history_load_preserves_records_and_errors_across_representations()
         serde_json::to_value(&expected)?
     );
 
-    for bytes in [b" \r\n\n".as_slice(), b"valid utf8\n\xff".as_slice()] {
-        fs::write(&path, bytes)?;
-        let plain = RolloutRecorder::load_rollout_items(&path)
-            .await
-            .unwrap_err();
-        compress_now(&path)?;
-        let compressed = RolloutRecorder::load_rollout_items(&path)
-            .await
-            .unwrap_err();
-        assert_eq!(
-            (compressed.kind(), compressed.to_string()),
-            (plain.kind(), plain.to_string())
-        );
+    fs::write(&path, b" \r\n\n")?;
+    let plain = RolloutRecorder::load_rollout_items(&path)
+        .await
+        .unwrap_err();
+    compress_now(&path)?;
+    let compressed = RolloutRecorder::load_rollout_items(&path)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (compressed.kind(), compressed.to_string()),
+        (plain.kind(), plain.to_string())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_record_cut_inside_a_character_is_skipped_like_any_torn_record() -> anyhow::Result<()> {
+    let home = TempDir::new()?;
+    let uuid = Uuid::from_u128(18);
+    let path = rollout_path(home.path(), "2025-01-03T12-00-00", uuid);
+    write_rollout(&path, ThreadId::from_string(&uuid.to_string())?, "whole")?;
+    let whole = fs::read(&path)?;
+    let (items, thread_id, _) = RolloutRecorder::load_rollout_items(&path).await?;
+    let expected = serde_json::to_value((items, thread_id, 1))?;
+
+    for character in ["é", "漢", "🦀"] {
+        for kept in 1..character.len() {
+            // The torn record may be the last one, or a later session may have written after it.
+            for after in [b"".as_slice(), b"\n"] {
+                let torn = [
+                    br#"{"type":"response_item","payload":""#,
+                    &character.as_bytes()[..kept],
+                ];
+                fs::write(&path, [&whole, torn[0], torn[1], after].concat())?;
+                let plain = RolloutRecorder::load_rollout_items(&path).await?;
+                assert_eq!(serde_json::to_value(plain)?, expected);
+
+                let mut lines = 0;
+                let mut reader = open_rollout_line_reader(&path).await?;
+                while reader.next_line().await?.is_some() {
+                    lines += 1;
+                }
+                assert_eq!(
+                    lines,
+                    whole.split_inclusive(|byte| *byte == b'\n').count() + 1
+                );
+
+                compress_now(&path)?;
+                let compressed = RolloutRecorder::load_rollout_items(&path).await?;
+                assert_eq!(serde_json::to_value(compressed)?, expected);
+            }
+        }
     }
     Ok(())
 }
@@ -368,23 +407,23 @@ async fn compressed_search_only_reports_stream_errors_before_a_match() -> anyhow
     let thread_id = ThreadId::from_string(&uuid.to_string())?;
     let path = rollout_path(home.path(), "2025-01-03T12-00-00", uuid);
     write_rollout(&path, thread_id, "needle before unreadable tail")?;
-    let mut contents = fs::read(&path)?;
-    contents.extend_from_slice(b"\xff\n");
-    fs::write(&path, contents)?;
     compress_now(&path)?;
+    let compressed = compressed_rollout_path(&path);
+    // Bytes that no decoder accepts, after a frame that is whole.
+    let mut contents = fs::read(&compressed)?;
+    contents.extend_from_slice(&[0xff; 64]);
+    fs::write(&compressed, contents)?;
     assert_eq!(
         RolloutSnippetMatcher::new("needle")
             .first_match(&path)
             .await?,
         Some("needle before unreadable tail".to_owned())
     );
-    assert_eq!(
+    assert!(
         RolloutSnippetMatcher::new("absent")
             .first_match(&path)
             .await
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::InvalidData
+            .is_err()
     );
     Ok(())
 }

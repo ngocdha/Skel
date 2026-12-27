@@ -2,7 +2,6 @@ use codex_utils_path::validate_regular_file;
 use std::ffi::OsStr;
 use std::ffi::c_void;
 use std::io;
-use std::io::Write;
 use std::mem::size_of;
 use std::mem::size_of_val;
 use std::os::windows::ffi::OsStrExt;
@@ -427,8 +426,7 @@ pub(super) fn open_output(path: &Path) -> io::Result<std::fs::File> {
 pub(super) async fn write_file(path: PathBuf, contents: Vec<u8>) -> io::Result<()> {
     tokio::task::spawn_blocking(move || {
         let mut file = open_writable_regular_file(&path, SHARE_ALL)?;
-        file.set_len(0)?;
-        file.write_all(&contents)
+        codex_utils_path::replace_contents(&mut file, &contents)
     })
     .await
     .map_err(|error| io::Error::other(format!("filesystem task failed: {error}")))?

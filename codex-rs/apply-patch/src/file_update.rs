@@ -7,6 +7,7 @@ use similar::TextDiff;
 use crate::ApplyPatchError;
 use crate::IoError;
 use crate::UpdateFileChunk;
+use crate::mismatch;
 use crate::seek_sequence;
 use crate::text_file::Replacement;
 use crate::text_file::SourceFile;
@@ -82,8 +83,14 @@ fn compute_replacements(
                     idx + 1
                 };
             } else {
+                let hint = mismatch::hint(
+                    original_lines,
+                    std::slice::from_ref(ctx_line),
+                    line_index,
+                    /*eof*/ false,
+                );
                 return Err(ApplyPatchError::ComputeReplacements(format!(
-                    "Failed to find context '{ctx_line}' in {path}"
+                    "Failed to find context '{ctx_line}' in {path}{hint}"
                 )));
             }
         }
@@ -172,8 +179,14 @@ fn compute_replacements(
             }
             line_index = start_idx + pattern.len();
         } else {
+            let hint = mismatch::hint(
+                original_lines,
+                &chunk.old_lines,
+                line_index,
+                chunk.is_end_of_file,
+            );
             return Err(ApplyPatchError::ComputeReplacements(format!(
-                "Failed to find expected lines in {}:\n{}",
+                "Failed to find expected lines in {}:\n{}{hint}",
                 path,
                 chunk.old_lines.join("\n"),
             )));

@@ -1,5 +1,6 @@
 mod file_update;
 mod invocation;
+mod mismatch;
 mod parser;
 mod seek_sequence;
 mod standalone_executable;
@@ -408,7 +409,14 @@ async fn apply_hunks_with_options(
         }
         Err(error) => {
             let msg = error.to_string();
-            writeln!(stderr, "{msg}").map_err(|error| {
+            // With its causes, such as a full disk. Some messages end with theirs already.
+            let mut told = msg.clone();
+            for cause in error.chain().skip(1).map(ToString::to_string) {
+                if !told.ends_with(&cause) {
+                    told = format!("{told}: {cause}");
+                }
+            }
+            writeln!(stderr, "{told}").map_err(|error| {
                 ApplyPatchFailure::new(ApplyPatchError::from(error), delta.clone())
             })?;
             let error = if let Some(io) = error.downcast_ref::<std::io::Error>() {

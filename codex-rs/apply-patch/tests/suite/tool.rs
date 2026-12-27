@@ -96,7 +96,9 @@ fn test_apply_patch_cli_rejects_overlapping_end_of_file_chunks() -> anyhow::Resu
     run_apply_patch_in_dir(tmp.path(), patch)?
         .failure()
         .stderr(format!(
-            "Failed to find expected lines in {}:\none\n",
+            "Failed to find expected lines in {}:\none\n\
+             The file has them at line 1, before the place that the patch had reached. \
+             Give the changes in the order of the file, without overlap.\n",
             expected_target_path.display()
         ));
 
@@ -244,8 +246,9 @@ fn test_apply_patch_cli_rejects_missing_file_delete() -> anyhow::Result<()> {
         .assert()
         .failure()
         .stderr(format!(
-            "Failed to delete file {}\n",
-            missing_path.display()
+            "Failed to delete file {}: {}\n",
+            missing_path.display(),
+            fs::metadata(&missing_path).expect_err("no such file")
         ));
 
     Ok(())
@@ -334,7 +337,7 @@ fn test_apply_patch_cli_delete_directory_fails() -> anyhow::Result<()> {
         .assert()
         .failure()
         .stderr(format!(
-            "Failed to delete file {}\n",
+            "Failed to delete file {}: path is a directory\n",
             expected_dir.display()
         ));
 

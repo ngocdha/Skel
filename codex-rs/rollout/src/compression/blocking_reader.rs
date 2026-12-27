@@ -2,7 +2,6 @@
 //! Consumers may stop early; canceled reads do not contribute an EOF, failure, or duration.
 
 use std::io;
-use std::io::BufRead;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -26,8 +25,8 @@ where
     let lines: BlockingLineReader = match reader.inner {
         RolloutLineReaderInner::Plain(lines) => {
             // The fresh reader has no buffered data to preserve when converting the file.
-            let file = lines.into_inner().into_inner().into_std().await;
-            io::BufReader::new(Box::new(file) as Box<dyn io::Read + Send>).lines()
+            let file = lines.reader.into_inner().into_std().await;
+            BlockingLineReader::new(Box::new(file))
         }
         RolloutLineReaderInner::Blocking(Some(lines)) => lines,
         RolloutLineReaderInner::Blocking(None) => {

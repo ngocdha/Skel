@@ -64,6 +64,11 @@ group in the same session fails with a fatal error.
   drain the queue without clearing it. An explicit flush reopens and retries
   failed writes, then calls `sync_data` on the file and, on Unix, `sync_all`
   on the tracked directories. A failed barrier leaves the flag set.
+- If the intents cannot be written, no call starts. Since 27 December 2026
+  each is then answered as not run, behind the intents in the recorder's
+  queue, so the step is complete once the writes succeed. Core
+  `calls_that_could_not_be_saved_are_not_run_and_do_not_block_the_session`
+  covers it. A failed write of a result still blocks the session.
 - A resume syncs the rollout once, after the journal check and before any
   turn. A process killed between writing a result and syncing it leaves a
   line the next one accepts. Until 22 December 2026 nothing synced that

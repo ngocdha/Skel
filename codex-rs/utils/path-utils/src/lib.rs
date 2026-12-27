@@ -4,7 +4,10 @@ pub(crate) mod env;
 pub use env::is_wsl;
 mod regular_file;
 pub use regular_file::RegularFileMode;
+pub use regular_file::Replaceable;
 pub use regular_file::open_regular_file;
+pub use regular_file::replace_contents;
+pub use regular_file::replace_regular_file;
 pub use regular_file::validate_regular_file;
 mod system_commands;
 #[cfg(target_os = "linux")]
