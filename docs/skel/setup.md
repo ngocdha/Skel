@@ -21,7 +21,7 @@ a session would.
 | Option | What it does |
 | --- | --- |
 | `--profile NAME` | Writes `NAME.config.toml` instead |
-| `--url URL` | Asks this server alone, on this device or at an address of your [own network](routes.md) |
+| `--url URL` | Asks this server alone, on this device or at an address of your [own network](routes.md#a-server-on-your-network) |
 | `--model ID` | Takes this model, when the server has several |
 | `--force` | Replaces a profile that is there. The old one becomes `NAME.config.toml.old` |
 

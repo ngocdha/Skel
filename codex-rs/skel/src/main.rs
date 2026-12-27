@@ -215,8 +215,8 @@ enum Command {
         #[arg(value_parser = ThreadId::from_string)]
         thread_id: Option<ThreadId>,
     },
-    /// Write a profile for a model server that runs on this device. Asks no model anything and
-    /// contacts no hosted service.
+    /// Write a profile, `local` unless --profile names it, for a model server that runs on this
+    /// device. Asks no model anything and contacts no hosted service.
     Init {
         /// The server, on this device or your own network, instead of looking for one here.
         #[arg(long, value_name = "URL")]
