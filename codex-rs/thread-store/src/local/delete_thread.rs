@@ -42,7 +42,7 @@ impl LocalThreadStore {
         thread_ids: &[ThreadId],
         include_fork_references: bool,
     ) -> ThreadStoreResult<()> {
-        ensure_diagnostic_logs_available(self)?;
+        ensure_diagnostic_logs_available(self).await?;
         let reference_index = scan_reference_index(self).await?;
         check_attached_children(&reference_index, thread_ids)?;
         if include_fork_references {
@@ -58,11 +58,9 @@ impl LocalThreadStore {
     }
 }
 
-fn ensure_diagnostic_logs_available(store: &LocalThreadStore) -> ThreadStoreResult<()> {
-    if let Some(error) = store
-        .state_db
-        .as_ref()
-        .and_then(|db| db.diagnostic_logs_error())
+async fn ensure_diagnostic_logs_available(store: &LocalThreadStore) -> ThreadStoreResult<()> {
+    if let Some(db) = store.state_db.as_ref()
+        && let Some(error) = db.diagnostic_logs_error().await
     {
         return Err(ThreadStoreError::Internal {
             message: format!("cannot delete thread while diagnostic logs are unavailable: {error}"),
@@ -119,7 +117,7 @@ pub(super) async fn delete_thread(
     store: &LocalThreadStore,
     params: DeleteThreadParams,
 ) -> ThreadStoreResult<()> {
-    ensure_diagnostic_logs_available(store)?;
+    ensure_diagnostic_logs_available(store).await?;
     let thread_id = params.thread_id;
     let _lifecycle_guard = store.live_writer_locks.lock_lifecycle(thread_id).await;
     let _live_writer_guard = store.live_writer_locks.lock(thread_id).await;
@@ -152,7 +150,7 @@ pub(super) async fn delete_threads(
         return Ok(());
     }
 
-    ensure_diagnostic_logs_available(store)?;
+    ensure_diagnostic_logs_available(store).await?;
     let mut lock_thread_ids = thread_ids.clone();
     lock_thread_ids.sort_unstable_by_key(ToString::to_string);
     lock_thread_ids.dedup();

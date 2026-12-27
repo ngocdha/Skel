@@ -1254,10 +1254,12 @@ ON CONFLICT(id) DO UPDATE SET
             .map(ThreadId::to_string)
             .collect::<Vec<_>>();
         for (thread_id, thread_id_string) in thread_ids.iter().zip(&thread_id_strings) {
-            sqlx::query("DELETE FROM logs WHERE thread_id = ?")
-                .bind(thread_id_string)
-                .execute_with_busy_retry(self.diagnostic_logs_pool()?)
-                .await?;
+            if self.logs.get_existing().await?.is_some() {
+                sqlx::query("DELETE FROM logs WHERE thread_id = ?")
+                    .bind(thread_id_string)
+                    .execute_with_busy_retry(self.diagnostic_logs_pool().await?)
+                    .await?;
+            }
             self.thread_queue.delete_thread_queue(*thread_id).await?;
             self.delete_versioned_thread_memory(*thread_id).await?;
             self.thread_goals.delete_thread_goal(*thread_id).await?;
@@ -2308,7 +2310,7 @@ mod tests {
             .await?;
         seed_thread_cleanup_state(&runtime, thread_id, child_thread_id).await?;
 
-        runtime.diagnostic_logs_pool().unwrap().close().await;
+        runtime.diagnostic_logs_pool().await.unwrap().close().await;
         runtime
             .delete_thread(thread_id)
             .await
@@ -2345,7 +2347,7 @@ mod tests {
             .await?;
         sqlx::query("INSERT INTO logs (ts, ts_nanos, level, target, feedback_log_body, thread_id) VALUES (1, 0, 'INFO', 'test', 'feedback log', ?)")
             .bind(thread_id.to_string())
-            .execute(runtime.diagnostic_logs_pool().unwrap())
+            .execute(runtime.diagnostic_logs_pool().await.unwrap())
             .await?;
         Ok(())
     }

@@ -6,6 +6,7 @@ use super::quick_check;
 use crate::SqliteConfig;
 use crate::StateRuntime;
 use crate::runtime::test_support::unique_temp_dir;
+use crate::runtime::test_support::use_every_store;
 use anyhow::Context;
 use codex_utils_absolute_path::test_support::PathExt;
 use pretty_assertions::assert_eq;
@@ -110,6 +111,7 @@ async fn runtime_opens_recover_or_report_corruption_by_database_policy() -> anyh
         // Recovery happens inside the database opener, without a CLI or app server.
         for _ in 0..2 {
             let runtime = StateRuntime::init(sqlite.clone(), "openai".to_string()).await?;
+            use_every_store(&runtime).await?;
             runtime.close().await;
         }
         let backups = std::fs::read_dir(home.join("db-backups"))
@@ -140,7 +142,7 @@ async fn runtime_opens_recover_or_report_corruption_by_database_policy() -> anyh
 }
 
 #[tokio::test]
-async fn quick_check_failure_is_recovered_before_runtime_init_returns() -> anyhow::Result<()> {
+async fn quick_check_failure_is_recovered_before_the_opener_returns() -> anyhow::Result<()> {
     let home = unique_temp_dir();
     let _cleanup = scopeguard::guard(home.clone(), |home| {
         let _ = std::fs::remove_dir_all(home);
@@ -188,20 +190,17 @@ async fn quick_check_failure_is_recovered_before_runtime_init_returns() -> anyho
     // Replacing an already-validated file must trigger a new check at the same path.
     tokio::fs::remove_file(&logs_path).await?;
     tokio::fs::rename(&fixture, &logs_path).await?;
-    let runtime = StateRuntime::init_with_telemetry_for_tests(
-        sqlite.clone(),
-        "openai".to_string(),
-        &telemetry,
-    )
-    .await?;
-    runtime.close().await;
-    let runtime = StateRuntime::init_with_telemetry_for_tests(
-        sqlite.clone(),
-        "openai".to_string(),
-        &telemetry,
-    )
-    .await?;
-    runtime.close().await;
+    // Starting a runtime does not open the logs, so open them as their first use does.
+    for _ in 0..2 {
+        sqlite
+            .open_logs_db(
+                &crate::migrations::runtime_logs_migrator(),
+                Some(&telemetry),
+            )
+            .await?
+            .close()
+            .await;
+    }
     assert_eq!(
         *telemetry.0.lock().expect("telemetry lock"),
         vec![CorruptionEvent {

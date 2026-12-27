@@ -108,7 +108,10 @@ async fn periodic_cleanup_prunes_without_new_log_writes_or_restart() {
         )
         .await
         .unwrap();
-        assert_eq!(runtime.logs_pool.is_some(), current_logs_available);
+        assert_eq!(
+            runtime.diagnostic_logs_pool().await.is_ok(),
+            current_logs_available
+        );
         // An older process can create the legacy database after the new runtime starts.
         let legacy_pool = sqlite
             .open_logs_db(&LOGS_MIGRATOR, /*telemetry_override*/ None)
@@ -118,8 +121,8 @@ async fn periodic_cleanup_prunes_without_new_log_writes_or_restart() {
         let now = Utc::now().timestamp();
         for round in 1..=2 {
             let pools: Vec<_> = runtime
-                .logs_pool
-                .as_deref()
+                .logs
+                .opened()
                 .into_iter()
                 .chain([&legacy_pool])
                 .collect();
@@ -198,12 +201,12 @@ async fn legacy_writer_does_not_block_current_cleanup_and_is_retried() -> anyhow
     )
     .await?;
     sqlx::query("INSERT INTO logs (ts, ts_nanos, level, target) VALUES (0, 0, 'INFO', 'test')")
-        .execute(runtime.diagnostic_logs_pool().unwrap())
+        .execute(runtime.diagnostic_logs_pool().await.unwrap())
         .await?;
     runtime.start_periodic_logs_maintenance(Duration::from_millis(10));
     tokio::time::timeout(Duration::from_secs(5), async {
         while sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM logs")
-            .fetch_one(runtime.diagnostic_logs_pool().unwrap())
+            .fetch_one(runtime.diagnostic_logs_pool().await.unwrap())
             .await
             .unwrap()
             != 0
@@ -237,7 +240,7 @@ async fn legacy_writer_does_not_block_current_cleanup_and_is_retried() -> anyhow
 }
 
 #[tokio::test]
-async fn startup_cleanup_runs_without_waiting_for_the_period() {
+async fn first_use_cleanup_runs_without_waiting_for_the_period() {
     for separate_logs in [false, true] {
         let directory = super::super::test_support::unique_temp_dir();
         tokio::fs::create_dir_all(&directory).await.unwrap();
@@ -278,7 +281,7 @@ async fn startup_cleanup_runs_without_waiting_for_the_period() {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let current: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM logs")
-                    .fetch_one(runtime.diagnostic_logs_pool().unwrap())
+                    .fetch_one(runtime.diagnostic_logs_pool().await.unwrap())
                     .await
                     .unwrap();
                 let legacy: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM logs")
@@ -292,7 +295,7 @@ async fn startup_cleanup_runs_without_waiting_for_the_period() {
             }
         })
         .await
-        .expect("startup cleanup should prune both locations before the 30-minute interval");
+        .expect("cleanup on first use should prune both locations before the 30-minute interval");
         legacy_pool.close().await;
         runtime.close().await;
         tokio::fs::remove_dir_all(directory).await.unwrap();

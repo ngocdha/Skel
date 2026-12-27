@@ -11,7 +11,6 @@ use codex_protocol::ThreadId;
 use codex_utils_absolute_path::test_support::PathExt;
 use pretty_assertions::assert_eq;
 use sqlx::sqlite::SqlitePoolOptions;
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio::sync::mpsc;
@@ -99,8 +98,8 @@ async fn queue_enqueue_survives_received_busy_without_duplicating_the_message() 
                 .clone()
                 .busy_timeout(Duration::ZERO),
         );
-    let queue = SqliteQueueStore::new(Arc::new(writer_pool));
-    let observer = SqliteQueueStore::new(Arc::new(pool.clone()));
+    let queue = SqliteQueueStore::with_open_pool(&sqlite, writer_pool);
+    let observer = SqliteQueueStore::with_open_pool(&sqlite, pool.clone());
     let thread_id = ThreadId::new();
     let mut competing_writer = pool.acquire().await?;
     sqlx::query("BEGIN IMMEDIATE")
@@ -146,7 +145,7 @@ async fn queue_update_survives_received_busy_and_commits_once() -> anyhow::Resul
     let pool = sqlite
         .open_queue_db(&runtime_queue_migrator(), /*telemetry_override*/ None)
         .await?;
-    let observer = SqliteQueueStore::new(Arc::new(pool.clone()));
+    let observer = SqliteQueueStore::with_open_pool(&sqlite, pool.clone());
     let thread_id = ThreadId::new();
     let mut expected = observer
         .enqueue(thread_id, r#"{"text":"original"}"#)
@@ -165,7 +164,7 @@ async fn queue_update_survives_received_busy_and_commits_once() -> anyhow::Resul
                 .clone()
                 .busy_timeout(Duration::ZERO),
         );
-    let queue = SqliteQueueStore::new(Arc::new(writer_pool));
+    let queue = SqliteQueueStore::with_open_pool(&sqlite, writer_pool);
     let mut competing_writer = pool.acquire().await?;
     sqlx::query("BEGIN IMMEDIATE")
         .execute(&mut *competing_writer)
@@ -214,7 +213,7 @@ async fn queue_delete_survives_received_busy_and_preserves_other_messages() -> a
     let pool = sqlite
         .open_queue_db(&runtime_queue_migrator(), /*telemetry_override*/ None)
         .await?;
-    let observer = SqliteQueueStore::new(Arc::new(pool.clone()));
+    let observer = SqliteQueueStore::with_open_pool(&sqlite, pool.clone());
     let thread_id = ThreadId::new();
     let target = observer.enqueue(thread_id, r#"{"text":"remove"}"#).await?;
     let survivor = observer.enqueue(thread_id, r#"{"text":"keep"}"#).await?;
@@ -231,7 +230,7 @@ async fn queue_delete_survives_received_busy_and_preserves_other_messages() -> a
                 .clone()
                 .busy_timeout(Duration::ZERO),
         );
-    let queue = SqliteQueueStore::new(Arc::new(writer_pool));
+    let queue = SqliteQueueStore::with_open_pool(&sqlite, writer_pool);
     let mut competing_writer = pool.acquire().await?;
     sqlx::query("BEGIN IMMEDIATE")
         .execute(&mut *competing_writer)
