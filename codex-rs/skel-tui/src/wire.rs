@@ -94,6 +94,9 @@ pub(crate) struct Look {
     /// It opens an address that is clicked. A Skel from before this does not say.
     #[serde(default)]
     pub(crate) links: bool,
+    /// It said that it tells Shift+Enter from Enter. A Skel from before this does not say.
+    #[serde(default)]
+    pub(crate) shift_enter: bool,
 }
 
 /// Writes `message`: its length, then itself.

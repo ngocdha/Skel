@@ -82,6 +82,7 @@ impl Window {
             ascii: false,
             tmux: false,
             links: false,
+            shift_enter: true,
         };
         app.shown_on(&look, now);
         Self {

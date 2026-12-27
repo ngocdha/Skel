@@ -15,6 +15,19 @@ use crate::wrap::wrap;
 
 type Pair = (&'static str, &'static str);
 
+/// What starts a new line, in `/help` and in the short list.
+const NEW_LINE: Pair = (
+    "shift+enter",
+    "start a new line (also ctrl+j, or end the line with \\)",
+);
+const NEW_LINE_SHORT: Pair = ("shift+enter", "new line");
+/// The same where Shift+Enter may arrive as Enter, and send what is written so far.
+const ELSE_NEW_LINE: Pair = (
+    "ctrl+j",
+    "start a new line (also alt+enter, or end the line with \\)",
+);
+const ELSE_NEW_LINE_SHORT: Pair = ("ctrl+j", "new line (or alt+enter)");
+
 /// The keys, by what the person is doing.
 const KEYS: [(&str, &[Pair]); 5] = [
     (
@@ -25,10 +38,7 @@ const KEYS: [(&str, &[Pair]); 5] = [
                 "send; while Skel works, it reads this next, after an answer it is writing",
             ),
             ("tab", "while Skel works, send this when it is done"),
-            (
-                "shift+enter",
-                "start a new line (also ctrl+j, or end the line with \\)",
-            ),
+            NEW_LINE,
             (
                 "@name",
                 "put in a file or folder of the project, or lines: @name#2-4",
@@ -95,7 +105,7 @@ const DETACH: Pair = ("ctrl+q", "leave, and what runs goes on");
 const SHORT: [Pair; 10] = [
     ("enter", "send, or tell Skel now"),
     ("tab", "send when it is done"),
-    ("shift+enter", "new line"),
+    NEW_LINE_SHORT,
     ("esc", "stop"),
     ("ctrl+o", "show what is folded"),
     ("/ @", "commands, files"),
@@ -111,13 +121,16 @@ pub(crate) const NAMES: usize = 13;
 /// The window from which the short list is in two columns.
 const WIDE: usize = 78;
 
-/// What `/help` says.
-pub(crate) fn whole(session: &Session, width: usize) -> Vec<Line> {
+/// What `/help` says. `shift_enter` is whether the terminal tells it from Enter.
+pub(crate) fn whole(session: &Session, shift_enter: bool, width: usize) -> Vec<Line> {
     let one = |(name, does): &Pair| ((*name).to_string(), vec![Span::raw(*does)]);
     let owned = |pairs: &[Pair]| -> Vec<(String, Vec<Span>)> { pairs.iter().map(one).collect() };
     let mut parts: Vec<Part> = vec![];
     for (name, keys) in KEYS {
         let mut keys = owned(keys);
+        if !shift_enter && let Some(pair) = keys.iter_mut().find(|(key, _)| key == NEW_LINE.0) {
+            *pair = one(&ELSE_NEW_LINE);
+        }
         if name == "Stop" {
             // Over there no shell waits that could continue it.
             keys.retain(|(key, _)| key != "ctrl+z" || session.via.is_none());
@@ -162,7 +175,11 @@ pub(crate) fn commands(session: &Session) -> impl Iterator<Item = &'static Pair>
 }
 
 /// The keys that matter most, in at most `most` rows.
-pub(crate) fn short(width: usize, most: usize) -> Vec<Line> {
+pub(crate) fn short(shift_enter: bool, width: usize, most: usize) -> Vec<Line> {
+    let keys = SHORT.map(|pair| match pair {
+        NEW_LINE_SHORT if !shift_enter => ELSE_NEW_LINE_SHORT,
+        pair => pair,
+    });
     let one = |(name, does): &Pair| {
         Line::from(vec![
             Span::styled(format!("  {name:<14}"), style::code()),
@@ -170,7 +187,7 @@ pub(crate) fn short(width: usize, most: usize) -> Vec<Line> {
         ])
     };
     let mut rows: Vec<Line> = if width >= WIDE {
-        let (left, right) = SHORT.split_at(SHORT.len() / 2);
+        let (left, right) = keys.split_at(keys.len() / 2);
         let both = left.iter().zip(right);
         both.map(|(left, right)| {
             let mut row = filled(one(left), width / 2);
@@ -179,7 +196,7 @@ pub(crate) fn short(width: usize, most: usize) -> Vec<Line> {
         })
         .collect()
     } else {
-        SHORT.iter().map(one).collect()
+        keys.iter().map(one).collect()
     };
     rows.truncate(most);
     rows.into_iter().map(|row| cut_line(row, width)).collect()
@@ -256,21 +273,39 @@ mod tests {
 
     #[test]
     fn the_help_fits_and_names_only_what_there_is() {
-        for width in 14..120 {
-            for row in whole(&session(true), width).iter().chain(&short(width, 20)) {
+        for (width, told) in (14..120).flat_map(|width| [(width, true), (width, false)]) {
+            let rows = whole(&session(true), told, width);
+            for row in rows.iter().chain(&short(told, width, 20)) {
                 assert!(line_width(row) <= width, "{width}: {}", row.plain());
             }
         }
-        let said = |detachable| plain(&whole(&session(detachable), 80)).join("\n");
+        let said = |detachable| plain(&whole(&session(detachable), true, 80)).join("\n");
         assert!(said(true).contains("/detach") && said(true).contains("ctrl+q"));
         assert!(!said(false).contains("/detach") && !said(false).contains("ctrl+q"));
-        assert_eq!(short(80, 20).len(), 5);
-        for width in WIDE..90 {
-            for (row, (name, _)) in short(width, 5).iter().zip(&SHORT[5..]) {
+        assert_eq!(short(true, 80, 20).len(), 5);
+        for (width, told) in (WIDE..90).flat_map(|width| [(width, true), (width, false)]) {
+            for (row, (name, _)) in short(told, width, 5).iter().zip(&SHORT[5..]) {
                 let left: String = row.plain().chars().take(width / 2 + 2).collect();
                 assert!(row.plain()[left.len()..].starts_with(name), "{width}");
             }
         }
-        assert_eq!(short(80, 3).len(), 3);
+        assert_eq!(short(true, 80, 3).len(), 3);
+    }
+
+    #[test]
+    fn shift_enter_is_named_only_where_it_is_told_from_enter() {
+        for width in [40, 80] {
+            let told = |told| {
+                let whole = plain(&whole(&session(false), told, width)).join("\n");
+                (whole, plain(&short(told, width, 20)).join("\n"))
+            };
+            for said in <[String; 2]>::from(told(true)) {
+                assert!(said.contains("shift+enter") && !said.contains("alt+enter"));
+            }
+            for said in <[String; 2]>::from(told(false)) {
+                assert!(!said.contains("shift+enter"), "{said}");
+                assert!(said.contains("ctrl+j") && said.contains("alt+enter"));
+            }
+        }
     }
 }

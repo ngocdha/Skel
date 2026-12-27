@@ -2869,3 +2869,41 @@ fn only_text_is_drawn_in(session: Session) {
     assert!(!person.app.offers().is_empty());
     only_text_is_drawn(&mut person, "a file was named");
 }
+
+#[test]
+fn the_key_for_a_new_line_is_one_that_works_in_this_terminal() {
+    let look = |shift_enter| Look {
+        size: (80, 40),
+        typed: String::new(),
+        paint: crate::style::Paint::detect(None, None),
+        way: crate::Way::Bell,
+        ascii: false,
+        tmux: false,
+        links: false,
+        shift_enter,
+    };
+    let mut person = Person::new();
+    // Until a terminal says so, nothing is promised.
+    for (shift_enter, key) in [
+        (None, "ctrl+j"),
+        (Some(true), "shift+enter"),
+        (Some(false), "ctrl+j"),
+    ] {
+        if let Some(shift_enter) = shift_enter {
+            person.app.shown_on(&look(shift_enter), person.now);
+        }
+        person.hit(KeyCode::Char('?'));
+        assert!(person.draw().contains(&format!("{key}  ")), "{key}");
+        person.hit(KeyCode::Char('x'));
+        let hint = format!("enter send · {key} new line");
+        assert!(person.draw().contains(&hint), "{key}");
+        person.ctrl('u');
+    }
+    // The help is drawn again for a terminal that comes later, with what that one can do.
+    person.enter("/help");
+    assert!(person.transcript().contains("  ctrl+j"));
+    assert!(!person.transcript().contains("  shift+enter"));
+    person.printed.clear();
+    person.app.shown_on(&look(true), person.now);
+    assert!(person.transcript().contains("  shift+enter"));
+}

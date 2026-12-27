@@ -123,6 +123,7 @@ impl Terminal {
             ascii: false,
             tmux: false,
             links: false,
+            shift_enter: true,
         }));
     }
 

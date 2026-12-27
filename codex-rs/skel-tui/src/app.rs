@@ -34,6 +34,7 @@ use crate::composer::Composer;
 use crate::failure;
 use crate::git::Git;
 use crate::header;
+use crate::help;
 use crate::keys::STAYS;
 use crate::keys::Tone;
 use crate::logo;
@@ -45,6 +46,7 @@ use crate::panel::Panel;
 use crate::preview;
 use crate::preview::Preview;
 use crate::screen::Block;
+use crate::text::Line;
 use crate::thought;
 use crate::thought::Thought;
 use crate::tool;
@@ -100,6 +102,8 @@ pub(crate) struct App {
     /// logo: read by the blocks as they are drawn, since another terminal can draw them again.
     panels: Arc<AtomicBool>,
     tall: Arc<AtomicBool>,
+    /// Whether the terminal tells Shift+Enter from Enter: read by the help as it is drawn.
+    shift_enter: Arc<AtomicBool>,
     pub(crate) began: Instant,
     /// The header is in the transcript.
     pub(crate) greeted: bool,
@@ -200,6 +204,7 @@ impl App {
             height: usize::from(height).max(1),
             panels: Arc::new(AtomicBool::new(panels)),
             tall: Arc::new(AtomicBool::new(usize::from(height) >= TALL)),
+            shift_enter: Arc::default(),
             began: now,
             greeted: false,
             held: vec![],
@@ -305,6 +310,12 @@ impl App {
         self.tall.load(Ordering::Relaxed)
     }
 
+    /// Whether Shift+Enter starts a new line in this terminal. Where it does not say so, it may
+    /// send what is written, so other keys are named.
+    pub(crate) fn shift_enter(&self) -> bool {
+        self.shift_enter.load(Ordering::Relaxed)
+    }
+
     /// Whether what is folded in the last turn shows.
     pub(crate) fn opened(&self) -> bool {
         self.open.load(Ordering::Relaxed)
@@ -320,6 +331,17 @@ impl App {
         for note in std::mem::take(&mut self.held) {
             self.warned(note);
         }
+    }
+
+    /// What `/help` prints.
+    pub(crate) fn help(&self) -> Block {
+        let (session, shift_enter) = (Arc::clone(&self.session), Arc::clone(&self.shift_enter));
+        Block::new(move |width| {
+            let mut rows = vec![cells::command("help"), Line::default()];
+            let shift_enter = shift_enter.load(Ordering::Relaxed);
+            rows.extend(help::whole(&session, shift_enter, width));
+            rows
+        })
     }
 
     fn header(&self) -> Block {
@@ -1142,6 +1164,7 @@ impl App {
     pub(crate) fn shown_on(&mut self, look: &Look, now: Instant) {
         self.resized(look.size);
         self.panels.store(look.paint.panels(), Ordering::Relaxed);
+        self.shift_enter.store(look.shift_enter, Ordering::Relaxed);
         self.watch.focused = None;
         self.away = false;
         if self.approvals.is_empty() && !look.typed.is_empty() {
