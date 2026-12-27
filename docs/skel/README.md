@@ -93,8 +93,8 @@ Continue with `skel resume`.
 carries JSONL objects with `version` equal to 1, a `type` and a `data` object.
 Read the ID from `thread.started.data.thread_id`. Its `sandbox` is `ok`, or
 `unavailable` when commands cannot run in their sandbox on this machine and
-so will all fail. The final record is
-`turn.completed`, `turn.failed`, `turn.denied` or `turn.cancelled`. A
+so will all fail. It is absent when they run on another machine. The final
+record is `turn.completed`, `turn.failed`, `turn.denied` or `turn.cancelled`. A
 `request.retrying` record says that a request broke and is being sent again.
 At the prompt, a failed request prints its error and asks for the next line. Startup
 errors can exit before emitting any events. Diagnostics go to stderr.
