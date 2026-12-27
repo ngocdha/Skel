@@ -51,7 +51,7 @@
 - **A model that repeats itself is stopped.** The third time that it makes the same calls and gets
   the same results it is warned, from the sixth on they are not run, and after three such steps the
   turn ends. The session goes on. Rounds of up to eight calls and calls that were refused
-  count too. Waiting, another result and a call after a patch do not. The guard and its limits come
+  count too. Waiting, another result and a call after a different patch do not. The guard and its limits come
   from [Plank](https://github.com/aovestdipaperino/plank).
 - **Skel says at the start when the Linux sandbox cannot work**: bubblewrap is missing, or the
   system keeps it from making user namespaces.
