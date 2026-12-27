@@ -215,11 +215,23 @@ def core_tests(suite, cargo):
     )
 
 
-def integration_tests(suite, cargo):
-    """Build the programs Core's integration tests start, then run the tests."""
-    name = "build core test helpers"
-    command = ["cargo", "build", *cargo, "--bins"]
-    command += [flag for helper in CORE_HELPERS for flag in ("-p", helper)]
+def others(names, part, parts):
+    """The tests that a part leaves to the others. Each part takes every `parts`-th name, as tests
+    that are slow together stand together.
+
+    Naming what to skip is safer than naming what to run: a test that the list lacks runs in every
+    part and not in none. Core's macros also register some tests twice, and of those Cargo's test
+    runner would start only one for a name.
+    """
+    names = sorted(set(names))
+    return [name for i, name in enumerate(names) if i % parts != part - 1]
+
+
+def integration_tests(suite, cargo, part, parts):
+    """Build Core's integration tests and the programs they start in one go, then run the tests."""
+    name = "build core integration tests"
+    packages = [flag for own in ("codex-core", *CORE_HELPERS) for flag in ("-p", own)]
+    command = ["cargo", "build", *cargo, *packages, "--bins", "--test", "all"]
     print(f"\n== {name}", flush=True)
     start = time.monotonic()
     proc = subprocess.run(
@@ -237,13 +249,30 @@ def integration_tests(suite, cargo):
         if message.get("executable"):
             env[f"CARGO_BIN_EXE_{message['target']['name']}"] = message["executable"]
     # Threads are capped because many of these tests time real processes.
-    test = ["cargo", "test", *cargo, "-p", "codex-core", "--test", "all"]
-    suite.run(
-        "core integration",
-        [*test, "--", "--test-threads", "6"],
-        cwd=WORKSPACE,
-        env=env,
-    )
+    # The same packages, so that nothing is built again.
+    test = ["cargo", "test", *cargo, *packages, "--test", "all", "--"]
+    name, skipped = "core integration", []
+    if parts > 1:
+        listed = subprocess.run(
+            [*test, "--list", "--format", "terse"],
+            cwd=WORKSPACE,
+            env=env,
+            stdout=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        names = [
+            line.removesuffix(": test")
+            for line in listed.stdout.splitlines()
+            if line.endswith(": test")
+        ]
+        skip = others(names, part, parts)
+        name += f", part {part} of {parts}"
+        if listed.returncode or not skip:
+            suite.results.append((name, 1, 0))
+            return
+        skipped = ["--exact", *(f"--skip={own}" for own in skip)]
+    suite.run(name, [*test, "--test-threads", "6", *skipped], cwd=WORKSPACE, env=env)
 
 
 def build(suite, cargo, target, *features):
@@ -314,7 +343,18 @@ def main():
     parser.add_argument(
         "--offline", action="store_true", help="do not let Cargo download crates"
     )
+    parser.add_argument(
+        "--part",
+        default="1/1",
+        metavar="N/OF",
+        help="run only this part of Core's integration tests",
+    )
     args = parser.parse_args()
+    part, _, parts = args.part.partition("/")
+    if not (part.isdecimal() and parts.isdecimal() and 1 <= int(part) <= int(parts)):
+        parser.error("--part takes a part and the number of parts, such as 1/2")
+    if args.part != "1/1" and not args.integration:
+        parser.error("--part only applies to --integration")
     if args.binary and (args.rust or args.crates or args.core or args.integration):
         parser.error("--binary only applies to the fixtures")
     if args.binary and not args.binary.is_file():
@@ -325,7 +365,7 @@ def main():
         cargo.append("--offline")
     suite = Suite()
     if args.integration:
-        integration_tests(suite, cargo)
+        integration_tests(suite, cargo, int(part), int(parts))
         return suite.report()
     everything = not (args.fixtures or args.crates or args.core or args.rust)
     with tempfile.TemporaryDirectory() as tmp:

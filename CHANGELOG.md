@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A background command that has ended is no longer taken for one that runs.** For a moment, while
+  the system cleaned up its last process, Skel could see the command as ended and then as running
+  again. This also made a Core test fail at times.
+
 - **Early limits are gone** that had lost their reason or never had one.
   - **Context windows.** ChatGPT sessions use the model's own window, not 65,536 tokens. Listed
     models, DeepSeek among them, use the window that is published for them, not at most 272,000. For
