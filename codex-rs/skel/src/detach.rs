@@ -475,6 +475,8 @@ async fn show(
     stream: UnixStream,
     via: Option<String>,
 ) -> anyhow::Result<()> {
+    // The session is there, so what fails from here on is no refusal to begin.
+    crate::began();
     let mut signals = Signals::new()?;
     let (done, ended) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()

@@ -465,6 +465,7 @@ async fn session(
             args.ssh.is_none() && args.cd.is_none() && args.worktree.is_none() && !args.json,
             "skel init takes --profile, --url, --model and --force"
         );
+        began();
         let wanted = init::Wanted {
             profile: args.profile,
             url,
@@ -478,11 +479,12 @@ async fn session(
             args.ssh.is_none() && args.cd.is_none() && args.worktree.is_none() && !args.json,
             "skel doctor takes only --profile. For another machine, run it there"
         );
+        began();
         return match doctor::run(&find_codex_home()?, args.profile).await? {
             true => Ok(()),
             // Each failure was said already.
             false => Err(Exit {
-                code: 1,
+                code: FAILED,
                 error: None,
             }
             .into()),

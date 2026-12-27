@@ -63,8 +63,9 @@ skel exec --profile local "Run the tests"
 skel resume --profile local
 ```
 
-The first opens the terminal interface. The second runs one task without asking you anything, and
-writes JSON lines for scripts. The third goes on with this folder's last session.
+The first opens the terminal interface. The second runs one task without asking you anything and
+prints the answer, or [JSON lines for scripts](docs/skel/exec.md#unattended-runs) with `--json`.
+The third goes on with this folder's last session.
 
 To use DeepSeek instead, which costs money, see [Use DeepSeek](docs/skel/routes.md#use-deepseek).
 The [guide](docs/skel/README.md) has the keys, permissions, sessions that outlive their terminal
@@ -97,7 +98,7 @@ pictures on this page show the real programs with a scripted stand-in for the mo
 
 These were small tasks, many of them on earlier builds. Nothing here says that Skel is faster or
 cheaper than another agent. Asked only to look, a small local model sometimes changed files, so
-use a read-only profile for that. [Where Skel stands](docs/skel/status.md) has the runs and the plan.
+add [`--read-only`](docs/skel/exec.md#read-only) for that. [Where Skel stands](docs/skel/status.md) has the runs and the plan.
 
 ## More
 

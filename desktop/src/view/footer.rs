@@ -105,6 +105,10 @@ pub fn waiting(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
 
 /// What Skel may do, in the words of the terminal. What takes a guard away stands out.
 pub fn may(session: &Session) -> Vec<(String, bool)> {
+    // A guard that the person put on, and how it comes off.
+    if session.read_only {
+        return vec![("read-only · ctrl+shift+r turns it off".into(), false)];
+    }
     let bare = session.sandbox == "danger-full-access";
     let mut said = vec![(terms::writes(&session.sandbox, &session.approvals).0, bare)];
     if session.network && !bare {

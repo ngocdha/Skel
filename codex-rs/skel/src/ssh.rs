@@ -445,6 +445,10 @@ pub async fn run(remote: Remote) -> anyhow::Result<()> {
         let ended = connection(ssh, &mut signals, &mark, &mut reached).await;
         let lasted = began.elapsed();
         reached |= !settings.tells() && lasted >= PAST_LOGIN;
+        // Past the login the other machine's Skel ran, and says itself how it ended.
+        if reached {
+            crate::began();
+        }
         let (status, interrupted) = match ended {
             Ok(ended) => ended,
             Err(err) => {
@@ -458,12 +462,13 @@ pub async fn run(remote: Remote) -> anyhow::Result<()> {
         match verdict(status, reached, interrupted) {
             Verdict::Over(0) => return Ok(()),
             Verdict::Over(code) => {
-                if !matches!(code, 1..=3 | 130) {
+                if !matches!(code, 1..=4 | 130) {
                     before.restore();
                 }
+                // Skel ends so when it refuses to begin, and also for an option it does not know.
                 if code == 2 {
                     complain(&format!(
-                        "skel: the Skel on {} may be older than this one",
+                        "skel: if that is about an option, the Skel on {} is older than this one",
                         remote.host
                     ));
                 }

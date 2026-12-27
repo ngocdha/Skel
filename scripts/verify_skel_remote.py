@@ -137,7 +137,7 @@ def main():
         table.rename(home / "away.toml")
         proc = run("resume", thread, "Go on.")
         require(
-            proc.returncode == 1 and "Changed: execution environment" in proc.stderr
+            proc.returncode == 2 and "Changed: execution environment" in proc.stderr
             and len(server.requests) == count,
             "resume on another machine", proc.stderr,
         )

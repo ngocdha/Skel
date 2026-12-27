@@ -1032,7 +1032,7 @@ def check(cli, server, case, root):
                 check=False,
             )
             require(
-                result.returncode == 1
+                result.returncode == 2
                 and expected in result.stderr
                 and not result.stdout
                 and len(server.attempts) == attempts

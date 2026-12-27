@@ -57,7 +57,7 @@ fn an_engine_says_hello_first() {
     // An old Skel knows no such option, and says so in words.
     let (downs, why) = heard("error: unexpected argument '--window'\n");
     assert!(downs.is_empty() && why.unwrap().contains("not the engine"));
-    let other = HELLO.replace("\"window\":2", "\"window\":1");
+    let other = HELLO.replace("\"window\":3", "\"window\":1");
     let (downs, why) = heard(&format!("{other}\n{HOME}\n"));
     assert!(downs.is_empty() && why.unwrap().contains("not of the same version"));
 }

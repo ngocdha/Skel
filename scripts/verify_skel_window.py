@@ -164,7 +164,7 @@ def said_hello(start):
     e.say({"hello": {"window": 1, "version": "9"}})
     over = e.until("over")
     require("not of the same version" in over["error"], over)
-    e.ends(1)
+    e.ends(2)
     e = start(["Hi."], hello=None)
     e.say({"look": {"folder": None, "most": 1}})
     require("say hello" in e.until("over")["error"], "it answered without a hello")
@@ -386,7 +386,7 @@ def early(start):
     e.say({"open": {"profile": "nobody", "folder": str(e.cwd), "resume": None,
                     "team_credits_disabled": False, "chatgpt_account": None}})
     require("missing profile" in e.until("over")["error"], e.seen)
-    e.ends(1)
+    e.ends(2)
 
 
 def hung(start):

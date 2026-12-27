@@ -16,7 +16,7 @@ verified edits and session replay. Both device APIs completed a
 including three repeats under build pressure. [Qwen3.5-4B](device-qwen.md),
 now the default local test model, passed the same trial on both APIs.
 No run wrote outside its permission policy. With write access, a small model given a loose read
-request sometimes edited the checkout. Use read-only permissions for
+request sometimes edited the checkout. Use [`--read-only`](exec.md#read-only) for
 inspection. Hosted Chat remains unverified against a live provider, and new
 Chat work is [paused](../skel-plan.md#chat-work-is-paused).
 The opt-in [Claude Code profile](claude-code.md#use-claude-code)

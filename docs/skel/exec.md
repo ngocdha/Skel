@@ -28,20 +28,90 @@ Continue with `skel resume`.
 
 ## Unattended runs
 
-`exec`, `--json` and piped stdin select one unattended turn. Batch stdout
-carries JSONL objects with `version` equal to 1, a `type` and a `data` object.
+`exec`, `--json` and piped stdin each select one unattended turn: nobody is asked anything, and
+a request for approval counts as denied.
+
+```sh
+skel exec "Why does the build fail?"            # the answer on stdout
+skel exec --json "Why does the build fail?"     # JSON lines on stdout
+skel exec --read-only --max-requests 40 --worktree fix-build --json "Fix the build"
+```
+
+| | stdout | stderr |
+| --- | --- | --- |
+| Without `--json` | The answer, and nothing else | The session's ID, each command as it starts, failures, warnings |
+| With `--json` | One JSON object a line, as below | Warnings and errors |
+
+`--json` alone decides the format. Before 28 December 2026 `exec` and piped stdin wrote JSON
+lines without it, so a script that reads them has to say `--json` now.
+
+Each JSON line has `version` equal to 1, a `type` and a `data` object.
 Read the ID from `thread.started.data.thread_id` and the profile of the run
 from `profile` beside it. Its `sandbox` is `ok`, or
 `unavailable` when commands cannot run in their sandbox on this machine and
-so will all fail. It is absent when they run on another machine. The final
-record is `turn.completed`, `turn.failed`, `turn.denied` or `turn.cancelled`. A
+so will all fail. It is absent when they run on another machine. `read_only` is true in a
+[read-only](#read-only) run, and `limits` holds the [ceilings](#ceilings) that were set. The final
+record is `turn.completed`, `turn.failed`, `turn.denied`, `turn.cancelled` or `turn.limited`. A
 `request.retrying` record says that a request broke and is being sent again,
 after `wait_ms` milliseconds, as retry `attempt` of at most `limit`. If a
 request ended the turn, `turn.failed` has a `cause`: `no_answer`, `key`, `model`,
 `spent`, `busy`, `broke`, `full` or `other`. Where the server said when to try
 again, `retry_at` is that time in Unix seconds.
-At the prompt, a failed request prints its error and asks for the next line. Startup
-errors can exit before emitting any events. Diagnostics go to stderr.
+At the prompt, a failed request prints its error and asks for the next line. A run that is
+[refused before it begins](#exit-codes) writes no record at all: stdout stays empty, and stderr
+says why.
+
+## Read-only
+
+`--read-only` makes a run change nothing, whatever its profile allows. Use it when you ask a
+model only to look: a small one sometimes edits files all the same.
+
+- Commands have nowhere to write and no network, as with `sandbox_mode = "read-only"`.
+- Nothing is asked, so nothing can be approved. A command that the sandbox stops fails, and a
+  request to leave the sandbox is refused. No rule in Skel's home and no earlier yes lets a
+  command out either.
+- The model is offered neither `apply_patch` nor a way to ask for more permissions.
+
+It holds for this run alone. The session's record keeps what the profile allows, so
+`skel resume` works with or without the option. In the terminal interface, Shift+Tab or
+`/read-only` turns it on and off between turns. A read-only run needs the sandbox to work: where
+`thread.started` says `sandbox: unavailable`, every command fails.
+
+## Ceilings
+
+A run that nobody watches can send requests for as long as its server takes them. Three options
+stop it, and each has a setting of the same name under `[skel]` in the profile:
+
+| Option | Setting | Stops the session once |
+| --- | --- | --- |
+| `--max-requests COUNT` | `max_requests` | this run has sent COUNT requests to the model, failed ones included |
+| `--max-tokens TOKENS` | `max_tokens` | the session has used TOKENS tokens, input and output together |
+| `--max-spend USD` | `max_spend` | the session has spent USD dollars |
+
+Skel checks before each request, and at a ceiling it sends no more. The request that crosses a
+ceiling still completes, because what it cost is known only then. An unattended run ends with
+`turn.limited` and [exit code 4](#exit-codes). Its `limit` is `requests`, `tokens` or `spend`,
+and `used` holds what the session used: `requests`, `tokens` and, with a price, `spend_usd`.
+`turn.completed` carries `used` too when a ceiling or a price is set.
+
+Tokens and money count for the whole session, earlier runs of it included, so a resumed session
+that is over its ceiling sends nothing. Requests count for one run. An option takes the place of
+the profile's setting. The ceilings also hold in the terminal interface, in a
+[session that goes on without its terminal](sessions.md#leave-a-session-running) and over SSH.
+
+**Skel knows no prices.** A ceiling on spending is refused unless the profile says what its
+model costs, in US dollars for a million tokens, as your provider's price list has it:
+
+```toml
+[skel.price]
+input = 0.00
+cached_input = 0.00   # optional: without it cached input counts as input
+output = 0.00         # reasoning tokens are output
+```
+
+The figure is Skel's own count at these prices, not the provider's bill: a wrong or outdated price
+gives a wrong ceiling, and a request that failed before the server said what it used is not
+counted. `--max-requests` needs no price and bounds a loop of failing requests.
 
 ## Background servers
 
@@ -146,7 +216,7 @@ commands or file contents.
 - `rejected_arguments`: `count` of argument names a tool does not declare,
   their `names` when they look like identifiers, and `parse_errors`, the
   results that say the arguments were missing, malformed or of a wrong type.
-- `stop_reason`: `completed`, `failed`, `denied`, `cancelled` or
+- `stop_reason`: `completed`, `failed`, `denied`, `cancelled`, `limited` or
   `empty_answer`. A failure or cancellation with a known cause appends its
   code, as in `failed:context_window_exceeded` or `cancelled:interrupted`.
   A cause that came with an HTTP status appends the number too, as in
@@ -154,10 +224,15 @@ commands or file contents.
 
 ## Exit codes
 
-| Exit | Meaning |
-| ---: | --- |
-| 0 | Turn completed. Verify the work separately. |
-| 1 | Configuration, runtime, model or unsupported request error |
-| 2 | Argument parsing error |
-| 3 | A requested approval was denied, even if the turn failed afterwards. The terminal interface goes on instead. |
-| 130 | Cancelled, including by SIGTERM or SIGHUP and after a denial |
+| Exit | Meaning | Final record |
+| ---: | --- | --- |
+| 0 | The turn completed. Verify the work separately. | `turn.completed` |
+| 1 | Failed after the run began: the model's server, a request or Skel itself | `turn.failed` |
+| 2 | Refused before the run began: the arguments, the settings, a policy, or a session that cannot be resumed. Nothing was sent to a model, and the same command will be refused again. | none |
+| 3 | Blocked: an approval or an answer was needed that nobody gave, even if the turn failed afterwards. Do not retry it as it is. The terminal interface goes on instead. | `turn.denied`, or `turn.failed` with `denied` |
+| 4 | A [ceiling](#ceilings) on requests, tokens or spending stopped the run | `turn.limited` |
+| 130 | Cancelled, including by SIGTERM or SIGHUP and after a denial | `turn.cancelled` |
+
+Until 28 December 2026 a refused start exited with 1. `skel stop`, `skel sessions`,
+`skel init` and `skel doctor` exit with 2 for arguments they cannot take and with 1 when what
+they were asked to do fails.

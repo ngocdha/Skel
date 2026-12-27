@@ -324,3 +324,34 @@ fn a_message_waits_while_room_is_made() {
     assert_eq!(after(&mut talk, [error]), [back(&["three"])]);
     assert!(!talk.running());
 }
+
+#[test]
+fn read_only_replaces_what_the_session_may_do_and_is_said_once() {
+    use skel_events::Permissions;
+    let mut talk = talk();
+    let may = |read_only: bool| Permissions {
+        read_only,
+        sandbox: if read_only {
+            "read-only"
+        } else {
+            "workspace-write"
+        }
+        .into(),
+        approvals: if read_only { "never" } else { "on-request" }.into(),
+        ..Permissions::default()
+    };
+    let rev = talk.feed.rev();
+    after(&mut talk, [Event::Permissions(may(true))]);
+    assert!(talk.session.read_only && talk.feed.rev() > rev);
+    assert_eq!(
+        crate::view::footer::may(&talk.session),
+        [("read-only · ctrl+shift+r turns it off".to_string(), false)]
+    );
+    // The engine says it again when it refuses a change, and that is no news.
+    let rev = talk.feed.rev();
+    after(&mut talk, [Event::Permissions(may(true))]);
+    assert_eq!(talk.feed.rev(), rev);
+    after(&mut talk, [Event::Permissions(may(false))]);
+    assert!(!talk.session.read_only && talk.session.sandbox == "workspace-write");
+    assert!(talk.feed.rev() > rev);
+}

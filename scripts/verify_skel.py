@@ -514,15 +514,16 @@ def launch(cli, server, cwd, env, case, resume=None):
                 f"wrong counters: {counters}",
             )
         expected = {
-            **dict.fromkeys(STUDIO_FAILURES, 1),
+            # Refused before the run begins, like a mistake in the settings.
+            **dict.fromkeys(STUDIO_FAILURES, 2),
             "studio-unauthorized": 1,
-            "redirect": 1,
+            "redirect": 2,
             **dict.fromkeys(EMPTY, 1),
             "denied": 3,
             "denied-disconnect": 3,
             "denied-cancel": 130,
             "interrupt": 130,
-            "invalid": 1,
+            "invalid": 2,
             "overflow": 1,
             "temperature-rejected": 1,
             "disconnect": 1,
@@ -1083,7 +1084,7 @@ def project_permissions(cli, server, cwd, env):
     thread = events[0]["data"]["thread_id"]
     status, _, err = runs(looser, "", thread)
     require(
-        status == 1 and not server.requests and "Changed: sandbox" in err,
+        status == 2 and not server.requests and "Changed: sandbox" in err,
         "protocol",
         f"resumed with more: exit {status}, {err[-600:]}",
     )

@@ -322,7 +322,7 @@ def versions(binary, root):
     before = started.read_text(), path.read_text()
     done = run("--json", "resume", thread, step("AGAIN-35"))
     require(
-        done.returncode == 1
+        done.returncode == 2
         and "Changed: server address (was " in done.stderr
         and before == (started.read_text(), path.read_text()),
         "another address",
@@ -375,13 +375,13 @@ def names(binary, root):
         if terminal:
             s = at_terminal(*arguments, **options)
             try:
-                s.exit(1)
+                s.exit(2)
                 said = re.sub(r"\s+", " ", s.text)
             finally:
                 s.close()
         else:
             done = unattended(*arguments, **options)
-            require(done.returncode == 1 and not done.stdout, way, done.stdout)
+            require(done.returncode == 2 and not done.stdout, way, done.stdout)
             said = done.stderr
         require(why in said, way, said[-600:])
         require((starts(), files()) == before, way, "something was started")

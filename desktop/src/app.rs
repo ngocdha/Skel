@@ -1395,6 +1395,15 @@ impl App {
         self.send(Request::Effort(effort.into()));
     }
 
+    /// Turns read-only on or off for the turns after this. The engine says no while a turn runs,
+    /// which keeps the permissions it began with.
+    pub fn read_only(&mut self, tx: &mut Tx) {
+        let Some(talk) = &self.talk else { return };
+        let on = !talk.session.read_only;
+        self.send(Request::ReadOnly(on));
+        tx.instant();
+    }
+
     /// Ends a command in the background.
     pub fn stop(&mut self, id: &str) {
         self.send(Request::Stop(id.into()));

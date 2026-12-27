@@ -173,7 +173,7 @@ def check_changed_profile(binary, server, env, cwd, home, thread, key, provider)
         )
         profile.write_text(original)
         require(
-            proc.returncode == 1
+            proc.returncode == 2
             and not proc.stdout
             and why in proc.stderr
             and TOKEN not in proc.stderr

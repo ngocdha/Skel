@@ -384,7 +384,7 @@ def latest(far):
     # By its ID it is found from any folder, but not opened in one that it is not of.
     thread = re.findall(rf"resume ({UUID})", s.text)[-1]
     s = far.go(["Unused."], "resume", thread, "--cd", "/", cd=False, ready=False)
-    s.exit(1)
+    s.exit(2)
     require(f"belongs to {far.work}: resume it from there" in s.text, f"{s.text!r}")
     s = far.go(["Unused."], "resume", thread, cd=False)
     s.until("╱ first", READY)
@@ -431,7 +431,7 @@ def unfinished(far):
         subprocess.run([*git, *args], cwd=far.work, env=far.env, check=True)
     began = time.monotonic()
     s = far.go(["Unused."], "--worktree", "half", ready=False)
-    s.exit(1)
+    s.exit(2)
     require("worktree remove -f -f" in s.text, f"{s.text!r}")
     require(time.monotonic() - began < 10, "it waited for nothing")
 
@@ -455,7 +455,7 @@ def moved(far):
     connection, reply = ask(path, word)
     require(reply["answer"] == "welcome", f"{reply}")
     s.key("\r")
-    s.exit(1)
+    s.exit(2)
     require("open in another terminal" in s.text, f"{s.text[-400:]!r}")
     require(
         f"Come back: skel --ssh box --profile freehand resume {thread}" in s.text,
@@ -468,7 +468,7 @@ def moved(far):
 def refused(far):
     """What cannot work ends at once, and says why."""
     s = far.go(["Unused."], ready=False, refused=[1])
-    s.exit(1)
+    s.exit(2)
     require("Permission denied" in s.text and LOST not in s.text, f"{s.text!r}")
     require("no session was opened on box" in s.text, f"{s.text!r}")
     require(len(far.calls()) == 1, "a login that failed was tried again")
@@ -479,7 +479,7 @@ def refused(far):
     ):
         (far.root / "ssh.log").unlink()
         s = far.go(["Unused."], ready=False, **settings)
-        s.exit(1)
+        s.exit(2)
         require(why in s.text and LOST not in s.text, f"{settings}: {s.text!r}")
     (far.root / "ssh.log").unlink(missing_ok=True)
     s = far.go(["Unused."], ready=False, path="/usr/bin:/bin")
@@ -491,7 +491,7 @@ def refused(far):
     log = far.root / "ssh.log"
     log.unlink()
     s = far.go(["Unused."], profile="missing", ready=False)
-    s.exit(1)
+    s.exit(2)
     require("missing profile" in s.text and LOST not in s.text, f"{s.text!r}")
     require(len(far.calls()) == 1, "a missing profile was tried again")
     log.write_text("")
@@ -503,7 +503,7 @@ def refused(far):
             env=far.near,
             cwd=far.here / "work",
         )
-        s.exit(1)
+        s.exit(2)
         require("is not the name of a host" in s.text, f"{host!r}: {s.text!r}")
     for arguments, why in (
         (("exec", "hi"), "--ssh is for the terminal interface"),
@@ -511,7 +511,7 @@ def refused(far):
         (("--plain",), "--ssh needs the terminal interface"),
     ):
         s = far.go(["Unused."], *arguments, ready=False)
-        s.exit(1)
+        s.exit(2)
         require(why in s.text, f"{arguments}: {s.text!r}")
     require(log.read_text() == "", "ssh was started")
 
@@ -756,7 +756,7 @@ def takes_once(far):
     s.key("\r")
     s.until(LOST)
     s.key("\r")
-    s.exit(1)
+    s.exit(2)
     require("open in another terminal" in s.text, f"{s.text[-400:]!r}")
     require(other.proc.poll() is None, "the session was taken from the other person")
     other.leave()
