@@ -55,6 +55,7 @@ CRATES = [
     "codex-thread-store",
     "codex-tools",
     "codex-utils-output-truncation",
+    "codex-utils-path",
     "codex-utils-pty",
     "core_test_support",
 ]

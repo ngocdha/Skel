@@ -6,15 +6,13 @@ use codex_file_system::MAX_WALK_ENTRIES;
 use codex_file_system::MAX_WALK_RESPONSE_BYTES;
 use codex_file_system::WALK_RESPONSE_ITEM_OVERHEAD_BYTES;
 use codex_utils_absolute_path::AbsolutePathBuf;
-use codex_utils_path::RegularFileMode;
-use codex_utils_path::open_regular_file;
+use codex_utils_path::replace_regular_file;
 use codex_utils_path_uri::PathUri;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::ffi::OsStr;
-use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::FileTypeExt;
 use std::path::Path;
@@ -463,12 +461,9 @@ impl DirectFileSystem {
         if !options.follow_symlinks {
             return no_follow::write_file(path.as_path(), contents).await;
         }
-        // Use the same nonblocking open as streamed replacements.
-        tokio::task::spawn_blocking(move || {
-            open_regular_file(path.as_path(), RegularFileMode::Replace)?.write_all(&contents)
-        })
-        .await
-        .map_err(|error| io::Error::other(format!("filesystem task failed: {error}")))?
+        tokio::task::spawn_blocking(move || replace_regular_file(path.as_path(), &contents))
+            .await
+            .map_err(|error| io::Error::other(format!("filesystem task failed: {error}")))?
     }
 
     async fn create_directory(

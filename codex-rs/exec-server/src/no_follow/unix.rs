@@ -1,4 +1,5 @@
 use crate::FileMetadata;
+use codex_utils_path::replace_contents;
 use rustix::fs::AtFlags;
 use rustix::fs::Mode;
 use rustix::fs::OFlags;
@@ -17,7 +18,6 @@ use rustix::fs::statx;
 use rustix::fs::unlinkat;
 use std::ffi::OsString;
 use std::io;
-use std::io::Write;
 use std::os::fd::OwnedFd;
 use std::path::Component;
 use std::path::Path;
@@ -192,12 +192,20 @@ pub(super) fn open_output(path: &Path) -> io::Result<std::fs::File> {
     Ok(file)
 }
 
-// Opening the leaf must not truncate it or hang on a FIFO without a reader.
 fn open_writable(directory: &OwnedFd, leaf: &std::ffi::OsStr) -> io::Result<std::fs::File> {
+    open_output_file(directory, leaf, OFlags::WRONLY)
+}
+
+// Opening the leaf must not truncate it or hang on a FIFO without a reader.
+fn open_output_file(
+    directory: &OwnedFd,
+    leaf: &std::ffi::OsStr,
+    access: OFlags,
+) -> io::Result<std::fs::File> {
     let file = openat(
         directory,
         leaf,
-        OFlags::WRONLY
+        access
             | OFlags::CREATE
             | OFlags::NOFOLLOW
             | OFlags::CLOEXEC
@@ -234,15 +242,20 @@ pub(super) fn open_file_sync(path: &Path) -> io::Result<std::fs::File> {
 pub(super) async fn write_file(path: PathBuf, contents: Vec<u8>) -> io::Result<()> {
     tokio::task::spawn_blocking(move || {
         let (directory, leaf) = parent(&path)?;
-        let mut file = open_writable(&directory, &leaf)?;
+        let mut file = match open_output_file(&directory, &leaf, OFlags::RDWR) {
+            // It may be writable and not readable.
+            Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+                open_writable(&directory, &leaf)?
+            }
+            opened => opened?,
+        };
         if !file.metadata()?.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "path is not a regular file",
             ));
         }
-        file.set_len(0)?;
-        file.write_all(&contents)
+        replace_contents(&mut file, &contents)
     })
     .await
     .map_err(|error| io::Error::other(format!("filesystem task failed: {error}")))?

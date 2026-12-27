@@ -114,6 +114,18 @@ async fn torn_writes_are_skipped_because_they_were_never_acknowledged() {
     ] {
         check(&home, &lines).await.unwrap();
     }
+    // A write can also stop inside a character.
+    let path = home.path().join("rollout.jsonl");
+    let torn = [
+        intent.as_bytes(),
+        b"\n",
+        result.as_bytes(),
+        b"\n{\"type\":\"\xc3",
+    ]
+    .concat();
+    std::fs::write(&path, torn).unwrap();
+    check_tool_journal(&path).await.unwrap();
+
     // Without its torn result the group stays open.
     let torn_result = &result[..result.len() - 5];
     assert_refused(
