@@ -284,6 +284,25 @@ def finished(far):
     )
     s.until("╱ a question", "The answer.", READY)
     s.leave()
+    # What was said there finds it from here, with the same command.
+    alone = {"ready": False, "cd": False, "profile": None}
+    s = far.go(["Once more."], "sessions", "--find", "the ANSWER", **alone)
+    s.exit()
+    require('that say "the ANSWER"' in s.text and listed[0] in s.text, s.text[-600:])
+    s = far.go(["Once more."], "sessions", "--find", "it's $HOME", **alone)
+    s.exit()
+    require("no saved session says \"it's $HOME\"" in s.text, f"{s.text[-600:]!r}")
+    # A Skel there from before --find refuses it, and this one says why.
+    old = far.root / "old"
+    old.mkdir()
+    (old / "skel").write_text(
+        "#!/bin/sh\necho \"error: unexpected argument '--find' found\" >&2\nexit 2\n"
+    )
+    (old / "skel").chmod(0o755)
+    path = f"{old}:/usr/bin:/bin"
+    s = far.go(["Once more."], "sessions", "--find", "x", path=path, **alone)
+    s.exit(2)
+    require("the Skel on box did not take --find" in s.text, f"{s.text[-600:]!r}")
 
 
 @over_ssh

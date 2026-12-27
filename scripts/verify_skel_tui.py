@@ -1599,17 +1599,17 @@ def anew(start):
 
 def sessions(start):
     """`skel sessions` lists what there is to come back to, without a profile or a terminal."""
-    s = start(["One."])
+    s = start(["One.", f"The ledger balances.{HOSTILE}"])
     s.until(READY)
     s.say("first of them")
     s.until("One.", OVER)
     home = Path(s.env["SKEL_HOME"])
 
-    def listed(*arguments, cwd=s.cwd):
+    def listed(*arguments, cwd=s.cwd, **env):
         done = subprocess.run(
             [s.proc.args[0], "sessions", *arguments],
             cwd=cwd,
-            env=s.env,
+            env={**s.env, **env},
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -1633,6 +1633,37 @@ def sessions(start):
     require("no saved session in this folder" in listed(cwd=home), "another folder's")
     everywhere = listed("--all", cwd=home)
     require(f"--cd {s.cwd} " in everywhere, everywhere)
+    # What the model said finds its session, and shows where, with nothing of it let through.
+    found = listed("--find", "LEDGER")
+    require('that say "LEDGER"' in found and "first of them" not in found, found)
+    said = "The ledger balances.\\u{1b}]52;c;aG9zdGlsZQ==\\u{7}\\u{1b}[2Jhostile"
+    rows = [row.strip() for row in found.splitlines()]
+    at = rows.index("now      then unattended")
+    require(rows[at + 1].startswith(said), found)
+    require(rows[at + 2].startswith("skel resume --profile freehand "), found)
+    require("\u202e" not in found and "\x07" not in found, found)
+    require("first of them" in listed("--find", "first of"), "what the person said")
+    # Where there is no ripgrep, Skel reads the files itself. One's own settings for it do not count.
+    bare = s.cwd.parent / "bare"
+    bare.mkdir()
+    require(listed("--find", "LEDGER", PATH=str(bare)) == found, "without ripgrep")
+    own = bare / "ripgreprc"
+    own.write_text("--color=always\n--max-filesize=1K\n")
+    require(listed("--find", "LEDGER", RIPGREP_CONFIG_PATH=str(own)) == found, "ripgreprc")
+    # What Skel told the model is in every session, and nobody said it.
+    for told in ("environment_context", s.cwd.name, "fixture-model"):
+        require("no saved session says" in listed("--all", "--find", told), told)
+    require("no saved session in this folder says" in listed("--find", "ledger", cwd=home), "")
+    require(f"--cd {s.cwd} " in listed("--all", "--find", "ledger", cwd=home), "everywhere")
+    require("no saved session" in listed("--find", "ledger", "--profile", "other"), "")
+    refused = batch(s, "sessions", "--find", " ", code=1)
+    require("--find takes the words to look for" in refused.stderr, refused.stderr)
+    # A session that is only a file, as one copied from another machine, is found as well.
+    (file,) = (file for file in s.saved() if "ledger" in file.read_text())
+    old, new = file.name[-42:-6], "01a2b5b2-a441-7f63-ba1f-1dabb83dcfe1"
+    copy = file.read_text().replace(old, new).replace("ledger", "abacus")
+    file.with_name(file.name.replace(old, new)).write_text(copy)
+    require(f" {new}" in listed("--find", "abacus"), "a session that is only a file")
     command = re.findall(r"skel (resume .*)", listed("--most", "1"))[0]
     s = start(["Unused."], arguments=shlex.split(command), profile=None)
     s.until("then unattended", "resumed", READY)

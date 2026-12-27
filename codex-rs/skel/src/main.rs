@@ -210,6 +210,9 @@ enum Command {
         /// At most this many.
         #[arg(long, value_name = "COUNT", default_value_t = 20)]
         most: usize,
+        /// Only those in which you or the model said TEXT, in any case, each with the place.
+        #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
+        find: Option<String>,
     },
     /// Continue a saved session in its original working directory, or come back
     /// to one that runs in the background.
@@ -374,15 +377,16 @@ async fn session(
         let folder = args.cd.unwrap_or_else(|| ".".into());
         return detach::stop(&find_codex_home()?, thread_id, &folder).await;
     }
-    if let Some(Command::Sessions { all, most }) = args.command {
+    if let Some(Command::Sessions { all, most, find }) = args.command {
         ensure!(
             args.worktree.is_none() && !args.json && !args.detachable,
-            "skel sessions takes --all, --most, --profile and --cd"
+            "skel sessions takes --all, --most, --find, --profile and --cd"
         );
+        sessions::wanted(find.as_deref())?;
         let profile = args.profile.map(|profile| profile.to_string());
         #[cfg(unix)]
         if let Some(host) = args.ssh {
-            return ssh::sessions(&host, all, most, profile, args.cd).await;
+            return ssh::sessions(&host, all, most, find, profile, args.cd).await;
         }
         let folder = args.cd.unwrap_or_else(|| ".".into());
         let folder = (!all).then_some(folder.as_path());
@@ -391,6 +395,7 @@ async fn session(
             folder,
             profile,
             most,
+            find.as_deref(),
             args.via.as_deref(),
         )
         .await;

@@ -10,6 +10,7 @@ use crate::style::Paint;
 use crate::text::Line;
 use crate::text::Span;
 use crate::wrap::cut;
+use crate::wrap::cut_start;
 use crate::wrap::width as columns;
 use crate::wrap::wrap;
 
@@ -37,6 +38,17 @@ pub struct Saved {
     pub runs: Option<Runs>,
     /// The name of the machine it is on, for one that reads this on another.
     pub via: Option<String>,
+    /// Where it says what was looked for.
+    pub found: Option<Mention>,
+}
+
+/// A place in a session that says what was looked for.
+#[derive(Clone, Debug, Default)]
+pub struct Mention {
+    /// What was looked for.
+    pub words: String,
+    /// What the session says there, with some of what is around it.
+    pub around: String,
 }
 
 /// The list, under what it is a list of; then what its commands need more, and the hints that only
@@ -66,7 +78,8 @@ pub fn sessions(title: &str, saved: &[Saved], needs: &[String], hints: &[String]
 }
 
 /// Each session in two rows and a blank one: what was asked first, and the command that comes back
-/// to it, whole, to be copied.
+/// to it, whole, to be copied. One that was looked for by its words has a row between them for where
+/// it says them.
 fn rows(saved: &[Saved], width: usize) -> Vec<Line> {
     // The sign, then the age.
     const LEAD: usize = 11;
@@ -92,6 +105,9 @@ fn rows(saved: &[Saved], width: usize) -> Vec<Line> {
             Span::styled(state, style::dim()),
         ]));
         let indent = if width < LEAD + 48 { 2 } else { LEAD };
+        if let Some(found) = &one.found {
+            out.push(found.row(indent, width));
+        }
         out.push(Line::from(vec![
             Span::raw(" ".repeat(indent)),
             Span::styled(
@@ -127,6 +143,63 @@ impl Saved {
         }
         one_row(&format!("skel resume{over} {profile}{folder} {id}"))
     }
+}
+
+impl Mention {
+    /// One row of it, as far as it fits. A model may have written it, so it is cleaned as what
+    /// was asked is. The words stay in sight and stand out from the rest.
+    fn row(&self, indent: usize, width: usize) -> Line {
+        let room = width.saturating_sub(indent).max(8);
+        let mut text = one_row(self.around.trim());
+        let mut found = position(&text, &self.words);
+        if let Some((start, end)) = found
+            && columns(&text) > room
+            && columns(&text[..end]) >= room
+        {
+            // The cut would take the words: what is before them goes, but for a third of the room.
+            let before = room.saturating_sub(columns(&text[start..end]) + 1) / 3;
+            let head = cut_start(&text[..start], before.max(1));
+            found = Some((head.len(), head.len() + end - start));
+            text = head + &text[start..];
+        }
+        let shown = cut(&text, room);
+        // Without the sign that says it was cut.
+        let whole = match shown.len() == text.len() {
+            true => shown.len(),
+            false => shown.len() - '…'.len_utf8(),
+        };
+        let (start, end) = found.map_or((whole, whole), |(start, end)| {
+            (start.min(whole), end.min(whole))
+        });
+        Line::from(vec![
+            Span::raw(" ".repeat(indent)),
+            Span::styled(shown[..start].to_string(), style::dim()),
+            Span::raw(shown[start..end].to_string()),
+            Span::styled(shown[end..].to_string(), style::dim()),
+        ])
+    }
+}
+
+/// Where `text` has `words`, whatever the case of either. What is between two words is one space
+/// in `text`.
+fn position(text: &str, words: &str) -> Option<(usize, usize)> {
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let words: Vec<char> = words.chars().flat_map(char::to_lowercase).collect();
+    if words.is_empty() {
+        return None;
+    }
+    text.char_indices().find_map(|(start, _)| {
+        let mut left = words.as_slice();
+        for (at, c) in text[start..].char_indices() {
+            for low in c.to_lowercase() {
+                left = left.strip_prefix(&[low])?;
+            }
+            if left.is_empty() {
+                return Some((start, start + at + c.len_utf8()));
+            }
+        }
+        None
+    })
 }
 
 fn ago(past: Duration) -> String {
@@ -216,5 +289,71 @@ mod tests {
             there.command(),
             format!("skel --ssh 'my box' --profile deepseek resume {id}")
         );
+    }
+
+    /// The row of a session that was looked for by `words`, as it is drawn, and what stands out
+    /// in it.
+    fn found_row(words: &str, around: &str, width: usize) -> (String, String) {
+        let saved = [Saved {
+            asked: "asked".into(),
+            found: Some(Mention {
+                words: words.into(),
+                around: around.into(),
+            }),
+            ..Saved::default()
+        }];
+        let rows = rows(&saved, width);
+        assert_eq!(
+            rows.len(),
+            4,
+            "the row is between what was asked and the command"
+        );
+        let marked = rows[1].spans[1..].iter();
+        let marked = marked.filter(|span| span.style == crate::text::Style::new());
+        let marked: String = marked.map(|span| span.content.as_str()).collect();
+        (rows[1].plain(), marked)
+    }
+
+    #[test]
+    fn the_words_that_were_looked_for_stay_in_sight_and_stand_out() {
+        let around = "... first there is a long run of what else was said, and then the Ledger \
+                      balances at 42 after the quarterly close, with more of it after ...";
+        for width in 16..200 {
+            let (row, marked) = found_row("THE  ledger", around, width);
+            assert!(columns(&row) <= width, "{width}: {row}");
+            assert_eq!(marked, "the Ledger", "{width}: {row}");
+            assert!(row.contains("the Ledger"), "{width}: {row}");
+        }
+        let (row, _) = found_row("the ledger", around, 100);
+        assert_eq!(row, format!("{}{}…", " ".repeat(11), &around[..88]));
+        let (row, _) = found_row("the ledger", around, 50);
+        assert_eq!(row, "  …, and then the Ledger balances at 42 after the…");
+        // Other letters, and wider ones.
+        let (row, marked) = found_row("ÉCOLE 帳簿", &format!("{around} une école 帳簿 x"), 40);
+        assert_eq!(marked, "école 帳簿", "{row}");
+        assert!(columns(&row) <= 40, "{row}");
+        // Where they are not, the row is as it begins.
+        let (row, marked) = found_row("zebra", around, 40);
+        assert_eq!(
+            (row.as_str(), marked.as_str()),
+            ("  ... first there is a long run of what…", "")
+        );
+        // Nothing to draw for words that are too long for the row, but no more than the row.
+        let (row, _) = found_row(&around[4..], around, 30);
+        assert_eq!(columns(&row), 30, "{row}");
+    }
+
+    #[test]
+    fn what_a_session_says_is_cleaned_before_it_is_drawn() {
+        let around = "\u{1b}]52;c;eA==\u{7}one\ttwo\r\n\u{1b}[2Jthe ledger\u{202e} \u{9b}31m ";
+        for width in 16..200 {
+            let (row, marked) = found_row("ledger", around, width);
+            let reaches = ['\u{1b}', '\u{7}', '\u{202e}', '\u{9b}', '\r', '\n', '\t'];
+            assert!(!row.contains(reaches), "{width}: {row:?}");
+            assert!(columns(&row) <= width, "{width}: {row:?}");
+            assert_eq!(marked, "ledger", "{width}: {row:?}");
+        }
+        let (row, _) = found_row("ledger", around, 200);
+        assert!(row.contains("\\u{1b}]52;c;eA==\\u{7}one two"), "{row:?}");
     }
 }

@@ -260,3 +260,69 @@ fn a_visitor_is_known_to_the_processes_that_come_later() {
     remember_let_in(home.path(), "../out");
     assert!(!home.path().join("out.in").exists());
 }
+
+#[test]
+fn the_other_skel_is_asked_for_the_sessions_that_say_some_words() {
+    let words = |find: Option<&str>| {
+        let find = find.map(Into::into);
+        listing("box", false, 5, find, Some("deepseek".into()), None).unwrap()
+    };
+    assert_eq!(
+        words(None),
+        [
+            "--profile=deepseek",
+            "--via=box",
+            "sessions",
+            "--most=5",
+            "--all"
+        ]
+    );
+    // In one word with its option, whatever it begins with.
+    assert_eq!(words(Some("-x two")).last().unwrap(), "--find=-x two");
+    assert_eq!(words(Some("-x two")).len(), 6);
+    let here = listing("box", false, 5, Some("x".into()), None, Some("/a b".into())).unwrap();
+    assert_eq!(
+        here,
+        ["--cd=/a b", "--via=box", "sessions", "--most=5", "--find=x"]
+    );
+    // The login shell there gets it as one word too.
+    assert_eq!(
+        quoted("--find=it's $HOME").unwrap(),
+        r"'--find=it'\''s $HOME'"
+    );
+    assert!(quoted("--find=a\nb").is_err());
+}
+
+#[test]
+fn a_skel_that_does_not_take_find_may_be_older() {
+    let ended = |code: u8| anyhow::Error::from(Exit { code, error: None });
+    let told = |looks: bool, code: u8| Exit::of(&older("me@box", looks, ended(code)));
+    // The option was not known there.
+    let exit = told(true, 2);
+    assert_eq!(exit.code, 2);
+    assert_eq!(
+        exit.error.unwrap(),
+        "the Skel on me@box did not take --find: it may be older than this one"
+    );
+    // Anything else is as it was.
+    assert_eq!(
+        told(true, 1),
+        Exit {
+            code: 1,
+            error: None
+        }
+    );
+    assert_eq!(
+        told(false, 2),
+        Exit {
+            code: 2,
+            error: None
+        }
+    );
+    let lost = older(
+        "me@box",
+        true,
+        anyhow::anyhow!("nothing was listed on me@box"),
+    );
+    assert_eq!(lost.to_string(), "nothing was listed on me@box");
+}
