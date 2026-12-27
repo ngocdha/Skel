@@ -1055,6 +1055,22 @@ fn checkpoint_fixture() -> Vec<ResponseItemEnvelope> {
     .concat()
 }
 
+#[test]
+fn only_a_pass_after_an_overflow_asks_with_the_short_prompt() {
+    assert_eq!(automatic_prompt(None, false), SUMMARIZATION_PROMPT);
+    assert_eq!(automatic_prompt(None, true), SHORT_SUMMARIZATION_PROMPT);
+    for after_overflow in [false, true] {
+        assert_eq!(automatic_prompt(Some("mine"), after_overflow), "mine");
+    }
+    // Scripts and fixtures tell a summary request by how its prompt starts.
+    let first = |prompt: &'static str| prompt.lines().next().unwrap();
+    assert_eq!(
+        first(SHORT_SUMMARIZATION_PROMPT),
+        first(SUMMARIZATION_PROMPT)
+    );
+    assert!(SHORT_SUMMARIZATION_PROMPT.len() < 500);
+}
+
 fn checkpoint_items(items: &[ResponseItemEnvelope], start: usize) -> Vec<ResponseItemEnvelope> {
     // A one-token budget admits only the newest user message.
     build_checkpoint_history_with_limit(

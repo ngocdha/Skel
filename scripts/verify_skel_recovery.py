@@ -2823,6 +2823,14 @@ def check(cli, server, case, root):
             "summary declarations",
             f"{case}: {len(declared or [])} tools",
         )
+        # So does the one with the long prompt: after an overflow the summary
+        # request may only just fit.
+        asked = str(summary["messages" if server.chat else "input"][-1])
+        require(
+            ("Use these headings" in asked) == at_threshold(server),
+            "summary prompt",
+            asked,
+        )
     group = evidence(summary, server.chat)
     require(
         all(s in str(summary) for s in [TASK, LATE, "Earlier observation."]),

@@ -84,6 +84,7 @@ use codex_utils_output_truncation::approx_token_count;
 use tracing::error;
 use tracing::warn;
 
+use codex_prompts::SHORT_SUMMARIZATION_PROMPT;
 pub use codex_prompts::SUMMARIZATION_PROMPT;
 pub use codex_prompts::SUMMARY_PREFIX;
 const COMPACT_USER_MESSAGE_MAX_TOKENS: usize = 20_000;
@@ -151,6 +152,16 @@ pub(crate) fn assemble_compaction_history(
         .collect()
 }
 
+/// What an automatic pass asks for its summary with. After an overflow there is
+/// one summary request, and the length of its prompt can decide whether it fits.
+/// The profile's own prompt goes before both.
+fn automatic_prompt(configured: Option<&str>, after_overflow: bool) -> &str {
+    configured.unwrap_or(match after_overflow {
+        true => SHORT_SUMMARIZATION_PROMPT,
+        false => SUMMARIZATION_PROMPT,
+    })
+}
+
 pub(crate) async fn run_inline_auto_compact_task(
     sess: Arc<Session>,
     step_context: Arc<StepContext>,
@@ -159,14 +170,10 @@ pub(crate) async fn run_inline_auto_compact_task(
     reason: CompactionReason,
     phase: CompactionPhase,
 ) -> CodexResult<bool> {
-    let prompt = step_context
-        .turn
-        .config
-        .compact_prompt
-        .as_deref()
-        .unwrap_or(SUMMARIZATION_PROMPT)
-        .to_string();
-    let input = vec![ResolvedUserInput::text(prompt)];
+    let turn = &step_context.turn;
+    let after_overflow = turn.extension_data.get::<OverflowRecovery>().is_some();
+    let prompt = automatic_prompt(turn.config.compact_prompt.as_deref(), after_overflow);
+    let input = vec![ResolvedUserInput::text(prompt.to_string())];
 
     run_compact_task_inner(
         sess,
