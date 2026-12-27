@@ -14,7 +14,8 @@ use codex_protocol::openai_models::ReasoningEffort;
 use serde::Deserialize;
 use serde::Serialize;
 
-const FOLDER: &str = "efforts";
+/// The folder in the home that has a file for each session with a choice, named after it.
+pub const FOLDER: &str = "efforts";
 /// How long a choice is kept for a session that nobody resumes.
 const KEPT: Duration = Duration::from_secs(180 * 24 * 60 * 60);
 

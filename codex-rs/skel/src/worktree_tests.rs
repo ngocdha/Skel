@@ -3,12 +3,12 @@
 use super::*;
 
 /// A repository with one commit, and a Skel home beside it.
-struct Repository {
+pub struct Repository {
     root: tempfile::TempDir,
 }
 
 impl Repository {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let own = Self {
             root: tempfile::tempdir().unwrap(),
         };
@@ -23,19 +23,19 @@ impl Repository {
         own
     }
 
-    fn path(&self) -> PathBuf {
+    pub fn path(&self) -> PathBuf {
         self.root.path().canonicalize().unwrap()
     }
 
-    fn work(&self) -> PathBuf {
+    pub fn work(&self) -> PathBuf {
         self.path().join("Work")
     }
 
-    fn home(&self) -> PathBuf {
+    pub fn home(&self) -> PathBuf {
         self.path().join(".skel")
     }
 
-    fn git_in(&self, folder: &Path, args: &[&str]) {
+    pub fn git_in(&self, folder: &Path, args: &[&str]) {
         let git = Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@localhost"])
             .args(args)
@@ -48,25 +48,25 @@ impl Repository {
         assert!(git.status.success(), "{args:?}: {said}");
     }
 
-    fn git(&self, args: &[&str]) {
+    pub fn git(&self, args: &[&str]) {
         self.git_in(&self.work(), args);
     }
 
-    fn open(&self, branch: &str) -> anyhow::Result<PathBuf> {
+    pub fn open(&self, branch: &str) -> anyhow::Result<PathBuf> {
         open(branch, &self.work(), &self.home(), true)
     }
 
-    fn refused(&self, branch: &str, why: &str) {
+    pub fn refused(&self, branch: &str, why: &str) {
         let error = format!("{:#}", self.open(branch).expect_err(branch));
         assert!(error.contains(why), "{branch}: {error}");
     }
 
-    fn worktrees(&self) -> PathBuf {
+    pub fn worktrees(&self) -> PathBuf {
         self.path().join(".skel-worktrees")
     }
 
     /// A program that leaves a mark, and whether it ran.
-    fn marks(&self, name: &str) -> (String, PathBuf) {
+    pub fn marks(&self, name: &str) -> (String, PathBuf) {
         let mark = self.path().join(name);
         (format!("touch '{}'", mark.display()), mark)
     }
@@ -297,7 +297,7 @@ fn a_filter_that_fetches_takes_no_program_from_the_repository() {
     git.at = &work;
     git.settings
         .push(("filter.lfs.process".into(), "git-lfs filter-process".into()));
-    let error = programs(&git).unwrap_err().to_string();
+    let error = programs(&git, PROGRAMS).unwrap_err().to_string();
     assert!(error.contains("core.sshcommand"), "{error}");
 }
 

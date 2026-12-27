@@ -723,19 +723,25 @@ pub fn remember_let_in(home: &Path, visitor: &str) {
 
 /// Removes the choices of visitors that will not come back.
 fn forget_visits(folder: &Path) {
+    for file in old_visits(folder) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+/// The files in `folder` that are about visitors who will not come back.
+pub fn old_visits(folder: &Path) -> Vec<PathBuf> {
     const KEPT: Duration = Duration::from_secs(90 * 24 * 60 * 60);
     let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    for file in files {
+    let old = |file: &std::fs::DirEntry| {
         let path = file.path();
         let visit = path
             .extension()
             .is_some_and(|end| end == "visit" || end == "in");
         let age = file.metadata().and_then(|file| file.modified());
         let age = age.ok().and_then(|at| at.elapsed().ok());
-        if visit && age.is_some_and(|age| age > KEPT) {
-            let _ = std::fs::remove_file(file.path());
-        }
-    }
+        visit && age.is_some_and(|age| age > KEPT)
+    };
+    files.filter(old).map(|file| file.path()).collect()
 }
 
 #[cfg(test)]

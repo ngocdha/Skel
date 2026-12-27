@@ -14,6 +14,7 @@ use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::fd::FromRawFd;
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::FileTypeExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
@@ -253,6 +254,18 @@ impl Sockets {
         Ok(ids.collect())
     }
 
+    /// Whether what is at the name of this session is a socket of this user's that nobody listens
+    /// at. Only a refusal says so.
+    fn stale(&self, thread: &ThreadId) -> bool {
+        let path = self.of(thread);
+        let own = std::fs::symlink_metadata(&path).is_ok_and(|file| {
+            // SAFETY: it only reads this process's user.
+            file.file_type().is_socket() && file.uid() == unsafe { libc::geteuid() }
+        });
+        own && UnixStream::connect(&path)
+            .is_err_and(|err| err.kind() == io::ErrorKind::ConnectionRefused)
+    }
+
     /// Asks the session's process. `None` when there is none.
     fn ask(&self, thread: &ThreadId, want: Want) -> anyhow::Result<Option<(UnixStream, Reply)>> {
         let mut stream = match UnixStream::connect(self.of(thread)) {
@@ -397,6 +410,28 @@ pub async fn running(home: &Path) -> anyhow::Result<(Vec<Runs>, Vec<ThreadId>)> 
         Ok((runs, silent))
     });
     asked.await?
+}
+
+/// The sessions of this home whose socket is there and whose process is not, each with the socket.
+pub fn stale(home: &Path) -> anyhow::Result<Vec<(ThreadId, PathBuf)>> {
+    let Ok(sockets) = Sockets::new(home) else {
+        return Ok(vec![]);
+    };
+    let mut threads = sockets.all()?;
+    threads.retain(|thread| sockets.stale(thread));
+    Ok(threads
+        .into_iter()
+        .map(|thread| (thread, sockets.of(&thread)))
+        .collect())
+}
+
+/// Removes such a socket. A new process of the session puts its own there under the same lock, so
+/// it is looked at once more.
+pub fn remove_stale(home: &Path, thread: &ThreadId) -> anyhow::Result<()> {
+    let sockets = Sockets::new(home)?;
+    let _names = names(&sockets.folder).context("another process holds the folder")?;
+    ensure!(sockets.stale(thread), "a process listens at it by now");
+    Ok(std::fs::remove_file(sockets.of(thread))?)
 }
 
 /// The sessions with this folder and profile that run without a terminal, and when each last had
@@ -1171,6 +1206,30 @@ mod tests {
         assert!(path.exists(), "it removed its successor's log");
         remove_own(&path, inode(&next));
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn only_a_socket_that_nobody_listens_at_is_stale() {
+        let folder = tempfile::tempdir().unwrap();
+        let sockets = Sockets {
+            folder: folder.path().into(),
+            prefix: String::new(),
+        };
+        let bind = |thread| std::os::unix::net::UnixListener::bind(sockets.of(thread)).unwrap();
+        let [live, ended, file, link, none] = [(); 5].map(|()| ThreadId::new());
+        let _listener = bind(&live);
+        drop(bind(&ended));
+        std::fs::write(sockets.of(&file), "").unwrap();
+        std::os::unix::fs::symlink(sockets.of(&ended), sockets.of(&link)).unwrap();
+        for (thread, stale) in [
+            (live, false),
+            (ended, true),
+            (file, false),
+            (link, false),
+            (none, false),
+        ] {
+            assert_eq!(sockets.stale(&thread), stale);
+        }
     }
 
     #[test]

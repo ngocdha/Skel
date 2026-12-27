@@ -6,10 +6,12 @@ mod counters;
 #[cfg_attr(not(unix), path = "detach_other.rs")]
 mod detach;
 mod effort;
+mod export;
 mod failure;
 mod preview;
 mod profile;
 mod prompt;
+mod prune;
 mod read;
 mod recall;
 mod route;
@@ -96,7 +98,8 @@ struct Args {
     #[arg(short = 'C', long, global = true, value_name = "DIR")]
     cd: Option<PathBuf>,
     /// Work in the Git worktree that has BRANCH checked out. Without one, make it
-    /// beside SKEL_HOME, with the branch if it is new. Skel never deletes it.
+    /// beside SKEL_HOME, with the branch if it is new. It stays until you delete it
+    /// or `skel sessions prune --apply` finds that nothing needs it.
     #[arg(long, global = true, value_name = "BRANCH")]
     worktree: Option<String>,
     /// Say for this run that you checked that usage credits and paid overage are off for your
@@ -212,16 +215,12 @@ enum Command {
         thread_id: Option<ThreadId>,
     },
     /// List the saved sessions of this folder, the last used first, and which of them run.
+    #[command(args_conflicts_with_subcommands = true)]
     Sessions {
-        /// Those of every folder.
-        #[arg(long)]
-        all: bool,
-        /// At most this many.
-        #[arg(long, value_name = "COUNT", default_value_t = 20)]
-        most: usize,
-        /// Only those in which you or the model said TEXT, in any case, each with the place.
-        #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
-        find: Option<String>,
+        #[command(flatten)]
+        which: sessions::Which,
+        #[command(subcommand)]
+        command: Option<sessions::Command>,
     },
     /// Continue a saved session in its original working directory, or come back
     /// to one that runs in the background.
@@ -388,7 +387,27 @@ async fn session(
         let folder = args.cd.unwrap_or_else(|| ".".into());
         return detach::stop(&find_codex_home()?, thread_id, &folder).await;
     }
-    if let Some(Command::Sessions { all, most, find }) = args.command {
+    if let Some(Command::Sessions { which, command }) = args.command {
+        let sessions::Which { all, most, find } = match command {
+            None => which,
+            Some(sessions::Command::List(which)) => which,
+            Some(sessions::Command::Here(command)) => {
+                ensure!(
+                    args.ssh.is_none(),
+                    "skel sessions prune and export work on the sessions of this machine: run them \
+                     on the other one, with ssh HOST skel sessions …"
+                );
+                ensure!(
+                    args.worktree.is_none()
+                        && args.profile.is_none()
+                        && !args.json
+                        && !args.detachable,
+                    "skel sessions prune and export take their own options and --cd"
+                );
+                let folder = args.cd.unwrap_or_else(|| ".".into());
+                return command.run(&find_codex_home()?, &folder).await;
+            }
+        };
         ensure!(
             args.worktree.is_none() && !args.json && !args.detachable,
             "skel sessions takes --all, --most, --find, --profile and --cd"

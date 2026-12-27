@@ -1,0 +1,249 @@
+//! The worktrees that Skel made: which of them can go without a loss, and how one goes.
+//!
+//! Git does the removing and is never forced, so it refuses a worktree with changes itself. It
+//! would take one whose commits no branch has, and one it was told to see no changes in. Those are
+//! found here.
+
+use std::ffi::OsStr;
+use std::path::Path;
+use std::path::PathBuf;
+
+use anyhow::Context;
+use anyhow::ensure;
+
+use super::CLEANS;
+use super::Git;
+use super::at;
+use super::beside;
+use super::main;
+use super::path;
+use super::place;
+use super::programs;
+
+/// A worktree with nothing in it that the repository lacks, but for what Git ignores.
+#[derive(Debug)]
+pub struct Spare {
+    pub folder: PathBuf,
+    /// The branch it has checked out, without `refs/heads/`.
+    pub branch: Option<String>,
+    /// The commit it is at.
+    pub commit: String,
+    /// The files and folders in it that Git ignores, which go with it.
+    pub ignored: usize,
+    common: PathBuf,
+    /// What turns off the hooks that the repository's configuration names.
+    hooks: Vec<(String, String)>,
+}
+
+/// The folders where Skel puts worktrees, whatever is in them now.
+pub fn folders(home: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let mut found = vec![];
+    for repository in inside(&beside(home)?)? {
+        found.extend(inside(&repository)?);
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// The folders in `folder`. A link is none, whether it is in there or is `folder` itself.
+fn inside(folder: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let mut found = vec![];
+    if folder.symlink_metadata().is_ok_and(|own| own.is_dir()) {
+        for entry in std::fs::read_dir(folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                found.push(entry.path());
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The worktree at `folder`, one of [`folders`]. Fails with why it has to stay.
+pub fn look(home: &Path, folder: &Path) -> anyhow::Result<Spare> {
+    let mut git = at(folder);
+    let (Some(common), Some(top)) = (git.common()?, git.top()?) else {
+        anyhow::bail!("Git finds no checkout there: its repository may be gone or moved");
+    };
+    ensure!(
+        top == folder && folder.join(".git").is_file() && git.belongs(&top, &common)?,
+        "it is not a worktree that its repository knows of"
+    );
+    ensure!(
+        place(home, &common, "x")?.parent() == folder.parent(),
+        "it is not where Skel puts the worktrees of its repository"
+    );
+    let hooks = programs(&git, CLEANS)?;
+    git.settings.extend(hooks.iter().cloned());
+
+    let listed = git
+        .ask(&["ls-files", "-z", "--stage"])?
+        .context("Git cannot list its files")?;
+    ensure!(
+        !listed
+            .split(|b| *b == 0)
+            .any(|file| file.starts_with(b"160000 ")),
+        "it has submodules, with which Git removes no worktree"
+    );
+    // The tag of a file that Git was told to take as unchanged is a small letter, and that of one
+    // it was told to leave out of the checkout is `S`.
+    let tagged = git
+        .ask(&["ls-files", "-z", "-v"])?
+        .context("Git cannot list its files")?;
+    let unseen = tagged.split(|b| *b == 0).any(|file| match file {
+        [tag, b' ', name @ ..] if tag.is_ascii_lowercase() || *tag == b'S' => {
+            folder.join(path(name)).symlink_metadata().is_ok()
+        }
+        _ => false,
+    });
+    ensure!(
+        !unseen,
+        "Git was told not to look for changes in some of its files"
+    );
+    let status = git
+        .ask(&[
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "-z",
+            "--no-renames",
+            "--untracked-files=normal",
+            "--ignored=traditional",
+            "--ignore-submodules=all",
+        ])?
+        .context("Git cannot say whether it has changes")?;
+    let (ignored, changed): (Vec<&[u8]>, Vec<&[u8]>) = status
+        .split(|b| *b == 0)
+        .filter(|file| !file.is_empty())
+        .partition(|file| file.starts_with(b"!! "));
+    ensure!(
+        changed.is_empty(),
+        "it has changes or files that are not committed"
+    );
+
+    let commit = git.ask(&["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])?;
+    let commit = commit.context("it has no commit yet")?;
+    let commit = String::from_utf8_lossy(&commit).trim_end().to_string();
+    let branch = git.head()?;
+    ensure!(on_a_branch(&git, &commit)?, "{}", unreachable(&commit));
+    Ok(Spare {
+        folder: folder.into(),
+        branch: branch.and_then(|name| Some(name.strip_prefix("refs/heads/")?.to_string())),
+        commit,
+        ignored: ignored.len(),
+        common,
+        hooks,
+    })
+}
+
+fn unreachable(commit: &str) -> String {
+    format!("no branch has its commit {commit}")
+}
+
+fn on_a_branch(git: &Git<'_>, commit: &str) -> anyhow::Result<bool> {
+    let contains = format!("--contains={commit}");
+    let found = git.ask(&["for-each-ref", "--count=1", &contains, "refs/heads"])?;
+    Ok(found.is_some_and(|found| !found.is_empty()))
+}
+
+/// The worktrees of the repository that `from` is in which Skel made and whose folder is gone, each
+/// as [`look`] would say it. `git worktree prune` would forget those of other places too, such as
+/// one on a disk that is not there now.
+pub fn missing(home: &Path, from: &Path) -> anyhow::Result<Vec<(PathBuf, anyhow::Result<Spare>)>> {
+    // As for a new one, Git is not started where there is no repository.
+    if !from.ancestors().any(|dir| dir.join(".git").exists()) {
+        return Ok(vec![]);
+    }
+    let git = at(from);
+    let Some(common) = git.common()? else {
+        return Ok(vec![]);
+    };
+    let own = place(home, &common, "x")?;
+    let listed = git.ask(&["worktree", "list", "--porcelain", "-z"])?;
+    let listed = listed.unwrap_or_default();
+    let mut found = vec![];
+    // Each attribute ends in a NUL, and each worktree in an empty one.
+    for one in listed
+        .split(|b| *b == 0)
+        .collect::<Vec<_>>()
+        .split(|line| line.is_empty())
+    {
+        let of = |name: &[u8]| one.iter().find_map(|line| line.strip_prefix(name));
+        let (Some(folder), Some(commit)) = (of(b"worktree "), of(b"HEAD ")) else {
+            continue;
+        };
+        let folder = path(folder);
+        let gone = folder
+            .symlink_metadata()
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound);
+        if !gone || folder.parent() != own.parent() || of(b"locked").is_some() {
+            continue;
+        }
+        let commit = String::from_utf8_lossy(commit).into_owned();
+        let spare = || {
+            ensure!(on_a_branch(&git, &commit)?, "{}", unreachable(&commit));
+            Ok(Spare {
+                folder: folder.clone(),
+                // Its folder went some other way, so what it had is not Skel's to delete.
+                branch: None,
+                commit,
+                ignored: 0,
+                common: common.clone(),
+                hooks: programs(&git, CLEANS)?,
+            })
+        };
+        let spare = spare();
+        found.push((folder, spare));
+    }
+    Ok(found)
+}
+
+impl Spare {
+    /// The repository, as the person knows it.
+    pub fn repository(&self) -> &Path {
+        main(&self.common)
+    }
+
+    /// Removes the worktree. Git looks for changes once more and then refuses.
+    pub fn remove(&self) -> anyhow::Result<()> {
+        self.run(&["worktree".as_ref(), "remove".as_ref(), self.folder.as_ref()])?;
+        // Those of the repository and of the home, once they are empty.
+        for around in self.folder.ancestors().skip(1).take(2) {
+            if std::fs::remove_dir(around).is_err() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Deletes the branch it had. Git refuses one that is not merged.
+    pub fn delete_branch(&self, branch: &str) -> anyhow::Result<()> {
+        let args = [
+            "for-each-ref",
+            "--format=%(symref:lstrip=3)",
+            "refs/remotes",
+        ];
+        let heads = at(&self.common).ask(&args)?.unwrap_or_default();
+        let heads = String::from_utf8_lossy(&heads).into_owned();
+        ensure!(
+            !matches!(branch, "main" | "master") && !heads.lines().any(|head| head == branch),
+            "it is the repository's main branch"
+        );
+        self.run(&["branch", "-d", "--", branch].map(OsStr::new))
+    }
+
+    fn run(&self, args: &[&OsStr]) -> anyhow::Result<()> {
+        let mut git = at(&self.common);
+        git.settings.extend(self.hooks.iter().cloned());
+        let output = git.run(args)?;
+        // What follows the first line is how to force it.
+        let why = String::from_utf8_lossy(&output.stderr);
+        let why = why.lines().next().unwrap_or("Git failed");
+        ensure!(output.status.success(), "{why}");
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+#[path = "spare_tests.rs"]
+mod tests;

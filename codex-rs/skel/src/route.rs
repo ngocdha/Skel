@@ -55,6 +55,15 @@ const CLAUDE_CODE_SCHEME: &str = "claude-code://";
 /// The window that every unlisted model had while version 1 was written.
 const UNLISTED_WINDOW: i64 = 272_000;
 
+/// Whether the session's commands and files are on another machine than its record.
+pub fn is_away(route: &SessionRoute) -> bool {
+    let place = route
+        .policy
+        .as_ref()
+        .and_then(|policy| policy.parts.get(PLACE));
+    place.is_some_and(|place| ![LOCAL_ENVIRONMENT_ID, NOWHERE].contains(&place.as_str()))
+}
+
 pub fn identity(
     config: &Config,
     profile: &ProfileV2Name,

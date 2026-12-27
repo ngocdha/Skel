@@ -1,0 +1,206 @@
+//! `skel sessions export`: what a session changed, as a patch that `git apply` takes, or its record
+//! for a bug report.
+//!
+//! A patch comes from one of two places. Git knows all that differs in the session's folder since
+//! the commit it began at, whoever changed it. The record has each patch that the session applied
+//! with `apply_patch`, with the lines it was applied at, and nothing of what commands changed.
+
+mod recorded;
+mod redact;
+
+use std::io::IsTerminal;
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
+
+use anyhow::Context;
+use anyhow::bail;
+use codex_core_api::AbsolutePathBuf;
+use codex_core_api::ThreadId;
+use codex_protocol::protocol::SessionMetaLine;
+use skel_events::one_row;
+
+use crate::terminal::complain;
+use crate::worktree::changes;
+use recorded::Recorded;
+
+#[derive(Debug, clap::Args, PartialEq, Eq)]
+pub struct Options {
+    /// The session.
+    #[arg(value_parser = ThreadId::from_string)]
+    thread_id: ThreadId,
+    /// All that differs in the session's folder since the commit it began at, as a patch for
+    /// `git apply`. Without that commit, the patches on the session's record.
+    #[arg(long, required_unless_present = "trace", conflicts_with = "trace")]
+    patch: bool,
+    /// Take the patches that the session itself applied, and nothing that commands changed.
+    #[arg(long, requires = "patch", conflicts_with = "trace")]
+    recorded: bool,
+    /// The session's record as JSON lines, without keys and without the names of your folders,
+    /// your user and this machine. Read it before you send it: the conversation is in it.
+    #[arg(long)]
+    trace: bool,
+    /// Write to FILE, which must not exist yet, instead of stdout.
+    #[arg(long, value_name = "FILE")]
+    out: Option<PathBuf>,
+}
+
+pub async fn run(home: &AbsolutePathBuf, options: &Options) -> anyhow::Result<()> {
+    if let Some(out) = &options.out
+        && out.symlink_metadata().is_ok()
+    {
+        bail!("{} is there already; name another file", out.display());
+    }
+    let (file, meta) = find(home, options.thread_id).await?;
+    let text = match options.trace {
+        true => trace(home, &file, &meta).await?,
+        false => patch(&file, &meta, options.recorded).await?,
+    };
+    match &options.out {
+        Some(out) => {
+            let mut new = std::fs::OpenOptions::new();
+            new.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
+            let write = || new.open(out)?.write_all(&text);
+            write().with_context(|| format!("write {}", out.display()))
+        }
+        None => {
+            let mut stdout = std::io::stdout();
+            // A model wrote some of it. A program that reads it gets it as it is.
+            let done = match stdout.is_terminal() {
+                true => {
+                    let text = String::from_utf8_lossy(&text);
+                    stdout.write_all(skel_events::printable(&text).as_bytes())
+                }
+                false => stdout.write_all(&text),
+            };
+            match done {
+                Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+                done => Ok(done?),
+            }
+        }
+    }
+}
+
+/// The file of the session and what it says of it.
+async fn find(home: &Path, thread: ThreadId) -> anyhow::Result<(PathBuf, SessionMetaLine)> {
+    let id = thread.to_string();
+    let file = match codex_rollout::find_thread_path_by_id_str(home, &id, None).await? {
+        Some(file) => Some(file),
+        None => codex_rollout::find_archived_thread_path_by_id_str(home, &id, None).await?,
+    };
+    let file = file.with_context(|| format!("no saved session {thread}"))?;
+    let meta = codex_rollout::read_session_meta_line(&file).await?;
+    Ok((file, meta))
+}
+
+async fn patch(file: &Path, meta: &SessionMetaLine, recorded: bool) -> anyhow::Result<Vec<u8>> {
+    let folder = &meta.meta.cwd;
+    let git = meta.git.as_ref();
+    let commit = git
+        .and_then(|git| git.commit_hash.as_ref())
+        .map(|commit| commit.0.as_str());
+    let head = |source: &[&str]| {
+        let mut head = format!("# Session: {}\n", meta.meta.id);
+        head.push_str(&format!(
+            "# Folder: {}\n",
+            one_row(&folder.to_string_lossy())
+        ));
+        let base = commit.unwrap_or("not known");
+        head.push_str(&format!("# Base commit: {}\n", one_row(base)));
+        head.extend(source.iter().map(|line| format!("# {}\n", one_row(line))));
+        head.push('\n');
+        head
+    };
+    if !recorded {
+        let commit = commit.context("the session did not begin at a commit");
+        let changes = commit.and_then(|commit| {
+            anyhow::ensure!(
+                !meta
+                    .meta
+                    .route
+                    .as_deref()
+                    .is_some_and(crate::route::is_away),
+                "its files are on another machine"
+            );
+            anyhow::ensure!(folder.is_dir(), "its folder is gone");
+            anyhow::ensure!(
+                changes::top(folder)?.is_some(),
+                "its folder is in no Git checkout"
+            );
+            changes::since(folder, commit)
+        });
+        match changes {
+            Ok(changes) if changes.is_empty() => {
+                bail!(
+                    "nothing in {} differs from the commit the session began at",
+                    folder.display()
+                )
+            }
+            Ok(changes) => {
+                let head = head(&[
+                    "Source: Git. All that differs in the folder between the base commit and now,",
+                    "whoever changed it. Apply it at the top of a checkout of the base commit.",
+                ]);
+                return Ok([head.into_bytes(), changes].concat());
+            }
+            Err(why) => complain(&format!(
+                "Taking the patches on the session's record, without what commands changed: {why:#}"
+            )),
+        }
+    }
+    // Git takes the names in a patch from the top of the checkout.
+    let top = changes::top(folder).ok().flatten();
+    let top = top.unwrap_or_else(|| folder.clone());
+    let Recorded { patches, notes } = recorded::read(file, &top).await?;
+    if patches.is_empty() {
+        notes.iter().for_each(|note| complain(note));
+        bail!("the session's record has no patch to give back. What commands changed is not in it");
+    }
+    let top = format!(
+        "Apply it in {}, or at the top of a copy of it.",
+        top.display()
+    );
+    let mut source = vec![
+        "Source: the session's record. What the patches come to that it applied with apply_patch.",
+        &top,
+        "What commands changed is not here, so what builds on that may not apply.",
+    ];
+    source.extend(notes.iter().map(String::as_str));
+    notes.iter().for_each(|note| complain(note));
+    Ok([head(&source), patches].concat().into_bytes())
+}
+
+async fn trace(home: &Path, file: &Path, meta: &SessionMetaLine) -> anyhow::Result<Vec<u8>> {
+    let redactor = redact::Redactor::new(home, &meta.meta.cwd);
+    let mut lines = codex_rollout::open_rollout_line_reader(file).await?;
+    let mut out = String::new();
+    let mut lost = 0;
+    while let Some(line) = lines.next_line().await? {
+        match serde_json::from_str(&line) {
+            Ok(record) => {
+                out.push_str(&redactor.line(record));
+                out.push('\n');
+            }
+            Err(_) if line.trim().is_empty() => {}
+            // It cannot be told what is in it.
+            Err(_) => lost += 1,
+        }
+    }
+    if lost > 0 {
+        complain(&format!(
+            "Left out what is not JSON on its record, lines: {lost}"
+        ));
+    }
+    complain(
+        "Keys that Skel recognizes and the names of your folders, your user and this machine are \
+         out. The conversation is still in it, with prompts, code and command output: read it \
+         before you send it to anyone.",
+    );
+    Ok(out.into_bytes())
+}
+
+#[cfg(all(test, unix))]
+#[path = "export_tests.rs"]
+mod tests;

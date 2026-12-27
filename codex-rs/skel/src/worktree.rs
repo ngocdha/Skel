@@ -1,9 +1,11 @@
 //! `--worktree BRANCH`: the Git worktree that has the branch checked out, made when there is none.
 //!
-//! Skel never deletes a worktree. Making one checks files out, for which Git can run hooks and
-//! filter programs that the repository's own configuration names. The hooks are turned off. A
-//! filter changes what the files hold, so rather than check them out wrong Skel stops and says
-//! how to make the worktree by hand. The person's own configuration is theirs.
+//! A worktree stays until the person deletes it or asks for `skel sessions prune --apply`, which
+//! removes one of Skel's own place when nothing would be lost with it (see [`spare`]). Making one
+//! checks files out, for which Git can run hooks and filter programs that the repository's own
+//! configuration names. The hooks are turned off. A filter changes what the files hold, so rather
+//! than check them out wrong Skel stops and says how to make the worktree by hand. The person's own
+//! configuration is theirs.
 //!
 //! Choosing between an existing and a new branch follows
 //! [herdr](https://github.com/herdrdev/herdr) at `fc0f99a`, which also gave the idea.
@@ -24,6 +26,9 @@ use sha2::Digest;
 use sha2::Sha256;
 
 use crate::terminal::complain;
+
+pub mod changes;
+pub mod spare;
 
 /// Variables that point Git at another repository or change what it reads, as `git rev-parse
 /// --local-env-vars` lists them. A Git alias or a hook that starts Skel sets some. Of those only
@@ -50,7 +55,11 @@ const REDIRECTS: [&str; 18] = [
 ];
 /// The settings that name a program a checkout may run, or a file that may do so.
 const PROGRAMS: &str = r"^(filter\..*\.(smudge|process)|includeif\..*\.path|include\.path|hook\..*\.command|lfs\.(extension|customtransfer)\..*|lfs\.standalonetransferagent|credential\.(.*\.)?helper|core\.(sshcommand|askpass))$";
-/// Those of them that only a filter which fetches, such as Git LFS, makes use of.
+/// The settings that name a program Git may run to compare a checkout with what it has saved, or a
+/// file that may do so.
+const CLEANS: &str =
+    r"^(filter\..*\.(clean|process)|includeif\..*\.path|include\.path|hook\..*\.command)$";
+/// Those of `PROGRAMS` that only a filter which fetches, such as Git LFS, makes use of.
 const FETCHES: [&str; 3] = ["credential.", "core.sshcommand", "core.askpass"];
 
 /// Git in one folder of the repository.
@@ -58,6 +67,8 @@ struct Git<'a> {
     at: &'a Path,
     /// Settings that override every file's.
     settings: Vec<(String, String)>,
+    /// Variables set for it, among them some of `REDIRECTS`.
+    vars: Vec<(&'static str, OsString)>,
 }
 
 impl Git<'_> {
@@ -75,6 +86,7 @@ impl Git<'_> {
             .env("GIT_NO_LAZY_FETCH", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("LC_ALL", "C");
+        git.envs(self.vars.iter().map(|(name, value)| (name, value)));
         // Passed this way because a name may hold a `=`, at which `-c` would split it.
         let first = std::env::var("GIT_CONFIG_COUNT")
             .ok()
@@ -166,6 +178,7 @@ fn at(folder: &Path) -> Git<'_> {
     Git {
         at: folder,
         settings: settings.map(|(n, v)| (n.into(), v.into())).to_vec(),
+        vars: vec![],
     }
 }
 
@@ -366,7 +379,7 @@ fn make(
             quoted(top)
         )
     };
-    let hooks = programs(git).with_context(|| by_hand(&args))?;
+    let hooks = programs(git, PROGRAMS).with_context(|| by_hand(&args))?;
     let mut add = at(git.at);
     add.settings.extend(hooks);
 
@@ -411,16 +424,16 @@ fn remotes(git: &Git<'_>, branch: &str) -> anyhow::Result<Vec<String>> {
 }
 
 /// Fails if the repository's own configuration names a program that the checkout would run, or
-/// may do so in the new worktree alone. Else the settings that turn its hooks off: Git runs those
+/// may do so in the new worktree alone. `which` settings those are is `PROGRAMS` or `CLEANS`. Else the settings that turn its hooks off: Git runs those
 /// that the configuration names even without a folder of hooks.
-fn programs(git: &Git<'_>) -> anyhow::Result<Vec<(String, String)>> {
+fn programs(git: &Git<'_>, which: &str) -> anyhow::Result<Vec<(String, String)>> {
     let args = [
         "config",
         "--show-scope",
         "--includes",
         "-z",
         "--get-regexp",
-        PROGRAMS,
+        which,
     ];
     let output = git.run(&args.map(OsStr::new))?;
     // It ends with 1 and prints nothing when nothing matches.
@@ -484,15 +497,20 @@ fn main(common: &Path) -> &Path {
     }
 }
 
-/// Where the worktree for `branch` goes: outside the Skel home, whose files commands may not
-/// write, and always the same for one repository and branch.
-fn place(home: &Path, common: &Path, branch: &str) -> anyhow::Result<PathBuf> {
+/// The folder that the worktrees of this Skel home go in: outside the home, whose files commands
+/// may not write.
+fn beside(home: &Path) -> anyhow::Result<PathBuf> {
     let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
     let (Some(parent), Some(name)) = (home.parent(), home.file_name()) else {
         bail!("no place for worktrees beside {}", home.display());
     };
     let mut beside = name.to_os_string();
     beside.push("-worktrees");
+    Ok(parent.join(beside))
+}
+
+/// Where the worktree for `branch` goes: always the same for one repository and branch.
+fn place(home: &Path, common: &Path, branch: &str) -> anyhow::Result<PathBuf> {
     let main = main(common).file_name().unwrap_or_default();
     let main = main.to_string_lossy();
     let repository = format!(
@@ -507,7 +525,7 @@ fn place(home: &Path, common: &Path, branch: &str) -> anyhow::Result<PathBuf> {
     } else {
         format!("{}-{}", plain(branch, 50), short_digest(branch.as_bytes()))
     };
-    Ok(parent.join(beside).join(repository).join(folder))
+    Ok(beside(home)?.join(repository).join(folder))
 }
 
 /// `name` as a folder's name that is safe everywhere.
@@ -536,4 +554,4 @@ fn quoted(path: &Path) -> String {
 
 #[cfg(all(test, unix))]
 #[path = "worktree_tests.rs"]
-mod tests;
+pub mod tests;

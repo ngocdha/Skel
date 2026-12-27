@@ -33,81 +33,19 @@ impl Home {
         self.dir.path().canonicalize().unwrap().join(name)
     }
 
-    /// Saves a session as Skel writes one: what the harness tells the model with the user's role,
-    /// what was asked and what was answered. Each is used later than the one before.
+    /// Saves a session, each used later than the one before.
     fn save(&self, folder: &str, profile: &str, asked: &str, answer: &str) -> ThreadId {
         let nth = self.saved.replace(self.saved.get() + 1);
-        let id = ThreadId::new();
-        let cwd = self.folder(folder);
-        let (minute, second) = (nth / 60, nth % 60);
-        let at = format!("2026-12-01T10:{minute:02}:{second:02}.000Z");
-        let part = |text: &str, from: serde_json::Value| {
-            json!({
-                "type": "message",
-                "role": "user",
-                "content": [{ "type": "input_text", "text": text }],
-                "internal_chat_message_metadata_passthrough": {
-                    "content_item_metadata": [{ "provenance": from }],
-                },
-            })
-        };
-        let context = format!(
-            "<environment_context>\n  <cwd>{}</cwd>\n  <shell>bash</shell>\n</environment_context>",
-            cwd.display()
+        let (id, path) = save(
+            &self.path(),
+            &self.folder(folder),
+            nth,
+            profile,
+            asked,
+            answer,
         );
-        let lines = [
-            json!({ "type": "session_meta", "payload": {
-                "route": {
-                    "version": 3,
-                    "profile": profile,
-                    "provider": "fixture",
-                    "model": "fixture-model",
-                    "wire_api": "responses",
-                    "base_url": "http://127.0.0.1:1/v1",
-                    "credential_source": "none",
-                    "policy_sha256": "0",
-                },
-                "id": id,
-                "timestamp": at,
-                "cwd": cwd,
-                "originator": "skel",
-                "cli_version": "0.0.0",
-                "source": "exec",
-                "model_provider": "fixture",
-                "history_mode": "paginated",
-            }}),
-            json!({ "type": "response_item", "payload":
-                part(&context, json!({ "type": "harness", "hook": false })) }),
-            json!({ "type": "response_item", "payload": part(asked, json!({ "type": "user" })) }),
-            json!({ "type": "event_msg", "payload": {
-                "type": "item_completed",
-                "thread_id": id,
-                "turn_id": "turn",
-                "item": {
-                    "type": "UserMessage",
-                    "id": "asked",
-                    "content": [{ "type": "text", "text": asked, "text_elements": [] }],
-                },
-            }}),
-            json!({ "type": "response_item", "payload": {
-                "type": "message",
-                "role": "assistant",
-                "content": [{ "type": "output_text", "text": answer }],
-            }}),
-        ];
-        let mut text = String::new();
-        for (ordinal, mut line) in lines.into_iter().enumerate() {
-            line["timestamp"] = at.clone().into();
-            line["ordinal"] = ordinal.into();
-            text.push_str(&format!("{line}\n"));
-        }
-        let day = self.path().join("sessions/2026/12/01");
-        std::fs::create_dir_all(&day).unwrap();
-        let name = format!("rollout-2026-12-01T10-{minute:02}-{second:02}-{id}.jsonl");
-        let path = day.join(name);
-        std::fs::write(&path, text).unwrap();
         let used = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000 + u64::from(nth));
-        let file = std::fs::File::options().append(true).open(&path).unwrap();
+        let file = std::fs::File::options().append(true).open(path).unwrap();
         file.set_modified(used).unwrap();
         id
     }
@@ -132,6 +70,87 @@ impl Home {
         let folder = folder.map(|folder| self.folder(folder));
         listed(&self.path(), folder.as_deref(), None, 20, Some(words), None).await
     }
+}
+
+/// Saves the `nth` session of `home` as Skel writes one: what the harness tells the model with the
+/// user's role, what was asked and what was answered.
+pub fn save(
+    home: &Path,
+    cwd: &Path,
+    nth: u32,
+    profile: &str,
+    asked: &str,
+    answer: &str,
+) -> (ThreadId, PathBuf) {
+    let id = ThreadId::new();
+    let (minute, second) = (nth / 60, nth % 60);
+    let at = format!("2026-12-01T10:{minute:02}:{second:02}.000Z");
+    let part = |text: &str, from: serde_json::Value| {
+        json!({
+            "type": "message",
+            "role": "user",
+            "content": [{ "type": "input_text", "text": text }],
+            "internal_chat_message_metadata_passthrough": {
+                "content_item_metadata": [{ "provenance": from }],
+            },
+        })
+    };
+    let context = format!(
+        "<environment_context>\n  <cwd>{}</cwd>\n  <shell>bash</shell>\n</environment_context>",
+        cwd.display()
+    );
+    let lines = [
+        json!({ "type": "session_meta", "payload": {
+            "route": {
+                "version": 3,
+                "profile": profile,
+                "provider": "fixture",
+                "model": "fixture-model",
+                "wire_api": "responses",
+                "base_url": "http://127.0.0.1:1/v1",
+                "credential_source": "none",
+                "policy_sha256": "0",
+            },
+            "id": id,
+            "timestamp": at,
+            "cwd": cwd,
+            "originator": "skel",
+            "cli_version": "0.0.0",
+            "source": "exec",
+            "model_provider": "fixture",
+            "history_mode": "paginated",
+        }}),
+        json!({ "type": "response_item", "payload":
+            part(&context, json!({ "type": "harness", "hook": false })) }),
+        json!({ "type": "response_item", "payload": part(asked, json!({ "type": "user" })) }),
+        json!({ "type": "event_msg", "payload": {
+            "type": "item_completed",
+            "thread_id": id,
+            "turn_id": "turn",
+            "item": {
+                "type": "UserMessage",
+                "id": "asked",
+                "content": [{ "type": "text", "text": asked, "text_elements": [] }],
+            },
+        }}),
+        json!({ "type": "response_item", "payload": {
+            "type": "message",
+            "role": "assistant",
+            "content": [{ "type": "output_text", "text": answer }],
+        }}),
+    ];
+    let mut text = String::new();
+    for (ordinal, mut line) in lines.into_iter().enumerate() {
+        line["timestamp"] = at.clone().into();
+        line["ordinal"] = ordinal.into();
+        text.push_str(&format!("{line}\n"));
+    }
+    let day = home.join("sessions/2026/12/01");
+    std::fs::create_dir_all(&day).unwrap();
+    let name = format!("rollout-2026-12-01T10-{minute:02}-{second:02}-{id}.jsonl");
+    let path = day.join(name);
+    std::fs::write(&path, text).unwrap();
+    (id, path)
 }
 
 #[tokio::test]
