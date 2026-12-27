@@ -49,6 +49,10 @@ async fn route_aware_pool_re_resolves_redirects_and_logs_only_final_outcome() {
             ),
     );
     let _guard = tracing::subscriber::set_default(subscriber);
+    // Another test's thread may have met the request's log line first, with no subscriber, and
+    // left it marked as wanted by nobody. Ask every subscriber again, this one included.
+    tracing::callsite::rebuild_interest_cache();
+    tracing::debug!(target: "codex_http_client", "log capture sentinel");
 
     tokio::time::timeout(
         Duration::from_secs(2),
