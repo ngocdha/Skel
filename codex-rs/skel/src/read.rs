@@ -275,10 +275,10 @@ fn read_error(err: std::io::Error) -> FunctionCallError {
     let kind = err.kind();
     let why = match kind {
         ErrorKind::NotFound => "no such file",
-        // The sandbox's file helper also reports a refusal as this kind.
+        // The sandbox's file helper also reports a file that it may not open as this kind.
         ErrorKind::InvalidInput => {
-            "not a regular file but a directory, FIFO or device, or the sandbox policy denies it. \
-             List a directory with exec_command"
+            "not a regular file but a directory, FIFO or device, or permission denied by the file's \
+             mode or the sandbox policy. List a directory with exec_command"
         }
         ErrorKind::InvalidData => {
             "expected UTF-8 text. Use exec_command for a file in another encoding"

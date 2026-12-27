@@ -925,9 +925,9 @@ any other feature at startup and on resume, including `token_budget` and
 policy. A model catalog cannot turn on context resets either.
 
 Settings for what Skel does not have, such as `[mcp_servers]`, `notify`, hooks
-and plugins, do nothing. One warning at the start names those in your own files,
-and none is given for a setting that turns such a thing off. For `notify`, see
-`alert_command` under `[skel]`.
+and plugins, do nothing. One warning at the start names the ones in your own
+files that Skel leaves out. A setting that only turns such a thing off gives no
+warning. For `notify`, see `alert_command` under `[skel]`.
 
 Skel offers no skills. No extension in it shows one to the model, so it
 does not copy the bundled skills into its home or scan the skill folders,
@@ -1030,10 +1030,10 @@ as its new line number, a tab and the text, a removed one as `-`, a tab and
 the text. The final JSONL record counts patches with a line that starts
 with such a number, which the model should have left out, as
 `patches_with_line_numbers`. A patch needs no byte-order mark to match line 1
-of a file that has one, and the file keeps it. A model that types `apply_patch` as a shell command
-still goes through patch verification. Threads started on DeepSeek or
-Studio with a build from before 18 December 2026 do not resume, since the
-declaration changes their tool policy.
+of a file that has one, and the file keeps it. A model that types
+`apply_patch` as a shell command still goes through patch verification.
+Threads started on DeepSeek or Studio with a build from before 18 December
+2026 do not resume, since the declaration changes their tool policy.
 
 ## Choose a route
 

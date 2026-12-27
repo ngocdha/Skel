@@ -1008,6 +1008,12 @@ fn ignored(own: &ConfigToml, config: &Config) -> Vec<String> {
             || own.default_subagent_reasoning_effort.is_some()
             || !own.roles.is_empty()
     });
+    let apps = own.apps.as_ref().is_some_and(|own| {
+        own.default.as_ref().is_some_and(|own| own.enabled)
+            || own.apps.values().any(|app| app.enabled)
+    });
+    let suggests = own.tool_suggest.as_ref();
+    let suggests = suggests.is_some_and(|own| !own.discoverables.is_empty());
     let skills = own.skills.as_ref().is_some_and(|own| {
         own.bundled.as_ref().is_some_and(|bundled| bundled.enabled)
             || own.include_instructions == Some(true)
@@ -1024,10 +1030,10 @@ fn ignored(own: &ConfigToml, config: &Config) -> Vec<String> {
             "hooks",
             own.hooks.as_ref().is_some_and(|own| !own.events.is_empty()),
         ),
-        ("apps", own.apps.is_some()),
+        ("apps", apps),
         ("marketplaces", !own.marketplaces.is_empty()),
         ("goals", own.goals.is_some()),
-        ("tool_suggest", own.tool_suggest.is_some()),
+        ("tool_suggest", suggests),
         ("browser_use", own.browser_use.is_some()),
         ("computer_use", own.computer_use.is_some()),
         ("agents", agents),
@@ -1975,7 +1981,8 @@ base_url = "http://127.0.0.1:9999/v1"
             (
                 "[mcp_servers.off]\ncommand = 'true'\nenabled = false\n\
                  [skills.bundled]\nenabled = false\n[agents]\nenabled = false\n\
-                 [analytics]\nenabled = false\n[features]\napps = false\nskel_tools = true\n\
+                 [analytics]\nenabled = false\n[apps._default]\nenabled = false\n\
+                 [apps.mail]\nenabled = false\n[features]\napps = false\nskel_tools = true\n\
                  [shell_environment_policy.set]\nMINE = 'x'\n",
                 None,
             ),
@@ -1989,11 +1996,12 @@ base_url = "http://127.0.0.1:9999/v1"
             ),
             (
                 "[agents.helper]\ndescription = 'x'\n[analytics]\nenabled = true\n\
+                 [apps._default]\nenabled = false\n[apps.mail]\nenabled = true\n\
                  [features]\napps = true\nmulti_agent = true\n\
                  [shell_environment_policy.set]\nOPENAI_API_KEY = 'secret'\n\
                  [skills.bundled]\nenabled = true\n[tools.update_plan]\nenabled = true\n",
                 Some(
-                    "agents, analytics, features.apps, features.multi_agent, \
+                    "agents, analytics, apps, features.apps, features.multi_agent, \
                      shell_environment_policy.set.OPENAI_API_KEY, skills, tools.update_plan",
                 ),
             ),
