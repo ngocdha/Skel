@@ -11,10 +11,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import tomllib
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,6 +83,8 @@ VERIFIERS = [
     # The engine of the desktop window, spoken to as the window does.
     ("verify_skel_window.py",),
     ("verify_skel_ssh.py",),
+    # Commands and files on another machine, for which a namespace of this one stands in.
+    ("verify_skel_remote.py",),
     ("verify_agent_routes.py",),
     ("verify_skel_chat.py",),
     ("verify_skel_hosted_responses.py",),
@@ -108,23 +108,13 @@ CLAUDE_VERIFIERS = [("verify_skel_claude.py",), ("verify_skel_window.py", "--cla
 class Suite:
     def __init__(self):
         self.results = []
-        self.lock = threading.Lock()
 
-    def run(self, name, command, whole=False, **options):
-        """Run a check. With `whole`, show its output at once when it ends, for checks side by side."""
+    def run(self, name, command, **options):
+        print(f"\n== {name}", flush=True)
         start = time.monotonic()
-        if whole:
-            options |= {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
-        else:
-            print(f"\n== {name}", flush=True)
-        proc = subprocess.run(command, check=False, **options)
-        with self.lock:
-            if whole:
-                print(f"\n== {name}", flush=True)
-                sys.stdout.buffer.write(proc.stdout)
-                sys.stdout.buffer.flush()
-            self.results.append((name, proc.returncode, time.monotonic() - start))
-        return proc.returncode == 0
+        code = subprocess.run(command, check=False, **options).returncode
+        self.results.append((name, code, time.monotonic() - start))
+        return code == 0
 
     def report(self):
         print("\n== Summary")
@@ -196,23 +186,11 @@ def modified_crates(known):
     return sorted(extra)
 
 
-def crate_packages():
-    """The packages whose tests run in one build. Another selection would build them anew."""
-    linux = ["codex-linux-sandbox"] if sys.platform == "linux" else []
-    return [flag for name in [*CRATES, *linux] for flag in ("-p", name)]
-
-
-# Cargo starts each test program through this. Of several Cargos with the same programs, the first
-# to make a program's folder runs it, so each runs once, and with what Cargo sets for it.
-CLAIM = """#!/bin/sh
-mkdir "$SKEL_CLAIMS/$(basename "$1")" 2>/dev/null || exit 0
-exec "$@"
-"""
-
-
-def crate_tests(suite, cargo, jobs):
-    packages = crate_packages()
-    extra = modified_crates(set(packages[1::2]))
+def crate_tests(suite, cargo):
+    packages = list(CRATES)
+    if sys.platform == "linux":
+        packages.append("codex-linux-sandbox")
+    extra = modified_crates(set(packages))
     if extra:
         print(
             f"\n== modified crates not in CRATES: {', '.join(extra)}. "
@@ -221,39 +199,10 @@ def crate_tests(suite, cargo, jobs):
         )
         suite.results.append(("every modified crate is in CRATES", 1, 0))
     test = ["cargo", "test", *cargo, "--no-fail-fast"]
-    test += packages
-    skip = []
+    test += [flag for name in packages for flag in ("-p", name)]
     if sys.platform == "linux":
-        skip = ["--", *(f"--skip={name}" for name in EXEC_SERVER_LINUX_SKIP)]
-    if jobs == 1:
-        suite.run("changed crates", [*test, *skip], cwd=WORKSPACE, env=cargo_env())
-        return
-    build = [*test, "--no-run"]
-    if not suite.run("build changed crates", build, cwd=WORKSPACE, env=cargo_env()):
-        return
-    with tempfile.TemporaryDirectory() as tmp:
-        claim = Path(tmp) / "claim"
-        claim.write_text(CLAIM)
-        claim.chmod(0o755)
-        claims = Path(tmp) / "claims"
-        claims.mkdir()
-        env = cargo_env() | {"SKEL_CLAIMS": str(claims)}
-        runner = ["--config", f"target.'cfg(all())'.runner = {json.dumps(str(claim))}"]
-        # The programs have the documentation's examples to themselves.
-        test[2:2] = [*runner, "--lib", "--bins", "--tests"]
-
-        def run(job):
-            name = f"changed crates, {job} of {jobs} side by side"
-            suite.run(name, [*test, *skip], True, cwd=WORKSPACE, env=env)
-
-        with ThreadPoolExecutor(jobs) as pool:
-            list(pool.map(run, range(1, jobs + 1)))
-        ran = len(list(claims.iterdir()))
-        print(f"\n{ran} test programs ran, each once", flush=True)
-        if not ran:
-            suite.results.append(("a test program ran", 1, 0))
-    doc = ["cargo", "test", *cargo, "--no-fail-fast", "--doc"]
-    suite.run("documentation examples", [*doc, *packages], cwd=WORKSPACE, env=cargo_env())
+        test += ["--", *(f"--skip={name}" for name in EXEC_SERVER_LINUX_SKIP)]
+    suite.run("changed crates", test, cwd=WORKSPACE, env=cargo_env())
 
 
 def core_tests(suite, cargo):
@@ -344,22 +293,17 @@ def build(suite, cargo, target, *features):
     return shutil.copy2(built[-1], target)
 
 
-def fixtures(suite, binary, claude_binary, jobs):
+def fixtures(suite, binary, claude_binary):
     verifiers = VERIFIERS + (MAC_VERIFIERS if sys.platform == "darwin" else [])
     runs = [(binary, v) for v in verifiers]
     if claude_binary:
         runs += [(claude_binary, verifier) for verifier in CLAUDE_VERIFIERS]
-
-    def check(run):
-        path, (script, *args) = run
-        command = [sys.executable, ROOT / "scripts" / script, *args, "--binary", path]
-        suite.run(script, command, jobs > 1, cwd=ROOT)
-
-    # The one that takes as long as half of the others begins first.
-    if jobs > 1:
-        runs.sort(key=lambda run: run[1][0] != "verify_skel_recovery.py")
-    with ThreadPoolExecutor(jobs) as pool:
-        list(pool.map(check, runs))
+    for path, (script, *args) in runs:
+        suite.run(
+            script,
+            [sys.executable, ROOT / "scripts" / script, *args, "--binary", path],
+            cwd=ROOT,
+        )
 
 
 def main():
@@ -393,12 +337,6 @@ def main():
         "--offline", action="store_true", help="do not let Cargo download crates"
     )
     parser.add_argument(
-        "--jobs",
-        type=int,
-        default=1,
-        help="run this many fixtures, or programs with crate tests, side by side",
-    )
-    parser.add_argument(
         "--part",
         default="1/1",
         metavar="N/OF",
@@ -410,8 +348,6 @@ def main():
         parser.error("--part takes a part and the number of parts, such as 1/2")
     if args.part != "1/1" and not args.integration:
         parser.error("--part only applies to --integration")
-    if args.jobs < 1:
-        parser.error("--jobs takes 1 or more")
     if args.binary and (args.rust or args.crates or args.core or args.integration):
         parser.error("--binary only applies to the fixtures")
     if args.binary and not args.binary.is_file():
@@ -428,7 +364,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         if args.binary:
             print("Skipping Claude Code. Its offline checks need a fixture build.")
-            fixtures(suite, args.binary.resolve(), None, args.jobs)
+            fixtures(suite, args.binary.resolve(), None)
             return suite.report()
         if everything or args.fixtures:
             # The fixture build cannot start the real Claude CLI. Build it first
@@ -436,9 +372,9 @@ def main():
             claude = build(suite, cargo, Path(tmp) / "skel-claude", "claude-fixtures")
             binary = build(suite, cargo, Path(tmp) / "skel")
             if binary:
-                fixtures(suite, binary, claude, args.jobs)
+                fixtures(suite, binary, claude)
     if everything or args.rust or args.crates:
-        crate_tests(suite, cargo, args.jobs)
+        crate_tests(suite, cargo)
     if everything or args.rust or args.core:
         core_tests(suite, cargo)
     return suite.report()

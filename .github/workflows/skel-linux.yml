@@ -44,7 +44,7 @@ jobs:
       - id: changes
         run: python3 scripts/ci_changes.py
 
-  # The suite in three parts, each on a machine of its own. A part must not count on
+  # The suite in parts, each on a machine of its own. A part must not count on
   # what another one built.
   fixtures:
     name: Fixtures
@@ -60,7 +60,7 @@ jobs:
       - id: setup
         uses: ./.github/actions/setup-skel-linux
       - name: Run the fixtures
-        run: python3 scripts/test_skel.py --fixtures --offline --jobs 3
+        run: python3 scripts/test_skel.py --fixtures --offline
       # Graph drift on every run, with startup and memory for the suite's build.
       - name: Report the build
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -87,9 +87,22 @@ jobs:
       - id: setup
         uses: ./.github/actions/setup-skel-linux
       - name: Test the changed crates
-        run: python3 scripts/test_skel.py --crates --offline --jobs 2
+        run: python3 scripts/test_skel.py --crates --offline
+
+  # It builds the sandbox alone, as it has other features then than in the suite's build.
+  sandbox:
+    name: Linux sandbox
+    needs: changes
+    # Skip only on a clear no. GitHub takes a skipped job for one that passed.
+    if: ${{ !cancelled() && needs.changes.outputs.suite != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-skel-linux
       - name: Check that no sandbox test was skipped
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: python3 scripts/check_linux_sandbox.py --offline
 
   core:
@@ -123,7 +136,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Together they are every test.
+        # Together they are every test. Each has a machine of its own, so that none competes
+        # with another for time.
         part: ["1/2", "2/2"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -137,7 +151,7 @@ jobs:
   # takes for a pass, also when they were skipped because something broke.
   result:
     name: CI result
-    needs: [changes, fixtures, crates, core, integration]
+    needs: [changes, fixtures, crates, sandbox, core, integration]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10

@@ -14,8 +14,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from test_skel import PROFILE, WORKSPACE, crate_packages
-
+WORKSPACE = Path(__file__).resolve().parents[1] / "codex-rs"
 PACKAGE = "codex-linux-sandbox"
 ROOT_TEST = "root_metadata_symlinks_cannot_reopen_approved_denials"
 EXPECTED = ("skipping WSL", "skipping packaged bwrap test: this build has no")
@@ -36,7 +35,6 @@ def build(cargo):
         (message["target"]["name"], message["profile"]["test"]): message["executable"]
         for message in map(json.loads, proc.stdout.splitlines())
         if message.get("executable")
-        and Path(message["manifest_path"]).parent.name == "linux-sandbox"
     }
     return built["all", True], built[PACKAGE, False]
 
@@ -75,8 +73,8 @@ def main():
     if os.geteuid() == 0:
         parser.error("run this as an ordinary user that can use sudo")
 
-    # The suite's own build: another choice of packages would compile them again.
-    cargo = ["cargo", "test", "--locked", "--profile", PROFILE, *crate_packages()]
+    cargo = ["cargo", "test", "--locked", "--profile", "dev-small", "-p", PACKAGE]
+    cargo += ["--test", "all"]
     if args.offline:
         cargo.append("--offline")
     tests, helper = build(cargo)
