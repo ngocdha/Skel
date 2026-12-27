@@ -1425,6 +1425,7 @@ fn protect_home(config: &mut Config, home: &AbsolutePathBuf) -> anyhow::Result<(
 
 #[cfg(test)]
 mod tests {
+    use super::EnvironmentVariablePattern;
     use super::Feature;
     use super::FileSystemAccessMode;
     use super::FileSystemSandboxEntry;
@@ -1819,7 +1820,13 @@ stream_max_retries = 4
                 Ok(policy.acquire(&url.parse()?).is_ok())
             };
             assert!(reach(taken)? && !reach(other)? && !reach("models")?, "{id}");
-            excluded.push(shell.exclude.iter().map(|own| own.pattern()).collect());
+            excluded.push(
+                shell
+                    .exclude
+                    .iter()
+                    .map(EnvironmentVariablePattern::pattern)
+                    .collect(),
+            );
         }
         // The first name's list is the fixed one, so a session saved under it has the command
         // environment that it began with.
