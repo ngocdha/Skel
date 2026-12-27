@@ -48,6 +48,17 @@
   from [Plank](https://github.com/aovestdipaperino/plank).
 - **Skel says at the start when the Linux sandbox cannot work**: bubblewrap is missing, or the
   system keeps it from making user namespaces.
+- **`/copy` has no dead ends.**
+  - **Without a clipboard tool**, on Linux none of `wl-copy`, `xclip` and `xsel`, it asks your
+    terminal as it did over SSH, tmux and GNU Screen included. It promises nothing, so paste to
+    check. It used to say that it could not copy.
+  - **`/copy FILE`** writes the last answer, as the model wrote it, to a new file. A name that is
+    no whole path starts at the folder you ran `skel` in, and `~/` is your home. A file that is
+    there is never replaced, and the command stays to be given another name. No model can ask
+    for this. Over `--ssh` the file is on the other machine, and the notice says so.
+  - **An answer over 100,000 bytes**, which no terminal is sent, names `/copy FILE`.
+  - A session that runs on after an update needs both its own Skel and the one in your terminal
+    to know `/copy FILE`. It is refused where one does not.
 - **The desktop window**
   - **shows a notification** when Skel needs you, is done or stopped on an error while you look
     elsewhere. It follows the terminal's settings, and names only the folder.
