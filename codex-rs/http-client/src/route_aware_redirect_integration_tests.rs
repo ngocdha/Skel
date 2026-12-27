@@ -48,11 +48,11 @@ async fn route_aware_pool_re_resolves_redirects_and_logs_only_final_outcome() {
                     .with_target("codex_http_client", tracing::Level::TRACE),
             ),
     );
+    // While only one subscriber exists, tracing asks the thread that first reaches a log line
+    // whether anyone wants it. Another test's thread has no subscriber, says no, and the answer
+    // sticks for this thread too. A second subscriber makes tracing ask every subscriber instead.
+    let _second_subscriber = tracing::Dispatch::new(tracing_subscriber::registry());
     let _guard = tracing::subscriber::set_default(subscriber);
-    // Another test's thread may have met the request's log line first, with no subscriber, and
-    // left it marked as wanted by nobody. Ask every subscriber again, this one included.
-    tracing::callsite::rebuild_interest_cache();
-    tracing::debug!(target: "codex_http_client", "log capture sentinel");
 
     tokio::time::timeout(
         Duration::from_secs(2),
