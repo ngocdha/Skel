@@ -39,6 +39,10 @@ is a sandboxed run that starts in one. Threads saved
 before this change in such a setup no longer match their recorded route. To use a running local Responses server
 with direct tool calls, put its provider in `$SKEL_HOME/config.toml`.
 
+The home has one database, `state_5.sqlite`, the index of the sessions saved under `sessions`.
+Databases that an older Skel left there, named `logs_2`, `goals_1`, `memories_1` and `queue_1`, are
+not opened or changed.
+
 ```toml
 [model_providers.device_responses]
 name = "Local Responses"
