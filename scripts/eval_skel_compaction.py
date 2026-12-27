@@ -567,13 +567,8 @@ def old_alone(text, keys):
     }
 
 
-def score_answers(text, keys):
-    """Score a probe's reply by key token. None if it holds no JSON object.
-
-    `keys` holds what was stated so far. An answer that names what a change replaced
-    is stale, even beside the right one. `beside` marks that case. An answer that
-    names neither is missing.
-    """
+def read_answers(text, names):
+    """The answer to each named question in a reply. None if it holds no JSON object."""
     start, end = text.find("{"), text.rfind("}")
     try:
         answers = json.loads(text[start : end + 1])
@@ -581,11 +576,21 @@ def score_answers(text, keys):
         return None
     if not isinstance(answers, dict):
         return None
+    return {name: "\n".join(leaves(answers.get(name) or "")) for name in names}
+
+
+def score_answers(text, keys):
+    """Score a probe's reply by key token. None if it holds no JSON object.
+
+    `keys` holds what was stated so far. An answer that names what a change replaced
+    is stale, even beside the right one. `beside` marks that case. An answer that
+    names neither is missing.
+    """
+    answers = read_answers(text, [name for name in ASKED if name in keys])
+    if answers is None:
+        return None
     scores = {}
-    for name in ASKED:
-        if name not in keys:
-            continue
-        answer = "\n".join(leaves(answers.get(name) or ""))
+    for name, answer in answers.items():
         right, change = bool(places(keys[name], answer)), CHANGES.get(name)
         outcome = "correct" if right else "missing"
         if change and change.new in keys and places(keys[change.old], answer):

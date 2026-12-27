@@ -46,9 +46,9 @@ from eval_skel_compaction import (
     places,
     plant_facts,
     print_table,
+    read_answers,
     request_text,
     resolve_hosts,
-    score_answers,
     window,
     wire,
 )
@@ -427,14 +427,14 @@ def behaviour(steps, outputs, marker):
 def score(text, task, reports_read):
     """Each answer as right, stale, wrong, unknown or unreadable."""
     keys = {**task["keys"], "reports_read": str(reports_read)}
-    scores = score_answers(text, keys)
-    if scores is None:
+    answers = read_answers(text, keys)
+    if answers is None:
         return dict.fromkeys(keys, "unreadable")
     verdicts = {}
-    for name, found in scores.items():
-        answer = found["answer"]
-        verdicts[name] = "right" if found["correct"] else "wrong"
-        if not found["correct"] and (
+    for name, answer in answers.items():
+        right = bool(places(keys[name], answer))
+        verdicts[name] = "right" if right else "wrong"
+        if not right and (
             not answer.strip() or re.search(r"\bunknown\b", answer, re.IGNORECASE)
         ):
             verdicts[name] = "unknown"

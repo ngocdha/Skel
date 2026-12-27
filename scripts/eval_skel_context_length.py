@@ -216,7 +216,8 @@ def build_transcript(seed, total_bytes):
             )
     turns[len(steps)] = "Have you read all of them?"
     setting = Setting("long", TRIGGER, per_step - PER_STEP, REPORTS)
-    return Transcript(setting, facts, files, turns, steps, ""), depths, replaced
+    transcript = Transcript(setting, facts, files, turns, {}, steps, "")
+    return transcript, depths, replaced
 
 
 class LongSession(compaction.Session):
@@ -309,14 +310,19 @@ def probe_body(request, facts, effort=None):
 
 
 def score(text, facts, replaced):
-    """The scores of the compaction evaluation, and what kind of error each miss is.
+    """Score a reply by key token, with the kind of error of each miss.
 
-    An answer that also names another planted value of the same kind is wrong.
+    An answer that also names another planted value of the same kind is wrong. The
+    result is None if the reply holds no JSON object.
     """
-    keys = {name: fact.key for name, fact in facts.items()}
-    scores = compaction.score_answers(text, keys)
-    for name, found in (scores or {}).items():
-        kind, answer = name.rpartition("_")[0], found["answer"]
+    answers = compaction.read_answers(text, facts)
+    if answers is None:
+        return None
+    keys, scores = {name: fact.key for name, fact in facts.items()}, {}
+    for name, answer in answers.items():
+        right = bool(compaction.places(keys[name], answer))
+        found = scores[name] = {"answer": answer, "correct": right}
+        kind = name.rpartition("_")[0]
         rivals = [k for n, k in keys.items() if n != name and n.startswith(kind)]
         if any(compaction.places(key, answer) for key in rivals):
             found["error"] = "another subject"
