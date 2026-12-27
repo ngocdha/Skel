@@ -10,9 +10,10 @@
 use super::*;
 use crate::checkpoint::append_meter;
 use crate::checkpoint::step_did_nothing;
-use crate::checkpoint::strip_meter;
 use codex_history::ToolJournalEntry;
 use codex_history::ToolJournalScan;
+use codex_protocol::models::FunctionCallOutputBody;
+use codex_protocol::models::FunctionCallOutputContentItem;
 use pretty_assertions::assert_eq;
 use std::fmt::Write;
 
@@ -226,6 +227,22 @@ fn due(scheme: Scheme, trigger: i64) -> i64 {
     }
 }
 
+fn summary_view(
+    items: &[ResponseItemEnvelope],
+    summary: &str,
+    keep_work: bool,
+) -> Vec<ResponseItemEnvelope> {
+    build_compacted_history_with_limit(
+        &Default::default(),
+        items,
+        &format!("{SUMMARY_PREFIX}\n{summary}"),
+        COMPACT_USER_MESSAGE_MAX_TOKENS,
+        keep_work,
+        &FileAudioDurations::default(),
+    )
+    .unwrap()
+}
+
 /// One compaction of `items`. For a checkpoint this first adds the call and
 /// its result to `items`. `None` when the view would be refused, as
 /// `build_and_check` refuses a checkpoint over the mark.
@@ -239,23 +256,32 @@ fn compact_once(
     let limits = ShrinkLimits::new(trigger).unwrap();
     let audio = FileAudioDurations::default();
     let context = || vec![developer(&lines("project rule", /*tokens*/ 400))];
-    let mut view = match scheme {
-        Scheme::Summary => {
-            let mut view = assemble_compaction_history(
-                compact_items(items, &format!("{SUMMARY_PREFIX}\n{summary}")),
-                Vec::new(),
-                context(),
-            );
-            for envelope in &mut view {
-                strip_meter(&mut envelope.item);
-            }
-            view
-        }
+    let view = match scheme {
+        Scheme::Summary => [true, false]
+            .into_iter()
+            .find_map(|keep_work| {
+                let kept = summary_view(items, summary, keep_work);
+                finish_summary_view(
+                    assemble_compaction_history(kept, Vec::new(), context()),
+                    Some(limits),
+                    /*drop_meters*/ true,
+                    &no_instructions(),
+                    &audio,
+                )
+            })
+            .map(|(view, _cut)| view)
+            .expect("the pass would end the turn"),
         Scheme::Masked => {
-            let mut view = items.clone();
-            mask_older_results(&mut view, limits.mark, &no_instructions(), &audio);
-            strip_meters_after_masking(&mut view, items);
-            view
+            masked_view(
+                items,
+                limits,
+                /*must_free*/ true,
+                /*drop_meters*/ true,
+                &no_instructions(),
+                &audio,
+            )
+            .expect("the pass would end the turn")
+            .items
         }
         Scheme::Checkpoint => {
             let call =
@@ -282,14 +308,7 @@ fn compact_once(
             view
         }
     };
-    let size = estimate(&view);
-    if scheme != Scheme::Checkpoint && size > limits.mark {
-        cut_newest_group(&mut view, size, limits);
-    }
-    assert!(
-        estimate(&view) <= limits.stop,
-        "{scheme:?}: the pass would end the turn"
-    );
+    assert!(estimate(&view) <= limits.stop, "{scheme:?}: too large");
     Some(view)
 }
 
@@ -519,14 +538,7 @@ fn result_of(view: &[ResponseItemEnvelope], step: &str) -> Option<String> {
 fn an_idle_last_step() {
     let trigger = 16_000;
     let work = Transcript::ShortMessages.newest(/*generation*/ 1);
-    let rejected = journaled_step(
-        "idle",
-        "checkpoint",
-        json!({"summary": NO_FACTS}),
-        "checkpoint rejected: the new view would be 9,000 tokens, over the 8,000-token target. \
-         The last step's results stay whole. Shorten the summary, or continue and let Skel \
-         compact.",
-    );
+    let rejected = rejected_checkpoint();
     let poll = journaled_step(
         "idle",
         "wait_command",
@@ -563,6 +575,97 @@ fn an_idle_last_step() {
         }
     }
     insta::assert_snapshot!(table);
+}
+
+fn rejected_checkpoint() -> [ResponseItemEnvelope; 2] {
+    journaled_step(
+        "idle",
+        "checkpoint",
+        json!({"summary": NO_FACTS}),
+        "checkpoint rejected: the new view would be 9,000 tokens, over the 8,000-token target. \
+         The last step's results stay whole. Shorten the summary, or continue and let Skel \
+         compact.",
+    )
+}
+
+/// A checkpoint is often rejected because the step before it is too large to
+/// stay whole. That step is then the work to keep, and the one to cut.
+#[test]
+fn a_large_step_before_a_rejected_checkpoint_is_kept_and_cut() {
+    let trigger = 16_000;
+    let limits = ShrinkLimits::new(trigger).unwrap();
+    for scheme in [Scheme::Summary, Scheme::Masked] {
+        let work = Transcript::HugeResult.newest(/*generation*/ 1);
+        let whole = estimate(&work);
+        assert!(whole > limits.mark);
+        let mut items = annotated(vec![user_message("Fix the exporter.")]);
+        let last = [work, rejected_checkpoint()].concat();
+        fill(&mut items, trigger, trigger, "fill", &last);
+
+        let view = compact_once(&mut items, scheme, NO_FACTS, trigger, "unused").unwrap();
+        ToolJournalScan::check_replacement(&items, &view).unwrap();
+        assert!(estimate(&view) <= limits.mark, "{scheme:?}");
+        let work = result_of(&view, "newest-1").unwrap();
+        let recorded = result_of(&items, "newest-1").unwrap();
+        assert!(work.starts_with(&newest_marker(1)), "{scheme:?}: {work}");
+        assert!(work.contains("omitted"), "{scheme:?}: {work}");
+        assert_eq!(work.lines().last(), recorded.lines().last(), "{scheme:?}");
+        // The rejection is short, so the cut leaves it whole.
+        assert_eq!(
+            result_of(&view, "idle"),
+            result_of(&items, "idle"),
+            "{scheme:?}"
+        );
+    }
+}
+
+/// Only results can be cut. When what cannot be cut leaves no room for the
+/// step before one that did nothing, the pass does without it and goes on.
+#[test]
+fn a_view_that_cannot_hold_the_work_is_built_without_it() {
+    let trigger = 16_000;
+    let limits = ShrinkLimits::new(trigger).unwrap();
+    let audio = FileAudioDurations::default();
+    let task = || annotated(vec![user_message("Fix the exporter.")]);
+
+    // A patch of 15,000 tokens in the call's arguments.
+    let patch = json!({"input": lines("+added", /*tokens*/ 15_000)});
+    let mut items = task();
+    items.extend(journaled_step("work", "apply_patch", patch, "patched"));
+    items.extend(rejected_checkpoint());
+    let with_work = summary_view(&items, NO_FACTS, /*keep_work*/ true);
+    assert!(estimate(&with_work) > limits.stop);
+    let view = compact_once(&mut items, Scheme::Summary, NO_FACTS, trigger, "unused").unwrap();
+    ToolJournalScan::check_replacement(&items, &view).unwrap();
+    assert_eq!(result_of(&view, "work"), None);
+    assert!(result_of(&view, "idle").is_some());
+
+    // Media in a result is masked whole and never cut.
+    let mut items = task();
+    items.extend(journaled_step("work", "view_image", json!({}), "image"));
+    let ResponseItem::FunctionCallOutput { output, .. } = &mut items[2].item else {
+        panic!("expected a result");
+    };
+    output.body = FunctionCallOutputBody::ContentItems(vec![
+        FunctionCallOutputContentItem::EncryptedContent {
+            encrypted_content: "x".repeat(200_000),
+        },
+    ]);
+    items.extend(rejected_checkpoint());
+    assert!(estimate(&items) > limits.stop);
+    let view = masked_view(
+        &items,
+        limits,
+        /*must_free*/ true,
+        /*drop_meters*/ true,
+        &no_instructions(),
+        &audio,
+    )
+    .unwrap();
+    assert_eq!((view.masked, view.cut), (1, false));
+    assert!(estimate(&view.items) <= limits.stop);
+    ToolJournalScan::check_replacement(&items, &view.items).unwrap();
+    assert_eq!(result_of(&view.items, "idle"), result_of(&items, "idle"));
 }
 
 /// The meter is part of the recorded result. How does the result of the last

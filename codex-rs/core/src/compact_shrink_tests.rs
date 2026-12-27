@@ -145,7 +145,13 @@ fn masking_starts_with_the_oldest_result_and_stops_under_the_mark() {
     let mark = before - 1000;
 
     assert_eq!(
-        mask_older_results(&mut items, mark, &base(), &FileAudioDurations::default()),
+        mask_older_results(
+            &mut items,
+            mark,
+            /*keep_work*/ true,
+            &base(),
+            &FileAudioDurations::default()
+        ),
         1
     );
     assert!(estimate(&items) <= mark);
@@ -170,7 +176,13 @@ fn masking_skips_the_newest_group_small_and_retained_results() {
         .retain_across_windows = Some(true);
 
     assert_eq!(
-        mask_older_results(&mut items, 0, &base(), &FileAudioDurations::default()),
+        mask_older_results(
+            &mut items,
+            0,
+            /*keep_work*/ true,
+            &base(),
+            &FileAudioDurations::default()
+        ),
         1
     );
     assert_eq!(result_text(&items[2]), masked_note(8000));
@@ -195,7 +207,13 @@ fn a_masked_view_drops_stale_meters_after_the_unchanged_prefix() {
     let mut view = original.clone();
     let mark = estimate(&view) - 1000;
     assert_eq!(
-        mask_older_results(&mut view, mark, &base(), &FileAudioDurations::default()),
+        mask_older_results(
+            &mut view,
+            mark,
+            /*keep_work*/ true,
+            &base(),
+            &FileAudioDurations::default()
+        ),
         1
     );
     strip_meters_after_masking(&mut view, &original);
@@ -227,7 +245,13 @@ fn unjournaled_history_protects_its_trailing_results() {
     ];
 
     assert_eq!(
-        mask_older_results(&mut items, 0, &base(), &FileAudioDurations::default()),
+        mask_older_results(
+            &mut items,
+            0,
+            /*keep_work*/ true,
+            &base(),
+            &FileAudioDurations::default()
+        ),
         1
     );
     assert_eq!(result_text(&items[2]), masked_note(8000));

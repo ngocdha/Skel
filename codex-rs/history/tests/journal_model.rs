@@ -27,6 +27,9 @@
 //! - An interrupt has no action of its own. Calls that have not started are
 //!   answered as aborted, and a turn that ends before the install leaves what a
 //!   crash and a resume leave.
+//! - A fallback here always keeps the work before a step that did nothing. The
+//!   code leaves that work out when the view would then be too large, and the
+//!   model has no sizes. Core's compaction tests cover that.
 //! - Damaged and retried lines are left to the thread store's own tests, and
 //!   masked results to Core's compaction tests.
 //!
@@ -376,9 +379,19 @@ fn did_nothing(item: &Item) -> bool {
     )
 }
 
+/// Whether the step at the positions `group` did nothing.
+fn nothing_ran(items: &[Item], group: &[usize]) -> bool {
+    let mut results = group
+        .iter()
+        .map(|&position| &items[position])
+        .filter(|item| matches!(item, Item::Result { .. }));
+    results.all(did_nothing)
+}
+
 /// The positions of the last `steps` whole steps. A checkpoint keeps two: its
 /// own, and the newest before it that did something, so that a second attempt
-/// after a rejection still keeps the work its summary describes.
+/// after a rejection still keeps the work its summary describes. A fallback
+/// keeps the same two when the latest step did nothing, and else one.
 fn kept_positions(
     items: &[Item],
     steps: usize,
@@ -390,16 +403,9 @@ fn kept_positions(
         keep.extend(ToolJournalEntry::latest_group(&history)?);
     }
     if steps > 1 {
-        let nothing_ran = |group: &[usize]| {
-            let mut results = group
-                .iter()
-                .map(|&position| &items[position])
-                .filter(|item| matches!(item, Item::Result { .. }));
-            pass_over && results.all(did_nothing)
-        };
         keep.extend(ToolJournalEntry::group_before_latest_skipping(
             &history,
-            nothing_ran,
+            |group| pass_over && nothing_ran(items, group),
         )?);
     }
     Ok(keep)
@@ -469,19 +475,20 @@ fn all_steps(items: &[Item]) -> Vec<Item> {
 /// the journal, so that the journal's own lookup is checked against it. Every
 /// view keeps the newest step. A checkpoint also keeps the newest step before
 /// it that did something, and one that named a step keeps every step before
-/// that one.
+/// that one. A fallback keeps that step only if the newest did nothing.
 fn steps_to_keep(items: &[Item], checkpoint: bool, from: Option<u8>) -> Vec<Item> {
     let start = from.and_then(|number| start_of(items, number)).unwrap_or(0);
     let ids: BTreeSet<_> = items.iter().filter_map(step_id).collect();
     let of = |id: u8| items.iter().filter(move |item| step_id(item) == Some(id));
     let mut newest = ids.into_iter().rev();
-    let mut keep: BTreeSet<_> = newest.next().into_iter().collect();
-    if checkpoint {
-        let did_something = |id: &u8| {
-            !of(*id)
-                .filter(|item| matches!(item, Item::Result { .. }))
-                .all(did_nothing)
-        };
+    let did_something = |id: &u8| {
+        !of(*id)
+            .filter(|item| matches!(item, Item::Result { .. }))
+            .all(did_nothing)
+    };
+    let latest = newest.next();
+    let mut keep: BTreeSet<_> = latest.into_iter().collect();
+    if checkpoint || !latest.as_ref().is_some_and(did_something) {
         keep.extend(newest.find(did_something));
     }
     items
@@ -620,7 +627,12 @@ enum Bug {
     InstallWithoutCheck,
     InstallOnLengthAlone,
     FallbackDropsLatestStep,
+    /// A fallback keeps the step before the latest even when the latest did
+    /// something.
     FallbackKeepsTwoSteps,
+    /// A fallback keeps the latest step alone even when it did nothing, and
+    /// drops the work before it.
+    FallbackKeepsOnlyIdleStep,
     InstallWithoutRecord,
     ReuseStepId,
     /// The bug the recovery fixtures found on 22 December 2026: the group is
@@ -1043,12 +1055,16 @@ impl Model for Thread {
                 let Session::Live { history, .. } = &state.session else {
                     return None;
                 };
-                let steps = match self.bug {
-                    Some(Bug::FallbackDropsLatestStep) => 0,
-                    Some(Bug::FallbackKeepsTwoSteps) => 2,
-                    _ => 1,
-                };
-                let view = retained(history, /*start*/ 0, steps, /*pass_over*/ true);
+                let view = ToolJournalEntry::latest_group(&envelopes(history)).and_then(|latest| {
+                    let steps = match self.bug {
+                        Some(Bug::FallbackDropsLatestStep) => 0,
+                        Some(Bug::FallbackKeepsTwoSteps) => 2,
+                        Some(Bug::FallbackKeepsOnlyIdleStep) => 1,
+                        _ if nothing_ran(history, &latest) => 2,
+                        _ => 1,
+                    };
+                    retained(history, /*start*/ 0, steps, /*pass_over*/ true)
+                });
                 state.fallbacks += 1;
                 match view {
                     Ok(mut view) => {
@@ -1368,6 +1384,7 @@ fn each_property_catches_its_bug() {
         (Bug::FinishBeforeLastResult, CAN_RESUME, wide),
         (Bug::FallbackDropsLatestStep, VIEW_PASSES, wide),
         (Bug::FallbackKeepsTwoSteps, KEEPS_NEWEST, wide),
+        (Bug::FallbackKeepsOnlyIdleStep, KEEPS_NEWEST, wide),
         (Bug::InstallWithoutCheck, NOT_STALE, wide),
         (Bug::InstallWithoutCheck, KEEPS_USER, wide),
         (Bug::InstallOnLengthAlone, NOT_STALE, wide),

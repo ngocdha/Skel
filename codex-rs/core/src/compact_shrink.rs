@@ -5,6 +5,10 @@
 //! older tool results masked. A view still over the low-water mark has the
 //! results of its newest group cut, head and tail. A view still over 90% of
 //! the trigger is not installed and the turn ends.
+//!
+//! When the newest step ran nothing, such as a rejected `checkpoint` call, the
+//! step before it in which something ran is the newest work, and is kept too.
+//! A view that does not fit with that step is built again without it.
 
 use codex_history::ResponseItemEnvelope;
 use codex_history::ToolJournalEntry;
@@ -16,8 +20,10 @@ use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::ResponseItem;
 use codex_utils_output_truncation::approx_token_count;
 use codex_utils_output_truncation::recut_lines_head_tail;
+use tracing::warn;
 
 use crate::checkpoint::strip_meter;
+use crate::compact::idle_step_work;
 use crate::context::BaseInstructionsFragment;
 use crate::context_manager::estimate_item_token_count_with_audio;
 use crate::session::FileAudioDurations;
@@ -127,11 +133,14 @@ pub(crate) fn estimate_view(
 }
 
 /// Positions of the tool results in the newest group. Use the journal's
-/// latest group when there is one. An unjournaled history counts the results
-/// in its trailing run of calls and results.
+/// latest group when there is one, after the newest step in which something
+/// ran if the latest did nothing. An unjournaled history counts the results in
+/// its trailing run of calls and results.
 fn newest_group_results(items: &[ResponseItemEnvelope]) -> Vec<usize> {
-    let journaled = ToolJournalEntry::latest_group(items).unwrap_or_default();
-    if !journaled.is_empty() {
+    let latest = ToolJournalEntry::latest_group(items).unwrap_or_default();
+    if !latest.is_empty() {
+        let mut journaled = idle_step_work(items).unwrap_or_default();
+        journaled.extend(latest);
         return journaled
             .into_iter()
             .filter(|&pos| is_tool_result(&items[pos].item))
@@ -174,12 +183,28 @@ fn result_body_mut(item: &mut ResponseItem) -> Option<&mut FunctionCallOutputBod
     }
 }
 
+const MASKED_NOTE_START: &str = "[Result masked to free context:";
+
 /// The note must not ask for the call again: it may have been a patch or have
 /// started a server. Keep it short, since it replaces only longer results.
 fn masked_note(bytes: usize) -> String {
     format!(
-        "[Result masked to free context: {bytes} bytes. Already ran: reread if needed, never redo a change.]"
+        "{MASKED_NOTE_START} {bytes} bytes. Already ran: reread if needed, never redo a change.]"
     )
+}
+
+/// Whether an earlier pass already masked this result. A file can hold the same
+/// words, so nothing longer than a note is taken for one.
+fn is_masked_note(item: &ResponseItem) -> bool {
+    match item {
+        ResponseItem::FunctionCallOutput { output, .. }
+        | ResponseItem::CustomToolCallOutput { output, .. } => {
+            matches!(&output.body, FunctionCallOutputBody::Text(text)
+                if text.starts_with(MASKED_NOTE_START)
+                    && text.len() <= masked_note(usize::MAX).len())
+        }
+        _ => false,
+    }
 }
 
 fn body_bytes(body: &FunctionCallOutputBody) -> usize {
@@ -199,15 +224,21 @@ fn body_bytes(body: &FunctionCallOutputBody) -> usize {
 /// Replace older tool results with a one-line note, oldest first, until the
 /// view is under the mark. Each masked result keeps its call, its call ID and
 /// its journal tags, so the resume rules still hold. Results of the newest
-/// group and results retained across windows are left alone. Returns the
-/// number of results masked.
+/// group and results retained across windows are left alone. Without
+/// `keep_work` the newest group is the latest step alone, even if it did
+/// nothing. Returns the number of results masked.
 pub(crate) fn mask_older_results(
     items: &mut [ResponseItemEnvelope],
     mark: i64,
+    keep_work: bool,
     base_instructions: &BaseInstructions,
     audio_durations: &FileAudioDurations,
 ) -> usize {
-    let newest = newest_group_results(items);
+    let mut newest = newest_group_results(items);
+    if !keep_work {
+        let latest = ToolJournalEntry::latest_group(items).unwrap_or_default();
+        newest.retain(|pos| latest.is_empty() || latest.contains(pos));
+    }
     let candidates: Vec<usize> = items
         .iter()
         .enumerate()
@@ -282,7 +313,8 @@ pub(crate) fn cut_newest_group(
     if estimate <= limits.mark {
         return false;
     }
-    let positions = newest_group_results(items);
+    let mut positions = newest_group_results(items);
+    positions.retain(|&pos| !is_masked_note(&items[pos].item));
     let mut sizes = Vec::new();
     for &pos in &positions {
         sizes.extend(
@@ -348,6 +380,69 @@ fn water_level(sizes: &[usize], budget: usize) -> usize {
         remaining -= size;
     }
     usize::MAX
+}
+
+/// Cut the newest group of `view` if it is over the mark. Returns whether
+/// anything was cut, or `None` if the view is still over 90% of the trigger
+/// and must not be installed.
+pub(crate) fn cut_to_fit(
+    view: &mut [ResponseItemEnvelope],
+    limits: ShrinkLimits,
+    base_instructions: &BaseInstructions,
+    audio_durations: &FileAudioDurations,
+) -> Option<bool> {
+    let estimate = estimate_view(view, base_instructions, audio_durations);
+    let cut = cut_newest_group(view, estimate, limits);
+    let estimate = estimate_view(view, base_instructions, audio_durations);
+    if estimate > limits.stop {
+        warn!(
+            estimate,
+            stop = limits.stop,
+            "Fallback view is over 90% of the trigger"
+        );
+        return None;
+    }
+    Some(cut)
+}
+
+/// A view with older results masked, ready to install.
+pub(crate) struct MaskedView {
+    pub(crate) items: Vec<ResponseItemEnvelope>,
+    pub(crate) masked: usize,
+    pub(crate) cut: bool,
+}
+
+/// Mask the older results of `items` and cut the newest ones if needed. `None`
+/// if the view is over 90% of the trigger, or if `must_free` is set and there
+/// was nothing to mask or cut: the same request would go out again, over the
+/// trigger, and the next step would pay for another summary.
+pub(crate) fn masked_view(
+    items: &[ResponseItemEnvelope],
+    limits: ShrinkLimits,
+    must_free: bool,
+    drop_meters: bool,
+    base_instructions: &BaseInstructions,
+    audio_durations: &FileAudioDurations,
+) -> Option<MaskedView> {
+    [true, false].into_iter().find_map(|keep_work| {
+        let mut view = items.to_vec();
+        let masked = mask_older_results(
+            &mut view,
+            limits.mark,
+            keep_work,
+            base_instructions,
+            audio_durations,
+        );
+        if drop_meters {
+            strip_meters_after_masking(&mut view, items);
+        }
+        let cut = cut_to_fit(&mut view, limits, base_instructions, audio_durations)?;
+        (!must_free || masked > 0 || cut).then_some(MaskedView {
+            items: view,
+            masked,
+            cut,
+        })
+    })
 }
 
 /// The error that ends a turn whose pass could not get under 90% of the trigger.
