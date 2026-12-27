@@ -1174,18 +1174,19 @@ Automatic approval review and required unsupported integrations fail closed.
 
 ### When a server is busy
 
-A request that fails before its answer is whole is sent again unchanged. One
-model step is sent again at most as often as the smaller of
-`request_max_retries` and `stream_max_retries` says, which is four times by
-default. Only Core retries, so the two limits do not multiply. The ChatGPT and
-Claude Code routes set the limit to zero.
+A request that fails is sent again unchanged: on Responses until its answer is
+whole, on Chat only until its answer has begun. One model step is sent again at
+most as often as the smaller of `request_max_retries` and `stream_max_retries`
+says, which is four times by default. Only Core retries, so the two limits do
+not multiply. The ChatGPT and Claude Code routes set the limit to zero.
 
 - **The server says how long.** Skel waits as long as `Retry-After` or
   `retry-after-ms` asks, up to five minutes. If it asks for more, the turn ends
   at once and the error says when to try again.
-- **It does not say.** After a 429, a 5xx or an overload Skel waits about 1, 2,
-  4, 8, 16 and then 30 seconds, each up to a tenth shorter or longer. Four
-  retries wait about 15 seconds in all. With both limits at 6 it is about a minute.
+- **It does not say,** or names a time that has passed. After a 429, a 5xx or
+  an overload Skel waits about 1, 2, 4, 8, 16 and then 30 seconds, each up to a
+  tenth shorter or longer. Four retries wait about 15 seconds in all. With both
+  limits at 6 it is about a minute.
   Until 27 December 2026 a 429 without `Retry-After` ended the turn at once, and
   four retries of a 503 took 3 seconds.
 - **A broken connection or a timeout** is tried again sooner, after 0.2 seconds
@@ -1197,8 +1198,7 @@ Claude Code routes set the limit to zero.
 While Skel waits, the terminal interface and the window count down, as in
 `api.example.com is busy · trying again in 28s (1/4)`. Esc ends the wait at
 once. So do Ctrl-C, SIGTERM and SIGHUP in `skel exec`. The session is saved
-either way.
-A turn that failed is not told to the model as one that you interrupted.
+either way. The model is not told that you interrupted a turn whose request failed.
 
 The stock application keeps its own policy.
 
