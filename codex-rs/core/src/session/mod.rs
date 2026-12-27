@@ -270,6 +270,7 @@ mod guardian_checkpoint;
 mod handlers;
 pub(crate) mod inject;
 mod reasoning_effort;
+mod repeat_guard;
 pub(crate) mod submission;
 pub(crate) use reasoning_effort::RequestEffortUsage;
 pub(crate) use submission::Submission;

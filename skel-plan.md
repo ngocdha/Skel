@@ -503,7 +503,6 @@ advice is followed only some of the time. Still open:
 
 - the per-model rewrites in `model_info.rs`, which go once the prompt is
   the default;
-- the repeated-command guard, whose limits come from recorded runs;
 - argument errors on the Chat wire, which still rejects the whole batch. This
   matters more since the tools are the default there. Claude Code no longer
   shares it: its adapter sends a wrong call back to the model before Core sees
@@ -672,6 +671,12 @@ the command does not inherit.
        thread resumable. Choose both limits from recorded runs.
      - Do not count polling with `wait_command`, a command whose result
        changed or a rerun after an edit. Test each case on both wires.
+     - Built on 27 December 2026 with the limits of
+       [Plank](https://github.com/aovestdipaperino/plank/blob/main/docs/LOOP-FINDINGS.md),
+       which come from recorded runs of other models: a warning on the third
+       time, a refusal from the sixth and the end of the turn after three
+       refused steps. It also counts short rounds and refused calls. Still
+       open: runs of Skel's own models, and a case on the Chat wire.
    - **`apply_patch`.** This is Skel's one editor. Leave the patch grammar,
      the parser and the way a patch is applied unchanged.
      - Declare it as a tool on the release routes, as decided on

@@ -192,7 +192,7 @@ fn is_tool_result(item: &ResponseItem) -> bool {
     )
 }
 
-fn with_trailing_line(mut item: ResponseItem, line: &str) -> ResponseItem {
+pub(crate) fn with_trailing_line(mut item: ResponseItem, line: &str) -> ResponseItem {
     let (ResponseItem::FunctionCallOutput { output, .. }
     | ResponseItem::CustomToolCallOutput { output, .. }) = &mut item
     else {
