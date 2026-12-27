@@ -301,6 +301,9 @@
   work and how to try it. The qualification notes, the routes and the roadmap moved to
   [Where Skel stands](docs/skel/status.md), and [`local.config.toml`](docs/skel/local.config.toml) is
   an example profile for a model server on your machine.
+- **Building or installing Skel from source fetches about 42 MB less.** Cargo cloned a Bazel
+  repository that only a test helper used. The helper's Bazel half and that dependency are gone.
+  Skel itself is unchanged.
 - **Claude: a missing usage page no longer stops a message.** Claude Code often has none, and
   Skel took that for credits that might be on. It still sends nothing when the page shows credits,
   and ends the turn when an answer was paid with them. After that, or another billing failure, it
