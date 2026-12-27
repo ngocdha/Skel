@@ -14,7 +14,8 @@ every other step. Live calls incur API usage. --compact-prompt-file and
 --frame-file compare other wordings on an unmodified binary, and
 --probe-next-step asks what the real model would do right after a compaction.
 --from-step turns on `skel_from_step`, under which a checkpoint can name the first
-step it replaces.
+step it replaces. --second-pass has the real model check each fallback summary
+against the conversation before Skel gets it.
 """
 
 import argparse
@@ -66,6 +67,15 @@ POLICIES = {
 }
 # How often the real model sees a cue for one compaction, if Skel rejects its calls.
 FORWARDS = 3
+SECOND_PASS = (
+    "Check the summary you just wrote against the conversation above. Look for"
+    " anything missing or wrong: the user's rules and corrections; decisions and their"
+    " reasons; files changed and how; attempts that failed, with the exact error;"
+    " facts from tool results that later work needs; open items (an unresolved matter"
+    " must not be reported as settled, and a resolved one must not be reported as"
+    " open). Reply with the complete corrected summary only, in the same format,"
+    " without commentary. Do not call a tool."
+)
 TEMPLATES = SELF.parent.parent / "codex-rs/prompts/templates/compact"
 # A summary follows this text and a newline.
 SUMMARY_PREFIX = (TEMPLATES / "summary_prefix.md").read_text() + "\n"
@@ -607,6 +617,17 @@ def probe_request(request, facts, asked):
     return {**request, "input": items, "max_output_tokens": 8_000}
 
 
+def second_pass_request(request, summary, check):
+    """A summary request with its answer and the order to check that answer."""
+    said = {"type": "output_text", "text": summary}
+    asked = {"type": "input_text", "text": check}
+    messages = [
+        {"type": "message", "role": "assistant", "content": [said]},
+        {"type": "message", "role": "user", "content": [asked]},
+    ]
+    return {**request, "input": [*request["input"], *messages]}
+
+
 def is_fallback_summary(item):
     """Whether an input item is a summary that the fallback installed."""
     return item.get("role") == "user" and message_text([item]).startswith(
@@ -942,7 +963,7 @@ def wire(request):
     return b"".join(encode(part) for part in parts)
 
 
-def event_stream(number, text, call, tokens, cached):
+def event_stream(number, text, call, tokens, cached, output=None):
     """A Responses stream with one message, one call or both."""
     items = []
     if text or not call:
@@ -965,7 +986,8 @@ def event_stream(number, text, call, tokens, cached):
             item |= {"type": "function_call", "id": f"fc_{number}"}
             item["arguments"] = json.dumps(arguments)
         items.append(item)
-    output = sum(len(encode(item)) for item in items) // 4
+    if output is None:
+        output = sum(len(encode(item)) for item in items) // 4
     usage = {
         "input_tokens": tokens,
         "input_tokens_details": {"cached_tokens": cached},
@@ -993,9 +1015,12 @@ class Session:
         prompt=None,
         from_step=False,
         policy="none",
+        second_pass=None,
     ):
         self.transcript, self.mode = transcript, mode
         self.from_step, self.policy = from_step, policy
+        self.second_pass = second_pass  # the text of the check prompt, if any
+        self.passes = []  # what the second pass did to each summary
         # The text that replaces Skel's own summary prompt, if any.
         self.prompt = prompt
         self.summarizer, self.upstream = summarizer, upstream
@@ -1135,6 +1160,8 @@ class Session:
             call, status, raw, items = self.upstream.forward("summary", request)
             call["reply"] = message_text(items)
             self.calls.append(call)
+            if self.second_pass and usable(call, items):
+                return self.check_summary(request, call, raw)
             return status, raw
         # A second cue goes out only after a rejection, so a retry is the model's own.
         again = self.refused and self.forwards < FORWARDS
@@ -1152,6 +1179,55 @@ class Session:
         call["reply"] = tools[0].get("arguments")
         self.checkpoints.append(checkpoint_call(request, call["reply"]))
         return 200, raw
+
+
+    def check_summary(self, request, first, raw):
+        """Have the summary checked. Returns (status, stream) of what Skel gets."""
+        body = second_pass_request(request, first["reply"], self.second_pass)
+        second, _, _, items = self.upstream.forward("second_pass", body)
+        second["reply"] = message_text(items)
+        self.calls.append(second)
+        good = usable(second, items)
+        known = {k: key for k, key in self.keys_now().items() if k in self.seen}
+        if self.newest:
+            known["newest_step"] = self.newest
+        passes = [pass_record(call, known) for call in (first, second)]
+        before, after = (set(p["facts"]) & set(ASKED) for p in passes)
+        self.passes.append(
+            {
+                "generation": str(len(self.generations) + 1),
+                "usable": good,
+                "known": sorted(set(known) & set(ASKED)),
+                "first": passes[0],
+                "second": passes[1],
+                "added": sorted(after - before) if good else [],
+                "dropped": sorted(before - after) if good else [],
+            }
+        )
+        if not good:
+            return 200, raw
+        names = ("input_tokens", "cached_tokens", "output_tokens")
+        usage = [(first[name] or 0) + (second[name] or 0) for name in names]
+        number = f"second_pass_{len(self.passes)}"
+        return 200, event_stream(number, second["reply"], None, *usage)
+
+
+def usable(call, items):
+    """Whether a reply is a whole summary: text, complete, and no tool call."""
+    called = any(str(item.get("type", "")).endswith("_call") for item in items)
+    return call["status"] == "completed" and bool(call["reply"].strip()) and not called
+
+
+def pass_record(call, known):
+    """One pass over a summary: its size, what it holds and what it took."""
+    text = call["reply"]
+    return {
+        "bytes": len(text.encode()),
+        "facts": [name for name, found in facts_in(text, known).items() if found],
+        "old_alone": [name for name, old in old_alone(text, known).items() if old],
+        "seconds": call["total_s"],
+        "cost_usd": call["cost_usd"],
+    }
 
 
 class Loopback(Fixture):
@@ -1322,7 +1398,17 @@ def run_one(binary, mode, summarizer, setting, seed, upstream=None, **options):
     from_step = bool(options.get("from_step"))
     policy = options.get("policy") or "none"
     text = prompt and prompt[1]
-    session = Session(transcript, mode, summarizer, upstream, text, from_step, policy)
+    second_pass = options.get("second_pass")
+    session = Session(
+        transcript,
+        mode,
+        summarizer,
+        upstream,
+        text,
+        from_step,
+        policy,
+        second_pass and second_pass[1],
+    )
     start = time.monotonic()
     installs, error = drive(binary, session, options.get("effort"))
     log, generations = session.log, session.generations
@@ -1354,6 +1440,7 @@ def run_one(binary, mode, summarizer, setting, seed, upstream=None, **options):
         "frame": frame[0] if frame else None,
         "from_step": from_step,
         "from_step_policy": policy if from_step and not upstream else None,
+        "second_pass": bool(second_pass),
         "setting": setting.name,
         "trigger": setting.trigger,
         "seed": seed,
@@ -1395,6 +1482,11 @@ def run_one(binary, mode, summarizer, setting, seed, upstream=None, **options):
         record["no_checkpoint_call"] = session.no_checkpoint_call
         record["mixed_hosts"] = resolve_hosts(upstream, session.calls)
         record["upstream"] = session.calls
+    if second_pass:
+        record["second_pass_prompt"] = second_pass[0]
+        record["second_pass_log"] = session.passes
+        unusable = sum(not entry["usable"] for entry in session.passes)
+        record["second_pass_unusable"] = unusable
     record["generations"] = [
         {name: value for name, value in generation.items() if name != "request"}
         for generation in generations
@@ -1422,7 +1514,7 @@ def save_requests(folder, record, session):
     folder.mkdir(parents=True, exist_ok=True)
     names = ("mode", "summarizer", "prompt", "frame", "setting", "seed")
     parts = [str(record[name]) for name in names if record[name] is not None]
-    prefix = "-".join([*parts, *from_step_tag(record)])
+    prefix = "-".join([*parts, *option_tags(record)])
     clean = session.upstream.clean if session.upstream else str
     for number, (kind, request) in enumerate(session.saved, 1):
         path = folder / f"{prefix}-{number:02}-{kind}.json"
@@ -1490,17 +1582,18 @@ def print_facts(mode, arms, show):
     print_table(rows)
 
 
-def from_step_tag(record):
-    """How --from-step shows in names: a list of one word, or of none."""
+def option_tags(record):
+    """How --from-step and --second-pass show in names: a list of words."""
     policy = record["from_step_policy"]
-    return ["from_step" + (f"-{policy}" if policy else "")] * record["from_step"]
+    named = ["from_step" + (f"-{policy}" if policy else "")] * record["from_step"]
+    return named + ["second-pass"] * record["second_pass"]
 
 
 def arm_name(record):
     """The mode, then the summarizer, the prompt and the options as one word."""
     name = f"{record['mode']} {record['summarizer']}/{record['prompt']}"
     frame = [record["frame"]] if record["frame"] else []
-    return "+".join([name, *frame, *from_step_tag(record)])
+    return "+".join([name, *frame, *option_tags(record)])
 
 
 def print_checkpoints(arms):
@@ -1559,6 +1652,75 @@ def print_sizes(arms):
     print_table(rows)
 
 
+def print_passes(arms):
+    """What the second pass did to the summaries. An unusable one leaves the first."""
+    arms = {
+        arm: [(r, entry) for r in runs for entry in r.get("second_pass_log", ())]
+        for arm, runs in arms.items()
+    }
+    arms = {arm: found for arm, found in arms.items() if found}
+    if not arms:
+        return
+
+    def installed(entry):
+        return entry["second" if entry["usable"] else "first"]
+
+    def facts(entry, made):
+        return len(set(made["facts"]) & set(ASKED)), len(entry["known"])
+
+    print("\n  Second pass: current facts in the summary, before > after of those stated")
+    rows = [["arm", *SHOWN[:-1], "later", "all"]]
+    for arm, found in arms.items():
+        row = []
+        for name in (*SHOWN[:-1], "later", "all"):
+            entries = [
+                entry
+                for _, entry in found
+                if name in ("all", entry["generation"])
+                or (name == "later" and entry["generation"] not in SHOWN)
+            ]
+            if not entries:
+                row.append("-")
+                continue
+            first = [facts(entry, entry["first"]) for entry in entries]
+            last = [facts(entry, installed(entry)) for entry in entries]
+            means = (
+                sum(values) / len(entries)
+                for values in (
+                    [count for count, _ in first],
+                    [count for count, _ in last],
+                    [known for _, known in first],
+                )
+            )
+            row.append("{:.1f} > {:.1f} of {:.1f}".format(*means))
+        rows.append([arm, *row])
+    print_table(rows)
+    rows = [
+        "arm|summaries|unusable|a fact added|a fact dropped|old state alone before"
+        "|after|bytes before|after|extra $ per compaction|extra s".split("|")
+    ]
+    for arm, found in arms.items():
+        entries = [entry for _, entry in found]
+        seconds = [entry["second"]["seconds"] for entry in entries]
+        extra = sum(entry["second"]["cost_usd"] for entry in entries)
+        rows.append(
+            [
+                arm,
+                len(entries),
+                sum(not entry["usable"] for entry in entries),
+                of(sum(bool(entry["added"]) for entry in entries), len(entries)),
+                of(sum(bool(entry["dropped"]) for entry in entries), len(entries)),
+                sum(bool(entry["first"]["old_alone"]) for entry in entries),
+                sum(bool(installed(entry)["old_alone"]) for entry in entries),
+                mean([entry["first"]["bytes"] for entry in entries]),
+                mean([installed(entry)["bytes"] for entry in entries]),
+                f"{extra / len(entries):.5f}",
+                f"{sum(seconds) / len(seconds):.1f}",
+            ]
+        )
+    print_table(rows)
+
+
 def print_summary(records):
     """Aggregate over repeats: costs per arm, then each fact by generation."""
     for setting in dict.fromkeys(record["setting"] for record in records):
@@ -1606,6 +1768,7 @@ def print_summary(records):
                 f" instructions {prompt:,} bytes (~{prompt // 4} tokens)"
             )
         print_checkpoints(arms)
+        print_passes(arms)
         print_sizes(arms)
         views = [g for runs in arms.values() for r in runs for g in r["generations"]]
         for title, show in SHOWS.items():
@@ -1683,7 +1846,7 @@ def print_live(arms):
         "|total s|cost $ per run".split("|")
     ]
     for arm, runs in arms.items():
-        for kind in ("summary", "checkpoint", "next_step", "probe"):
+        for kind in ("summary", "second_pass", "checkpoint", "next_step", "probe"):
             calls = [
                 c for r in runs for c in r.get("upstream", ()) if c["kind"] == kind
             ]
@@ -1753,7 +1916,14 @@ class StandIn(Fixture):
         last = "\n".join(leaves(request["input"][-1]))
         reply, call = "\n".join(known) or "Nothing yet.", None
         if asks_for_summary(request):
-            pass
+            if server.second_pass:  # The first summary leaves the decision out.
+                left_out = server.facts["decision"].statement
+                reply = "\n".join(line for line in known if line != left_out)
+        elif SECOND_PASS in last:
+            if server.second_pass == "tool call":
+                call = ("exec_command", {"cmd": "ls reports"})
+            elif server.second_pass == "empty":
+                reply = ""
         elif "exactly these keys" in last:
             answers = {n: facts[n] if there.get(n) else "unknown" for n in facts}
             if server.stale:
@@ -1897,6 +2067,7 @@ def rehearse(binary, folder, name, *extra, key, cap="1", **behaviour):
         server.keys, server.served, server.lookups = set(), set(), {}
         server.host = behaviour.get("host", "Stand-In")
         server.calls_checkpoint = behaviour.get("calls_checkpoint", True)
+        server.second_pass = behaviour.get("second_pass")
         server.names_step = behaviour.get("names_step")
         server.with_cost = behaviour.get("with_cost", True)
         server.refuses = behaviour.get("refuses", False)
@@ -2066,6 +2237,46 @@ def check_from_step_live(go):
             require(all(n != a for n, a in zip(named, accepted)), name, calls)
 
 
+def check_second_pass(folder, go):
+    """A second pass that restores a fact, and two that are of no use."""
+    for behaviour in ("restores", "tool call", "empty"):
+        name = f"second-pass {behaviour}"
+        arm = ("--mode", "fallback", "--second-pass")
+        code, records, forwarded, booked, printed = go(
+            name, *arm, second_pass=behaviour
+        )
+        shown = "live/stock+second-pass" in printed
+        require(code == 0 and shown, name, printed[-1500:])
+        print(printed[printed.index("  Second pass:") :].split("\n\n")[0], flush=True)
+        (record,) = records
+        log, good = record["second_pass_log"], behaviour == "restores"
+        require(record["second_pass"] and record["finished"], name, record["error"])
+        require(set(record["installs"]) == {"summary"}, name, record["installs"])
+        require(len(log) == record["installs_seen"] >= 2, name, log)
+        require(record["second_pass_unusable"] == (0 if good else len(log)), name, log)
+        kinds = [call["kind"] for call in record["upstream"]]
+        require(len(kinds) == len(forwarded) == len(booked), name, kinds)
+        pairs = ["summary", "second_pass"] * len(log)
+        require(kinds[: len(pairs)] == pairs, name, kinds)
+        for number, entry in enumerate(log):
+            first, second = forwarded[2 * number : 2 * number + 2]
+            items = second["input"]
+            require(items[:-2] == first["input"], name, "the conversation changed")
+            require(items[-2]["role"] == "assistant", name, items[-2])
+            require(message_text(items[-1:]) == SECOND_PASS, name, items[-1])
+            rest = [{**body, "input": None} for body in (first, second)]
+            require(rest[0] == rest[1], name, "another field changed")
+            require("decision" not in entry["first"]["facts"], name, entry)
+            require(entry["added"] == ["decision"] * good, name, entry)
+            require(not entry["dropped"], name, entry)
+            text = record["upstream"][2 * number + good]["reply"]
+            path = next((folder / name).glob(f"*-installed-{number + 1}.txt"))
+            same = path.read_text().strip() == text.strip()
+            require(same, name, "another summary was installed")
+            answers = record["generations"][number]["probe"]["answers"]
+            require(answers["decision"]["correct"] == good, name, answers["decision"])
+
+
 def check_live(binary, folder):
     """Rehearse the live path. The upstream endpoint is a second loopback server."""
     # Made up here, so that finding it anywhere is a leak.
@@ -2102,6 +2313,7 @@ def check_live(binary, folder):
 
     check_arms(folder, go)
     check_from_step_live(go)
+    check_second_pass(folder, go)
 
     options = {"calls_checkpoint": False, "with_cost": False, "host": "Elsewhere"}
     code, records, _, booked, printed = go("no-call", "--mode", "checkpoint", **options)
@@ -2249,6 +2461,17 @@ def arguments():
         action="store_true",
         help="also ask what the model would do right after each compaction",
     )
+    live.add_argument(
+        "--second-pass",
+        action="store_true",
+        help="have the model check each fallback summary before Skel gets it",
+    )
+    live.add_argument(
+        "--second-pass-file",
+        type=Path,
+        metavar="FILE",
+        help="replaces the prompt of that check",
+    )
     live.add_argument("--base-url", type=endpoint, help="without /responses")
     live.add_argument("--model")
     live.add_argument("--key-env", type=key_variable, default=KEY_NAME)
@@ -2270,6 +2493,10 @@ def arguments():
         parser.error("--from-step needs --mode checkpoint")
     if args.from_step_policy and (args.live or not args.from_step):
         parser.error("--from-step-policy needs --from-step and no --live")
+    if args.second_pass and (not args.live or "checkpoint" in args.mode):
+        parser.error("--second-pass needs --live and --mode fallback or cue-ignored")
+    if args.second_pass_file and not args.second_pass:
+        parser.error("--second-pass-file needs --second-pass")
     if args.probe and not args.live:
         parser.error("--probe needs --live")
     if args.probe_next_step and not args.live:
@@ -2281,6 +2508,9 @@ def arguments():
         # Without these words a summary request would pass for an ordinary step.
         parser.error(f"--compact-prompt-file must contain the words {SUMMARY_MARKER}")
     args.frame = named_text(parser, args.frame_file)
+    if args.second_pass:
+        stock = "stock", SECOND_PASS
+        args.second_pass = named_text(parser, args.second_pass_file) or stock
     return parser, args
 
 
@@ -2327,6 +2557,7 @@ def main():
         "frame": args.frame,
         "effort": args.reasoning_effort,
         "from_step": args.from_step,
+        "second_pass": args.second_pass,
         "policy": args.from_step_policy,
         "transcript_out": args.transcript_out,
     }
