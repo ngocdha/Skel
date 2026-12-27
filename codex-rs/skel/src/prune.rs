@@ -193,8 +193,15 @@ async fn prune(home: &AbsolutePathBuf, folder: &Path, options: &Options) -> anyh
         None => would_delete(home, &root, &old, &beside, &mut report).await,
     };
 
-    // Looked at now, since a session may have been saved meanwhile.
-    let saved = saved(&root).await?;
+    // Looked at now, since a session may have been saved meanwhile. Without them nothing else is
+    // known to be of no session.
+    let saved = match saved(&root).await {
+        Ok(saved) => saved,
+        Err(err) => {
+            report.failed.push(format!("what is left behind: {err:#}"));
+            return Ok(report);
+        }
+    };
     let known: HashSet<ThreadId> = saved.iter().flat_map(|own| own.ids.clone()).collect();
     beside.retain(|thread, _| !known.contains(thread) && !went.contains(thread) && !runs(thread));
     leftovers(&root, beside, &went, options.apply, &mut report);
@@ -210,6 +217,11 @@ async fn prune(home: &AbsolutePathBuf, folder: &Path, options: &Options) -> anyh
                 unknown = Some(format!("{file} does not say which folder its session has"));
             }
         }
+    }
+    let locks = root.join(SAVED_OUTPUT);
+    if locks.is_symlink() || locks.exists() && !is_folder(&locks) {
+        let locks = locks.display();
+        unknown = Some(format!("{locks} is no folder, so nothing says what runs"));
     }
     // A session in which nothing was said yet is in no file.
     let mut open = outputs(&root);
@@ -650,7 +662,7 @@ fn take(
     let done = if apply { spare.remove() } else { Ok(()) };
     let gone = done.is_ok();
     report.took(what, size, done);
-    Some((spare.branch.clone()?, spare)).filter(|_| gone)
+    gone.then_some((spare.branch.clone()?, spare))
 }
 
 #[cfg(all(test, unix))]

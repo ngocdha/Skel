@@ -215,6 +215,7 @@ enum Command {
         thread_id: Option<ThreadId>,
     },
     /// List the saved sessions of this folder, the last used first, and which of them run.
+    /// Or remove old ones, or export one.
     #[command(args_conflicts_with_subcommands = true)]
     Sessions {
         #[command(flatten)]

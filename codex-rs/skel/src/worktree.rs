@@ -423,9 +423,10 @@ fn remotes(git: &Git<'_>, branch: &str) -> anyhow::Result<Vec<String>> {
     Ok(have)
 }
 
-/// Fails if the repository's own configuration names a program that the checkout would run, or
-/// may do so in the new worktree alone. `which` settings those are is `PROGRAMS` or `CLEANS`. Else the settings that turn its hooks off: Git runs those
-/// that the configuration names even without a folder of hooks.
+/// Fails if the repository's own configuration names a program that Git would run, or may do so in
+/// one worktree alone. `which` is `PROGRAMS` for a checkout and `CLEANS` for a look at one. Else the
+/// settings that turn its hooks off: Git runs those that the configuration names even without a
+/// folder of hooks.
 fn programs(git: &Git<'_>, which: &str) -> anyhow::Result<Vec<(String, String)>> {
     let args = [
         "config",

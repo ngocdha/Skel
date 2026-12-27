@@ -9,7 +9,7 @@ This page has what you need to use it. In its examples `$agent` is the Skel you 
 
 | Page | What is there |
 | --- | --- |
-| [Sessions](sessions.md) | Alerts, worktrees, sessions that go on without their terminal, SSH, what happens after a crash and when a model repeats itself |
+| [Sessions](sessions.md) | Alerts, worktrees, listing, pruning and exporting sessions, sessions that go on without their terminal, SSH, what happens after a crash and when a model repeats itself |
 | [Scripts](exec.md) | The plain prompt, `skel exec`, its JSON records, background servers and exit codes |
 | [Routes](routes.md) | Servers, keys, retries, commands on another machine, [DeepSeek](routes.md#use-deepseek) |
 | [ChatGPT](chatgpt.md), [Claude Code](claude-code.md), [Unsloth Studio](studio.md) | Setting up each one |

@@ -147,6 +147,66 @@ async fn an_old_session_goes_with_all_that_is_beside_it() {
 }
 
 #[tokio::test]
+async fn a_session_that_a_fork_needs_goes_with_the_fork_and_not_before() {
+    let own = Repository::new();
+    let (home, work) = (own.home(), own.work());
+    // The fork is the older one, so it comes up for deletion last.
+    let source = save(&home, &work, 40, "the source");
+    let fork = save(&home, &work, 50, "the fork");
+    let mut files = vec![];
+    records(&home.join("sessions"), 0, &mut files).unwrap();
+    let file = |thread: ThreadId| {
+        let thread = thread.to_string();
+        let mut files = files.iter();
+        files
+            .find(|file| file.to_string_lossy().contains(&thread))
+            .unwrap()
+    };
+    let text = std::fs::read_to_string(file(fork)).unwrap();
+    let base = serde_json::json!({
+        "thread_id": source,
+        "end_ordinal_exclusive": 1,
+        "end_byte_offset": file(source).metadata().unwrap().len(),
+    });
+    let text = text.replacen(
+        "\"payload\":{",
+        &format!("\"payload\":{{\"history_base\":{base},"),
+        1,
+    );
+    std::fs::write(file(fork), text).unwrap();
+    let used = |days: u64| {
+        let used = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60 + 60);
+        let own = std::fs::File::options()
+            .append(true)
+            .open(file(fork))
+            .unwrap();
+        own.set_modified(used).unwrap();
+    };
+
+    used(1);
+    for apply in [false, true] {
+        let report = prune(&own, &options(apply)).await;
+        assert!(
+            report.left.iter().any(|row| row.contains("forked history")),
+            "{report:?}"
+        );
+        assert_eq!(report.failed, [""; 0]);
+    }
+    assert!(file(source).exists() && file(fork).exists());
+    // The database has when they were used by now.
+    let report = prune(
+        &own,
+        &Options {
+            older_than: 0,
+            ..options(true)
+        },
+    )
+    .await;
+    assert_eq!((report.gone.len(), report.left.len()), (2, 0), "{report:?}");
+    assert!(!file(source).exists() && !file(fork).exists());
+}
+
+#[tokio::test]
 async fn no_link_leads_out_of_the_home() {
     let own = Repository::new();
     let (home, outside) = (own.home(), own.path().join("outside"));
@@ -282,6 +342,19 @@ async fn a_session_file_that_cannot_be_read_keeps_every_worktree() {
     let report = prune(&own, &options(true)).await;
     assert!(
         says(&report.left, id, "does not say which folder"),
+        "{report:?}"
+    );
+    assert!(folder.exists());
+}
+
+#[tokio::test]
+async fn without_the_locks_nobody_knows_which_worktree_is_in_use() {
+    let own = Repository::new();
+    let folder = own.open("fix").unwrap();
+    std::os::unix::fs::symlink(own.path().join("gone"), own.home().join("skel-output")).unwrap();
+    let report = prune(&own, &options(true)).await;
+    assert!(
+        report.left[0].contains("nothing says what runs"),
         "{report:?}"
     );
     assert!(folder.exists());

@@ -239,6 +239,9 @@ impl Spare {
         // What follows the first line is how to force it.
         let why = String::from_utf8_lossy(&output.stderr);
         let why = why.lines().next().unwrap_or("Git failed");
+        let why = ["error: ", "fatal: "]
+            .iter()
+            .fold(why, |why, kind| why.trim_start_matches(kind));
         ensure!(output.status.success(), "{why}");
         Ok(())
     }
