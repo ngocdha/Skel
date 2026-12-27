@@ -529,8 +529,11 @@ async fn a_busy_server_is_waited_for_on_the_slow_schedule() {
             let tried = tried(route, /*limit*/ 4, retries, make()).await;
             assert!(tried.result.is_ok());
             let base = Duration::from_secs(1 << retries);
+            // Tokio rounds a timer up to the next millisecond, so a wait drawn just under the
+            // top of the jitter range ends up to a millisecond past it.
+            let most = base.mul_f64(1.1) + Duration::from_millis(1);
             assert!(
-                tried.waited >= base.mul_f64(0.9) && tried.waited <= base.mul_f64(1.1),
+                tried.waited >= base.mul_f64(0.9) && tried.waited <= most,
                 "retry {} of {} waited {:?}",
                 retries + 1,
                 make(),
