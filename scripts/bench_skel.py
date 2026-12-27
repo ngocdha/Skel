@@ -719,6 +719,27 @@ class PreflightModel(Tunnel):
 
 
 @contextmanager
+def signals(handler):
+    """Send Ctrl-C and `kill` to `handler` while the block runs.
+
+    Python's own handler is not enough. A shell starts a background job with
+    SIGINT ignored and Python then leaves it ignored, and SIGTERM would end
+    the runner at once, with no last record and the agent still running.
+    Only the main thread may set a handler; elsewhere nothing changes.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    caught = (signal.SIGINT, signal.SIGTERM)
+    before = {number: signal.signal(number, handler) for number in caught}
+    try:
+        yield
+    finally:
+        for number, old in before.items():
+            signal.signal(number, signal.SIG_DFL if old is None else old)
+
+
+@contextmanager
 def preflight_model():
     with bench_meter.listen(PreflightModel, HOST) as server:
         server.lock, server.requests = threading.Lock(), 0
@@ -926,13 +947,23 @@ def run(
     rng = random.Random(seed)
     started = time.monotonic()
     rows, skipped = [], []
-    state = {"halted": None, "streak": 0}
+    state = {"halted": None, "streak": 0, "interrupted": False, "agent": False}
     builds = {arm.name: build_sha256(str(arm.binary)) for arm in arms}
+
+    def interrupt(signum, frame):
+        # Ctrl-C or `kill`. An agent that is running is stopped at once.
+        # Between two attempts the flag alone makes the loop skip the rest.
+        # Either way the last record is written, and only the first signal
+        # counts, so a second one cannot cut that short.
+        first, state["interrupted"] = not state["interrupted"], True
+        if first and state["agent"]:
+            raise KeyboardInterrupt
 
     with (
         open(ledger, "a", encoding="utf-8") as out,
         bench_meter.serve(Prices(prices), ceiling_usd, upstream, HOST) as proxy,
         preflight_model() as model,
+        signals(interrupt),
     ):
 
         def write(record):
@@ -986,7 +1017,13 @@ def run(
                 ],
             }
         )
-        unfit = {arm.name: preflight(arm, model) for arm in arms}
+        try:
+            state["agent"] = True
+            unfit = {arm.name: preflight(arm, model) for arm in arms}
+            state["agent"] = False
+        except KeyboardInterrupt:
+            state["agent"] = False
+            unfit = {}
         unfit = {name: reason for name, reason in unfit.items() if reason}
         if unfit:
             # Nothing is sent to the provider. A comparison with an arm
@@ -1014,12 +1051,18 @@ def run(
                         and spent + task["time_limit_s"] > time_ceiling_s
                     ):
                         state["halted"] = "time-ceiling"
+                    if state["interrupted"] and not state["halted"]:
+                        state["halted"] = "interrupted"
                     if state["halted"]:
                         skip(arm, task, repetition, round_, state["halted"])
                         continue
                     if before_attempt:
                         before_attempt(arm, task, repetition, round_)
                     try:
+                        state["agent"] = True
+                        if state["interrupted"]:
+                            # It came after the check above.
+                            raise KeyboardInterrupt
                         row, halts = attempt(
                             arm,
                             task,
@@ -1028,10 +1071,12 @@ def run(
                             key,
                             identity(arm, task, repetition, round_),
                         )
+                        state["agent"] = False
                     except KeyboardInterrupt:
                         # The agent has been stopped. Its attempt has no
                         # line, but the last record still says what the
                         # whole run spent, this attempt included.
+                        state["agent"] = False
                         state["halted"] = "interrupted"
                         skip(arm, task, repetition, round_, "interrupted")
                         continue

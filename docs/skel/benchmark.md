@@ -116,7 +116,9 @@ the sandbox is available.
 the statistics use the last round. The run stops, and writes down what it
 skipped, on `stopped-ceiling`, on 401, 402 or 403, on a missing sandbox, at
 the time ceiling, after three environment failures in a row, and when the
-runner is interrupted.
+runner gets Ctrl-C or `kill`. Then it stops the agent and still writes the
+last record with what was spent, also when it was started in the background,
+where a shell leaves Ctrl-C ignored.
 
 ## The ceiling
 
