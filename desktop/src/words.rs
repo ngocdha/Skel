@@ -1,0 +1,264 @@
+//! What the window says in words of its own, in the voice of the terminal interface: Skel is the
+//! one who acts, plain words come first, and a hint names the next step.
+
+use std::path::Path;
+
+use skel_events::Cause;
+use skel_events::Session;
+use skel_events::one_row;
+
+/// A failed request: what it means, what to do next, and the server's own words under that.
+/// `kept` says that the engine has the person's message.
+pub fn failure(text: &str, cause: Cause, session: &Session, kept: bool) -> String {
+    let host = one_row(session.route.split(" · ").next().unwrap_or_default());
+    let again = if kept {
+        "Your message is kept. Send \"go on\" to try again."
+    } else {
+        "Then try again."
+    };
+    let (what, next) = match cause {
+        Cause::Other => {
+            return format!(
+                "{text}{}",
+                if kept {
+                    format!("\n{again}")
+                } else {
+                    String::new()
+                }
+            );
+        }
+        Cause::NoAnswer if session.device => (
+            format!("No answer from {host}"),
+            format!("Start the server. {again}"),
+        ),
+        Cause::NoAnswer => (
+            format!("No answer from {host}"),
+            format!("Check the network. {again}"),
+        ),
+        Cause::Key => (
+            format!("{host} does not accept the login or key"),
+            match (&session.login, &session.key) {
+                (Some(login), _) => format!("Run this in a terminal: {login}\n{again}"),
+                (None, Some(key)) => format!(
+                    "Put {}=... into .env in Skel's home, then resume the session: Skel reads it \
+                     only as it starts.",
+                    one_row(key)
+                ),
+                (None, None) => "Check the profile, then resume the session.".into(),
+            },
+        ),
+        Cause::Model => (
+            format!(
+                "{host} has no model {}, or nothing at this address",
+                one_row(&session.model)
+            ),
+            format!(
+                "Check model and base_url in {}.config.toml, then start a new session: this one \
+                 keeps its model.",
+                one_row(&session.profile)
+            ),
+        ),
+        Cause::Spent => (
+            format!("The plan, quota or balance at {host} is used up"),
+            format!("Once there is more: {again}"),
+        ),
+        Cause::Busy => (
+            format!("{host} is busy, or was asked too often"),
+            format!("Wait a little. {again}"),
+        ),
+        Cause::Broke => (format!("{host} failed while it answered"), again.into()),
+        Cause::Full => {
+            // The engine's words for this name what cannot be done here.
+            return "The context is full\nSkel could not make it smaller, and kept all of it. \
+                    Start a new session."
+                .into();
+        }
+    };
+    format!("{what}\n{next}\n{}", text.trim()).trim_end().into()
+}
+
+/// Why a session did not start, where the engine's own words speak of its insides.
+pub fn not_started(why: &str) -> String {
+    if why.contains("uncertain tool outcome") {
+        return "It ended while a command waited or ran, and Skel cannot tell what came of that. So \
+                it does not go on from there: look at the folder, then start a new session."
+            .into();
+    }
+    if why.contains("already has an active writer") || why.contains("open elsewhere") {
+        return "It is open in another window or terminal. Leave it there first.".into();
+    }
+    why.into()
+}
+
+/// A folder, from the person's home where it is in there.
+pub fn folder(path: &Path, home: Option<&Path>) -> String {
+    let inside = home.filter(|home| home.is_absolute());
+    let inside = inside.and_then(|home| path.strip_prefix(home).ok());
+    let said = match inside {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    };
+    one_row(&said)
+}
+
+/// The last part of a folder's name.
+pub fn name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    one_row(&name.to_string_lossy())
+}
+
+/// The folder that the person wrote, from `~` or their home.
+pub fn typed(text: &str, home: Option<&Path>) -> Option<std::path::PathBuf> {
+    let text = text.trim();
+    let path = match (text.strip_prefix('~'), home) {
+        (Some(""), Some(home)) => home.to_path_buf(),
+        (Some(rest), Some(home)) if rest.starts_with('/') => {
+            home.join(rest.trim_start_matches('/'))
+        }
+        _ => text.into(),
+    };
+    path.is_absolute().then_some(path)
+}
+
+/// How long ago something was, briefly.
+pub fn ago(then: u64, now: u64) -> String {
+    let seconds = now.saturating_sub(then);
+    match seconds {
+        0..60 => "now".into(),
+        60..3600 => format!("{} min", seconds / 60),
+        3600..86_400 => format!("{} h", seconds / 3600),
+        _ => format!("{} d", seconds / 86_400),
+    }
+}
+
+/// A count of tokens, briefly.
+pub fn tokens(count: u64) -> String {
+    match count {
+        0..1000 => count.to_string(),
+        1000..100_000 => format!("{:.1}k", count as f64 / 1e3),
+        100_000..1_000_000 => format!("{}k", count / 1000),
+        _ => format!("{:.1}M", count as f64 / 1e6),
+    }
+}
+
+/// The branch that is checked out in `folder`, by the files of Git alone.
+pub fn branch(folder: &Path) -> Option<String> {
+    let git = folder
+        .ancestors()
+        .map(|own| own.join(".git"))
+        .find(|own| own.exists())?;
+    // In a linked worktree it is a file that names the folder.
+    let git = match std::fs::read_to_string(&git) {
+        Ok(file) => git.parent()?.join(file.strip_prefix("gitdir:")?.trim()),
+        Err(_) => git,
+    };
+    let head = std::fs::read_to_string(git.join("HEAD")).ok()?;
+    let head = head.trim();
+    let name = match head.strip_prefix("ref: refs/heads/") {
+        Some(name) => name,
+        None => head.get(..8)?,
+    };
+    Some(one_row(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_names_the_next_step_and_keeps_the_servers_words() {
+        let session = Session {
+            route: "api.example.com".into(),
+            profile: "p".into(),
+            model: "m\u{202e}".into(),
+            key: Some("SOME_KEY".into()),
+            ..Session::default()
+        };
+        let causes = [
+            (Cause::NoAnswer, "network"),
+            (Cause::Key, "SOME_KEY"),
+            (Cause::Model, "p.config.toml"),
+            (Cause::Spent, "used up"),
+            (Cause::Busy, "Wait"),
+            (Cause::Broke, "failed"),
+        ];
+        for (cause, next) in causes {
+            let said = failure("its own words", cause, &session, true);
+            assert!(
+                said.contains(next) && said.ends_with("its own words"),
+                "{said}"
+            );
+            // The keys and commands of the terminal interface are not there.
+            assert!(!said.contains("ctrl") && !said.contains('/'), "{said}");
+            assert!(!said.contains('\u{202e}'), "{said}");
+        }
+        assert_eq!(failure("why", Cause::Other, &session, false), "why");
+        assert!(failure("why", Cause::Other, &session, true).contains("go on"));
+        assert!(!failure("ctrl+c", Cause::Full, &session, true).contains("ctrl"));
+        let login = Session {
+            login: Some("skel login".into()),
+            ..session
+        };
+        assert!(failure("x", Cause::Key, &login, false).contains("skel login"));
+    }
+
+    #[test]
+    fn a_session_that_does_not_start_says_why_in_plain_words() {
+        let own = "Fatal error: cannot safely resume: uncertain tool outcome: inspect the tree";
+        assert!(not_started(own).contains("cannot tell what came of that"));
+        assert!(not_started("the session is open elsewhere; leave it").contains("another window"));
+        assert_eq!(not_started("missing profile x"), "missing profile x");
+    }
+
+    #[test]
+    fn a_folder_reads_from_home_and_is_found_from_there() {
+        let home = Some(Path::new("/home/you"));
+        for (path, said) in [
+            ("/home/you", "~"),
+            ("/home/you/a b", "~/a b"),
+            ("/home/your", "/home/your"),
+            ("/w", "/w"),
+        ] {
+            assert_eq!(folder(Path::new(path), home), said);
+            assert_eq!(typed(said, home).as_deref(), Some(Path::new(path)));
+        }
+        assert_eq!(folder(Path::new("/a\nb"), None), "/a b");
+        for none in ["", "a", "./a", "~you/a"] {
+            assert_eq!(typed(none, home), None, "{none}");
+        }
+        assert_eq!(typed("~", None), None);
+        assert_eq!(name(Path::new("/a/b")), "b");
+        assert_eq!(name(Path::new("/")), "/");
+    }
+
+    #[test]
+    fn times_and_counts_are_brief() {
+        let of = |seconds: u64| ago(1_000_000 - seconds, 1_000_000);
+        assert_eq!(
+            [0, 60, 7_200, 200_000].map(of),
+            ["now", "1 min", "2 h", "2 d"]
+        );
+        assert_eq!(ago(10, 5), "now");
+        let said = [999, 1_000, 123_456, 2_500_000].map(tokens);
+        assert_eq!(said, ["999", "1.0k", "123k", "2.5M"]);
+    }
+
+    #[test]
+    fn a_branch_is_read_without_running_git() {
+        let root = tempfile::tempdir().unwrap();
+        let at = |name: &str| root.path().join(name);
+        assert_eq!(branch(&at("")), None);
+        std::fs::create_dir_all(at("main/.git/worktrees/w")).unwrap();
+        std::fs::create_dir_all(at("main/src")).unwrap();
+        std::fs::create_dir_all(at("w")).unwrap();
+        std::fs::write(at("main/.git/HEAD"), "ref: refs/heads/a/b\n").unwrap();
+        assert_eq!(branch(&at("main/src")).as_deref(), Some("a/b"));
+        std::fs::write(at("w/.git"), "gitdir: ../main/.git/worktrees/w\n").unwrap();
+        let commit = "0123456789abcdef0123456789abcdef01234567\n";
+        std::fs::write(at("main/.git/worktrees/w/HEAD"), commit).unwrap();
+        assert_eq!(branch(&at("w")).as_deref(), Some("01234567"));
+        std::fs::write(at("w/.git"), "nonsense").unwrap();
+        assert_eq!(branch(&at("w")), None);
+    }
+}

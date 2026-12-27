@@ -20,6 +20,7 @@ use crate::style;
 use crate::text::Line;
 use crate::text::Span;
 use crate::tool;
+use crate::tool::Told;
 use crate::wrap::cut;
 use crate::wrap::cut_start;
 use crate::wrap::width as columns;

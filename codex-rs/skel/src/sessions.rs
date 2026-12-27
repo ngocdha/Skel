@@ -23,22 +23,44 @@ use skel_tui::Saved;
 
 use crate::detach;
 
-pub async fn list(
+/// The saved sessions of a folder, or of all.
+pub struct Found {
+    /// The last used first, each with the profile it says it has.
+    pub saved: Vec<(StoredThread, Option<String>)>,
+    /// There are older ones.
+    pub more: bool,
+    running: Vec<detach::Runs>,
+    silent: Vec<ThreadId>,
+}
+
+impl Found {
+    /// Whether and how another process has this session now.
+    pub fn state(&self, home: &Path, thread: &ThreadId) -> Option<Runs> {
+        match self.running.iter().find(|own| own.thread == *thread) {
+            Some(own) if !own.attached => Some(Runs::Away),
+            Some(_) => Some(Runs::Shown),
+            None if self.silent.contains(thread) => Some(Runs::Silent),
+            None => open(home, thread).then_some(Runs::Open),
+        }
+    }
+}
+
+/// At most `most` of the sessions of `folder` and `profile`, where those are named.
+pub async fn find(
     home: &AbsolutePathBuf,
     folder: Option<&Path>,
-    profile: Option<String>,
+    profile: Option<&str>,
     most: usize,
-    via: Option<&str>,
-) -> anyhow::Result<()> {
-    let resolve = |folder: &Path| {
-        folder
-            .canonicalize()
-            .with_context(|| format!("resolve {}", folder.display()))
-    };
-    let folder = folder.map(resolve).transpose()?;
-    // A command that comes back from here names every other folder.
-    let here = std::env::current_dir().and_then(|here| here.canonicalize());
-    let named = folder.as_deref() != here.ok().as_deref();
+) -> anyhow::Result<Found> {
+    Ok(search(home, folder, profile, most).await?.0)
+}
+
+async fn search(
+    home: &AbsolutePathBuf,
+    folder: Option<&Path>,
+    profile: Option<&str>,
+    most: usize,
+) -> anyhow::Result<(Found, LocalThreadStore)> {
     let (running, silent) = detach::running(home).await?;
     let config = RolloutConfig {
         codex_home: home.to_path_buf(),
@@ -66,7 +88,7 @@ pub async fn list(
                 sort_direction: SortDirection::Desc,
                 allowed_sources: vec![SessionSource::Exec],
                 model_providers: Some(vec![]),
-                cwd_filters: folder.clone().map(|folder| vec![folder]),
+                cwd_filters: folder.map(|folder| vec![folder.to_path_buf()]),
                 section: None,
                 project_id: None,
                 archived: false,
@@ -77,7 +99,7 @@ pub async fn list(
             .await?;
         for saved in page.items {
             let own = profile_of(&saved).await;
-            if profile.is_none() || profile == own {
+            if profile.is_none() || profile == own.as_deref() {
                 found.push((saved, own));
             }
         }
@@ -88,20 +110,46 @@ pub async fn list(
     }
     let more = cursor.is_some() || found.len() > most;
     found.truncate(most);
-
-    let state = |thread: &ThreadId| match running.iter().find(|own| own.thread == *thread) {
-        Some(own) if !own.attached => Some(Runs::Away),
-        Some(_) => Some(Runs::Shown),
-        None if silent.contains(thread) => Some(Runs::Silent),
-        None => open(home, thread).then_some(Runs::Open),
+    let found = Found {
+        saved: found,
+        more,
+        running,
+        silent,
     };
+    Ok((found, store))
+}
+
+pub async fn list(
+    home: &AbsolutePathBuf,
+    folder: Option<&Path>,
+    profile: Option<String>,
+    most: usize,
+    via: Option<&str>,
+) -> anyhow::Result<()> {
+    let resolve = |folder: &Path| {
+        folder
+            .canonicalize()
+            .with_context(|| format!("resolve {}", folder.display()))
+    };
+    let folder = folder.map(resolve).transpose()?;
+    // A command that comes back from here names every other folder.
+    let here = std::env::current_dir().and_then(|here| here.canonicalize());
+    let named = folder.as_deref() != here.ok().as_deref();
+    let (found, store) = search(home, folder.as_deref(), profile.as_deref(), most).await?;
+    let more = found.more;
     let mut rows = vec![];
-    for own in &running {
+    let mut old = vec![];
+    for own in &found.running {
         let wanted = folder.as_ref().is_none_or(|folder| *folder == own.cwd)
             && profile
                 .as_ref()
                 .is_none_or(|profile| *profile == own.profile);
-        if !wanted || found.iter().any(|(saved, _)| saved.thread_id == own.thread) {
+        if !wanted
+            || found
+                .saved
+                .iter()
+                .any(|(saved, _)| saved.thread_id == own.thread)
+        {
             continue;
         }
         // An old one that still runs, or one with only a draft in it, which is in no file.
@@ -111,25 +159,26 @@ pub async fn list(
             include_history: false,
         };
         match store.read_thread(params).await {
-            Ok(saved) => found.push((saved, Some(own.profile.clone()))),
+            Ok(saved) => old.push((saved, Some(own.profile.clone()))),
             Err(_) => rows.push(Saved {
                 id: own.thread.to_string(),
                 profile: Some(own.profile.clone()),
                 folder: named.then(|| own.cwd.clone()),
-                runs: state(&own.thread),
+                runs: found.state(home, &own.thread),
                 via: via.map(Into::into),
                 ..Saved::default()
             }),
         }
     }
     let now = Utc::now();
-    rows.extend(found.into_iter().map(|(saved, profile)| Saved {
+    let saved = found.saved.iter().chain(&old).cloned();
+    rows.extend(saved.map(|(saved, profile)| Saved {
+        runs: found.state(home, &saved.thread_id),
         id: saved.thread_id.to_string(),
         asked: saved.preview,
         profile,
         folder: named.then_some(saved.cwd),
         ago: (now - saved.recency_at).to_std().unwrap_or_default(),
-        runs: state(&saved.thread_id),
         via: via.map(Into::into),
     }));
 

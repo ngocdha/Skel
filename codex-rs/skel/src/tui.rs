@@ -347,6 +347,48 @@ fn earlier(history: &[RolloutItem], most: usize) -> (Vec<Said>, usize) {
     (said.split_off(before), before)
 }
 
+/// Where a session is shown.
+pub enum Place<'a> {
+    Terminal,
+    /// In whichever terminal comes to this process, the first with the visitor.
+    Host(&'a mut Host, Option<Visitor>, PathBuf),
+    Window(crate::Front),
+}
+
+/// The interface that shows the session.
+enum Shown {
+    Terminal(Ui),
+    Window(crate::Front),
+}
+
+impl Shown {
+    fn send(&self, event: Event) {
+        match self {
+            Self::Terminal(ui) => ui.send(event),
+            #[cfg(unix)]
+            Self::Window(window) => window.send(event),
+            #[cfg(not(unix))]
+            Self::Window(window) => match *window {},
+        }
+    }
+
+    /// Lets no terminal in any more, whether `anyway` or only if none is there. A window is the
+    /// only one its session ever has.
+    fn close(&self, anyway: bool) -> bool {
+        match self {
+            Self::Terminal(ui) => ui.entrance().close(anyway),
+            Self::Window(_) => anyway,
+        }
+    }
+
+    fn finish(self) -> Option<Last> {
+        match self {
+            Self::Terminal(ui) => Some(ui.finish()),
+            Self::Window(_) => None,
+        }
+    }
+}
+
 /// How a session that went well ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Over {
@@ -362,7 +404,7 @@ pub async fn session(
     previews: Previews,
     (own, chosen, recall): (Settings, Chosen, Recall),
     signals: &mut Signals,
-    door: Option<(&mut Host, Option<Visitor>, PathBuf)>,
+    place: Place<'_>,
 ) -> (anyhow::Result<Over>, Option<Last>) {
     match prepared(thread, &mut session, &own).await {
         Ok(()) => {
@@ -372,7 +414,7 @@ pub async fn session(
                 previews,
                 (own, chosen, recall),
                 signals,
-                door,
+                place,
             )
             .await
         }
@@ -443,17 +485,21 @@ async fn run(
     mut previews: Previews,
     (own, chosen, recall): (Settings, Chosen, Recall),
     signals: &mut Signals,
-    door: Option<(&mut Host, Option<Visitor>, PathBuf)>,
+    place: Place<'_>,
 ) -> (anyhow::Result<Over>, Option<Last>) {
     let folder = session.cwd.clone();
-    let session_detaches = door.is_some();
+    let session_detaches = matches!(place, Place::Host(..));
     let (requests, mut asked) = mpsc::unbounded_channel();
     let send = move |request| {
         let _ = requests.send(request);
     };
-    let (ui, mut host) = match door {
-        None => (skel_tui::start(session, send), None),
-        Some((host, visitor, home)) => {
+    let started = |ui: std::io::Result<Ui>| {
+        ui.map(Shown::Terminal)
+            .context("start the terminal interface")
+    };
+    let (ui, mut host) = match place {
+        Place::Terminal => (started(skel_tui::start(session, send)), None),
+        Place::Host(host, visitor, home) => {
             let known = session.clone();
             let ui = skel_tui::host(session, send);
             let opened = ui.as_ref().map_or(Ok(()), |ui| {
@@ -462,10 +508,17 @@ async fn run(
             if let (Ok(_), Err(err)) = (&ui, opened) {
                 return (Err(err), None);
             }
-            (ui, Some(host))
+            (started(ui), Some(host))
         }
+        #[cfg(unix)]
+        Place::Window(mut window) => {
+            window.open(session, send);
+            (Ok(Shown::Window(window)), None)
+        }
+        #[cfg(not(unix))]
+        Place::Window(window) => match window {},
     };
-    let ui = match ui.context("start the terminal interface") {
+    let ui = match ui {
         Ok(ui) => ui,
         Err(err) => return (Err(err), None),
     };
@@ -501,7 +554,7 @@ async fn run(
             _ = looks.tick(), if resting && !bridge.running() || bridge.watches() => {
                 let runs = still_run(thread).await;
                 let done = resting && !bridge.running() && runs.is_empty();
-                if done && ui.entrance().close(false) {
+                if done && ui.close(false) {
                     rested = true;
                     break Ok(Over::Left);
                 }
@@ -559,7 +612,7 @@ async fn run(
         }
     };
     // Those who come now wait for the end, and then go on from what is saved.
-    ui.entrance().close(true);
+    ui.close(true);
     let running = bridge.running();
     // The run is over, so every command goes with it, as after Ctrl-C at the plain prompt.
     // After a signal they go first: the person's editor can have the terminal, and giving it
@@ -567,10 +620,10 @@ async fn run(
     let mut ui = Some(ui);
     let mut last = None;
     if result.is_ok() {
-        last = ui.take().map(Ui::finish);
+        last = ui.take().and_then(Shown::finish);
     }
     interrupt(thread, running, false, &mut Counters::default()).await;
-    let last = last.or_else(|| ui.take().map(Ui::finish));
+    let last = last.or_else(|| ui.take().and_then(Shown::finish));
     if rested {
         // Nobody is there to see that it ended but for these.
         for alert in alerts {
@@ -606,7 +659,7 @@ async fn set_effort(thread: &Arc<CodexThread>, effort: &str) -> anyhow::Result<S
 async fn perform(
     bridge: &mut Bridge,
     thread: &Arc<CodexThread>,
-    ui: &Ui,
+    ui: &Shown,
     chosen: &Chosen,
 ) -> anyhow::Result<()> {
     while let Some(step) = bridge.steps.pop_front() {

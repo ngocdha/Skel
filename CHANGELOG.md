@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **A desktop window for Linux.** [`skel-desktop`](docs/skel/desktop.md) shows a session in a window:
+  chat, commands and diffs, approvals, saved sessions, profiles and how an account stands, in the
+  colours and words of the terminal interface. It draws with OpenCode's `session-view` on Rune, in a
+  workspace of its own, so Skel gains no graphics dependency.
+  - **`skel --window`** is its engine. The two exchange lines of JSON, and a window that is gone ends
+    the session as a closed terminal does.
+  - The new crate `skel-events` holds what an interface is told and asks, the palette and some
+    wording, which moved there from `skel-tui`. The terminal interface behaves as before.
+  - **A Claude login that is signed out is told as that.** The real CLI fails then, which Skel
+    reported as a failed subprocess. A wrong account and credits that are on are told apart too. No
+    check changed.
+  - An approval takes a yes until the session ends only where it offered one.
+
 - Skel holds less memory and waits less between a model's steps. The changes come from a
   comparison with [localix-cli](https://github.com/localixai/localix-cli). The first is a
   build setting; the next three are small edits to Core and its session store.

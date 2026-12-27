@@ -1,0 +1,98 @@
+//! Small things that are drawn in more than one place.
+
+use opencode_ui::focus::FocusExt;
+use opencode_ui::palette::Pal;
+use opencode_ui::style;
+use rune::El;
+use rune::Icon;
+use rune::Tx;
+use rune::el;
+use rune::icon;
+use rune::row;
+use rune::text;
+use rune_theme_opencode::icons;
+
+use crate::app::App;
+use crate::keys;
+
+/// Skel's logo, by the numbers of its own drawing: a ring with a gap at its upper right, and an
+/// axis through it.
+static RING: Icon = Icon {
+    name: "skel-ring",
+    view: 128.0,
+    body: r#"<path d="M90.24 33.81A40 40 0 1 1 64 24" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round"/>"#,
+};
+static AXIS: Icon = Icon {
+    name: "skel-axis",
+    view: 128.0,
+    body: r#"<path d="M82 16L46 112" fill="none" stroke="currentColor" stroke-width="9" stroke-linecap="round"/>"#,
+};
+
+pub fn logo(p: &Pal, size: f32) -> El {
+    let over = icon(&AXIS, size).color(p.accent);
+    el().size(size, size)
+        .a11y_hidden()
+        .child(icon(&RING, size).color(p.text))
+        .child(over.pin(Some(0.0), Some(0.0), None, None))
+}
+
+pub fn icon_button(
+    p: &Pal,
+    key: &'static str,
+    label: &'static str,
+    glyph: &'static Icon,
+    does: impl Fn(&mut App, &mut Tx) + 'static,
+) -> El {
+    el().key(key)
+        .role("button")
+        .label(label)
+        .help(label)
+        .size(28.0, 28.0)
+        .radius(6.0)
+        .center()
+        .focusable(true)
+        .focus_default(p)
+        .hover(p.hover)
+        .press(p.pressed)
+        .on_press(does)
+        .child(icon(glyph, 16.0).color(p.icon_muted))
+}
+
+/// A button in a quiet row, as small as the words beside it.
+pub fn quiet_button(p: &Pal, key: &'static str, words: String) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(words.clone())
+        .h(24.0)
+        .px(6.0)
+        .radius(6.0)
+        .center_y()
+        .shrink()
+        .min_w(0.0)
+        .focusable(true)
+        .focus_default(p)
+        .hover(p.hover)
+        .press(p.pressed)
+        .child(text(words).font(style::UI_SMALL).color(p.muted).truncate())
+}
+
+pub fn side_button(p: &Pal) -> El {
+    icon_button(
+        p,
+        "side-button",
+        "Sessions",
+        &icons::SIDEBAR,
+        App::toggle_side,
+    )
+    .help_keys(keys::ALL[keys::SIDE].caps())
+}
+
+pub fn close_button(
+    p: &Pal,
+    key: &'static str,
+    label: &'static str,
+    does: impl Fn(&mut App, &mut Tx) + 'static,
+) -> El {
+    icon_button(p, key, label, &icons::XMARK_SMALL, does)
+}

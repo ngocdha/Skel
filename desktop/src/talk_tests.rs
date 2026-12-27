@@ -1,0 +1,297 @@
+use skel_events::Ask;
+use skel_events::Edit;
+use skel_events::Subject;
+
+use skel_events::Cause;
+
+use super::*;
+
+fn talk() -> Talk {
+    Talk::new(Run("r".into()), Session::default(), 1)
+}
+
+fn ask(id: u64) -> Event {
+    Event::Ask(Ask {
+        id,
+        title: "Run this command?".into(),
+        subject: Subject::Command("ls".into()),
+        facts: vec![],
+        lasting: None,
+    })
+}
+
+fn writes(text: &str) -> Event {
+    Event::Preview(Piece::Text(text.into()))
+}
+
+fn ends(end: End, unread: &[&str]) -> Event {
+    Event::TurnEnded {
+        end,
+        unread: unread.iter().map(ToString::to_string).collect(),
+    }
+}
+
+fn says(text: &str) -> Act {
+    Act::Send(Request::Say(text.into()))
+}
+
+fn back(texts: &[&str]) -> Act {
+    Act::GiveBack(texts.iter().map(ToString::to_string).collect())
+}
+
+/// Everything that the events lead to.
+fn after(talk: &mut Talk, events: impl IntoIterator<Item = Event>) -> Vec<Act> {
+    events
+        .into_iter()
+        .flat_map(|own| talk.happened(own, 2))
+        .collect()
+}
+
+#[test]
+fn a_message_waits_until_it_is_heard() {
+    let mut talk = talk();
+    assert_eq!(talk.say("hi".into()), [says("hi")]);
+    assert_eq!(talk.told, ["hi"]);
+    let acts = after(&mut talk, [Event::TurnStarted, Event::Heard("hi\n".into())]);
+    assert!(acts.is_empty() && talk.told.is_empty() && talk.running());
+}
+
+#[test]
+fn a_message_does_not_cut_an_answer_off() {
+    let mut talk = talk();
+    after(&mut talk, [Event::TurnStarted, writes("The ans")]);
+    assert_eq!(talk.say("also this".into()), []);
+    assert_eq!(talk.held, ["also this"]);
+    let acts = after(
+        &mut talk,
+        [writes("wer"), Event::Answer("The answer".into())],
+    );
+    assert_eq!(acts, [says("also this")]);
+    assert!(talk.held.is_empty() && talk.told == ["also this"]);
+    // Thoughts are cut off by nothing.
+    after(&mut talk, [Event::Preview(Piece::Thinking("t".into()))]);
+    assert_eq!(talk.say("and".into()), [says("and")]);
+}
+
+#[test]
+fn a_held_message_can_be_taken_back() {
+    let mut talk = talk();
+    after(&mut talk, [Event::TurnStarted, writes("x")]);
+    talk.say("one".into());
+    talk.say("two".into());
+    assert_eq!(talk.take_back().as_deref(), Some("two"));
+    let acts = after(&mut talk, [ends(End::Done, &[])]);
+    assert_eq!(acts, [says("one")]);
+}
+
+#[test]
+fn what_a_turn_did_not_read_comes_back() {
+    for (end, expected) in [
+        (End::Done, vec![says("held"), back(&["unread"])]),
+        (End::Stopped, vec![back(&["unread", "held"])]),
+        (End::Failed, vec![back(&["unread", "held"])]),
+    ] {
+        let mut talk = talk();
+        talk.say("unread".into());
+        after(&mut talk, [Event::TurnStarted, writes("x")]);
+        talk.say("held".into());
+        let acts = after(&mut talk, [ends(end, &["unread"])]);
+        assert_eq!(acts, expected, "{end:?}");
+        assert!(!talk.running());
+    }
+}
+
+#[test]
+fn a_refused_message_comes_back_once() {
+    let mut talk = talk();
+    talk.say("a".into());
+    talk.say("a".into());
+    let refused = Event::Refused {
+        text: "a".into(),
+        why: "no".into(),
+    };
+    assert_eq!(after(&mut talk, [refused]), [back(&["a"])]);
+    assert_eq!(talk.told, ["a"]);
+}
+
+#[test]
+fn questions_wait_in_their_order_and_go_with_the_turn() {
+    let mut talk = talk();
+    let acts = after(&mut talk, [Event::TurnStarted, ask(1), ask(2)]);
+    assert_eq!((acts, talk.front()), (vec![Act::Asked], Some(1)));
+    assert_eq!(talk.attention(), Attention::Asked);
+    // One that is not in front goes without a word.
+    assert_eq!(after(&mut talk, [ask(3), Event::Withdrawn { id: 2 }]), []);
+    assert_eq!(after(&mut talk, [Event::Withdrawn { id: 1 }]), [Act::Asked]);
+    assert_eq!(talk.front(), Some(3));
+    talk.answered();
+    assert_eq!(talk.front(), None);
+    after(&mut talk, [ask(4)]);
+    assert_eq!(after(&mut talk, [ends(End::Stopped, &[])]), [Act::Asked]);
+    assert_eq!(talk.front(), None);
+}
+
+#[test]
+fn nothing_can_be_answered_once_the_engine_is_gone() {
+    let mut talk = talk();
+    after(&mut talk, [Event::TurnStarted, ask(1), writes("x")]);
+    talk.say("held".into());
+    talk.told.push("told".into());
+    assert_eq!(talk.lost(3), [Act::Asked, back(&["told", "held"])]);
+    assert!(talk.front().is_none() && !talk.running());
+    assert_eq!(talk.lost(4), []);
+}
+
+#[test]
+fn a_turn_says_what_it_does() {
+    let mut talk = talk();
+    assert_eq!(talk.doing(), None);
+    after(&mut talk, [Event::TurnStarted]);
+    assert_eq!(talk.doing(), Some("Working"));
+    for (event, doing) in [
+        (Event::Preview(Piece::Thinking("t".into())), "Thinking"),
+        (Event::Usage(Usage::default()), "Thinking"),
+        (writes("w"), "Writing"),
+        (
+            Event::Preview(Piece::Call("apply_patch".into())),
+            "Writing a change",
+        ),
+        (
+            Event::Preview(Piece::Call("exec_command".into())),
+            "Writing a command",
+        ),
+        (Event::Preview(Piece::Over), "Working"),
+        (Event::Retrying("r".into()), "Trying again"),
+        (Event::Preview(Piece::Sent), "Working"),
+    ] {
+        after(&mut talk, [event.clone()]);
+        assert_eq!(talk.doing(), Some(doing), "{event:?}");
+    }
+    after(&mut talk, [Event::CompactStarted]);
+    assert_eq!(talk.doing(), Some("Making room"));
+}
+
+#[test]
+fn a_turn_that_ended_is_news_until_someone_looks() {
+    for (end, news) in [
+        (End::Done, Attention::Done),
+        (End::Failed, Attention::Failed),
+        (End::Stopped, Attention::Idle),
+    ] {
+        let mut talk = talk();
+        after(&mut talk, [Event::TurnStarted]);
+        assert_eq!(talk.attention(), Attention::Working);
+        after(&mut talk, [ends(end, &[])]);
+        assert_eq!(talk.attention(), news);
+        assert_eq!(talk.looked(), news != Attention::Idle);
+        assert_eq!(talk.attention(), Attention::Idle);
+    }
+}
+
+#[test]
+fn only_changes_that_were_made_are_listed() {
+    let mut talk = talk();
+    let patch = |id: &str, path: &str| Event::Started {
+        id: id.into(),
+        tool: Tool::Patch {
+            changes: vec![Change {
+                path: path.into(),
+                moved_to: None,
+                edit: Edit::Added("x".into()),
+            }],
+        },
+    };
+    let over = |id: &str, finish| Event::Finished {
+        id: id.into(),
+        finish,
+    };
+    after(
+        &mut talk,
+        [
+            patch("1", "/a"),
+            patch("2", "/b"),
+            over("2", Finish::Declined(None)),
+            over("1", Finish::Patched),
+            patch("3", "/c"),
+            over("3", Finish::Failed("no".into())),
+        ],
+    );
+    let paths: Vec<_> = talk.changes.iter().map(|own| own.path.clone()).collect();
+    assert_eq!(paths, [std::path::PathBuf::from("/a")]);
+}
+
+#[test]
+fn a_failure_says_whether_the_message_is_kept() {
+    for (heard, kept) in [(true, true), (false, false)] {
+        let mut talk = talk();
+        after(&mut talk, [Event::TurnStarted]);
+        if heard {
+            after(&mut talk, [Event::Heard("hi".into())]);
+        }
+        let error = Event::Error {
+            text: "why".into(),
+            cause: Cause::Other,
+        };
+        after(&mut talk, [error]);
+        let said = format!("{:?}", talk.feed.transcript().messages);
+        assert_eq!(said.contains("is kept"), kept, "{said}");
+    }
+}
+
+#[test]
+fn the_context_is_a_share_of_the_limit() {
+    let mut talk = talk();
+    assert_eq!(talk.context(), None);
+    talk.session.limit = Some(200);
+    talk.usage.context = 25;
+    assert_eq!(talk.context(), Some(13));
+    talk.session.limit = Some(0);
+    assert_eq!(talk.context(), None);
+}
+
+#[test]
+fn a_session_that_is_opened_twice_has_two_transcripts() {
+    let session = Session {
+        thread_id: "t".into(),
+        notes: vec!["mind this".into()],
+        ..Session::default()
+    };
+    let first = Talk::new(Run("1".into()), session.clone(), 1);
+    let second = Talk::new(Run("2".into()), session, 1);
+    assert_ne!(first.feed.name(), second.feed.name());
+    // The page of a new session tells the notes, until there is something else to show.
+    let mut new = first;
+    assert!(new.feed.is_empty() && new.notes == ["mind this"]);
+    after(&mut new, [Event::TurnStarted]);
+    assert!(!new.feed.is_empty() && new.notes.is_empty());
+    // One that goes on has its notes after what was said.
+    let session = Session {
+        earlier: vec![skel_events::Said::Person("q".into())],
+        ..second.session.clone()
+    };
+    let old = Talk::new(Run("3".into()), session, 1);
+    assert!(old.notes.is_empty());
+    assert!(format!("{:?}", old.feed.transcript().messages).contains("mind this"));
+}
+
+#[test]
+fn a_message_waits_while_room_is_made() {
+    let mut talk = talk();
+    assert_eq!(talk.compact(), [Act::Send(Request::Compact)]);
+    assert_eq!(talk.compact(), [], "once is enough");
+    // Before the engine says that it began, and after.
+    assert_eq!(talk.say("one".into()), []);
+    after(&mut talk, [Event::CompactStarted]);
+    assert_eq!(talk.say("two".into()), []);
+    let acts = after(&mut talk, [ends(End::Done, &[])]);
+    assert_eq!(acts, [says("one"), says("two")]);
+    // One that cannot begin gives them back.
+    talk.compact();
+    talk.say("three".into());
+    let error = Event::Error {
+        text: "no".into(),
+        cause: Cause::Other,
+    };
+    assert_eq!(after(&mut talk, [error]), [back(&["three"])]);
+    assert!(!talk.running());
+}

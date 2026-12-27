@@ -1,0 +1,383 @@
+//! The desktop window's protocol: `skel --window` is the engine, and the window that started it
+//! writes to its stdin and reads its stdout. Every message is one line of JSON.
+//!
+//! Both say [`Hello`] first. The engine then answers [`Up::Look`] and [`Up::Check`] until
+//! [`Up::Open`] makes it the engine of one session, which it stays until it ends. From then on it
+//! takes only [`Up::Do`], with the [`Run`] that [`Down::Opened`] named.
+//!
+//! Whatever is not a whole and known line ends the engine, as does the end of its stdin: it then
+//! stops what runs and saves the session, as when a terminal is closed. Nothing is guessed at,
+//! because a message can be the yes to a command.
+
+use std::io;
+use std::io::BufRead;
+use std::io::Read as _;
+use std::io::Write;
+use std::path::PathBuf;
+
+use serde::Deserialize;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::Event;
+use crate::Request;
+use crate::Session;
+use crate::lossy;
+
+/// The number of this protocol. The two programs are installed together, so with another number
+/// they do not talk at all.
+pub const WINDOW: u32 = 1;
+
+/// The longest line the engine takes. A prompt can hold a pasted file.
+pub const MOST_UP: usize = 16 << 20;
+/// The longest line the window takes. A patch can add a large file.
+pub const MOST_DOWN: usize = 256 << 20;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hello {
+    pub window: u32,
+    /// The program's own version, for the person.
+    pub version: String,
+}
+
+impl Hello {
+    pub fn new(version: &str) -> Self {
+        Self {
+            window: WINDOW,
+            version: version.into(),
+        }
+    }
+
+    /// Why the two cannot talk, for the person.
+    pub fn refusal(&self) -> Option<String> {
+        (self.window != WINDOW).then(|| {
+            format!(
+                "skel and skel-desktop are not of the same version: one speaks window protocol {WINDOW}, the other ({}) {}. Install both from the same release",
+                crate::printable(&self.version),
+                self.window
+            )
+        })
+    }
+}
+
+/// Which run of the engine is meant. A number of an approval means nothing without it, since every
+/// engine counts from one.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Run(pub String);
+
+/// From the engine to the window.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Down {
+    Hello(Hello),
+    /// The answer to [`Up::Look`].
+    Home(Home),
+    /// The answer to [`Up::Check`].
+    Standing {
+        profile: String,
+        standing: Standing,
+    },
+    /// The session is there. Nothing was asked of a model yet.
+    Opened {
+        run: Run,
+        session: Box<Session>,
+    },
+    Event(Event),
+    /// The engine is done: the session is saved and what it ran is stopped. Nothing follows.
+    Over {
+        code: u8,
+        error: Option<String>,
+    },
+}
+
+/// From the window to the engine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Up {
+    Hello(Hello),
+    /// What there is to open.
+    Look {
+        /// The sessions of this folder; without it, of every one.
+        #[serde(serialize_with = "lossy::some_path")]
+        folder: Option<PathBuf>,
+        most: usize,
+    },
+    /// How the account of a profile stands.
+    Check {
+        profile: String,
+    },
+    Open(Open),
+    Do {
+        run: Run,
+        request: Request,
+    },
+}
+
+/// The session that the window wants.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Open {
+    pub profile: String,
+    #[serde(serialize_with = "lossy::path")]
+    pub folder: PathBuf,
+    /// The saved session to go on with; without it, a new one.
+    pub resume: Option<String>,
+    /// The person confirmed for this session that Team usage credits and paid overage are off, as
+    /// `--verified-team-credits-disabled` says it.
+    pub team_credits_disabled: bool,
+    /// The label of the ChatGPT login whose spending controls the person confirmed for this
+    /// session, as `--verified-chatgpt-account` says it.
+    pub chatgpt_account: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Home {
+    pub profiles: Vec<Profile>,
+    pub sessions: Vec<Listed>,
+    /// There are older sessions than these.
+    pub more: bool,
+}
+
+/// A profile in Skel's home, as far as its file tells without being checked.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Profile {
+    pub name: String,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    /// What has to be confirmed before a session opens.
+    pub confirms: Confirms,
+    /// Why its file cannot be read.
+    pub fault: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Confirms {
+    #[default]
+    Nothing,
+    /// That usage credits are off for the Claude Team seat.
+    TeamCredits,
+    /// The spending controls of a ChatGPT login, by its label.
+    ChatgptAccount,
+}
+
+/// A saved session.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listed {
+    pub id: String,
+    /// What was asked first.
+    pub asked: String,
+    pub profile: Option<String>,
+    #[serde(serialize_with = "lossy::path")]
+    pub folder: PathBuf,
+    /// When it was last used, in seconds since 1970.
+    pub used: u64,
+    /// Another process has it now, so it cannot be opened here.
+    pub busy: bool,
+}
+
+/// How an account stands. It names nobody: which account it is stays with the engine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Standing {
+    /// This profile has no account that can be asked about. A key it wants is missing if one is
+    /// named.
+    None { missing: Option<String> },
+    /// Signed in, as the profile needs it. The checks at the start of a session still count.
+    Ready {
+        /// The labels the person can confirm, where the profile asks for one.
+        labels: Vec<String>,
+    },
+    /// The person signs in with this command.
+    SignedOut { login: String },
+    /// Signed in, to an account that this profile does not take.
+    WrongAccount { why: String, login: String },
+    /// Paid usage is on for the seat.
+    CreditsOn { why: String },
+    /// It could not be told.
+    Unknown { why: String },
+}
+
+/// Writes `message` as one line. The caller flushes.
+pub fn write(to: &mut impl Write, message: &impl Serialize) -> io::Result<()> {
+    let mut line = serde_json::to_vec(message)?;
+    line.push(b'\n');
+    to.write_all(&line)
+}
+
+/// The next message, or `None` where the other side closed the pipe between two of them. A line
+/// that is cut off, longer than `most` or not a message is an error, and no part of it is used.
+pub fn read<T: DeserializeOwned>(from: &mut impl BufRead, most: usize) -> io::Result<Option<T>> {
+    let mut line = vec![];
+    // One more than is taken, for the line's end.
+    from.take(most as u64 + 1).read_until(b'\n', &mut line)?;
+    if line.is_empty() {
+        return Ok(None);
+    }
+    if line.pop() != Some(b'\n') {
+        return Err(match line.len() >= most {
+            true => io::Error::new(io::ErrorKind::InvalidData, "a line is too long"),
+            false => io::ErrorKind::UnexpectedEof.into(),
+        });
+    }
+    Ok(Some(serde_json::from_slice(&line)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Ask;
+    use crate::Change;
+    use crate::Edit;
+    use crate::Subject;
+
+    fn lines(messages: &[impl Serialize]) -> Vec<u8> {
+        let mut bytes = vec![];
+        for message in messages {
+            write(&mut bytes, message).unwrap();
+        }
+        bytes
+    }
+
+    fn answer() -> Up {
+        Up::Do {
+            run: Run("r".into()),
+            request: Request::Answer {
+                id: 7,
+                allow: true,
+                lasting: false,
+                why: None,
+            },
+        }
+    }
+
+    #[test]
+    fn messages_come_back_whole_and_in_order() {
+        let say = |text: &str| Up::Do {
+            run: Run("r".into()),
+            request: Request::Say(text.into()),
+        };
+        let ups = [
+            Up::Hello(Hello::new("1")),
+            Up::Look {
+                folder: Some("/w x".into()),
+                most: 3,
+            },
+            // A line's end in a message is not the end of its line.
+            say("a\nb\r\n\u{2028}\"\\ ự 🦀"),
+            answer(),
+        ];
+        let bytes = lines(&ups);
+        assert_eq!(bytes.iter().filter(|byte| **byte == b'\n').count(), 4);
+        let mut from = &bytes[..];
+        for up in &ups {
+            assert_eq!(read(&mut from, MOST_UP).unwrap().as_ref(), Some(up));
+        }
+        assert_eq!(read::<Up>(&mut from, MOST_UP).unwrap(), None);
+    }
+
+    #[test]
+    fn a_yes_that_is_cut_off_anywhere_is_no_message() {
+        let whole = lines(&[answer()]);
+        for cut in 1..whole.len() {
+            assert!(read::<Up>(&mut &whole[..cut], MOST_UP).is_err(), "{cut}");
+        }
+        // Without its line's end the JSON is complete, and still not taken.
+        assert!(serde_json::from_slice::<Up>(&whole[..whole.len() - 1]).is_ok());
+    }
+
+    #[test]
+    fn a_line_that_is_too_long_is_refused_without_being_read_on() {
+        let whole = lines(&[answer()]);
+        let most = whole.len() - 1;
+        assert!(read::<Up>(&mut &whole[..], most).unwrap().is_some());
+        assert!(read::<Up>(&mut &whole[..], most - 1).is_err());
+        let endless = &mut io::BufReader::new(io::repeat(b' '));
+        let error = read::<Up>(endless, 1000).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn what_is_not_known_is_refused() {
+        for line in [
+            "\n",
+            "{}\n",
+            "null\n",
+            "\"interrupt\"\n",
+            "{\"approve\":1}\n",
+            // No run, one field too many, and a number that is none.
+            "{\"do\":{\"request\":\"interrupt\"}}\n",
+            "{\"do\":{\"run\":\"r\",\"request\":\"interrupt\",\"force\":true}}\n",
+            "{\"do\":{\"run\":\"r\",\"request\":{\"answer\":{\"id\":-1,\"allow\":true,\"lasting\":false,\"why\":null}}}}\n",
+            // Two messages on one line.
+            "{\"check\":{\"profile\":\"a\"}}{\"check\":{\"profile\":\"b\"}}\n",
+        ] {
+            assert!(read::<Up>(&mut line.as_bytes(), MOST_UP).is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_words_on_the_wire_stay_as_they_are() {
+        let said = |up: &Up| serde_json::to_string(up).unwrap();
+        assert_eq!(
+            said(&answer()),
+            r#"{"do":{"run":"r","request":{"answer":{"id":7,"allow":true,"lasting":false,"why":null}}}}"#
+        );
+        assert_eq!(
+            said(&Up::Hello(Hello::new("0.1"))),
+            r#"{"hello":{"window":1,"version":"0.1"}}"#
+        );
+        let down = Down::Event(Event::Withdrawn { id: 7 });
+        let said = serde_json::to_string(&down).unwrap();
+        assert_eq!(said, r#"{"event":{"withdrawn":{"id":7}}}"#);
+    }
+
+    #[test]
+    fn another_version_is_refused_in_words() {
+        assert_eq!(Hello::new("1").refusal(), None);
+        let other = Hello {
+            window: WINDOW + 1,
+            version: "9\u{202e}".into(),
+        };
+        let why = other.refusal().unwrap();
+        assert!(why.contains("(9\\u{202e})"), "{why}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_path_that_is_not_unicode_does_not_lose_the_question() {
+        use std::os::unix::ffi::OsStrExt;
+        let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/w/\xff.rs"));
+        let down = Down::Event(Event::Ask(Ask {
+            id: 1,
+            title: "Change this file?".into(),
+            subject: Subject::Changes(vec![Change {
+                path: odd.clone(),
+                moved_to: Some(odd.clone()),
+                edit: Edit::Added("x".into()),
+            }]),
+            facts: vec![],
+            lasting: None,
+        }));
+        let bytes = lines(&[down]);
+        let Some(Down::Event(Event::Ask(ask))) = read(&mut &bytes[..], MOST_DOWN).unwrap() else {
+            panic!("no question");
+        };
+        let Subject::Changes(changes) = ask.subject else {
+            panic!("no changes");
+        };
+        assert_eq!(changes[0].path, PathBuf::from("/w/\u{fffd}.rs"));
+        let session = Session {
+            cwd: odd.clone(),
+            file: Some(odd.clone()),
+            writable: Some(vec![odd.clone()]),
+            instructions: vec![odd],
+            ..Session::default()
+        };
+        let session = serde_json::to_value(&session).unwrap();
+        assert_eq!(session["writable"][0], "/w/\u{fffd}.rs");
+        assert_eq!(session["instructions"][0], session["file"]);
+    }
+}

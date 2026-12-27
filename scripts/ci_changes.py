@@ -16,7 +16,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 # Core's integration tests do not cover Skel's own crates.
-NOT_CORE = ("codex-rs/skel/", "codex-rs/skel-draw/", "codex-rs/skel-tui/")
+NOT_CORE = ("codex-rs/skel/", "codex-rs/skel-draw/", "codex-rs/skel-events/", "codex-rs/skel-tui/")
+# What only the desktop window's workflow tests.
+DESKTOP = (
+    "desktop/",
+    "scripts/desktop_display.py",
+    "scripts/measure_desktop.py",
+    "scripts/verify_desktop.py",
+    ".github/workflows/skel-desktop.yml",
+)
 CORE = (
     "codex-rs/",
     "scripts/ci_changes.py",
@@ -30,8 +38,10 @@ def needs_suite(path):
     """Whether this is more than prose.
 
     The .md files in codex-rs hold prompts that are compiled in, and the fixtures read
-    the profiles in docs/skel.
+    the profiles in docs/skel. The desktop window has a workspace and a workflow of its own.
     """
+    if path.startswith(DESKTOP):
+        return False
     prose = path.endswith(".md") and ("/" not in path or path.startswith("docs/"))
     return not prose
 

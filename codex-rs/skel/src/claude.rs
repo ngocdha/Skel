@@ -15,6 +15,8 @@ use codex_claude_code::session::TOO_LONG;
 use codex_claude_code::session::UNREAD;
 use codex_claude_code::session::WRONG;
 use codex_claude_code::team::Team;
+#[cfg(unix)]
+use codex_claude_code::team::Unfit;
 use codex_extension_api::ModelProposal;
 use codex_extension_api::ModelProposalCall;
 use codex_extension_api::ModelProposalError;
@@ -28,6 +30,8 @@ use codex_protocol::protocol::TokenUsage;
 use serde_json::Value;
 use sha2::Digest;
 use sha2::Sha256;
+#[cfg(unix)]
+use skel_events::window::Standing;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -112,6 +116,55 @@ impl Adapter {
             started: 0,
             live: None,
         }))))
+    }
+}
+
+/// How to sign in, which only the person does.
+const LOGIN: &str = "claude auth login";
+const CREDITS_ON: &str = "Claude Code says that usage credits are on for this seat. Nothing was sent. Turn them off under Organization settings, Usage";
+const NO_PLAN: &str = "Claude Code is not logged in to a Team plan any more. Nothing was sent. Check `claude auth status`";
+const REJECTED: &str = "Claude Code login was rejected or revoked. Run `claude auth login`";
+
+/// The checks that a session begins with, for someone who has none yet. No model is asked. Whether
+/// usage credits are off is only known for sure once a session asks, right before its first
+/// message.
+#[cfg(unix)]
+pub fn standing(stop: &AtomicBool) -> Standing {
+    let checked = team().and_then(|mut team| {
+        let folder = std::env::temp_dir();
+        team.session_command(&folder, None, 0, stop).map(drop)
+    });
+    match checked {
+        Ok(()) => Standing::Ready { labels: vec![] },
+        Err(err) => unfit(&err),
+    }
+}
+
+#[cfg(unix)]
+fn unfit(err: &anyhow::Error) -> Standing {
+    let login = LOGIN.to_string();
+    match err.downcast_ref::<Unfit>() {
+        Some(Unfit::SignedOut) => Standing::SignedOut { login },
+        Some(Unfit::WrongAccount) => Standing::WrongAccount {
+            why: "Claude Code is signed in, but not to a Team seat, or it uses an API key".into(),
+            login,
+        },
+        Some(Unfit::CreditsOn) => Standing::CreditsOn {
+            why: CREDITS_ON.into(),
+        },
+        None => Standing::Unknown { why: explain(err) },
+    }
+}
+
+/// What a failure that a session told says of the account.
+#[cfg(unix)]
+pub fn told(text: &str) -> Option<Standing> {
+    let (login, why) = (LOGIN.to_string(), text.to_string());
+    match text {
+        CREDITS_ON => Some(Standing::CreditsOn { why }),
+        NO_PLAN => Some(Standing::WrongAccount { why, login }),
+        REJECTED => Some(Standing::SignedOut { login }),
+        _ => None,
     }
 }
 
@@ -225,15 +278,11 @@ fn explain(error: &anyhow::Error) -> String {
         BILLING => {
             "Claude Code quota or billing check failed. Verify included usage before resuming"
         }
-        CREDITS => {
-            "Claude Code says that usage credits are on for this seat. Nothing was sent. Turn them off under Organization settings, Usage"
-        }
+        CREDITS => CREDITS_ON,
         UNREAD => {
             "Claude Code could not read this seat's usage page for five seconds, so Skel cannot tell whether usage credits are off. Nothing was sent. Send the message again"
         }
-        PLAN => {
-            "Claude Code is not logged in to a Team plan any more. Nothing was sent. Check `claude auth status`"
-        }
+        PLAN => NO_PLAN,
         ALONE => {
             "Claude called a tool that does not exist, or with arguments that are not JSON, and Claude Code answered it before Skel could check what paid. The turn was stopped. Send the message again"
         }
@@ -247,9 +296,7 @@ fn explain(error: &anyhow::Error) -> String {
             "Claude sent calls with wrong arguments three times in a row. The turn was stopped. Send the message again, or say what the call should be"
         }
         "Team account changed" => "Claude Code account changed",
-        "login rejected" => {
-            "Claude Code login was rejected or revoked. Run `claude auth login`"
-        }
+        "login rejected" => REJECTED,
         "expected first-party Claude Team login without key or extra usage"
         | "missing account identity"
         | "unexpected key source" => {
@@ -353,9 +400,15 @@ mod tests {
     #[test]
     fn a_patch_that_does_not_parse_is_refused_with_the_reason() {
         let good = "*** Begin Patch\n*** Update File: a\n@@\n-x\n+y\n*** End Patch\n";
-        assert_eq!(check("apply_patch", &serde_json::json!({"patch": good})), Ok(()));
+        assert_eq!(
+            check("apply_patch", &serde_json::json!({"patch": good})),
+            Ok(())
+        );
         assert_eq!(check("read", &serde_json::json!({"path": "a"})), Ok(()));
-        let wrong = check("apply_patch", &serde_json::json!({"patch": "--- a\n+++ b\n"}));
+        let wrong = check(
+            "apply_patch",
+            &serde_json::json!({"patch": "--- a\n+++ b\n"}),
+        );
         assert!(wrong.unwrap_err().contains("*** Begin Patch"));
     }
 
@@ -373,7 +426,12 @@ mod tests {
         assert!(said(limit(Some("seven_day"), Some(1_000_000 + 7200))).contains("in 2 h."));
         assert!(said(limit(Some("seven_day_opus"), Some(1_000_030))).contains("in 1 min."));
         // A window Skel does not know, and a time that is past, missing or absurd.
-        for resets_at in [None, Some(999_999), Some(1_000_000), Some(1_000_000 + 40 * 86400)] {
+        for resets_at in [
+            None,
+            Some(999_999),
+            Some(1_000_000),
+            Some(1_000_000 + 40 * 86400),
+        ] {
             assert_eq!(
                 said(limit(Some("other"), resets_at)),
                 "Claude's usage limit is reached, and usage credits are off, so nothing more was sent. Resume after that"
@@ -402,5 +460,40 @@ mod tests {
             told("bad event"),
             "Claude Code check failed: bad event. Verify Team login, policy and response format before resuming"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_a_session_says_of_the_account_is_told_apart() {
+        let of = |reason: &'static str| told(&explain(&anyhow::anyhow!(reason)));
+        assert!(matches!(of(CREDITS), Some(Standing::CreditsOn { .. })));
+        assert!(matches!(of(PLAN), Some(Standing::WrongAccount { .. })));
+        assert!(matches!(
+            of("login rejected"),
+            Some(Standing::SignedOut { .. })
+        ));
+        for other in [UNREAD, BILLING, OVERLOADED, "timed out"] {
+            assert_eq!(of(other), None, "{other}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_check_says_what_is_wrong_and_names_nobody() {
+        let of = |why: Unfit| unfit(&anyhow::Error::new(why).context("preflight failed"));
+        assert_eq!(
+            of(Unfit::SignedOut),
+            Standing::SignedOut {
+                login: "claude auth login".into()
+            }
+        );
+        assert!(matches!(
+            of(Unfit::WrongAccount),
+            Standing::WrongAccount { .. }
+        ));
+        assert!(matches!(of(Unfit::CreditsOn), Standing::CreditsOn { .. }));
+        // What is not known is not taken for ready.
+        let other = unfit(&anyhow::anyhow!("subprocess failed"));
+        assert!(matches!(other, Standing::Unknown { .. }));
     }
 }

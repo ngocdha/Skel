@@ -1,0 +1,295 @@
+//! The rows around the message box: what waits to be told, what Skel may do, and where the
+//! session is at. Each fact has one place, as in the terminal.
+
+use opencode_ui::palette::Pal;
+use opencode_ui::popup;
+use opencode_ui::popup::Item;
+use opencode_ui::popup::Menu;
+use opencode_ui::popup::MenuButton as _;
+use opencode_ui::style;
+use rune::Color;
+use rune::El;
+use rune::Tx;
+use rune::col;
+use rune::row;
+use rune::spacer;
+use rune::text;
+use rune_theme_opencode::icons;
+use skel_events::Session;
+use skel_events::one_row;
+use skel_events::terms;
+
+use super::folder;
+use super::parts;
+use crate::app::App;
+use crate::app::Next;
+use crate::app::Stage;
+use crate::talk::Talk;
+use crate::words;
+
+/// What was said and is not read yet, and what cannot be said.
+pub fn waiting(app: &App, p: &Pal, talk: &Talk) -> Option<El> {
+    if app.too_long {
+        let why = "This message is longer than 16 MB, which is more than Skel takes at once. Put it \
+                   in a file and name that.";
+        let why = text(why)
+            .key("too-long")
+            .role("status")
+            .font(style::UI)
+            .color(p.danger);
+        return Some(why.wrap().w_full().px(4.0));
+    }
+    if talk.told.is_empty() && talk.held.is_empty() {
+        return None;
+    }
+    let line = |own: &String, when: &str| {
+        row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(text("╱").font(style::UI).color(p.accent).a11y_hidden())
+            .child(
+                text(one_row(own))
+                    .font(style::UI)
+                    .color(p.text)
+                    .truncate()
+                    .shrink()
+                    .min_w(0.0),
+            )
+            .child(text(when).font(style::UI_SMALL).color(p.muted))
+    };
+    let told = talk.told.iter().map(|own| line(own, "sent, not read yet"));
+    let held = talk
+        .held
+        .iter()
+        .map(|own| line(own, "waits for the answer · ↑ takes it back"));
+    let all = col()
+        .key("waiting")
+        .role("status")
+        .w_full()
+        .px(4.0)
+        .gap(4.0);
+    Some(all.children(told).children(held))
+}
+
+/// What Skel may do, in the words of the terminal. What takes a guard away stands out.
+pub fn may(session: &Session) -> Vec<(String, bool)> {
+    let bare = session.sandbox == "danger-full-access";
+    let mut said = vec![(terms::writes(&session.sandbox, &session.approvals).0, bare)];
+    if session.network && !bare {
+        said.push(("network on".into(), true));
+    }
+    let asks = terms::asks(&session.approvals, &session.sandbox).0;
+    said.push((asks, bare && session.approvals == "never"));
+    said.retain(|(words, _)| !words.is_empty());
+    said
+}
+
+/// The row under what is typed, inside the box.
+pub fn toolbar(app: &App, p: &Pal) -> Vec<El> {
+    let Some(talk) = &app.talk else { return vec![] };
+    let mut row = row()
+        .key("may")
+        .gap(6.0)
+        .center_y()
+        .min_w(0.0)
+        .shrink()
+        .px(6.0);
+    for (at, (words, loud)) in may(&talk.session).into_iter().enumerate() {
+        if at > 0 {
+            row = row.child(text("·").font(style::UI_SMALL).color(p.faint).a11y_hidden());
+        }
+        let ink = if loud { p.warning } else { p.muted };
+        row = row.child(text(words).font(style::UI_SMALL).color(ink).truncate());
+    }
+    vec![row, spacer().key("room").h(28.0).min_w(0.0)]
+}
+
+/// The row under the box: the folder, what runs in the background, the model and the context.
+pub fn place(app: &App, p: &Pal, talk: &Talk) -> El {
+    let small = |words: String, ink: Color| text(words).font(style::UI_SMALL).color(ink).truncate();
+    let mut bar = row()
+        .key("place")
+        .w_full()
+        .px(4.0)
+        .gap(10.0)
+        .center_y()
+        .h(24.0);
+    let place = match app.wide() {
+        true => folder(app, &talk.session.cwd),
+        false => words::name(&talk.session.cwd),
+    };
+    let mut at = row()
+        .gap(4.0)
+        .center_y()
+        .shrink()
+        .min_w(0.0)
+        .child(small(place, p.info));
+    if let Some(branch) = &app.branch {
+        at = at.child(small(format!("on {branch}"), p.muted));
+    }
+    bar = bar.child(at);
+    let behind = talk.feed.background();
+    if !behind.is_empty() && app.stage == Stage::Live {
+        bar = bar.child(running(app, p, behind.len()));
+    }
+    bar = bar.child(spacer()).child(model(app, p, talk));
+    if let Some(share) = talk.context() {
+        let cue = u64::from(talk.session.cue.unwrap_or(85));
+        let ink = match share {
+            95.. => p.danger,
+            share if share >= cue => p.warning,
+            _ => p.muted,
+        };
+        let limit = words::tokens(talk.session.limit.unwrap_or_default());
+        let used = words::tokens(talk.usage.context);
+        let help = format!("{used} of {limit} tokens. Older context is replaced at the limit.");
+        bar = bar.child(
+            small(format!("context {share}%"), ink)
+                .key("context")
+                .help(help),
+        );
+    }
+    bar
+}
+
+fn running(app: &App, p: &Pal, count: usize) -> El {
+    parts::quiet_button(p, "running-button", format!("○ {count} running"))
+        .expanded(app.popup.open_at("running-button"))
+        .menu_button("running-button", |app: &mut App, tx: &mut Tx| {
+            let Some(talk) = &app.talk else { return };
+            let mut menu = Menu::new("Running in the background").above();
+            menu = menu.group("Stop one");
+            for own in talk.feed.background() {
+                let stops = talk.stopping.contains(&own.id);
+                let what = match stops {
+                    true => format!("{} · stopping", own.what),
+                    false => own.what,
+                };
+                menu = menu.item(Item::new(&own.id, what).enabled(!stops));
+            }
+            popup::open(app, menu, "running-button", tx, |app: &mut App, id, tx| {
+                if let Some(id) = id {
+                    app.stop(id);
+                    tx.instant();
+                }
+            });
+        })
+}
+
+/// The model, and how hard it thinks, which can be changed.
+fn model(app: &App, p: &Pal, talk: &Talk) -> El {
+    let name = one_row(&talk.session.model);
+    let said = match &talk.effort {
+        Some(effort) => format!("{name} · {}", one_row(effort)),
+        None => name,
+    };
+    if talk.session.efforts.is_empty() || app.stage != Stage::Live {
+        return text(said)
+            .key("model")
+            .font(style::UI_SMALL)
+            .color(p.muted)
+            .truncate();
+    }
+    parts::quiet_button(p, "effort-button", said)
+        .help("How hard the model thinks")
+        .expanded(app.popup.open_at("effort-button"))
+        .menu_button("effort-button", |app: &mut App, tx: &mut Tx| {
+            let Some(talk) = &app.talk else { return };
+            let mut menu = Menu::new("Effort").above().group("From the next turn on");
+            for (effort, what) in &talk.session.efforts {
+                let chosen = talk.effort.as_ref() == Some(effort);
+                let mut own = Item::new(effort, one_row(effort)).radio(chosen);
+                if !what.is_empty() {
+                    own = own.note(one_row(what));
+                }
+                menu = menu.item(own);
+            }
+            popup::open(app, menu, "effort-button", tx, |app: &mut App, id, tx| {
+                if let Some(id) = id {
+                    app.set_effort(id);
+                    tx.instant();
+                }
+            });
+        })
+}
+
+/// What can be done with the whole session.
+pub fn more(p: &Pal) -> El {
+    parts::icon_button(
+        p,
+        "more-button",
+        "Session menu",
+        &icons::OUTLINE_DOTS,
+        |_, _| {},
+    )
+    .menu_button("more-button", |app: &mut App, tx: &mut Tx| {
+        let live = app.stage == Stage::Live;
+        let idle = live && app.talk.as_ref().is_some_and(|talk| !talk.running());
+        let menu = Menu::new("Session")
+            .item(Item::new("changes", "Changes"))
+            .item(Item::new("compact", "Make room in the context").enabled(idle))
+            .separator()
+            .item(Item::new("copy", "Copy the command that resumes it"))
+            .item(Item::new("leave", "Leave the session").enabled(live));
+        popup::open(app, menu, "more-button", tx, |app: &mut App, id, tx| {
+            match id {
+                Some("changes") => app.toggle_changes(tx),
+                Some("compact") => app.compact(tx),
+                Some("copy") => {
+                    if let Some(talk) = &app.talk {
+                        tx.copy(talk.session.resume());
+                    }
+                }
+                Some("leave") => app.go(Next::Home, tx),
+                _ => {}
+            }
+            tx.instant();
+        });
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_takes_a_guard_away_stands_out() {
+        let of = |sandbox: &str, approvals: &str, network| {
+            let session = Session {
+                sandbox: sandbox.into(),
+                approvals: approvals.into(),
+                network,
+                ..Session::default()
+            };
+            let said = may(&session).into_iter();
+            said.map(|(words, loud)| if loud { words.to_uppercase() } else { words })
+                .collect::<Vec<_>>()
+                .join(" · ")
+        };
+        for (own, said) in [
+            (
+                of("workspace-write", "on-request", false),
+                "edits this folder · asks before more",
+            ),
+            (
+                of("workspace-write", "never", true),
+                "edits this folder · NETWORK ON · never asks",
+            ),
+            (
+                of("danger-full-access", "never", true),
+                "FULL ACCESS · NEVER ASKS",
+            ),
+            (
+                of("danger-full-access", "untrusted", true),
+                "FULL ACCESS · asks first",
+            ),
+            (
+                of("read-only", "on-request", false),
+                "reads only · asks before more",
+            ),
+        ] {
+            assert_eq!(own, said);
+        }
+    }
+}

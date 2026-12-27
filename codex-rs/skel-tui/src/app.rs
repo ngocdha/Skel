@@ -49,6 +49,7 @@ use crate::thought;
 use crate::thought::Thought;
 use crate::tool;
 use crate::tool::Running;
+use crate::tool::Told;
 use crate::wire::Look;
 
 /// How long a first Ctrl+C at the prompt waits for a second.
