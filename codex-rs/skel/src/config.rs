@@ -261,6 +261,16 @@ fn public_base(endpoint: &url::Url, url: &str) -> bool {
         && endpoint.as_str().trim_end_matches('/') == url.trim_end_matches('/')
 }
 
+/// Whether `key` is no other service's: a variable that the provider has to itself.
+fn own_name(key: &str) -> bool {
+    !key.trim().is_empty()
+        && !CREDENTIALS
+            .iter()
+            .any(|other| key.eq_ignore_ascii_case(other))
+}
+
+const KINDS: &str = "A provider's base_url is one of two kinds. A hosted service: HTTPS on a public host name, with an env_key. A server on this device: http://localhost or a loopback address, with a port";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
     OpenAi,
@@ -350,34 +360,50 @@ impl Route {
                 && caps.cyber_access_programs != Some(true),
             "stateless routes do not support hosted search or access programs"
         );
-        if id == "hosted_chat" {
-            let endpoint =
-                codex_http_client::validate_https_endpoint_url(url, "hosted_chat.base_url")
-                    .map_err(anyhow::Error::msg)?;
+        // The first two hosted providers went by these names, each with a variable of that name.
+        let named = match id {
+            "hosted_chat" => Some((WireApi::Chat, HOSTED_CHAT_TOKEN)),
+            "hosted_responses" => Some((WireApi::Responses, HOSTED_RESPONSES_TOKEN)),
+            _ => None,
+        };
+        let self_hosted = if named.is_some() {
+            None
+        } else if loopback(url) {
+            Some(Self::Device(p.wire_api))
+        } else {
+            None
+        };
+        let Some(route) = self_hosted else {
+            // A hosted service is known by its address: HTTPS on a public name. Its key is in a
+            // variable of its own, so that no other service is sent it.
+            let field = format!("{id}.base_url");
+            let endpoint = codex_http_client::validate_https_endpoint_url(url, &field);
+            let endpoint = match (endpoint, named) {
+                (Ok(endpoint), _) => endpoint,
+                (Err(error), Some(_)) => bail!(error),
+                (Err(_), None) => bail!("{KINDS}. {field} is none of them"),
+            };
+            let (wire, shared) = match named {
+                Some((wire, shared)) => (wire, Some(shared)),
+                None => (p.wire_api, None),
+            };
+            let key = p.env_key.as_deref();
             ensure!(
-                p.wire_api == WireApi::Chat
+                p.wire_api == wire
                     && public_base(&endpoint, url)
-                    && p.env_key.as_deref() == Some(HOSTED_CHAT_TOKEN),
-                "hosted_chat requires wire_api = \"chat\", a pinned HTTPS base and env_key = \"{HOSTED_CHAT_TOKEN}\""
+                    && key.is_some_and(|key| Some(key) == shared || own_name(key)),
+                "{} a pinned HTTPS base on a public host name, and an env_key: {}a variable of this service's own, never another service's",
+                match named {
+                    Some(_) => format!("{id} requires wire_api = \"{wire}\","),
+                    None => format!("{id} has the address of a hosted service, which requires"),
+                },
+                shared.map_or(String::new(), |shared| format!("{shared} or "))
             );
-            return Ok(Self::HostedChat);
-        }
-        if id == "hosted_responses" {
-            let endpoint =
-                codex_http_client::validate_https_endpoint_url(url, "hosted_responses.base_url")
-                    .map_err(anyhow::Error::msg)?;
-            ensure!(
-                p.wire_api == WireApi::Responses
-                    && public_base(&endpoint, url)
-                    && p.env_key.as_deref() == Some(HOSTED_RESPONSES_TOKEN),
-                "hosted_responses requires wire_api = \"responses\", a pinned HTTPS base and env_key = \"{HOSTED_RESPONSES_TOKEN}\""
-            );
-            return Ok(Self::CustomResponses);
-        }
-        ensure!(
-            loopback(url),
-            "device providers require an HTTP URL on localhost or a loopback address, with an explicit port. Name a hosted provider hosted_responses or hosted_chat"
-        );
+            return Ok(match wire {
+                WireApi::Chat => Self::HostedChat,
+                WireApi::Responses => Self::CustomResponses,
+            });
+        };
         let model = base
             .model
             .as_deref()
@@ -397,7 +423,7 @@ impl Route {
                 .is_none_or(|key| key == STUDIO_TOKEN || !CREDENTIALS.contains(&key)),
             "env_key names the key of a hosted service. Use a variable of its own for this server"
         );
-        Ok(Self::Device(p.wire_api))
+        Ok(route)
     }
 
     fn disabled_features(self) -> impl Iterator<Item = Feature> {
@@ -1384,6 +1410,38 @@ mod tests {
             },
         );
         assert_eq!(Route::select("hosted_chat", &base)?, Route::HostedChat);
+        // A hosted service is known by its address, under any name, on either wire.
+        for (id, url, wire_api, route) in [
+            (
+                "deepseek",
+                "https://api.deepseek.com",
+                WireApi::Responses,
+                Route::CustomResponses,
+            ),
+            (
+                "openrouter",
+                "https://openrouter.ai/api/v1",
+                WireApi::Chat,
+                Route::HostedChat,
+            ),
+        ] {
+            let provider = ModelProviderInfo {
+                name: id.into(),
+                base_url: Some(url.into()),
+                env_key: Some(format!("{}_API_KEY", id.to_uppercase())),
+                wire_api,
+                ..Default::default()
+            };
+            base.model_providers.insert(id.into(), provider.clone());
+            assert_eq!(Route::select(id, &base)?, route);
+            // The same name on this device is a device server, as before.
+            let here = ModelProviderInfo {
+                base_url: Some("http://127.0.0.1:11434/v1".into()),
+                ..provider
+            };
+            base.model_providers.insert(id.into(), here);
+            assert_eq!(Route::select(id, &base)?, Route::Device(wire_api));
+        }
         // Not every provider serves Chat at /v1.
         for (url, taken) in [
             ("https://openrouter.ai/api/v1", true),
@@ -1484,45 +1542,182 @@ stream_max_retries = 4
 
     #[test]
     fn hosted_responses_pins_https_and_its_own_key() {
-        let select = |base_url: &str, env_key: &str, wire_api| {
+        let select = |id: &str, base_url: &str, env_key: Option<&str>, wire_api| {
             let provider = ModelProviderInfo {
                 name: "hosted".into(),
                 base_url: Some(base_url.into()),
-                env_key: Some(env_key.into()),
+                env_key: env_key.map(str::to_owned),
                 wire_api,
                 ..Default::default()
             };
             let base = ConfigToml {
                 model: Some("fixture".into()),
-                model_providers: [("hosted_responses".into(), provider)].into(),
+                model_providers: [(id.to_owned(), provider)].into(),
                 ..Default::default()
             };
-            Route::select("hosted_responses", &base)
+            Route::select(id, &base)
         };
         let key = super::HOSTED_RESPONSES_TOKEN;
-        for url in [
-            "https://api.deepseek.com",
-            "https://api.deepseek.com/",
-            "https://api.moonshot.ai/v1",
-        ] {
-            assert_eq!(
-                select(url, key, WireApi::Responses).unwrap(),
-                Route::CustomResponses
-            );
-        }
-        for url in [
-            "http://api.deepseek.com",
-            "https://127.0.0.1/v1",
-            "https://localhost/v1",
-            "https://user@api.deepseek.com",
-            "https://api.deepseek.com/v1?key=1",
-            "https://api.deepseek.com/a/../v1",
-        ] {
-            assert!(select(url, key, WireApi::Responses).is_err(), "{url}");
+        // The provider's first name, and one of its own.
+        for id in ["hosted_responses", "deepseek"] {
+            let key = match id {
+                "hosted_responses" => key,
+                _ => "DEEPSEEK_API_KEY",
+            };
+            for url in [
+                "https://api.deepseek.com",
+                "https://api.deepseek.com/",
+                "https://api.moonshot.ai/v1",
+            ] {
+                assert_eq!(
+                    select(id, url, Some(key), WireApi::Responses).unwrap(),
+                    Route::CustomResponses
+                );
+            }
+            for url in [
+                "http://api.deepseek.com",
+                "https://127.0.0.1/v1",
+                "https://localhost/v1",
+                "https://user@api.deepseek.com",
+                "https://api.deepseek.com/v1?key=1",
+                "https://api.deepseek.com/a/../v1",
+                "https://api.deepseek.com/responses",
+                "https://api.deepseek.com:0/v1",
+                "https://API.deepseek.com/v1",
+                "https://api.deepseek.com./v1",
+                "https://api.deepseek.com/v1#x",
+                "https://192.0.2.10/v1",
+                "https://[2001:db8::1]/v1",
+                "https://gpubox:8443/v1",
+                "https://box.localhost/v1",
+                "ftp://api.deepseek.com/v1",
+                "api.deepseek.com/v1",
+            ] {
+                let refused = select(id, url, Some(key), WireApi::Responses);
+                assert!(refused.is_err(), "{id} {url}");
+            }
         }
         let url = "https://api.deepseek.com";
-        assert!(select(url, "OPENAI_API_KEY", WireApi::Responses).is_err());
-        assert!(select(url, key, WireApi::Chat).is_err());
+        assert!(select("hosted_responses", url, Some(key), WireApi::Chat).is_err());
+        // The first name still takes the variable of that name, and any provider takes one of
+        // its own. No provider takes another service's, however it is spelled, or none at all.
+        let own = ["DEEPSEEK_API_KEY", "KIMI_KEY", "my_key"];
+        for id in ["hosted_responses", "deepseek"] {
+            for key in own {
+                assert!(
+                    select(id, url, Some(key), WireApi::Responses).is_ok(),
+                    "{id} {key}"
+                );
+            }
+            let others = super::CREDENTIALS.iter().copied();
+            let others = others.filter(|other| *other != key);
+            for other in others.chain(["openai_api_key", "Anthropic_Api_Key", "", " "]) {
+                let refused = select(id, url, Some(other), WireApi::Responses);
+                let error = refused.expect_err(other).to_string();
+                assert!(error.contains("never another service's"), "{error}");
+            }
+            let error = select(id, url, None, WireApi::Responses).unwrap_err();
+            assert!(error.to_string().contains("an env_key"), "{error}");
+        }
+        assert!(select("hosted_responses", url, Some(key), WireApi::Responses).is_ok());
+        assert!(select("deepseek", url, Some(key), WireApi::Responses).is_err());
+        assert!(select("hosted_chat", url, Some(key), WireApi::Chat).is_err());
+        let chat = super::HOSTED_CHAT_TOKEN;
+        assert_eq!(
+            select("hosted_chat", url, Some(chat), WireApi::Chat).unwrap(),
+            Route::HostedChat
+        );
+        assert_eq!(
+            select("kimi", url, Some("KIMI_KEY"), WireApi::Chat).unwrap(),
+            Route::HostedChat
+        );
+        // An address that is neither kind says what the kinds are.
+        let error = select("gpu", "http://api.deepseek.com/v1", None, WireApi::Chat).unwrap_err();
+        assert!(error.to_string().contains("A hosted service"), "{error}");
+    }
+
+    /// Two services on one wire each read a variable of their own, which no command sees. A
+    /// profile from before, with the first name and its variable, is what it was.
+    #[tokio::test]
+    async fn a_hosted_service_keeps_its_own_key_from_commands() -> anyhow::Result<()> {
+        use codex_protocol::shell_environment::create_env_from_vars;
+        let profile = |id: &str, key: &str, wire: &str| {
+            format!(
+                "model = 'fixture'\nmodel_provider = '{id}'\n[model_providers.{id}]\n\
+                 name = 'fixture'\nbase_url = 'https://{id}.fixture.invalid/v1'\n\
+                 env_key = '{key}'\nwire_api = '{wire}'\n\
+                 [shell_environment_policy]\nignore_default_excludes = true\n\
+                 set = {{ {key} = 'copied', SET = 'kept' }}\n"
+            )
+        };
+        let mut excluded: Vec<Vec<String>> = Vec::new();
+        for (id, key, wire, route) in [
+            (
+                "deepseek",
+                "DEEPSEEK_API_KEY",
+                "responses",
+                ValidatedRoute::CustomResponses,
+            ),
+            ("kimi", "KIMI_API_KEY", "chat", ValidatedRoute::HostedChat),
+            (
+                "hosted_responses",
+                super::HOSTED_RESPONSES_TOKEN,
+                "responses",
+                ValidatedRoute::CustomResponses,
+            ),
+        ] {
+            let temp = tempfile::tempdir()?;
+            let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+            std::fs::write(home.join("test.config.toml"), profile(id, key, wire))?;
+            let config = Box::pin(load(
+                home,
+                "test".parse()?,
+                Arg0DispatchPaths::default(),
+                true,
+                None,
+            ))
+            .await?;
+            let provider = &config.model_provider;
+            assert!(!provider.is_device(), "{id}");
+            assert_eq!(
+                provider.capabilities.and_then(|caps| caps.validated_route),
+                Some(route)
+            );
+            assert_eq!(provider.env_key.as_deref(), Some(key));
+            // What a command is given, of an environment that holds every key.
+            let held = [key, "kimi_api_key", "OPENAI_API_KEY", "OTHER"];
+            let held = held.map(|name| (name.to_string(), "synthetic".to_string()));
+            let shell = &config.permissions.shell_environment_policy;
+            let given = create_env_from_vars(held, shell, None);
+            let mut given: Vec<&str> = given.keys().map(String::as_str).collect();
+            given.sort();
+            // A copy that the profile itself sets goes too, and so does another spelling.
+            let kept: &[&str] = match id {
+                "kimi" => &["OTHER", "SET"],
+                _ => &["OTHER", "SET", "kimi_api_key"],
+            };
+            assert_eq!(given, kept, "{id}");
+            // Only the endpoint of the wire in use can be reached.
+            let policy = &config.application_network_policy;
+            let (taken, other) = match wire {
+                "chat" => ("chat/completions", "responses"),
+                _ => ("responses", "chat/completions"),
+            };
+            let reach = |path: &str| -> anyhow::Result<bool> {
+                let url = format!("https://{id}.fixture.invalid/v1/{path}");
+                Ok(policy.acquire(&url.parse()?).is_ok())
+            };
+            assert!(reach(taken)? && !reach(other)? && !reach("models")?, "{id}");
+            excluded.push(shell.exclude.iter().map(|own| own.pattern()).collect());
+        }
+        // The first name's list is the fixed one, so a session saved under it has the command
+        // environment that it began with.
+        let fixed: Vec<String> = super::CREDENTIALS.map(str::to_owned).into();
+        assert_eq!(excluded[2], fixed);
+        let own = |key: &str| [fixed.clone(), vec![key.to_owned()]].concat();
+        assert_eq!(excluded[0], own("DEEPSEEK_API_KEY"));
+        assert_eq!(excluded[1], own("KIMI_API_KEY"));
+        Ok(())
     }
 
     #[test]

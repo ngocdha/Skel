@@ -25,7 +25,7 @@ from verify_skel_chat import ChatFixture, fixture_tls
 
 TOKEN = "synthetic-deepseek-only"
 HOST = "api.deepseek.com"
-# What `hosted_responses` offers with its defaults. `request_permissions` is
+# What a hosted Responses route offers with its defaults. `request_permissions` is
 # optional and off here.
 TOOLS = {"exec_command", "wait_command", "apply_patch", "read", "checkpoint"}
 # Names that must not reach the model or the disk.
@@ -147,7 +147,7 @@ def prepare(root, server, extra):
         HTTP_PROXY=f"http://127.0.0.1:{server.server_port}",
         ALL_PROXY=f"http://127.0.0.1:{server.server_port}",
         CODEX_CA_CERTIFICATE=str(server.ca),
-        HOSTED_RESPONSES_API_KEY=TOKEN,
+        DEEPSEEK_API_KEY=TOKEN,
         **connect_log_env(root),
     )
     # Loopback must go through the proxy too, so that it is recorded.

@@ -720,6 +720,13 @@ def check_routes(cli, server, proxy):
             'wire_api = "chat"', 'wire_api = "chat"\nenv_key = "HOSTED_CHAT_API_KEY"'
         )
 
+        # A hosted service under a name and a key variable of its own.
+        named = (
+            hosted.replace('"hosted_chat"', '"kimi"')
+            .replace("model_providers.hosted_chat", "model_providers.kimi")
+            .replace("HOSTED_CHAT_API_KEY", "KIMI_API_KEY")
+        )
+
         def run(config, profile="", override=""):
             server.requests.clear()
             server.attempts.clear()
@@ -771,6 +778,33 @@ def check_routes(cli, server, proxy):
                 "",
                 "HOSTED_CHAT_API_KEY",
             ),
+            # Its key is unset here. The other keys in the environment are not taken
+            # for it.
+            (named, "", "", "KIMI_API_KEY"),
+            *[
+                (named.replace("KIMI_API_KEY", key), "", "", "never another service's")
+                for key in ("OPENAI_API_KEY", "HOSTED_CHAT_API_KEY", "openai_api_key")
+            ],
+            (
+                named.replace('env_key = "KIMI_API_KEY"', ""),
+                "",
+                "",
+                "address of a hosted service",
+            ),
+            (named.replace("https://", "http://"), "", "", "is none of them"),
+            (named, 'model_reasoning_effort = "high"', "", "reasoning"),
+            (
+                named,
+                "",
+                '[model_providers.kimi]\nname = "fixture"\nbase_url = "https://other.invalid/v1"\nwire_api = "chat"\nenv_key = "KIMI_API_KEY"',
+                "redirects",
+            ),
+            (
+                named,
+                "",
+                '[model_providers.kimi]\nname = "fixture"\nbase_url = "https://chat.fixture.invalid/v1"\nwire_api = "chat"\nenv_key = "CODEX_API_KEY"',
+                "redirects",
+            ),
             (chat, "[responses]\nprocess_mode = 'streaming'", "", "Responses settings"),
             (chat, "responses.temperature = 0", "", "Responses"),
             (hosted, "responses.temperature = 0", "", "Responses"),
@@ -781,7 +815,14 @@ def check_routes(cli, server, proxy):
             ],
             (base, 'responses.temperature = "0.5"', "", "invalid type"),
             (base.replace('"responses"', '"typo"'), "", "", "typo"),
-            (base.replace(endpoint, "https://api.openai.com/v1"), "", "", "loopback"),
+            # An HTTPS address on a public name is a hosted service, which needs a key
+            # variable.
+            (
+                base.replace(endpoint, "https://api.openai.com/v1"),
+                "",
+                "",
+                "address of a hosted service",
+            ),
             (base.replace("fixture-model", "fixture:cloud"), "", "", "cloud"),
             (base, "[features]\nincremental_tools = true", "", "incremental_tools"),
             (base, "[features]\ncode_mode = true", "", "code_mode"),

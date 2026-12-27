@@ -481,7 +481,7 @@ runs twice and no prompt is sent twice.
   share connections (`ControlPath`) without a `ServerAliveInterval`, Skel logs
   in on its own, since a shared one would not notice a dead network.
 - **Keys.** A command over SSH does not read your interactive shell's files, so
-  `export HOSTED_RESPONSES_API_KEY=…` in `.bashrc` may not count. Put the
+  `export DEEPSEEK_API_KEY=…` in `.bashrc` may not count. Put the
   variable in `SKEL_HOME/.env` there.
 - **Finding Skel.** It is looked for in `PATH`, `~/.local/bin`, `~/.cargo/bin`,
   `/opt/homebrew/bin` and `/usr/local/bin`. Skel is never installed or updated
@@ -1041,10 +1041,16 @@ show how to select the protocol independently of where the model runs.
 | Built-in `openai` | Responses | Experimental, fixtures only since 16 December 2026. Uses the configured credential store in the isolated home, HTTP and eligible WebSockets. |
 | `chatgpt` | Responses | Experimental, fixtures only since 16 December 2026. [ChatGPT subscription](#run-with-chatgpt) with a per-launch spending confirmation and the public OpenAI endpoint. |
 | `claude_code` | Hosted subprocess | Experimental, fixtures only since 16 December 2026. [Claude Code](#use-claude-code) returns a single validated proposal using a Claude plan whose usage credits you checked are off. |
-| `hosted_chat` | Chat | Streams over HTTPS to a pinned domain, at whatever base path the provider has, and `env_key = "HOSTED_CHAT_API_KEY"`. |
-| `hosted_responses` | Responses | Sends full history over HTTPS to one pinned address with `env_key = "HOSTED_RESPONSES_API_KEY"`. See [Use DeepSeek](#use-deepseek). |
+| A hosted service under any name, such as `deepseek` | Responses or Chat | Known by its address: HTTPS on a public host name, at whatever base path the provider has. Skel sends the full history to that one address. `env_key` names a variable of the service's own, such as `DEEPSEEK_API_KEY`. See [Use DeepSeek](#use-deepseek). |
+| `hosted_chat`, `hosted_responses` | Chat, Responses | The first names for a hosted service. They still work, with `HOSTED_CHAT_API_KEY` or `HOSTED_RESPONSES_API_KEY`, or with a variable of the service's own. |
 | Custom loopback provider such as `device_chat` | Chat | Streams text and direct function calls over HTTP without a hosted key. |
 | Custom loopback provider such as `device_responses` | Responses | Sends full history over HTTP with direct tools and local compaction. Studio has its own key as described below. |
+
+Give each hosted service a key variable of its own. Skel refuses a variable
+that belongs to another service, such as `OPENAI_API_KEY`, and no command or
+alert command sees the one you name. Until 27 December 2026 every service on a
+wire read the same variable, so a profile started with another service's key
+still exported sent that key to the wrong company.
 
 Check the subscription profile’s spending controls before inference.
 Other hosted profiles can incur charges.
@@ -1284,7 +1290,7 @@ your prompts and code to DeepSeek and incurs API charges.
 2. In zsh, enter the key without showing it or saving it to history:
 
    ```bash
-   read -s "HOSTED_RESPONSES_API_KEY?DeepSeek API key: " && export HOSTED_RESPONSES_API_KEY
+   read -s "DEEPSEEK_API_KEY?DeepSeek API key: " && export DEEPSEEK_API_KEY
    ```
 
 3. From the project directory, run `skel --profile deepseek`.
@@ -1304,8 +1310,13 @@ in tool results, but no live run has sent one. Skel declares `apply_patch` as a 
 accepted in a live repair on 18 December 2026. `model_reasoning_effort` accepts
 `none`, `low`, `high` or `max` on [DeepSeek](https://api-docs.deepseek.com/guides/thinking_mode/).
 
-The same provider name works for another company's Responses API. Change
-`base_url`, `name` and `model` together. Only DeepSeek's rules have a
+A profile copied before 27 December 2026 names the provider `hosted_responses`
+and the key `HOSTED_RESPONSES_API_KEY`. It works as before, and its sessions
+resume only with those names: a session keeps its provider and its key variable.
+
+Another company's Responses or Chat API takes a profile like this one. Give the
+provider a name, its `base_url`, its `wire_api` and a key variable of its own,
+and change `model`. Only DeepSeek's rules have a
 [fixture](../../scripts/verify_skel_custom_responses.py):
 
 ```bash

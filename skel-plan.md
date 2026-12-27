@@ -2261,6 +2261,11 @@ protocol change or deletion.
 
 **Location and protocol are independent.** Require a named profile on first
 use. Bind the destination and credentials to the selected provider explicitly.
+Since 27 December 2026 a hosted provider is known by its address, HTTPS on a
+public host name, under any name, and reads its key from a variable of its own.
+Until then only `hosted_responses` and `hosted_chat` were hosted, each with one
+fixed variable, so two services on a wire shared it and one's key could reach
+the other. Both names still work.
 Use one loop and one persisted history. Responses owns its native item protocol.
 Chat projects that history to messages at the HTTP boundary. No second agent,
 translation proxy, background router or universal provider framework is needed.
@@ -2270,7 +2275,7 @@ translation proxy, background router or universal provider framework is needed.
 | `hosted` | Built-in `openai` | Responses HTTP or eligible WebSocket | Experimental, fixtures only since 16 December 2026. Existing configured auth. Preserve native behavior on the selected model. |
 | `chatgpt` | Built-in `openai` | Same Responses route as `hosted` | Experimental. [Subscription only](skel-history.md#subscription-only-qualification), fixtures only since 16 December 2026. Separate Skel login and no paid fallback. |
 | `claude` | Pinned `claude_code` | Hosted CLI session, no HTTP client in Skel | Experimental. [Team subscription](docs/skel/README.md#use-claude-code), offline checks only since 16 December 2026. Current verification and no credits. |
-| `hosted-chat` | Custom `hosted_chat` | Chat Completions HTTP with SSE | Provider-specific API key. Test a model with function calling. |
+| `hosted-chat` | Custom `hosted_chat`, or any name at an HTTPS address | Chat Completions HTTP with SSE | Provider-specific API key in a variable of its own. Test a model with function calling. |
 | `device` | Custom `device_chat` | Chat Completions HTTP with SSE | Loopback only, no hosted credentials. Use when a server lacks Responses. |
 | `device-responses` | Custom `device_responses` | Stateless Responses HTTP with SSE | Loopback only, preloaded model with working Responses tool calls. First choice for local servers. |
 

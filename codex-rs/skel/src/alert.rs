@@ -77,15 +77,20 @@ pub(crate) static OWN_KEY: OnceLock<String> = OnceLock::new();
 /// Keeps what gives access to a model, and Skel's home, from a program that is not a tool of the
 /// session's.
 pub fn hide_credentials(command: &mut std::process::Command) {
+    let own = OWN_KEY.get().map(String::as_str);
     for (name, _) in std::env::vars_os() {
-        let mut hidden = CREDENTIALS.iter().chain(&ISOLATION);
-        let own = OWN_KEY
-            .get()
-            .is_some_and(|own| name.eq_ignore_ascii_case(own));
-        if own || hidden.any(|own| name.eq_ignore_ascii_case(own)) {
+        if hidden(&name, own) {
             command.env_remove(name);
         }
     }
+}
+
+/// Whether the variable `name` is kept from such a program. `own` is the session's own key.
+fn hidden(name: &std::ffi::OsStr, own: Option<&str>) -> bool {
+    let fixed = CREDENTIALS.iter().chain(&ISOLATION).copied();
+    fixed
+        .chain(own)
+        .any(|hidden| name.eq_ignore_ascii_case(hidden))
 }
 
 /// The processes of a command that runs. They go with it: at its limit, and as Skel ends.
@@ -131,6 +136,22 @@ mod tests {
         for command in [&[][..], &[""], &["./alert"], &["bin/alert"], &["../alert"]] {
             assert!(of(command).is_err(), "{command:?}");
         }
+    }
+
+    /// A hosted service's key has a name of its own since the service is known by its address.
+    #[test]
+    fn the_sessions_own_key_is_hidden_under_any_name() {
+        let hides = |name: &str, own| hidden(std::ffi::OsStr::new(name), own);
+        let own = Some("DEEPSEEK_API_KEY");
+        for name in ["DEEPSEEK_API_KEY", "deepseek_api_key"] {
+            assert!(hides(name, own), "{name}");
+            assert!(!hides(name, None), "{name}");
+            assert!(!hides(name, Some("KIMI_API_KEY")), "{name}");
+        }
+        for name in ["HOSTED_RESPONSES_API_KEY", "OPENAI_API_KEY", "CODEX_HOME"] {
+            assert!(hides(name, own) && hides(name, None), "{name}");
+        }
+        assert!(!hides("PATH", own));
     }
 
     #[cfg(unix)]
