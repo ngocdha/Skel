@@ -150,7 +150,10 @@ pub fn form(app: &App, p: &Pal) -> El {
         for profile in app.profiles() {
             all = all.child(choice(app, p, profile));
         }
-        column = column.child(col().gap(6.0).child(label(p, "Profile")).child(all));
+        let more = "To add one, put NAME.config.toml in Skel's home, which is ~/.skel unless \
+                    SKEL_HOME says otherwise. docs/skel in Skel's source has examples.";
+        let own = col().gap(6.0).child(label(p, "Profile")).child(all);
+        column = column.child(own.child(quiet(p, more)));
     }
     if let Some(profile) = app.chosen() {
         column = column.children(account(app, p, profile));

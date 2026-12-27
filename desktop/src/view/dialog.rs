@@ -33,28 +33,35 @@ pub fn view(app: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     };
     let k = &kit(p);
     let runs = app.talk.as_ref().is_some_and(|talk| talk.running());
-    let title = if runs {
-        "Stop what Skel is doing?"
-    } else {
-        "Stop what runs in the background?"
+    // It can end while this asks. Leaving stays the person's to say.
+    let works = app.works();
+    let title = match (runs, works, next) {
+        (true, ..) => "Stop what Skel is doing?",
+        (_, true, _) => "Stop what runs in the background?",
+        (.., Next::Quit) => "Skel is done. Close the window?",
+        _ => "Skel is done. Leave this session?",
     };
     let what = match next {
         Next::Quit => "Closing the window stops",
         Next::Home | Next::Open(_) => "Leaving this session stops",
     };
-    let what = format!(
-        "{what} its turn and every command it runs. What was said and done is saved, and you can \
-         go on from there."
-    );
+    let saved = "What was said and done is saved, and you can go on from there.";
+    let what = match works {
+        true => format!("{what} its turn and every command it runs. {saved}"),
+        false => saved.to_owned(),
+    };
     let stay = |app: &mut App, tx: &mut Tx| {
         app.dialog = None;
         tx.instant();
     };
     let next = next.clone();
-    let leave = button("Stop and leave", ButtonVariant::Danger)
-        .on_press(move |app: &mut App, tx: &mut Tx| app.leave(next.clone(), tx))
-        .build(k)
-        .key("leave-stop");
+    let leave = button(
+        if works { "Stop and leave" } else { "Leave" },
+        ButtonVariant::Danger,
+    )
+    .on_press(move |app: &mut App, tx: &mut Tx| app.leave(next.clone(), tx))
+    .build(k)
+    .key("leave-stop");
     let stay_button = button("Stay", ButtonVariant::Ghost)
         .on_press(stay)
         .build(k)

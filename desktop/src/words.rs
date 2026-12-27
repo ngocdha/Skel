@@ -84,6 +84,11 @@ pub fn not_started(why: &str) -> String {
                 it does not go on from there: look at the folder, then start a new session."
             .into();
     }
+    if why.contains("filesystem policy excluding its login") {
+        return "From this folder the profile could read Claude Code's login. Choose a project's \
+                folder, not your home folder. If it is one, let the profile read less."
+            .into();
+    }
     if why.contains("already has an active writer") || why.contains("open elsewhere") {
         return "It is open in another window or terminal. Leave it there first.".into();
     }
@@ -119,6 +124,18 @@ pub fn typed(text: &str, home: Option<&Path>) -> Option<std::path::PathBuf> {
         _ => text.into(),
     };
     path.is_absolute().then_some(path)
+}
+
+/// The command that a message begins with, as `/usage`, which the window has none of. A model
+/// would take it for a message, and go on with whatever came before. A path is no command.
+pub fn command(text: &str) -> Option<&str> {
+    let first = text.split_whitespace().next()?;
+    let name = first.strip_prefix('/')?;
+    let named = name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    (named && !Path::new(first).exists()).then_some(first)
 }
 
 /// How long ago something was, briefly.
@@ -208,6 +225,8 @@ mod tests {
         let own = "Fatal error: cannot safely resume: uncertain tool outcome: inspect the tree";
         assert!(not_started(own).contains("cannot tell what came of that"));
         assert!(not_started("the session is open elsewhere; leave it").contains("another window"));
+        let own = "Claude Code requires a filesystem policy excluding its login in ~/.claude";
+        assert!(not_started(own).contains("Choose a project's folder"));
         assert_eq!(not_started("missing profile x"), "missing profile x");
     }
 
@@ -230,6 +249,23 @@ mod tests {
         assert_eq!(typed("~", None), None);
         assert_eq!(name(Path::new("/a/b")), "b");
         assert_eq!(name(Path::new("/")), "/");
+    }
+
+    #[test]
+    fn a_command_is_told_from_a_path() {
+        for (text, own) in [
+            ("/usage", Some("/usage")),
+            ("/effort high", Some("/effort")),
+            ("/home/you/a.rs has a bug", None),
+            ("/tmp is full", None),
+            ("/ is full", None),
+            ("//usage", None),
+            ("/a.rs", None),
+            ("say /usage", None),
+            ("", None),
+        ] {
+            assert_eq!(command(text), own, "{text}");
+        }
     }
 
     #[test]
