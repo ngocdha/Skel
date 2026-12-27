@@ -248,6 +248,11 @@
     what was asked first, the folder or the profile. Esc empties it. What is written there answers
     no question and is never sent.
   - **Long questions** leave more room for their answers in a low window.
+- **The whole desktop window works without a pointer.** Ctrl+D puts the keys on the changes: arrows
+  go through the lines, `[` and `]` through the files, and Enter writes a comment. Enter starts a
+  session in a new window, Ctrl+O shows thoughts, and the session menu copies the last answer. `?`
+  alone in the message box shows the keys. A question no longer takes the keys from someone who
+  writes a comment, where a typed 1 could allow it.
 - **A desktop window for Linux.** [`skel-desktop`](docs/skel/desktop.md) shows a session in a window:
   chat, commands and diffs, approvals, saved sessions, profiles and how an account stands, in the
   colours and words of the terminal interface. It draws with OpenCode's `session-view` on Rune, in a

@@ -33,6 +33,7 @@ use crate::app::App;
 use crate::app::Known;
 use crate::app::LISTED;
 use crate::app::SIDE;
+use crate::app::saved_key;
 use crate::keys;
 use crate::prefs::Look;
 use crate::words;
@@ -81,7 +82,8 @@ pub fn list(app: &App, p: &Pal) -> El {
         .px(12.0)
         .py(8.0)
         .child(look_button(app, p))
-        .child(spacer());
+        .child(spacer())
+        .child(parts::quiet_button(p, "keys-button", "? keys".into()).on_press(App::ask_keys));
     col()
         .key("side")
         .role("navigation")
@@ -180,7 +182,8 @@ fn body(app: &App, p: &Pal) -> El {
         .as_ref()
         .map(|talk| talk.session.thread_id.as_str());
     let now = u64::try_from(app.now_ms / 1000).unwrap_or_default();
-    let mut rows = col().w_full().px(8.0).gap(2.0).role("list");
+    // One stop for Tab, and the arrows go through them.
+    let mut rows = col().w_full().px(8.0).gap(2.0).role("list").focus_group();
     let mut none = true;
     for saved in home.sessions.iter().filter(|own| wanted(app, own)) {
         rows = rows.child(entry(app, p, saved, open == Some(saved.id.as_str()), now));
@@ -202,8 +205,7 @@ fn body(app: &App, p: &Pal) -> El {
 
 fn entry(app: &App, p: &Pal, saved: &Listed, active: bool, now: u64) -> El {
     let asked = asked(saved);
-    // What was started without a profile's name is for the command line, which asks for consent.
-    let can = saved.profile.is_some() && !saved.busy && !active;
+    let can = app.opens(saved);
     let state = match (&saved.profile, saved.busy && !active) {
         (_, true) => "open elsewhere".to_owned(),
         (None, _) => "opens with skel resume".to_owned(),
@@ -229,7 +231,7 @@ fn entry(app: &App, p: &Pal, saved: &Listed, active: bool, now: u64) -> El {
         )
         .child(text(under).font(style::UI_SMALL).color(p.muted).truncate());
     row()
-        .key(format!("saved-{}", saved.id))
+        .key(saved_key(&saved.id))
         .role("button")
         .label(label)
         .help(folder(app, &saved.folder))

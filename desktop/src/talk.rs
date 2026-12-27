@@ -12,6 +12,7 @@ use skel_events::Finish;
 use skel_events::Piece;
 use skel_events::Request;
 use skel_events::Retry;
+use skel_events::Said;
 use skel_events::Session;
 use skel_events::Tool;
 use skel_events::Usage;
@@ -56,6 +57,8 @@ pub struct Talk {
     pub stopping: Vec<String>,
     /// Warnings of the start that are not in the transcript yet.
     pub notes: Vec<String>,
+    /// The last answer that is whole.
+    pub answer: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -90,7 +93,17 @@ impl Talk {
             unseen: None,
             stopping: vec![],
             notes: vec![],
+            answer: None,
         };
+        talk.answer = talk
+            .session
+            .earlier
+            .iter()
+            .rev()
+            .find_map(|said| match said {
+                Said::Model(text) => Some(text.clone()),
+                Said::Person(_) => None,
+            });
         talk.notes.clone_from(&talk.session.notes);
         // The page of a new session has room for them. In a resumed one they follow what was said.
         if !talk.feed.is_empty() {
@@ -207,7 +220,11 @@ impl Talk {
                     turn.writes |= !text.trim().is_empty();
                 }
             }
-            Event::Answer(_) | Event::Started { .. } => acts = self.release(),
+            Event::Answer(text) => {
+                self.answer = Some(text.clone());
+                acts = self.release();
+            }
+            Event::Started { .. } => acts = self.release(),
             Event::Retrying(retry) => {
                 let wait = retry.wait_ms.and_then(|wait| i64::try_from(wait).ok());
                 let at = wait.map(|wait| now.saturating_add(wait));

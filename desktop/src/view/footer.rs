@@ -257,16 +257,21 @@ pub fn more(p: &Pal) -> El {
     .menu_button("more-button", |app: &mut App, tx: &mut Tx| {
         let live = app.stage == Stage::Live;
         let idle = live && app.talk.as_ref().is_some_and(|talk| !talk.running());
+        let answered = app.talk.as_ref().is_some_and(|talk| talk.answer.is_some());
         let menu = Menu::new("Session")
             .item(Item::new("changes", "Changes"))
             .item(Item::new("compact", "Make room in the context").enabled(idle))
             .separator()
+            .item(Item::new("answer", "Copy the last answer").enabled(answered))
             .item(Item::new("copy", "Copy the command that resumes it"))
+            .item(Item::new("keys", "Keys"))
             .item(Item::new("leave", "Leave the session").enabled(live));
         popup::open(app, menu, "more-button", tx, |app: &mut App, id, tx| {
             match id {
                 Some("changes") => app.toggle_changes(tx),
                 Some("compact") => app.compact(tx),
+                Some("answer") => app.copy_answer(tx),
+                Some("keys") => app.ask_keys(tx),
                 Some("copy") => {
                     if let Some(talk) = &app.talk {
                         tx.copy(talk.session.resume());

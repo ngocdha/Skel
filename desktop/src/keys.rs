@@ -34,7 +34,25 @@ pub const NEW: usize = 0;
 pub const SIDE: usize = 1;
 pub const CHANGES: usize = 2;
 
-pub static ALL: [Shortcut; 8] = [
+/// What the keys do, for whoever asks. The words are those of the terminal where it has the key too.
+pub const TOLD: [(&str, &str); 14] = [
+    ("enter", "send, or tell Skel now"),
+    ("shift+enter", "new line"),
+    ("esc", "stop, close, or say no"),
+    ("↑ ↓", "earlier messages"),
+    ("1 to 4", "answer a question"),
+    ("tab", "go to the next part of the window"),
+    ("ctrl+l", "write a message"),
+    ("ctrl+o", "show thoughts, or fold them"),
+    ("ctrl+d", "changes: ↑ ↓ line, [ ] file, enter comments"),
+    ("ctrl+b", "list of sessions"),
+    ("ctrl+n", "new session"),
+    ("ctrl+= ctrl+-", "larger, smaller"),
+    ("ctrl+0", "normal size"),
+    ("ctrl+q", "quit"),
+];
+
+pub static ALL: [Shortcut; 9] = [
     Shortcut {
         name: "New session",
         keys: LazyLock::new(|| Keybind::new("mod+n")),
@@ -53,7 +71,12 @@ pub static ALL: [Shortcut; 8] = [
     Shortcut {
         name: "Write",
         keys: LazyLock::new(|| Keybind::new("mod+l")),
-        does: App::write,
+        does: App::go_write,
+    },
+    Shortcut {
+        name: "Thoughts",
+        keys: LazyLock::new(|| Keybind::new("mod+o")),
+        does: App::unfold,
     },
     Shortcut {
         name: "Quit",
@@ -81,6 +104,17 @@ pub static ALL: [Shortcut; 8] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_shortcut_is_told() {
+        for own in &ALL {
+            let caps = own.caps().join("+").to_lowercase();
+            let told = TOLD
+                .iter()
+                .any(|(keys, _)| keys.split(' ').any(|key| key == caps));
+            assert!(told, "{} is on {caps}", own.name);
+        }
+    }
 
     #[test]
     fn every_name_stands_for_its_own_keys() {

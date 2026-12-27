@@ -268,7 +268,7 @@ impl Card {
     }
 
     /// Someone still types or clicks, and so did not read this card yet.
-    fn disturbed(&mut self, now: f64) {
+    pub fn disturbed(&mut self, now: f64) {
         self.from = self.from.map(|_| now + QUIET);
     }
 

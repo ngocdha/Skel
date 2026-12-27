@@ -79,6 +79,17 @@ class Person:
         except RuntimeError as error:
             raise RuntimeError(f"{key} did not come: {error}; {self.log()}") from None
 
+    def has_keys(self, key):
+        """It gets the keys, and shows that by a ring, or by its caret where something is written."""
+
+        def found():
+            every = self.w("tree")["tree"]["elements"]
+            return [own for own in every if own["focused"] and own["path"].endswith(key)]
+
+        self.until(found, f"the keys to go to {key}")
+        [own] = found()
+        require(own["focusVisible"] or own["role"] == "textbox", f"nobody sees that {key} has the keys")
+
     def gone(self, timeout=20, **what):
         end = time.monotonic() + timeout
         while self.shown(**what):
@@ -779,7 +790,7 @@ def comments(p):
     p.sees("b.txt")
     for line, words in (("df0.n1", "Say three."), ("df1.n1", "Not this file.")):
         # The button shows under the pointer, and only once that has moved.
-        row = f"zoom/window/changes/#1/changes-view/scroll-scroll-area/scroll/rows/{line}"
+        row = f"zoom/window/changes/changes-lines/changes-view/scroll-scroll-area/scroll/rows/{line}"
         moves = [{"t": at, "type": "move", "key": row} for at in (0, 0.1)]
         p.w("input", paced=True, events=moves)
         p.w.tap(f"{row}/gutter/plus")
@@ -797,6 +808,72 @@ def comments(p):
     said = p.sent("message")[-1]["content"][0]["text"]
     for part in ("a.txt, line 1:", "> two", "Say three.", "b.txt, line 1:", "> new", "Not this file."):
         require(part in said, f"{part!r} is not in {said!r}")
+
+
+def keyboard(p):
+    """One whole task by keys alone: a session, an approval, its change with a comment, and out."""
+    patch = PATCH.replace("+new", "+new\n+newer")
+    p.server.script = [
+        run("echo x > one.txt", "call_1", **ESCALATED),
+        {"patch": patch, "call_id": "call_2"},
+        "Changed.",
+        "I will.",
+    ]
+    p.open()
+
+    def tap(key):
+        raise RuntimeError(f"{key} was tapped")
+
+    p.w.tap = tap
+    # The window is ready for it: Enter takes the folder and the profile as they are.
+    p.has_keys("folder/value/input")
+    p.keys("Enter")
+    p.has_keys("prompt")
+    p.keys("text:change it", "Enter")
+    p.asked()
+    p.has_keys("ask-card")
+    p.picture("keyboard-approval")
+    p.keys("1")
+    p.sees("Changed.")
+    p.gone(text="Working")
+    require(p.made("one.txt") and p.made("b.txt"), "what it did")
+    p.has_keys("prompt")
+    # To the second file, and a comment on both of its lines.
+    p.keys("cmd+d")
+    p.has_keys("changes-lines")
+    p.keys("]", "shift+Down")
+    p.picture("keyboard-changes")
+    p.keys("Enter")
+    p.has_keys("note")
+    p.keys("text:[c] Why two?", "Enter")
+    p.there("note-0")
+    p.has_keys("changes-lines")
+    p.keys("Tab")
+    p.has_keys("note-remove-0")
+    p.keys("Tab")
+    p.has_keys("notes-send")
+    p.keys("Enter")
+    p.sees("I will.")
+    said = p.sent("message")[-1]["content"][0]["text"]
+    require("b.txt, lines 1-2:\n> new\n> newer\n[c] Why two?" in said, f"the comment is {said!r}")
+    p.has_keys("prompt")
+    p.gone(text="Working")
+    # Drawn larger, the changes lie over the message box, which can be reached all the same.
+    p.keys("cmd+=", "cmd+=", "cmd+=")
+    p.has_keys("changes-lines")
+    p.keys("cmd+l")
+    p.gone(key="changes")
+    p.has_keys("prompt")
+    p.keys("cmd+0")
+    # What the keys are is told by one that is typed as any other.
+    p.keys("text:?")
+    p.there("keys")
+    p.picture("keyboard-keys")
+    p.keys("Backspace")
+    p.gone(key="keys")
+    p.keys("cmd+n")
+    p.has_keys("folder/value/input")
+    p.quits(lambda: p.keys("cmd+q"))
 
 
 def alerted(p):
@@ -850,6 +927,7 @@ CASES = {
     "filter": filter_,
     "drafts": drafts,
     "comments": comments,
+    "keyboard": keyboard,
     "alerted": alerted,
     "approvals": approvals,
     "early_keys": early_keys,

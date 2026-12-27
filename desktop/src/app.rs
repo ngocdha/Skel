@@ -25,6 +25,8 @@ use rune::LiveRegion;
 use rune::TextEdit;
 use rune::Tx;
 use rune::Waker;
+use rune_kit::diff::DiffAction;
+use rune_kit::diff::DiffLine;
 use rune_knobs::Knobs;
 use session_view::ViewState;
 use session_view::composer::ComposerHost;
@@ -94,6 +96,8 @@ pub enum Dialog {
     Leave(Next),
     /// The model wrote a link, whose words can name another place than it opens.
     Link(String),
+    /// What the keys do.
+    Keys,
 }
 
 /// What comes after the session that is left.
@@ -175,6 +179,15 @@ pub struct App {
     pub no_command: Option<String>,
     /// The question has the keys.
     pub card_has_keys: bool,
+    /// The lines of the changes have them, or a comment there.
+    pub lines_have_keys: bool,
+    last_line: Option<DiffLine>,
+    /// The person closed the list of keys, and the `?` that showed it is a message.
+    keys_closed: bool,
+    /// The form of a new session has not got the keys yet.
+    arrives: bool,
+    /// Thoughts are shown whole.
+    pub unfolded: bool,
     /// What to do instead, where the person says no to a question.
     pub why: TextEdit,
     pub branch: Option<String>,
@@ -194,6 +207,8 @@ pub struct App {
     focused: bool,
     /// Something lay over the session when it was looked at last.
     covered: bool,
+    /// The window was wide when it was drawn last.
+    was_wide: bool,
     /// The events of a made-up session that are yet to come, and when the next one does.
     coming: VecDeque<skel_events::Event>,
     next_comes: f64,
@@ -256,6 +271,11 @@ impl App {
             too_long: false,
             no_command: None,
             card_has_keys: false,
+            lines_have_keys: false,
+            last_line: None,
+            keys_closed: false,
+            arrives: true,
+            unfolded: false,
             why: TextEdit::new(""),
             branch: None,
             side: None,
@@ -268,6 +288,7 @@ impl App {
             title: String::new(),
             focused: true,
             covered: false,
+            was_wide: true,
             coming: VecDeque::new(),
             next_comes: 0.0,
             counted: None,
@@ -338,9 +359,46 @@ impl App {
     }
 
     pub fn toggle_side(&mut self, tx: &mut Tx) {
-        self.side = Some(!self.side_open());
-        self.settle_filter(tx);
+        let opens = !self.side_open();
+        self.side = Some(opens);
+        // The keys go to what a key opened, and to what lies on top.
+        match opens {
+            true if tx.by_keys() || !self.wide() => self.enter_side(tx.by_keys(), tx),
+            false if tx.by_keys() || !self.wide() => self.leave_side(tx),
+            _ => self.settle_filter(tx),
+        }
         tx.instant();
+    }
+
+    /// Puts the keys in the list of sessions: where it is narrowed, or on the first of them.
+    fn enter_side(&mut self, ring: bool, tx: &mut Tx) {
+        self.edit.focused = false;
+        if self.has_filter() {
+            self.filter.focused = true;
+            return tx.focus_when_shown(FILTER, ring);
+        }
+        let first = match &self.known {
+            Known::Is(home) => home.sessions.iter().find(|own| self.opens(own)),
+            _ => None,
+        };
+        let first = first.map_or("new-session".into(), |own| saved_key(&own.id));
+        tx.focus_when_shown(first, ring);
+    }
+
+    fn leave_side(&mut self, tx: &mut Tx) {
+        self.filter.focused = false;
+        match self.stage {
+            Stage::Live => self.give_back_keys(tx),
+            // The form has them again.
+            _ => self.arrives = true,
+        }
+    }
+
+    /// Whether the list opens `saved`. What was started without a profile's name is for the command
+    /// line, which asks for consent.
+    pub fn opens(&self, saved: &Listed) -> bool {
+        let open = self.talk.as_ref().map(|talk| &talk.session.thread_id);
+        saved.profile.is_some() && !saved.busy && open != Some(&saved.id)
     }
 
     /// Whether the list has a filter: a long one, and any while someone writes there or has. What
@@ -395,6 +453,30 @@ impl App {
             || self.view.diagram.is_open()
             || self.view.media.viewing.is_some()
             || !self.wide() && beside
+    }
+
+    /// Takes away what lies over the session in a narrow window.
+    fn uncover(&mut self) {
+        if !self.wide() {
+            self.changes = false;
+            self.side = self.side.filter(|open| !open);
+        }
+    }
+
+    /// The window was drawn anew. Where the sides begin to lie over the session, or no longer do,
+    /// what had the keys can be covered, or be drawn in another place. Then they go to what lies on
+    /// top, or lay there.
+    pub fn laid_out(&mut self, tx: &mut Tx) {
+        let wide = self.wide();
+        if std::mem::replace(&mut self.was_wide, wide) == wide || tx.focused().is_some() {
+            return tx.live_only();
+        }
+        match () {
+            () if self.side == Some(true) => self.enter_side(true, tx),
+            () if self.changes => self.enter_changes(tx),
+            () => self.leave_side(tx),
+        }
+        tx.instant();
     }
 
     // ---- questions -------------------------------------------------------------------------
@@ -661,6 +743,7 @@ impl App {
     pub fn fresh(&mut self, tx: &mut Tx) {
         self.form.resume = None;
         self.form.confirmed = None;
+        self.filter.focused = false;
         self.go(Next::Home, tx);
     }
 
@@ -673,11 +756,17 @@ impl App {
     /// Leaves what is open for what is `next`, once the person knows what that stops.
     pub fn go(&mut self, next: Next, tx: &mut Tx) {
         if self.works() {
-            self.dialog = Some(Dialog::Leave(next));
+            self.ask_to_leave(next, tx);
         } else {
             self.leave(next, tx);
         }
         tx.instant();
+    }
+
+    fn ask_to_leave(&mut self, next: Next, tx: &mut Tx) {
+        self.dialog = Some(Dialog::Leave(next));
+        // It shows what Enter presses.
+        tx.focus_when_shown("leave-stay", true);
     }
 
     pub fn leave(&mut self, next: Next, tx: &mut Tx) {
@@ -711,8 +800,14 @@ impl App {
                 // Whoever comes back to it may have signed in or out elsewhere.
                 self.standings.clear();
                 self.look();
+                self.arrives = true;
             }
-            Next::Open(open) => self.open(open),
+            Next::Open(open) => {
+                // The button that did it goes, and the one beside it is not meant by the next key.
+                self.form.folder.focused = false;
+                tx.blur();
+                self.open(open);
+            }
             Next::Quit => tx.quit(),
         }
         tx.instant();
@@ -741,6 +836,36 @@ impl App {
         self.drafts.keep(&name, &self.edit.text, keeps);
     }
 
+    /// Puts the keys into the form, once it is there: in the folder, where Enter starts the session,
+    /// or on the box that a session that goes on needs ticked.
+    fn arrive(&mut self, tx: &mut Tx) {
+        if !self.arrives || self.covered() {
+            return;
+        }
+        if self.stage != Stage::Home {
+            self.arrives = false;
+            return;
+        }
+        if !matches!(&self.known, Known::Is(home) if !home.profiles.is_empty()) {
+            return;
+        }
+        // Whoever began to write elsewhere goes on there.
+        if self.filter.focused {
+            self.arrives = false;
+            return;
+        }
+        let key = match self.form.resume {
+            None => "folder/input",
+            // It comes once the account was asked about. A key that is pressed before that keeps the
+            // keys where they are: none that is meant for something else may tick this box.
+            Some(_) => "confirm",
+        };
+        self.arrives = false;
+        self.edit.focused = false;
+        self.form.folder.focused = key == "folder/input";
+        tx.focus_when_shown(key, true);
+    }
+
     /// Nothing of the last session is shown any more.
     fn close(&mut self) {
         if self.talk.is_some() {
@@ -758,6 +883,7 @@ impl App {
         self.name = None;
         self.changes = false;
         self.changes_shown = DiffDocState::new(vec![]);
+        self.last_line = None;
         self.branch = None;
     }
 
@@ -827,26 +953,35 @@ impl App {
             Some(card) => {
                 let said = format!("Skel needs you. {}", card.ask.title);
                 tx.announce(said, LiveRegion::Assertive);
+                let comments = self.comments();
                 // Nothing may lie over it: what is not seen cannot be answered.
-                if !self.wide() {
-                    self.changes = false;
-                    self.side = self.side.filter(|open| !open);
-                }
+                self.uncover();
                 self.filter.focused &= self.has_filter();
                 // Keys go to the card only from someone who is not writing. From anywhere else they do,
                 // so that none is left on an answer to the question before. A number that is
-                // written into the filter is no answer either.
+                // written into the filter or a comment is no answer either, and neither is Enter on
+                // a changed line or a session.
                 let writes = !self.edit.text.is_empty() || self.edit.is_composing();
-                if !(self.edit.focused && writes || self.filter.focused) {
+                if comments && !self.changes {
+                    // The comment is kept. What they write on goes where it is no answer.
+                    self.write(tx);
+                } else if !(self.edit.focused && writes || self.filter.focused || self.beside(tx)) {
                     self.edit.focused = false;
-                    tx.focus_when_shown(CARD, false);
+                    tx.focus_when_shown(CARD, true);
                 }
                 self.watch(tx);
             }
             // Words for the filter are no message, and Enter after them must not send any.
-            None if self.filter.focused && self.has_filter() => {}
+            None if self.filter.focused && self.has_filter() || self.beside(tx) => {}
             None => self.write(tx),
         }
+    }
+
+    /// Whether the person writes a comment, or goes through the changes or the sessions by key,
+    /// beside the session.
+    fn beside(&self, tx: &Tx) -> bool {
+        let there = tx.focus_within("side") || tx.focus_within("changes");
+        self.comments() || self.wide() && there && tx.focus_visible()
     }
 
     /// Waits until the question in front is on the screen. Until then nothing can be meant for it.
@@ -880,20 +1015,41 @@ impl App {
         tx.instant();
     }
 
-    /// Puts the person's keys where they belong now: with a question, or in the message box.
+    /// Puts the person's keys where they belong now: in the changes if they lie over the session, with
+    /// a question, or in the message box.
     fn focus(&mut self, tx: &mut Tx) {
         match self.talk.as_ref().and_then(Talk::front) {
+            _ if !self.wide() && self.changes => self.enter_changes(tx),
             Some(_) if self.edit.text.is_empty() => {
                 self.edit.focused = false;
-                tx.focus_when_shown(CARD, false);
+                tx.focus_when_shown(CARD, true);
             }
             _ => self.write(tx),
         }
     }
 
+    /// The same after a key that was pressed elsewhere. If it is pressed twice, the second one is no
+    /// answer to a question.
+    pub fn give_back_keys(&mut self, tx: &mut Tx) {
+        let now = self.clock;
+        if let Some(card) = self.talk.as_mut().and_then(|talk| talk.cards.front_mut()) {
+            card.disturbed(now);
+            wake(card, tx);
+        }
+        self.focus(tx);
+    }
+
     /// Whether the session is being left, which takes until it is saved.
     pub fn is_leaving(&self) -> bool {
         self.leaving
+    }
+
+    /// Puts the person's keys in the message box, which nothing covers then.
+    pub fn go_write(&mut self, tx: &mut Tx) {
+        self.uncover();
+        self.filter.focused = false;
+        self.write(tx);
+        tx.instant();
     }
 
     /// Puts the person's keys in the message box.
@@ -1112,7 +1268,7 @@ impl App {
         };
         // Whatever had the keys, they are the card's from here on.
         if !own {
-            tx.focus(CARD, false);
+            tx.focus(CARD, true);
         }
         if tx.key_repeat() && !matches!(key, card::Key::Up | card::Key::Down) {
             return true;
@@ -1125,7 +1281,7 @@ impl App {
 
     pub fn say(&mut self, tx: &mut Tx) {
         let text = self.edit.text.trim().to_owned();
-        if text.is_empty() || self.stage != Stage::Live || self.leaving {
+        if text.is_empty() || self.stage != Stage::Live || self.leaving || self.shows_keys() {
             return;
         }
         self.no_command = words::command(&text).map(str::to_owned);
@@ -1162,6 +1318,55 @@ impl App {
         }
         self.history.add(Entry::of(&TextEdit::new(&text)), false);
         self.said(text, tx);
+        // The button that did it is gone.
+        self.give_back_keys(tx);
+    }
+
+    /// Whether the keys are listed over the message box: while `?` is all there is in it, as in the
+    /// terminal. It is typed as any other character, so a message can begin with it.
+    pub fn shows_keys(&self) -> bool {
+        self.edit.text == "?"
+            && !self.keys_closed
+            && self.talk.as_ref().is_some_and(|own| own.front().is_none())
+    }
+
+    /// Reads on in the list of keys, which a low window cuts off.
+    fn page_keys(&self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        let page = match ev.key {
+            Key::PageDown => 1,
+            Key::PageUp => -1,
+            _ => return false,
+        };
+        let shown = self.shows_keys() || self.dialog == Some(Dialog::Keys);
+        if shown {
+            tx.scroll_page(KEYS, page);
+        }
+        shown
+    }
+
+    pub fn ask_keys(&mut self, tx: &mut Tx) {
+        self.dialog = Some(Dialog::Keys);
+        tx.instant();
+    }
+
+    /// Shows thoughts whole, or folds them.
+    pub fn unfold(&mut self, tx: &mut Tx) {
+        self.unfolded = !self.unfolded;
+        let said = if self.unfolded {
+            "Thoughts shown"
+        } else {
+            "Thoughts folded"
+        };
+        tx.announce(said.to_owned(), LiveRegion::Polite);
+        tx.instant();
+    }
+
+    /// The answer as the model wrote it.
+    pub fn copy_answer(&self, tx: &mut Tx) {
+        if let Some(answer) = self.talk.as_ref().and_then(|talk| talk.answer.clone()) {
+            tx.copy(answer);
+            tx.announce("Copied the last answer".to_owned(), LiveRegion::Polite);
+        }
     }
 
     fn said(&mut self, text: String, tx: &mut Tx) {
@@ -1201,7 +1406,14 @@ impl App {
     fn show_changes(&mut self) {
         if let Some(talk) = &self.talk {
             let files = changes::files(&talk.changes, &talk.session.cwd);
+            // The files that were there stay in their places, and so does what is marked in them.
+            let (line, marked) = {
+                let shown = &self.changes_shown.state;
+                (shown.cursor(), shown.selection())
+            };
             self.changes_shown.set_files(files);
+            self.changes_shown.state.set_selection(marked);
+            self.changes_shown.state.set_cursor(line);
         }
     }
 
@@ -1210,17 +1422,64 @@ impl App {
         if self.changes {
             self.show_changes();
         }
-        if !self.wide() {
-            // The keys go to what lies on top.
-            match self.changes {
-                true => {
-                    self.edit.focused = false;
-                    tx.focus_when_shown("changes-close", false);
-                }
-                false => self.focus(tx),
+        // The keys go to what a key opened, and to what lies on top.
+        match self.changes {
+            true if tx.by_keys() => self.enter_changes(tx),
+            true if !self.wide() => {
+                self.edit.focused = false;
+                tx.focus_when_shown("changes-close", false);
+            }
+            false if tx.by_keys() || !self.wide() => self.give_back_keys(tx),
+            _ => {}
+        }
+        tx.instant();
+    }
+
+    /// Puts the keys on the lines of the changes, one of which is marked.
+    pub fn enter_changes(&mut self, tx: &mut Tx) {
+        self.edit.focused = false;
+        self.filter.focused = false;
+        let key = match changes::mark(&mut self.changes_shown.state, self.last_line) {
+            true => LINES,
+            false => "changes-close",
+        };
+        tx.focus_when_shown(key, true);
+    }
+
+    /// The keys come to the lines of the changes, or go. A line is marked only while they are there.
+    pub fn lines_have(&mut self, has: bool, tx: &mut Tx) {
+        self.lines_have_keys = has;
+        let shown = &mut self.changes_shown.state;
+        match has {
+            true => drop(changes::mark(shown, self.last_line)),
+            false => {
+                self.last_line = shown.cursor();
+                shown.set_cursor(None);
             }
         }
         tx.instant();
+    }
+
+    /// A key on the lines of the changes, or on a button of a comment there.
+    pub fn changes_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        match self.changes_shown.state.handle_key(ev, tx) {
+            DiffAction::Handled => {}
+            DiffAction::Select(range) => self.mark_lines(range, tx),
+            DiffAction::Comment(range) => self.comment(range, tx),
+            // It is the no of a question that waits, and closes what lies over the session.
+            _ if ev.key == Key::Escape && self.wide() && !self.is_asked() => self.focus(tx),
+            // There is no file or part of one further on. It is no letter of a message for that.
+            _ if matches!(&ev.key, Key::Text(own) if "[]jk".contains(own.as_str())) => {}
+            _ => return false,
+        }
+        tx.instant();
+        true
+    }
+
+    fn is_asked(&self) -> bool {
+        self.talk
+            .as_ref()
+            .is_some_and(|talk| talk.front().is_some())
     }
 
     pub fn set_look(&mut self, look: Look, tx: &mut Tx) {
@@ -1311,6 +1570,11 @@ impl App {
     }
 }
 
+/// A session in the list.
+pub fn saved_key(id: &str) -> String {
+    format!("saved-{id}")
+}
+
 /// The scrolling part of a question.
 pub fn request_key(id: u64) -> String {
     format!("ask-request-{id}")
@@ -1318,6 +1582,8 @@ pub fn request_key(id: u64) -> String {
 
 /// The keys of elements that others look for.
 pub const FILTER: &str = "filter/input";
+pub const KEYS: &str = "keys-table";
+pub const LINES: &str = "changes-lines";
 pub const CARD: &str = "ask-card";
 pub const WHY: &str = "ask-why";
 
@@ -1375,6 +1641,8 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= opencode_ui::popup::poll(app, tx);
+    app.keys_closed &= app.edit.text == "?";
+    app.arrive(tx);
     session_view::poll(app, now, tx) | changed
 }
 
@@ -1383,7 +1651,7 @@ pub fn on_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if app.dialog.is_some() {
-        return false;
+        return app.page_keys(ev, tx);
     }
     if ev.key == Key::Escape && app.view.diagram.is_open() {
         session_view::diagram::close(app, tx);
@@ -1443,7 +1711,7 @@ fn last_folder(prefs: &Prefs, home: Option<&Path>) -> Option<PathBuf> {
 pub fn on_close(app: &mut App, tx: &mut Tx) -> rune::CloseResponse {
     // Whoever closes it again while it asks means it.
     if app.works() && app.dialog != Some(Dialog::Leave(Next::Quit)) {
-        app.dialog = Some(Dialog::Leave(Next::Quit));
+        app.ask_to_leave(Next::Quit, tx);
         tx.instant();
         return rune::CloseResponse::Defer;
     }
@@ -1521,7 +1789,8 @@ impl session_view::TimelineHost for App {
         let front = self.talk.as_ref()?.front();
         front.map(|_| Waiting::Approval)
     }
-    /// Commands and changes stand open on their own, thoughts are folded, as in the terminal.
+    /// Commands and changes stand open on their own, thoughts are folded, as in the terminal, until
+    /// the person wants to see them.
     fn timeline_detail(&self) -> Detail {
         let of = |placement, expanded| Activity {
             placement,
@@ -1530,7 +1799,7 @@ impl session_view::TimelineHost for App {
         Detail([
             of(Placement::Separate, true),
             of(Placement::Separate, true),
-            of(Placement::Separate, false),
+            of(Placement::Separate, self.unfolded),
             of(Placement::Separate, false),
             of(Placement::Separate, false),
             // Folded together, one that failed would look like the others.
@@ -1616,16 +1885,17 @@ impl ComposerHost for App {
         if self.edit.is_composing() {
             return false;
         }
-        if self.shortcut(ev, tx) {
+        if self.shortcut(ev, tx) || self.page_keys(ev, tx) {
             return true;
         }
         if ev.key == Key::Escape {
-            let asked = self
-                .talk
-                .as_ref()
-                .is_some_and(|talk| talk.front().is_some());
+            let asked = self.is_asked();
             match self.changes && !self.wide() {
                 true => self.toggle_changes(tx),
+                false if self.shows_keys() => {
+                    self.keys_closed = true;
+                    tx.instant();
+                }
                 // It is the no of a question that waits, wherever the keys are.
                 false if asked => drop(self.card_key(ev, tx)),
                 false => self.interrupt(tx),
