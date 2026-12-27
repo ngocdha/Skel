@@ -1100,9 +1100,12 @@ wrong argument or holds a patch that cannot be read, none of the batch runs. The
 model is told why and can send it again, by the
 [group check](#check-a-response-before-acting-on-it) that both APIs share. On
 Chat no argument may be outside the schema, even one that the tool would ignore.
-An unknown name goes back to the server with `_` for each character that Chat
-servers do not take. An `--ephemeral` session has no group check, so there a
-wrong call ends the turn before any call runs. Skel omits `parallel_tool_calls`.
+An unknown name goes back to the server cut to 64 characters, with `_` for each
+one that Chat servers do not take. An `--ephemeral` session has no group check.
+There an unknown tool, an argument outside the schema or an unreadable patch ends
+the turn before any call runs. What only the tool itself finds wrong, such as a
+fraction for a whole number, it answers itself while the other calls run. Skel
+omits `parallel_tool_calls`.
 
 Servers add fields of their own to a stream, and Skel ignores those it does not
 act on. Thinking sent as `delta.reasoning_content` or `delta.reasoning` shows as

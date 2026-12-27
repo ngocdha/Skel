@@ -203,7 +203,8 @@ fn the_offered_schema_has_the_last_word_in_the_group_check() {
         (
             "read",
             r#"{"path":true}"#,
-            "read: an argument has a type or value that this tool does not take",
+            "read: `path` has a type or value that this tool does not take. \
+             Leave out what you do not need",
         ),
     ] {
         // A parser that passes over the fault does not let the call run.

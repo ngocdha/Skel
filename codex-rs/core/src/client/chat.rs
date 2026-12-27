@@ -198,7 +198,23 @@ pub(crate) fn check_chat_call(
         return Ok(());
     }
     check_declared_arguments(spec, arguments)?;
-    refuse("an argument has a type or value that this tool does not take")
+    refuse(&format!(
+        "{} has a type or value that this tool does not take. Leave out what you do not need",
+        misfits(&tool.parameters, arguments).join(", ")
+    ))
+}
+
+/// The declared arguments whose values the schema does not accept.
+fn misfits(schema: &JsonSchema, arguments: &str) -> Vec<String> {
+    let given = serde_json::from_str::<BTreeMap<String, Value>>(arguments).unwrap_or_default();
+    given
+        .iter()
+        .filter(|(name, value)| {
+            let declared = schema.properties.as_ref().and_then(|own| own.get(*name));
+            declared.is_some_and(|declared| !accepts(declared, value))
+        })
+        .map(|(name, _)| format!("`{name}`"))
+        .collect()
 }
 
 /// The items of a complete answer's calls. Core's group check decides whether
