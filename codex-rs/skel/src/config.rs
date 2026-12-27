@@ -77,7 +77,7 @@ pub(crate) const CREDENTIALS: [&str; 10] = [
 /// in a sandbox reads none of it, since its output goes to the model in use and into the saved
 /// session. Commands do read `skel-output`, `shell_snapshots` and `tmp`, and may read the
 /// settings.
-const PRIVATE: [&str; 13] = [
+const PRIVATE: [&str; 14] = [
     ".env",
     "auth.json",
     "chatgpt-auth",
@@ -87,6 +87,7 @@ const PRIVATE: [&str; 13] = [
     "environments.toml",
     "sessions",
     "archived_sessions",
+    "session_index.jsonl",
     "prompts.jsonl",
     "history.jsonl",
     "detached",
@@ -96,17 +97,22 @@ const PRIVATE: [&str; 13] = [
 /// Claude Code's login, from the user's own home. The `claude` profile runs on it.
 const CLAUDE_LOGIN: [&str; 2] = [".claude/.credentials.json", ".claude.json"];
 
-/// The files and folders no sandboxed command reads, as they are now: [`PRIVATE`] and the
-/// databases in each spelling of the home, and Claude Code's login under `user`.
+/// The files and folders no sandboxed command reads, as they are now: [`PRIVATE`], copies of the
+/// key file and the databases in each spelling of the home, and Claude Code's login under `user`.
 pub(crate) fn private_paths(homes: &[PathBuf], user: Option<&Path>) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for home in homes {
         paths.extend(PRIVATE.iter().map(|name| home.join(name)));
-        // Their names change with the version, and each has files beside it.
-        let databases = std::fs::read_dir(home).into_iter().flatten().flatten();
+        // The names of databases change with the version, and each has files beside it. An editor
+        // or a person leaves copies such as `.env~` and `.env.old`.
+        let others = std::fs::read_dir(home).into_iter().flatten().flatten();
         paths.extend(
-            databases
-                .filter(|entry| entry.file_name().to_string_lossy().contains(".sqlite"))
+            others
+                .filter(|entry| {
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    name.contains(".sqlite") || (name.starts_with(".env") && name != ".env")
+                })
                 .map(|entry| entry.path()),
         );
     }
@@ -115,7 +121,7 @@ pub(crate) fn private_paths(homes: &[PathBuf], user: Option<&Path>) -> Vec<PathB
     }
     let claude = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
     if let Some(dir) = claude.filter(|dir| dir.is_absolute()) {
-        paths.push(dir.join(".credentials.json"));
+        paths.extend([".credentials.json", ".claude.json"].map(|name| dir.join(name)));
     }
     paths
 }
@@ -1828,14 +1834,16 @@ base_url = "http://127.0.0.1:9999/v1"
         "skel-output/t/x.txt",
     ];
     /// What only Skel reads there.
-    const UNREADABLE: [&str; 13] = [
+    const UNREADABLE: [&str; 15] = [
         ".env",
+        ".env.old",
         "auth.json",
         "chatgpt-auth",
         "chatgpt-auth/siwc.json",
         ".credentials.json",
         "secrets/gateway_oauth.json",
         "sessions/2026/12/27/x.jsonl",
+        "session_index.jsonl",
         "prompts.jsonl",
         "state_5.sqlite",
         "state_5.sqlite-wal",
