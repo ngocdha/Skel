@@ -57,10 +57,10 @@
 - **Fewer refusals at start and on resume.**
   - **`--profile` is needed only where there is a choice.** Without it Skel takes the profile of the
     session that `resume` goes on with, then `default_profile` under `[skel]` in your own
-    `config.toml`, then the only profile, and prints which and why. The `claude` and `chatgpt`
-    profiles still need their confirmation option on every run, and `--confirm-legacy-route` still
-    needs `--profile`. Over SSH the other machine chooses. `thread.started` of `exec --json` also
-    has the `profile`.
+    `config.toml`, then the only profile, and prints which and why. Every profile whose provider is
+    Claude Code or ChatGPT still needs its confirmation option on every run, and
+    `--confirm-legacy-route` still needs `--profile`. Over SSH the other machine chooses.
+    `thread.started` of `exec --json` also has the `profile`.
   - **`skel resume` alone, without a profile, resumes the session last used in the folder**, or says
     why that one cannot go on.
   - **A session resumes under an approval policy that asks more**, such as `on-request` after
