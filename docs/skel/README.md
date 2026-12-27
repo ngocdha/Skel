@@ -1429,6 +1429,12 @@ a partial fix fails the hidden check and that reference fixes pass. With
 `--binary` it also runs the stale patch through Skel's own `apply_patch`,
 which must refuse it, and a corrected one, which must apply.
 
+A stage that runs out of time is interrupted, not killed, here and in the
+checkpoint runner, and the script prints the counters of its
+`turn.cancelled` record. The [benchmark runner](benchmark.md) builds on
+this task: it adds a spend ceiling, one label per attempt and a read-only
+task.
+
 On 19 December 2026 the live task passed on a debug build of `ee74fe4655`,
 Linux x86-64, SHA-256
 `8badbec9df69063cb891d5bfd239290d3563a69a1791b1a11b3465d5db46e7e2`.
