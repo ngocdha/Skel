@@ -464,6 +464,8 @@ def names(binary, root):
             sessions.append(at_terminal(FLAG, *move))
             sessions[-1].until("NAMED-35", READY)
             sessions[-2].exit(1)
+        # With another profile it is the wrong session, and not the word that is missing.
+        refused("attach, other profile", *move, profile="claude", why="with --profile sonnet")
         # The word is of no use where nothing of Claude's is.
         own.write_text(device)
         refused("a device profile", FLAG, why="is only for a profile")

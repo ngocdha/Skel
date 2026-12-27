@@ -1927,10 +1927,9 @@ by itself. Without the flag, use the offline fixtures below.
 
 Skel requires the original account, organization, policy and model for resume. A session
 goes on after Skel moves to another Claude Code version. Skel stores a fingerprint instead
-of the email and organization ID. Legacy confirmation cannot override this check. Provider keys, proxy
-variables or a changed managed plugin inventory block the run, and the message names the
-variables. Resolve the
-cause before explicitly resuming. No automatic model or credential fallback
+of the email and organization ID. Legacy confirmation cannot override this check. Provider
+keys, proxy variables or a changed managed plugin inventory block the run, and the message
+names the variables. Resolve the cause before explicitly resuming. No automatic model or credential fallback
 is available.
 
 ### Who does what

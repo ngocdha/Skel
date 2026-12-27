@@ -414,12 +414,17 @@ pub async fn attach(home: &Path, thread: ThreadId, visit: Visit) -> anyhow::Resu
     let asked = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
         // Another terminal could lose the session to a visit that is refused here.
         if let Some((stream, own)) = sockets.ask(&thread, Want::Status)? {
-            visit.confirmed.fits(own.provider())?;
-            // To a visit it would only say so.
-            if own.wire != WIRE {
-                let answer = Answer::OtherWire;
+            // What it would only say to the visit. With another profile a confirmation would not
+            // help, so nobody is asked for one.
+            let refusal = match &own {
+                own if own.wire != WIRE => Some(Answer::OtherWire),
+                own if own.profile != visit.profile => Some(Answer::OtherProfile),
+                _ => None,
+            };
+            if let Some(answer) = refusal {
                 return Ok(Some((stream, Reply { answer, ..own })));
             }
+            visit.confirmed.fits(own.provider())?;
         }
         let Some((stream, reply)) = sockets.ask(&thread, Want::Attach(visit))? else {
             return Ok(None);
