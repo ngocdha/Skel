@@ -3,6 +3,7 @@
 //! events can be tried without a window.
 
 use std::collections::VecDeque;
+use std::time::Duration;
 
 use skel_events::Change;
 use skel_events::End;
@@ -10,6 +11,7 @@ use skel_events::Event;
 use skel_events::Finish;
 use skel_events::Piece;
 use skel_events::Request;
+use skel_events::Retry;
 use skel_events::Session;
 use skel_events::Tool;
 use skel_events::Usage;
@@ -46,6 +48,8 @@ pub struct Talk {
     pub changes: Vec<Change>,
     /// A turn runs, since then in milliseconds.
     turn: Option<Turn>,
+    /// The request is sent again, and at that time in milliseconds where the engine says when.
+    retry: Option<(Retry, Option<i64>)>,
     /// How the last turn ended, until the person looks.
     unseen: Option<Attention>,
     /// Background commands that were asked to stop.
@@ -82,6 +86,7 @@ impl Talk {
             held: vec![],
             changes: vec![],
             turn: None,
+            retry: None,
             unseen: None,
             stopping: vec![],
             notes: vec![],
@@ -104,11 +109,19 @@ impl Talk {
         self.turn.is_some()
     }
 
+    /// Why the request is sent again, and how long until then where that is known.
+    pub fn retry(&self, now: i64) -> Option<(&Retry, Option<Duration>)> {
+        let (retry, at) = self.retry.as_ref()?;
+        let left = |at: i64| u64::try_from(at.saturating_sub(now)).unwrap_or(0);
+        Some((retry, at.map(|at| Duration::from_millis(left(at)))))
+    }
+
     /// What the turn does now, in a word or two.
-    pub fn doing(&self) -> Option<&'static str> {
+    pub fn doing(&self, now: i64) -> Option<&'static str> {
         let turn = self.turn?;
         Some(match turn.doing {
             _ if turn.compacts => "Making room",
+            _ if let Some((_, left)) = self.retry(now) => Retry::doing(left),
             Some(doing) => doing,
             None => "Working",
         })
@@ -175,6 +188,13 @@ impl Talk {
         let mut acts = vec![];
         self.tell_notes(now);
         self.does(&event);
+        // Whatever else comes next, it is on its way again or got through.
+        if !matches!(
+            event,
+            Event::Usage(_) | Event::Note(_) | Event::Preview(Piece::Over)
+        ) {
+            self.retry = None;
+        }
         match &event {
             Event::TurnStarted | Event::CompactStarted => {
                 let turn = self.turn.get_or_insert_default();
@@ -187,7 +207,11 @@ impl Talk {
                     turn.writes |= !text.trim().is_empty();
                 }
             }
-            Event::Answer(_) | Event::Started { .. } | Event::Retrying(_) => {
+            Event::Answer(_) | Event::Started { .. } => acts = self.release(),
+            Event::Retrying(retry) => {
+                let wait = retry.wait_ms.and_then(|wait| i64::try_from(wait).ok());
+                let at = wait.map(|wait| now.saturating_add(wait));
+                self.retry = Some((retry.clone(), at));
                 acts = self.release();
             }
             Event::Finished { id, finish } => {
@@ -263,12 +287,13 @@ impl Talk {
                 "exec_command" => Some("Writing a command"),
                 _ => None,
             },
-            Event::Retrying(_) => Some("Trying again"),
             Event::Compacting => Some("Making room"),
             // These say nothing of what the model does.
-            Event::Usage(_) | Event::Note(_) | Event::Output { .. } | Event::Effort(_) => {
-                turn.doing
-            }
+            Event::Usage(_)
+            | Event::Note(_)
+            | Event::Output { .. }
+            | Event::Effort(_)
+            | Event::Retrying(_) => turn.doing,
             _ => None,
         };
     }
@@ -288,6 +313,7 @@ impl Talk {
             acts.push(Act::Asked);
         }
         self.turn = None;
+        self.retry = None;
         for text in unread {
             self.unwait(text);
         }

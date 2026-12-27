@@ -971,7 +971,7 @@ def failed_prompt(cli, server, cwd, env):
             try:
                 os.write(master, (PROMPT + "\n").encode())
                 screen = wait_for_terminal(
-                    proc, master, b"hostile-end", b"Reconnecting"
+                    proc, master, b"hostile-end", b"trying again in "
                 )
                 require(
                     HOSTILE_SHOWN in screen

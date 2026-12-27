@@ -223,7 +223,8 @@ def check(binary, server, root, case, save):
         example = example.replace(KEY, FIRST_KEY)
     (home / "deepseek.config.toml").write_text(
         example.replace('approval_policy = "on-request"', 'approval_policy = "never"')
-        .replace("stream_max_retries = 2", "stream_max_retries = 1")
+        # The provider's table is the last one. One retry keeps the outage case short.
+        + "stream_max_retries = 1\n"
         # These cases check the Phase 4 behavior, which the route no longer defaults to.
         + "\n[features]\nskel_tools = false\nskel_prompt = false\nskel_checkpoint = false\n"
     )

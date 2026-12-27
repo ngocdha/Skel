@@ -6,6 +6,9 @@ use std::time::Duration;
 use std::time::SystemTime;
 use tokio::time::Instant;
 
+/// OpenAI's header for a delay in milliseconds, which other providers send too.
+const RETRY_AFTER_MS: &str = "retry-after-ms";
+
 /// The earliest time a server advised making a follow-up request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RetryAfter(Instant);
@@ -16,9 +19,17 @@ impl RetryAfter {
         Instant::now().checked_add(delay).map(Self)
     }
 
-    /// Reads either nonnegative delay seconds or an HTTP date from `Retry-After`.
+    /// Reads whole milliseconds from `retry-after-ms`, the finer advice where a server sends
+    /// both, or else nonnegative delay seconds or an HTTP date from `Retry-After`.
     pub fn from_headers(headers: &HeaderMap) -> Option<Self> {
-        Self::from_header(headers.get(RETRY_AFTER)?.to_str().ok()?)
+        let millis = headers
+            .get(RETRY_AFTER_MS)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|value| value.parse().ok())
+            .and_then(|millis| Self::from_delay(Duration::from_millis(millis)));
+        millis.or_else(|| Self::from_header(headers.get(RETRY_AFTER)?.to_str().ok()?))
     }
 
     /// Reads a `Retry-After` value, including values carried inside a streamed error.

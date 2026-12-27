@@ -124,6 +124,22 @@
   DeepSeek's trigger of 943,718 tokens costs. The DeepSeek profile has a commented line that
     restores
   244,800.
+- **A busy server no longer ends the turn.** After a 429, a 5xx or an overload that gives no delay,
+  Skel sends the same request again after about 1, 2, 4, 8, 16 and then 30 seconds, within the
+  retry limits: four times by default. A 429 without `Retry-After` used to end the turn at once, and
+  four retries of a 503 took 3 seconds. A used-up quota or balance, a rejected key and a bad request
+  still end it.
+  - **The wait is shown** and counts down in the terminal interface and the window, as in
+    `api.example.com is busy · trying again in 28s (1/4)`. Esc stops it.
+  - **`retry-after-ms` is read** as well as `Retry-After`. If a server asks for more than five
+    minutes, the turn ends at once and says when to try again. A delay of zero or a time that has
+    passed counts as none.
+  - **`--json` says more**: `request.retrying` has `wait_ms`, `attempt` and `limit`, and
+    `turn.failed` has a `cause` and, where the server gave a time, `retry_at`.
+  - **A failed request in `skel exec` or at the plain prompt** is no longer told to the model as an
+    interruption by the user.
+  - The DeepSeek example profile uses the default retry limits, not 2. `skel` and `skel-desktop`
+    have to be of the same version, as the window protocol is now number 2.
 - **A full disk or a cut-off file costs less.**
   - **A session file cut off inside a character**, such as `é`, can be resumed. Skel skips that
     line as it skips any other that was cut off. The bug is

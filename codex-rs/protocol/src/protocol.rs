@@ -2150,6 +2150,11 @@ pub struct ErrorEvent {
     #[schemars(skip)]
     #[ts(skip)]
     pub misalignment: Option<MisalignmentErrorDetails>,
+    /// When the server said to try again, in Unix seconds, where the client passes it on. Skel's
+    /// routes do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number | null", optional)]
+    pub retry_at: Option<i64>,
 }
 
 impl ErrorEvent {
@@ -4018,6 +4023,19 @@ pub struct StreamErrorEvent {
     /// are exhausted).
     #[serde(default)]
     pub additional_details: Option<String>,
+    /// How long the client waits before it sends the request again, in milliseconds, where it
+    /// says so. Skel's routes do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number | null", optional)]
+    pub retry_delay_ms: Option<u64>,
+    /// Which retry of the step this is, counted from one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number | null", optional)]
+    pub retry_attempt: Option<u64>,
+    /// How many retries the step may have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number | null", optional)]
+    pub retry_limit: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, TS)]
@@ -6189,6 +6207,7 @@ mod tests {
             misalignment: None,
             message: "rollback failed".into(),
             codex_error_info: Some(CodexErrorInfo::ThreadRollbackFailed),
+            retry_at: None,
         };
         assert!(!event.affects_turn_status());
     }
@@ -6201,6 +6220,7 @@ mod tests {
             codex_error_info: Some(CodexErrorInfo::ActiveTurnNotSteerable {
                 turn_kind: NonSteerableTurnKind::Review,
             }),
+            retry_at: None,
         };
         assert!(!event.affects_turn_status());
     }
@@ -6211,6 +6231,7 @@ mod tests {
             misalignment: None,
             message: "generic".into(),
             codex_error_info: Some(CodexErrorInfo::Other),
+            retry_at: None,
         };
         assert!(event.affects_turn_status());
     }
@@ -6228,6 +6249,7 @@ mod tests {
                     message: "Sensitive customer steering".to_string(),
                 }),
             }),
+            retry_at: None,
         };
 
         let serialized = serde_json::to_value(&event).expect("serialize error event");
@@ -6808,5 +6830,61 @@ mod tests {
         );
 
         assert_eq!(info.model_context_window, Some(258_400));
+    }
+
+    /// An error written before the time to try again was passed on still parses, and one without
+    /// a time is written as it was.
+    #[test]
+    fn an_error_without_a_time_to_try_again_reads_and_writes_as_before() -> Result<()> {
+        let old = json!({"message": "busy", "codex_error_info": "server_overloaded"});
+        let event: ErrorEvent = serde_json::from_value(old.clone())?;
+        assert_eq!(event.retry_at, None);
+        assert_eq!(serde_json::to_value(&event)?, old);
+        let timed = ErrorEvent {
+            retry_at: Some(1_798_300_000),
+            ..event
+        };
+        let written = serde_json::to_value(&timed)?;
+        assert_eq!(written["retry_at"], json!(1_798_300_000));
+        assert_eq!(serde_json::from_value::<ErrorEvent>(written)?, timed);
+        Ok(())
+    }
+
+    /// A notice written before the wait was passed on still parses, and one without a wait is
+    /// written as it was.
+    #[test]
+    fn a_stream_error_without_a_wait_reads_and_writes_as_before() -> Result<()> {
+        let old = json!({"message": "Reconnecting... 1/5", "additional_details": "reset"});
+        let event: StreamErrorEvent = serde_json::from_value(old.clone())?;
+        assert_eq!(
+            (event.retry_delay_ms, event.retry_attempt, event.retry_limit),
+            (None, None, None)
+        );
+        let mut written = serde_json::to_value(&event)?;
+        assert_eq!(written["codex_error_info"], json!(null));
+        written
+            .as_object_mut()
+            .expect("object")
+            .remove("codex_error_info");
+        assert_eq!(written, old);
+
+        let event = StreamErrorEvent {
+            retry_delay_ms: Some(2_000),
+            retry_attempt: Some(2),
+            retry_limit: Some(4),
+            ..event
+        };
+        let written = serde_json::to_value(&event)?;
+        assert_eq!(
+            (
+                &written["retry_delay_ms"],
+                &written["retry_attempt"],
+                &written["retry_limit"]
+            ),
+            (&json!(2_000), &json!(2), &json!(4))
+        );
+        let read: StreamErrorEvent = serde_json::from_value(written)?;
+        assert_eq!(read.retry_delay_ms, Some(2_000));
+        Ok(())
     }
 }

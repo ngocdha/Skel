@@ -197,6 +197,8 @@ pub struct App {
     /// The events of a made-up session that are yet to come, and when the next one does.
     coming: VecDeque<skel_events::Event>,
     next_comes: f64,
+    /// The seconds that were shown last of the wait for a request that is sent again.
+    counted: Option<u64>,
 }
 
 pub fn now_ms() -> i64 {
@@ -268,6 +270,7 @@ impl App {
             covered: false,
             coming: VecDeque::new(),
             next_comes: 0.0,
+            counted: None,
         }
     }
 
@@ -300,6 +303,22 @@ impl App {
             talk.feed.settle();
         }
         true
+    }
+
+    /// Keeps the seconds going until a request is sent again.
+    fn count_down(&mut self, tx: &mut Tx) -> bool {
+        let left = self
+            .talk
+            .as_ref()
+            .and_then(|talk| talk.retry(self.now_ms)?.1);
+        let left = left.map(|left| u64::try_from(left.as_millis()).unwrap_or(u64::MAX));
+        if let Some(left) = left.filter(|left| *left > 0) {
+            // Until the second that is shown is over.
+            let next = (left - 1) % 1000 + 1;
+            tx.wake_at(self.clock + next as f64 / 1000.0);
+        }
+        let shown = left.map(|left| left.div_ceil(1000));
+        std::mem::replace(&mut self.counted, shown) != shown
     }
 
     pub fn dark(&self, system: bool) -> bool {
@@ -1332,6 +1351,7 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     app.now_ms = now_ms();
     let mut changed = app.hear_desk() | app.hear_engine(tx) | app.come(tx);
     app.settle_filter(tx);
+    changed |= app.count_down(tx);
     // A question that something lay over is read once more when that is gone.
     let covered = app.covered();
     if std::mem::replace(&mut app.covered, covered) != covered {
@@ -1495,7 +1515,7 @@ impl session_view::TimelineHost for App {
     fn working_label_for(&self, _: &str) -> Option<&'static str> {
         let talk = self.talk.as_ref()?;
         // While a question waits, the view says that instead.
-        talk.doing().filter(|_| talk.front().is_none())
+        talk.doing(self.now_ms).filter(|_| talk.front().is_none())
     }
     fn session_waiting(&self, _: &str) -> Option<Waiting> {
         let front = self.talk.as_ref()?.front();

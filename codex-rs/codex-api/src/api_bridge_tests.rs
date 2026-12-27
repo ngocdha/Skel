@@ -1218,6 +1218,54 @@ async fn route_rate_limit_subreason_preserves_the_429_error_and_retry_advice() {
     }
 }
 
+/// The mark is all that changes: the error, its words and its advice stay those of any 429.
+#[test]
+fn a_429_that_names_a_spent_balance_is_marked_and_otherwise_unchanged() {
+    let map_429 = |error: serde_json::Value| {
+        map_api_error(ApiError::Transport(TransportError::Http {
+            status: http::StatusCode::TOO_MANY_REQUESTS,
+            url: None,
+            headers: None,
+            body: Some(serde_json::json!({ "error": error }).to_string()),
+            retry_after: None,
+        }))
+    };
+    let plain = map_429(serde_json::json!({"type": "rate_limit_error", "message": "slow down"}));
+    assert_eq!(plain.subreason(), None);
+    for error in [
+        serde_json::json!({"type": "exceeded_current_quota_error", "message": "m"}),
+        serde_json::json!({"code": "Insufficient_Balance", "message": "m"}),
+        serde_json::json!({"type": "billing_not_active", "message": "m"}),
+        serde_json::json!({"code": "credits_exhausted", "type": "rate_limit_error"}),
+    ] {
+        let marked = map_429(error.clone());
+        assert!(
+            matches!(marked.details(), CodexErrorDetails::RetryLimit(_)),
+            "{error}"
+        );
+        assert_eq!(
+            marked.subreason(),
+            Some(CodexErrorSubreason::BalanceExhausted),
+            "{error}"
+        );
+        assert_eq!(
+            marked.to_error_event(/*message_prefix*/ None),
+            plain.to_error_event(/*message_prefix*/ None)
+        );
+    }
+    // A throttle that has "quota" in its name, a number for a code and words in the message only.
+    for error in [
+        serde_json::json!({"code": "Throttling.AllocationQuota", "message": "m"}),
+        serde_json::json!({"code": 1113, "message": "balance"}),
+        serde_json::json!({"type": "rate_limit_error", "message": "check your billing"}),
+    ] {
+        assert_eq!(map_429(error.clone()).subreason(), None, "{error}");
+    }
+    // OpenAI's own names keep their own error.
+    let spent = map_429(serde_json::json!({"type": "insufficient_quota", "message": "m"}));
+    assert!(matches!(spent.details(), CodexErrorDetails::QuotaExceeded));
+}
+
 #[test]
 fn map_api_error_distinguishes_http_quota_errors_from_rate_limits() {
     use CodexErrorInfo::ApiKeySpendLimitExceeded;

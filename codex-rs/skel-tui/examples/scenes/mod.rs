@@ -12,6 +12,7 @@ use skel_tui::End;
 use skel_tui::Event;
 use skel_tui::Finish;
 use skel_tui::Piece;
+use skel_tui::Retry;
 use skel_tui::Subject;
 use skel_tui::Tool;
 use skel_tui::Usage;
@@ -448,9 +449,13 @@ fn compact<S: Stage>(play: &mut Play<S>) -> Result<(), Over> {
 
 fn error<S: Stage>(play: &mut Play<S>) -> Result<(), Over> {
     play.think("This request is about to fail.")?;
-    play.show(Event::Retrying(
-        "Reconnecting... 1/5: stream disconnected before completion".into(),
-    ));
+    play.show(Event::Retrying(Retry {
+        cause: Cause::NoAnswer,
+        why: "Connection failed".into(),
+        wait_ms: Some(8_000),
+        attempt: Some(1),
+        limit: Some(4),
+    }));
     play.wait(2_000)?;
     play.stage.moment("trying again");
     play.show(Event::Error {

@@ -192,14 +192,16 @@ impl Feed {
                 );
             }
             Event::Compacted { how, summary } => self.compacted(*how, summary.as_deref()),
-            Event::Retrying(why) => {
+            Event::Retrying(retry) => {
                 self.uncounted(false);
                 let id = self.step();
-                let error = json!({"message": printable(why)});
-                let at = self.now;
+                let error = json!({"message": printable(&retry.why)});
+                let wait = i64::try_from(retry.wait_ms.unwrap_or_default());
+                let at = self.now.saturating_add(wait.unwrap_or(i64::MAX));
+                let attempt = retry.attempt.unwrap_or(1);
                 self.put(
                     "session.retry.scheduled",
-                    json!({"assistantMessageID": id, "attempt": 1, "at": at, "error": error}),
+                    json!({"assistantMessageID": id, "attempt": attempt, "at": at, "error": error}),
                 );
             }
             Event::Note(text) => self.note(text),

@@ -2213,6 +2213,7 @@ fn late_turn_complete_with_embedded_error_preserves_active_turn() {
                 misalignment: None,
                 message: "Selected model is at capacity. Please try a different model.".into(),
                 codex_error_info: Some(CodexErrorInfo::PolicyCapacityUnavailable),
+                retry_at: None,
             }),
             completed_at: Some(20),
             duration_ms: Some(10_000),
@@ -2543,6 +2544,7 @@ fn rollback_failed_error_does_not_mark_turn_failed() {
             misalignment: None,
             message: "rollback failed".into(),
             codex_error_info: Some(CodexErrorInfo::ThreadRollbackFailed),
+            retry_at: None,
         }),
     ];
 
@@ -2566,6 +2568,7 @@ fn out_of_turn_error_does_not_create_or_fail_a_turn() {
             misalignment: None,
             message: "request-level failure".into(),
             codex_error_info: Some(CodexErrorInfo::BadRequest),
+            retry_at: None,
         }),
     ];
 
@@ -2610,6 +2613,7 @@ fn error_then_turn_complete_preserves_failed_status() {
             codex_error_info: Some(CodexErrorInfo::ResponseStreamDisconnected {
                 http_status_code: Some(502),
             }),
+            retry_at: None,
         }),
         turn_completed("turn-a"),
     ];
@@ -2661,6 +2665,7 @@ fn turn_complete_with_embedded_error_marks_turn_failed() {
                 misalignment: None,
                 message: "Selected model is at capacity. Please try a different model.".into(),
                 codex_error_info: Some(CodexErrorInfo::ServerOverloaded),
+                retry_at: None,
             }),
             completed_at: Some(20),
             duration_ms: Some(10_000),

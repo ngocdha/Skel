@@ -9,6 +9,7 @@ use crate::Ask;
 use crate::Cause;
 use crate::Change;
 use crate::Edit;
+use crate::Retry;
 use crate::Subject;
 use crate::live;
 use crate::text::Line;
@@ -113,6 +114,15 @@ impl Person {
 
 fn say(text: &str) -> Request {
     Request::Say(text.into())
+}
+
+/// A request that is sent again, of which nothing more is known.
+fn again(why: &str) -> Event {
+    let why = why.into();
+    Event::Retrying(Retry {
+        why,
+        ..Retry::default()
+    })
 }
 
 fn run(id: &str, command: &str) -> Event {
@@ -672,7 +682,7 @@ fn every_size_is_drawn_whole() {
         person.draw();
         person.tell(Event::Text("| a | b |\n|---|---|\n| 1 | 2 |\n\n- x".into()));
         person.tell(run("1", &"word ".repeat(80)));
-        person.tell(Event::Retrying("busy ".repeat(40)));
+        person.tell(again(&"busy ".repeat(40)));
         person.draw();
         person.tell(Event::Preview(Piece::Sent));
         person.tell(thinks("words "));
@@ -1911,6 +1921,67 @@ fn a_word_for_the_person_goes_when_it_is_true_no_more() {
 }
 
 #[test]
+fn a_wait_for_the_server_counts_down_and_says_how_to_stop_it() {
+    let mut person = Person::new();
+    let session = Session::clone(&person.app.session);
+    person.app.session = Arc::new(Session {
+        route: "api.example.com · device".into(),
+        ..session
+    });
+    person.enter("one");
+    let busy = |attempt| {
+        Event::Retrying(Retry {
+            cause: Cause::Busy,
+            why: "unexpected status 503 Service Unavailable".into(),
+            wait_ms: Some(28_000),
+            attempt: Some(attempt),
+            limit: Some(4),
+        })
+    };
+    person.tell(busy(1));
+    let live = person.draw();
+    let line = |live: &str| {
+        let line = live.lines().find(|line| line.contains("is busy"));
+        line.expect("the reason").trim().to_string()
+    };
+    assert_eq!(
+        line(&live),
+        "api.example.com is busy · trying again in 28s (1/4)"
+    );
+    assert!(
+        live.contains("Waiting 0s") && live.contains("esc stop"),
+        "{live}"
+    );
+    person.wait(20_500);
+    let live = person.draw();
+    assert!(line(&live).contains("in 8s (1/4)"), "{live}");
+    // With something in the box the row under it says what enter does, so this one says it.
+    person.hit(KeyCode::Char('x'));
+    assert_eq!(
+        line(&person.draw()),
+        "api.example.com is busy · trying again in 8s (1/4) · esc stops it"
+    );
+    // The time is kept in a window too narrow for all of it.
+    person.app.width = 40;
+    let live = person.draw();
+    assert!(live.contains("… · trying again in 8s (1/4)"), "{live}");
+    person.app.width = 80;
+    // The wait is over, and the answer has yet to come.
+    person.wait(8_000);
+    let live = person.draw();
+    assert!(line(&live).contains("· trying again (1/4)"), "{live}");
+    assert!(live.contains("Trying again 28s"), "{live}");
+    // The next one starts its own count, and Escape ends it.
+    person.tell(busy(2));
+    assert!(line(&person.draw()).contains("in 28s (2/4)"));
+    person.requests();
+    person.hit(KeyCode::Esc);
+    assert_eq!(person.requests(), [Request::Interrupt]);
+    person.tell(ended(End::Stopped));
+    assert!(!person.draw().contains("is busy"));
+}
+
+#[test]
 fn a_tally_counts_what_its_own_turn_did() {
     let mut person = Person::new();
     person.enter("one");
@@ -1923,7 +1994,7 @@ fn a_tally_counts_what_its_own_turn_did() {
     person.tell(ran("1", 3, ""));
     person.tell(ran("2", 0, ""));
     for _ in 0..2 {
-        person.tell(Event::Retrying("no".into()));
+        person.tell(again("no"));
     }
     person.tell(ended(End::Done));
     let all = person.transcript();
@@ -2315,7 +2386,7 @@ fn an_answer_cut_off_stays_and_says_that_it_is_forgotten() {
 
     // One that is sent again is written from its start, so nothing of the first is kept.
     let mut person = begun();
-    person.tell(Event::Retrying("lost".into()));
+    person.tell(again("lost"));
     assert!(!person.draw().contains("It stops"));
     person.tell(Event::Preview(Piece::Sent));
     assert!(person.draw().contains("Trying again"));
@@ -2549,7 +2620,7 @@ fn messages_are_told_in_the_order_they_were_sent() {
     person.tell(writes("It stops at the"));
     person.enter("first");
     assert_eq!(person.requests(), []);
-    person.tell(Event::Retrying("broken".into()));
+    person.tell(again("broken"));
     person.enter("second");
     assert_eq!(person.requests(), [say("first"), say("second")]);
 
@@ -2833,7 +2904,7 @@ fn hostile_turn() -> Vec<Event> {
             text: text(),
             why: text(),
         },
-        Event::Retrying(text()),
+        again(&text()),
         Event::Note(text()),
         Event::Effort(text()),
         Event::Warning(text()),

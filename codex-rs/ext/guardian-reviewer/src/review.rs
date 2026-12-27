@@ -358,6 +358,7 @@ impl<H: ReviewHost> SynchronousApprovalReviewer for ReviewRequest<'_, H> {
                                     message,
                                     codex_error_info: Some(CodexErrorInfo::TooManyDenials),
                                     misalignment: None,
+                                    retry_at: None,
                                 },
                             )
                             .await;

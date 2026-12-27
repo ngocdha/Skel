@@ -71,6 +71,8 @@ HTTP_ERRORS = {
     "redirect": 307,
     "unavailable": 503,
     "rate-limited": 429,
+    "spent": 429,
+    "long-wait": 429,
 }
 CASES = (
     "shell",
@@ -82,9 +84,20 @@ CASES = (
     *FAILURES,
     *HTTP_ERRORS,
     "no-headers",
+    "busy-once",
+    "failed-once",
 )
 WIDE_LETTERS = "ABCDEFGH"
 RETRIED = ("unavailable", "rate-limited", "no-headers")
+# What `turn.failed` says of the kind of failure.
+CAUSES = {
+    "unauthorized": "key",
+    "unavailable": "busy",
+    "rate-limited": "busy",
+    "long-wait": "busy",
+    "spent": "spent",
+    "failed-once": "spent",
+}
 HOST = "chat.fixture.invalid"
 TOKEN = "synthetic-hosted-chat-token"
 DONE = b"data: [DONE]\n\n"
@@ -331,15 +344,25 @@ class ChatFixture(BaseHTTPRequestHandler):
             self.connection.settimeout(26)
             self.connection.recv(1)
             return
-        if server.case in HTTP_ERRORS:
-            self.send_response(HTTP_ERRORS[server.case])
+        # One 429, then an answer: a rate limit without advice, or an empty balance.
+        once = server.case in ("busy-once", "failed-once") and len(server.requests) == 1
+        if server.case in HTTP_ERRORS or once:
+            self.send_response(429 if once else HTTP_ERRORS[server.case])
             if server.case == "redirect":
                 self.send_header("Location", "/v1/chat/completions")
             if server.case == "rate-limited":
                 self.send_header("Retry-After", "1")
+            if server.case == "long-wait":
+                self.send_header("Retry-After", "3600")
             self.send_header("Content-Type", "application/json")
+            error = {"message": server.case}
+            if server.case in ("spent", "failed-once"):
+                # Moonshot's name for an empty balance. Waiting does not refill it.
+                # The length lets the body be read whole through the TLS tunnel too.
+                error["type"] = "exceeded_current_quota_error"
+                self.send_header("Content-Length", str(len(encode({"error": error}))))
             self.end_headers()
-            self.wfile.write(encode({"error": {"message": server.case}}))
+            self.wfile.write(encode({"error": error}))
             return
         if server.case in ("compact", "compact-thinking"):
             # Count two bytes per token and, like llama.cpp, report it only on request.
@@ -620,7 +643,7 @@ def check(cli, server, case, root):
         config = config.replace("max_retries = 0", "max_retries = 2")
     if case == "no-headers":
         config += "stream_idle_timeout_ms = 1000\n"
-    if case in HTTP_ERRORS or case == "no-headers":
+    if case in HTTP_ERRORS or case in ("no-headers", "busy-once", "failed-once"):
         config = config.replace("request_max_retries = 0", "request_max_retries = 1")
         config = config.replace("stream_max_retries = 0", "stream_max_retries = 3")
     if case in ("patch", "invalid-patch", "read"):
@@ -712,7 +735,9 @@ def check(cli, server, case, root):
             )
             return None
         if not resume and (
-            case in FAILURES or case in HTTP_ERRORS or case == "no-headers"
+            case in FAILURES
+            or case in HTTP_ERRORS
+            or case in ("no-headers", "failed-once")
         ):
             require(
                 proc.returncode != 0
@@ -723,6 +748,16 @@ def check(cli, server, case, root):
                     {"command.started", "patch.finished", "message", "turn.completed"}
                 ),
                 "unsafe batch",
+                detail,
+            )
+            failed = events[-1]["data"]
+            if case in CAUSES:
+                require(failed["cause"] == CAUSES[case], "cause", detail)
+            waits = [e["data"] for e in events if e["type"] == "request.retrying"]
+            require(
+                len(waits) == int(case in RETRIED)
+                and all((w["attempt"], w["limit"]) == (1, 1) for w in waits),
+                "retry record",
                 detail,
             )
             if case in FAILURES:
@@ -738,11 +773,28 @@ def check(cli, server, case, root):
                     return events[0]["data"]["thread_id"]
             if case == "rate-limited":
                 require(
-                    server.arrivals[1] - server.arrivals[0] >= 1,
+                    server.arrivals[1] - server.arrivals[0] >= 1
+                    and 0 < waits[0]["wait_ms"] <= 1000,
                     "ignored Retry-After",
                     detail,
                 )
-            return None
+            if case == "long-wait":
+                # More than five minutes is not slept. The caller learns when to come back.
+                require(
+                    3500 < failed["retry_at"] - time.time() <= 3601
+                    and ". Try again at 2" in failed["message"]
+                    and "retry limit" not in failed["message"],
+                    "long wait",
+                    detail,
+                )
+            if case == "unavailable":
+                # No advice: the first wait is about a second, not the stock 0.2.
+                require(
+                    0.9 <= server.arrivals[1] - server.arrivals[0] < 3,
+                    "wait for a busy server",
+                    f"{server.arrivals[1] - server.arrivals[0]:.2f} s: {detail}",
+                )
+            return events[0]["data"]["thread_id"] if case == "failed-once" else None
         require(
             proc.returncode == 0
             and kinds[-1] == "turn.completed"
@@ -752,7 +804,17 @@ def check(cli, server, case, root):
             "completion",
             detail,
         )
-        commands = 0 if resume or case in ("patch", "read") else len(calls_for(case))
+        if case == "busy-once":
+            require(
+                len(server.requests) == 2
+                and server.requests[0] == server.requests[1]
+                and kinds.count("request.retrying") == 1
+                and 0.9 <= server.arrivals[1] - server.arrivals[0] < 3,
+                "a 429 without Retry-After was not tried again after a second",
+                detail,
+            )
+        quiet = resume or case in ("patch", "read", "busy-once")
+        commands = 0 if quiet else len(calls_for(case))
         # A sandbox denial can reach the model without terminal command events.
         if denied and not resume:
             commands = kinds.count("command.started")
@@ -770,6 +832,9 @@ def check(cli, server, case, root):
             require(
                 (result["exit_code"] == 0) == fixed, "inspection permission", detail
             )
+        if case == "busy-once":
+            # The answer had no call, so there is no history to compare.
+            return None
         return events[0]["data"]["thread_id"]
 
     thread = run()
@@ -792,6 +857,21 @@ def check(cli, server, case, root):
         )
         (path,) = (home / "sessions").rglob("*.jsonl")
         check_no_calls(path)
+        verify(cwd, before, fixed)
+        return
+    if case == "failed-once":
+        # The server refused. The model must not hear that the person stopped the turn.
+        require(
+            run(thread) == thread and len(server.requests) == 2, "resume", case
+        )
+        (path,) = (home / "sessions").rglob("*.jsonl")
+        said = [m for m in server.requests[-1]["messages"] if m["role"] == "user"]
+        require(
+            "turn_aborted" not in path.read_text() + str(server.requests)
+            and any(PROMPT in str(m["content"]) for m in said),
+            "a failed request was told as an interruption",
+            str(said)[:900],
+        )
         verify(cwd, before, fixed)
         return
     if thread is None:

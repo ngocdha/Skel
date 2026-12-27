@@ -6587,6 +6587,9 @@ impl Session {
             message: message.into(),
             codex_error_info: Some(codex_error_info),
             additional_details: Some(additional_details),
+            retry_delay_ms: None,
+            retry_attempt: None,
+            retry_limit: None,
         });
         self.send_event(turn_context, event).await;
     }

@@ -758,3 +758,29 @@ fn usage_limit_reached_with_promo_message() {
         assert_eq!(err.to_string(), expected);
     });
 }
+
+#[test]
+fn a_status_without_a_standard_name_is_its_number() {
+    let overloaded = StatusCode::from_u16(529).expect("status");
+    assert_eq!(status_words(overloaded), "529");
+    assert_eq!(
+        status_words(StatusCode::SERVICE_UNAVAILABLE),
+        "503 Service Unavailable"
+    );
+    let err = UnexpectedResponseError {
+        status: overloaded,
+        body: r#"{"error":{"message":"Overloaded"}}"#.to_string(),
+        user_message: None,
+        url: None,
+        cf_ray: None,
+        request_id: None,
+        identity_authorization_error: None,
+        identity_error_code: None,
+    };
+    assert_eq!(err.to_string(), "unexpected status 529: Overloaded");
+    let limit = RetryLimitReachedError {
+        status: overloaded,
+        request_id: None,
+    };
+    assert_eq!(limit.to_string(), "exceeded retry limit, last status: 529");
+}
