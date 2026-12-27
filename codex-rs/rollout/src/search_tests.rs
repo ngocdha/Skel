@@ -42,6 +42,70 @@ async fn plain_snippets_compile_once_and_match_decoded_text_across_files() -> io
     Ok(())
 }
 
+/// What the harness writes with the user's role is in every thread, and nobody said it.
+#[tokio::test]
+async fn harness_context_with_the_user_role_is_not_what_was_said() -> io::Result<()> {
+    let root = TempDir::new()?;
+    let message = |parts: &[&str], sources: Option<serde_json::Value>| {
+        let content: Vec<_> = parts
+            .iter()
+            .map(|text| serde_json::json!({ "type": "input_text", "text": text }))
+            .collect();
+        let mut payload =
+            serde_json::json!({ "type": "message", "role": "user", "content": content });
+        if let Some(sources) = sources {
+            payload["internal_chat_message_metadata_passthrough"] =
+                serde_json::json!({ "content_item_metadata": sources });
+        }
+        serde_json::json!({
+            "timestamp": "2025-01-01T00:00:00Z",
+            "type": "response_item",
+            "payload": payload,
+        })
+        .to_string()
+    };
+    let agents =
+        "# AGENTS.md instructions for /work\n\n<INSTRUCTIONS>\nKeep the needle.\n</INSTRUCTIONS>";
+    let context = "<environment_context>\n  <cwd>/needle</cwd>\n</environment_context>";
+    let harness = [
+        message(
+            &[agents, context],
+            Some(serde_json::json!([
+                { "provenance": { "type": "agents_md" } },
+                { "provenance": { "type": "harness", "hook": false } },
+            ])),
+        ),
+        // History from before a part said where it came from.
+        message(&[agents, context], /*sources*/ None),
+        message(&[context], Some(serde_json::json!([{}]))),
+    ]
+    .join("\n");
+    let only_harness = root.path().join("harness.jsonl");
+    std::fs::write(&only_harness, &harness)?;
+    let mut matcher = RolloutSnippetMatcher::new("needle");
+    assert_eq!(matcher.first_match(&only_harness).await?, None);
+
+    for (name, said) in [
+        (
+            "said.jsonl",
+            message(
+                &["find the needle"],
+                Some(serde_json::json!([{ "provenance": { "type": "user" } }])),
+            ),
+        ),
+        ("old.jsonl", message(&["find the needle"], /*sources*/ None)),
+    ] {
+        let path = root.path().join(name);
+        std::fs::write(&path, format!("{harness}\n{said}"))?;
+        assert_eq!(
+            matcher.first_match(&path).await?,
+            Some("find the needle".to_string()),
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn compressed_search_preserves_error_handling() -> io::Result<()> {
     let root = TempDir::new()?;
@@ -139,6 +203,27 @@ printf '%s\0001\n' "$root/second.jsonl"
 "#,
         )?;
         Ok(rg)
+    }
+
+    /// A person's ripgrep configuration can colour the paths, leave large files out or add
+    /// lines around a match. The search would read that as no match, or fail.
+    #[tokio::test]
+    async fn ripgrep_runs_without_the_persons_configuration() -> anyhow::Result<()> {
+        let home = TempDir::new()?;
+        let root = home.path().join(SESSIONS_SUBDIR);
+        std::fs::create_dir(&root)?;
+        let rg = home.path().join("told-rg");
+        codex_utils_cargo_bin::write_executable(
+            &rg,
+            r#"#!/bin/sh
+for root do :; done
+printf '%s\n' "$@" > "$root/told"
+"#,
+        )?;
+        search_rollout_matches(&rg, home.path(), /*archived*/ false, "needle").await?;
+        let told = std::fs::read_to_string(root.join("told"))?;
+        assert!(told.lines().any(|word| word == "--no-config"), "{told}");
+        Ok(())
     }
 
     /// A path discovered by ripgrep reaches the consumer while the child is still running.

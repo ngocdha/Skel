@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use codex_protocol::models::ContentItem;
+use codex_protocol::models::ContentItemProvenance;
 use codex_protocol::models::ResponseItem;
+use codex_protocol::protocol::ENVIRONMENT_CONTEXT_OPEN_TAG;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::strip_user_message_prefix;
 use futures::FutureExt;
@@ -135,6 +137,9 @@ async fn ripgrep_rollout_paths(
     let mut command = Command::from(codex_utils_process::background_command(rg_command));
     // A NUL-only file listing does not flush through ripgrep's line buffer. A one-match
     // count adds a newline after each NUL-delimited path and still stops at the first hit.
+    // The person's own configuration is for their searches: it can colour the paths, leave large
+    // files out or add lines around a match, none of which this reader expects.
+    command.arg("--no-config");
     command.args(["--count", "--max-count", "1", "--null"]);
     if progress.is_some() {
         command.arg("--line-buffered");
@@ -346,12 +351,29 @@ fn conversation_text_from_item(item: &RolloutItem) -> Option<String> {
             }
         }
         RolloutItem::ResponseItem(ResponseItemEnvelope {
-            item: ResponseItem::Message { role, content, .. },
+            item:
+                ResponseItem::Message {
+                    role,
+                    content,
+                    internal_chat_message_metadata_passthrough: metadata,
+                    ..
+                },
             ..
         }) => {
+            // The harness also writes with the user's role: the folder, the shell, AGENTS.md.
+            // Nobody said that, and every thread has it.
+            let sources = metadata
+                .as_ref()
+                .and_then(|metadata| metadata.content_item_metadata.as_deref())
+                .filter(|sources| sources.len() == content.len());
             let text = content
                 .iter()
-                .filter_map(content_item_text)
+                .enumerate()
+                .filter(|(at, item)| {
+                    role != "user"
+                        || said_by_user(sources.map(|sources| &sources[*at].provenance), item)
+                })
+                .filter_map(|(_, item)| content_item_text(item))
                 .collect::<Vec<_>>()
                 .join(" ");
             if text.trim().is_empty() || (role != "user" && role != "assistant") {
@@ -373,6 +395,23 @@ fn conversation_text_from_item(item: &RolloutItem) -> Option<String> {
         | RolloutItem::SecurityRiskScore(_)
         | RolloutItem::TokenUsageRecord(_)
         | RolloutItem::WorldState(_) => None,
+    }
+}
+
+/// Whether a part of a message with the user's role is what the user wrote.
+fn said_by_user(provenance: Option<&ContentItemProvenance>, item: &ContentItem) -> bool {
+    match provenance {
+        Some(ContentItemProvenance::User) => true,
+        // History from before parts said where they came from: the harness's are known by how
+        // they begin.
+        Some(ContentItemProvenance::Unknown) | None => {
+            !content_item_text(item).is_some_and(|text| {
+                let text = text.trim_start();
+                text.starts_with(ENVIRONMENT_CONTEXT_OPEN_TAG)
+                    || text.starts_with("# AGENTS.md instructions")
+            })
+        }
+        Some(_) => false,
     }
 }
 
