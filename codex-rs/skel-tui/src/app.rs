@@ -1165,6 +1165,7 @@ impl App {
         self.resized(look.size);
         self.panels.store(look.paint.panels(), Ordering::Relaxed);
         self.shift_enter.store(look.shift_enter, Ordering::Relaxed);
+        self.composer.joins = look.joins;
         self.watch.focused = None;
         self.away = false;
         if self.approvals.is_empty() && !look.typed.is_empty() {

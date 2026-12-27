@@ -622,3 +622,28 @@ fn recall_undo_and_files_keep_characters_whole() {
     composer.key(key(KeyCode::Delete));
     assert_eq!(composer.text(), format!("see @vi{LETTER}.md"));
 }
+
+#[test]
+fn the_cursor_is_after_a_joined_emoji_as_the_terminal_draws_it() {
+    let column = |text: &str, joins, width| {
+        let mut composer = Composer {
+            joins,
+            ..Composer::default()
+        };
+        composer.paste(text);
+        shown(&composer, width).1
+    };
+    for (text, apart, joined) in [
+        (FAMILY, 8, 4),
+        ("\u{1f44d}\u{1f3fd}", 6, 4),
+        (FLAG, 4, 4),
+        (LETTER, 3, 3),
+        ("\u{65e5}\u{672c}", 6, 6),
+    ] {
+        assert_eq!(column(text, false, 20), (0, apart), "{text}");
+        assert_eq!(column(text, true, 20), (0, joined), "{text}");
+    }
+    // Three of them are six columns in a row of eight, and four fill it.
+    assert_eq!(column(&FAMILY.repeat(3), true, 10), (0, 8));
+    assert_eq!(column(&FAMILY.repeat(4), true, 10), (1, 2));
+}

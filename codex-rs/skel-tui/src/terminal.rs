@@ -105,6 +105,8 @@ pub(crate) struct Ground {
     pub(crate) typed: String,
     /// It reports keys as [`ENTER`] asked, and so tells Shift+Enter from Enter.
     pub(crate) shift_enter: bool,
+    /// It draws an emoji made of others as one sign.
+    pub(crate) joins: bool,
     /// It said its name, which it says last.
     pub(crate) answered: bool,
 }
@@ -114,13 +116,27 @@ pub(crate) struct Ground {
 #[cfg(unix)]
 const ANSWERS: Duration = Duration::from_millis(600);
 
-/// Asks the terminal, in raw mode and before the keys are read, for its background (OSC 11) and
-/// for how it reports keys, then for its name, which ends the wait where it knows neither.
+/// What asks the terminal for its background (OSC 11), for how it reports keys, whether it draws an
+/// emoji made of others as one (mode 2027), and then for its name, which ends the wait where it
+/// knows none of these. The name is asked last for a late answer too: crossterm lets go of all of
+/// these replies, but of the one about the mode only once the name follows. Terminal.app draws the
+/// end of that question, so it is not asked there.
+#[cfg(unix)]
+fn question(program: Option<&str>) -> String {
+    let joins = match program {
+        Some("Apple_Terminal") => "",
+        _ => "\x1b[?2027$p",
+    };
+    format!("\x1b]11;?\x1b\\\x1b[?u{joins}\x1b[c")
+}
+
+/// Asks the terminal, in raw mode and before the keys are read, what it is like.
 #[cfg(unix)]
 pub(crate) fn ground() -> Ground {
     let mut out = io::stdout();
+    let program = std::env::var("TERM_PROGRAM").ok();
     let asked = out
-        .write_all(b"\x1b]11;?\x1b\\\x1b[?u\x1b[c")
+        .write_all(question(program.as_deref()).as_bytes())
         .and_then(|()| out.flush());
     if asked.is_err() {
         return Ground::default();
@@ -160,7 +176,7 @@ pub(crate) fn ground() -> Ground {
 const REPLY: &[u8] = b"\x1b[?";
 
 /// Where the reply that ends in `end` is in `got`, with only numbers before that: the terminal's
-/// name ends in `c`, and how it reports keys in `u`.
+/// name ends in `c`, how it reports keys in `u`, and how a mode is set in `$y`.
 #[cfg(unix)]
 fn reply(got: &[u8], end: &[u8]) -> Option<std::ops::Range<usize>> {
     (0..got.len()).find_map(|start| {
@@ -190,6 +206,9 @@ fn answered(got: &[u8]) -> Ground {
     let shift_enter = taken(&mut rest, b"u")
         .and_then(|flags| flags.parse::<u32>().ok())
         .is_some_and(|flags| flags & 1 == 1);
+    // Set, now or always. One that is not set, or not known, leaves each part as wide as it is.
+    let mode = taken(&mut rest, b"$y");
+    let joins = matches!(mode.as_deref(), Some("2027;1" | "2027;3"));
     let (mut light, mut colour) = (None, None);
     let open = b"\x1b]11;";
     if let Some(start) = rest.windows(open.len()).position(|five| five == open) {
@@ -214,6 +233,7 @@ fn answered(got: &[u8]) -> Ground {
         colour,
         typed,
         shift_enter,
+        joins,
         answered,
     }
 }
@@ -735,6 +755,42 @@ mod tests {
         let all = ground(all);
         assert_eq!((all.light, all.typed.as_str()), (Some(true), "abcd"));
         assert!(all.shift_enter && all.answered);
+    }
+
+    #[test]
+    fn emoji_are_joined_only_where_the_terminal_says_so() {
+        let joins = |got: &str| answered(got.as_bytes()).joins;
+        assert!(joins("\x1b[?2027;1$y\x1b[?62;c") && joins("\x1b[?2027;3$y\x1b[?62;c"));
+        // Not known, not set, never set, another mode, cut short, and no answer.
+        for not in [
+            "2027;0$y", "2027;2$y", "2027;4$y", "2026;1$y", "2027;1$", "1u",
+        ] {
+            assert!(!joins(&format!("\x1b[?{not}\x1b[?62;c")), "{not}");
+        }
+        assert!(!joins("\x1b[?62;c"));
+        // It is not the terminal's name, and none of it is typed.
+        let all = "a\x1b[?1u\x1b[?2027;1$yb\x1b[?62;22c";
+        assert_eq!(
+            answered(all.as_bytes()),
+            Ground {
+                typed: "ab".into(),
+                shift_enter: true,
+                joins: true,
+                answered: true,
+                ..Ground::default()
+            }
+        );
+        assert!(!answered(b"\x1b[?2027;1$y").answered);
+    }
+
+    #[test]
+    fn the_name_is_asked_last_and_a_mode_not_everywhere() {
+        for program in [None, Some("ghostty"), Some("Apple_Terminal")] {
+            let asked = question(program);
+            assert!(asked.ends_with("\x1b[c"));
+            let mode = asked.contains("\x1b[?2027$p");
+            assert_eq!(mode, program != Some("Apple_Terminal"));
+        }
     }
 
     #[test]

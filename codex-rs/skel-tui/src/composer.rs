@@ -44,6 +44,8 @@ pub(crate) struct Composer {
     searching: bool,
     /// The columns the text is drawn in, for the keys that go by its rows.
     room: Option<usize>,
+    /// The terminal draws an emoji made of others as one sign.
+    pub(crate) joins: bool,
 }
 
 /// The key that does the same as a Ctrl letter of the shells' own.

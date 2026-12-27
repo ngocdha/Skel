@@ -83,6 +83,7 @@ impl Window {
             tmux: false,
             links: false,
             shift_enter: true,
+            joins: false,
         };
         app.shown_on(&look, now);
         Self {

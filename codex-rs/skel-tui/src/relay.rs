@@ -42,6 +42,7 @@ pub(crate) fn take() -> io::Result<Taken> {
             tmux: env("TMUX").is_some_and(|set| !set.is_empty()),
             links: attention::links(env),
             shift_enter: ground.shift_enter,
+            joins: ground.joins,
         },
         late: !ground.answered,
     })

@@ -236,6 +236,8 @@ main keys, and `/help` lists all of them. To send a `?` by itself, press Esc and
 then Enter. The composer also takes a shell's
 editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y. An accented letter, an emoji and a flag each
 count as one character. Backspace takes a separate accent off its letter first.
+After an emoji made of several, such as a family, the cursor can stand too far right in a
+terminal that does not say how it draws them (mode 2027).
 
 | Command | What it does |
 | --- | --- |

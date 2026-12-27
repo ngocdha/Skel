@@ -97,6 +97,9 @@ pub(crate) struct Look {
     /// It said that it tells Shift+Enter from Enter. A Skel from before this does not say.
     #[serde(default)]
     pub(crate) shift_enter: bool,
+    /// It said that it draws an emoji made of others as one sign. A Skel from before this does not.
+    #[serde(default)]
+    pub(crate) joins: bool,
 }
 
 /// Writes `message`: its length, then itself.

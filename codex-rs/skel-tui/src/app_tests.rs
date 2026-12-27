@@ -2881,6 +2881,7 @@ fn the_key_for_a_new_line_is_one_that_works_in_this_terminal() {
         tmux: false,
         links: false,
         shift_enter,
+        joins: false,
     };
     let mut person = Person::new();
     // Until a terminal says so, nothing is promised.

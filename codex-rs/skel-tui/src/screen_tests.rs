@@ -300,3 +300,28 @@ fn any_frames_after_each_other_leave_what_the_last_one_drew() {
         }
     }
 }
+
+#[test]
+fn a_row_of_joined_emoji_is_not_broken_where_the_terminal_joins_them() {
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+    let row = Line::from(family.repeat(8));
+    let rows = |joins| {
+        let mut screen = Screen::new(vec![], PLAIN).joining(joins);
+        let cursor = Some(Cursor { row: 1, column: 1 });
+        let live = [row.clone(), Line::from("> ")];
+        let (width, height) = (usize::from(COLUMNS), usize::from(ROWS));
+        screen.frame(&[], &live, cursor, width, height).unwrap();
+        (screen.drawn.len(), screen.cursor)
+    };
+    // 48 columns side by side, and 16 joined.
+    assert_eq!(rows(false), (3, 2));
+    assert_eq!(rows(true), (2, 1));
+}
+
+#[test]
+fn what_a_terminal_drew_of_a_question_is_gone_with_the_first_frame() {
+    let mut term = Term::new();
+    term.screen.output().write_all(b"$ skel\r\np").unwrap();
+    term.frame(&[], &["> "], Some((0, 2)));
+    assert_eq!(term.everything(), "$ skel\n>");
+}

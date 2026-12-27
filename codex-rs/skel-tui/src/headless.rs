@@ -127,6 +127,7 @@ impl Headless {
             tmux: false,
             links: false,
             shift_enter: true,
+            joins: false,
         };
         self.app.shown_on(&look, self.now);
         self.printed()
