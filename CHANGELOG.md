@@ -78,6 +78,13 @@
 - With someone at the screen, the model is told to request approval for a command that the sandbox
   blocks, such as one that needs the network, and not to say that it cannot be done.
 
+- **Project instructions are read only from inside the project.** A cloned repository could carry an
+  `AGENTS.md` that is a link to `~/.ssh/id_ed25519` or `/proc/self/environ`, and Skel sent that file
+  to the model and saved it in the session. Now a project's instruction file counts only if it
+  really is inside the project, also on
+  [another machine](docs/skel/README.md#run-commands-on-another-machine). Others are skipped with a
+  warning, and instructions that fail to load now give one too. Links inside the project work as
+  before, and so do your own instructions in the Skel home.
 - **Claude: a missing usage page no longer stops a message.** Claude Code often has none, and
   Skel took that for credits that might be on. It still sends nothing when the page shows credits,
   and ends the turn when an answer was paid with them. After that, or another billing failure, it
