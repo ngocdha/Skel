@@ -21,7 +21,11 @@ CALLS = [
     ("read", {"path": "where.txt"}),
     ("apply_patch", {"patch": PATCH}),
     ("exec_command", {"cmd": "cat where.txt"}),
+    # The key file of the Skel on the other machine.
+    ("exec_command", {"cmd": "cat ../far-home/.env 2>&1"}),
+    ("read", {"path": "key-link"}),
 ]
+KEY = "fake-key-of-the-other-machine"
 
 
 class Model(BaseHTTPRequestHandler):
@@ -77,6 +81,8 @@ def main():
             folder.mkdir()
         (here / "where.txt").write_text("here\n")
         (there / "where.txt").write_text("there\n")
+        (far / ".env").write_text(f"REMOTE_FIXTURE_KEY={KEY}\n")
+        (there / "key-link").symlink_to(far / ".env")
         binary = shutil.copy2(args.binary, root / "skel")
         (home / "p.config.toml").write_text(
             'model = "fixture"\nmodel_provider = "own"\napproval_policy = "never"\n'
@@ -110,6 +116,10 @@ def main():
         require("there" in results[0] and "ran-devbox" in results[0], "command", said)
         require("there" in results[1], "read", said)
         require("edited" in results[3], "patch", said)
+        require("Permission denied" in results[4], "key file by command", said)
+        # The executor's refusal comes back without its kind.
+        require(results[5].startswith("read: "), "key file by read", said)
+        require(KEY not in json.dumps(server.requests), "key file sent", said)
         require((there / "where.txt").read_text() == "edited\n", "remote file", said)
         require((here / "where.txt").read_text() == "here\n", "local file changed", said)
         print(json.dumps({"case": "remote", "passed": True}), flush=True)

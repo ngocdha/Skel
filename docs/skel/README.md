@@ -39,8 +39,9 @@ is a sandboxed run that starts in one. Threads saved
 before this change in such a setup no longer match their recorded route.
 
 **Keys, logins and other sessions stay with Skel.** What a command prints goes
-to the model in use and into the saved session. So a command in the sandbox,
-and the model's `read`, cannot read these in the home, by any name of it:
+to the model in use and into the saved session. So a command in the sandbox
+and the model's `read` and `apply_patch` cannot read these in the home, by any
+name of it:
 
 - the key file `.env`, the logins `auth.json`, `chatgpt-auth`, `secrets` and
   `.credentials.json`, and `environments.toml`
