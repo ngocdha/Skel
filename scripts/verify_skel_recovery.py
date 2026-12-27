@@ -265,8 +265,7 @@ BLOCKED = {
     "sandbox-read-only": {"inside": ("printf x > counter.py", "counter.py")},
 }
 WRITE = {"cmd": "printf x >> sentinel"}
-# Each group pairs a valid write with a call its handler cannot parse. The
-# Chat schema accepts these numbers, so only the handler's own parser objects.
+# Each group pairs a valid write with a call that its handler cannot parse.
 REFUSED = [
     [("w1", "exec_command", WRITE), ("r1", "read", {"path": "a", "offset": -1})],
     [("r2", "read", {"path": "a", "limit": 0}), ("w2", "exec_command", WRITE)],
@@ -278,9 +277,6 @@ REFUSED = [
         ("w4", "exec_command", WRITE),
         ("e4", "exec_command", {**WRITE, "yield_time_ms": -5}),
     ],
-]
-# Chat stops the turn for calls outside its catalog or schema.
-REFUSED_RESPONSES = [
     [("w5", "exec_command", WRITE), ("r5", "read", {"path": None})],
     [("w6", "exec_command", WRITE), ("u6", "not_a_tool", {})],
 ]
@@ -469,10 +465,6 @@ def ordered_transcript(index):
     ]
 
 
-def refused_groups(server):
-    return REFUSED if server.chat else REFUSED + REFUSED_RESPONSES
-
-
 def poll_step(server, request, index):
     if index == 1:
         return output(server.chat, index, "Repairing.", [("patch", PATCH)])
@@ -601,8 +593,7 @@ def checkpoint_step(server, request, index):
                 ),
             ),
             3: one(checkpoint_call("empty", " \n")),
-            # Chat stops the turn for a call that does not fit its schema.
-            4: one(("missing", "checkpoint", {"summary": ""} if chat else {})),
+            4: one(("missing", "checkpoint", {})),
             5: one(("large", "exec_command", LARGE)),
             # The step before the call stays whole and is over the mark.
             6: one(checkpoint_call("over")),
@@ -701,19 +692,14 @@ class RecoveryFixture(ChatFixture):
                 if case == "interrupted-summary" and first_summary(server):
                     payload = interrupted(payload)
         elif case == "refused-groups":
-            groups = refused_groups(server)
             payload = (
-                step(server.chat, index, "", groups[index - 1])
-                if index <= len(groups)
+                step(server.chat, index, "", REFUSED[index - 1])
+                if index <= len(REFUSED)
                 else output(server.chat, index, "OK")
             )
         elif case == "context-reset":
-            # Chat stops the turn for a tool outside the request's catalog.
-            tool = ("read", {"path": "notes.txt"})
-            if not server.chat:
-                tool = ("new_context", {})
             payload = (
-                step(server.chat, index, "", [("reset", *tool)])
+                step(server.chat, index, "", [("reset", "new_context", {})])
                 if index == 1
                 else output(server.chat, index, "OK")
             )
@@ -1485,7 +1471,6 @@ def check_poll_resume(cli, server, root, env, cwd):
 
 def check_refused_groups(cli, server, root, env, cwd):
     before = snapshot(cwd.parent)
-    groups = refused_groups(server)
 
     def run(prompt, thread=None):
         proc = subprocess.run(
@@ -1510,8 +1495,8 @@ def check_refused_groups(cli, server, root, env, cwd):
     thread = run("Check the groups.")
     results = results_for(server.requests[-1])
     require(
-        len(server.requests) == len(groups) + 1
-        and [key for key, _ in results] == [key for g in groups for key, _, _ in g]
+        len(server.requests) == len(REFUSED) + 1
+        and [key for key, _ in results] == [key for g in REFUSED for key, _, _ in g]
         and all("No call in this group ran" in text for _, text in results)
         and all(("another call" in text) == (key[0] == "w") for key, text in results),
         "refused group results",
@@ -1527,7 +1512,7 @@ def check_refused_groups(cli, server, root, env, cwd):
     )
     require(
         run("Confirm what happened.", thread) == thread
-        and len(server.requests) == len(groups) + 2
+        and len(server.requests) == len(REFUSED) + 2
         and results_for(server.requests[-1]) == results,
         "refused group replay",
         server.case,
@@ -1590,7 +1575,7 @@ def check_context_reset(cli, server, root, env, cwd):
     results = results_for(server.requests[-1])
     require(
         [key for key, _ in results] == ["reset"]
-        and (server.chat or "unsupported call" in results[0][1]),
+        and "unsupported call" in results[0][1],
         "context reset result",
         str(results)[-500:],
     )
@@ -2178,9 +2163,7 @@ def check_checkpoint(cli, server, root, env, cwd):
             "write": STANDALONE,
             "empty": REJECTED
             + "the summary is empty. Write the summary in the `summary` argument.",
-            "missing": REJECTED + "the summary is empty."
-            if server.chat
-            else "checkpoint: missing parameter `summary`; parameters: summary (required)",
+            "missing": "checkpoint: missing parameter `summary`; parameters: summary (required)",
         }
         for key, text in expected.items():
             require(

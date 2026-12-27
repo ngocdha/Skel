@@ -33,6 +33,7 @@ use std::sync::Mutex as StdMutex;
 use std::sync::OnceLock;
 
 mod chat;
+pub(crate) use chat::check_chat_call;
 pub(crate) use chat::is_chat_group_message;
 mod http_transport;
 mod response_delivery;
@@ -665,6 +666,9 @@ pub(crate) struct SamplingOptions {
     pub(crate) reasoning_effort: Option<ReasoningEffortConfig>,
     pub(crate) reasoning_summary: ReasoningSummaryConfig,
     pub(crate) service_tier: Option<String>,
+    /// Whether the caller checks every call of an answer before it runs one, and
+    /// tells the model of a wrong one. Without it a wrong call on Chat ends the turn.
+    pub(crate) group_checked: bool,
 }
 
 enum WebsocketStreamOutcome {
@@ -2814,6 +2818,7 @@ impl ModelClientSession {
                     reasoning_effort: effort,
                     reasoning_summary: summary,
                     service_tier,
+                    group_checked: false,
                 },
                 responses_metadata,
                 /*warmup*/ true,
@@ -2871,6 +2876,7 @@ impl ModelClientSession {
                 reasoning_effort: effort,
                 reasoning_summary: summary,
                 service_tier,
+                group_checked: false,
             },
             responses_metadata,
             inference_trace,
@@ -2896,6 +2902,7 @@ impl ModelClientSession {
                     model_info,
                     session_telemetry,
                     sampling.reasoning_effort,
+                    sampling.group_checked,
                     responses_metadata,
                     inference_trace,
                 )

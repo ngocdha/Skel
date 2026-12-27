@@ -244,6 +244,18 @@ impl codex_tools::ToolExecutor for Same {
         })
     }
 
+    fn check_arguments(
+        &self,
+        payload: &codex_tools::ToolPayload,
+    ) -> Result<(), codex_tools::FunctionCallError> {
+        match payload {
+            codex_tools::ToolPayload::Function { arguments } if arguments.contains("wrong") => Err(
+                codex_tools::FunctionCallError::RespondToModel("wrong arguments".into()),
+            ),
+            _ => Ok(()),
+        }
+    }
+
     fn handle<'a>(&'a self, _: codex_tools::ToolCall<'a>) -> codex_tools::ToolExecutorFuture<'a> {
         Box::pin(async move {
             self.0.fetch_add(1, Ordering::AcqRel);
@@ -255,7 +267,11 @@ impl codex_tools::ToolExecutor for Same {
 
 /// Makes a call of `tool` in a step of its own, `times` times. What each came back with, and
 /// whether the turn ended.
-async fn repeated(tool: &'static str, times: usize) -> (Vec<String>, Option<String>, usize) {
+async fn repeated(
+    tool: &'static str,
+    arguments: &str,
+    times: usize,
+) -> (Vec<String>, Option<String>, usize) {
     let (mut session, turn) = make_session_and_context().await;
     crate::session::tests::attach_thread_persistence(&mut session).await;
     let session = Arc::new(session);
@@ -269,7 +285,7 @@ async fn repeated(tool: &'static str, times: usize) -> (Vec<String>, Option<Stri
     let mut ended = None;
     for index in 0..times {
         let item: ResponseItem = serde_json::from_value(serde_json::json!({
-            "type":"function_call", "name":tool, "call_id":format!("call-{index}"), "arguments":"{}"
+            "type":"function_call", "name":tool, "call_id":format!("call-{index}"), "arguments":arguments
         }))
         .unwrap();
         let call = step.tool_router.build_tool_call(&item).unwrap().unwrap();
@@ -304,7 +320,7 @@ async fn repeated(tool: &'static str, times: usize) -> (Vec<String>, Option<Stri
 
 #[tokio::test]
 async fn a_model_that_repeats_itself_is_warned_then_refused_then_stopped() {
-    let (answers, ended, ran) = repeated("edit", 20).await;
+    let (answers, ended, ran) = repeated("edit", "{}", 20).await;
     let told = answers.iter().map(|answer| {
         match (
             answer.contains("Do not repeat it"),
@@ -320,8 +336,15 @@ async fn a_model_that_repeats_itself_is_warned_then_refused_then_stopped() {
     assert_eq!(ended.as_deref(), Some(repeat_guard::STOPPED));
 
     // Waiting for a command takes as long as it takes.
-    let (answers, ended, ran) = repeated("wait_command", 20).await;
+    let (answers, ended, ran) = repeated("wait_command", "{}", 20).await;
     assert_eq!((answers.len(), ended, ran), (20, None, 20));
+
+    // A wrong call waits for nothing, whichever tool it names. It never runs.
+    for tool in ["edit", "wait_command"] {
+        let (answers, ended, ran) = repeated(tool, r#"{"wrong":1}"#, 20).await;
+        assert_eq!((answers.len(), ran), (8, 0), "{tool}");
+        assert_eq!(ended.as_deref(), Some(repeat_guard::STOPPED), "{tool}");
+    }
 }
 
 /// Only until the disk has room again: the calls that could not be saved never ran.

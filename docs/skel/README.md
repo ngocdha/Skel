@@ -720,7 +720,8 @@ make its result another one.
   instead, or ask it to go on.
 
 A patch that was applied starts the count again. `wait_command` and commands
-with `sleep` do not count, so waiting for a server or for CI is no loop.
+with `sleep` do not count, so waiting for a server or for CI is no loop. One
+with wrong arguments waits for nothing and does count.
 `--ephemeral` sessions have no such guard. There is no setting for it. The
 limits are [Plank's](https://github.com/aovestdipaperino/plank/blob/main/docs/LOOP-FINDINGS.md),
 found with recorded loops of other models.
@@ -1087,15 +1088,20 @@ large to fit on its own, invalid UTF-8 or a NUL byte produces an error.
 offers both. On Chat, Skel sends the full text history and function
 catalog to `/chat/completions` under the base URL. The server must stream one indexed choice
 as `text/event-stream`, finish with `stop` or `tool_calls` and send `[DONE]`.
-Tool calls need unique IDs and indexed arguments. Skel validates the complete
-batch before execution.
+Tool calls need unique IDs and indexed arguments. Skel checks the complete
+batch before it runs a call.
 A model with native patch support receives a function taking one string
 called `patch`. Unsupported tools and non-text history fail before dispatch.
 
 Skel accepts batches of up to 64 calls with at most 2 MiB of arguments
-in total. It runs them in index order. A call outside the catalog or its
-schema stops the turn before the batch starts. Both APIs then apply the
-[group check](#check-a-response-before-acting-on-it) below. Skel omits `parallel_tool_calls`.
+in total. It runs them in index order. When one names an unknown tool, has a
+wrong argument or holds a patch that cannot be read, none of the batch runs. The
+model is told why and can send it again, by the
+[group check](#check-a-response-before-acting-on-it) that both APIs share. On
+Chat no argument may be outside the schema, even one that the tool would ignore.
+An unknown name goes back to the server with `_` for each character that Chat
+servers do not take. An `--ephemeral` session has no group check, so there a
+wrong call ends the turn before any call runs. Skel omits `parallel_tool_calls`.
 
 Servers add fields of their own to a stream, and Skel ignores those it does not
 act on. Thinking sent as `delta.reasoning_content` or `delta.reasoning` shows as
@@ -1117,6 +1123,7 @@ A Chat stream still fails the turn, and the error says why, when
 - `stop` comes with a tool call pending or with no text, `tool_calls` comes
   with no call, or the finish reason is one Skel does not know,
 - a call lacks an `index`, an ID, a name or arguments, or two calls share an ID,
+- the arguments of a call are not a JSON object, which a server may refuse to take back,
 - text, thinking or a call follows the finish reason,
 - the server reports an error in the stream, or the response ID changes,
 - a field Skel acts on has the wrong type or comes twice, or

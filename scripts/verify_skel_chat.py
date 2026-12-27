@@ -35,10 +35,16 @@ from verify_skel import (
 )
 from verify_skel_tui import OVER, READY, Session
 
+# Groups with one wrong call: none of them runs, and the model is told why.
+REFUSED = ("invalid", "wide-batch-invalid", "unknown", "invalid-patch")
+# What the wrong call of each group is told.
+REASONS = {
+    "invalid": "invalid type: boolean `false`, expected a string",
+    "wide-batch-invalid": "invalid type: boolean `false`, expected a string",
+    "unknown": "unsupported call: not_registered",
+    "invalid-patch": "apply_patch verification failed: invalid patch",
+}
 FAILURES = (
-    "invalid",
-    "wide-batch-invalid",
-    "unknown",
     "malformed",
     "missing-id",
     "duplicate",
@@ -48,7 +54,6 @@ FAILURES = (
     "refusal",
     "bare-done",
     "mismatched",
-    "invalid-patch",
     "late-error",
     "late-text",
     "wrong-type",
@@ -79,10 +84,14 @@ CASES = (
     "patch",
     "read",
     *EXTRAS,
+    *REFUSED,
+    "repeated-wrong",
+    "ephemeral-wrong",
     *FAILURES,
     *HTTP_ERRORS,
     "no-headers",
 )
+RESEND = "No call in this group ran. Correct the invalid call and resend."
 WIDE_LETTERS = "ABCDEFGH"
 RETRIED = ("unavailable", "rate-limited", "no-headers")
 HOST = "chat.fixture.invalid"
@@ -197,7 +206,10 @@ def calls_for(case):
             calls[len(calls) // 2][1]["cmd"] = False
     elif case == "unknown":
         calls.append(("not_registered", {}))
-    elif case == "invalid":
+    elif case == "repeated-wrong":
+        # One that waits is not taken for a loop, unless it is wrong.
+        calls = [("wait_command", {"id": 7})]
+    elif case in ("invalid", "ephemeral-wrong"):
         calls.append(("exec_command", {"cmd": False}))
     elif case == "invalid-patch":
         calls.append(("apply_patch", {"patch": "bad patch"}))
@@ -377,6 +389,9 @@ class ChatFixture(BaseHTTPRequestHandler):
             payload += DONE
         elif len(server.requests) == 1:
             payload = reply(server.case)
+        elif server.case == "repeated-wrong":
+            call_id = f'"call_{len(server.requests)}"'.encode()
+            payload = reply(server.case).replace(b'"call_0"', call_id)
         else:
             payload = frame({"content": "OK"}, "stop")
             if server.case != "batch":
@@ -646,8 +661,11 @@ def check(cli, server, case, root):
     server.rejected_tls = False
 
     def run(resume=None):
+        ephemeral = case == "ephemeral-wrong"
         proc = subprocess.run(
-            cli.args("Confirm." if resume else prompt, resume=resume),
+            cli.args(
+                "Confirm." if resume else prompt, resume=resume, ephemeral=ephemeral
+            ),
             cwd=cwd,
             env=env,
             text=True,
@@ -711,6 +729,23 @@ def check(cli, server, case, root):
                 detail,
             )
             return None
+        if case in ("repeated-wrong", "ephemeral-wrong"):
+            # A session without a journal starts each call as it comes, so there
+            # a wrong call still ends the turn before the first one starts.
+            count, reason = {
+                "repeated-wrong": (8, "kept making the same calls"),
+                "ephemeral-wrong": (1, "unknown tool or invalid arguments"),
+            }[case]
+            require(
+                proc.returncode != 0
+                and len(server.requests) == count
+                and kinds[-1] == "turn.failed"
+                and reason in events[-1]["data"]["message"]
+                and "command.started" not in kinds,
+                "wrong call",
+                detail,
+            )
+            return None
         if not resume and (
             case in FAILURES or case in HTTP_ERRORS or case == "no-headers"
         ):
@@ -728,14 +763,6 @@ def check(cli, server, case, root):
             if case in FAILURES:
                 (path,) = (home / "sessions").rglob("*.jsonl")
                 check_no_calls(path)
-                if case == "wide-batch-invalid":
-                    require(
-                        "unknown tool or invalid arguments" in proc.stderr + proc.stdout
-                        and not (cwd / "order.txt").exists(),
-                        "wide batch schema rejection",
-                        detail,
-                    )
-                    return events[0]["data"]["thread_id"]
             if case == "rate-limited":
                 require(
                     server.arrivals[1] - server.arrivals[0] >= 1,
@@ -752,7 +779,8 @@ def check(cli, server, case, root):
             "completion",
             detail,
         )
-        commands = 0 if resume or case in ("patch", "read") else len(calls_for(case))
+        silent = resume or case in ("patch", "read", *REFUSED)
+        commands = 0 if silent else len(calls_for(case))
         # A sandbox denial can reach the model without terminal command events.
         if denied and not resume:
             commands = kinds.count("command.started")
@@ -776,27 +804,9 @@ def check(cli, server, case, root):
     if case == "wide-batch":
         before["nested/order.txt"] = regular(WIDE_LETTERS.encode())
     verify(cwd, before, fixed)
-    if case == "wide-batch-invalid":
-        require(
-            thread and run(thread) == thread and len(server.requests) == 2,
-            "resume",
-            case,
-        )
-        require(
-            not any(
-                m.get("tool_calls") or m["role"] == "tool"
-                for m in server.requests[-1]["messages"]
-            ),
-            "rejected calls reached resumed history",
-            case,
-        )
-        (path,) = (home / "sessions").rglob("*.jsonl")
-        check_no_calls(path)
-        verify(cwd, before, fixed)
-        return
     if thread is None:
         return
-    if case in ("batch", "read", "wide-batch"):
+    if case in ("batch", "read", "wide-batch", "wide-batch-invalid"):
         count = len(calls_for(case))
         (path,) = (home / "sessions").rglob("*.jsonl")
         text = path.read_text()
@@ -935,7 +945,19 @@ def check(cli, server, case, root):
             "tool result",
             case,
         )
-    if case == "wide-batch":
+    if case in REFUSED:
+        # The group check answers every call, and says it of the wrong one.
+        told = [result["content"] for result in group[1:]]
+        wrong = [text for text in told if REASONS[case] in text]
+        held = "not run because another call in this group is invalid"
+        require(
+            len(wrong) == 1
+            and sum(text.startswith(held) for text in told) == len(told) - 1
+            and all(RESEND in text for text in told),
+            "refused group",
+            str(told),
+        )
+    elif case == "wide-batch":
         for i, result in enumerate(group[1:]):
             require(
                 "exited with code 0" in result["content"]

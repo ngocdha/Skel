@@ -1,6 +1,10 @@
 //! Project Core's ordered history at the HTTP boundary. Freeze exactly the
 //! schemas advertised on this step for the lifetime of the response.
 use super::*;
+use crate::function_tool::FunctionCallError;
+use crate::tools::context::ToolPayload;
+use crate::tools::handlers::unified_exec::check_declared_arguments;
+use crate::tools::router::ToolCall;
 use codex_api::CHAT_PATH;
 use codex_api::ChatCall;
 use codex_api::ChatClient;
@@ -141,8 +145,66 @@ fn tools(specs: &[ToolSpec]) -> Result<(Vec<ChatTool>, Catalog)> {
     Ok((tools, catalog))
 }
 
-fn validate_batch(
-    catalog: &Catalog,
+/// Fail the answer if one of its calls is not what the request offered. For a
+/// host that runs each call as it comes, so that no other call of the group runs.
+fn check_offered(catalog: &Catalog, calls: &[ChatCall]) -> std::result::Result<(), ApiError> {
+    let fits = |call: &ChatCall| {
+        let name = &call.function.name;
+        let Ok(value) = serde_json::from_str::<Value>(&call.function.arguments) else {
+            return false;
+        };
+        catalog
+            .get(name)
+            .is_some_and(|schema| accepts(schema, &value))
+            && (name != "apply_patch"
+                || value["patch"]
+                    .as_str()
+                    .is_some_and(|patch| codex_apply_patch::parse_patch(patch).is_ok()))
+    };
+    match calls.iter().all(fits) {
+        true => Ok(()),
+        false => Err(ApiError::InvalidRequest {
+            message: "Chat returned an unknown tool or invalid arguments".into(),
+        }),
+    }
+}
+
+/// What Core's group check says of a call on Chat, given what the tool itself
+/// said. A tool's parser may pass over an argument that it does not know, so
+/// the schema that the request offered has the last word.
+pub(crate) fn check_chat_call(
+    offered: &[ToolSpec],
+    call: &ToolCall,
+    checked: std::result::Result<(), FunctionCallError>,
+) -> std::result::Result<(), FunctionCallError> {
+    let refuse = |reason: &str| {
+        let name = &call.tool_name.name;
+        Err(FunctionCallError::RespondToModel(format!(
+            "{name}: {reason}"
+        )))
+    };
+    let spec = offered
+        .iter()
+        .find(|spec| spec.name() == call.tool_name.name);
+    let (Some(spec), ToolPayload::Function { arguments }) = (spec, &call.payload) else {
+        return checked;
+    };
+    let ToolSpec::Function(tool) = spec else {
+        // `batch_items` made no patch of these arguments.
+        return refuse("pass one argument, `patch`, a string with the whole patch");
+    };
+    checked?;
+    if serde_json::from_str(arguments).is_ok_and(|value| accepts(&tool.parameters, &value)) {
+        return Ok(());
+    }
+    check_declared_arguments(spec, arguments)?;
+    refuse("an argument has a type or value that this tool does not take")
+}
+
+/// The items of a complete answer's calls. Core's group check decides whether
+/// they run. It cannot repair arguments that are no object, and the history
+/// could not send them back, so they fail the answer.
+fn batch_items(
     calls: Vec<ChatCall>,
     group: &str,
 ) -> std::result::Result<Vec<ResponseItem>, ApiError> {
@@ -153,14 +215,10 @@ fn validate_batch(
         .map(|(index, call)| {
             let name = call.function.name;
             let arguments = call.function.arguments;
-            let error = || ApiError::InvalidRequest {
-                message: "Chat returned an unknown tool or invalid arguments".into(),
-            };
-            let schema = catalog.get(&name).ok_or_else(error)?;
-            let value: Value = serde_json::from_str(&arguments).map_err(|_| error())?;
-            if !accepts(schema, &value) {
-                return Err(error());
-            }
+            let fields = serde_json::from_str::<serde_json::Map<String, Value>>(&arguments)
+                .map_err(|_| ApiError::InvalidRequest {
+                    message: "Chat returned a call whose arguments are not a JSON object".into(),
+                })?;
             // The local item ID survives rollout serialization. It is never sent as
             // a Chat call ID. The count also detects partial groups after trimming.
             let id = Some(ResponseItemId::with_suffix(
@@ -168,14 +226,17 @@ fn validate_batch(
                 format!("{group}_{index}_{count}"),
             ));
             let call_id = call.id;
-            if name == "apply_patch" {
-                let input = value["patch"].as_str().ok_or_else(error)?.to_owned();
-                codex_apply_patch::parse_patch(&input).map_err(|_| error())?;
+            // Anything but one string stays as it came, for the group check to refuse.
+            let patch = fields
+                .get("patch")
+                .and_then(Value::as_str)
+                .filter(|_| name == "apply_patch" && fields.len() == 1);
+            if let Some(input) = patch {
                 Ok(ResponseItem::CustomToolCall {
                     id,
                     call_id,
                     name,
-                    input,
+                    input: input.to_owned(),
                     namespace: None,
                     status: None,
                     encrypted_content: None,
@@ -194,6 +255,18 @@ fn validate_batch(
                     internal_chat_message_metadata_passthrough: None,
                 })
             }
+        })
+        .collect()
+}
+
+/// A tool's name as Chat servers take it back. A model can make up a name with
+/// other characters, and a server that refuses it would refuse every later turn.
+fn sent_name(name: &str) -> String {
+    name.chars()
+        .take(64)
+        .map(|c| match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '_' | '-' => c,
+            _ => '_',
         })
         .collect()
 }
@@ -266,7 +339,7 @@ fn history(prompt: &Prompt, device: bool) -> Result<Vec<ChatMessage>> {
                             encrypted_content: None,
                             encrypted_function_args: None,
                             ..
-                        } => ChatCall::new(call_id.clone(), name.clone(), arguments.clone()),
+                        } => ChatCall::new(call_id.clone(), sent_name(name), arguments.clone()),
                         ResponseItem::CustomToolCall {
                             call_id,
                             name,
@@ -401,6 +474,7 @@ impl ModelClientSession {
         telemetry: &SessionTelemetry,
         // Only Claude Code takes one. The Chat wire carries none.
         effort: Option<ReasoningEffortConfig>,
+        group_checked: bool,
         metadata: &CodexResponsesMetadata,
         inference: &InferenceTraceContext,
     ) -> Result<OpenedModelResponse> {
@@ -494,7 +568,12 @@ impl ModelClientSession {
                         || Ok(None),
                     )
                 },
-                move |calls, group| validate_batch(&catalog, calls, group),
+                move |calls, group| {
+                    if !group_checked {
+                        check_offered(&catalog, &calls)?;
+                    }
+                    batch_items(calls, group)
+                },
             )
             .await
             .map_err(|err| {
