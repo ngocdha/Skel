@@ -386,8 +386,8 @@ gaps have a probe showing that no test catches the behaviour.
   ([history/src/tool_journal.rs:15-25](../../codex-rs/history/src/tool_journal.rs#L15))
   carries no result digest. `into_outcome` checks only the call ID, and the
   checkpoint step hash covers intents alone. See test idea 18.
-- **Finding 10** is still open. `(None, _) => true` remains at
-  [skel/src/chatgpt.rs:520](../../codex-rs/skel/src/chatgpt.rs#L520).
+- **Finding 10** was fixed on 27 December. Sign-out says when it had no
+  refresh token to revoke.
 
 ## Fail-closed compatibility rejections
 

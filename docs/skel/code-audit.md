@@ -8,7 +8,7 @@
 > around calls. It reports empty answers and denials, and validates its home
 > before creating it. Qualification compares file types and executable bits.
 > The text and [results](code-audit-results.txt) below describe the original
-> baseline. Findings 5, 6 and 10 remain open.
+> baseline. Finding 10 was fixed on 27 December. Findings 5 and 6 remain open.
 
 **Pause unattended writes on device Responses and Chat until findings 1–3 are fixed.** A persistent
 Responses session executed a command after the provider explicitly reported

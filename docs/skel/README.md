@@ -1801,8 +1801,8 @@ by the token endpoint. Signing in can succeed with plan usage disabled.
   It sends no prompts and never falls back to a key.
 - `"$agent" --profile chatgpt logout` attempts remote revocation and clears
   the selected account’s local tokens. Add `--account work` to target a
-  label. If revocation cannot be confirmed, disconnect Skel in ChatGPT
-  Settings.
+  label. If revocation cannot be confirmed, or the login has no refresh token
+  to revoke, Skel says so. Then disconnect Skel in ChatGPT Settings.
 
 Skel stores a stable host ID, registrations and tokens in
 `$SKEL_HOME/chatgpt-auth/siwc.json` (default `~/.skel/chatgpt-auth/siwc.json`).
