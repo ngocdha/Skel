@@ -3419,16 +3419,20 @@ async fn run_journaled_group(
         return Err(err.into());
     }
     // Every call has its answer, so the session can go on with another turn.
-    let mut guard = guard();
-    if ran {
-        guard.went_on();
-    }
-    let keeps_failing = wrong && guard.wrong_step();
-    let stopped = match watched > 0 && guard.step(watched, repeated) {
-        true => repeat_guard::STOPPED,
-        false if keeps_failing => repeat_guard::STOPPED_WRONG,
-        false => return Ok(()),
+    let stopped = {
+        let mut guard = guard();
+        if ran {
+            guard.went_on();
+        }
+        let keeps_failing = wrong && guard.wrong_step();
+        match watched > 0 && guard.step(watched, repeated) {
+            true => repeat_guard::STOPPED,
+            false if keeps_failing => repeat_guard::STOPPED_WRONG,
+            false => return Ok(()),
+        }
     };
+    // The answer was billed even though it ends the turn.
+    sess.send_token_count_event(&step.turn).await;
     Err(CodexErr::InvalidRequest(stopped.to_owned()))
 }
 

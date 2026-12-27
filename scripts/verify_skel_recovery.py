@@ -1566,6 +1566,14 @@ def check_wrong_calls(cli, server, root, env, cwd):
         "wrong calls not stopped",
         f"{len(server.requests)} requests: {detail}",
     )
+    # The last answer was billed too.
+    (path,) = (root / "home/sessions").rglob("*.jsonl")
+    totals = [
+        record["payload"]["info"]["total_token_usage"]["total_tokens"]
+        for record in map(json.loads, path.read_text().splitlines())
+        if record["type"] == "event_msg" and record["payload"]["type"] == "token_count"
+    ]
+    require(totals[-1] == 101 * count, "usage of the last answer lost", totals[-3:])
     # Every call has its answer, so the session goes on when it is asked to.
     status, events, detail = run(GO_ON, events[0]["data"]["thread_id"])
     results = results_for(server.requests[-1])

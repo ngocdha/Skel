@@ -729,7 +729,8 @@ the turn ends too. A call that runs, or an answer without a call, starts that
 count again.
 
 `--ephemeral` sessions have no such guard. There is no setting for it. The
-limits are [Plank's](https://github.com/aovestdipaperino/plank/blob/main/docs/LOOP-FINDINGS.md),
+limits for repeated calls are
+[Plank's](https://github.com/aovestdipaperino/plank/blob/main/docs/LOOP-FINDINGS.md),
 found with recorded loops of other models.
 
 ### When the context fills
