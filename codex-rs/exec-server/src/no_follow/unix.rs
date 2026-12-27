@@ -246,9 +246,10 @@ pub(super) fn open_file_sync(path: &Path) -> io::Result<std::fs::File> {
 pub(super) async fn write_file(path: PathBuf, contents: Vec<u8>) -> io::Result<()> {
     tokio::task::spawn_blocking(move || {
         let (directory, leaf) = parent(&path)?;
-        // Linux replaces the file as a whole where it can, so that a crash cannot leave a mix.
+        // Linux creates a new file as a whole. One that exists may be mounted in the sandbox of a
+        // running command, so it is written in place.
         #[cfg(target_os = "linux")]
-        let is_new = match atomic_replace::replace(&directory, &leaf, &contents)? {
+        let is_new = match atomic_replace::create(&directory, &leaf, &contents)? {
             Attempt::Replaced => return Ok(()),
             Attempt::InPlace { is_new } => is_new,
         };
@@ -407,13 +408,20 @@ pub(super) async fn create_directory(path: PathBuf, recursive: bool) -> io::Resu
             if !recursive && is_leaf {
                 mkdirat(&directory, component, Mode::from_raw_mode(0o777))
                     .map_err(io::Error::from)?;
+                // A new directory must survive a power loss, like the files made in it.
+                #[cfg(target_os = "linux")]
+                atomic_replace::sync_directory(&directory)?;
                 return Ok(());
             }
             match open_directory(&directory, component) {
                 Ok(next) => directory = next,
                 Err(error) if recursive && error.kind() == io::ErrorKind::NotFound => {
                     match mkdirat(&directory, component, Mode::from_raw_mode(0o777)) {
-                        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                        Ok(()) => {
+                            #[cfg(target_os = "linux")]
+                            atomic_replace::sync_directory(&directory)?;
+                        }
+                        Err(rustix::io::Errno::EXIST) => {}
                         Err(error) => return Err(io::Error::from(error)),
                     }
                     directory = open_directory(&directory, component)?;

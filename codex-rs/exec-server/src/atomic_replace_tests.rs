@@ -2,11 +2,14 @@ use super::Attempt;
 use super::Staged;
 use super::Step;
 use super::replace;
+use crate::CreateDirectoryOptions;
 use crate::ExecutorFileSystem;
 use crate::LocalFileSystem;
+use crate::RemoveOptions;
 use crate::WriteFileOptions;
 use codex_utils_path_uri::PathUri;
 use pretty_assertions::assert_eq;
+use rustix::fs::IFlags;
 use rustix::fs::Mode;
 use rustix::fs::OFlags;
 use rustix::fs::XattrFlags;
@@ -15,6 +18,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::os::fd::AsFd;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::PermissionsExt;
@@ -34,20 +38,20 @@ const EXISTING: [Step; 6] = [
     Step::SyncDirectory,
 ];
 
-/// What a test asked of the writes in one directory, and the steps they reached.
+/// What a test asked of the writes in one directory or file, and the steps they reached.
 #[derive(Default)]
 struct Watch {
     fail: Option<(Step, io::ErrorKind)>,
     trace: Vec<Step>,
 }
 
-// Keyed by directory, as the file system runs a write on another thread than the test's.
+// Keyed by device and inode, as the file system runs a write on another thread than the test's.
 static WATCHED: LazyLock<Mutex<HashMap<(u64, u64), Watch>>> = LazyLock::new(Mutex::default);
 
-pub(super) fn reached(directory: &OwnedFd, step: Step) -> io::Result<()> {
-    let directory = fstat(directory)?;
+pub(super) fn reached(at: impl AsFd, step: Step) -> io::Result<()> {
+    let at = fstat(at)?;
     let mut watched = WATCHED.lock().unwrap();
-    let Some(watch) = watched.get_mut(&(directory.st_dev, directory.st_ino)) else {
+    let Some(watch) = watched.get_mut(&(at.st_dev, at.st_ino)) else {
         return Ok(());
     };
     watch.trace.push(step);
@@ -60,8 +64,8 @@ pub(super) fn reached(directory: &OwnedFd, step: Step) -> io::Result<()> {
 struct Watcher((u64, u64));
 
 impl Watcher {
-    fn new(directory: &Path, fail: Option<(Step, io::ErrorKind)>) -> Self {
-        let metadata = fs::metadata(directory).unwrap();
+    fn new(path: &Path, fail: Option<(Step, io::ErrorKind)>) -> Self {
+        let metadata = fs::metadata(path).unwrap();
         let key = (metadata.dev(), metadata.ino());
         let watch = Watch {
             fail,
@@ -190,6 +194,11 @@ async fn the_file_is_synced_before_the_rename_and_the_directory_after() -> io::R
         ];
         assert_eq!(watcher.trace(), created);
 
+        assert_eq!(names(directory.path()), ["file"]);
+        if !follow {
+            continue;
+        }
+
         let before = inode(&path);
         write(&path, "replaced", follow).await?;
         assert_eq!(watcher.trace(), [&created[..], &EXISTING[..]].concat());
@@ -198,6 +207,89 @@ async fn the_file_is_synced_before_the_rename_and_the_directory_after() -> io::R
         assert_ne!(inode(&path), before);
         assert_eq!(names(directory.path()), ["file"]);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_write_outside_the_sandbox_keeps_the_file_that_a_running_one_has_mounted()
+-> io::Result<()> {
+    let directory = TempDir::new()?;
+    let path = directory.path().join("file");
+    fs::write(&path, "old contents")?;
+    let before = inode(&path);
+    let in_directory = Watcher::new(directory.path(), /*fail*/ None);
+    let in_file = Watcher::new(&path, /*fail*/ None);
+
+    write(&path, "the new contents", /*follow_symlinks*/ false).await?;
+
+    // A rename over the file would remove its read-only mount in the sandbox of another process.
+    assert_eq!(fs::read_to_string(&path)?, "the new contents");
+    assert_eq!(inode(&path), before);
+    assert_eq!(in_directory.trace(), []);
+    assert_eq!(in_file.trace(), [Step::SyncFile]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_new_directory_and_a_deleted_file_are_synced() -> io::Result<()> {
+    let file_system = LocalFileSystem::unsandboxed();
+    for follow_symlinks in ROUTES {
+        let directory = TempDir::new()?;
+        let watcher = Watcher::new(directory.path(), /*fail*/ None);
+        let nested = directory.path().join("a").join("b");
+        file_system
+            .create_directory(
+                &PathUri::from_host_native_path(&nested)?,
+                CreateDirectoryOptions {
+                    recursive: true,
+                    follow_symlinks,
+                },
+                /*sandbox*/ None,
+            )
+            .await?;
+        assert_eq!(watcher.trace(), [Step::SyncDirectory]);
+
+        let nested_watcher = Watcher::new(&nested, /*fail*/ None);
+        let path = nested.join("file");
+        fs::write(&path, "contents")?;
+        file_system
+            .remove(
+                &PathUri::from_host_native_path(&path)?,
+                RemoveOptions {
+                    recursive: false,
+                    force: false,
+                    follow_symlinks,
+                },
+                /*sandbox*/ None,
+            )
+            .await?;
+        assert_eq!(names(&nested), Vec::<OsString>::new());
+        assert_eq!(nested_watcher.trace(), [Step::SyncDirectory]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn inode_flags_survive() -> io::Result<()> {
+    let directory = TempDir::new()?;
+    let path = directory.path().join("file");
+    fs::write(&path, "old contents")?;
+    let file = fs::File::open(&path)?;
+    let Ok(flags) = rustix::fs::ioctl_getflags(&file) else {
+        return Ok(());
+    };
+    // Not every file system has this one.
+    if rustix::fs::ioctl_setflags(&file, flags | IFlags::NODUMP).is_err() {
+        return Ok(());
+    }
+    let before = inode(&path);
+
+    write(&path, "the new contents", /*follow_symlinks*/ true).await?;
+
+    assert_eq!(fs::read_to_string(&path)?, "the new contents");
+    assert_ne!(inode(&path), before, "the file was replaced as a whole");
+    let after = rustix::fs::ioctl_getflags(&fs::File::open(&path)?)?;
+    assert!(after.contains(IFlags::NODUMP));
     Ok(())
 }
 
@@ -274,54 +366,52 @@ async fn mode_group_and_extended_attributes_survive() -> io::Result<()> {
     let other_group = rustix::process::getgroups()?
         .into_iter()
         .find(|group| *group != own_group);
-    for follow in ROUTES {
-        let directory = TempDir::new()?;
-        let path = directory.path().join("file");
-        fs::write(&path, "old contents")?;
-        // Not every file system or kernel has these; what it has must survive.
-        let has_attribute =
-            rustix::fs::setxattr(&path, "user.skel.test", b"kept", XattrFlags::empty()).is_ok();
-        let has_access_list = rustix::fs::setxattr(
-            &path,
-            "system.posix_acl_access",
-            &access_list(/*user*/ 0),
-            XattrFlags::empty(),
-        )
-        .is_ok();
-        if let Some(group) = other_group {
-            rustix::fs::chown(&path, /*owner*/ None, Some(group))?;
-        }
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o640))?;
-        let before = fs::metadata(&path)?;
-        let attributes_before = super::extended_attributes(&fs::File::open(&path)?)?;
-        assert_eq!(
-            attributes_before.contains_key("user.skel.test".as_ref() as &std::ffi::OsStr),
-            has_attribute
-        );
-        assert_eq!(
-            attributes_before.contains_key("system.posix_acl_access".as_ref() as &std::ffi::OsStr),
-            has_access_list
-        );
-
-        write(&path, "the new contents", follow).await?;
-
-        let after = fs::metadata(&path)?;
-        assert_ne!(
-            after.ino(),
-            before.ino(),
-            "the file was replaced as a whole"
-        );
-        assert_eq!(fs::read_to_string(&path)?, "the new contents");
-        assert_eq!(
-            (after.mode(), after.uid(), after.gid()),
-            (before.mode(), before.uid(), before.gid())
-        );
-        assert_eq!(
-            super::extended_attributes(&fs::File::open(&path)?)?,
-            attributes_before
-        );
-        assert_eq!(names(directory.path()), ["file"]);
+    let directory = TempDir::new()?;
+    let path = directory.path().join("file");
+    fs::write(&path, "old contents")?;
+    // Not every file system or kernel has these; what it has must survive.
+    let has_attribute =
+        rustix::fs::setxattr(&path, "user.skel.test", b"kept", XattrFlags::empty()).is_ok();
+    let has_access_list = rustix::fs::setxattr(
+        &path,
+        "system.posix_acl_access",
+        &access_list(/*user*/ 0),
+        XattrFlags::empty(),
+    )
+    .is_ok();
+    if let Some(group) = other_group {
+        rustix::fs::chown(&path, /*owner*/ None, Some(group))?;
     }
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640))?;
+    let before = fs::metadata(&path)?;
+    let attributes_before = super::extended_attributes(&fs::File::open(&path)?)?;
+    assert_eq!(
+        attributes_before.contains_key("user.skel.test".as_ref() as &std::ffi::OsStr),
+        has_attribute
+    );
+    assert_eq!(
+        attributes_before.contains_key("system.posix_acl_access".as_ref() as &std::ffi::OsStr),
+        has_access_list
+    );
+
+    write(&path, "the new contents", /*follow_symlinks*/ true).await?;
+
+    let after = fs::metadata(&path)?;
+    assert_ne!(
+        after.ino(),
+        before.ino(),
+        "the file was replaced as a whole"
+    );
+    assert_eq!(fs::read_to_string(&path)?, "the new contents");
+    assert_eq!(
+        (after.mode(), after.uid(), after.gid()),
+        (before.mode(), before.uid(), before.gid())
+    );
+    assert_eq!(
+        super::extended_attributes(&fs::File::open(&path)?)?,
+        attributes_before
+    );
+    assert_eq!(names(directory.path()), ["file"]);
     Ok(())
 }
 

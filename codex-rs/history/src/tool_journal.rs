@@ -458,8 +458,8 @@ impl ToolJournalScan {
     /// The calls that [`Self::finish`] refuses for, in words for a person: each tool, and for a
     /// patch the files it names. `None` when every call has its result.
     ///
-    /// Results are recorded in order, so the first of these calls may have run in part and the
-    /// rest did not start. The text is short and safe to print, whatever the calls hold.
+    /// Calls that change something run one at a time, so of those only the first can have run in
+    /// part. Read-only calls run side by side. The text is short and safe to print, whatever the calls hold.
     pub fn unfinished(&self) -> Option<String> {
         let calls = self.calls.get(self.results..).unwrap_or_default();
         if calls.is_empty() {

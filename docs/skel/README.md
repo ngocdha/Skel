@@ -695,18 +695,18 @@ On resume, Skel checks the original rollout under the writer lock, including
 records before the latest compaction. This adds a full scan on restart.
 Completed call/result pairs replay through normal history. If a result is
 missing, Skel stops before inference, even for a read-only call. The message
-names each call that has no result and, for a patch, its files. Inspect
+names the first calls that have no result and, for a patch, its files. Inspect
 the working tree, running processes and any external effects of the command.
 Resolve uncertain changes before starting a fresh thread. There is no
 in-place reconciliation command yet. A shell command can have effects
 outside the checkout, and a recorded result cannot prevent a later model
 step from independently requesting the same action.
 
-On Linux a crash cannot leave a file half patched. `apply_patch` writes the new
-text to a temporary file beside the file, syncs it, gives it the file's name and
-syncs the directory. After a crash or a power loss the file is the old one or
-the new one, and a recorded result means that the change is on disk. A deleted
-file is synced the same way. A leftover `.skel-*.tmp` beside a file is a write
+On Linux `apply_patch` replaces a file as a whole. It writes the new text to a
+temporary file beside the file, syncs it, gives it the file's name and syncs the
+directory. After a crash or a power loss the file is the old one or
+the new one, and a recorded result means that the change is on disk. So are a
+deletion and a new directory. A leftover `.skel-*.tmp` beside a file is a write
 that did not finish. Delete it.
 
 Some files are still written in place, as before, and then synced. A crash in
@@ -715,17 +715,27 @@ the middle of such a write can leave a mix of old and new text:
 - a file with more than one name (hard links), so that every name sees the change;
 - a file in a directory that Skel may not write, or one that is mounted alone,
   as a single file is in a container;
+- a file that you let a patch change outside the sandbox, since a command that
+  still runs in the sandbox can have it mounted read-only, and a new file in its
+  place would remove that mount;
 - a file whose owner, mode, flags or extended attributes a new file cannot be
   given: one that another user owns, one with the setuid or setgid bit, and,
   in the sandbox, one whose group is not your main group;
+- a new file on NFS, which cannot rename a file without the risk of replacing one;
 - every file on macOS and Windows, where nothing has changed;
 - a file on another machine that runs an older `skel exec-server`.
 
 A patch of several files is still not all or nothing: a crash can leave some
 files changed and the rest not. A new file takes the name, so a program that
-holds the old one open, or a container that mounts that one file, sees the
-change only when it opens the name again. Syncing costs a few milliseconds a
-file on an NVMe disk, and more while the disk is busy.
+holds the old one open sees the change only when it opens the name again. A
+container that mounts that one file keeps the old one until it is mounted again.
+
+A session replaces files without knowing the sandboxes of other sessions. If one
+of them has the file mounted read-only or hidden, its running commands lose that
+mount, as they do when an editor saves the file this way.
+
+Syncing costs a few milliseconds a file on an NVMe disk, and more while the disk
+is busy.
 
 If the calls themselves cannot be saved, as on a full disk, none of them runs.
 Each is recorded as not run, and Skel warns once that the session is not being

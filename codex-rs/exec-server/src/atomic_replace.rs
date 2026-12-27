@@ -14,6 +14,7 @@ use codex_utils_path::open_regular_file;
 use codex_utils_path::replace_contents;
 use rustix::fs::AtFlags;
 use rustix::fs::Gid;
+use rustix::fs::IFlags;
 use rustix::fs::Mode;
 use rustix::fs::OFlags;
 use rustix::fs::RenameFlags;
@@ -28,6 +29,7 @@ use rustix::fs::fremovexattr;
 use rustix::fs::fsetxattr;
 use rustix::fs::fstat;
 use rustix::fs::ioctl_getflags;
+use rustix::fs::ioctl_setflags;
 use rustix::fs::openat;
 use rustix::fs::renameat;
 use rustix::fs::renameat_with;
@@ -81,13 +83,13 @@ pub(crate) enum Step {
 }
 
 #[cfg(not(test))]
-fn reached(_directory: &OwnedFd, _step: Step) -> io::Result<()> {
+fn reached(_at: impl AsFd, _step: Step) -> io::Result<()> {
     Ok(())
 }
 
 #[cfg(test)]
-fn reached(directory: &OwnedFd, step: Step) -> io::Result<()> {
-    tests::reached(directory, step)
+fn reached(at: impl AsFd, step: Step) -> io::Result<()> {
+    tests::reached(at, step)
 }
 
 /// Replaces `leaf` in `directory` by a new file with `contents`, or changes nothing.
@@ -101,20 +103,42 @@ pub(crate) fn replace(directory: &OwnedFd, leaf: &OsStr, contents: &[u8]) -> io:
         Err(Errno::NOENT) => None,
         Err(_) => return Ok(Attempt::InPlace { is_new: false }),
     };
-    let in_place = Attempt::InPlace {
-        is_new: existing.is_none(),
-    };
+    let is_new = existing.is_none();
     let staged = match &existing {
         Some(existing) => Staged::over(directory, existing, contents),
         None => Staged::new_file(directory, contents),
     };
-    if let Err(err) = staged.and_then(|staged| staged.publish(leaf)) {
-        tracing::debug!("writing {leaf:?} in place, as it cannot be replaced as a whole: {err}");
-        return Ok(in_place);
+    publish(staged, leaf, is_new)
+}
+
+/// Creates `leaf` as a whole if it does not exist, and leaves a file that does to be written in
+/// place.
+///
+/// For a write that was approved to run outside the sandbox. A command that still runs inside may
+/// have this very file mounted read-only. A rename over the file would remove that mount.
+pub(crate) fn create(directory: &OwnedFd, leaf: &OsStr, contents: &[u8]) -> io::Result<Attempt> {
+    match statat(directory, leaf, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(Errno::NOENT) => publish(
+            Staged::new_file(directory, contents),
+            leaf,
+            /*is_new*/ true,
+        ),
+        _ => Ok(Attempt::InPlace { is_new: false }),
     }
-    reached(directory, Step::SyncDirectory)?;
-    sync_directory(directory)?;
-    Ok(Attempt::Replaced)
+}
+
+fn publish(staged: io::Result<Staged<'_>>, leaf: &OsStr, is_new: bool) -> io::Result<Attempt> {
+    let published = staged.and_then(|staged| {
+        let directory = staged.directory;
+        staged.publish(leaf).map(|()| directory)
+    });
+    match published {
+        Ok(directory) => sync_directory(directory).map(|()| Attempt::Replaced),
+        Err(err) => {
+            tracing::debug!("writing {leaf:?} in place, as it cannot be done as a whole: {err}");
+            Ok(Attempt::InPlace { is_new })
+        }
+    }
 }
 
 /// Writes `contents` to `path` through any links: a link stays and the file it names is replaced.
@@ -142,6 +166,20 @@ pub(crate) fn write_followed(path: &Path, contents: &[u8]) -> io::Result<()> {
         sync_directory_at(parent)?;
     }
     Ok(())
+}
+
+/// Creates the directory `path`, and with `recursive` the missing ones above it, and syncs what
+/// holds them, so that a file made in them survives a power loss.
+pub(crate) fn create_directory(path: &Path, recursive: bool) -> io::Result<()> {
+    if !recursive {
+        std::fs::create_dir(path)?;
+        return path.parent().map_or(Ok(()), sync_directory_at);
+    }
+    let missing = path.ancestors().take_while(|above| !above.exists());
+    let missing = missing.count();
+    std::fs::create_dir_all(path)?;
+    let mut holders = path.ancestors().skip(1).take(missing);
+    holders.try_for_each(sync_directory_at)
 }
 
 /// The directory that holds the file `path` leads to, and the file's name in it.
@@ -271,6 +309,11 @@ impl<'a> Staged<'a> {
             fchown(&self.file, owner, group)?;
         }
         copy_extended_attributes(existing, &self.file)?;
+        // Btrfs sets the no-compression flag by itself on a file that does not compress well.
+        let flags = inode_flags(existing);
+        if let Some(flags) = flags.filter(|_| flags != inode_flags(&self.file)) {
+            ioctl_setflags(&self.file, flags)?;
+        }
         // Last: a change of owner clears mode bits, an access list sets them, and a mode without
         // write permission would refuse the attributes.
         fchmod(&self.file, Mode::from_raw_mode(old.st_mode & 0o7777))?;
@@ -379,12 +422,13 @@ fn read_attribute(
 
 /// Flags such as no-copy-on-write and compression, which a new file takes from its directory.
 /// `None` where the file system has none; both files are on the same one.
-fn inode_flags(file: &File) -> Option<u32> {
-    ioctl_getflags(file).ok().map(|flags| flags.bits())
+fn inode_flags(file: &File) -> Option<IFlags> {
+    ioctl_getflags(file).ok()
 }
 
 /// Syncs a file that was written. A file that cannot be synced at all is not an error.
 pub(crate) fn sync_file(file: &File) -> io::Result<()> {
+    reached(file, Step::SyncFile)?;
     ignore_unsupported(file.sync_all())
 }
 
@@ -407,7 +451,10 @@ const SYNC_DIRECTORY: OFlags = OFlags::RDONLY
 
 fn sync_opened_directory(opened: rustix::io::Result<OwnedFd>) -> io::Result<()> {
     match opened {
-        Ok(directory) => ignore_unsupported(File::from(directory).sync_all()),
+        Ok(directory) => {
+            reached(&directory, Step::SyncDirectory)?;
+            ignore_unsupported(File::from(directory).sync_all())
+        }
         Err(_) => Ok(()),
     }
 }

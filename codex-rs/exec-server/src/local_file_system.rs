@@ -483,6 +483,14 @@ impl DirectFileSystem {
         if !options.follow_symlinks {
             return no_follow::create_directory(path.as_path(), options.recursive).await;
         }
+        // A new directory must survive a power loss, like the files made in it.
+        #[cfg(target_os = "linux")]
+        tokio::task::spawn_blocking(move || {
+            crate::atomic_replace::create_directory(path.as_path(), options.recursive)
+        })
+        .await
+        .map_err(|error| io::Error::other(format!("filesystem task failed: {error}")))??;
+        #[cfg(not(target_os = "linux"))]
         if options.recursive {
             tokio::fs::create_dir_all(path.as_path()).await?;
         } else {
