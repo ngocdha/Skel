@@ -84,6 +84,7 @@ use codex_utils_output_truncation::approx_token_count;
 use tracing::error;
 use tracing::warn;
 
+use codex_prompts::SHORT_SUMMARIZATION_PROMPT;
 pub use codex_prompts::SUMMARIZATION_PROMPT;
 pub use codex_prompts::SUMMARY_PREFIX;
 const COMPACT_USER_MESSAGE_MAX_TOKENS: usize = 20_000;
@@ -151,6 +152,16 @@ pub(crate) fn assemble_compaction_history(
         .collect()
 }
 
+/// What an automatic pass asks for its summary with. After an overflow there is
+/// one summary request, and the length of its prompt can decide whether it fits.
+/// The profile's own prompt goes before both.
+fn automatic_prompt(configured: Option<&str>, after_overflow: bool) -> &str {
+    configured.unwrap_or(match after_overflow {
+        true => SHORT_SUMMARIZATION_PROMPT,
+        false => SUMMARIZATION_PROMPT,
+    })
+}
+
 pub(crate) async fn run_inline_auto_compact_task(
     sess: Arc<Session>,
     step_context: Arc<StepContext>,
@@ -159,14 +170,10 @@ pub(crate) async fn run_inline_auto_compact_task(
     reason: CompactionReason,
     phase: CompactionPhase,
 ) -> CodexResult<bool> {
-    let prompt = step_context
-        .turn
-        .config
-        .compact_prompt
-        .as_deref()
-        .unwrap_or(SUMMARIZATION_PROMPT)
-        .to_string();
-    let input = vec![ResolvedUserInput::text(prompt)];
+    let turn = &step_context.turn;
+    let after_overflow = turn.extension_data.get::<OverflowRecovery>().is_some();
+    let prompt = automatic_prompt(turn.config.compact_prompt.as_deref(), after_overflow);
+    let input = vec![ResolvedUserInput::text(prompt.to_string())];
 
     run_compact_task_inner(
         sess,
@@ -1333,7 +1340,8 @@ fn build_compacted_history_with_limit(
         }
         retain_earlier_summaries(items, extras.summaries, audio_durations, &mut selected);
     }
-    let mut history = select_user_messages_and_active(active, items, selected, max_tokens, extras);
+    let selected = select_user_messages_and_active(active, items, selected, max_tokens, extras);
+    let mut history: Vec<_> = selected.into_values().collect();
 
     let summary_text = if summary_text.is_empty() {
         "(no summary available)".to_string()
@@ -1373,12 +1381,14 @@ fn build_compacted_history_with_limit(
 /// is recorded, and a step without its result is refused as unfinished.
 ///
 /// `extras` are kept besides all this. They have no meaning with a later start.
+///
+/// The view is given by the position of each record in `items`.
 pub(crate) fn build_checkpoint_history(
     history: &ContextManager,
     items: &[ResponseItemEnvelope],
     start: usize,
     extras: Option<Extras>,
-) -> CodexResult<Vec<ResponseItemEnvelope>> {
+) -> CodexResult<BTreeMap<usize, ResponseItemEnvelope>> {
     build_checkpoint_history_with_limit(
         &ActiveInputContext::from_history(history),
         items,
@@ -1396,7 +1406,7 @@ fn build_checkpoint_history_with_limit(
     max_tokens: usize,
     extras: Option<Extras>,
     audio_durations: &FileAudioDurations,
-) -> CodexResult<Vec<ResponseItemEnvelope>> {
+) -> CodexResult<BTreeMap<usize, ResponseItemEnvelope>> {
     if start > items.len() {
         return Err(CodexErr::Fatal(format!(
             "checkpoint start {start} is past the end of a {}-item history",
@@ -1457,19 +1467,20 @@ fn is_recorded_context(item: &ResponseItem) -> bool {
 }
 
 /// Add the newest user messages within `max_tokens`, newest first, and the
-/// active input context to `selected`, then return the selection in source
-/// order. Messages already selected are kept as they are and cost nothing.
+/// active input context to `selected`, then return the selection by position.
+/// Messages already selected are kept as they are and cost nothing.
 ///
-/// Of the messages this drops, `extras` keeps the newest short ones as they are:
-/// one long paste would otherwise take every earlier rule and correction with
-/// it. They never take room from the messages chosen before them.
+/// Of the messages this drops, `extras` keeps the newest as they are, up to the
+/// first that is long, holds more than text or does not fit: one long paste
+/// would otherwise take every earlier rule and correction with it. They never
+/// take room from the messages chosen before them.
 fn select_user_messages_and_active(
     active: &ActiveInputContext<'_>,
     items: &[ResponseItemEnvelope],
     mut selected: BTreeMap<usize, ResponseItemEnvelope>,
     max_tokens: usize,
     extras: Option<Extras>,
-) -> Vec<ResponseItemEnvelope> {
+) -> BTreeMap<usize, ResponseItemEnvelope> {
     if max_tokens > 0 {
         let mut remaining = max_tokens;
         for (position, message) in annotated_user_messages(items).rev() {
@@ -1566,18 +1577,18 @@ fn select_user_messages_and_active(
         let tokens = approx_token_count(&message.message);
         let text_only = matches!(message.original, ResponseItem::Message { content, .. }
             if content.iter().all(|part| matches!(part, ContentItem::InputText { .. })));
-        if selected.contains_key(&position) || tokens > SHORT_MESSAGE_MAX_TOKENS || !text_only {
+        if selected.contains_key(&position) {
             continue;
         }
-        if tokens > remaining {
-            // An older message must not outlive the newer one that corrects it.
+        // An older message must not outlive a newer one, which may correct it.
+        if tokens > SHORT_MESSAGE_MAX_TOKENS || !text_only || tokens > remaining {
             break;
         }
         remaining -= tokens;
         selected.insert(position, items[position].clone());
     }
     active.retain(items, &mut selected);
-    selected.into_values().collect()
+    selected
 }
 
 struct CompactionResponse {

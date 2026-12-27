@@ -32,8 +32,9 @@ const TRIGGER_SHARE: i64 = 16;
 const MESSAGES_MAX_TOKENS: usize = 5_000;
 const SUMMARIES_MAX_TOKENS: usize = 16_000;
 
-/// A longer message that the ordinary budget drops stays dropped. It is more
-/// often a paste than a rule or a correction.
+/// A longer message that the ordinary budget drops stays dropped, and so does
+/// every message before it. It is more often a paste than a rule, but it may
+/// correct what came before.
 pub(crate) const SHORT_MESSAGE_MAX_TOKENS: usize = 1_000;
 
 impl Extras {
@@ -72,7 +73,7 @@ pub(crate) fn extra_tokens(item: &ResponseItem, audio_durations: &FileAudioDurat
 
 /// What an older summary says of itself. A later record that is silent about
 /// an open item or a running command does not say that it is done.
-const OLDER_SUMMARY: &str = "[Older record, kept as written. Later records and the user's \
+const OLDER_SUMMARY: &str = "[Older record, kept as written. Later records and later user \
 messages override it; its open items, running commands and next step may be out of date.]";
 
 /// Mark a fallback's summary that a later view keeps. The mark goes after the

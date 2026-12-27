@@ -195,6 +195,22 @@ impl Thread {
             .record_annotated_items(&mut items, TruncationPolicy::Tokens(100_000));
     }
 
+    /// The server counted the history as it is now at `tokens`.
+    async fn report_usage(&self, tokens: i64) {
+        let mut state = self.sess.state.lock().await;
+        let covered = state.history.annotated_items().len();
+        let usage = TokenUsage {
+            total_tokens: tokens,
+            ..Default::default()
+        };
+        let info = TokenUsageInfo::new_or_append(
+            &None, &usage, /*includes_reasoning*/ true, /*model_context_window*/ None,
+        );
+        state
+            .history
+            .set_token_info_with_boundary(Some(info), covered);
+    }
+
     async fn prepare(&self, summary: &str) -> String {
         self.prepare_from(summary, /*from_step*/ None).await
     }
@@ -246,6 +262,15 @@ impl Thread {
 
     async fn history(&self) -> Vec<ResponseItemEnvelope> {
         self.sess.clone_history().await.annotated_items().to_vec()
+    }
+
+    /// Whether an item in history holds `text`.
+    async fn holds(&self, text: &str) -> bool {
+        let history = self.history().await;
+        history.iter().any(|envelope| {
+            let item = serde_json::to_string(&envelope.item).expect("an item");
+            item.contains(text)
+        })
     }
 
     /// The call IDs of every call and result in history, in order.
@@ -494,6 +519,125 @@ async fn a_second_attempt_keeps_the_work_and_not_the_rejected_call() {
     assert!(texts.contains("the diff the summary describes"));
     assert!(!texts.contains("checkpoint rejected"));
     assert_eq!(reading_of(&text), thread.sess.get_total_token_usage().await);
+}
+
+/// What a fallback leaves for a later view to keep as an older record.
+fn earlier_summary(text: &str) -> ResponseItemEnvelope {
+    user(&format!("{}\n{text}", crate::compact::SUMMARY_PREFIX))
+}
+
+/// The server's count decides when the next cue comes. So an extra stays only
+/// if the view is under the mark with everything that the server counts beyond
+/// Skel's estimate, and the call is accepted either way.
+#[tokio::test]
+async fn an_extra_is_held_to_the_count_of_the_server() {
+    for (gap, kept) in [(0, true), (10_000, true), (19_900, false), (30_000, false)] {
+        let early = "an early result the summary replaces\n".repeat(3_000);
+        let thread = Thread::new(&early).await;
+        {
+            let mut state = thread.sess.state.lock().await;
+            let mut items = state.history.annotated_items().to_vec();
+            items.insert(1, earlier_summary("what the first steps did"));
+            state.history.replace_annotated(items);
+        }
+        let history = thread.sess.clone_history().await;
+        let estimate = crate::compact_shrink::estimate_view(
+            history.annotated_items(),
+            &thread.sess.get_base_instructions().await,
+            &history.file_audio_durations,
+        );
+        thread.report_usage(estimate + gap).await;
+
+        let text = thread.prepare("the summary").await;
+        assert!(text.starts_with("checkpoint accepted"), "{gap}: {text}");
+        thread.record_result(&text).await;
+        assert!(thread.install().await);
+        assert_eq!(
+            thread.holds("what the first steps did").await,
+            kept,
+            "{gap}"
+        );
+        assert!(!thread.holds("an early result the summary replaces").await);
+    }
+}
+
+/// Several calls in a row. The first drops the work it describes. From then on
+/// all that is older are the summaries a view keeps, so a call has nothing to
+/// replace and the summaries stay, also when text or reasoning came with it.
+#[tokio::test]
+async fn repeated_calls_do_not_drop_the_summaries_kept_as_extras() {
+    let nothing_older = format!("checkpoint rejected: {}", checkpoint::NOTHING_OLDER);
+    for preamble in [
+        None,
+        Some(json!({"type": "message", "role": "assistant",
+            "content": [{"type": "output_text", "text": "I will checkpoint now."}]})),
+        Some(json!({"type": "reasoning", "summary": [], "encrypted_content": "opaque"})),
+    ] {
+        let early = "an early result the summary replaces\n".repeat(3_000);
+        let mut thread = Thread::new(&early).await;
+        {
+            let mut state = thread.sess.state.lock().await;
+            let mut items = state.history.annotated_items().to_vec();
+            items.insert(1, earlier_summary("what the first steps did"));
+            state.history.replace_annotated(items);
+        }
+        let mut accepted = 0;
+        for attempt in 0..6 {
+            if attempt > 0 {
+                if let Some(preamble) = &preamble {
+                    let preamble = ResponseItemEnvelope::new(item(preamble.clone()));
+                    thread.record(vec![preamble]).await;
+                }
+                thread = thread.call_again(&format!("again-{attempt}")).await;
+            }
+            let text = thread.prepare("the summary").await;
+            thread.record_result(&text).await;
+            let installed = thread.install().await;
+            assert_eq!(installed, text.starts_with("checkpoint accepted"), "{text}");
+            accepted += usize::from(installed);
+            // The second call drops the step that the first one kept.
+            assert_eq!(installed, attempt < 2, "{attempt}: {text}");
+            assert!(installed || text == nothing_older, "{text}");
+            assert!(thread.holds("what the first steps did").await, "{attempt}");
+        }
+        assert_eq!(accepted, 2);
+        assert_eq!(thread.installs().len(), 2);
+
+        // Work in between is something to replace again.
+        for step in ["more", "even-more"] {
+            thread
+                .record(finished_step(step, step, "more work").to_vec())
+                .await;
+        }
+        let thread = thread.call_again("last").await;
+        let text = thread.prepare("the summary").await;
+        assert!(text.starts_with("checkpoint accepted"), "{text}");
+        thread.record_result(&text).await;
+        assert!(thread.install().await);
+        assert!(thread.holds("what the first steps did").await);
+    }
+}
+
+/// With little to replace, the view can come out larger than the history: the
+/// instructions are rendered again and the older records are marked. Far under
+/// the mark that must not cost the records.
+#[tokio::test]
+async fn a_small_history_keeps_its_earlier_summaries() {
+    let thread = Thread::new("an early result the summary replaces").await;
+    {
+        let mut state = thread.sess.state.lock().await;
+        let mut items = state.history.annotated_items().to_vec();
+        items.insert(1, earlier_summary("what the first steps did"));
+        state.history.replace_annotated(items);
+    }
+    let before = thread.sess.get_total_token_usage().await;
+    let text = thread.prepare("the summary").await;
+    assert!(text.starts_with("checkpoint accepted"), "{text}");
+    assert!(reading_of(&text) > before, "{text}");
+    thread.record_result(&text).await;
+    assert!(thread.install().await);
+    assert!(thread.holds("what the first steps did").await);
+    assert!(!thread.holds("an early result the summary replaces").await);
 }
 
 #[tokio::test]

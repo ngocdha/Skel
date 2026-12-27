@@ -62,7 +62,7 @@ const ACCEPTED: &str = "checkpoint accepted: your summary in this call replaces 
 /// The whole result of an accepted call that a later view keeps. Its reading is
 /// stale by then, and the next step it points to may be too.
 const OLDER_ACCEPTED: &str = "checkpoint accepted: an older record, kept as written. Later records \
-                              and the user's messages override it; its open items, running \
+                              and later user messages override it; its open items, running \
                               commands and next step may be out of date.";
 
 /// The same for a call that named `from_step`.
@@ -90,6 +90,10 @@ const NOT_STARTED: &str = "aborted before dispatch";
 pub(crate) const STANDALONE: &str = "checkpoint must be the only call in its step. No call in \
                                      this group ran. Resend the other calls first, then call \
                                      checkpoint alone.";
+
+/// Why a call is rejected whose view would hold as much as the history does.
+pub(crate) const NOTHING_OLDER: &str =
+    "nothing older than the last two steps exists to replace. Continue the task.";
 
 /// Ends a rejection the model cannot fix by calling again.
 const DO_NOT_RETRY: &str =
@@ -566,10 +570,10 @@ fn start_of_step(expected: &[ResponseItemEnvelope], number: u32) -> Option<usize
     Some(start)
 }
 
-/// How many items a checkpoint over `expected` could replace from `start` on
-/// that are older than what its view keeps whole: its own step, the step
-/// before it, and the text or reasoning sent with the older of the two.
-fn older_replaceable(expected: &[ResponseItemEnvelope], start: usize) -> CodexResult<usize> {
+/// The items a checkpoint over `expected` could replace from `start` on that
+/// are older than what its view keeps whole: its own step, the step before it,
+/// and the text or reasoning sent with the older of the two.
+fn older_replaceable(expected: &[ResponseItemEnvelope], start: usize) -> CodexResult<Vec<usize>> {
     let journal = |reason: &'static str| {
         CodexErr::Fatal(format!("cannot safely compact tool journal: {reason}"))
     };
@@ -583,12 +587,28 @@ fn older_replaceable(expected: &[ResponseItemEnvelope], start: usize) -> CodexRe
     while first > 0 && is_step_preamble(&expected[first - 1].item) {
         first -= 1;
     }
-    Ok(expected[start.min(first)..first]
-        .iter()
+    Ok((start.min(first)..first)
+        .filter(|&position| is_replaceable(&expected[position].item))
         // The summary of what came before a named step stays with it.
-        .filter(|envelope| is_replaceable(&envelope.item))
-        .filter(|envelope| start == 0 || !crate::compact::is_summary_item(&envelope.item))
-        .count())
+        .filter(|&position| {
+            start == 0 || !crate::compact::is_summary_item(&expected[position].item)
+        })
+        .collect())
+}
+
+/// How many tokens the server counts for the current history beyond Skel's
+/// estimate of it: dense text, and what the estimate leaves out, such as the
+/// tool declarations. How much of it a smaller view would still carry is not
+/// known, so a view with extras is charged all of it.
+pub(crate) fn uncounted(reported: i64, estimate: i64) -> i64 {
+    reported.saturating_sub(estimate).max(0)
+}
+
+/// Whether a checkpoint's view of `used` tokens has room for its extras. The
+/// next cue follows the server's count, so by that count too the view must be
+/// under the mark. Otherwise the extras would bring that cue closer.
+pub(crate) fn extras_fit(used: i64, gap: i64, mark: i64) -> bool {
+    used.saturating_add(gap) <= mark
 }
 
 /// A checkpoint's view with the call's own result in place.
@@ -725,13 +745,14 @@ async fn build_and_check(
     let kept = build_checkpoint_history(&history, &expected, start, /*extras*/ None)?;
     let replaceable =
         |items: &[ResponseItemEnvelope]| items.iter().filter(|e| is_replaceable(&e.item)).count();
+    let kept: Vec<_> = kept.into_values().collect();
     // The view always drops the text and reasoning sent with its own two
     // steps, and any attempt that did nothing. Those alone are not a reason
     // to replace the history.
-    if older_replaceable(&expected, start)? == 0 || replaceable(&kept) >= replaceable(&expected) {
+    let older = older_replaceable(&expected, start)?;
+    if older.is_empty() || replaceable(&kept) >= replaceable(&expected) {
         return Ok(rejected(match from_step {
-            None => "nothing older than the last two steps exists to replace. Continue the task."
-                .to_string(),
+            None => NOTHING_OLDER.to_string(),
             Some(named) => format!(
                 "nothing from step {named} on is older than the last two steps, which stay. \
                  Name an earlier step, or continue the task."
@@ -806,20 +827,34 @@ async fn build_and_check(
             used,
         })
     };
-    // Extras decide nothing about the call. A view that holds them all is used
-    // if it passes every check and still replaces something. Otherwise the call
-    // is judged as if there were none.
+    // A view that holds every extra is used if it passes every check. Otherwise
+    // the call is judged as if there were none.
     let before = estimate_view(&expected, &base_instructions, audio);
+    let gap = uncounted(
+        sess.get_total_token_usage().await,
+        estimate_view(items, &base_instructions, audio),
+    );
     let with_extras = (start == 0 && !numbers_steps(step))
         .then(|| build_checkpoint_history(&history, &expected, start, Some(Extras::new(trigger))))
         .and_then(Result::ok)
-        .filter(|kept| replaceable(kept) < replaceable(&expected))
-        .and_then(|kept| measure(kept).ok())
-        .filter(|measured| {
-            measured.used <= limits.mark
-                && measured.used < before
+        .and_then(|kept| {
+            let replaces = older.iter().any(|position| !kept.contains_key(position));
+            Some((measure(kept.into_values().collect()).ok()?, replaces))
+        })
+        .filter(|(measured, _)| {
+            extras_fit(measured.used, gap, limits.mark)
                 && ToolJournalScan::check_replacement(&expected, &measured.view).is_ok()
         });
+    // All that is older are the summaries that this view keeps. A call right
+    // after another would otherwise be accepted for dropping them.
+    if let Some((_, /*replaces*/ false)) = with_extras {
+        return Ok(rejected(NOTHING_OLDER));
+    }
+    let with_extras = with_extras
+        .map(|(measured, _)| measured)
+        // In a history that is itself under the mark the call can free less than
+        // the marks on the older records add. That is no reason to drop them.
+        .filter(|measured| measured.used < before || before <= limits.mark);
     let MeasuredView {
         view,
         result_index,
