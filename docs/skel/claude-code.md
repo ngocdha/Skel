@@ -31,6 +31,8 @@ your home directory itself. The example selects the built-in catalog. Remove any
 Skel knows a Claude profile by `model_provider = "claude_code"`, not by its file's name.
 For a second model, copy the file as, say, `opus.config.toml`, change `model` and use
 `--profile opus`. Every such profile needs the flag below and gets the same checks.
+A [session that can detach](sessions.md#leave-a-session-running) needs it from each terminal that joins, and checks
+it itself. An older Skel does not pass it on, so it cannot join.
 The `chat` setting selects the ordered text and tool projection. The
 `claude-code://team` marker cannot serve HTTP requests.
 

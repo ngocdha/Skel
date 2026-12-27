@@ -87,6 +87,7 @@ The example uses `gpt-5.6-luna` at low effort, reads the workspace and
 asks before editing. Choose a visible model from `login verify` if needed.
 Skel knows a ChatGPT profile by `model_provider = "chatgpt"`, not by its file's name, so
 you can have several, each with its own model. One login serves them all.
+An older Skel cannot join a running session of such a profile: it does not pass on the flag below.
 A policy that exposes the ChatGPT credentials to tools is rejected.
 
 After [checking spending controls](#check-spending-controls-on-a-personal-plan),
