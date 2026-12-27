@@ -114,8 +114,16 @@ name of it:
 
 Claude Code's login in `~/.claude/.credentials.json` and `~/.claude.json` is
 kept the same way. Skel itself reads all of them as before, and commands still
-read the settings, `skel-output`, `shell_snapshots` and `tmp`. An `AGENTS.md`
-that is a link to one of these files is skipped with a warning. The limits:
+read the settings, `skel-output`, `shell_snapshots` and `tmp`.
+
+Skel reads a project's `AGENTS.md` files itself, outside the sandbox. One counts
+only if it really is inside the project, the folder that holds `.git`, or the
+working folder without one. A link that stays inside is followed. One that leads
+out, for example to `~/.ssh` or `/proc`, is skipped with a warning. To share
+instructions between projects, put them in `AGENTS.md` in the Skel home, which
+may be a link to anywhere, or copy them into each project.
+
+The limits:
 
 - A profile that gives commands the whole disk, such as `danger-full-access`,
   still gives the whole disk. A command you approve to run outside the sandbox
@@ -127,7 +135,12 @@ that is a link to one of these files is skipped with a warning. The limits:
   such as an `.env` you just saved or a Claude Code login that was renewed.
   Folders such as `chatgpt-auth` stay hidden from it.
 - With [another machine for commands](routes.md#run-commands-on-another-machine), the
-  Skel there keeps its own home this way. This machine's files are not there.
+  Skel there keeps its own home this way, once it has this version too. This
+  machine's files are not there.
+- A project whose top is your own home, or `/`, holds everything below it, so
+  there a linked `AGENTS.md` can still lead to `~/.ssh`. A folder without its
+  own `.git` belongs to the nearest folder above that has one. Run `git init` in
+  it to keep it apart. A hard link cannot be told from the file itself.
 
 ## Use the terminal interface
 
@@ -330,9 +343,8 @@ A project also names no file for Skel itself to open: its `model_instructions_fi
 `experimental_compact_prompt_file` and `log_dir` never apply, and a warning names them. Skel runs
 outside the sandbox, so the first two could send any file you can read to the model's server. Skel
 has no agents, so it does not open a project's agent files either. Put project instructions in
-`AGENTS.md`. Skel follows one that is a link, even out of the project, to any file that your profile
-lets commands read, so look at the links of a project before you trust it. Only the
-[keys, logins and sessions](#run-the-host) that Skel keeps from commands are skipped.
+`AGENTS.md`. One that is a link counts only if it leads to a file
+[inside the project](#run-the-host).
 
 A project may tighten the sandbox in ways that are certainly stricter: remove
 all write access with `sandbox_mode = "read-only"`, turn network access off, or

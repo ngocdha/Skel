@@ -39,6 +39,7 @@ CRATES = [
     "codex-features",
     "codex-guardian-reviewer",
     "codex-history",
+    "codex-home",
     "codex-http-client",
     "codex-mcp",
     "codex-model-provider",

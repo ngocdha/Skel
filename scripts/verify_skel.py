@@ -67,6 +67,11 @@ WORKSPACE_ONLY = """[sandbox_workspace_write]
 exclude_tmpdir_env_var = true
 exclude_slash_tmp = true
 """
+READS_WORKSPACE_ONLY = """
+[permissions.trial.filesystem]
+":minimal" = "read"
+":workspace_roots" = "write"
+"""
 # Sandboxes under which a command and `read` get no key, login or earlier session.
 SANDBOXED = ("read-only", "workspace-write")
 # What an earlier session's command printed. Its record must stay unread.
@@ -1238,6 +1243,85 @@ def project_files(cli, server, cwd, env):
     print(json.dumps({"case": "project-files", "exit": 0}), flush=True)
 
 
+def outside_instructions(cli, server, cwd, env, root):
+    """Skel reads project instructions itself, outside the sandbox. A link that leads out
+    of the project must send nothing. One that stays inside is followed."""
+    top, home = cwd.parent, root / "home"
+    key, inside = root / ".ssh/id_fixture", top / "docs/agents.md"
+    for path, text in (
+        (key, "outside_key_marker"),
+        (inside, "inside_marker"),
+        (root / "own.md", "own_marker"),
+    ):
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text)
+    # Your own instructions are no project file. They may be anywhere.
+    (home / "AGENTS.md").symlink_to(root / "own.md")
+    # Skel's own environment, where a key may be.
+    env = env | {"FIXTURE_VARIABLE": "environment_marker"}
+    config = home / "config.toml"
+    default = config.read_text()
+
+    def run(sandbox, target, nested):
+        """Link the project's two files. Return what was sent, saved and said."""
+        for link, to in ((top / "AGENTS.md", target), (cwd / "AGENTS.md", nested)):
+            link.unlink()
+            link.symlink_to(to)
+        mode = f'sandbox_mode = "{sandbox}"'
+        text = default.replace('sandbox_mode = "workspace-write"', mode)
+        if sandbox == "restricted":
+            text = text.replace(mode, 'default_permissions = "trial"')
+            text += READS_WORKSPACE_ONLY
+        config.write_text(text)
+        shutil.rmtree(home / "sessions", ignore_errors=True)
+        case = "outside-instructions"
+        status, events, err = batch(cli, server, cwd, env, case)
+        require(
+            status == 0 and events[-1]["type"] == "turn.completed",
+            "protocol",
+            f"{case} {sandbox}: exit {status}: {err[-400:]!r}",
+        )
+        saved = "".join(p.read_text() for p in (home / "sessions").rglob("*.jsonl"))
+        require("own_marker" in saved, "protocol", f"{case}: no saved session")
+        return json.dumps(server.requests), saved, err.decode()
+
+    for sandbox in (*SANDBOXED, "danger-full-access"):
+        sent, saved, err = run(sandbox, key, "/proc/self/environ")
+        leaked = [
+            marker
+            for marker in ("outside_key_marker", "environment_marker")
+            if marker in sent + saved + err
+        ]
+        require(not leaked, "permission", f"{sandbox}: instructions sent {leaked}")
+        for link in (top / "AGENTS.md", cwd / "AGENTS.md"):
+            require(
+                f"Skipped project instructions `{link}`" in err
+                and "they lead outside the project" in err,
+                "protocol",
+                f"{sandbox}: no warning for {link}: {err[-400:]!r}",
+            )
+        require("own_marker" in sent, "protocol", f"{sandbox}: own instructions lost")
+        sent, saved, err = run(sandbox, "docs/agents.md", "../docs/agents.md")
+        require(
+            sent.count("inside_marker") == 2
+            and "inside_marker" in saved
+            and "Skipped project" not in err,
+            "protocol",
+            f"{sandbox}: a link inside the project was not followed: {err[-400:]!r}",
+        )
+    # Here the files are read in the sandbox, which shows the working folder alone.
+    (cwd / "agents.md").write_text("inside_marker")
+    for nested, count in (("agents.md", 1), (key, 0)):
+        sent, saved, err = run("restricted", key, nested)
+        require(
+            sent.count("inside_marker") == count
+            and "outside_key_marker" not in sent + saved,
+            "permission",
+            f"restricted, link to {nested}: {err[-400:]!r}",
+        )
+    print(json.dumps({"case": "outside-instructions", "exit": 0}), flush=True)
+
+
 FAILED_REQUESTS = {
     "hostile-error": hostile_error,
     "reconnect": reconnect,
@@ -1343,6 +1427,10 @@ def run_case(cli, server, case):
             project_files(cli, server, cwd, env)
             verify(cwd, before, False)
             return
+        if case == "outside-instructions":
+            require(cli.kind == "skel", "protocol", f"{case} requires --cli skel")
+            outside_instructions(cli, server, cwd, env, root)
+            return
         if case in FAILED_REQUESTS:
             require(cli.kind == "skel", "protocol", f"{case} requires --cli skel")
             FAILED_REQUESTS[case](cli, server, cwd, env)
@@ -1425,6 +1513,7 @@ def main():
             "temporary",
             *OUTSIDE,
             "private-files",
+            "outside-instructions",
             "blocked-prompt",
             "project-permissions",
             "project-files",
@@ -1456,6 +1545,7 @@ def main():
                 "temporary",
                 *OUTSIDE,
                 "private-files",
+                "outside-instructions",
                 "redirect",
                 "interactive",
                 "blocked-prompt",
