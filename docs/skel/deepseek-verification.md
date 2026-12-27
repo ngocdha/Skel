@@ -14,6 +14,9 @@ python3 scripts/qualify_skel_deepseek.py --binary "$agent" --live --suite
 Omit `--suite` for one read-only probe. Use `--temperature 0` to send an
 explicit zero or `--repair --temperature 0` for just the repair and resume.
 The suite stops on the first failure. It sets both retry limits to zero.
+Here and in the two runners below, `--base-url`, `--model` and `--key-env`
+choose another hosted Responses API. Each run lists its response ids, for
+looking up what served them: Skel does not record the model a reply names.
 
 The [live results](deepseek-live.jsonl) used `deepseek-flash` at high
 reasoning effort on macOS 27.2.1 arm64, with a locked `dev-small` build

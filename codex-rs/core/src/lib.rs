@@ -312,6 +312,7 @@ pub use exec_policy::format_exec_policy_error_with_source;
 pub use exec_policy::load_exec_policy;
 pub mod compact;
 mod compact_audio;
+mod compact_extras;
 mod memory_usage;
 pub mod otel_init;
 

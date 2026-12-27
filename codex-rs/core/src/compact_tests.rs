@@ -278,6 +278,7 @@ fn compact_items(items: &[ResponseItemEnvelope], summary: &str) -> Vec<ResponseI
         items,
         summary,
         COMPACT_USER_MESSAGE_MAX_TOKENS,
+        /*extras*/ None,
         &FileAudioDurations::default(),
     )
     .unwrap()
@@ -593,6 +594,7 @@ fn build_token_limited_compacted_history_truncates_overlong_user_messages(
         std::slice::from_ref(&original),
         "SUMMARY",
         max_tokens,
+        /*extras*/ None,
         &FileAudioDurations::default(),
     )
     .unwrap();
@@ -695,6 +697,7 @@ fn journal_pins_task_and_group_or_stops_compaction() {
             items,
             "summary",
             /*max_tokens*/ 1,
+            /*extras*/ None,
             &FileAudioDurations::default(),
         )
     };
@@ -728,6 +731,7 @@ fn local_compaction_keeps_an_ordinary_user_beside_a_pinned_user() {
         &items,
         "summary",
         /*max_tokens*/ 1,
+        /*extras*/ None,
         &FileAudioDurations::default(),
     )
     .unwrap();
@@ -1044,11 +1048,27 @@ fn checkpoint_fixture() -> Vec<ResponseItemEnvelope> {
             "three",
             "checkpoint",
             json!({"summary": "the early fact is kept here"}),
-            "checkpoint accepted",
+            "checkpoint accepted: the summary replaces the rest",
         )
         .to_vec(),
     ]
     .concat()
+}
+
+#[test]
+fn only_a_pass_after_an_overflow_asks_with_the_short_prompt() {
+    assert_eq!(automatic_prompt(None, false), SUMMARIZATION_PROMPT);
+    assert_eq!(automatic_prompt(None, true), SHORT_SUMMARIZATION_PROMPT);
+    for after_overflow in [false, true] {
+        assert_eq!(automatic_prompt(Some("mine"), after_overflow), "mine");
+    }
+    // Scripts and fixtures tell a summary request by how its prompt starts.
+    let first = |prompt: &'static str| prompt.lines().next().unwrap();
+    assert_eq!(
+        first(SHORT_SUMMARIZATION_PROMPT),
+        first(SUMMARIZATION_PROMPT)
+    );
+    assert!(SHORT_SUMMARIZATION_PROMPT.len() < 500);
 }
 
 fn checkpoint_items(items: &[ResponseItemEnvelope], start: usize) -> Vec<ResponseItemEnvelope> {
@@ -1058,9 +1078,12 @@ fn checkpoint_items(items: &[ResponseItemEnvelope], start: usize) -> Vec<Respons
         items,
         start,
         /*max_tokens*/ 1,
+        /*extras*/ None,
         &FileAudioDurations::default(),
     )
     .unwrap()
+    .into_values()
+    .collect()
 }
 
 #[test]
@@ -1084,11 +1107,85 @@ fn checkpoint_keeps_the_step_before_the_call_and_adds_no_summary() {
         &items,
         "summary",
         /*max_tokens*/ 1,
+        /*extras*/ None,
         &FileAudioDurations::default(),
     )
     .unwrap();
     assert_eq!(compacted[..4], [0, 6, 7, 8].map(|pos| items[pos].clone()));
     assert_eq!(compacted.len(), 5);
+}
+
+/// A latest step that ran nothing does not displace the patch before it from
+/// the fallback's view either. A resume that builds an old compaction's view
+/// again leaves the patch out, as it always has.
+#[test]
+fn the_fallback_keeps_the_work_before_a_step_that_did_nothing() {
+    let reasoning = |text: &str| -> ResponseItem {
+        serde_json::from_value(json!({
+            "type": "reasoning",
+            "id": format!("rs_{text}"),
+            "summary": [],
+            "encrypted_content": text,
+        }))
+        .unwrap()
+    };
+    let rejected = |step| {
+        let summary = json!({"summary": "too long"});
+        journaled_step(
+            step,
+            "checkpoint",
+            summary,
+            "checkpoint rejected: too large",
+        )
+    };
+    let items = [
+        annotated(vec![user_message("original task"), reasoning("one")]),
+        journaled_step("one", "exec_command", json!({"cmd": "ls"}), "early fact").to_vec(),
+        annotated(vec![reasoning("two")]),
+        journaled_step("two", "apply_patch", json!({"input": "diff"}), "patched").to_vec(),
+        annotated(vec![reasoning("three")]),
+        rejected("three").to_vec(),
+        annotated(vec![reasoning("four")]),
+        rejected("four").to_vec(),
+    ]
+    .concat();
+    let kept = |view: &[ResponseItemEnvelope]| -> Vec<usize> {
+        let (_summary, kept) = view.split_last().unwrap();
+        codex_history::ToolJournalScan::check_replacement(&items, view).unwrap();
+        kept.iter()
+            .map(|kept| items.iter().position(|item| item == kept).unwrap())
+            .collect()
+    };
+    let with_extras = |items: &[ResponseItemEnvelope]| {
+        let extras = Extras::new(/*trigger*/ 60_000);
+        let limit = COMPACT_USER_MESSAGE_MAX_TOKENS;
+        build_compacted_history_with_limit(
+            &Default::default(),
+            items,
+            "summary",
+            limit,
+            Some(extras),
+            &FileAudioDurations::default(),
+        )
+        .unwrap()
+    };
+    assert_eq!(kept(&with_extras(&items)), [0, 4, 5, 6, 10, 11, 12]);
+    assert_eq!(kept(&compact_items(&items, "summary")), [0, 10, 11, 12]);
+
+    let mut history = ContextManager::default();
+    history.replace_annotated(items.clone());
+    let items = history.annotated_items();
+    let rebuilt = build_compacted_history(&history, "summary").unwrap();
+    assert_eq!(rebuilt[..4], [0, 10, 11, 12].map(|pos| items[pos].clone()));
+    assert_eq!(rebuilt.len(), 5);
+
+    // Nothing ran at all: only the latest step is left to keep.
+    let idle = [
+        annotated(vec![user_message("task")]),
+        rejected("one").to_vec(),
+    ]
+    .concat();
+    assert_eq!(with_extras(&idle)[..3], idle);
 }
 
 /// Each kept step goes back with the reasoning the model sent with it, as an
@@ -1129,7 +1226,7 @@ fn a_kept_step_keeps_the_reasoning_sent_with_it() {
             "three",
             "checkpoint",
             json!({"summary": "the early fact is kept here"}),
-            "checkpoint accepted",
+            "checkpoint accepted: the summary replaces the rest",
         )
         .to_vec(),
     ]
@@ -1173,6 +1270,7 @@ fn a_kept_step_keeps_the_reasoning_sent_with_it() {
         &items,
         "summary",
         /*max_tokens*/ 1,
+        /*extras*/ None,
         &FileAudioDurations::default(),
     )
     .unwrap();
@@ -1276,6 +1374,7 @@ fn checkpoint_refuses_a_bad_start_or_an_incomplete_step() {
             items,
             start,
             COMPACT_USER_MESSAGE_MAX_TOKENS,
+            /*extras*/ None,
             &FileAudioDurations::default(),
         )
         .unwrap_err()
@@ -1288,3 +1387,81 @@ fn checkpoint_refuses_a_bad_start_or_an_incomplete_step() {
     broken.remove(5);
     assert!(build(&broken, 0).contains("uncertain tool outcome"));
 }
+
+fn summary_view(body: &str) -> Vec<ResponseItemEnvelope> {
+    let mut view = annotated(vec![user_message(&"paste ".repeat(4_000))]);
+    view.push(ResponseItemEnvelope::new(ContextualUserFragment::into(
+        CompactionSummary::new(format!("{SUMMARY_PREFIX}\n{body}")),
+    )));
+    view
+}
+
+fn summary_text(view: &[ResponseItemEnvelope]) -> String {
+    let ResponseItem::Message { content, .. } = &view[1].item else {
+        panic!("the summary is a message");
+    };
+    content_items_to_text(content).unwrap_or_default()
+}
+
+#[test]
+fn a_summary_that_puts_the_view_over_the_stop_is_cut_to_fit() {
+    let base = BaseInstructions {
+        text: String::new(),
+        provenance: None,
+    };
+    let audio = FileAudioDurations::default();
+    let body: String = (0..200)
+        .map(|line| format!("- fact {line} of the summary, with some words\n"))
+        .collect();
+    let mut view = summary_view(&body);
+    let estimate = estimate_view(&view, &base, &audio);
+    // Three hundred tokens over the stop, as a longer summary beside two pastes.
+    let limits = ShrinkLimits {
+        mark: estimate / 2,
+        stop: estimate - 300,
+        group_floor: 0,
+    };
+
+    assert!(cut_summary_to_fit(&mut view, limits, &base, &audio));
+
+    assert!(estimate_view(&view, &base, &audio) <= limits.stop);
+    let text = summary_text(&view);
+    // It is still told from a user's message, and keeps its start and its end.
+    assert!(is_summary_message(&text));
+    assert!(text.contains("- fact 0 of") && text.contains("- fact 199 of"));
+    assert!(text.matches("- fact ").count() < 200);
+}
+
+#[test]
+fn a_summary_is_not_cut_below_its_floor_or_without_need() {
+    let base = BaseInstructions {
+        text: String::new(),
+        provenance: None,
+    };
+    let audio = FileAudioDurations::default();
+    let body = "- one short fact\n".repeat(80);
+    let mut view = summary_view(&body);
+    let before = view.clone();
+    let estimate = estimate_view(&view, &base, &audio);
+
+    // Too little would be left: the pass ends as it did before.
+    let over = ShrinkLimits {
+        mark: estimate / 2,
+        stop: estimate - 300,
+        group_floor: 0,
+    };
+    assert!(!cut_summary_to_fit(&mut view, over, &base, &audio));
+    assert_eq!(view, before);
+
+    // A view that fits is left alone.
+    let fits = ShrinkLimits {
+        mark: estimate / 2,
+        stop: estimate,
+        group_floor: 0,
+    };
+    assert!(cut_summary_to_fit(&mut view, fits, &base, &audio));
+    assert_eq!(view, before);
+}
+
+#[path = "compact_retention_tests.rs"]
+mod retention;

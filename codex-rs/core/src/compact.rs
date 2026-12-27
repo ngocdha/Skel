@@ -9,15 +9,20 @@ use crate::client::ModelClientSession;
 use crate::client::SamplingOptions;
 use crate::client_common::ResponseEvent;
 use crate::client_common::SamplingEvent;
+use crate::compact_extras::Extras;
+use crate::compact_extras::SHORT_MESSAGE_MAX_TOKENS;
+use crate::compact_extras::extra_tokens;
+use crate::compact_extras::mark_older_summary;
 use crate::compact_pending_input::is_retained_pending_mail;
 use crate::compact_remote_v2::retained_client_items;
 use crate::compact_shrink::FallbackPassInstalled;
+use crate::compact_shrink::MaskedView;
 use crate::compact_shrink::OverflowRecovery;
 use crate::compact_shrink::ShrinkLimits;
 use crate::compact_shrink::context_full_error;
-use crate::compact_shrink::cut_newest_group;
+use crate::compact_shrink::cut_to_fit;
 use crate::compact_shrink::estimate_view;
-use crate::compact_shrink::mask_older_results;
+use crate::compact_shrink::masked_view;
 use crate::compact_shrink::summary_failure_masks;
 use crate::context::BaseInstructionsFragment;
 use crate::context::CompactionSummary;
@@ -76,9 +81,11 @@ use codex_rollout_trace::InferenceTraceContext;
 use codex_user_input::LocalImagePreparation;
 use codex_user_input::ResolvedUserInput;
 use codex_utils_output_truncation::approx_token_count;
+use codex_utils_output_truncation::recut_lines_head_tail;
 use tracing::error;
 use tracing::warn;
 
+use codex_prompts::SHORT_SUMMARIZATION_PROMPT;
 pub use codex_prompts::SUMMARIZATION_PROMPT;
 pub use codex_prompts::SUMMARY_PREFIX;
 const COMPACT_USER_MESSAGE_MAX_TOKENS: usize = 20_000;
@@ -108,18 +115,29 @@ pub(crate) async fn build_compaction_replacement_history(
     world_state: &WorldState,
     compacted_history: Vec<ResponseItemEnvelope>,
 ) -> (Vec<ResponseItemEnvelope>, WorldStateSnapshot) {
-    let (updates, snapshot) = sess
-        .build_initial_context_with_world_state(step_context, world_state)
-        .await;
-    let (prefix, context) = split_prefix_updates(updates);
-    let context = merge_world_state_updates(context);
+    let (prefix, context, snapshot) =
+        render_compaction_context(sess, step_context, world_state).await;
     (
         assemble_compaction_history(compacted_history, prefix, context),
         snapshot,
     )
 }
 
-fn assemble_compaction_history(
+/// The window prefix and the ordinary context of a replacement, for
+/// [`assemble_compaction_history`], and their comparison baseline.
+pub(crate) async fn render_compaction_context(
+    sess: &Session,
+    step_context: &StepContext,
+    world_state: &WorldState,
+) -> (Vec<ResponseItem>, Vec<ResponseItem>, WorldStateSnapshot) {
+    let (updates, snapshot) = sess
+        .build_initial_context_with_world_state(step_context, world_state)
+        .await;
+    let (prefix, context) = split_prefix_updates(updates);
+    (prefix, merge_world_state_updates(context), snapshot)
+}
+
+pub(crate) fn assemble_compaction_history(
     compacted_history: Vec<ResponseItemEnvelope>,
     prefix: Vec<ResponseItem>,
     context: Vec<ResponseItem>,
@@ -135,6 +153,16 @@ fn assemble_compaction_history(
         .collect()
 }
 
+/// What an automatic pass asks for its summary with. After an overflow there is
+/// one summary request, and the length of its prompt can decide whether it fits.
+/// The profile's own prompt goes before both.
+fn automatic_prompt(configured: Option<&str>, after_overflow: bool) -> &str {
+    configured.unwrap_or(match after_overflow {
+        true => SHORT_SUMMARIZATION_PROMPT,
+        false => SUMMARIZATION_PROMPT,
+    })
+}
+
 pub(crate) async fn run_inline_auto_compact_task(
     sess: Arc<Session>,
     step_context: Arc<StepContext>,
@@ -143,14 +171,10 @@ pub(crate) async fn run_inline_auto_compact_task(
     reason: CompactionReason,
     phase: CompactionPhase,
 ) -> CodexResult<bool> {
-    let prompt = step_context
-        .turn
-        .config
-        .compact_prompt
-        .as_deref()
-        .unwrap_or(SUMMARIZATION_PROMPT)
-        .to_string();
-    let input = vec![ResolvedUserInput::text(prompt)];
+    let turn = &step_context.turn;
+    let after_overflow = turn.extension_data.get::<OverflowRecovery>().is_some();
+    let prompt = automatic_prompt(turn.config.compact_prompt.as_deref(), after_overflow);
+    let input = vec![ResolvedUserInput::text(prompt.to_string())];
 
     run_compact_task_inner(
         sess,
@@ -292,6 +316,7 @@ async fn run_compact_task_inner_impl(
     compaction_metadata: CompactionTurnMetadata,
 ) -> CodexResult<String> {
     let turn_context = Arc::clone(&step_context.turn);
+    let stale_meter = crate::checkpoint::stale_meter_trigger(&step_context);
     // Skel's automatic fallback on stateless routes always shrinks the request.
     let shrink_trigger = (turn_context.provider.info().is_stateless()
         && matches!(compaction_metadata.trigger(), CompactionTrigger::Auto))
@@ -362,6 +387,14 @@ async fn run_compact_task_inner_impl(
         .extension_data
         .get::<OverflowRecovery>()
         .is_some();
+    // Only an ordinary automatic pass may keep more than the rules ask for. A
+    // pass after an overflow has no sure size to hold it to, and under
+    // `skel_from_step` the model chooses what stays.
+    let extras = shrink_trigger
+        .filter(|_| {
+            shrink.is_some() && !after_overflow && !crate::checkpoint::numbers_steps(&step_context)
+        })
+        .map(Extras::new);
     let fallback_tools = if shrink.is_some() && !after_overflow {
         let incremental = sess
             .current_window_uses_incremental_tools(&step_context)
@@ -512,6 +545,8 @@ async fn run_compact_task_inner_impl(
             &replacement_step_context,
             limits,
             /*must_free*/ !after_overflow,
+            stale_meter,
+            extras.is_some(),
             input_goal_ids,
             compaction_metadata.phase(),
             defer_start,
@@ -534,16 +569,22 @@ async fn run_compact_task_inner_impl(
     };
     let summary_text = format!("{SUMMARY_PREFIX}\n{summary_suffix}");
 
-    let mut new_history = build_compacted_history(&history_snapshot, &summary_text)?;
-    if let Some(summary_item) = new_history.last_mut() {
-        // This replacement history skips `record_conversation_items`; only the appended summary
-        // belongs to this compaction turn.
-        summary_item.set_turn_id_if_missing(&turn_context.sub_id);
-    }
     // Use the final compactor input, so an overflow retry cannot restore discarded input.
     let pending_sequence =
         crate::compact_pending_input::pending_mail_sequence(history.annotated_items());
-    if let Some(first) = pending_sequence {
+    // Pending mail shares one budget with the messages the view keeps, so an
+    // extra could push one of those out.
+    let extras = extras.filter(|_| pending_sequence.is_none());
+    let build = |extras: Option<Extras>| -> CodexResult<Vec<ResponseItemEnvelope>> {
+        let mut new_history = build_summary_view(&history_snapshot, &summary_text, extras)?;
+        if let Some(summary_item) = new_history.last_mut() {
+            // This replacement history skips `record_conversation_items`; only the appended summary
+            // belongs to this compaction turn.
+            summary_item.set_turn_id_if_missing(&turn_context.sub_id);
+        }
+        let Some(first) = pending_sequence else {
+            return Ok(new_history);
+        };
         let summary = new_history
             .pop()
             .ok_or_else(|| CodexErr::Fatal("local compaction summary is missing".to_string()))?;
@@ -569,34 +610,48 @@ async fn run_compact_task_inner_impl(
             COMPACT_USER_MESSAGE_MAX_TOKENS,
             &history.file_audio_durations,
         );
-        new_history =
-            crate::compact_pending_input::insert_summary(new_history, summary, pending_sequence);
-    }
+        Ok(crate::compact_pending_input::insert_summary(
+            new_history,
+            summary,
+            pending_sequence,
+        ))
+    };
     let rendered = world_state.render_full_with_host_roster().await;
     let (window_number, window_ids) = sess.advance_auto_compact_window().await;
     let (updates, world_state_baseline) = sess
         .assemble_initial_context(&replacement_step_context, rendered)
         .await;
     let (prefix, context) = split_prefix_updates(updates);
-    let mut new_history =
-        assemble_compaction_history(new_history, prefix, merge_world_state_updates(context));
-    let mut compaction_item = compaction_item;
-    if let Some(limits) = shrink.zip(shrink_trigger).map(|(limits, trigger)| {
+    let context = merge_world_state_updates(context);
+    let limits = shrink.zip(shrink_trigger).map(|(limits, trigger)| {
         // The summary already replaced the history. What the server counts
         // beyond the estimate may now be fixed content, such as the tool
         // declarations, so only the estimate itself can end the turn here.
         limits.with_stop_of(trigger)
-    }) {
-        let cut = shrink_view_or_stop(
-            &sess,
-            &turn_context,
-            &history_snapshot,
-            &mut new_history,
-            limits,
-        )
-        .await?;
-        compaction_item = fallback_step(compaction_item, Some(ContextCompactionKind::Summary), cut);
-    }
+    });
+    let base_instructions = sess.get_base_instructions().await;
+    let finished = fit_summary_view(
+        history_snapshot.annotated_items(),
+        |extras| {
+            Ok(assemble_compaction_history(
+                build(extras)?,
+                prefix.clone(),
+                context.clone(),
+            ))
+        },
+        extras,
+        limits,
+        stale_meter,
+        &base_instructions,
+        &history_snapshot.file_audio_durations,
+    )?;
+    let Some((new_history, cut)) = finished else {
+        return Err(stop_context_full(&sess, &turn_context).await);
+    };
+    let compaction_item = match limits {
+        Some(_) => fallback_step(compaction_item, Some(ContextCompactionKind::Summary), cut),
+        None => compaction_item,
+    };
     if defer_start {
         sess.emit_turn_item_started(&turn_context, &compaction_item)
             .await;
@@ -628,31 +683,111 @@ async fn run_compact_task_inner_impl(
     Ok(summary_suffix)
 }
 
-/// Cut the newest group of `view` if it is over the mark, then refuse a view
-/// still over 90% of the trigger. Nothing is installed when this fails.
-/// Returns whether anything was cut.
-async fn shrink_view_or_stop(
-    sess: &Session,
-    turn_context: &TurnContext,
-    snapshot: &ContextManager,
+/// The view a summary pass installs in place of `current`, and whether its
+/// newest results were cut. `None` if it is too big to install.
+///
+/// With `extras`, a view that holds them all is used if it is under the mark
+/// as it is and could be resumed. Otherwise the pass goes on without any, so an
+/// extra can neither end a pass, nor cut a result, nor bring the next pass
+/// closer. `stale_meter` is the trigger in the readings to drop.
+fn fit_summary_view(
+    current: &[ResponseItemEnvelope],
+    build: impl Fn(Option<Extras>) -> CodexResult<Vec<ResponseItemEnvelope>>,
+    extras: Option<Extras>,
+    limits: Option<ShrinkLimits>,
+    stale_meter: Option<i64>,
+    base_instructions: &BaseInstructions,
+    audio_durations: &FileAudioDurations,
+) -> CodexResult<Option<(Vec<ResponseItemEnvelope>, bool)>> {
+    let build = |extras: Option<Extras>| -> CodexResult<Vec<ResponseItemEnvelope>> {
+        let mut view = build(extras)?;
+        if let Some(trigger) = stale_meter {
+            crate::checkpoint::strip_stale_meters(&mut view, /*start*/ 0, trigger);
+        }
+        Ok(view)
+    };
+    if extras.is_some()
+        && let Some(limits) = limits
+        && let Ok(view) = build(extras)
+        && estimate_view(&view, base_instructions, audio_durations) <= limits.mark
+        && codex_history::ToolJournalScan::check_replacement(current, &view).is_ok()
+    {
+        return Ok(Some((view, false)));
+    }
+    let mut view = build(/*extras*/ None)?;
+    let cut = match limits {
+        Some(limits) => {
+            cut_to_fit(&mut view, limits, base_instructions, audio_durations).or_else(|| {
+                cut_summary_to_fit(&mut view, limits, base_instructions, audio_durations)
+                    .then_some(true)
+            })
+        }
+        None => Some(false),
+    };
+    Ok(cut.map(|cut| (view, cut)))
+}
+
+/// What is left of a summary that is cut to fit, at the least. Under this the
+/// cut would leave too little to continue from, and the turn ends as before.
+const CUT_SUMMARY_MIN_BYTES: usize = 1_024;
+
+/// Tokens freed beyond the overshoot, for the marker that the cut itself adds.
+const CUT_SUMMARY_MARGIN_TOKENS: usize = 48;
+
+/// Cut the new summary of `view`, head and tail, if that alone brings the view
+/// under 90% of the trigger. Returns whether the view now fits.
+///
+/// Beside user messages that nearly fill a small window, a longer summary can
+/// put the view a few hundred tokens over, and the turn would end with a good
+/// summary in hand. A shorter summary is worth more than none.
+fn cut_summary_to_fit(
     view: &mut [ResponseItemEnvelope],
     limits: ShrinkLimits,
-) -> CodexResult<bool> {
-    let base_instructions = sess.get_base_instructions().await;
-    let audio = &snapshot.file_audio_durations;
-    let estimate = estimate_view(view, &base_instructions, audio);
-    let cut = estimate > limits.mark && cut_newest_group(view, estimate, limits);
-    let estimate = estimate_view(view, &base_instructions, audio);
-    if estimate > limits.stop {
-        error!(
-            estimate,
-            stop = limits.stop,
-            "Fallback pass could not get the request under 90% of the trigger"
-        );
-        sess.set_total_tokens_full(turn_context).await;
-        return Err(context_full_error());
+    base_instructions: &BaseInstructions,
+    audio_durations: &FileAudioDurations,
+) -> bool {
+    let estimate = estimate_view(view, base_instructions, audio_durations);
+    let Some(over) = usize::try_from(estimate.saturating_sub(limits.stop))
+        .ok()
+        .filter(|over| *over > 0)
+    else {
+        return estimate <= limits.stop;
+    };
+    let Some(position) = view
+        .iter()
+        .rposition(|envelope| is_summary_item(&envelope.item))
+    else {
+        return false;
+    };
+    let ResponseItem::Message { content, .. } = &mut view[position].item else {
+        return false;
+    };
+    let Some(ContentItem::InputText { text }) = content.first_mut() else {
+        return false;
+    };
+    let Some(summary) = text
+        .strip_prefix(SUMMARY_PREFIX)
+        .and_then(|rest| rest.strip_prefix('\n'))
+    else {
+        return false;
+    };
+    // Four bytes a token, as the estimate counts them.
+    let freed = over
+        .saturating_add(CUT_SUMMARY_MARGIN_TOKENS)
+        .saturating_mul(4);
+    let keep = summary.len().saturating_sub(freed);
+    if keep < CUT_SUMMARY_MIN_BYTES {
+        return false;
     }
-    Ok(cut)
+    *text = format!("{SUMMARY_PREFIX}\n{}", recut_lines_head_tail(summary, keep));
+    estimate_view(view, base_instructions, audio_durations) <= limits.stop
+}
+
+/// End a pass that has no view to install.
+async fn stop_context_full(sess: &Session, turn_context: &TurnContext) -> CodexErr {
+    error!("Fallback pass could not shrink the request");
+    sess.set_total_tokens_full(turn_context).await;
+    context_full_error()
 }
 
 /// Say on the compaction item which step of the fallback pass built the view,
@@ -687,6 +822,8 @@ async fn install_masked_view(
     replacement_step_context: &Arc<StepContext>,
     limits: ShrinkLimits,
     must_free: bool,
+    stale_meter: Option<i64>,
+    extras: bool,
     input_goal_ids: HashSet<ResponseItemId>,
     phase: CompactionPhase,
     defer_start: bool,
@@ -694,21 +831,22 @@ async fn install_masked_view(
 ) -> CodexResult<String> {
     let snapshot = sess.clone_history().await;
     let base_instructions = sess.get_base_instructions().await;
-    let mut view = snapshot.annotated_items().to_vec();
-    let masked = mask_older_results(
-        &mut view,
-        limits.mark,
+    let Some(MaskedView {
+        items: view,
+        masked,
+        cut,
+    }) = masked_view(
+        snapshot.annotated_items(),
+        limits,
+        must_free,
+        stale_meter,
+        extras,
         &base_instructions,
         &snapshot.file_audio_durations,
-    );
-    let cut = shrink_view_or_stop(sess, turn_context, &snapshot, &mut view, limits).await?;
-    if must_free && masked == 0 && !cut {
-        // The same request would go out again, over the trigger, and the next
-        // step would pay for another summary.
-        error!("Fallback pass found nothing to mask or cut");
-        sess.set_total_tokens_full(turn_context).await;
-        return Err(context_full_error());
-    }
+    )
+    else {
+        return Err(stop_context_full(sess, turn_context).await);
+    };
     let message = format!("Older tool results masked: {masked}.");
     // A pass that found nothing to mask and only cut is not a masking pass.
     let kind = (masked > 0).then_some(ContextCompactionKind::Masked);
@@ -995,15 +1133,29 @@ pub(crate) fn insert_initial_context_before_last_real_user_or_summary(
     compacted_history
 }
 
+/// The view of a compaction saved without one. A resume builds it again from
+/// what was recorded, so its rules must not change.
 pub(crate) fn build_compacted_history(
     history: &ContextManager,
     summary_text: &str,
+) -> CodexResult<Vec<ResponseItemEnvelope>> {
+    build_summary_view(history, summary_text, /*extras*/ None)
+}
+
+/// The view a summary goes into, before the instructions are rendered again.
+/// With `extras`, it also keeps the newest step in which something ran when the
+/// latest did nothing.
+fn build_summary_view(
+    history: &ContextManager,
+    summary_text: &str,
+    extras: Option<Extras>,
 ) -> CodexResult<Vec<ResponseItemEnvelope>> {
     build_compacted_history_with_limit(
         &ActiveInputContext::from_history(history),
         history.annotated_items(),
         summary_text,
         COMPACT_USER_MESSAGE_MAX_TOKENS,
+        extras,
         &history.file_audio_durations,
     )
 }
@@ -1044,7 +1196,8 @@ fn retain_latest_step(
 
 /// Keep the journaled step before the latest one. When a `checkpoint` call is
 /// the latest step, this is the patch or failing test its summary describes,
-/// and the call must not displace it.
+/// and the call must not displace it. With extras the fallback does the same for
+/// a latest step that did nothing.
 fn retain_tool_group_before_latest(
     items: &[ResponseItemEnvelope],
     selected: &mut BTreeMap<usize, ResponseItemEnvelope>,
@@ -1097,6 +1250,108 @@ pub(crate) fn checkpoint_step_before_latest(
     .map_err(|reason| CodexErr::Fatal(format!("cannot safely compact tool journal: {reason}")))
 }
 
+/// The newest step in which something ran, if the latest step did nothing.
+/// The fallback keeps it too if it can: a rejected `checkpoint` call or a refused
+/// group should not displace the patch or failing test before it. Empty if the latest
+/// step did something or nothing did.
+pub(crate) fn idle_step_work(items: &[ResponseItemEnvelope]) -> CodexResult<Vec<usize>> {
+    let latest = codex_history::ToolJournalEntry::latest_group(items).map_err(|reason| {
+        CodexErr::Fatal(format!("cannot safely compact tool journal: {reason}"))
+    })?;
+    if crate::checkpoint::step_did_nothing(items, &latest) {
+        checkpoint_step_before_latest(items)
+    } else {
+        Ok(Vec::new())
+    }
+}
+
+/// The records of the journaled step `group` as a view keeps them: with the
+/// message its calls came in and the reasoning sent with it.
+fn step_records(
+    items: &[ResponseItemEnvelope],
+    group: &[usize],
+) -> BTreeMap<usize, ResponseItemEnvelope> {
+    let mut records = BTreeMap::new();
+    retain_tool_group(items, group, &mut records);
+    retain_step_reasoning(items, group, &mut records);
+    records
+}
+
+/// Add `records` to `selected` if those not in it yet fit in `room`, which
+/// they then use up.
+fn retain_if_room(
+    records: BTreeMap<usize, ResponseItemEnvelope>,
+    room: &mut usize,
+    audio_durations: &FileAudioDurations,
+    selected: &mut BTreeMap<usize, ResponseItemEnvelope>,
+) -> bool {
+    let tokens = records
+        .iter()
+        .filter(|(position, _)| !selected.contains_key(position))
+        .map(|(_, envelope)| extra_tokens(&envelope.item, audio_durations))
+        .fold(0, usize::saturating_add);
+    let Some(left) = room.checked_sub(tokens) else {
+        return false;
+    };
+    *room = left;
+    for (position, envelope) in records {
+        selected.entry(position).or_insert(envelope);
+    }
+    true
+}
+
+/// Keep earlier summaries as written, newest first, until one does not fit in
+/// `room`. What only one of them holds would otherwise live as long as every
+/// later summary repeats it. Each says that it is an older record.
+///
+/// They are the summary items of a fallback and the accepted `checkpoint` calls
+/// before the latest step, whose summary is the call's argument.
+fn retain_earlier_summaries(
+    items: &[ResponseItemEnvelope],
+    mut room: usize,
+    audio_durations: &FileAudioDurations,
+    selected: &mut BTreeMap<usize, ResponseItemEnvelope>,
+) {
+    let mut earlier: Vec<Vec<usize>> = codex_history::ToolJournalEntry::groups_newest_first(items)
+        .skip(1)
+        .filter(|group| crate::checkpoint::is_accepted_step(items, group))
+        .collect();
+    let summaries = items.iter().enumerate();
+    earlier.extend(
+        summaries
+            .filter(|(_, envelope)| is_summary_item(&envelope.item))
+            .map(|(position, _)| vec![position]),
+    );
+    earlier.sort_unstable();
+    for positions in earlier.into_iter().rev() {
+        let is_step = positions.len() > 1;
+        let mut records = match is_step {
+            true => step_records(items, &positions),
+            false => positions
+                .iter()
+                .map(|&position| (position, items[position].clone()))
+                .collect(),
+        };
+        // Marked first, so that the mark counts too.
+        for position in &positions {
+            // The ordinary rules may keep the step already.
+            let records = match selected.contains_key(position) {
+                true => &mut *selected,
+                false => &mut records,
+            };
+            if let Some(envelope) = records.get_mut(position) {
+                match is_step {
+                    true => crate::checkpoint::mark_older_checkpoint(&mut envelope.item),
+                    false => mark_older_summary(&mut envelope.item),
+                }
+            }
+        }
+        if !retain_if_room(records, &mut room, audio_durations, selected) {
+            break;
+        }
+    }
+}
+
 fn retain_tool_group(
     items: &[ResponseItemEnvelope],
     group: &[usize],
@@ -1129,6 +1384,7 @@ fn build_compacted_history_with_limit(
     items: &[ResponseItemEnvelope],
     summary_text: &str,
     max_tokens: usize,
+    extras: Option<Extras>,
     audio_durations: &FileAudioDurations,
 ) -> CodexResult<Vec<ResponseItemEnvelope>> {
     // An injected user message can qualify under both budgets. Its position
@@ -1140,7 +1396,14 @@ fn build_compacted_history_with_limit(
         /*window_features*/ None,
     );
     retain_latest_step(items, &mut selected, /*with_reasoning*/ true)?;
-    let mut history = select_user_messages_and_active(active, items, selected, max_tokens);
+    if let Some(extras) = extras {
+        if !idle_step_work(items)?.is_empty() {
+            retain_tool_group_before_latest(items, &mut selected)?;
+        }
+        retain_earlier_summaries(items, extras.summaries, audio_durations, &mut selected);
+    }
+    let selected = select_user_messages_and_active(active, items, selected, max_tokens, extras);
+    let mut history: Vec<_> = selected.into_values().collect();
 
     let summary_text = if summary_text.is_empty() {
         "(no summary available)".to_string()
@@ -1178,16 +1441,22 @@ fn build_compacted_history_with_limit(
 /// `items` is `history` plus the result the `checkpoint` call is about to
 /// return, tagged as its journal outcome. The handler runs before that result
 /// is recorded, and a step without its result is refused as unfinished.
+///
+/// `extras` are kept besides all this. They have no meaning with a later start.
+///
+/// The view is given by the position of each record in `items`.
 pub(crate) fn build_checkpoint_history(
     history: &ContextManager,
     items: &[ResponseItemEnvelope],
     start: usize,
-) -> CodexResult<Vec<ResponseItemEnvelope>> {
+    extras: Option<Extras>,
+) -> CodexResult<BTreeMap<usize, ResponseItemEnvelope>> {
     build_checkpoint_history_with_limit(
         &ActiveInputContext::from_history(history),
         items,
         start,
         COMPACT_USER_MESSAGE_MAX_TOKENS,
+        extras,
         &history.file_audio_durations,
     )
 }
@@ -1197,8 +1466,9 @@ fn build_checkpoint_history_with_limit(
     items: &[ResponseItemEnvelope],
     start: usize,
     max_tokens: usize,
+    extras: Option<Extras>,
     audio_durations: &FileAudioDurations,
-) -> CodexResult<Vec<ResponseItemEnvelope>> {
+) -> CodexResult<BTreeMap<usize, ResponseItemEnvelope>> {
     if start > items.len() {
         return Err(CodexErr::Fatal(format!(
             "checkpoint start {start} is past the end of a {}-item history",
@@ -1230,8 +1500,11 @@ fn build_checkpoint_history_with_limit(
     }
     retain_latest_step(items, &mut selected, /*with_reasoning*/ true)?;
     retain_tool_group_before_latest(items, &mut selected)?;
+    if let Some(extras) = extras {
+        retain_earlier_summaries(items, extras.summaries, audio_durations, &mut selected);
+    }
     Ok(select_user_messages_and_active(
-        active, items, selected, max_tokens,
+        active, items, selected, max_tokens, extras,
     ))
 }
 
@@ -1256,14 +1529,20 @@ fn is_recorded_context(item: &ResponseItem) -> bool {
 }
 
 /// Add the newest user messages within `max_tokens`, newest first, and the
-/// active input context to `selected`, then return the selection in source
-/// order. Messages already selected are kept as they are and cost nothing.
+/// active input context to `selected`, then return the selection by position.
+/// Messages already selected are kept as they are and cost nothing.
+///
+/// Of the messages this drops, `extras` keeps the newest as they are, up to the
+/// first that is long, holds more than text or does not fit: one long paste
+/// would otherwise take every earlier rule and correction with it. They never
+/// take room from the messages chosen before them.
 fn select_user_messages_and_active(
     active: &ActiveInputContext<'_>,
     items: &[ResponseItemEnvelope],
     mut selected: BTreeMap<usize, ResponseItemEnvelope>,
     max_tokens: usize,
-) -> Vec<ResponseItemEnvelope> {
+    extras: Option<Extras>,
+) -> BTreeMap<usize, ResponseItemEnvelope> {
     if max_tokens > 0 {
         let mut remaining = max_tokens;
         for (position, message) in annotated_user_messages(items).rev() {
@@ -1355,8 +1634,23 @@ fn select_user_messages_and_active(
             remaining = remaining.saturating_sub(tokens);
         }
     }
+    let mut remaining = extras.map_or(0, |extras| extras.messages);
+    for (position, message) in annotated_user_messages(items).rev() {
+        let tokens = approx_token_count(&message.message);
+        let text_only = matches!(message.original, ResponseItem::Message { content, .. }
+            if content.iter().all(|part| matches!(part, ContentItem::InputText { .. })));
+        if selected.contains_key(&position) {
+            continue;
+        }
+        // An older message must not outlive a newer one, which may correct it.
+        if tokens > SHORT_MESSAGE_MAX_TOKENS || !text_only || tokens > remaining {
+            break;
+        }
+        remaining -= tokens;
+        selected.insert(position, items[position].clone());
+    }
     active.retain(items, &mut selected);
-    selected.into_values().collect()
+    selected
 }
 
 struct CompactionResponse {

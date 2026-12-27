@@ -71,6 +71,19 @@ impl ToolJournalEntry {
         }
     }
 
+    /// Every complete step, newest first, as the positions of its records. It
+    /// ends at the first damaged one, which nothing before is told apart from.
+    pub fn groups_newest_first(
+        items: &[ResponseItemEnvelope],
+    ) -> impl Iterator<Item = Vec<usize>> + '_ {
+        let mut end = items.len();
+        std::iter::from_fn(move || {
+            let group = Self::last_group_before(items, end).ok()?;
+            end = *group.first()?;
+            Some(group)
+        })
+    }
+
     /// The recorded result of a call, if `items` is the history a view was
     /// built from, then `built_len` items long, plus exactly `result`: the
     /// same call ID, name, output and journal outcome, and nothing after it.

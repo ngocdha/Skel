@@ -30,8 +30,9 @@ use crate::tools::registry::ToolExecutor;
 const DESCRIPTION: &str = "Replace the conversation before this call with your summary. Call it \
 alone. Consider it only once the context reading passes about 80%. Skel compacts on its own at \
 the limit, so the reading is never a reason to stop. The user's messages and project \
-instructions stay. Include: the user's intent and rules; files touched, with key lines; errors \
-and fixes, verbatim; what is done and what is unresolved; running commands; the next step.";
+instructions stay. Include: the user's intent and rules; decisions and their reasons; files \
+touched, with key lines; errors and fixes, verbatim; what was tried and failed; what is done and \
+what is unresolved; running commands; the next step.";
 
 /// Added to the description under `skel_from_step`. The model reads step
 /// numbers off the context readings, so the sentence says where they are.

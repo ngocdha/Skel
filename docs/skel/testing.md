@@ -51,6 +51,9 @@ python3 scripts/verify_skel_startup.py --binary "$agent"
 python3 scripts/verify_skel_chatgpt.py --binary "$agent"
 python3 scripts/verify_skel_recovery.py --binary "$agent"
 python3 scripts/qualify_skel_deepseek_checkpoint.py --self-check --binary "$agent"
+python3 scripts/eval_skel_compaction.py --self-check --binary "$agent"
+python3 scripts/eval_skel_compaction_relay.py --self-check --binary "$agent"
+python3 scripts/eval_skel_context_length.py --self-check --binary "$agent"
 python3 scripts/bench_skel.py --self-check --binary "$agent"
 python3 scripts/probe_agent_profile.py --cli stock --binary "$stock" --timing-pairs 3
 python3 scripts/probe_agent_profile.py --cli skel --binary "$agent" --timing-pairs 3

@@ -101,6 +101,12 @@ VERIFIERS = [
     ("verify_skel_startup.py",),
     # The live checkpoint check, rehearsed against the stand-in for DeepSeek.
     ("qualify_skel_deepseek_checkpoint.py", "--self-check"),
+    # What compaction keeps, measured with a scripted model and a stand-in endpoint.
+    ("eval_skel_compaction.py", "--self-check"),
+    # The run with a real model at every step, rehearsed against a stand-in for it.
+    ("eval_skel_compaction_relay.py", "--self-check"),
+    # Recall in a long context that is never compacted, rehearsed the same way.
+    ("eval_skel_context_length.py", "--self-check"),
     ("verify_skel_chatgpt.py",),
     # Copies only Skel and hides other installed tools, like a clean install.
     ("verify_skel_recovery.py", "--standalone"),
