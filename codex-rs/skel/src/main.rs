@@ -894,6 +894,7 @@ async fn session(
                 nearby.map(|plain| skel_events::terms::nearby(plain).1),
                 truncation,
                 skel_tools,
+                model.away.is_none().then_some(sandbox.is_none()),
                 &mut signals,
             )
             .await

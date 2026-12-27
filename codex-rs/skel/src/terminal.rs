@@ -289,16 +289,13 @@ impl Terminal {
         server: Option<&str>,
         truncation: TruncationPolicy,
         skel_tools: bool,
+        sandbox_available: Option<bool>,
         signals: &mut Signals,
     ) -> anyhow::Result<()> {
-        let mut data = json!({"thread_id": id, "profile": profile});
-        if let Some(value) = temperature {
-            data["temperature"] = json!(value);
-        }
-        if let Some(server) = server {
-            data["server"] = json!(server);
-        }
-        self.emit("thread.started", data)?;
+        self.emit(
+            "thread.started",
+            started(&id, profile, temperature, server, sandbox_available),
+        )?;
         if !self.batch {
             eprintln!("Thread {id}");
         }
@@ -521,6 +518,30 @@ impl Terminal {
     }
 }
 
+/// The data of `thread.started`. A script cannot read the warning on stderr,
+/// and without `sandbox` a machine where no command can run looks like a
+/// model whose commands all fail. It is left out when commands run on another
+/// machine, which this one has not checked.
+fn started(
+    id: &ThreadId,
+    profile: &str,
+    temperature: Option<f64>,
+    server: Option<&str>,
+    sandbox_available: Option<bool>,
+) -> Value {
+    let mut data = json!({"thread_id": id, "profile": profile});
+    if let Some(available) = sandbox_available {
+        data["sandbox"] = json!(if available { "ok" } else { "unavailable" });
+    }
+    if let Some(value) = temperature {
+        data["temperature"] = json!(value);
+    }
+    if let Some(server) = server {
+        data["server"] = json!(server);
+    }
+    data
+}
+
 /// Say `text` on stderr. The terminal may be gone, and `eprintln!` would then
 /// panic in the middle of an orderly shutdown.
 pub fn complain(text: &str) {
@@ -569,6 +590,28 @@ pub async fn interrupt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thread_started_says_whether_commands_can_run_in_their_sandbox() {
+        let id = ThreadId::new();
+        assert_eq!(
+            started(&id, "own", None, None, Some(true)),
+            json!({"thread_id": id, "profile": "own", "sandbox": "ok"})
+        );
+        assert_eq!(
+            started(&id, "own", Some(0.5), None, Some(false)),
+            json!({"thread_id": id, "profile": "own", "sandbox": "unavailable", "temperature": 0.5})
+        );
+        // Nor does it say where the model's server is, but for one on the person's network.
+        assert_eq!(
+            started(&id, "own", None, None, None),
+            json!({"thread_id": id, "profile": "own"})
+        );
+        assert_eq!(
+            started(&id, "own", None, Some("another machine"), None),
+            json!({"thread_id": id, "profile": "own", "server": "another machine"})
+        );
+    }
 
     #[test]
     fn a_failure_shows_the_last_line_without_control_characters() {

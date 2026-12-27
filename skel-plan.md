@@ -2228,6 +2228,8 @@ the live checks are repeated if there was one.
    against the DeepSeek endpoint to confirm that control works. Start with
    a two-task pilot to learn the effect size and the cost of a run. The
    24-task holdout is optional and is built only to publish a claim.
+   The [runner, its ceiling and labels, and the two pilot tasks](docs/skel/benchmark.md)
+   are built and checked offline. The other ten tasks and live runs are not.
 2. Measure the Phase 5 defaults, which were adopted without a comparison.
    Score hosted spend per verified pass first, with input, output and cache
    tokens beside it, and wall time second.

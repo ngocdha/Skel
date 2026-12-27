@@ -108,8 +108,10 @@ Continue with `skel resume`.
 `exec`, `--json` and piped stdin select one unattended turn. Batch stdout
 carries JSONL objects with `version` equal to 1, a `type` and a `data` object.
 Read the ID from `thread.started.data.thread_id` and the profile of the run
-from `profile` beside it. The final record is
-`turn.completed`, `turn.failed`, `turn.denied` or `turn.cancelled`. A
+from `profile` beside it. Its `sandbox` is `ok`, or
+`unavailable` when commands cannot run in their sandbox on this machine and
+so will all fail. It is absent when they run on another machine. The final
+record is `turn.completed`, `turn.failed`, `turn.denied` or `turn.cancelled`. A
 `request.retrying` record says that a request broke and is being sent again.
 At the prompt, a failed request prints its error and asks for the next line. Startup
 errors can exit before emitting any events. Diagnostics go to stderr.
@@ -215,6 +217,8 @@ commands or file contents.
 - `stop_reason`: `completed`, `failed`, `denied`, `cancelled` or
   `empty_answer`. A failure or cancellation with a known cause appends its
   code, as in `failed:context_window_exceeded` or `cancelled:interrupted`.
+  A cause that came with an HTTP status appends the number too, as in
+  `failed:http_connection_failed:402`. An unreachable server has no status.
 
 | Exit | Meaning |
 | ---: | --- |
@@ -1681,6 +1685,12 @@ The self-check is offline. It confirms that the broken package fails, that
 a partial fix fails the hidden check and that reference fixes pass. With
 `--binary` it also runs the stale patch through Skel's own `apply_patch`,
 which must refuse it, and a corrected one, which must apply.
+
+A stage that runs out of time is interrupted, not killed, here and in the
+checkpoint runner, and the script prints the counters of its
+`turn.cancelled` record. The [benchmark runner](benchmark.md) builds on
+this task: it adds a spend ceiling, one label per attempt and a read-only
+task.
 
 On 19 December 2026 the live task passed on a debug build of `ee74fe4655`,
 Linux x86-64, SHA-256

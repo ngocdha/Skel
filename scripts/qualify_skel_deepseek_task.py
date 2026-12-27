@@ -29,9 +29,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
+from bench_skel import run_stage
 from probe_agent_profile import fixture_env
 from qualify_skel_deepseek import ENDPOINT, KEY_NAME, MODEL, WINDOW, listing, profile
 from qualify_skel_device import calls_in, context, sha
@@ -276,18 +276,10 @@ def edit(path, old, new):
 def turn(binary, cwd, env, thread, prompt):
     cmd = [binary, "--profile", "trial", "--json"]
     cmd += ["resume", thread, prompt] if thread else ["exec", prompt]
-    start = time.monotonic()
-    result = subprocess.run(
-        cmd,
-        cwd=cwd,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=STAGE_TIMEOUT,
-        check=False,
-    )
-    return result, round(time.monotonic() - start, 2)
+    # A stage out of time is interrupted, not killed, so that Skel still
+    # writes what the stage spent. run_stage prints that before it raises.
+    result = run_stage(cmd, cwd, env, STAGE_TIMEOUT)
+    return result, round(result.elapsed, 2)
 
 
 def live(binary, root, key, effort):

@@ -114,7 +114,10 @@ def main():
         require((here / "where.txt").read_text() == "here\n", "local file changed", said)
         print(json.dumps({"case": "remote", "passed": True}), flush=True)
 
-        thread = json.loads(proc.stdout.splitlines()[0])["data"]["thread_id"]
+        started = json.loads(proc.stdout.splitlines()[0])["data"]
+        # Only the other machine's sandbox counts, and this one did not check it.
+        require("sandbox" not in started, "sandbox of another machine", str(started))
+        thread = started["thread_id"]
         count = len(server.requests)
         table.rename(home / "away.toml")
         proc = run("resume", thread, "Go on.")
@@ -136,6 +139,8 @@ def main():
         (there / "where.txt").write_text("untouched\n")
         proc = run("exec", "Go.")
         require(proc.returncode == 0, "local run", proc.stdout[-1500:] + proc.stderr[-1500:])
+        started = json.loads(proc.stdout.splitlines()[0])["data"]
+        require(started.get("sandbox") == "ok", "sandbox of this machine", str(started))
         require((here / "where.txt").read_text() == "edited\n", "local patch", proc.stdout[-800:])
         require((there / "where.txt").read_text() == "untouched\n", "remote file changed")
         print(json.dumps({"case": "local default", "passed": True}), flush=True)

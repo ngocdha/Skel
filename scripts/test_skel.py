@@ -99,6 +99,8 @@ VERIFIERS = [
     ("verify_skel_recovery.py", "--standalone"),
 ]
 MAC_VERIFIERS = [("verify_skel_device_network.py",)]
+# The benchmark runner checks itself with planted cases. Some hide bubblewrap, which only Linux has.
+LINUX_VERIFIERS = [("bench_skel.py", "--self-check")]
 # Files inside a crate's folder that Cargo never reads. Phase 7 removed Skel's
 # own, and a change to one does not mean the crate's tests must run.
 NOT_BUILT = ("BUILD.bazel", ".bzl", ".py")
@@ -302,6 +304,7 @@ def build(suite, cargo, target, *features):
 
 def fixtures(suite, binary, claude_binary):
     verifiers = VERIFIERS + (MAC_VERIFIERS if sys.platform == "darwin" else [])
+    verifiers = verifiers + (LINUX_VERIFIERS if sys.platform == "linux" else [])
     runs = [(binary, v) for v in verifiers]
     if claude_binary:
         runs += [(claude_binary, verifier) for verifier in CLAUDE_VERIFIERS]
