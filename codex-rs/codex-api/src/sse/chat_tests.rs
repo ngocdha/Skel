@@ -349,12 +349,13 @@ fn a_spent_balance_before_any_output_is_a_quota_error() {
     for error in [
         json!({"message":"Insufficient balance, please recharge","code":429}),
         json!({"message":"m","type":"exceeded_current_quota_error","code":429}),
-        json!({"message":"You exceeded your current quota, please check your plan and billing details","code":"quota_exceeded"}),
+        json!({"message":"You exceeded your current quota, please check your plan and billing details. For more information on this error, read the docs: https://platform.openai.com/docs/guides/error-codes/api-errors.","code":"quota_exceeded"}),
     ] {
         assert!(quota(&error), "{error}");
     }
     for error in [
         json!({"message":"Quota exceeded for requests per minute","code":"quota_exceeded"}),
+        json!({"message":"You exceeded your current quota, please check your plan and billing details.","code":"Throttling.AllocationQuota"}),
         json!({"message":"Rate limit reached. Add credit at /account/billing","code":429}),
     ] {
         assert!(!quota(&error), "{error}");

@@ -1194,8 +1194,9 @@ not multiply. The ChatGPT and Claude Code routes set the limit to zero.
 - **Never sent again:** a rejected key, a bad request, a missing model, and a
   quota, plan, spend limit or balance that is used up. That includes a 402, and
   a 429, a 5xx or an error in a stream that says so in words that cannot mean a
-  rate limit, such as `insufficient_quota` or `insufficient_balance`. A bare
-  "quota" can mean a limit per minute, so it is tried again.
+  rate limit, such as `insufficient_balance`. A bare "quota" can mean a limit
+  per minute, so it is tried again. OpenAI's code `insufficient_quota` in a 429
+  or a stream is final, though Alibaba Cloud uses it for such a limit.
 
 While Skel waits, the terminal interface and the window count down, as in
 `api.example.com is busy · trying again in 28s (1/4)`. Esc ends the wait at

@@ -452,7 +452,9 @@ async fn a_spent_balance_in_a_stream_is_a_quota_error() {
         json!({"code": "insufficient_balance", "message": "m"}),
         json!({"type": "exceeded_current_quota_error", "message": "m"}),
         json!({"code": "server_error", "message": "Insufficient balance, please recharge"}),
-        json!({"code": "quota_exceeded", "message": sentence}),
+        json!({"code": "quota_exceeded", "message": format!(
+            "{sentence} For more information on this error, read the docs: https://platform.openai.com/docs/guides/error-codes/api-errors."
+        )}),
     ] {
         for event in error_forms(detail) {
             let error = keep_open_error(event.clone()).await;
@@ -465,6 +467,7 @@ async fn a_spent_balance_in_a_stream_is_a_quota_error() {
     // These pass.
     for (code, message) in [
         ("quota_exceeded", "Quota exceeded for requests per minute"),
+        ("Throttling.AllocationQuota", sentence),
         (
             "rate_limit_exceeded",
             "Rate limit reached. Add credit at /account/billing",

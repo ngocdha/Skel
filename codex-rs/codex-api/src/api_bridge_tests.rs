@@ -879,7 +879,8 @@ fn a_429_that_names_a_spent_balance_is_marked_and_otherwise_unchanged() {
     assert!(matches!(spent.details(), CodexErrorDetails::QuotaExceeded));
 }
 
-const OPENAI_SPENT: &str =
+/// OpenAI's sentence. Alibaba Cloud and Gemini use it for limits per minute.
+const PLAN_SENTENCE: &str =
     "You exceeded your current quota, please check your plan and billing details.";
 
 fn map_body(status: u16, body: &serde_json::Value) -> codex_protocol::error::CodexErr {
@@ -896,13 +897,16 @@ fn map_body(status: u16, body: &serde_json::Value) -> codex_protocol::error::Cod
 /// is all that changes.
 #[test]
 fn a_spent_balance_is_marked_wherever_the_body_says_it() {
+    let openai = format!(
+        "{PLAN_SENTENCE} For more information on this error, read the docs: \
+         https://platform.openai.com/docs/guides/error-codes/api-errors."
+    );
     let errors = [
         serde_json::json!({"code": "insufficient_balance", "message": "m"}),
-        serde_json::json!({"code": "insufficient_quota"}),
         serde_json::json!({"type": "exceeded_current_quota_error", "message": "m"}),
         serde_json::json!({"type": "billing_not_active"}),
         serde_json::json!({"code": "credits_exhausted", "type": "error"}),
-        serde_json::json!({"code": "quota_exceeded", "message": OPENAI_SPENT}),
+        serde_json::json!({"code": "quota_exceeded", "message": openai}),
         serde_json::json!({"code": 1113, "message": "Insufficient balance, please recharge"}),
     ];
     for status in [429, 500, 502, 503] {
@@ -911,14 +915,6 @@ fn a_spent_balance_is_marked_wherever_the_body_says_it() {
         for error in &errors {
             for body in [error.clone(), serde_json::json!({ "error": error })] {
                 let marked = map_body(status, &body);
-                // Under `error` in a 429, OpenAI's own name has its own error.
-                if matches!(marked.details(), CodexErrorDetails::QuotaExceeded) {
-                    assert_eq!(
-                        (status, &error["code"]),
-                        (429, &"insufficient_quota".into())
-                    );
-                    continue;
-                }
                 assert_eq!(
                     marked.subreason(),
                     Some(CodexErrorSubreason::BalanceExhausted),
@@ -940,7 +936,7 @@ fn a_spent_balance_is_marked_wherever_the_body_says_it() {
 #[test]
 fn a_rate_limit_or_an_outage_is_not_taken_for_a_spent_balance() {
     let gemini = format!(
-        "{OPENAI_SPENT} For more information on this error, head to: \
+        "{PLAN_SENTENCE} For more information on this error, head to: \
          https://ai.google.dev/gemini-api/docs/rate-limits. Please retry in 32.5s."
     );
     for error in [
@@ -950,13 +946,22 @@ fn a_rate_limit_or_an_outage_is_not_taken_for_a_spent_balance() {
         serde_json::json!({"code": 429, "status": "RESOURCE_EXHAUSTED", "message": gemini}),
         serde_json::json!({"code": 1113, "message": "m"}),
         serde_json::json!({"message": format!("bad input: insufficient balance {}", "x".repeat(500))}),
-        serde_json::json!({"code": "Throttling.AllocationQuota", "message": "quota"}),
+        // Alibaba Cloud's limit on tokens per minute, and a server that repeats the conversation.
+        serde_json::json!({"code": "Throttling.AllocationQuota", "message": PLAN_SENTENCE}),
+        serde_json::json!({"code": 500, "message":
+            "Failed to parse tool call arguments as JSON: unexpected end; last read: '\"insufficient balance'"}),
+        serde_json::json!({"message": "Failed to parse input at pos 9: insufficient_credit = 0"}),
     ] {
         for status in [429, 503] {
             for body in [error.clone(), serde_json::json!({ "error": error })] {
                 assert_eq!(map_body(status, &body).subreason(), None, "{status} {body}");
             }
         }
+    }
+    // Alibaba Cloud's other name for it. Under `error` in a 429 it has OpenAI's meaning.
+    let named = serde_json::json!({"code": "insufficient_quota", "message": PLAN_SENTENCE});
+    for status in [429, 503] {
+        assert_eq!(map_body(status, &named).subreason(), None, "{status}");
     }
     for code in [
         "billing_service_unavailable",
