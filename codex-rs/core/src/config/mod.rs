@@ -4351,8 +4351,17 @@ impl Config {
             .unwrap_or_default();
         let terminal_resize_reflow = resolve_terminal_resize_reflow_config(&cfg);
 
-        let agent_roles =
-            load_agent_roles(fs, &cfg, &config_layer_stack, &mut startup_warnings).await?;
+        let agents_enabled = cfg
+            .agents
+            .as_ref()
+            .and_then(|agents| agents.enabled)
+            .unwrap_or(true);
+        // Nothing uses the roles without agents, so do not open the files that they name.
+        let agent_roles = if agents_enabled || features.enabled(Feature::MultiAgentV2) {
+            load_agent_roles(fs, &cfg, &config_layer_stack, &mut startup_warnings).await?
+        } else {
+            BTreeMap::new()
+        };
 
         let openai_base_url = cfg
             .openai_base_url
@@ -4461,11 +4470,6 @@ impl Config {
             ));
         }
         validate_multi_agent_v2_tool_namespace(multi_agent_v2.tool_namespace.as_deref())?;
-        let agents_enabled = cfg
-            .agents
-            .as_ref()
-            .and_then(|agents| agents.enabled)
-            .unwrap_or(true);
         let agent_max_threads = cfg
             .agents
             .as_ref()

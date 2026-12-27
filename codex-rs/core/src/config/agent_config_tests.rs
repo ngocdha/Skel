@@ -68,6 +68,35 @@ async fn load_config_rejects_missing_agent_role_config_file() -> std::io::Result
 }
 
 #[tokio::test]
+async fn role_files_stay_closed_without_agents() -> std::io::Result<()> {
+    for (settings, opened) in [
+        ("[agents]\nenabled = true\n", true),
+        ("[agents]\nenabled = false\n", false),
+        (
+            "[features]\nmulti_agent_v2 = true\n[agents]\nenabled = false\n",
+            true,
+        ),
+    ] {
+        let codex_home = TempDir::new()?;
+        tokio::fs::write(codex_home.path().join("role.toml"), "not a role").await?;
+        tokio::fs::write(
+            codex_home.path().join(CONFIG_TOML_FILE),
+            format!("{settings}[agents.researcher]\nconfig_file = \"role.toml\"\n"),
+        )
+        .await?;
+
+        let config = load_config_with_home_as_cwd(&codex_home).await?;
+        let warned = config
+            .startup_warnings
+            .iter()
+            .any(|warning| warning.contains("role.toml"));
+        assert_eq!(warned, opened, "{settings}");
+    }
+
+    Ok(())
+}
+
+#[tokio::test]
 async fn agent_role_relative_config_file_resolves_against_config_toml() -> std::io::Result<()> {
     let codex_home = TempDir::new()?;
     let role_config_path = codex_home.path().join("agents").join("researcher.toml");

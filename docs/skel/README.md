@@ -613,8 +613,10 @@ still counts.
 
 A project also names no file for Skel itself to open: its `model_instructions_file`,
 `experimental_compact_prompt_file` and `log_dir` never apply, and a warning names them. Skel runs
-outside the sandbox, so the first two could send any file you can read to the model's server. Put
-project instructions in `AGENTS.md`.
+outside the sandbox, so the first two could send any file you can read to the model's server. Skel
+has no agents, so it does not open a project's agent files either. Put project instructions in
+`AGENTS.md`. Skel follows one that is a link, even out of the project, to any file that your profile
+lets commands read, so look at the links of a project before you trust it.
 
 A project may tighten the sandbox in ways that are certainly stricter: remove
 all write access with `sandbox_mode = "read-only"`, turn network access off, or
@@ -1039,7 +1041,8 @@ change it; at four bytes a token, 5,000 gives 20,000 bytes.
 only the four tools Skel offers and tells batch runs that no one will
 answer. Your own
 `model_instructions_file` or `instructions` still wins. A resumed session
-uses the prompt that your settings name then, not one that it recorded.
+uses the instructions that your settings name then, not those that it recorded.
+A session resumes only with `skel_prompt` as it was when it began.
 
 Skel declares `apply_patch` as a tool for every model, including models
 whose catalog entry has none, such as DeepSeek and Studio models. Each

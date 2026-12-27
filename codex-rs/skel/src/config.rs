@@ -686,6 +686,8 @@ pub async fn load(
         // Skel registers no skills extension, so the model never sees a
         // skill. Do not copy the bundled ones into the home either.
         settings.push(("skills.bundled.enabled".into(), TomlValue::Boolean(false)));
+        // Nor any agents. Core then opens no role file, which a project could name or link to.
+        settings.push(("agents.enabled".into(), TomlValue::Boolean(false)));
         ConfigBuilder::default()
             .codex_home(home.to_path_buf())
             .loader_overrides(loader)
@@ -2356,6 +2358,15 @@ base_url = "http://127.0.0.1:9999/v1"
             let policy = config.permissions.file_system_sandbox_policy();
             assert!(!policy.has_full_disk_write_access());
             assert_eq!(super::is_read_only(&config), warnings == 1);
+        }
+        // Core would show the line of a role file that it cannot parse, whoever named the file.
+        for more in ["", "[agents]\nenabled = true\n"] {
+            let key = root.join("key");
+            let role = format!("description = 'd'\nconfig_file = '{}'\n", key.display());
+            std::fs::write(&file, format!("{more}[agents.helper]\n{role}"))?;
+            let config = load().await?;
+            assert_eq!(config.startup_warnings, Vec::<String>::new());
+            assert!(config.agent_roles.is_empty());
         }
         Ok(())
     }
