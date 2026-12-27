@@ -1998,7 +1998,7 @@ dependencies = [
  "codex-utils-path-uri",
  "codex-utils-redacted-string",
  "codex-windows-sandbox",
- "core-foundation 0.9.4",
+ "core-foundation 0.10.1",
  "dns-lookup",
  "dunce",
  "futures",
