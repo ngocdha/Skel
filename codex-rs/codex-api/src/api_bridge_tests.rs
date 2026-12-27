@@ -195,6 +195,393 @@ fn map_http_error_recognizes_llama_cpp_context_overflow() {
     }
 }
 
+fn http_error(status: u16, body: serde_json::Value) -> CodexErr {
+    map_api_error(ApiError::Transport(TransportError::Http {
+        status: http::StatusCode::from_u16(status).unwrap(),
+        url: None,
+        headers: None,
+        body: Some(body.to_string()),
+        retry_after: None,
+    }))
+}
+
+/// Each body is what the named server sends, or is reported to send, when a
+/// request no longer fits. None carries OpenAI's code.
+#[test]
+fn map_http_error_recognizes_a_full_context_said_in_other_words() {
+    use serde_json::json;
+    let wrapped = |error: serde_json::Value| json!({"error": error});
+    let generic = |message: &str| {
+        wrapped(json!({
+            "message": message,
+            "type": "invalid_request_error",
+            "param": null,
+            "code": "invalid_request_error",
+        }))
+    };
+    for (server, status, body) in [
+        (
+            "DeepSeek",
+            400,
+            generic(
+                "This model's maximum context length is 131072 tokens. However, you requested \
+                 131329 tokens (123137 in the messages, 8192 in the completion). Please reduce \
+                 the length of the messages or completion.",
+            ),
+        ),
+        (
+            "vLLM",
+            400,
+            wrapped(json!({
+                "message": "This model's maximum context length is 32768 tokens. However, your \
+                            prompt contains at least 32769 input tokens, which exceeds this limit \
+                            even without any output tokens. Please reduce the length of the input \
+                            prompt.",
+                "type": "BadRequestError",
+                "param": "input_tokens",
+                "code": 400,
+            })),
+        ),
+        (
+            "vLLM, older body",
+            400,
+            json!({
+                "object": "error",
+                "message": "This model's maximum context length is 4096 tokens. However, you \
+                            requested 4354 tokens (3330 in the messages, 1024 in the completion). \
+                            Please reduce the length of the messages or completion.",
+                "type": "BadRequestError",
+                "param": null,
+                "code": 400,
+            }),
+        ),
+        (
+            "vLLM, output too large",
+            400,
+            wrapped(json!({
+                "message": "'max_tokens' or 'max_completion_tokens' is too large: 21333. This \
+                            model's maximum context length is 196608 tokens and your request has \
+                            175808 input tokens (21333 > 196608 - 175808).",
+                "type": "BadRequestError",
+                "param": "max_tokens",
+                "code": 400,
+            })),
+        ),
+        (
+            "OpenRouter Chat",
+            400,
+            wrapped(json!({
+                "message": "This endpoint's maximum context length is 8192 tokens. However, you \
+                            requested about 9301 tokens (8277 of text input, 1024 in the output). \
+                            Please reduce the length of either one, or use the \"middle-out\" \
+                            transform to compress your prompt automatically.",
+                "code": 400,
+            })),
+        ),
+        (
+            "OpenRouter Chat, by its error type",
+            400,
+            wrapped(json!({
+                "message": "Provider returned error",
+                "code": 400,
+                "metadata": {"error_type": "context_length_exceeded"},
+            })),
+        ),
+        (
+            "OpenRouter Responses, by its error type",
+            400,
+            json!({
+                "error": {"code": "invalid_prompt", "message": "Provider returned error"},
+                "metadata": null,
+                "error_type": "context_length_exceeded",
+            }),
+        ),
+        (
+            "Mistral",
+            400,
+            json!({
+                "object": "error",
+                "message": "Prompt contains 65673 tokens, too large for model with 32768 maximum \
+                            context length",
+                "type": "invalid_request_error",
+                "param": null,
+                "code": "3051",
+            }),
+        ),
+        (
+            "Mistral, as a validation error",
+            422,
+            json!({
+                "object": "error",
+                "message": "Prompt contains 40007 tokens and 0 draft tokens, too large for model \
+                            with 32768 maximum context length",
+                "type": "invalid_request_error",
+                "param": null,
+                "code": null,
+            }),
+        ),
+        (
+            "Together",
+            400,
+            generic(
+                "The input (140213 tokens) is longer than the model's context length (131072 \
+                 tokens).",
+            ),
+        ),
+        (
+            "LiteLLM",
+            400,
+            generic(
+                "Requested token count exceeds the model's maximum context length of 131072 \
+                 tokens.",
+            ),
+        ),
+        (
+            "llama.cpp behind a proxy",
+            400,
+            wrapped(json!({
+                "message": "request (9009 tokens) exceeds the available context size (4096 \
+                            tokens), try increasing it",
+                "code": 400,
+            })),
+        ),
+        (
+            "LM Studio",
+            400,
+            json!({
+                "error": "The number of tokens to keep from the initial prompt is greater than \
+                          the context length. Try to load the model with a larger context \
+                          length, or provide a shorter input",
+            }),
+        ),
+        (
+            "LM Studio, newer",
+            400,
+            wrapped(json!({
+                "message": "Trying to keep the first 111490 tokens when context the overflows. \
+                            However, the model is loaded with context length of only 32768 \
+                            tokens, which is not enough. Try to load the model with a larger \
+                            context length, or provide a shorter input",
+                "type": "invalid_request_error",
+                "param": null,
+                "code": null,
+            })),
+        ),
+        (
+            "Ollama",
+            400,
+            wrapped(json!({
+                "message": "prompt too long; exceeded max context length by 4 tokens",
+                "type": "invalid_request_error",
+                "param": null,
+                "code": null,
+            })),
+        ),
+        (
+            "OpenAI's message without its code",
+            400,
+            generic(
+                "Your input exceeds the context window of this model. Please adjust your input \
+                 and try again.",
+            ),
+        ),
+        (
+            "Anthropic behind a proxy",
+            400,
+            generic("prompt is too long: 213462 tokens > 200000 maximum"),
+        ),
+        (
+            "xAI",
+            400,
+            generic(
+                "This model's maximum prompt length is 131072 but the request contains 537812 \
+                 tokens.",
+            ),
+        ),
+        (
+            "Gemini",
+            400,
+            generic(
+                "The input token count (1196265) exceeds the maximum number of tokens allowed \
+                 (1048575).",
+            ),
+        ),
+        (
+            "Gemini, in the list it sends for a stream",
+            400,
+            json!([{"error": {
+                "code": 400,
+                "message": "The input token count (1196265) exceeds the maximum number of tokens \
+                            allowed (1048575).",
+                "status": "INVALID_ARGUMENT",
+            }}]),
+        ),
+    ] {
+        let error = http_error(status, body);
+        assert!(
+            matches!(error.details(), CodexErrorDetails::ContextWindowExceeded),
+            "{server}: {error:?}"
+        );
+    }
+    // A server may also choose the status for a body that is too large.
+    let error = http_error(
+        413,
+        generic("This model's maximum context length is 8192 tokens."),
+    );
+    assert!(matches!(
+        error.details(),
+        CodexErrorDetails::ContextWindowExceeded
+    ));
+}
+
+/// A request that is wrong for another reason is not answered with a summary.
+#[test]
+fn map_http_error_leaves_other_rejections_alone() {
+    use serde_json::json;
+    let overflow = "This model's maximum context length is 131072 tokens. However, you requested \
+                    131329 tokens.";
+    let wrapped = |code: serde_json::Value, message: &str| {
+        json!({"error": {
+            "message": message,
+            "type": "invalid_request_error",
+            "param": null,
+            "code": code,
+        }})
+    };
+    for (what, status, body) in [
+        (
+            "a tool schema that names a context",
+            400,
+            wrapped(
+                json!("invalid_function_parameters"),
+                "Invalid schema for function 'read': context length is not of type 'object'.",
+            ),
+        ),
+        (
+            "an unknown parameter",
+            400,
+            wrapped(
+                json!("unknown_parameter"),
+                "Unknown parameter: 'context_length'.",
+            ),
+        ),
+        (
+            "an output limit",
+            400,
+            wrapped(
+                json!("invalid_value"),
+                "max_tokens is too large: 100000. This model supports at most 16384 completion \
+                 tokens, whereas you provided 100000.",
+            ),
+        ),
+        (
+            "one string over its length limit",
+            400,
+            wrapped(
+                json!("string_above_max_length"),
+                "Invalid 'input[3].content': string too long. Expected a string with maximum \
+                 length 10485760, but got a string with length 11000000 instead.",
+            ),
+        ),
+        (
+            "a missing thinking block",
+            400,
+            wrapped(
+                json!("invalid_request_error"),
+                "The `reasoning_content` in the thinking mode must be passed back to the API.",
+            ),
+        ),
+        (
+            "an image prompt",
+            400,
+            wrapped(
+                json!(null),
+                "Prompt is too long. Use at most 4000 characters.",
+            ),
+        ),
+        (
+            // Older vLLM repeats the request in a validation error, and the
+            // conversation in it can hold any of the wordings.
+            "a validation error that repeats the request",
+            400,
+            json!({
+                "object": "error",
+                "message": format!(
+                    "[{{'type': 'extra_forbidden', 'loc': ('body', 'store'), 'input': '{overflow} {}'}}]",
+                    "text of the conversation ".repeat(200),
+                ),
+                "type": "BadRequestError",
+                "param": null,
+                "code": 400,
+            }),
+        ),
+        (
+            "a rate limit in tokens",
+            413,
+            wrapped(
+                json!("rate_limit_exceeded"),
+                "The request exceeds the maximum number of tokens allowed per minute.",
+            ),
+        ),
+        (
+            "Groq's tokens per minute",
+            413,
+            wrapped(
+                json!("rate_limit_exceeded"),
+                "Request too large for model `llama-3.3-70b-versatile` in organization `org_x` \
+                 service tier `on_demand` on tokens per minute (TPM): Limit 6000, Requested \
+                 8212, please reduce your message size and try again.",
+            ),
+        ),
+        (
+            "a validation list",
+            422,
+            json!({"detail": [{
+                "type": "missing",
+                "loc": ["body", "messages"],
+                "msg": "Field required",
+            }]}),
+        ),
+        (
+            "the wording under a key error",
+            401,
+            wrapped(json!(null), overflow),
+        ),
+        (
+            "the wording under a refusal",
+            403,
+            wrapped(json!(null), overflow),
+        ),
+        (
+            "the wording under a missing model",
+            404,
+            wrapped(json!(null), overflow),
+        ),
+        (
+            "the wording under a rate limit",
+            429,
+            wrapped(json!(null), overflow),
+        ),
+        (
+            "the wording under a server fault",
+            500,
+            wrapped(json!(null), overflow),
+        ),
+    ] {
+        let error = http_error(status, body.clone());
+        assert!(
+            !matches!(error.details(), CodexErrorDetails::ContextWindowExceeded),
+            "{what}: {error:?}"
+        );
+        if status == 400 {
+            assert!(
+                matches!(error.details(), CodexErrorDetails::InvalidRequest(text) if text == &body.to_string()),
+                "{what}: {error:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn map_http_error_classifies_provider_codes() {
     use CodexErrorInfo::ModelNotFound;

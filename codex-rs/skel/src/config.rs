@@ -1772,6 +1772,54 @@ stream_max_retries = 4
         Ok(())
     }
 
+    /// DeepSeek compacts at 90% of its window unless the profile asks for
+    /// less. A larger number changes nothing.
+    #[tokio::test]
+    async fn deepseek_compacts_where_the_profile_says() -> anyhow::Result<()> {
+        use codex_core_api::AuthManager;
+        use codex_core_api::ModelCatalogSettings;
+        use codex_core_api::build_startup_models;
+        let sample = include_str!("../../../docs/skel/deepseek.config.toml");
+        let commented = "# model_auto_compact_token_limit = 244800";
+        assert!(sample.contains(commented), "the sample names the setting");
+        for (profile, trigger) in [
+            (sample.to_owned(), 943_718),
+            (sample.replace(commented, &commented[2..]), 244_800),
+            (
+                sample.replace(commented, "model_auto_compact_token_limit = 2000000"),
+                943_718,
+            ),
+        ] {
+            let temp = tempfile::tempdir()?;
+            let home = AbsolutePathBuf::from_absolute_path(temp.path().canonicalize()?)?;
+            let cwd = tempfile::tempdir()?;
+            std::fs::write(home.join("deepseek.config.toml"), profile)?;
+            let config = Box::pin(load(
+                home,
+                "deepseek".parse()?,
+                Arg0DispatchPaths::default(),
+                true,
+                Some(cwd.path().to_path_buf()),
+            ))
+            .await?;
+            let auth =
+                AuthManager::shared_from_config_with_auth_modes(&config, false, Vec::new()).await?;
+            let startup = build_startup_models(
+                &config,
+                auth,
+                "fixture".into(),
+                std::sync::Arc::new(ModelCatalogSettings::default()),
+            );
+            let info = startup
+                .models_manager()
+                .get_model_info("deepseek-flash", &config.to_models_manager_config())
+                .await;
+            assert_eq!(info.resolved_context_window(), Some(1_048_576));
+            assert_eq!(info.auto_compact_token_limit(), Some(trigger));
+        }
+        Ok(())
+    }
+
     #[tokio::test]
     async fn skels_prompt_tools_and_checkpoint_are_the_default() -> anyhow::Result<()> {
         use codex_core_api::Config;

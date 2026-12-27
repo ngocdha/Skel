@@ -1,6 +1,7 @@
 use crate::TransportError;
 use crate::error::ApiError;
 use crate::error::parse_terminal_provider_error;
+use crate::error::reports_full_context;
 use crate::rate_limits::parse_promo_message;
 use crate::rate_limits::parse_rate_limit_for_limit;
 use crate::rate_limits::parse_rate_limit_reached_type;
@@ -145,6 +146,17 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
                 let provider_error = parsed_body.as_ref().and_then(|body| body.get("error"));
                 if let Some(error) = parse_terminal_provider_error(provider_error, Some(status)) {
                     return map_api_error_details(error);
+                }
+                // Mistral and older vLLM put the error's fields at the top of
+                // the body, and OpenRouter's Responses API names the kind there.
+                // Gemini sends the whole body inside a list.
+                let body = parsed_body.as_ref().map(|body| body.get(0).unwrap_or(body));
+                if [body, body.and_then(|body| body.get("error"))]
+                    .into_iter()
+                    .flatten()
+                    .any(|error| reports_full_context(error, Some(status)))
+                {
+                    return CodexErr::ContextWindowExceeded;
                 }
 
                 if status == http::StatusCode::SERVICE_UNAVAILABLE

@@ -787,9 +787,15 @@ model no meter.
 | Scope of the fallback fixes | Unconditional on Skel's stateless routes, with no flag and no profile setting. Core already branches on stateless routes where the fallback runs. | They change only cases that fail or loop today. Phase 9 compares the setting on and off, and both arms must share the same fallback. |
 | Telling the model when | The tool description says to consider a checkpoint only once the reading passes about 80%, and from 85% on the meter line asks for one. The description said 85% and there was no cue until 22 December 2026, when the live check showed the model mostly ignoring the number. | Without a timing instruction, DeepSeek V4 Pro first compacted at about 40% of its budget and scored about 8 points below harness compaction ([Devoto et al.](https://arxiv.org/abs/2611.34147), small benchmarks, Pro and not Flash). The [prices](https://api-docs.deepseek.com/quick_start/pricing) point the same way, as the cost table below shows. |
 
-**What it costs on `deepseek-flash`.** These are off-peak prices of $0.003
-per million cached input tokens, $0.15 uncached and $0.60 for output, with
-the trigger at 244,800 tokens, which is 90% of the 272,000 window. A
+**What it costs on `deepseek-flash`.** These are the off-peak prices of
+21 December 2026: $0.003 per million cached input tokens, $0.15 uncached and
+$0.60 for output. The table has the trigger at 244,800 tokens, 90% of the
+272,000 window that Skel assumed until 27 December 2026 and still the trigger
+when a profile sets `model_auto_compact_token_limit = 244800`. Since then the
+trigger is 943,718 and the cue comes at about 802,000, where an ordinary
+cached step costs about $0.0024, a checkpoint down to 10,000 tokens about
+$0.0063, paid back in about 3 steps, and a summary request that misses the
+cache about $0.14. A
 checkpoint is taken to produce about 4,000 output tokens, summary and
 reasoning together, and a 10,000-token view.
 

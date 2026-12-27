@@ -805,9 +805,35 @@ IDs or argument digests differ. This does not authenticate a modified rollout.
 
 On device Responses, custom hosted Responses and both Chat routes, Skel can
 compact and retry a model step once if the provider reports context overflow
-before accepted output and there is previous model work. It recognizes the
-`context_length_exceeded` code and llama.cpp's `exceed_context_size_error`.
-DeepSeek's overflow error has not been observed. Built-in OpenAI
+before accepted output and there is previous model work. It recognizes
+OpenAI's `context_length_exceeded` code, llama.cpp's
+`exceed_context_size_error` type and OpenRouter's `context_length_exceeded`
+error type. Since 27 December 2026 it also reads the message, when the status
+is 400, 413 or 422 or the error opens a stream:
+
+| Text in the message | Sent by |
+| --- | --- |
+| `maximum context length` | DeepSeek's Chat API, vLLM, OpenRouter, Mistral, LiteLLM and OpenAI's older models |
+| `exceeds the context window` | OpenAI's message, copied without the code |
+| `exceeds the available context size` | llama.cpp behind a proxy that drops the type |
+| `longer than the model's context length` | Together |
+| `greater than the context length`, `context length of only` | LM Studio |
+| `exceeded max context length` | Ollama, by report. It usually cuts the prompt and says nothing |
+| `prompt is too long` with a count of tokens | Anthropic behind a compatible proxy |
+| `maximum prompt length` | xAI |
+| `exceeds the maximum number of tokens allowed` | Gemini |
+
+Capitals do not matter. A message over 2,000 bytes is not read, because some
+servers repeat the whole request in it, and neither is a rate or quota limit.
+Any other 400 is an invalid request as before and ends the turn with the
+server's text. So does Groq's 413 for tokens per minute. A match that is
+wrong costs one summary request and one retry, because the passes below are
+bounded. The turn then ends with Skel's context-full message, not the
+server's text. No live server
+has been tried: unit tests cover each message, and a
+[fixture](../../scripts/verify_skel_recovery.py) sends the first one. What
+DeepSeek's Responses API sends has not been observed.
+Its Chat API sends the first. Built-in OpenAI
 Responses can compact at the usage
 threshold, but a context error ends the turn. If the remote compaction request
 is too large, Skel leaves the journaled results intact and stops the turn.
@@ -847,6 +873,13 @@ pass ends the turn. Skel does not retry by dropping one call at a time.
 Skel checks every checkpoint against the resume rules before installing it.
 If one would not survive a restart, the turn fails and the earlier history
 stays in place.
+
+The trigger is 90% of the model's window. To compact earlier, set
+`model_auto_compact_token_limit` in the profile to a number of tokens. A
+number above 90% of the window is lowered to that without a message.
+`model_context_window` moves the trigger too, but it also tells Skel that the
+model is smaller than it is, so use it only when the server's window differs.
+Nothing measured offline supports another default, so it stays at 90%.
 
 ### Model-chosen checkpoints
 
@@ -1365,9 +1398,18 @@ out the installation ID and git details that Codex attaches for OpenAI. The
 prompt still includes the working directory and project instructions.
 
 The [catalog](../../codex-rs/models-manager/models.json) lists this model with the
-1,048,576 tokens that DeepSeek documents, so Skel compacts at about 944,000. Until
-27 December 2026 it was 272,000. A long session sends more tokens with each request now:
-set `model_context_window` in the profile to compact earlier. The entry also says the model accepts images, so `read` opens them.
+1,048,576 tokens that DeepSeek documents, so Skel compacts at 943,718. Until
+27 December 2026 the window was taken as 272,000 and the trigger was 244,800. A long
+session sends more tokens with each request now. At the off-peak prices of
+21 December 2026, $0.003 per million cached input tokens and $0.15 uncached, a
+step at 900,000 tokens costs about $0.0027 when the cache holds, against
+$0.0006 at 200,000. A request that misses the cache costs about $0.135
+against $0.03. To compact where it did before,
+uncomment `model_auto_compact_token_limit = 244800` in the
+[profile](deepseek.config.toml). Input and output share the window, so the
+higher trigger also leaves less room for a long answer. If DeepSeek refuses a
+request as too long, Skel [summarizes and tries once more](#when-the-context-fills).
+The entry also says the model accepts images, so `read` opens them.
 DeepSeek [documents](https://api-docs.deepseek.com/guides/responses_api/) images
 in tool results, but no live run has sent one. Skel declares `apply_patch` as a tool, which DeepSeek
 accepted in a live repair on 18 December 2026. `model_reasoning_effort` accepts
@@ -2561,6 +2603,11 @@ The suite checks the following behaviors.
 - A context error allows one retry on the four stateless routes. Built-in OpenAI
   Responses stops on the first overflow. An oversized compaction request
   and a tool call in place of a summary stop the turn on all five routes.
+- `overflow-message` reports the overflow in the message alone, under a
+  generic code, in DeepSeek's words on the hosted routes and vLLM's on the
+  device routes. It recovers as `overflow` does. In `full-message` the server
+  answers every later request that way, the summary request included. Each
+  turn then ends after one summary request and at most two steps.
 - Ctrl-C after one write stops a shell and its child, cancels a queued
   write and preserves all three outcomes for the next process.
 - Terminal approval permits an independently verified repair. Denial,
@@ -2592,7 +2639,7 @@ real server.
 | Bad IDs or arguments, unknown tool, early end, refusal, length limit | `damaged-groups`, `refused-groups`, `disconnect-results` and the Chat verifier | Passed. |
 | Patch, denied write, symlink, stale file, cancelled approval | The approval and `sandbox-*` cases | Passed on all five routes. |
 | Timeout, disconnect, crash, interrupt | The journal cases and `interrupt` | Passed. The built-in OpenAI timeout is fixed, so only Core tests cover it. |
-| Small context, compaction, resume with late instructions | `threshold`, `overflow`, `repeated` and the summary cases | Passed. Device routes now use llama.cpp's real overflow error. DeepSeek's is unknown. Only device Chat has a long loop that compacts repeatedly. |
+| Small context, compaction, resume with late instructions | `threshold`, `overflow`, `repeated` and the summary cases | Passed. Device routes now use llama.cpp's real overflow error. DeepSeek's Responses error is unknown, and `overflow-message` and `full-message` send its Chat wording. Only device Chat has a long loop that compacts repeatedly. |
 | Phase 5 checkpoints | None | Not applicable until Phase 5. |
 | Project override, server down, redirect, missing key, changed profile | `poll-resume`, the route verifier and the two hosted Responses verifiers | Passed. On Linux a direct connection that ignores the proxy would go unseen. The [macOS network check](../../scripts/verify_skel_device_network.py) covers that. |
 | Clean install without old binaries | The suite runs the recovery cases with `--standalone` | Passed on native x86-64 Linux and macOS arm64, with development and [release builds](#phase-4-control). |

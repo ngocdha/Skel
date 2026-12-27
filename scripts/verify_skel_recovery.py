@@ -85,6 +85,36 @@ DEVICE_OVERFLOW = encode(
         }
     }
 )
+# The same said in the message alone, under a generic code: DeepSeek's
+# wording, and vLLM's with its numeric code.
+MESSAGE_OVERFLOW = encode(
+    {
+        "error": {
+            "message": "This model's maximum context length is 16384 tokens. "
+            "However, you requested 17409 tokens (17409 in the messages, 0 in the "
+            "completion). Please reduce the length of the messages or completion.",
+            "type": "invalid_request_error",
+            "param": None,
+            "code": "invalid_request_error",
+        }
+    }
+)
+DEVICE_MESSAGE_OVERFLOW = encode(
+    {
+        "error": {
+            "message": "This model's maximum context length is 16384 tokens. "
+            "However, your prompt contains at least 16385 input tokens, which exceeds "
+            "this limit even without any output tokens. Please reduce the length of "
+            "the input prompt.",
+            "type": "BadRequestError",
+            "param": "input_tokens",
+            "code": 400,
+        }
+    }
+)
+# overflow-message is overflow in those words. In full-message the server
+# says so to every later request, the summary request included.
+MESSAGE_CASES = ("overflow-message", "full-message")
 MARKER = "# inspected once"
 PREPARE = [("prepare", f"printf '{MARKER}\\n' >> counter.py")]
 EVIDENCE = [("diff", "git diff -- counter.py"), ("test", "python3 -B test_counter.py")]
@@ -236,6 +266,7 @@ CASES = (
     "threshold",
     "overflow",
     "repeated",
+    *MESSAGE_CASES,
     "summary-overflow",
     "invalid-summary",
     "interrupted-summary",
@@ -496,6 +527,8 @@ def poll_step(server, request, index):
 
 
 def overflow(server):
+    if server.case in MESSAGE_CASES:
+        return MESSAGE_OVERFLOW if server.hosted else DEVICE_MESSAGE_OVERFLOW
     return OVERFLOW if server.hosted else DEVICE_OVERFLOW
 
 
@@ -809,6 +842,7 @@ class RecoveryFixture(ChatFixture):
             (index == 4 and case != "threshold")
             or (index == 5 and case == "summary-overflow")
             or (index == 6 and case == "repeated")
+            or (index > 4 and case == "full-message")
         ):
             status = 400
             payload = overflow(server)
@@ -2647,17 +2681,18 @@ def check(cli, server, case, root):
         )
         return
     thread = run(TASK)
-    hosted_overflow = server.remote and case == "overflow"
+    hosted_overflow = server.remote and case in ("overflow", "overflow-message")
     # A failed summary ends the turn after native remote compaction. On the
     # stateless routes the fallback masks older results instead.
     summary_failure = case in (
         "summary-overflow",
         "invalid-summary",
         "interrupted-summary",
+        "full-message",
     )
     rejected = server.remote and summary_failure
     masked = summary_failure and not server.remote
-    failure = hosted_overflow or rejected or case == "repeated"
+    failure = hosted_overflow or rejected or case in ("repeated", "full-message")
     require(run(LATE, thread, failure) == thread, "resume", case)
     requests = server.requests
     if case == "estimate":
@@ -2765,6 +2800,16 @@ def check(cli, server, case, root):
             and evidence(request, server.chat, compacted=True) == group,
             "compacted replay",
             case,
+        )
+    if case == "full-message":
+        # A server that stays full costs each later turn one pass and ends it.
+        count = len(requests)
+        require(run("Confirm the findings.", thread, True) == thread, "resume", case)
+        later = [is_summary(server, r) for r in requests[count:]]
+        require(
+            0 < len(later) <= 3 and sum(later) <= 1,
+            "full server stop",
+            f"{len(later)} requests, {sum(later)} summaries",
         )
     if case == "threshold":
         check_damaged_checkpoint(cli, server, env, cwd, thread, path)
@@ -2884,7 +2929,8 @@ def run_suite(cli, args, parser):
             cases = tuple(
                 case
                 for case in CASES
-                if case not in ("repeated", "no-headers", *FALLBACK_CASES)
+                if case
+                not in ("repeated", "full-message", "no-headers", *FALLBACK_CASES)
             )
         if args.case:
             if args.case not in cases:
