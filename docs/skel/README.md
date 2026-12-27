@@ -591,16 +591,28 @@ options.
 
 ## Project permissions
 
-On every route, Skel refuses to start when a trusted project's `.codex` folder
-does one of the following, and names the file:
+A trusted project cannot change what commands may do. On every route, Skel
+starts with your own permissions and rules, and warns once, when the project's
+`.codex` folder does one of the following:
 
 - loosens the sandbox or turns on network access
 - changes approvals, the command environment or a feature that affects them
 - adds command rules, even ones that forbid commands
 
+The warning names each file and each setting that was not applied. `exec`,
+`--json` and `--plain` print it on stderr, with no record in the JSON.
+
+Skel then leaves out all of the project's `.codex` settings but these:
+`model_reasoning_effort`, `model_reasoning_summary`, `model_verbosity`,
+`personality`, `service_tier`, `instructions`, `developer_instructions`,
+`compact_prompt`, `project_doc_max_bytes`, `project_doc_fallback_filenames`,
+`tool_output_token_limit`, `[tui]` and the `skel_` features. A stricter setting
+beside the others is left out too. The project stays trusted and its `AGENTS.md`
+still counts.
+
 A project may tighten the sandbox in ways that are certainly stricter: remove
 all write access with `sandbox_mode = "read-only"`, turn network access off, or
-add a sandbox to a profile that has none. Skel refuses other changes, such as
+add a sandbox to a profile that has none. Other changes do not apply, such as
 removing one of several writable folders. Each writable folder protects its own
 `.codex`, so removing one inside another can leave that `.codex` writable.
 
@@ -610,11 +622,16 @@ to the working directory wins. The sandbox protects only the top-level
 `.codex`, so a command could write one in a subfolder and loosen the next run
 there. Skel gives up project-chosen permissions to rule that out.
 
-Put the settings in the Skel home instead. You can also set the project's
-`trust_level` to `"untrusted"` there, which ignores its `.codex` folders, but
-that has costs: Skel also ignores the project's `AGENTS.md`, and asks before
-more commands unless your profile sets `approval_policy`. An unattended run
-cannot answer, so there each request counts as a denial.
+Before 27 December 2026 Skel refused to start instead. An unattended run that
+counted on that stop now goes on with the profile's permissions, so give the
+profile the strictest ones that the run needs.
+
+A session begun before the project had such a file resumes as before. One begun
+under a project's stricter sandbox does not resume with a looser one.
+
+To use a setting, put it in the Skel home. Skel still refuses to start when a
+project's `config.toml` cannot be read, changes the [route](#choose-a-route) or
+asks for something that Skel does not support.
 
 ## Resume safely
 

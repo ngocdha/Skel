@@ -223,6 +223,22 @@ def looks(start):
     require(not third.until("home")["sessions"][0]["busy"], "it is over")
 
 
+def project(start):
+    """The window gets the warning of the start, and the session keeps the user's permissions."""
+    e = start(["Done."])
+    (e.cwd / ".codex").mkdir()
+    (e.cwd / ".codex/config.toml").write_text('approval_policy = "never"\n')
+    session = e.open()
+    told = [note for note in session["notes"] if "Not applied: approval_policy" in note]
+    require(len(told) == 1 and session["approvals"] == "on-request", session)
+    e.do({"say": "hello"})
+    e.until("turn_ended")
+    require(not e.sent("warning"), "told twice")
+    e.do("quit")
+    e.until("over")
+    e.ends(0)
+
+
 def turn(start):
     e = start([
         run("cat; echo to-stdout; echo noise > /proc/$PPID/fd/1; echo made > b.txt", "call_1"),
@@ -417,6 +433,7 @@ def killed(start):
 CASES = {
     "hello": said_hello,
     "looks": looks,
+    "project": project,
     "turn": turn,
     "approvals": approvals,
     "stops": stops,

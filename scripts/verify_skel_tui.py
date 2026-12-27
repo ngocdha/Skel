@@ -1698,11 +1698,32 @@ def unboxed(start):
     s.leave()
 
 
+def project(start):
+    """Someone whose project asks for other permissions is told once, and keeps their own."""
+    s = start(["Unused."])
+    s.close()
+    (s.cwd / ".codex").mkdir()
+    settings = 'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n'
+    (s.cwd / ".codex/config.toml").write_text(settings)
+    s = start(["Done."])
+    s.until("warning · this project's settings", "Not applied: approval_policy, sandbox_mode")
+    s.until(READY)
+    s.say("/status")
+    s.until("workspace-write", "on-request")
+    # Core has warnings of its own to tell as the first turn begins. This is no longer one.
+    s.forget()
+    s.say("hello")
+    s.until("Done.", OVER)
+    require("this project's settings" not in s.text, "told twice")
+    s.leave()
+
+
 CASES = {
     case.__name__: case
     for case in (
         repeats,
         unboxed,
+        project,
         turn,
         approvals,
         stop,
