@@ -20,6 +20,7 @@ pub(crate) fn write(
     cwd: Option<&Path>,
     home: Option<&Path>,
 ) -> String {
+    let home = home.filter(|home| home.is_absolute());
     let shown = |path: &Path| {
         let near = home.and_then(|home| path.strip_prefix(home).ok());
         let near = near.filter(|rest| !rest.as_os_str().is_empty());
@@ -61,8 +62,10 @@ fn place(to: &str, cwd: Option<&Path>, home: Option<&Path>) -> Result<PathBuf, &
     if to == "~" || to.ends_with(std::path::is_separator) {
         return Err("that names a folder, not a file");
     }
-    if let Some(rest) = to.strip_prefix("~/") {
-        let home = home.filter(|home| home.is_absolute());
+    if let Some(rest) = to.strip_prefix('~')
+        && rest.starts_with(std::path::is_separator)
+    {
+        let rest = rest.trim_start_matches(std::path::is_separator);
         return Ok(home.ok_or("no home folder is known for ~/")?.join(rest));
     }
     let to = Path::new(to);
@@ -133,6 +136,11 @@ mod tests {
         let whole = folder.path().join("c.md");
         write("c", whole.to_str().unwrap());
         assert_eq!(read(whole), "c\n");
+        // As for a shell, a second slash does not begin the path anew.
+        assert_eq!(
+            write("b", "~//c.md"),
+            "wrote the last answer to ~/c.md, 1 characters"
+        );
         // Alone it is the folder, and no file gets that name.
         for folder in ["~", "~/", "notes/", "new/"] {
             assert_eq!(
@@ -197,6 +205,18 @@ mod tests {
             "not written: the folder of this terminal is gone"
         );
         assert!(!cwd.join("out.md").exists());
+        // A home that is no whole path is none, and is not taken for the start of every path.
+        let whole = cwd.join("whole.md");
+        assert_eq!(
+            write(
+                "a",
+                whole.to_str().unwrap(),
+                None,
+                None,
+                Some(Path::new(""))
+            ),
+            format!("wrote the last answer to {}, 1 characters", whole.display())
+        );
         // Over SSH it says whose machine has it.
         let told = write("a", "~/out.md", Some("box"), None, Some(cwd));
         assert_eq!(

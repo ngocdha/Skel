@@ -184,8 +184,8 @@ pub(crate) struct App {
     unseen: Option<Attention>,
     pub(crate) watch: Watch,
     last_answer: Option<String>,
-    /// The `/copy FILE` as it was typed, until the terminal's side says what came of it.
-    pub(crate) to_file: Option<String>,
+    /// Each `/copy FILE` as it was typed, until the terminal's side says what came of it.
+    pub(crate) to_file: VecDeque<String>,
     /// When a key that leaves was pressed first, and which one.
     pub(crate) quitting: Option<(Instant, &'static str)>,
     /// Another session is to begin once this one is over.
@@ -253,7 +253,7 @@ impl App {
             unseen: None,
             watch: Watch::new(session.alerts),
             last_answer: None,
-            to_file: None,
+            to_file: VecDeque::new(),
             quitting: None,
             anew: false,
             notice: None,
@@ -1215,6 +1215,8 @@ impl App {
         self.watch.focused = Some(false);
         self.quitting = None;
         self.notice = None;
+        // That terminal is not heard any more.
+        self.to_file.clear();
         for card in &mut self.approvals {
             card.unseen();
         }

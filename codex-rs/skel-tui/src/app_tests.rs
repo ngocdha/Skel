@@ -552,6 +552,16 @@ fn copy_with_a_name_writes_the_last_answer_to_that_file() {
     );
     person.app.copied(there.into(), person.now);
     assert!(person.app.composer.is_empty());
+    // Two at once: each answer is for its own command.
+    person.enter("/copy out.md");
+    person.enter("/copy new.md");
+    person.app.copied(there.into(), person.now);
+    assert_eq!(person.app.composer.text(), "/copy out.md");
+    person.app.composer.clear();
+    person
+        .app
+        .copied("wrote the last answer to ~/new.md".into(), person.now);
+    assert!(person.app.composer.is_empty());
     for (typed, to) in [
         ("/copy out.md", "out.md"),
         ("/copy   ~/notes/my answer.md ", "~/notes/my answer.md"),

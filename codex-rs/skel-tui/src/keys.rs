@@ -381,7 +381,7 @@ impl App {
             None => "no answer to write yet",
             Some(answer) => {
                 let text = answer.to_string();
-                self.to_file = Some(typed.to_string());
+                self.to_file.push_back(typed.to_string());
                 return Some(Action::Write {
                     text,
                     to: to.to_string(),
@@ -503,7 +503,10 @@ impl App {
     /// leaves its command to be changed, unless something else is typed by now.
     pub(crate) fn copied(&mut self, told: String, now: Instant) {
         if told.starts_with("wrote ") || told.starts_with(UNWRITTEN) {
-            let typed = self.to_file.take().filter(|_| self.composer.is_empty());
+            let typed = self
+                .to_file
+                .pop_front()
+                .filter(|_| self.composer.is_empty());
             if let Some(typed) = typed.filter(|_| told.starts_with(UNWRITTEN)) {
                 self.composer.set(&typed);
             }
