@@ -1,3 +1,4 @@
+use crate::api_bridge::says_spent_balance;
 use crate::rate_limits::RateLimitError;
 use codex_client::TransportError;
 use codex_http_client::RetryAfter;
@@ -221,7 +222,12 @@ pub(crate) fn parse_terminal_provider_error(
     if reports_full_context(error, status) {
         return Some(ApiError::ContextWindowExceeded);
     }
-    let code = error.get("code")?.as_str()?;
+    // In a stream there is no status to go by. A code of its own, below, comes first.
+    let spent_balance =
+        || (status.is_none() && says_spent_balance(error)).then_some(ApiError::QuotaExceeded);
+    let Some(code) = error.get("code").and_then(Value::as_str) else {
+        return spent_balance();
+    };
     let message = error
         .get("message")
         .and_then(Value::as_str)
@@ -327,7 +333,7 @@ pub(crate) fn parse_terminal_provider_error(
                 _ => None,
             },
         }),
-        _ => None,
+        _ => spent_balance(),
     }
 }
 

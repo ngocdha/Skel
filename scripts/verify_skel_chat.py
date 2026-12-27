@@ -87,6 +87,7 @@ HTTP_ERRORS = {
     "unavailable": 503,
     "rate-limited": 429,
     "spent": 429,
+    "spent-unavailable": 503,
     "long-wait": 429,
 }
 CASES = (
@@ -120,6 +121,7 @@ CAUSES = {
     "rate-limited": "busy",
     "long-wait": "busy",
     "spent": "spent",
+    "spent-unavailable": "spent",
     "failed-once": "spent",
 }
 HOST = "chat.fixture.invalid"
@@ -399,7 +401,11 @@ class ChatFixture(BaseHTTPRequestHandler):
             if server.case in ("spent", "failed-once"):
                 # Moonshot's name for an empty balance. Waiting does not refill it.
                 error["type"] = "exceeded_current_quota_error"
-            body = encode({"error": error})
+            body = {"error": error}
+            if server.case == "spent-unavailable":
+                # Named at the top of the body, under a status that is otherwise tried again.
+                body = {"code": "insufficient_balance", **error}
+            body = encode(body)
             self.send_header("Content-Type", "application/json")
             # Over TLS a body that only the end of the connection ends is not read.
             self.send_header("Content-Length", str(len(body)))

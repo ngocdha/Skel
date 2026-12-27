@@ -1171,10 +1171,6 @@ fn another_error_is_final_and_what_the_server_said_stays_short() {
             json!({"message":"Quota","type":"insufficient_quota","code":429}),
             "Quota (429)",
         ),
-        (
-            json!({"message":"Top up","type":"exceeded_current_quota_error","code":429}),
-            "Top up (429)",
-        ),
         (json!("Boom"), "Boom"),
         (json!({"message":{"text":"x"}}), "no reason given"),
         (json!({}), "no reason given"),
@@ -1864,5 +1860,27 @@ async fn the_done_frame_ends_the_answer_at_every_split_point() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn a_spent_balance_before_any_output_is_a_quota_error() {
+    let quota = |error: &Value| {
+        let told = Answer::default().push(&json!({ "error": error }).to_string());
+        matches!(told, Err(ApiError::QuotaExceeded))
+    };
+    for error in [
+        json!({"message":"Insufficient balance, please recharge","code":429}),
+        json!({"message":"m","type":"exceeded_current_quota_error","code":429}),
+        json!({"message":"You exceeded your current quota, please check your plan and billing details. For more information on this error, read the docs: https://platform.openai.com/docs/guides/error-codes/api-errors.","code":"quota_exceeded"}),
+    ] {
+        assert!(quota(&error), "{error}");
+    }
+    for error in [
+        json!({"message":"Quota exceeded for requests per minute","code":"quota_exceeded"}),
+        json!({"message":"You exceeded your current quota, please check your plan and billing details.","code":"Throttling.AllocationQuota"}),
+        json!({"message":"Rate limit reached. Add credit at /account/billing","code":429}),
+    ] {
+        assert!(!quota(&error), "{error}");
     }
 }

@@ -275,6 +275,45 @@ async fn a_429_that_names_a_spent_balance_is_final_on_skel_routes() {
     assert!(matches!(err.details(), CodexErrorDetails::RetryLimit(_)));
 }
 
+/// So is a 5xx whose body says it, while a limit per minute that is called a quota is waited out.
+#[tokio::test]
+async fn a_spent_balance_under_a_5xx_is_final_on_skel_routes() {
+    let answered = |status: u16, body: &str| {
+        codex_api::map_api_error(codex_api::ApiError::Transport(
+            codex_api::TransportError::Http {
+                status: StatusCode::from_u16(status).expect("status"),
+                url: None,
+                headers: None,
+                body: Some(body.into()),
+                retry_after: None,
+            },
+        ))
+    };
+    let spent = r#"{"code":"insufficient_balance","message":"m"}"#;
+    let limited =
+        r#"{"error":{"code":"quota_exceeded","message":"Quota exceeded for requests per minute"}}"#;
+    for route in SKEL_ROUTES {
+        for status in [429, 500, 503] {
+            let err = answered(status, spent);
+            let ended = tried(Some(route), /*limit*/ 4, /*retries*/ 0, err).await;
+            let err = ended.result.expect_err("a spent balance is final");
+            assert!(matches!(err.details(), CodexErrorDetails::QuotaExceeded));
+            assert!(ended.waited.is_zero() && ended.events.is_empty());
+            let err = answered(status, limited);
+            let again = tried(Some(route), /*limit*/ 4, /*retries*/ 0, err).await;
+            assert!(again.result.is_ok(), "{route:?} ended on {status}");
+            assert!(!again.waited.is_zero());
+        }
+    }
+    // Stock Codex tries a 5xx again as before.
+    let err = answered(503, spent);
+    let stock = tried(
+        /*route*/ None, /*limit*/ 4, /*retries*/ 0, err,
+    )
+    .await;
+    assert!(stock.result.is_ok());
+}
+
 // Debug builds also notify on short reconnects. Exercise the release decision directly.
 #[tokio::test(start_paused = true)]
 async fn first_websocket_retry_notice_requires_a_long_server_delay() {
