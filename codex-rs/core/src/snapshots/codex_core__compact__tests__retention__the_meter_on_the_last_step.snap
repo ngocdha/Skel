@@ -2,6 +2,6 @@
 source: core/src/compact_retention_tests.rs
 expression: table
 ---
-Summary: view of 748 tokens, result ends: context: 16,124 of 16,000 tokens (101%). Past 85%: call checkpoint.
-Masked: view of 7973 tokens, result ends: context: 16,124 of 16,000 tokens (101%). Past 85%: call checkpoint.
+Summary: view of 731 tokens, result ends: test output line 00035
+Masked: view of 7956 tokens, result ends: test output line 00035
 Checkpoint: view of 687 tokens, result ends: context: 16,124 of 16,000 tokens (101%). Past 85%: call checkpoint.

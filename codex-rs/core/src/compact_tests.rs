@@ -278,6 +278,7 @@ fn compact_items(items: &[ResponseItemEnvelope], summary: &str) -> Vec<ResponseI
         items,
         summary,
         COMPACT_USER_MESSAGE_MAX_TOKENS,
+        /*extras*/ None,
         &FileAudioDurations::default(),
     )
     .unwrap()
@@ -593,6 +594,7 @@ fn build_token_limited_compacted_history_truncates_overlong_user_messages(
         std::slice::from_ref(&original),
         "SUMMARY",
         max_tokens,
+        /*extras*/ None,
         &FileAudioDurations::default(),
     )
     .unwrap();
@@ -695,6 +697,7 @@ fn journal_pins_task_and_group_or_stops_compaction() {
             items,
             "summary",
             /*max_tokens*/ 1,
+            /*extras*/ None,
             &FileAudioDurations::default(),
         )
     };
@@ -728,6 +731,7 @@ fn local_compaction_keeps_an_ordinary_user_beside_a_pinned_user() {
         &items,
         "summary",
         /*max_tokens*/ 1,
+        /*extras*/ None,
         &FileAudioDurations::default(),
     )
     .unwrap();
@@ -1044,7 +1048,7 @@ fn checkpoint_fixture() -> Vec<ResponseItemEnvelope> {
             "three",
             "checkpoint",
             json!({"summary": "the early fact is kept here"}),
-            "checkpoint accepted",
+            "checkpoint accepted: the summary replaces the rest",
         )
         .to_vec(),
     ]
@@ -1058,6 +1062,7 @@ fn checkpoint_items(items: &[ResponseItemEnvelope], start: usize) -> Vec<Respons
         items,
         start,
         /*max_tokens*/ 1,
+        /*extras*/ None,
         &FileAudioDurations::default(),
     )
     .unwrap()
@@ -1084,11 +1089,85 @@ fn checkpoint_keeps_the_step_before_the_call_and_adds_no_summary() {
         &items,
         "summary",
         /*max_tokens*/ 1,
+        /*extras*/ None,
         &FileAudioDurations::default(),
     )
     .unwrap();
     assert_eq!(compacted[..4], [0, 6, 7, 8].map(|pos| items[pos].clone()));
     assert_eq!(compacted.len(), 5);
+}
+
+/// A latest step that ran nothing does not displace the patch before it from
+/// the fallback's view either. A resume that builds an old compaction's view
+/// again leaves the patch out, as it always has.
+#[test]
+fn the_fallback_keeps_the_work_before_a_step_that_did_nothing() {
+    let reasoning = |text: &str| -> ResponseItem {
+        serde_json::from_value(json!({
+            "type": "reasoning",
+            "id": format!("rs_{text}"),
+            "summary": [],
+            "encrypted_content": text,
+        }))
+        .unwrap()
+    };
+    let rejected = |step| {
+        let summary = json!({"summary": "too long"});
+        journaled_step(
+            step,
+            "checkpoint",
+            summary,
+            "checkpoint rejected: too large",
+        )
+    };
+    let items = [
+        annotated(vec![user_message("original task"), reasoning("one")]),
+        journaled_step("one", "exec_command", json!({"cmd": "ls"}), "early fact").to_vec(),
+        annotated(vec![reasoning("two")]),
+        journaled_step("two", "apply_patch", json!({"input": "diff"}), "patched").to_vec(),
+        annotated(vec![reasoning("three")]),
+        rejected("three").to_vec(),
+        annotated(vec![reasoning("four")]),
+        rejected("four").to_vec(),
+    ]
+    .concat();
+    let kept = |view: &[ResponseItemEnvelope]| -> Vec<usize> {
+        let (_summary, kept) = view.split_last().unwrap();
+        codex_history::ToolJournalScan::check_replacement(&items, view).unwrap();
+        kept.iter()
+            .map(|kept| items.iter().position(|item| item == kept).unwrap())
+            .collect()
+    };
+    let with_extras = |items: &[ResponseItemEnvelope]| {
+        let extras = Extras::new(/*trigger*/ 60_000);
+        let limit = COMPACT_USER_MESSAGE_MAX_TOKENS;
+        build_compacted_history_with_limit(
+            &Default::default(),
+            items,
+            "summary",
+            limit,
+            Some(extras),
+            &FileAudioDurations::default(),
+        )
+        .unwrap()
+    };
+    assert_eq!(kept(&with_extras(&items)), [0, 4, 5, 6, 10, 11, 12]);
+    assert_eq!(kept(&compact_items(&items, "summary")), [0, 10, 11, 12]);
+
+    let mut history = ContextManager::default();
+    history.replace_annotated(items.clone());
+    let items = history.annotated_items();
+    let rebuilt = build_compacted_history(&history, "summary").unwrap();
+    assert_eq!(rebuilt[..4], [0, 10, 11, 12].map(|pos| items[pos].clone()));
+    assert_eq!(rebuilt.len(), 5);
+
+    // Nothing ran at all: only the latest step is left to keep.
+    let idle = [
+        annotated(vec![user_message("task")]),
+        rejected("one").to_vec(),
+    ]
+    .concat();
+    assert_eq!(with_extras(&idle)[..3], idle);
 }
 
 /// Each kept step goes back with the reasoning the model sent with it, as an
@@ -1129,7 +1208,7 @@ fn a_kept_step_keeps_the_reasoning_sent_with_it() {
             "three",
             "checkpoint",
             json!({"summary": "the early fact is kept here"}),
-            "checkpoint accepted",
+            "checkpoint accepted: the summary replaces the rest",
         )
         .to_vec(),
     ]
@@ -1173,6 +1252,7 @@ fn a_kept_step_keeps_the_reasoning_sent_with_it() {
         &items,
         "summary",
         /*max_tokens*/ 1,
+        /*extras*/ None,
         &FileAudioDurations::default(),
     )
     .unwrap();
@@ -1276,6 +1356,7 @@ fn checkpoint_refuses_a_bad_start_or_an_incomplete_step() {
             items,
             start,
             COMPACT_USER_MESSAGE_MAX_TOKENS,
+            /*extras*/ None,
             &FileAudioDurations::default(),
         )
         .unwrap_err()

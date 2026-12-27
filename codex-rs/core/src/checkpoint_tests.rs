@@ -202,6 +202,138 @@ fn the_line_is_the_last_line_of_text_or_a_trailing_text_part() {
 }
 
 #[test]
+fn stripping_takes_back_the_meter_line_and_nothing_else() {
+    let stripped = |mut item: ResponseItem| {
+        strip_meter(&mut item, /*trigger*/ 40_000);
+        item
+    };
+    let parts = |parts: serde_json::Value| {
+        item(json!({"type": "function_call_output", "call_id": "c", "output": parts}))
+    };
+    let image = json!({"type": "input_image", "image_url": "data:image/png;base64,AA=="});
+    let text = |text: &str| json!({"type": "input_text", "text": text});
+    for line in [
+        meter_line(10, 40_000, None),
+        meter_line(12_345, 40_000, Some(12)),
+        meter_line_with_cue(39_000, 40_000, None),
+        meter_line_with_cue(1_234_567, 40_000, Some(3)),
+    ] {
+        for original in [
+            result("output"),
+            result("first\nlast"),
+            result(""),
+            parts(json!([image])),
+            parts(json!([text("output"), image])),
+            parts(json!([])),
+            item(json!({"type": "custom_tool_call_output", "call_id": "c", "output": "done"})),
+        ] {
+            let metered = with_trailing_line(original.clone(), &line);
+            assert_ne!(metered, original);
+            assert_eq!(stripped(metered), original);
+        }
+        // One line goes, not an earlier one that a command printed, however
+        // many passes there are.
+        for printed in [&format!("output\n{line}"), &line] {
+            let once = stripped(with_trailing_line(result(printed), &line));
+            assert_eq!(once, result(&format!("{printed}\n")));
+            assert_eq!(stripped(once.clone()), once);
+        }
+        let once = stripped(with_trailing_line(parts(json!([text(&line)])), &line));
+        assert_eq!(once, parts(json!([text(&format!("{line}\n"))])));
+        assert_eq!(stripped(once.clone()), once);
+        // Only the last line or part counts.
+        for unmetered in [
+            result(&format!("{line}\noutput")),
+            parts(json!([text(&line), image])),
+            parts(json!([text(&format!("output\n{line}"))])),
+        ] {
+            assert_eq!(stripped(unmetered.clone()), unmetered);
+        }
+    }
+    // Lines that only look like the meter's.
+    for line in [
+        "context: up to 4096 tokens (default)",
+        "context: 12 of 40 tokens (30%)",
+        "context: 12000 of 40,000 tokens (30%)",
+        "context: 12,000 of 40,000 tokens (31%)",
+        "context: 12,000 of 40,000 tokens (30%) ",
+        "context: 12,000 of 40,000 tokens (30%), step 07",
+        "context: 12,000 of 40,000 tokens (30%). Past 85%: call checkpoint.",
+        "context: 12,000 of 40,000 tokens (30%), step 7. More",
+        "a context: 12,000 of 40,000 tokens (30%)",
+    ] {
+        for item in [result(line), result(&format!("output\n{line}"))] {
+            assert_eq!(stripped(item.clone()), item);
+        }
+    }
+    for unmetered in [
+        result("output"),
+        result(""),
+        result("output\n"),
+        result(&format!("{ACCEPTED} {}", meter_line(10, 40_000, None))),
+        parts(json!([image])),
+        user("hello").item,
+    ] {
+        assert_eq!(stripped(unmetered.clone()), unmetered);
+    }
+}
+
+/// The meter goes on the last result of a step alone, so a line like it at the
+/// end of another result is output.
+#[test]
+fn only_the_last_result_of_a_step_loses_its_meter() {
+    let meter = meter_line(10, 100, None);
+    let printed = format!("output\n{meter}");
+    let two = |step: &str, second: &str| -> Vec<ResponseItemEnvelope> {
+        let calls = ["a", "b"].map(|id| {
+            item(json!({
+                "type": "function_call", "call_id": id, "name": "exec_command", "arguments": "{}",
+            }))
+        });
+        let outputs = [("a", printed.as_str()), ("b", second)].map(|(id, text)| {
+            item(json!({"type": "function_call_output", "call_id": id, "output": text}))
+        });
+        let entries = ToolJournalEntry::group("turn", step, calls.iter()).unwrap();
+        let outcomes: Vec<_> = entries
+            .iter()
+            .zip(&outputs)
+            .map(|(entry, output)| entry.clone().into_outcome(output).unwrap())
+            .collect();
+        calls
+            .into_iter()
+            .chain(outputs)
+            .zip(entries.into_iter().chain(outcomes))
+            .map(|(item, entry)| {
+                let mut envelope = ResponseItemEnvelope::new(item);
+                envelope.metadata.get_or_insert_default().tool_journal = Some(Box::new(entry));
+                envelope
+            })
+            .collect()
+    };
+    let metered = format!("{printed}\n{meter}");
+    let mut view = two("one", &metered);
+    view.push(user("go on"));
+    view.extend(two("two", &metered));
+    let text = |view: &[ResponseItemEnvelope], position: usize| match &view[position].item {
+        ResponseItem::FunctionCallOutput { output, .. } => output.body.to_text().unwrap(),
+        other => panic!("expected a result, got {other:?}"),
+    };
+    let original = view.clone();
+    // Nothing before the start changes.
+    strip_stale_meters(&mut view, /*start*/ 5, /*trigger*/ 100);
+    assert_eq!(view[..8], original[..8]);
+    assert_eq!(text(&view, 8), format!("{printed}\n"));
+    for _ in 0..2 {
+        strip_stale_meters(&mut view, /*start*/ 0, /*trigger*/ 100);
+        assert_eq!([2, 7].map(|at| text(&view, at)), [&*printed; 2]);
+        assert_eq!(
+            [3, 8].map(|at| text(&view, at)),
+            [0; 2].map(|_| format!("{printed}\n"))
+        );
+    }
+}
+
+#[test]
 fn a_view_installs_only_over_the_history_it_was_built_from_plus_its_result() {
     let (call, output) = journaled("step", "checkpoint accepted");
     let mut history = ContextManager::default();
@@ -280,7 +412,14 @@ fn a_step_that_did_nothing_is_told_from_the_recorded_text() {
     };
     let step = |items: Vec<ResponseItemEnvelope>| {
         let group: Vec<usize> = (0..items.len()).collect();
-        step_did_nothing(&items, &group)
+        let did_nothing = step_did_nothing(&items, &group);
+        // A fallback strips the meter from the results it keeps.
+        let mut stripped = items;
+        for envelope in &mut stripped {
+            strip_meter(&mut envelope.item, /*trigger*/ 100);
+        }
+        assert_eq!(step_did_nothing(&stripped, &group), did_nothing);
+        did_nothing
     };
     let checkpoint = || ResponseItemEnvelope::new(checkpoint_call());
     let meter = meter_line(10, 100, None);

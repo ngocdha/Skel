@@ -2136,7 +2136,9 @@ def check_arms(folder, go):
         seen[kind] += 1
         text = request_text(request)
         framed = text.count(f"{SUMMARY_PREFIX}{note}\n")
-        require(text.count(note) == framed == (kind == "probe"), kind, "the frame")
+        # A view can hold earlier summaries too, and each gets the frame.
+        right = framed > 0 if kind == "probe" else framed == 0
+        require(right and text.count(note) == framed, kind, "the frame")
         if kind == "summary":
             last = message_text(request["input"][-1:])
             require(last == "\n".join(lines), "arm", f"the prompt became {last!r}")
