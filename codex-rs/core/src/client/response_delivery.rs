@@ -19,8 +19,8 @@ use tokio::sync::mpsc;
 
 /// Held events that are not joined: items, their headers and status. Not one per token.
 const MAX_HELD_EVENTS: usize = 65_535;
-/// Text of all held deltas together. A whole answer is far below it. The old limit of 65,535
-/// events of 400 bytes each took 26 MB to hold a quarter of a megabyte of text.
+/// Bytes of text of all held deltas together. A whole answer is far below it: a million
+/// tokens are about 4 MB.
 const MAX_HELD_TEXT_BYTES: usize = 64 * 1024 * 1024;
 
 /// The events of a response that wait for its end, in the order they came. A delta that

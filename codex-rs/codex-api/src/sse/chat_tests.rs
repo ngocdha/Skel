@@ -429,6 +429,78 @@ async fn comments_alone_end_at_six_idle_limits() {
     assert_eq!(took, 6000 + 6000);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_late_look_at_the_clock_does_not_turn_comments_into_silence() {
+    let start = Instant::now();
+    let idle = Duration::from_secs(1);
+    let mut wait = Wait::new(idle, start, start);
+    tokio::time::advance(Duration::from_millis(5900)).await;
+    wait.bytes();
+    assert_eq!(wait.deadline(), start + 6 * idle);
+    // The machine is busy, and both limits have passed before anyone looks.
+    tokio::time::advance(Duration::from_secs(60)).await;
+    assert!(wait.quiet().is_some());
+
+    let wait = Wait::new(idle, start, start);
+    assert_eq!(wait.deadline(), start + idle);
+    assert!(wait.quiet().is_none());
+}
+
+/// One token as llama.cpp and DeepSeek write it, with what they repeat in every chunk.
+fn full_chunk(delta: Value, finish: Option<&str>) -> String {
+    let chunk = json!({
+        "id": "chatcmpl-0123456789abcdef0123456789abcdef",
+        "object": "chat.completion.chunk",
+        "created": 1766800000,
+        "model": "fixture-model",
+        "system_fingerprint": "fp_0123456789",
+        "choices": [{"index": 0, "delta": delta, "logprobs": null, "finish_reason": finish}],
+    });
+    format!("data: {chunk}\n\n")
+}
+
+#[tokio::test]
+async fn an_answer_of_seventy_thousand_chunks_arrives_whole() {
+    let mut body = full_chunk(json!({"content":"w "}), None).repeat(70_000);
+    body.push_str(&full_chunk(json!({}), Some("stop")));
+    body.push_str(DONE);
+    let events = spawn_stream(
+        response(body.as_bytes(), 64 * 1024),
+        Duration::from_secs(60),
+        |_, _| Ok(vec![]),
+    )
+    .collect::<Vec<_>>()
+    .await;
+    assert!(matches!(
+        events.last(),
+        Some(Ok(ResponseEvent::Completed { .. }))
+    ));
+    let whole = message("", "w ".repeat(70_000));
+    let ResponseItem::Message { content: whole, .. } = whole else {
+        unreachable!()
+    };
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Ok(ResponseEvent::OutputItemDone(ResponseItem::Message { content, .. })) if *content == whole
+    )));
+}
+
+#[tokio::test]
+async fn a_stream_over_the_byte_limit_ends_incomplete() {
+    // Comments count too.
+    let part = Bytes::from(format!(":{}\n\n", "x".repeat(MAX_EVENT / 2)));
+    let mut endless = response(b"", 1);
+    endless.bytes = Box::pin(stream::repeat_with(move || Ok(part.clone())));
+    let events = spawn_stream(endless, Duration::from_secs(600), |_, _| unreachable!())
+        .collect::<Vec<_>>()
+        .await;
+    assert!(
+        matches!(events.as_slice(), [Err(ApiError::ResponseIncomplete(error))]
+            if error.reason == "Chat Completions: stream too large"),
+        "{events:?}"
+    );
+}
+
 #[test]
 fn enforce_argument_and_call_limits_before_completion() {
     let mut answer = Answer::default();

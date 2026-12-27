@@ -1068,7 +1068,8 @@ Skel holds a response until it is whole, on every route. The pieces of an
 answer, a thought or a patch are joined as they come, so a long answer is
 held like a short one. A response with more than 64 MiB of such text, or
 more than 65,535 other events, ends the turn with `Incomplete response returned`
-and is not requested again.
+and is not requested again. On Chat the limit is 64 MiB of the stream itself,
+with the JSON around each piece: about 240,000 tokens.
 
 Skel exposes `exec_command`, `wait_command`, `checkpoint`, `apply_patch`
 and [`read`](../../codex-rs/skel/src/read.rs). Both protocols use the same

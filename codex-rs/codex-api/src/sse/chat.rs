@@ -24,7 +24,9 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 const MAX_EVENT: usize = 1024 * 1024;
-const MAX_STREAM: usize = 16 * MAX_EVENT;
+/// Bytes on the wire, not of text. A server wraps each token in about 280 bytes of JSON, so this
+/// is some 240,000 tokens.
+const MAX_STREAM: usize = 64 * MAX_EVENT;
 const MAX_ARGUMENTS: usize = 2 * MAX_EVENT;
 const MAX_CALLS: usize = 64;
 

@@ -405,7 +405,7 @@ deliberate:
 - usage on a chunk whose `choices` is not empty
 
 Responses has no per-event or per-stream byte limit in the `eventsource`
-path, unlike Chat's 1 MiB and 16 MiB limits.
+path, unlike Chat's 1 MiB and 64 MiB limits.
 
 ## Checked and fine
 

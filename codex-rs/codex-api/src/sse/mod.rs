@@ -54,10 +54,12 @@ impl Wait {
         silent.min(after(self.event_at, self.quiet_limit()))
     }
 
-    /// At the deadline: the reason if bytes still came and it was events that did not. `None`
-    /// if the stream fell silent, which is the idle timeout.
+    /// Once the deadline has passed: the reason if bytes still came and it was events that did
+    /// not. `None` if the stream fell silent, which is the idle timeout. It does not ask what
+    /// time it is now, as a busy machine may get here long after the deadline.
     pub(crate) fn quiet(&self) -> Option<String> {
-        (Instant::now() < after(self.bytes_at, self.idle)).then(|| {
+        let silent = after(self.bytes_at, self.idle);
+        (after(self.event_at, self.quiet_limit()) < silent).then(|| {
             let limit = self.quiet_limit();
             format!("no event for {limit:?}, only keep-alive bytes")
         })
