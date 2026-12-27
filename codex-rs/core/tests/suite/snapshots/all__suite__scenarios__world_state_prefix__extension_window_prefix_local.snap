@@ -82,7 +82,7 @@ Settings:
 
     The conversation above will be removed. The next model sees your summary, the project instructions, the ...ext. Do not call a tool and do not continue the task. [hash=c3c0495a058dbfe0]
 
-    If the conversation already holds an earlier summary or an accepted `checkpoint` call, that may be remov...op the older one. Reduce finished work to its result. [hash=880b28038e6cf276]
+    If the conversation already holds an earlier summary or an accepted `checkpoint` call, that may be remov...rms is unconfirmed: say so, do not report it as open. [hash=fee304005c69e3b0]
 
     Use these headings, and leave out one that would be empty:
 

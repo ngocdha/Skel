@@ -2,7 +2,7 @@ You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for
 
 The conversation above will be removed. The next model sees your summary, the project instructions, the last tool step and only some of the user's messages. Reply with the summary as plain text. Do not call a tool and do not continue the task.
 
-If the conversation already holds an earlier summary or an accepted `checkpoint` call, that may be removed too. Carry over what still holds in it, even if nothing later mentions it. Where they differ, keep the newer fact and drop the older one. Reduce finished work to its result.
+If the conversation already holds an earlier summary or an accepted `checkpoint` call, that may be removed too. Carry over what still holds in it, even if nothing later mentions it. Where they differ, keep the newer fact and drop the older one. Reduce finished work to its result. An open item, running command or next step from an earlier summary that nothing later confirms is unconfirmed: say so, do not report it as open.
 
 Use these headings, and leave out one that would be empty:
 
