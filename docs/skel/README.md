@@ -234,7 +234,8 @@ they begin words: `@apptest` finds `app_tests.rs`. Lines can follow the name, as
 and the model reads `app_tests.rs:20-40`. A `?` alone shows the
 main keys, and `/help` lists all of them. To send a `?` by itself, press Esc and
 then Enter. The composer also takes a shell's
-editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y.
+editing keys, such as Ctrl+W, Ctrl+K and Ctrl+Y. An accented letter, an emoji and a flag each
+count as one character. Backspace takes a separate accent off its letter first.
 
 | Command | What it does |
 | --- | --- |
