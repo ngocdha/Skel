@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::path::PathBuf;
+use std::time::Duration;
+use std::time::Instant;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -30,7 +32,10 @@ use session_view::detail::Activity;
 use session_view::detail::Detail;
 use session_view::detail::Placement;
 use session_view::working::Waiting;
+use skel_events::Alert;
 use skel_events::Request;
+use skel_events::attention::Attention;
+use skel_events::attention::Watch;
 use skel_events::window::Confirms;
 use skel_events::window::Down;
 use skel_events::window::Home;
@@ -46,13 +51,15 @@ use crate::card;
 use crate::card::Took;
 use crate::changes;
 use crate::demo;
+use crate::drafts;
+use crate::drafts::Drafts;
 use crate::engine;
 use crate::engine::Engine;
 use crate::engine::Word;
+use crate::notes::Notes;
 use crate::prefs::Look;
 use crate::prefs::Prefs;
 use crate::talk::Act;
-use crate::talk::Attention;
 use crate::talk::Talk;
 use crate::words;
 
@@ -114,6 +121,9 @@ pub struct Form {
     pub resume: Option<Listed>,
 }
 
+/// Takes an alert and the name of the folder it is about, or `None` to take the last one back.
+pub type Alerting = Box<dyn Fn(Option<(Alert, String)>)>;
+
 pub struct App {
     pub knobs: Knobs,
     pub clock: f64,
@@ -123,6 +133,7 @@ pub struct App {
     pub popup: Popup<App>,
     pub edit: TextEdit,
     history: PromptHistory<String>,
+    drafts: Drafts,
     pub prefs: Prefs,
     prefs_file: Option<PathBuf>,
     pub home_folder: Option<PathBuf>,
@@ -166,6 +177,13 @@ pub struct App {
     /// The changes of the session are shown.
     pub changes: bool,
     pub changes_shown: DiffDocState,
+    /// The comments on them that are not sent.
+    pub notes: Notes,
+    /// Shows an alert in a folder on the desktop, or takes the last one back.
+    pub alert: Option<Alerting>,
+    watch: Watch,
+    /// When the clock was at zero.
+    began: Instant,
     title: String,
     focused: bool,
     /// Something lay over the session when it was looked at last.
@@ -197,6 +215,10 @@ impl App {
             popup: Popup::default(),
             edit: TextEdit::new(""),
             history: PromptHistory::default(),
+            drafts: Drafts::new(drafts::file(
+                std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
+                home_folder.as_deref(),
+            )),
             form: Form {
                 folder: TextEdit::new(folder.unwrap_or_default()),
                 profile: prefs.profile.clone(),
@@ -229,6 +251,10 @@ impl App {
             side: None,
             changes: false,
             changes_shown: DiffDocState::new(vec![]),
+            notes: Notes::default(),
+            alert: None,
+            watch: Watch::default(),
+            began: Instant::now(),
             title: String::new(),
             focused: true,
             covered: false,
@@ -620,8 +646,37 @@ impl App {
         tx.instant();
     }
 
+    /// What the draft of the session that is open is kept by. A session in which nothing was said
+    /// is not saved, so what was written there waits for the next one in the same folder.
+    fn draft_name(&self) -> Option<String> {
+        let talk = self.talk.as_ref()?;
+        let unsaved = !talk.session.resumed && first(talk).is_none() && talk.told.is_empty();
+        Some(match unsaved {
+            true => format!("new in {}", talk.session.cwd.display()),
+            false => talk.session.thread_id.clone(),
+        })
+    }
+
+    /// Keeps what was written and not sent, comments on the changes too.
+    fn keep_draft(&mut self) {
+        let Some(name) = self.draft_name() else {
+            return;
+        };
+        if let Some(notes) = self.take_notes() {
+            self.give_back(&notes);
+        }
+        let keeps = self.talk.as_ref().is_some_and(|talk| talk.session.keeps);
+        self.drafts.keep(&name, &self.edit.text, keeps);
+    }
+
     /// Nothing of the last session is shown any more.
     fn close(&mut self) {
+        if self.talk.is_some() {
+            self.keep_draft();
+            self.edit = TextEdit::new("");
+        }
+        self.tell(None);
+        self.watch = Watch::default();
         if let Some(talk) = self.talk.take() {
             let name = talk.feed.name().to_owned();
             session_view::forget_sessions(std::slice::from_ref(&name));
@@ -781,8 +836,22 @@ impl App {
             match word {
                 Word::Says(Down::Opened { run, session }) => {
                     self.branch = words::branch(&session.cwd);
+                    self.watch = Watch::new(session.alerts);
+                    // Without any, those of this window stay.
+                    if !session.recalled.is_empty() {
+                        self.history = PromptHistory::default();
+                        for text in &session.recalled {
+                            let entry = Entry::of(&TextEdit::new(text));
+                            self.history.add(entry, false);
+                        }
+                    }
                     self.talk = Some(Talk::new(run, *session, self.now_ms));
                     self.stage = Stage::Live;
+                    if self.edit.text.is_empty()
+                        && let Some(draft) = self.draft_name().and_then(|own| self.drafts.of(&own))
+                    {
+                        self.edit = TextEdit::new(&draft);
+                    }
                     self.write(tx);
                     // The one before it is free by now.
                     self.look();
@@ -987,9 +1056,7 @@ impl App {
             tx.instant();
             return;
         }
-        // The engine takes no longer line, and would take one for a fault.
-        let length = serde_json::to_string(&text).map_or(usize::MAX, |line| line.len());
-        self.too_long = length > MOST_UP - (1 << 10);
+        self.too_long = is_too_long(&text);
         if self.too_long {
             tx.instant();
             return;
@@ -998,6 +1065,29 @@ impl App {
         let focused = self.edit.focused;
         self.edit = TextEdit::new("");
         self.edit.focused = focused;
+        self.said(text, tx);
+    }
+
+    /// Sends the comments on the changes, as one message.
+    pub fn send_notes(&mut self, tx: &mut Tx) {
+        if self.stage != Stage::Live || self.leaving {
+            return;
+        }
+        let Some(text) = self.take_notes() else {
+            return;
+        };
+        if is_too_long(&text) {
+            // The person can shorten it there.
+            self.give_back(&text);
+            self.too_long = true;
+            tx.instant();
+            return;
+        }
+        self.history.add(Entry::of(&TextEdit::new(&text)), false);
+        self.said(text, tx);
+    }
+
+    fn said(&mut self, text: String, tx: &mut Tx) {
         let acts = self.talk.as_mut().map(|talk| talk.say(text));
         self.act(acts.unwrap_or_default(), tx);
         let name = self.talk.as_ref().map(|talk| talk.feed.name().to_owned());
@@ -1076,18 +1166,40 @@ impl App {
         let Some(talk) = self.talk.as_ref().filter(|_| self.stage == Stage::Live) else {
             return "Skel".into();
         };
-        let (sign, word) = match talk.attention() {
-            Attention::Idle => ("╱", "skel"),
-            Attention::Working => ("○", "working"),
-            Attention::Asked => ("▲", "needs you"),
-            Attention::Done => ("✓", "done"),
-            Attention::Failed => ("✗", "failed"),
-        };
-        format!("{sign} {word} · {}", words::name(&talk.session.cwd))
+        let folder = words::name(&talk.session.cwd);
+        talk.attention().title(&folder, /*ascii*/ false)
+    }
+
+    /// Alerts the person where the session wants them and they look elsewhere, by the rules of the
+    /// terminal.
+    fn alerts(&mut self, tx: &mut Tx) {
+        let talk = self.talk.as_ref().filter(|_| self.stage == Stage::Live);
+        let (state, card) = talk.map_or((Attention::Idle, None), |talk| {
+            (talk.attention(), talk.front())
+        });
+        let now = self.began + Duration::from_secs_f64(self.clock.max(0.0));
+        self.watch.focused = Some(self.focused);
+        self.watch.at(state, card, now);
+        if let Some(alert) = self.watch.due(now)
+            && let Some(talk) = talk.filter(|talk| !talk.session.alerts.silent)
+        {
+            self.tell(Some((alert, words::name(&talk.session.cwd))));
+        }
+        if let Some(wait) = self.watch.wait(now) {
+            tx.wake_at(self.clock + wait.as_secs_f64());
+        }
+    }
+
+    fn tell(&self, alert: Option<(Alert, String)>) {
+        if let Some(own) = &self.alert {
+            own(alert);
+        }
     }
 
     /// The person closes the window, or something else ends it. Every engine is let go.
     pub fn quit(&mut self) {
+        self.keep_draft();
+        self.tell(None);
         self.leaving = true;
         self.send(Request::Quit);
         for engine in [self.engine.take(), self.desk.take()].into_iter().flatten() {
@@ -1119,8 +1231,12 @@ pub const WHY: &str = "ask-why";
 
 /// What a session is called: what was asked first.
 pub fn title(talk: &Talk) -> String {
-    let first = talk
-        .feed
+    first(talk).unwrap_or_else(|| "New session".into())
+}
+
+/// The first line of what was said first.
+fn first(talk: &Talk) -> Option<String> {
+    talk.feed
         .transcript()
         .messages
         .iter()
@@ -1129,8 +1245,7 @@ pub fn title(talk: &Talk) -> String {
                 Some(text.with_str(|own| own.lines().next().unwrap_or_default().to_owned()))
             }
             _ => None,
-        });
-    first.unwrap_or_else(|| "New session".into())
+        })
 }
 
 pub fn setup(app: &mut App, waker: Waker) {
@@ -1155,6 +1270,7 @@ pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     if app.focused && app.talk.as_mut().is_some_and(Talk::looked) {
         changed = true;
     }
+    app.alerts(tx);
     let title = app.titled();
     if title != app.title {
         tx.set_title(title.clone());
@@ -1198,6 +1314,7 @@ pub fn on_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 pub fn on_focus(app: &mut App, focused: bool, tx: &mut Tx) {
     app.focused = focused;
     if focused {
+        app.tell(None);
         app.back(tx);
     }
 }
@@ -1206,6 +1323,12 @@ pub fn on_visibility(app: &mut App, visible: bool, tx: &mut Tx) {
     if visible {
         app.back(tx);
     }
+}
+
+/// Whether the engine would take `text` for a fault, as it takes no longer line.
+fn is_too_long(text: &str) -> bool {
+    let length = serde_json::to_string(text).map_or(usize::MAX, |line| line.len());
+    length > MOST_UP - (1 << 10)
 }
 
 /// Draws the window again once an answer to `card` counts.

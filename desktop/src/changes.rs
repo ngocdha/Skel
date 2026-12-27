@@ -1,5 +1,6 @@
 //! The changes of a session as the code view takes them.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use rune_kit::diff::FileDiff;
@@ -8,9 +9,35 @@ use skel_events::Change;
 use skel_events::Edit;
 use skel_events::printable;
 
-/// Every change, in the order they were made, each named from the session's folder.
+/// What stands between a file's name and which of its changes this is.
+const AGAIN: &str = " · change ";
+
+/// Every change, in the order they were made, each named from the session's folder. A file that was
+/// changed again has a name of its own for that change, so that a comment is about one of them.
 pub fn files(changes: &[Change], cwd: &Path) -> Vec<FileDiff> {
-    changes.iter().map(|change| file(change, cwd)).collect()
+    let mut times = HashMap::new();
+    let files = changes.iter().map(|change| {
+        let mut own = file(change, cwd);
+        let time = times.entry(own.path().to_owned()).or_insert(0);
+        *time += 1;
+        if *time > 1 {
+            let name = format!("{}{AGAIN}{time}", own.path());
+            match &mut own.new_path {
+                Some(path) => *path = name,
+                None => own.old_path = Some(name),
+            }
+        }
+        own
+    });
+    files.collect()
+}
+
+/// The path in the name of a change.
+pub fn path(name: &str) -> &str {
+    match name.rsplit_once(AGAIN) {
+        Some((path, time)) if time.parse::<usize>().is_ok() => path,
+        _ => name,
+    }
 }
 
 pub fn file(change: &Change, cwd: &Path) -> FileDiff {
@@ -76,6 +103,19 @@ mod tests {
         assert_eq!(files[1].old_path.as_deref(), Some("old.rs"));
         assert_eq!(files[2].new_path.as_deref(), Some("src/a.rs"));
         assert_eq!(files[3].new_path.as_deref(), Some("/other/b.rs"));
+    }
+
+    #[test]
+    fn a_file_that_was_changed_again_is_told_apart() {
+        let added = change("/w/a.rs", Edit::Added("1\n".into()));
+        let again = change("/w/a.rs", Edit::Changed("@@ -1 +1 @@\n-1\n+2\n".into()));
+        let removed = change("/w/a.rs", Edit::Removed("2\n".into()));
+        let files = files(&[added, again, removed], Path::new("/w"));
+        let names: Vec<_> = files.iter().map(FileDiff::path).collect();
+        assert_eq!(names, ["a.rs", "a.rs · change 2", "a.rs · change 3"]);
+        assert!(names.iter().all(|own| path(own) == "a.rs"));
+        assert_eq!(files[1].status, FileStatus::Modified);
+        assert_eq!(path("a · change x"), "a · change x");
     }
 
     #[test]

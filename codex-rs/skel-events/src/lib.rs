@@ -2,6 +2,7 @@
 //! it, and what the person wants. The terminal interface takes these within one process. The
 //! desktop window takes them as lines of JSON, by the protocol in [`window`].
 
+pub mod attention;
 mod lossy;
 pub mod palette;
 mod printable;
@@ -89,6 +90,9 @@ pub struct Session {
     pub earlier: Vec<Said>,
     /// What the person said in this folder before, in any session, oldest first: the up arrow has it.
     pub recalled: Vec<String>,
+    /// What the person writes may be kept on this computer.
+    #[serde(default)]
+    pub keeps: bool,
     /// Warnings to show once.
     pub notes: Vec<String>,
     /// Whether anything moves.

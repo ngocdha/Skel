@@ -24,6 +24,12 @@
   from [Plank](https://github.com/aovestdipaperino/plank).
 - **Skel says at the start when the Linux sandbox cannot work**: bubblewrap is missing, or the
   system keeps it from making user namespaces.
+- **The desktop window**
+  - **shows a notification** when Skel needs you, is done or stopped on an error while you look
+    elsewhere. It follows the terminal's settings, and names only the folder.
+  - **keeps what you wrote and did not send** with its session, also after you quit, and ↑
+    reaches what you said in this folder in other sessions.
+  - **takes comments on changed lines**, and sends them as one message.
 
 - **A desktop window for Linux.** [`skel-desktop`](docs/skel/desktop.md) shows a session in a window:
   chat, commands and diffs, approvals, saved sessions, profiles and how an account stands, in the

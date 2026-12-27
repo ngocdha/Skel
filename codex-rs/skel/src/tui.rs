@@ -296,6 +296,7 @@ pub(crate) fn describe(config: &Config, profile: &str, recall: &Recall) -> Sessi
         motion: config.animations,
         alerts: alerts(&config.tui_notifications),
         recalled: recall.earlier(),
+        keeps: recall.keeps(),
         ..Session::default()
     }
 }

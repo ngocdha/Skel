@@ -52,6 +52,11 @@ impl Recall {
         }
     }
 
+    /// Whether the person lets what they write be kept.
+    pub(crate) fn keeps(&self) -> bool {
+        self.file.is_some()
+    }
+
     /// What was said here before, the oldest first. A file that cannot be read has nothing.
     pub(crate) fn earlier(&self) -> Vec<String> {
         let Some(text) = self.file.as_deref().and_then(|file| read(file).ok()) else {

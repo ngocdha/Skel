@@ -1,22 +1,27 @@
 use std::path::Path;
 use std::sync::mpsc;
 
+use opencode_code_view::notes::Handoff;
+use opencode_code_view::notes::LineNotes as _;
+use opencode_code_view::notes::LineRange;
 use rune::Env;
 use rune::Mods;
 use rune::Runtime;
+use rune_kit::diff::Side;
 use skel_events::Ask;
 use skel_events::Event;
 use skel_events::Session;
 use skel_events::Subject;
 
 use super::*;
+use crate::notes::Beside;
+use crate::notes::NOTE;
 
 /// A window without a screen, and the far ends of its session's pipe.
 struct Window {
     rt: Runtime<App>,
     asked: mpsc::Receiver<Up>,
     says: mpsc::Sender<Word>,
-    now: f64,
 }
 
 fn profile(name: &str, confirms: Confirms) -> Profile {
@@ -45,6 +50,7 @@ fn runtime(size: (f32, f32)) -> Runtime<App> {
     let mut state = App::new(Err("no engine here".into()), Some("/".into()));
     // Nothing of these tests is remembered.
     state.prefs_file = None;
+    state.drafts = Drafts::default();
     state.known = Known::Is(Home {
         profiles: vec![
             profile("claude", Confirms::TeamCredits),
@@ -62,6 +68,13 @@ impl Window {
     }
 
     fn sized(size: (f32, f32)) -> Self {
+        let mut own = Self::opened(size, session());
+        own.happens(Event::TurnStarted);
+        own
+    }
+
+    /// One with a session in which nothing runs.
+    fn opened(size: (f32, f32), session: Session) -> Self {
         let mut rt = runtime(size);
         let (engine, asked, says) = Engine::pretend();
         rt.update(move |app, _| {
@@ -72,18 +85,30 @@ impl Window {
                 ..Open::default()
             });
         });
-        let mut own = Self {
-            rt,
-            asked,
-            says,
-            now: 0.0,
-        };
+        let mut own = Self { rt, asked, says };
         own.hears(Down::Opened {
             run: Run("r".into()),
-            session: Box::new(session()),
+            session: Box::new(session),
         });
-        own.happens(Event::TurnStarted);
         own
+    }
+
+    /// The person leaves this session, and it is saved. Then they open `session`.
+    fn goes_to(&mut self, session: Session) {
+        self.rt.update(|app, tx| app.leave(Next::Home, tx));
+        self.says.send(Word::Gone(None)).unwrap();
+        self.waits(0.1);
+        let (engine, asked, says) = Engine::pretend();
+        self.rt.update(move |app, _| app.engine = Some(engine));
+        (self.asked, self.says) = (asked, says);
+        self.hears(Down::Opened {
+            run: Run("r".into()),
+            session: Box::new(session),
+        });
+    }
+
+    fn written(&self) -> &str {
+        &self.rt.state.edit.text
     }
 
     fn hears(&mut self, down: Down) {
@@ -96,10 +121,8 @@ impl Window {
     }
 
     fn waits(&mut self, seconds: f64) {
-        let end = self.now + seconds;
-        while self.now < end {
-            self.now += 1.0 / 60.0;
-            self.rt.frame(self.now);
+        for _ in 0..(seconds * 60.0).ceil() as usize {
+            self.rt.frame(1.0 / 60.0);
         }
     }
 
@@ -890,4 +913,280 @@ fn the_home_folder_is_not_offered_again() {
     assert_eq!(of(Some(home)), None);
     assert_eq!(of(Some(&root.path().join("gone"))), None);
     assert_eq!(of(Some(&project)), Some(project.clone()));
+}
+
+const WIDE_ENOUGH: (f32, f32) = (1400.0, 900.0);
+
+fn saved(thread: &str) -> Session {
+    Session {
+        thread_id: thread.into(),
+        resumed: true,
+        ..session()
+    }
+}
+
+#[test]
+fn a_draft_stays_with_its_session() {
+    let mut w = Window::opened(WIDE_ENOUGH, saved("a"));
+    w.types("for a");
+    w.goes_to(saved("b"));
+    assert_eq!(w.written(), "");
+    w.types("for b");
+    w.goes_to(saved("a"));
+    assert_eq!(w.written(), "for a");
+    // Once it is sent it does not come back.
+    w.key(Key::Enter);
+    assert_eq!(w.told(), [Request::Say("for a".into())]);
+    w.happens(Event::Heard("for a".into()));
+    w.goes_to(saved("b"));
+    assert_eq!(w.written(), "for b");
+    w.goes_to(saved("a"));
+    assert_eq!(w.written(), "");
+}
+
+#[test]
+fn a_draft_of_a_session_that_was_never_saved_waits_in_its_folder() {
+    let new = |thread: &str, cwd: &str| Session {
+        thread_id: thread.into(),
+        cwd: cwd.into(),
+        ..session()
+    };
+    let mut w = Window::opened(WIDE_ENOUGH, new("1", "/a"));
+    w.types("idea");
+    w.goes_to(new("2", "/b"));
+    assert_eq!(w.written(), "");
+    w.goes_to(new("3", "/a"));
+    assert_eq!(w.written(), "idea");
+}
+
+#[test]
+fn a_draft_is_on_the_disk_only_where_it_may_be_kept() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("drafts.json");
+    for keeps in [false, true] {
+        let session = Session {
+            keeps,
+            ..saved("a")
+        };
+        let mut w = Window::opened(WIDE_ENOUGH, session);
+        w.rt.state.drafts = Drafts::new(Some(file.clone()));
+        w.types("half a thought");
+        w.rt.update(|app, _| app.quit());
+        assert_eq!(file.exists(), keeps);
+    }
+    let after = Drafts::new(Some(file)).of("a");
+    assert_eq!(after.as_deref(), Some("half a thought"));
+}
+
+#[test]
+fn the_up_arrow_has_what_was_said_in_other_sessions() {
+    let session = Session {
+        recalled: vec!["first".into(), "second".into()],
+        ..saved("a")
+    };
+    let mut w = Window::opened(WIDE_ENOUGH, session);
+    w.key(Key::Up);
+    assert_eq!(w.written(), "second");
+    w.key(Key::Up);
+    assert_eq!(w.written(), "first");
+    w.key(Key::Down);
+    w.key(Key::Down);
+    assert_eq!(w.written(), "");
+    w.types("third");
+    w.key(Key::Enter);
+    w.key(Key::Up);
+    w.key(Key::Up);
+    assert_eq!(w.written(), "second");
+    // Another folder has its own.
+    w.goes_to(Session {
+        recalled: vec!["elsewhere".into()],
+        ..saved("b")
+    });
+    w.key(Key::Up);
+    w.key(Key::Up);
+    assert_eq!(w.written(), "elsewhere");
+}
+
+type Alerts = std::rc::Rc<std::cell::RefCell<Vec<Option<(Alert, String)>>>>;
+
+fn alerted(alerts: skel_events::Alerts) -> (Window, Alerts) {
+    let session = Session {
+        cwd: "/w/project".into(),
+        alerts,
+        ..session()
+    };
+    let mut w = Window::opened(WIDE_ENOUGH, session);
+    let told = Alerts::default();
+    let own = told.clone();
+    w.rt.state.alert = Some(Box::new(move |what| own.borrow_mut().push(what)));
+    (w, told)
+}
+
+fn looks(w: &mut Window, focused: bool) {
+    w.rt.update(move |app, tx| on_focus(app, focused, tx));
+    w.waits(0.1);
+}
+
+const EVERY: skel_events::Alerts = skel_events::Alerts {
+    asked: true,
+    ended: true,
+    always: false,
+    way: None,
+    silent: false,
+};
+
+#[test]
+fn who_looks_elsewhere_is_alerted_once_and_not_at_once() {
+    let (mut w, told) = alerted(EVERY);
+    looks(&mut w, false);
+    w.happens(Event::TurnStarted);
+    w.happens(ask(1, "secret command", &[]));
+    w.waits(0.5);
+    assert_eq!(told.take(), []);
+    w.waits(1.0);
+    let project = || "project".to_owned();
+    assert_eq!(told.take(), [Some((Alert::Asked, project()))]);
+    w.waits(3.0);
+    assert_eq!(told.take(), []);
+    // It is taken back when they come.
+    looks(&mut w, true);
+    assert_eq!(told.take(), [None]);
+    looks(&mut w, false);
+    w.happens(Event::Withdrawn { id: 1 });
+    w.happens(Event::TurnEnded {
+        end: skel_events::End::Failed,
+        unread: vec![],
+    });
+    w.waits(1.5);
+    assert_eq!(told.take(), [Some((Alert::Failed, project()))]);
+}
+
+#[test]
+fn nobody_is_alerted_who_looks_or_does_not_want_it() {
+    let nothing = skel_events::Alerts {
+        silent: true,
+        ..EVERY
+    };
+    for (alerts, focused) in [(EVERY, true), (nothing, false)] {
+        let (mut w, told) = alerted(alerts);
+        looks(&mut w, focused);
+        told.take();
+        w.happens(Event::TurnStarted);
+        w.happens(ask(1, "ls", &[]));
+        w.waits(2.0);
+        assert_eq!(told.take(), []);
+    }
+}
+
+/// A window that shows what two patches changed.
+fn changed() -> Window {
+    let mut w = Window::opened(WIDE_ENOUGH, saved("a"));
+    let patch = |path: &str, edit| skel_events::Tool::Patch {
+        changes: vec![skel_events::Change {
+            path: path.into(),
+            moved_to: None,
+            edit,
+        }],
+    };
+    let diff = "@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n";
+    let new = "alpha\nbeta\ngamma\n";
+    for (id, tool) in [
+        ("1", patch("/a.rs", skel_events::Edit::Changed(diff.into()))),
+        ("2", patch("/b.rs", skel_events::Edit::Added(new.into()))),
+    ] {
+        let id = id.to_owned();
+        w.happens(Event::Started {
+            id: id.clone(),
+            tool,
+        });
+        w.happens(Event::Finished {
+            id,
+            finish: skel_events::Finish::Patched,
+        });
+    }
+    w.rt.update(|app, tx| app.toggle_changes(tx));
+    w.waits(0.3);
+    w
+}
+
+fn comments(w: &mut Window, file: &'static str, side: Side, line: u32, words: &str) {
+    w.rt.update(move |app, tx| Beside.plus(app, file, Some(side), line, tx));
+    w.waits(0.2);
+    w.types(words);
+}
+
+#[test]
+fn comments_on_changed_lines_go_out_as_one_message() {
+    let mut w = changed();
+    assert!(!w.has("notes-send"));
+    // Two lines are marked, and the comment is about both.
+    w.rt.update(|app, tx| {
+        let range = LineRange {
+            start: 3,
+            end: 2,
+            side: Some(Side::New),
+            end_side: None,
+        };
+        Beside.handoff(app, "b.rs", Handoff::Ended(Some(range)), tx);
+    });
+    comments(&mut w, "b.rs", Side::New, 2, "Sort these.");
+    assert!(w.has(NOTE));
+    w.key(Key::Enter);
+    assert!(!w.has(NOTE));
+    assert!(w.has("note-0"));
+    comments(&mut w, "a.rs", Side::Old, 2, "Why did this go?");
+    w.click("note-add");
+    comments(&mut w, "a.rs", Side::New, 2, "dropped");
+    w.click("note-cancel");
+    // One that is still being written goes along. Nothing was sent so far.
+    comments(&mut w, "a.rs", Side::New, 3, "Fine.");
+    assert_eq!(w.told(), []);
+    w.click("notes-send");
+    let said = "My comments on your changes:
+
+a.rs, line 2 before the change:
+> two
+Why did this go?
+
+a.rs, line 3:
+> three
+Fine.
+
+b.rs, lines 2-3:
+> beta
+> gamma
+Sort these.";
+    assert_eq!(w.told(), [Request::Say(said.into())]);
+    assert!(!w.has("notes-send"));
+    assert_eq!(w.rt.state.notes.len(), 0);
+}
+
+#[test]
+fn a_comment_can_be_removed_and_an_empty_one_is_none() {
+    let mut w = changed();
+    comments(&mut w, "a.rs", Side::New, 2, "  ");
+    w.key(Key::Enter);
+    assert_eq!(w.rt.state.notes.len(), 0);
+    comments(&mut w, "a.rs", Side::New, 2, "text");
+    w.key(Key::Enter);
+    w.click("note-remove-0");
+    assert_eq!(w.rt.state.notes.len(), 0);
+    // Escape closes the box, and stops no turn.
+    w.happens(Event::TurnStarted);
+    comments(&mut w, "a.rs", Side::New, 2, "text");
+    w.key(Key::Escape);
+    assert!(!w.has(NOTE));
+    assert_eq!(w.told(), []);
+}
+
+#[test]
+fn comments_that_were_not_sent_are_a_draft() {
+    let mut w = changed();
+    w.rt.update(|app, _| app.edit = TextEdit::new("And this."));
+    comments(&mut w, "a.rs", Side::New, 2, "Smaller.");
+    w.goes_to(saved("b"));
+    assert_eq!((w.written(), w.rt.state.notes.len()), ("", 0));
+    w.goes_to(saved("a"));
+    let draft = "My comments on your changes:\n\na.rs, line 2:\n> TWO\nSmaller.\n\nAnd this.";
+    assert_eq!(w.written(), draft);
 }
