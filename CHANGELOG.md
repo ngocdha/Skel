@@ -26,6 +26,17 @@
   - Core edits: `thread_store_builder.rs` passes a comparison of routes in place of a list. Outside
     Core, `SessionRoute` has the settings by name, and `exec-server` can leave out all environments
     but the default.
+- **A full context said in other words is recognized.** When a server reports a full context only in
+  its message, Skel summarizes and tries the step once more, as it did for OpenAI's
+  `context_length_exceeded` code and llama.cpp's error type. Before, the turn ended with the raw
+  JSON. It knows the wordings of DeepSeek's Chat API, vLLM, OpenRouter, Mistral, Together, LM
+    Studio,
+  Ollama, xAI, Gemini and Anthropic behind a proxy. Any other 400 is still an invalid request, and a
+  server that stays full ends the turn after one summary request. No live server has been tried. The
+  guide now names `model_auto_compact_token_limit` as the way to compact earlier and gives what
+  DeepSeek's trigger of 943,718 tokens costs. The DeepSeek profile has a commented line that
+    restores
+  244,800.
 - **A full disk or a cut-off file costs less.**
   - **A session file cut off inside a character**, such as `é`, can be resumed. Skel skips that
     line as it skips any other that was cut off. The bug is
