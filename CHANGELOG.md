@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- Skel holds less memory and waits less between a model's steps. The changes come from a
+  comparison with [localix-cli](https://github.com/localixai/localix-cli). The first is a
+  build setting; the next three are small edits to Core and its session store.
+  - **The release build is made for size**: full link-time optimization, one codegen unit
+    and `opt-level = "s"`, with the image decoders still built for speed. Function names stay
+    in the binary, for crash reports; line numbers go. The build takes about twice as long.
+  - **The model connection is kept.** On the device route it was made again for every request,
+    and elsewhere for every message. It is now kept for the next one, as long as the account,
+    address and settings are the same and the last answer came in full. The device route
+    still uses no proxy, follows no redirect and shares no connection with another route.
+  - **Calls that cannot change anything run side by side**, up to eight at a time: `read`, and
+    commands in a sandbox with no network and nowhere to write, unless a rule, an approval or
+    `allow_unix_sockets` could let them reach further. This happens in read-only sessions
+    alone; sessions that edit run each call after the one before, as they did. Results are still
+    [synced one by one, in order](docs/skel/README.md#after-an-interrupted-command).
+  - **A session is no longer copied into `thread_history_1.sqlite`** as it runs. Skel never
+    read that copy. Core makes it from the session file when something needs it, such as a fork.
+  - glibc keeps at most four heaps for all threads, where it kept up to eight a core.
+  - The name of the system, which each request carries, is looked up beside the rest of the
+    start. On Linux that runs other programs, for which the first request used to wait.
+
 - `/ps` stays open when the marked command ends and leaves a server running. The shell of a
   command such as `serve &` can end a moment after the turn. The list then closed, so Ctrl+X
   went to the message box and stopped nothing. The command now keeps its place on the list, and

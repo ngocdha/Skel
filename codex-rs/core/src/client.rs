@@ -9,8 +9,9 @@
 //! call site.
 //!
 //! A [`ModelClientSession`] is created per turn and is used to stream one or more Responses API
-//! requests during that turn. It reuses the Responses HTTP pool or WebSocket connection and
-//! stores per-turn state such as the `x-codex-turn-state` token used for sticky routing.
+//! requests during that turn. It reuses the Responses HTTP pool or WebSocket connection, also of
+//! the turn before, and stores per-turn state such as the `x-codex-turn-state` token used for
+//! sticky routing.
 //! Cached connections, incremental response state, and turn routing are discarded when auth
 //! ownership changes.
 //!
@@ -38,6 +39,7 @@ mod response_delivery;
 #[path = "client_tool_metadata.rs"]
 mod tool_metadata;
 
+use http_transport::ResponsesTransportCache;
 pub(crate) use http_transport::ResponsesTurnState;
 use http_transport::TransportPreparation;
 use response_delivery::ResponseDelivery;
@@ -231,6 +233,8 @@ struct ModelClientState {
     attestation_provider: Option<Arc<dyn AttestationProvider>>,
     agent_identity_session_fallback: AgentIdentitySessionFallback,
     websocket: StdMutex<WebsocketState>,
+    /// The HTTP pool of the turn that ended last, and the account it served.
+    last_http: StdMutex<Option<(Option<AuthOwner>, ResponsesTransportCache)>>,
     /// Last full tool list used for sampling, retained across turns and connection resets.
     last_inference_tools: StdMutex<Option<Arc<[ToolSpec]>>>,
 }
@@ -736,6 +740,7 @@ impl ModelClient {
                 attestation_provider,
                 agent_identity_session_fallback: AgentIdentitySessionFallback::default(),
                 websocket: StdMutex::default(),
+                last_http: StdMutex::default(),
                 last_inference_tools: StdMutex::new(None),
             }),
             agent_identity_policy,
@@ -880,12 +885,17 @@ impl ModelClient {
             websocket_session.reset(Some("other"));
             websocket_session.auth_owner = auth_owner;
         }
+        let mut turn_state =
+            ResponsesTurnState::new(websocket_session.auth_owner.clone(), /*token*/ None);
+        // A new connection costs a handshake. Never lend one account's to another.
+        if let Some((owner, http)) = self.last_http().take()
+            && owner == turn_state.owner
+        {
+            turn_state.http = http;
+        }
         ModelClientSession {
             client: self.clone(),
-            turn_state: ResponsesTurnState::new(
-                websocket_session.auth_owner.clone(),
-                /*token*/ None,
-            ),
+            turn_state,
             websocket_session,
             websocket_generation,
         }
@@ -898,6 +908,15 @@ impl ModelClient {
     fn websocket_state(&self) -> std::sync::MutexGuard<'_, WebsocketState> {
         self.state
             .websocket
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn last_http(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Option<(Option<AuthOwner>, ResponsesTransportCache)>> {
+        self.state
+            .last_http
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -1659,6 +1678,12 @@ impl Drop for ModelClientSession {
         let mut state = self.client.websocket_state();
         if state.is_current(self.websocket_generation) {
             state.cached = std::mem::take(&mut self.websocket_session);
+        }
+        drop(state);
+        // A session that sent nothing over HTTP has nothing better to leave.
+        if !self.turn_state.http.is_empty() {
+            let http = std::mem::take(&mut self.turn_state.http);
+            *self.client.last_http() = Some((self.turn_state.owner.take(), http));
         }
     }
 }

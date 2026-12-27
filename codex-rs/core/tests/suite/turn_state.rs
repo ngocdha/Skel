@@ -169,10 +169,11 @@ async fn responses_turn_state_persists_within_turn_and_resets_after() -> Result<
     };
     assert_eq!(connections.load(Ordering::Relaxed), first_turn_connections);
     test.submit_turn("second turn").await?;
-    // The new turn and its retry must each open a fresh connection.
+    // The new turn goes on with the connection where one can be kept. Its retry must open a
+    // fresh one. Where none can be kept, both do.
     assert_eq!(
         connections.load(Ordering::Relaxed),
-        first_turn_connections + 2
+        first_turn_connections * 2
     );
 
     let requests = request_log.requests();

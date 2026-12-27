@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -3291,26 +3292,49 @@ async fn run_journaled_group(
     // Constructing a tool future can already start its task. Even a shell
     // command advertised as parallel can mutate the checkout. Wait for its
     // durable result before admitting the next call, including on interrupt.
+    // Only calls that cannot change anything run side by side. Their results
+    // are still recorded one by one, in the order of the calls.
     let mut entries = entries.into_iter();
     let mut refusals = refusals.map(Vec::into_iter);
     let mut calls_left = items.iter().filter(|item| is_deferred_call(item)).count();
-    for (ctx, deferred) in items {
-        let (item, call) = match deferred {
-            DeferredItem::Call(item, call) => (item, call),
-            DeferredItem::Other(item, facts) => {
-                after_completed_item(sess, step, &item, facts.as_ref()).await;
-                continue;
+    let mut items = items.into_iter().peekable();
+    let mut running = VecDeque::new();
+    loop {
+        while running.len() < MAX_SIDE_BY_SIDE
+            && let Some((_, deferred)) = items.peek()
+        {
+            let alone = refusals.is_some() || !changes_nothing(sess, step, deferred).await;
+            if alone && !running.is_empty() {
+                break;
             }
+            let Some((ctx, deferred)) = items.next() else {
+                break;
+            };
+            let (item, call) = match deferred {
+                DeferredItem::Call(item, call) => (item, call),
+                DeferredItem::Other(item, facts) => {
+                    after_completed_item(sess, step, &item, facts.as_ref()).await;
+                    continue;
+                }
+            };
+            let entry = entries
+                .next()
+                .ok_or_else(|| fatal("missing tool journal entry"))?;
+            let is_checkpoint = call.tool_name.is_default_namespace()
+                && call.tool_name.name == crate::checkpoint::CHECKPOINT_TOOL_NAME;
+            let refusal = refusals.as_mut().and_then(Iterator::next);
+            let not_run = refusal.is_some();
+            let future =
+                crate::stream_events_utils::dispatch_journaled_call(&ctx, &item, call, refusal)
+                    .await;
+            running.push_back((entry, is_checkpoint, not_run, future));
+            if alone {
+                break;
+            }
+        }
+        let Some((entry, is_checkpoint, not_run, future)) = running.pop_front() else {
+            break;
         };
-        let entry = entries
-            .next()
-            .ok_or_else(|| fatal("missing tool journal entry"))?;
-        let is_checkpoint = call.tool_name.is_default_namespace()
-            && call.tool_name.name == crate::checkpoint::CHECKPOINT_TOOL_NAME;
-        let refusal = refusals.as_mut().and_then(Iterator::next);
-        let not_run = refusal.is_some();
-        let future =
-            crate::stream_events_utils::dispatch_journaled_call(&ctx, &item, call, refusal).await;
         let mut envelope = future
             .await
             .map_err(|err| fatal(&format!("tool outcome uncertain: {err}")))?;
@@ -3338,6 +3362,26 @@ async fn run_journaled_group(
     }
     pending.0.store(false, Ordering::Release);
     Ok(())
+}
+
+/// The most calls of one step that run at the same time.
+const MAX_SIDE_BY_SIDE: usize = 8;
+
+/// Whether a call cannot change anything, whatever it is asked to do.
+async fn changes_nothing(sess: &Session, step: &StepContext, item: &DeferredItem) -> bool {
+    let DeferredItem::Call(_, call) = item else {
+        return false;
+    };
+    if !call.tool_name.is_default_namespace() || !step.tool_router.tool_supports_parallel(call) {
+        return false;
+    }
+    match (call.tool_name.name.as_str(), &call.payload) {
+        ("read", _) => true,
+        ("exec_command", crate::tools::context::ToolPayload::Function { arguments }) => {
+            crate::tools::handlers::unified_exec::changes_nothing(arguments, sess, step).await
+        }
+        _ => false,
+    }
 }
 
 fn is_deferred_call((_, item): &(HandleOutputCtx, DeferredItem)) -> bool {

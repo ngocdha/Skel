@@ -58,6 +58,128 @@ async fn journal_owner_drop_during_intent_recording_blocks_a_second_group() {
     );
 }
 
+/// Notes how many calls run at once. A `read` waits for another one to be running too.
+struct Meeting {
+    name: &'static str,
+    running: Arc<std::sync::atomic::AtomicUsize>,
+    pair: Arc<tokio::sync::Barrier>,
+}
+
+impl codex_tools::ToolExecutor for Meeting {
+    fn tool_name(&self) -> codex_tools::ToolName {
+        codex_tools::ToolName::plain(self.name)
+    }
+
+    fn spec(&self) -> codex_tools::ToolSpec {
+        codex_tools::ToolSpec::Function(codex_tools::ResponsesApiTool {
+            name: self.name.into(),
+            description: String::new(),
+            strict: false,
+            defer_loading: None,
+            parameters: codex_tools::JsonSchema::object(Default::default(), None, None),
+            output_schema: None,
+        })
+    }
+
+    fn supports_parallel_tool_calls(&self) -> bool {
+        true
+    }
+
+    fn handle<'a>(
+        &'a self,
+        call: codex_tools::ToolCall<'a>,
+    ) -> codex_tools::ToolExecutorFuture<'a> {
+        Box::pin(async move {
+            let others = self.running.fetch_add(1, Ordering::AcqRel);
+            if self.name == "read" {
+                self.pair.wait().await;
+                // The first of a pair ends last.
+                if call.call_id.ends_with('1') {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            } else {
+                assert_eq!(others, 0, "{} ran beside another call", call.call_id);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                assert_eq!(self.running.load(Ordering::Acquire), 1, "{}", call.call_id);
+            }
+            self.running.fetch_sub(1, Ordering::AcqRel);
+            let told = serde_json::json!(call.call_id.to_string());
+            Ok(Box::new(codex_tools::JsonToolOutput::new(told))
+                as Box<dyn codex_tools::ToolOutput>)
+        })
+    }
+}
+
+#[tokio::test]
+async fn only_calls_that_change_nothing_run_side_by_side_and_results_keep_their_order() {
+    let (mut session, turn) = make_session_and_context().await;
+    crate::session::tests::attach_thread_persistence(&mut session).await;
+    let session = Arc::new(session);
+    let turn = Arc::new(turn);
+    let running = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let pair = Arc::new(tokio::sync::Barrier::new(2));
+    let tools = ["read", "edit"].map(|name| {
+        Arc::new(Meeting {
+            name,
+            running: Arc::clone(&running),
+            pair: Arc::clone(&pair),
+        }) as Arc<dyn codex_tools::ToolExecutor>
+    });
+    let step = StepContext::for_test(Arc::clone(&turn));
+    let router = crate::tools::router::tests::test_tool_router(&step, Vec::new(), tools, &[]);
+    let step = step.with_tool_router_for_test(Arc::new(router));
+    let pending = PendingToolGroup::default();
+    let cancel = CancellationToken::new();
+    let runtime = ToolCallRuntime::new(Arc::clone(&session), Arc::clone(&step), Default::default());
+    let calls = [
+        ("read", "a1"),
+        ("read", "a2"),
+        ("edit", "b"),
+        ("edit", "c"),
+        ("read", "d1"),
+        ("read", "d2"),
+    ];
+    let items = calls
+        .iter()
+        .map(|(name, id)| {
+            let item: ResponseItem = serde_json::from_value(serde_json::json!({
+                "type":"function_call", "name":name, "call_id":id, "arguments":"{}"
+            }))
+            .unwrap();
+            let call = step.tool_router.build_tool_call(&item).unwrap().unwrap();
+            let ctx = HandleOutputCtx {
+                sess: Arc::clone(&session),
+                step_context: Arc::clone(&step),
+                turn_store: Arc::new(ExtensionData::new(step.turn.sub_id.clone())),
+                tool_runtime: runtime.clone(),
+                cancellation_token: cancel.child_token(),
+            };
+            (ctx, DeferredItem::Call(item, call))
+        })
+        .collect();
+    let group = run_journaled_group(&session, &step, &pending, items, false, &cancel);
+    tokio::time::timeout(Duration::from_secs(20), group)
+        .await
+        .expect("each read has another one beside it")
+        .unwrap();
+    let history = session.clone_history().await;
+    let answered = history
+        .raw_items()
+        .filter_map(|item| match item {
+            ResponseItem::FunctionCallOutput {
+                call_id: Some(id),
+                output,
+                ..
+            } => {
+                assert!(output.to_string().contains(id), "{output:?}");
+                Some(id.clone())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(answered, calls.map(|(_, id)| id.to_owned()));
+}
+
 #[tokio::test]
 async fn invalid_call_arguments_are_refused_instead_of_ending_the_turn() {
     let (session, turn) = make_session_and_context().await;

@@ -287,7 +287,7 @@ fn build_seatbelt_network_policy(
     } else if network_policy.is_enabled() {
         // No proxy env is configured: retain the existing full-network behavior.
         rules.push_str("(allow network-outbound)\n(allow network-inbound)\n");
-        if !crate::unix_sockets::allowed() {
+        if !crate::unix_sockets::unix_sockets_allowed() {
             rules.push_str(OUTSIDE_UNIX_SOCKETS_POLICY);
         }
     } else {

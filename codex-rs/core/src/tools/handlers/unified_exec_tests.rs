@@ -47,6 +47,75 @@ async fn invocation_for_payload(
     }
 }
 
+#[cfg(not(windows))]
+#[tokio::test]
+async fn only_a_command_that_its_sandbox_holds_changes_nothing() {
+    use crate::exec_policy::ExecPolicyManager;
+    use codex_execpolicy::Decision;
+    use codex_execpolicy::Policy;
+    use codex_protocol::models::PermissionProfile;
+    use codex_protocol::models::PermissionProfileSnapshot;
+    use codex_protocol::protocol::AskForApproval;
+    use serde_json::json;
+
+    let (mut session, turn) = make_session_and_context().await;
+    let mut rules = Policy::empty();
+    for (program, decision) in [("make", Decision::Allow), ("curl", Decision::Prompt)] {
+        rules.add_prefix_rule(&[program.into()], decision).unwrap();
+    }
+    session.services.exec_policy = Arc::new(ExecPolicyManager::new(Arc::new(rules)));
+    let turn = Arc::new(turn);
+    let holds = async |arguments: serde_json::Value, profile, approval| {
+        let mut step = StepContext::for_test(Arc::clone(&turn));
+        let own = Arc::get_mut(&mut step).unwrap();
+        let [TurnEnvironmentState::Ready(environment)] =
+            own.environments.environments.as_mut_slice()
+        else {
+            panic!("one environment");
+        };
+        environment.config_mut().permission_profile = PermissionProfileSnapshot::legacy(profile);
+        crate::session::tests::update_selected_settings_for_test(
+            Arc::make_mut(&mut own.settings),
+            |selected| {
+                selected.approval_policy = crate::config::Constrained::allow_any(approval);
+            },
+        );
+        changes_nothing(&arguments.to_string(), &session, &step).await
+    };
+    let read_only = PermissionProfile::read_only;
+    let plain = || json!({"cmd": "cat notes | grep x"});
+    for approval in [AskForApproval::Never, AskForApproval::OnRequest] {
+        assert!(holds(plain(), read_only(), approval).await, "{approval:?}");
+        for (case, arguments) in [
+            ("a rule lets it out", json!({"cmd": "make all"})),
+            ("a rule asks first", json!({"cmd": "curl example.com"})),
+            (
+                "it asks to leave",
+                json!({"cmd": "ls", "sandbox_permissions": "require_escalated", "justification": "x"}),
+            ),
+            (
+                "Core applies it",
+                json!({"cmd": "apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: a\n+a\n*** End Patch\nEOF"}),
+            ),
+            ("it is no command", json!({"cmd": 1})),
+        ] {
+            let holds = holds(arguments, read_only(), approval).await;
+            assert!(!holds, "{case} under {approval:?}");
+        }
+        for profile in [
+            PermissionProfile::workspace_write(),
+            PermissionProfile::Disabled,
+        ] {
+            assert!(
+                !holds(plain(), profile.clone(), approval).await,
+                "{profile:?}"
+            );
+        }
+    }
+    // What the sandbox stops may run again without it.
+    assert!(!holds(plain(), read_only(), AskForApproval::UnlessTrusted).await);
+}
+
 #[test]
 fn test_get_command_uses_default_shell_when_unspecified() -> anyhow::Result<()> {
     let json = r#"{"cmd": "echo hello"}"#;

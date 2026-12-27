@@ -306,6 +306,35 @@ async fn split_homes_support_backfill_listing_and_paginated_history() {
 }
 
 #[tokio::test]
+async fn a_store_without_the_history_copy_leaves_it_to_whoever_needs_it() {
+    let home = TempDir::new().expect("temp dir");
+    let store = projection_store(home.path()).await.without_history_copy();
+    let thread_id = ThreadId::default();
+    create_paginated_thread(&store, thread_id).await;
+    let copied = async || {
+        super::super::thread_history::projection_state(&store, thread_id)
+            .await
+            .expect("read what was copied")
+            .is_some()
+    };
+    store
+        .append_items(AppendThreadItemsParams {
+            thread_id,
+            items: vec![turn_started("turn-1"), turn_completed("turn-1")],
+        })
+        .await
+        .expect("append a turn");
+    let rollout_path = store.live_rollout_path(thread_id).await.expect("path");
+    store.shutdown_thread(thread_id).await.expect("shut down");
+    assert!(!copied().await);
+
+    super::materialize_to_sqlite(&store, thread_id, &rollout_path)
+        .await
+        .expect("copy the rollout");
+    assert!(copied().await);
+}
+
+#[tokio::test]
 async fn paginated_live_append_materializes_turn_items_and_state() {
     let home = TempDir::new().expect("temp dir");
     let store = projection_store(home.path()).await;

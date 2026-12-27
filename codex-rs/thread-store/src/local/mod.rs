@@ -156,6 +156,7 @@ pub struct LocalThreadStore {
     pub(super) route: Option<Box<SessionRoute>>,
     earlier_routes: Vec<SessionRoute>,
     allow_legacy_route: bool,
+    copies_history: bool,
     pub(super) config: LocalThreadStoreConfig,
     live_recorders: Arc<Mutex<HashMap<ThreadId, LiveRecorderEntry>>>,
     pending_thread_metadata: pending_thread_metadata::PendingThreadMetadataRegistry,
@@ -292,6 +293,7 @@ impl LocalThreadStore {
             route: None,
             earlier_routes: Vec::new(),
             allow_legacy_route: false,
+            copies_history: true,
             live_recorders: Arc::new(Mutex::new(HashMap::new())),
             pending_thread_metadata:
                 pending_thread_metadata::PendingThreadMetadataRegistry::default(),
@@ -304,6 +306,13 @@ impl LocalThreadStore {
             #[cfg(test)]
             startup_migration_retry_gate: None,
         }
+    }
+
+    /// Leave a session's turns and items out of SQLite while it runs, for a host that never lists
+    /// them. Whatever needs that copy, such as a fork, makes it from the rollout first.
+    pub fn without_history_copy(mut self) -> Self {
+        self.copies_history = false;
+        self
     }
 
     /// Bind new rollouts and check the binding before loading model context.

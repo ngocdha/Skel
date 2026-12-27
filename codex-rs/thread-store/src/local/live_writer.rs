@@ -255,12 +255,13 @@ pub(super) async fn shutdown_thread(
         recorder.shutdown().await.map_err(thread_store_io_error)?;
     } else {
         recorder.shutdown().await.map_err(thread_store_io_error)?;
-        if let Err(err) = super::thread_history_materialization::materialize_to_sqlite(
-            store,
-            rollout_id,
-            rollout_path.as_path(),
-        )
-        .await
+        if store.copies_history
+            && let Err(err) = super::thread_history_materialization::materialize_to_sqlite(
+                store,
+                rollout_id,
+                rollout_path.as_path(),
+            )
+            .await
         {
             warn!("failed to project durable rollout during shutdown for {thread_id}: {err}");
         }
@@ -551,7 +552,8 @@ async fn write_and_project(
         RolloutWriteOp::Persist => recorder.persist().await.map_err(thread_store_io_error)?,
         RolloutWriteOp::Flush => recorder.flush().await.map_err(thread_store_io_error)?,
     }
-    if matches!(history_mode, ThreadHistoryMode::Paginated)
+    if store.copies_history
+        && matches!(history_mode, ThreadHistoryMode::Paginated)
         && !store.config.sqlite.prefers_rollback_journal().await
     {
         // SQLite is a rebuildable view and must never get ahead of canonical history.

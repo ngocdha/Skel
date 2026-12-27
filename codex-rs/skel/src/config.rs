@@ -1160,6 +1160,13 @@ fn refuse_project_permissions(
     )
 }
 
+/// Whether the session's sandbox leaves commands nowhere to write.
+pub(crate) fn is_read_only(config: &Config) -> bool {
+    let policy = config.permissions.file_system_sandbox_policy();
+    !policy.has_full_disk_write_access()
+        && !policy.entries.iter().any(|entry| entry.access.can_write())
+}
+
 /// Keep Skel's home read-only to commands, as Core keeps `.codex`. A writable
 /// root such as the user's home, `/tmp` or `$TMPDIR` can contain it, and a
 /// command there could rewrite a profile or replace the patch helper.

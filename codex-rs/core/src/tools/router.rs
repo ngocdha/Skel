@@ -555,4 +555,4 @@ pub(crate) fn record_registration_metrics(
 
 #[cfg(test)]
 #[path = "router_tests.rs"]
-mod tests;
+pub(crate) mod tests;
