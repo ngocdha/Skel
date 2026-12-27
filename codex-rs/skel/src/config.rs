@@ -717,10 +717,11 @@ pub async fn load(
                     kept.permissions == own.permissions && same_reviews(&kept, &own),
                     "project settings changed what commands may do"
                 );
-                let said = layers.as_ref().and_then(ConfigLayerStack::startup_warnings);
-                for said in said.unwrap_or_default() {
-                    if !kept.startup_warnings.contains(said) {
-                        kept.startup_warnings.push(said.clone());
+                // What the loader had to say of the project's files is still true.
+                let loader = layers.as_ref().and_then(ConfigLayerStack::startup_warnings);
+                for own in loader.unwrap_or_default() {
+                    if !kept.startup_warnings.contains(own) {
+                        kept.startup_warnings.push(own.clone());
                     }
                 }
                 kept.startup_warnings.push(warning);
@@ -1290,7 +1291,7 @@ fn only_tightens_sandbox(config: &Config, own: &Config) -> bool {
         && left == right
 }
 
-/// Whether what decides beside the permissions what commands may do is the same in both.
+/// Whether the settings outside the permissions that decide what commands may do are the same.
 fn same_reviews(config: &Config, own: &Config) -> bool {
     config.approvals_reviewer == own.approvals_reviewer
         && OPTIONAL
