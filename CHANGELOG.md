@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Commands in the sandbox cannot read Skel's keys, logins or other sessions.** Under `read-only`
+  and `workspace-write`, a command could print `.env` or the saved ChatGPT login, which then went to
+  the model in use and into the saved session. Now neither a command nor the model's `read` and
+  `apply_patch` can read them, nor Claude Code's login, the prompt history or the databases, also
+  on [another machine](docs/skel/README.md#run-commands-on-another-machine). An `AGENTS.md` that
+  links to one of them is skipped with a warning. Skel reads them as before, and
+  `danger-full-access` still gives the whole disk.
 - **A background command that has ended is no longer taken for one that runs.** For a moment, while
   the system cleaned up its last process, Skel could see the command as ended and then as running
   again. This also made a Core test fail at times.
