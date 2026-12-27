@@ -34,7 +34,7 @@ pub const NEW: usize = 0;
 pub const SIDE: usize = 1;
 pub const CHANGES: usize = 2;
 
-pub static ALL: [Shortcut; 5] = [
+pub static ALL: [Shortcut; 8] = [
     Shortcut {
         name: "New session",
         keys: LazyLock::new(|| Keybind::new("mod+n")),
@@ -59,6 +59,22 @@ pub static ALL: [Shortcut; 5] = [
         name: "Quit",
         keys: LazyLock::new(|| Keybind::new("mod+q")),
         does: |app, tx| app.go(Next::Quit, tx),
+    },
+    // The plus is on the key of the equals sign, with shift or without.
+    Shortcut {
+        name: "Larger",
+        keys: LazyLock::new(|| Keybind::new("mod+=, mod+plus, mod+shift+=, mod+shift+plus")),
+        does: |app, tx| app.zoom(Some(true), tx),
+    },
+    Shortcut {
+        name: "Smaller",
+        keys: LazyLock::new(|| Keybind::new("mod+-, mod+shift+-, mod+_")),
+        does: |app, tx| app.zoom(Some(false), tx),
+    },
+    Shortcut {
+        name: "Normal size",
+        keys: LazyLock::new(|| Keybind::new("mod+0")),
+        does: |app, tx| app.zoom(None, tx),
     },
 ];
 

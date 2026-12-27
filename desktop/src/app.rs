@@ -62,6 +62,7 @@ use crate::prefs::Prefs;
 use crate::talk::Act;
 use crate::talk::Talk;
 use crate::words;
+use crate::zoom;
 
 /// The most saved sessions that are listed.
 const LISTED: usize = 100;
@@ -129,6 +130,7 @@ pub struct App {
     pub clock: f64,
     pub now_ms: i64,
     pub width: Cell<f32>,
+    pub fit: zoom::Fit,
     pub view: ViewState,
     pub popup: Popup<App>,
     pub edit: TextEdit,
@@ -211,6 +213,7 @@ impl App {
             clock: 0.0,
             now_ms: now_ms(),
             width: Cell::new(1100.0),
+            fit: zoom::Fit::default(),
             view: ViewState::default(),
             popup: Popup::default(),
             edit: TextEdit::new(""),
@@ -1154,6 +1157,20 @@ impl App {
             Look::Light => ColorScheme::Light,
             Look::Dark => ColorScheme::Dark,
         });
+        tx.instant();
+    }
+
+    /// Draws the window a step larger or smaller, or at its normal size, and remembers that.
+    pub fn zoom(&mut self, larger: Option<bool>, tx: &mut Tx) {
+        let zoom = match larger {
+            Some(larger) => self.fit.step(self.prefs.zoom, larger),
+            None => zoom::NORMAL,
+        };
+        if zoom != self.prefs.zoom {
+            self.prefs.zoom = zoom;
+            self.save_prefs();
+        }
+        tx.announce(format!("Size {zoom} percent"), LiveRegion::Polite);
         tx.instant();
     }
 

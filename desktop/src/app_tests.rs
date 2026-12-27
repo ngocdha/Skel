@@ -48,8 +48,9 @@ fn session() -> Session {
 fn runtime(size: (f32, f32)) -> Runtime<App> {
     crate::theme::register();
     let mut state = App::new(Err("no engine here".into()), Some("/".into()));
-    // Nothing of these tests is remembered.
+    // Nothing of these tests is remembered, and nothing of the person who runs them counts.
     state.prefs_file = None;
+    state.prefs = Prefs::default();
     state.drafts = Drafts::default();
     state.known = Known::Is(Home {
         profiles: vec![
@@ -1189,4 +1190,204 @@ fn comments_that_were_not_sent_are_a_draft() {
     w.goes_to(saved("a"));
     let draft = "My comments on your changes:\n\na.rs, line 2:\n> TWO\nSmaller.\n\nAnd this.";
     assert_eq!(w.written(), draft);
+}
+
+/// A character with Ctrl, as a keyboard sends it.
+fn chord(key: char, shift: bool) -> KeyEvent {
+    let mods = Mods {
+        ctrl: true,
+        cmd: true,
+        shift,
+        ..Mods::NONE
+    };
+    KeyEvent {
+        key: Key::Command(key),
+        mods,
+    }
+}
+
+impl Window {
+    fn chord(&mut self, key: char, shift: bool) {
+        self.rt.key(chord(key, shift));
+        self.waits(0.05);
+    }
+
+    /// How large it is drawn, and how many points across that leaves.
+    fn drawn(&self) -> (f32, f32) {
+        (self.rt.zoom(), self.rt.viewport().0.round())
+    }
+}
+
+#[test]
+fn the_keys_draw_the_window_larger_and_smaller_and_that_is_kept() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("skel-desktop.json");
+    let mut w = Window::live();
+    let kept = file.clone();
+    w.rt.update(move |app, _| app.prefs_file = Some(kept));
+    assert_eq!(w.drawn(), (1.0, 1100.0));
+    // Every way to write a plus and a minus, from the message box.
+    assert!(w.rt.state.edit.focused);
+    for (key, shift, zoom, across) in [
+        ('=', false, 1.1, 1000.0),
+        ('+', true, 1.25, 880.0),
+        ('+', false, 1.5, 733.0),
+        ('=', true, 1.75, 629.0),
+        ('=', false, 2.0, 550.0),
+        ('=', false, 2.0, 550.0),
+        ('-', false, 1.75, 629.0),
+        ('_', true, 1.5, 733.0),
+        ('-', true, 1.25, 880.0),
+        ('0', false, 1.0, 1100.0),
+        ('-', false, 0.9, 1222.0),
+        ('-', false, 0.8, 1375.0),
+        ('-', false, 0.8, 1375.0),
+    ] {
+        w.chord(key, shift);
+        assert_eq!(w.drawn(), (zoom, across), "{key} {shift}");
+        let percent = (zoom * 100.0_f32).round() as u16;
+        assert_eq!(Prefs::load(Some(&file)).zoom, percent, "{key} {shift}");
+    }
+    // Nothing of it was typed, and the next window is drawn as this one was left.
+    assert_eq!(w.written(), "");
+    assert_eq!(w.told(), []);
+    w.chord('=', false);
+    w.chord('=', false);
+    assert_eq!(w.drawn(), (1.0, 1100.0));
+    w.chord('=', false);
+    let prefs = Prefs::load(Some(&file));
+    assert_eq!(prefs.zoom, 110);
+}
+
+#[test]
+fn the_keys_for_the_size_work_wherever_the_keys_are() {
+    // In a field of the form, and with nothing chosen at all.
+    let mut rt = runtime((1100.0, 760.0));
+    rt.frame(0.0);
+    rt.click("folder");
+    rt.frame(0.1);
+    assert!(rt.state.form.folder.focused);
+    rt.key(chord('=', false));
+    rt.frame(0.2);
+    assert_eq!(rt.zoom(), 1.1);
+    assert_eq!(rt.state.form.folder.text, "/");
+    // While a question waits, and it answers nothing.
+    let mut w = Window::live();
+    w.is_asked(1, &[]);
+    w.chord('=', false);
+    w.chord('0', false);
+    w.chord('-', false);
+    assert_eq!(w.drawn(), (0.9, 1222.0));
+    assert_eq!(w.told(), []);
+}
+
+#[test]
+fn a_window_that_is_drawn_larger_has_room_for_less() {
+    // The list of sessions stands beside the session while there are points enough for both.
+    let mut w = Window::live();
+    assert!(w.rt.state.wide() && w.has("side") && !w.has("side-over"));
+    for _ in 0..2 {
+        w.chord('=', false);
+    }
+    assert_eq!(w.drawn(), (1.25, 880.0));
+    assert!(w.rt.state.wide() && w.has("side"));
+    w.chord('=', false);
+    assert_eq!(w.drawn(), (1.5, 733.0));
+    assert!(!w.rt.state.wide() && !w.has("side"));
+    // Then it lies over the session, as in a narrow window.
+    w.rt.update(App::toggle_side);
+    w.waits(0.2);
+    assert!(w.has("side-over") && w.rt.state.covered());
+    w.rt.update(|app, _| app.side = None);
+    w.chord('0', false);
+    assert!(w.rt.state.wide() && w.has("side") && !w.has("side-over"));
+    // A question is not left under what lay beside the session a moment ago.
+    w.rt.update(App::toggle_changes);
+    w.waits(0.2);
+    assert!(!w.rt.state.covered());
+    for _ in 0..5 {
+        w.chord('=', false);
+    }
+    assert!(w.rt.state.covered());
+    w.happens(ask(1, "ls", &[]));
+    assert!(!w.rt.state.covered() && w.has("answer-1"));
+}
+
+#[test]
+fn the_text_size_of_the_system_is_followed() {
+    let mut w = Window::sized((2200.0, 1520.0));
+    w.rt.set_system_text_scale(1.5);
+    w.waits(0.1);
+    assert_eq!(w.drawn(), (1.5, 1467.0));
+    // The person's own size is on top of it, and is the only one that is kept.
+    w.chord('=', false);
+    assert_eq!(w.drawn().0, 1.1 * 1.5);
+    assert_eq!(w.rt.state.prefs.zoom, 110);
+    for _ in 0..9 {
+        w.chord('=', false);
+    }
+    assert_eq!(w.drawn(), (3.0, 733.0));
+    w.rt.set_system_text_scale(5.0);
+    w.waits(0.1);
+    assert_eq!(w.drawn().0, 3.0);
+    w.rt.set_system_text_scale(1.0);
+    w.chord('0', false);
+    assert_eq!(w.drawn(), (1.0, 2200.0));
+    // A window of the usual size has the room for twice its points, and is drawn no larger.
+    let mut w = Window::live();
+    w.rt.set_system_text_scale(1.5);
+    w.waits(0.1);
+    assert_eq!(w.drawn(), (1.5, 733.0));
+    assert!(!w.rt.state.wide());
+    for _ in 0..9 {
+        w.chord('=', false);
+    }
+    assert_eq!(w.drawn(), (2.0, 550.0));
+    // The keys stop where nothing more would show, and go back from what is seen.
+    assert_eq!(w.rt.state.prefs.zoom, 150);
+    w.chord('-', false);
+    assert_eq!(w.drawn().0, 1.25 * 1.5);
+    assert_eq!(w.rt.state.prefs.zoom, 125);
+}
+
+#[test]
+fn every_page_holds_at_the_largest_size() {
+    // The usual window, a narrow one and the smallest there is, at more than the keys go to.
+    let sizes = [
+        ((1100.0, 760.0), 2.0),
+        ((480.0, 760.0), 1.5),
+        ((420.0, 400.0), 400.0 / 380.0),
+    ];
+    for (size, zoom) in sizes {
+        let mut rt = runtime(size);
+        rt.set_system_text_scale(3.0);
+        rt.update(|app, _| app.prefs.zoom = 200);
+        for step in 0..30 {
+            rt.frame(f64::from(step) / 60.0);
+        }
+        assert_eq!(rt.zoom(), zoom, "{size:?}");
+        let found = rt.a11y_audit();
+        assert!(found.is_empty(), "{size:?}: {found:#?}");
+        let mut w = Window::sized(size);
+        w.rt.set_system_text_scale(3.0);
+        w.rt.update(|app, _| app.prefs.zoom = 200);
+        w.is_asked(1, &[("reason", "x")]);
+        assert_eq!(w.rt.zoom(), zoom, "{size:?}");
+        let found = w.rt.a11y_audit();
+        assert!(found.is_empty(), "{size:?}: {found:#?}");
+        for key in ["prompt", "answer-1", "answer-3", "more-button"] {
+            assert!(w.has(key), "{key} at {size:?}");
+        }
+        // The list of sessions lies over it all, and the button that closes it is in the window.
+        w.rt.update(|app, tx| {
+            app.side = Some(true);
+            tx.instant();
+        });
+        w.waits(0.3);
+        let across = w.rt.viewport().0;
+        let (x, _) = w.rt.find("side/side-button").expect("the button");
+        assert!(x + 14.0 <= across, "{x} of {across} at {size:?}");
+        let found = w.rt.a11y_audit();
+        assert!(found.is_empty(), "{size:?}: {found:#?}");
+    }
 }

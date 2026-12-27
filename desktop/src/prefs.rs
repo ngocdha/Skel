@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use serde_json::Value;
 use serde_json::json;
 
+use crate::zoom;
+
 /// Whether the window is dark.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Look {
@@ -29,11 +31,24 @@ impl Look {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prefs {
     pub look: Look,
+    /// How large it is drawn, in percent.
+    pub zoom: u16,
     pub folder: Option<PathBuf>,
     pub profile: Option<String>,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            look: Look::default(),
+            zoom: zoom::NORMAL,
+            folder: None,
+            profile: None,
+        }
+    }
 }
 
 /// The file, by the variables that say where such files go.
@@ -52,6 +67,7 @@ impl Prefs {
         let folder = own["folder"].as_str().map(PathBuf::from);
         Self {
             look: look.unwrap_or_default(),
+            zoom: zoom::read(&own["zoom"]),
             folder: folder.filter(|own| own.is_absolute()),
             profile: own["profile"].as_str().map(str::to_owned),
         }
@@ -67,6 +83,7 @@ impl Prefs {
         let Some(file) = file else { return };
         let own = json!({
             "look": self.look.name(),
+            "zoom": self.zoom,
             "folder": self.folder,
             "profile": self.profile,
         });
@@ -91,9 +108,10 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("new/skel-desktop.json");
         assert_eq!(Prefs::load(Some(&path)), Prefs::default());
-        for look in Look::ALL {
+        for (look, zoom) in Look::ALL.into_iter().zip([80, 100, 175]) {
             let own = Prefs {
                 look,
+                zoom,
                 folder: Some("/w x".into()),
                 profile: Some("p".into()),
             };
@@ -113,10 +131,24 @@ mod tests {
             "",
             "{",
             "[]",
-            "{\"look\":3,\"folder\":\"here\",\"profile\":[]}",
+            "{\"look\":3,\"zoom\":\"2\",\"folder\":\"here\",\"profile\":[]}",
         ] {
             assert_eq!(Prefs::read(text), Prefs::default(), "{text}");
         }
+    }
+
+    #[test]
+    fn a_size_that_cannot_be_drawn_is_not_kept() {
+        let of = |text: &str| Prefs::read(text).zoom;
+        assert_eq!(of("{\"zoom\":150}"), 150);
+        assert_eq!(of("{\"zoom\":5000}"), 200);
+        assert_eq!(of("{\"zoom\":0}"), 80);
+        // What an older window wrote has none.
+        assert_eq!(of("{\"look\":\"Dark\"}"), 100);
+        assert_eq!(
+            Prefs::read("{\"look\":\"Dark\",\"zoom\":{}}").look,
+            Look::Dark
+        );
     }
 
     #[test]

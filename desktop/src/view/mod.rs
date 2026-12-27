@@ -56,10 +56,12 @@ pub fn middle(app: &App) -> f32 {
 }
 
 pub fn root(app: &App, cx: &mut Cx<App>) -> El {
-    cx.zoom(1.0);
+    // The window's size is in the points that are left at the size it is drawn at, here and below.
+    let scale = cx.env().scale;
+    let system = cx.system_text_scale();
+    cx.zoom(app.fit.at(app.prefs.zoom, system, cx.window_size(), scale));
     // Enter presses the button that has the focus, and nothing else.
     cx.press_on_return();
-    let scale = cx.env().scale;
     opencode_ui::scroller::set_device_scale(scale);
     opencode_ui::keycap::set_scale(scale);
     opencode_ui::themes::set_active(theme::SKEL);

@@ -115,8 +115,29 @@ class Person:
             self.w.snap(own)
             shutil.move(own, Path(self.options.pictures) / own.name)
 
+    def across(self):
+        """How many points the window has across, at the size it is drawn at."""
+        return self.shown(key="zoom")[0]["rect"][2]
+
+    def kept(self, name):
+        """What the window remembers of `name`."""
+        with contextlib.suppress(OSError, ValueError):
+            return json.loads((self.root / "config/skel-desktop.json").read_text()).get(name)
+
     def look(self, name):
-        """The person chooses it in the window's own menu."""
+        """The person chooses it in the window's own menu, which may lie over the session."""
+        # The button of the list is there in every window, and says that it is drawn.
+        self.there("side-button")
+        over = not self.shown(key="look-button")
+        if over:
+            self.keys("cmd+b")
+            self.there("side-over")
+        self.choose(name)
+        if over:
+            self.keys("cmd+b")
+            self.gone(key="side-over")
+
+    def choose(self, name):
         self.tap("look-button")
         end = time.monotonic() + 10
         while not (found := self.shown(role="menuitemradio", label=name)):
@@ -124,8 +145,7 @@ class Person:
             time.sleep(0.05)
         self.w.tap(found[0]["path"])
         self.gone(role="menuitemradio")
-        kept = self.root / "config/skel-desktop.json"
-        self.until(lambda: json.loads(kept.read_text())["look"] == name, f"{name} to be kept")
+        self.until(lambda: self.kept("look") == name, f"{name} to be kept")
 
     def pictures(self, name):
         """Both appearances, at the usual width and in a narrow window."""
@@ -486,6 +506,100 @@ def themes(p):
     require(any(own["focused"] for own in p.shown(role="button")), "Tab goes nowhere")
 
 
+def zoom(p):
+    """The keys draw it larger and smaller, as far as the window has room, and that is kept."""
+    p.server.script = [run("echo x > one.txt", "call_1", **ESCALATED), "Left as it was."]
+    p.open()
+    p.there("start")
+    require(p.across() == 1100 and p.shown(key="side"), "it does not begin at its normal size")
+
+    def press(key, percent, across, beside=None):
+        before = (p.kept("zoom"), round(p.across()))
+        p.keys(key)
+        if before == (percent, across):
+            # Nothing is to change, which takes a moment to be seen.
+            time.sleep(0.3)
+        p.until(lambda: round(p.across()) == across, f"{across} points after {key}")
+        p.until(lambda: p.kept("zoom") == percent, f"{percent} to be kept")
+        if beside is not None:
+            require(bool(p.shown(key="side")) == beside, f"the list at {percent}")
+
+    press("cmd+=", 110, 1000, True)
+    press("cmd+=", 125, 880, True)
+    # From here on the list has no room beside the rest, as in a narrow window.
+    press("cmd+=", 150, 733, False)
+    press("cmd+-", 125, 880, True)
+    for percent, across in ((150, 733), (175, 629), (200, 550), (200, 550)):
+        press("cmd+=", percent, across, False)
+    p.pictures("zoom-home")
+    # A narrow window has less room than that, and is drawn as large as it has. There the keys
+    # go on from what is seen, and none is pressed for nothing.
+    p.w("window.resize", width=420, height=760)
+    p.until(lambda: round(p.across()) == 320, "320 points in a narrow window")
+    press("cmd+=", 200, 320)
+    press("cmd+-", 125, 336)
+    press("cmd+=", 150, 320)
+    press("cmd+=", 150, 320)
+    p.w("window.resize", width=1100, height=760)
+    p.until(lambda: round(p.across()) == 733, "733 points in the wide window")
+    press("cmd+=", 175, 629)
+    press("cmd+=", 200, 550)
+    # A question can be read and answered at this size.
+    p.start()
+    p.say("try")
+    p.asked()
+    p.sees("outside")
+    p.pictures("zoom-approval")
+    # The wide window and a narrow one, which both leave half their points at the most.
+    for width, across in ((1100, 550), (480, 320)):
+        p.w("window.resize", width=width, height=760)
+        p.until(lambda across=across: round(p.across()) == across, f"{across} points")
+        down = p.shown(key="zoom")[0]["rect"][3]
+        for key in ("ask-card", "answer-1", "answer-2", "answer-3", "answer-4"):
+            [own] = p.shown(key=key)
+            left, top, wide, high = own["rect"]
+            fits = left >= 0 and top >= 0 and left + wide <= across and top + high <= down
+            require(fits, f"{key} at {own['rect']} in {across} by {down}")
+    require(not p.made("one.txt"), "it ran before the answer")
+    p.tap("answer-2")
+    p.sees("Left as it was.")
+    p.gone(text="Working")
+    require(not p.made("one.txt"), "a no allowed it")
+    p.pictures("zoom-session")
+    # The list lies over the session, and can be closed again.
+    p.keys("cmd+b")
+    p.there("side-over")
+    p.picture("zoom-sessions-narrow")
+    [close] = [own for own in p.shown(key="side-button") if "side-over" in own["path"]]
+    require(close["rect"][0] + close["rect"][2] <= p.across(), f"the list cannot be closed: {close['rect']}")
+    p.w.tap(close["path"])
+    p.gone(key="side-over")
+    p.w("window.resize", width=1100, height=760)
+    # The list was closed by hand, and stays so until it is opened by hand.
+    press("cmd+0", 100, 1100)
+    press("cmd+-", 90, 1222)
+    press("cmd+-", 80, 1375)
+    press("cmd+-", 80, 1375)
+    press("cmd+=", 90, 1222)
+    p.quits(lambda: p.keys("cmd+q"))
+    # The next window is drawn as this one was left.
+    p.open()
+    p.there("start")
+    require(round(p.across()) == 1222, f"the size was not kept: {p.across()}")
+    p.keys("cmd+0")
+    p.until(lambda: p.across() == 1100, "the normal size")
+    p.w.close()
+    # The text size of the system counts too, and the person's own on top of it.
+    p.env["RUNE_TEXT_SCALE"] = "1.5"
+    p.open()
+    p.there("start")
+    require(round(p.across()) == 733 and not p.shown(key="side"), f"the system's text size: {p.across()}")
+    require(p.kept("zoom") == 100, "the system's text size was kept as the person's")
+    p.picture("zoom-system")
+    press("cmd+=", 110, 667, False)
+    press("cmd+0", 100, 733, False)
+
+
 def drafts(p):
     """What was written and not sent comes back with its session, and what was sent with the arrow."""
     p.server.script = ["To the first.", "To the second."]
@@ -600,6 +714,7 @@ def alerted(p):
 
 CASES = {
     "chat": chat,
+    "zoom": zoom,
     "drafts": drafts,
     "comments": comments,
     "alerted": alerted,
