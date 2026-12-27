@@ -674,6 +674,12 @@ those of another machine, with commands for this one. For ChatGPT and
 Claude profiles add their `--verified-…` option yourself: Skel does not say in
 your name that you checked the account.
 
+`--find TEXT` keeps the sessions in which you or the model said TEXT, as one
+phrase in any case, and shows the place under each. It does not look in commands,
+their output, or what Skel itself tells the model, such as the folder and
+`AGENTS.md`. The other options still apply. Over `--ssh` the Skel on the other
+machine must have `--find` too.
+
 Without `THREAD_ID`, Skel resumes the session that last started a turn with this
 folder, provider and model. Without `--profile` too, it resumes the session last
 used in this folder, with the profile it began with. Unattended runs count too.

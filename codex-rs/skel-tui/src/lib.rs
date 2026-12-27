@@ -55,6 +55,7 @@ mod wrap;
 pub use relay::Left;
 #[cfg(unix)]
 pub use relay::attach;
+pub use saved::Mention;
 pub use saved::Runs;
 pub use saved::Saved;
 pub use saved::sessions;
