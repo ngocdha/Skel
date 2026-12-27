@@ -11,8 +11,9 @@
     `/compact`, a pass after a context overflow and `skel_from_step` get none.
   - **A summary with sections.** The request asks for the task, your rules, decisions, files, state
     and next step, and for what still holds from an earlier summary. After an overflow it is the
-    earlier short prompt. `compact_prompt` still replaces both. The `checkpoint` tool also asks for
-    decisions with their reasons and for what was tried and failed.
+    earlier short prompt. `compact_prompt` still replaces both. A summary that would put the view over
+    90% of the trigger is cut, head and tail, before the turn ends over it. The `checkpoint` tool
+    also asks for decisions with their reasons and for what was tried and failed.
   - **No stale cue.** The fallback's view no longer repeats an old meter reading that asks for a
     `checkpoint` call. Masking leaves its earlier notes and accepted `checkpoint` calls alone.
   - The trigger, the 20,000 tokens for user messages, `skel_from_step` (off) and the token estimates

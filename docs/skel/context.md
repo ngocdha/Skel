@@ -103,8 +103,10 @@ the fallback does not fire again a few steps later.
    keeps at least an eighth of the trigger, so a small diff is not erased to
    chase a mark that the instructions alone may exceed on a small window.
    The floor gives way only when keeping it would end the turn at step 4.
-4. If it is still over 90% of the trigger, the turn ends with a context-full
-   error and the earlier history stays.
+4. If it is still over 90% of the trigger, Skel cuts the new summary, head and
+   tail, when that alone brings the view under and leaves at least 1,024 bytes
+   of it. Otherwise the turn ends with a context-full error and the earlier
+   history stays.
 
 No summary request is retried. A view that misses the mark but ends under
 90% of the trigger is still installed. A step that overflows again after a
